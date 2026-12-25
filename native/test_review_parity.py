@@ -828,12 +828,15 @@ def held_at(folder: Path, process: subprocess.Popen):
     that says whether the engine had it open when it stood still. The service lists folders too."""
     libc = ctypes.CDLL(None, use_errno=True)
     watch = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
-    assert watch >= 0 and libc.inotify_add_watch(watch, os.fsencode(folder), IN_OPEN) >= 0, os.strerror(ctypes.get_errno())
+    assert watch >= 0, os.strerror(ctypes.get_errno())
 
     def reached() -> bool:
-        ready, _, _ = select.select([watch], [], [], 60)
+        # A long run can give the watch a descriptor outside select()'s range.
+        poll = select.poll()
+        poll.register(watch, select.POLLIN)
+        ready = poll.poll(60_000)
+        assert ready and ready[0][1] & select.POLLIN, "the engine did not list the folder"
         process.send_signal(signal.SIGSTOP)
-        assert ready, "the engine did not list the folder"
         until = time.monotonic() + 30
         while (state := Path(f"/proc/{process.pid}/stat").read_text().rpartition(")")[2].split()[0]) != "T":
             assert state != "Z" and time.monotonic() < until, f"the engine does not stand still but has the state {state}"
@@ -842,10 +845,13 @@ def held_at(folder: Path, process: subprocess.Popen):
         return any(handle.exists() and handle.samefile(folder) for handle in Path(f"/proc/{process.pid}/fd").iterdir())
 
     try:
+        assert libc.inotify_add_watch(watch, os.fsencode(folder), IN_OPEN) >= 0, os.strerror(ctypes.get_errno())
         yield reached
     finally:
-        process.send_signal(signal.SIGCONT)
-        os.close(watch)
+        try:
+            process.send_signal(signal.SIGCONT)
+        finally:
+            os.close(watch)
 
 
 @pytest.mark.parametrize("rule", ["access", "governance"])

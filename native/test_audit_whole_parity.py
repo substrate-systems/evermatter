@@ -76,6 +76,7 @@ from test_read_page_parity import (  # noqa: E402
     built_engine,  # noqa: F401
     coordinator_url,  # noqa: F401
     engine,  # noqa: F401
+    landed,
     owner_frame,
     release,  # noqa: F401
     runtime_dir,  # noqa: F401
@@ -688,17 +689,23 @@ def test_a_page_that_waits_for_its_index_leaves_the_checks_that_need_it(side, mo
         async with serving():
             await side.write(sound(side))
             await ready(side)
-            monkeypatch.setattr(derivation, "drain", lambda *_args, **_kwargs: 0)
-            writes = [vault.PlannedWrite(path=side.root / side.path("Shelf/Late.md"), content=page("Late", "See [[No such plant]].", tags=["Wood"]))]
+            monkeypatch.setattr(derivation, "drain", lambda *_args, **_kwargs: derivation.Drained(cut=True))
+            late = side.path("Shelf/Late.md")
+            writes = [vault.PlannedWrite(path=side.root / late, content=page("Late", "See [[No such plant]].", tags=["Wood"]))]
             await asyncio.to_thread(store_media.on_store_thread, side.root, lambda: vault.batch_atomic_write(writes, vault_root=side.root))
+            # Some checks read the projection. Only the derived rows should be behind.
+            await landed(side.root, late)
+            assert (side.root / late).is_file()
+            assert underived(side.root, late)
             told = {name: (await side.told_by({"categories": [name]}))[0] for name in ALL}
-            assert set(told.values()) == {None, "derivation_behind"} and (await side.told_by({}))[0] == "derivation_behind"
+            assert set(told.values()) == {None, "derivation_behind"}, told
+            assert (await side.told_by({}))[0] == "derivation_behind"
             behind = {name for name, refusal in told.items() if refusal}
             assert {"stale_review", "custody_source", "unprocessed_source", "corpus_contradictions"} <= behind and behind.isdisjoint({"tag_inconsistency", "frontmatter_compliance"})
             # The checks of the pages alone read the late page from the store.
             found = await served(side, {"categories": ["tag_inconsistency", "forward_reference"]})
-            assert found["summary"].keys() == {"tag_inconsistency", "forward_reference"} and side.path("Shelf/Late.md") in side.recorded
-            assert underived(side.root, side.path("Shelf/Late.md")), "the case reads a page that its derivation has not reached"
+            assert found["summary"].keys() == {"tag_inconsistency", "forward_reference"} and late in side.recorded
+            assert underived(side.root, late), "the case reads a page that its derivation has not reached"
 
     asyncio.run(scenario())
     assert side.told["served"] > 30 and set(side.told) == {"served", "derivation_behind"}

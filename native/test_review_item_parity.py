@@ -10,14 +10,17 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import fcntl
 import importlib
 import json
+import os
 import random
 import shutil
 import sqlite3
 import sys
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -374,7 +377,18 @@ async def overruled(side: Side, engine, asked: dict, held: Path, rule: str, stir
 
 
 @pytest.mark.parametrize("rule", ["access", "governance"])
-def test_a_rule_that_comes_during_the_call_leaves_the_settings_to_python(side, engine, rule):  # noqa: F811
+def test_a_rule_that_comes_during_the_call_leaves_the_settings_to_python(side, engine, rule, monkeypatch):  # noqa: F811
+    libc = reviews.ctypes.CDLL(None, use_errno=True)
+    init_watch = libc.inotify_init1
+
+    def high_watch(flags):
+        watch = init_watch(flags)
+        assert watch >= 0, os.strerror(reviews.ctypes.get_errno())
+        try:
+            return fcntl.fcntl(watch, fcntl.F_DUPFD_CLOEXEC, 1024)
+        finally:
+            os.close(watch)
+
     async def scenario():
         async with serving():
             await told(side)
@@ -382,7 +396,13 @@ def test_a_rule_that_comes_during_the_call_leaves_the_settings_to_python(side, e
             side.state(lambda held: held["records"].update({f"{at:024d}:a": {"item_id": f"{at:024d}", "action": "later", "why": "x" * 200}
                                                             for at in range(60_000)}))
             await side.same({"mode": SETTINGS})
-            served = await overruled(side, engine, {"mode": SETTINGS}, review_state.state_path(side.root), rule)
+            # The watch can sit beyond select()'s range even when few files are open.
+            with monkeypatch.context() as held:
+                held.setattr(libc, "inotify_init1", high_watch)
+                held.setattr(reviews, "ctypes", SimpleNamespace(
+                    CDLL=lambda *_args, **_kwargs: libc, get_errno=reviews.ctypes.get_errno,
+                ))
+                served = await overruled(side, engine, {"mode": SETTINGS}, review_state.state_path(side.root), rule)
             assert (served.status, served.reason) == ("not_served", "governance"), served
 
     asyncio.run(scenario())
