@@ -26,7 +26,8 @@ const PREFIX: &str = "ul1.";
 const MOST_POSITION: i64 = 1 << 53;
 /// The names that a list reads, and so the only ones that may be sent as null: Python refuses a null under any other.
 const ARGUMENTS: [&str; 6] = ["query", "limit", "detail", "filters", "more", "options"];
-const OPTIONS: [&str; 4] = ["categories", "kinds", "rerank", "scope"];
+/// Python refuses a null for `scope`, as the ranked arguments say.
+const OPTIONS: [&str; 3] = ["categories", "kinds", "rerank"];
 
 /// `read_engine_search_state._listing`: how a list is cut, and what its categories and kinds mean. A label that no map
 /// names stands for itself.

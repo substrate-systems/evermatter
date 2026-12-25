@@ -449,7 +449,7 @@ def test_every_page_of_a_list_of_units_has_pythons_bytes(service):
                     ["\u0130x"], ["\u0140"], ["a\uff9e"], ["\u00df" * 33])),
                 # Python refuses a null under a name that it does not know, and under `temporal` for its type.
                 {**facts, "nope": None}, {"options": {"categories": ["fact"], "nope": None}},
-                {"options": {"categories": ["fact"], "temporal": None}},
+                {"options": {"categories": ["fact"], "temporal": None}}, {"options": {"categories": ["fact"], "scope": None}},
                 # A forged place past any list: Python counts on, the engine would leave an i64.
                 {**facts, "more": unit_listing.encode(dataclasses.replace(
                     unit_listing.decode(more, request), position=2**63 - 5), request)},
