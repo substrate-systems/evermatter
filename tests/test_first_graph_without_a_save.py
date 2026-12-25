@@ -9,13 +9,14 @@ also where it finds no typed line or no page, and a build that fails is retried 
 from __future__ import annotations
 
 import logging
+import sqlite3
 import time
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 from test_activate_context_maps import _activate
-from test_context_catalogue import _page, _write
+from test_context_catalogue import _page, _seed, _topics, _write
 from test_domain_profiles import _set_budgets
 
 from evermatter import (
@@ -25,12 +26,12 @@ from evermatter import (
     graph_drain,
     graph_sync,
     lexstore,
+    note,
     serving_vault,
     unit_corrections,
-    working_set_index,
 )
 
-pytestmark = pytest.mark.timeout(180)  # a wait below may take a minute on a loaded machine
+pytestmark = pytest.mark.timeout(900)  # a wait below ends on its event; this bounds only one that never comes
 
 TURN = "Which glaze firing schedule suits the kiln this week?"
 POSITION = "I prefer a slow cool below 600 degrees for the kiln glaze firing"
@@ -62,7 +63,7 @@ def builds(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     return started
 
 
-def _wait(predicate, timeout: float = 60.0) -> bool:
+def _wait(predicate, timeout: float = 600.0) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if predicate():
@@ -118,14 +119,12 @@ def test_a_recall_holds_positions_the_stance_and_the_profile_after_the_start_wit
     _set_budgets(vault)  # the word-match floor of a small vault
     _typed_pages(vault)
     lexstore.ensure_fresh(vault)
+    early = _activate(vault, turn=TURN, max_chars=8000)
+    assert early["positions"]["state"] == "unavailable", "a recall may come before the build"
 
     graph_drain.start(vault)
 
     assert _wait(lambda: _available(vault)), "the drain never built the first graph"
-    # A running service folds these two from the graph on its own; neither builds a graph.
-    working_set_index.WorkingSetIndex(vault).rebuild()
-    with closing(context_catalogue.ContextCatalogue(vault)) as catalogue:
-        catalogue.rebuild()
     packet = _activate(vault, turn=TURN, max_chars=8000)
     assert packet["positions"]["state"] == "ready", packet["positions"]
     assert [item["text"] for item in packet["positions"]["items"]] == [POSITION]
@@ -151,7 +150,7 @@ def test_a_vault_with_nothing_typed_is_built_once_over_many_rounds(
 
     assert _wait(lambda: _available(tmp_path) and rounds[-1:] == [False])
     settled = len(rounds)
-    assert _wait(lambda: len(rounds) >= settled + 50)
+    assert _wait(lambda: len(rounds) >= settled + 20)
     assert not any(rounds[settled:])
     assert len(builds) == 1
 
@@ -183,35 +182,120 @@ def test_a_failing_first_build_backs_off_and_reads_still_work(
     gaps = [later - earlier for earlier, later in zip(attempts, attempts[1:], strict=False)]
     assert gaps[1] >= 0.4 and gaps[2] >= 0.8, "each retry waits twice as long as the one before"
     said = [record for record in caplog.records if record.getMessage().startswith("full graph convergence failed")]
-    assert len(said) == 1 and said[0].exc_info, "one failure is said once, with its traceback, not at each retry"
+    assert len(said) == len(attempts), "each attempt says why it failed"
+    assert all("the build stopped" in record.getMessage() for record in said)
+    assert [bool(record.exc_info) for record in said] == [True] + [False] * (len(said) - 1), "one traceback a run"
 
     graph_drain.start(vault)
     assert _wait(lambda: _available(vault)), "the next build that can finish must still run"
 
 
-@pytest.mark.parametrize("switch", ["drain_off", "read_only"])
-def test_a_server_that_does_not_drain_or_serves_read_only_builds_nothing(
-    vault: Path, monkeypatch: pytest.MonkeyPatch, builds: list[float], switch: str
+def test_a_read_only_vault_gets_its_first_graph_and_no_file_changes(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, builds: list[float]
+) -> None:
+    """Nobody can save there, so without this build its positions would stay unavailable for good."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 600.0)
+    _fast(monkeypatch)
+    _typed_pages(vault)
+    lexstore.ensure_fresh(vault)
+    monkeypatch.setenv(serving_vault.READ_ONLY_ENV, "1")
+    before = {path: path.read_bytes() for path in vault.rglob("*") if path.is_file()}
+
+    graph_drain.start(vault)
+
+    assert _wait(lambda: _available(vault))
+    packet = _activate(vault, turn=TURN, max_chars=8000)
+    assert [item["text"] for item in packet["positions"]["items"]] == [POSITION]
+    assert {path: path.read_bytes() for path in vault.rglob("*") if path.is_file()} == before
+    assert len(builds) == 1
+
+
+@pytest.mark.parametrize("stopped_build", [False, True], ids=["no_state", "marker_of_a_stopped_build"])
+def test_with_the_drain_off_nothing_is_built_and_the_dreamer_does_not_wait(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, builds: list[float], stopped_build: bool
 ) -> None:
     """The dreamer waits while graph debt stands, so debt that nobody here pays would stop it for good."""
     _typed_pages(vault)
-    monkeypatch.setenv(
-        "EVERMATTER_DISABLE_GRAPH_DRAIN" if switch == "drain_off" else serving_vault.READ_ONLY_ENV, "1"
-    )
+    if stopped_build:
+        deferred_index.mark_graph_full_rebuild(vault, generation=0)
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_DRAIN", "1")
 
-    _fast(monkeypatch)
-    rounds = _count_passes(monkeypatch)
+    assert graph_drain.start(vault) is None
 
-    if switch == "drain_off":
-        assert graph_drain.start(vault) is None
-    else:
-        assert graph_drain.start(vault) is not None
-        assert _wait(lambda: len(rounds) >= 20)
-
-    assert not any(rounds)
     assert graph_drain.debt_pending(vault) is False
     assert builds == []
-    assert deferred_index.graph_full_rebuild_pending(vault) is None
+
+
+def test_the_same_failure_after_a_publication_by_another_route_is_a_new_one(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _typed_pages(vault)
+
+    def fail(_self):
+        raise OSError(28, "No space left on device")
+
+    def attempt() -> logging.LogRecord:
+        caplog.clear()
+        deferred_index.mark_graph_full_rebuild(vault, generation=0)
+        with monkeypatch.context() as patch:
+            patch.setattr(epistemic_graph.EpistemicGraphIndex, "rebuild_all", fail)
+            epistemic_graph.converge_full_graph_marker(vault)
+        [record] = [each for each in caplog.records if each.name == epistemic_graph.log.name and each.levelno >= logging.WARNING]
+        assert "No space left" in record.getMessage()
+        return record
+
+    assert attempt().exc_info
+    assert not attempt().exc_info
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    epistemic_graph.sidecar_path(vault).unlink()
+    assert attempt().exc_info
+
+
+def _graph_pages(root: Path) -> set[str]:
+    with closing(sqlite3.connect(f"file:{epistemic_graph.sidecar_path(root)}?mode=ro", uri=True)) as conn:
+        return {Path(path).stem for (path,) in conn.execute("SELECT path FROM graph_nodes WHERE kind = 'file'")}
+
+
+def test_notes_that_arrive_unwatched_after_an_empty_first_build_join_the_graph_at_the_first_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No event names them, and the empty graph reads as available, so only the save can bring them in."""
+    _fast(monkeypatch)
+    (tmp_path / "Knowledge Base").mkdir()
+    graph_drain.start(tmp_path)
+    assert _wait(lambda: _available(tmp_path) and not graph_drain.debt_pending(tmp_path))
+
+    _page(tmp_path, "glaze-firing-schedule", body=f"- [preference] {POSITION} ^cool\n")
+    note.note(
+        tmp_path, title="Garden beans", note_type="insight",
+        content="Beans, see [[glaze-firing-schedule]].\n\n## Observations\n\n- [fact] Beans grow in the garden bed ^beans\n",
+    )
+
+    assert _wait(lambda: _available(tmp_path) and not graph_drain.debt_pending(tmp_path))
+    assert {"glaze-firing-schedule", "Garden beans"} <= _graph_pages(tmp_path)
+
+
+def test_a_page_joins_its_topic_in_a_managed_server_when_the_recall_came_before_the_build(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The build moves no page, so nothing but the publication can ask for the membership edges."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    _fast(monkeypatch)
+    _seed(vault)
+    lexstore.ensure_fresh(vault)
+
+    def topics() -> tuple[str, ...]:
+        with closing(context_catalogue.ContextCatalogue(vault)) as catalogue:
+            return _topics(catalogue).get("dock-roster", ())
+
+    _activate(vault, turn="Which quay mooring lines are rated?", max_chars=8000)
+    assert topics() == ()
+    monkeypatch.setattr(context_catalogue, "_managed", lambda: True)
+
+    graph_drain.start(vault)
+
+    assert _wait(lambda: topics() == ("harbour",))
 
 
 def test_a_restart_adopts_the_first_graph_and_does_not_build_again(

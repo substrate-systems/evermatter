@@ -1301,9 +1301,9 @@ _PUBLICATION_MEMO_LOCK = threading.Lock()
 _PUBLICATION_REFUSALS: dict[str, tuple[str, float]] = {}
 PUBLICATION_RETRY_BACKOFF_SECONDS = 60.0
 
-#: The failure that the last full-marker convergence of each vault ended with, until one completes. The drain
-#: retries for as long as the marker stands, so a repeat of the same failure gives no second traceback; the
-#: drain still logs each attempt's outcome.
+#: The failure that the last full-marker convergence of each vault ended with, until any route publishes its
+#: graph. The drain retries for as long as the marker stands: each attempt logs its error, and only a new
+#: failure logs a traceback.
 _CONVERGENCE_FAILURES: dict[str, str] = {}
 
 
@@ -1409,6 +1409,14 @@ def _retire_covered_full_marker(vault_root: Path, observed: tuple[int, int] | No
         graph_drain.note_graph_progress(vault_root)
     except Exception:  # noqa: BLE001 - a missed wake costs one poll, never the repair
         pass
+    try:
+        from . import context_catalogue, context_views
+
+        if context_catalogue._managed():  # noqa: SLF001 - the runtime's own test
+            # A catalogue folded before this graph existed holds no membership edges, and no page change will bring them.
+            context_views.follow_index_build(vault_root)
+    except Exception:  # noqa: BLE001 - the catalogue is derived; the publication stands
+        log.warning("context catalogue could not follow the graph publication", exc_info=True)
 
 
 #: Every reason `recover_suspended_graph` can decline, as a stable token.
@@ -6561,6 +6569,7 @@ class EpistemicGraphIndex:
                             note_publication_refusal(self.vault_root)
                             raise
                         clear_publication_refusal(self.vault_root)
+                        _CONVERGENCE_FAILURES.pop(_publication_memo_key(self.vault_root), None)
                         if ticket is not None and ticket.read_publication is not None:
                             graph_read_publication.install_prepared(ticket.read_publication)
                         if behind_ticket is not None:
@@ -15186,6 +15195,9 @@ def _converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
         try:
             with _publishing_behind(allowed=not startup_source_proof_pending(root)):
                 if checkpoint is None:
+                    from . import graph_drain
+
+                    graph_drain.note_first_build(root)
                     behind = bool(index.rebuild_all().get("behind"))
                 else:
                     _rebuild_outcome(index, checkpoint)
@@ -15206,13 +15218,12 @@ def _converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
             return GraphDispatchResult("failed", "graph_rebuild_in_progress")
         return GraphDispatchResult("deferred", "graph_rebuild_in_progress", checkpoint)
     except Exception as error:  # noqa: BLE001 - never retire the exact durable marker on failure
-        if _CONVERGENCE_FAILURES.get(memo_key) != repr(error):
-            _CONVERGENCE_FAILURES[memo_key] = repr(error)
-            log.warning("full graph convergence failed; marker remains", exc_info=True)
+        repeated = _CONVERGENCE_FAILURES.get(memo_key) == repr(error)
+        _CONVERGENCE_FAILURES[memo_key] = repr(error)
+        log.warning("full graph convergence failed; marker remains: %r", error, exc_info=not repeated)
         if checkpoint is None:
             return GraphDispatchResult("failed", "graph_convergence_failed")
         return GraphDispatchResult("deferred", "graph_convergence_deferred", checkpoint)
-    _CONVERGENCE_FAILURES.pop(memo_key, None)
     deferred_index.retire_observed_graph_full_rebuild(root, details.token)
     return GraphDispatchResult("completed", code, checkpoint)
 
@@ -15660,6 +15671,7 @@ def upsert_after_write(
     created = list(created_paths)
     try:
         replay: dict[str, bool] = {"replayed": True} if replayed else {}
+        from . import graph_drain
         from .writer_lease import active_manager
 
         mutation_coordinator = active_manager()._mutation_coordinator_for(vault_root)
@@ -15710,8 +15722,11 @@ def upsert_after_write(
                 return _startup_source_repair_result(required, queued=True)
             if startup_pending:
                 return GraphDispatchResult("failed", "graph_startup_source_unproved", required)
-        if required is not None and not index.available():
-            predecessor_state = index._graph_sync_predecessor_state(required)
+        first_save = required is not None and graph_drain.take_unwatched_first_build(vault_root)
+        if required is not None and (first_save or not index.available()):
+            predecessor_state = (
+                "first_build_unwatched" if first_save else index._graph_sync_predecessor_state(required)
+            )
             unreadable = predecessor_state == "graph_sync_predecessor_unreadable"
             covered_gap = predecessor_state == "graph_sync_gap_covered_by_receipts"
             # A sidecar that already acknowledges this checkpoint owes no

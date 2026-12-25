@@ -424,12 +424,51 @@ def _first_build_owed(vault_root: Path) -> bool:
     A new install on existing notes, a moved or restored vault and lost state all look like this, and
     until a graph exists a recall cannot serve what it reads through one. Only a running drain builds
     it, so without one the dreamer must not wait on it (`debt_pending`). A vault that serves read-only
-    keeps the state that it has.
+    is owed it too: the graph is derived state outside the vault, and no save there could ever build it.
     """
-    from . import serving_vault
+    return _running()
 
+
+def _running() -> bool:
     thread = _thread
-    return thread is not None and thread.is_alive() and not serving_vault.read_only(vault_root)
+    return thread is not None and thread.is_alive()
+
+
+def _first_build_unpaid(vault_root: Path) -> bool:
+    """Whether the only debt is the marker of a first build that stopped, and no drain runs here to pay it."""
+    from . import deferred_index, epistemic_graph, graph_sync
+
+    return (
+        not _running()
+        and _marker_pending(vault_root)
+        and not epistemic_graph.sidecar_path(vault_root).exists()
+        and graph_sync.classify_epoch(vault_root).kind == "legacy"
+        and not deferred_index.list_graph_paths(vault_root, limit=1)
+    )
+
+
+#: Vaults whose graph this process built before any save, until a save finds them here.
+_FIRST_BUILDS: set[str] = set()
+
+
+def note_first_build(vault_root: Path) -> None:
+    """Record that a whole-vault build starts for a vault that no save has given a checkpoint."""
+    _FIRST_BUILDS.add(state_paths.resolved_vault_path(vault_root))
+
+
+def take_unwatched_first_build(vault_root: Path) -> bool:
+    """Whether this save is the first after a first build whose vault no file events cover; True once.
+
+    Pages that arrived since that build are in no receipt, and the graph still reads as available. The
+    first save rebuilds the whole graph then, as it does where no graph exists.
+    """
+    from . import find_corpus
+
+    key = state_paths.resolved_vault_path(vault_root)
+    if key not in _FIRST_BUILDS:
+        return False
+    _FIRST_BUILDS.discard(key)
+    return not find_corpus.file_events_serve(vault_root, "kb")
 
 
 #: Why the drain queued whole-vault debt, as its log line says it. Two branches
@@ -558,10 +597,13 @@ def debt_pending(vault_root: Path) -> bool:
     dreamer's tick gate). Queued receipts, a standing whole-vault marker, a
     stopped rebuild's barrier and an unreadable graph all count. It reads the
     same predicates the drain schedules on and repairs nothing: no marker is
-    raised and no recovery is attempted. An unreadable probe answers True, the
-    direction that keeps optional work out of the way.
+    raised and no recovery is attempted. A stopped first build that no drain here
+    will finish does not count, or the work would yield for good. An unreadable
+    probe answers True, the direction that keeps optional work out of the way.
     """
     try:
+        if _first_build_unpaid(vault_root):
+            return False
         return bool(_pending(vault_root) or _whole_vault_pending(vault_root))
     except Exception:  # noqa: BLE001 - an unreadable probe must hold background work
         log.debug("graph drain: debt probe unreadable", exc_info=True)
