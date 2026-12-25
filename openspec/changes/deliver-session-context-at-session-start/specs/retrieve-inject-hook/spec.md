@@ -37,17 +37,17 @@ In native activation mode, for Claude and for Codex, the installer SHALL registe
 - **THEN** settings hold no `--session-start` entry
 
 ### Requirement: Session context fits the client's limit with the goals first
-The retrieve hook SHALL render session context with the goals first and the skills last. For a session fetch it SHALL keep its whole `additionalContext` within `HOOK_CONTEXT_MAX_CHARS` (10,000, counted in characters on Claude Code and in UTF-8 bytes on Codex), cutting the parts in a fixed order and closing with one line when any part was cut.
+The retrieve hook SHALL render session context with the goals first and the skills last. For a session fetch it SHALL keep its whole `additionalContext` within `HOOK_CONTEXT_MAX_CHARS` (10,000, counted in characters on Claude Code and in UTF-8 bytes on Codex), cutting parts in a fixed order and closing with one line when any was cut. Until only the registers and the goals are left, a cut context SHALL name the listed skills, up to a fixed bound, and count the rest.
 
 #### Scenario: Parts give way in a fixed order
 - **WHEN** the session context would exceed the cap
-- **THEN** the parts give way in this order, each measured against every part still shown: the skills, the agenda, the stance by whole lines, the map down to its floor, the upkeep, the registers, and last the profile lines
+- **THEN** the parts give way in this order, each measured against every part still shown: the skills' descriptions, the agenda, the stance by whole lines, the map down to its floor, the upkeep, the skills' names, the registers, and last the profile lines
 - **AND** the session block ends with one line that says `recall_context` serves it all
 
 #### Scenario: A long skills list does not push the goals out of view
 - **WHEN** the served session context with every skill would exceed the cap
 - **THEN** the hook's `additionalContext` stays within the cap and holds every domain profile line and the whole map
-- **AND** the skills that fit are listed in order, followed by the closing line
+- **AND** the skills are named on one line, those whose descriptions fit are listed below it in order, and the closing line follows
 
 #### Scenario: Other blocks over the cap give way before the goals
 - **WHEN** the stance and the map alone would push the context over the cap

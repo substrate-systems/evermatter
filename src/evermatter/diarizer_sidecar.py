@@ -21,7 +21,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import state_paths
+from . import model_cache, state_paths
 
 PROJECT = Path(__file__).resolve().parent / "_sidecars" / "diarizer"
 _PYTHON = Path("Scripts/python.exe") if os.name == "nt" else Path("bin/python")
@@ -35,10 +35,12 @@ from faster_whisper.audio import decode_audio
 print("diarizer sidecar OK | torch", torch.__version__, "| cuda", torch.cuda.is_available())
 """
 
+DEFAULT_MODEL = "pyannote/speaker-diarization-3.1"
+
 _PREWARM = """
 import os
 from pyannote.audio import Pipeline
-model = os.environ.get("EVERMATTER_DIARIZE_MODEL", "pyannote/speaker-diarization-3.1")
+model = os.environ["EVERMATTER_DIARIZE_MODEL"]
 Pipeline.from_pretrained(model, token=os.environ.get("HUGGINGFACE_TOKEN") or os.environ.get("HF_TOKEN"))
 print("prewarmed", model)
 """
@@ -74,10 +76,18 @@ def build(*, prewarm: bool = False) -> Path:
     env = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(target)}
     subprocess.run([uv, "sync", "--frozen", "--directory", str(PROJECT)], env=env, check=True)
     interpreter = target / _PYTHON
-    subprocess.run([str(interpreter), "-c", _SMOKE], check=True)
+    subprocess.run([str(interpreter), "-P", "-c", _SMOKE], check=True)
     if prewarm:
         if os.environ.get("HUGGINGFACE_TOKEN") or os.environ.get("HF_TOKEN"):
-            subprocess.run([str(interpreter), "-c", _PREWARM], check=True)
+            try:
+                model = model_cache.resolved_name(
+                    os.environ.get("EVERMATTER_DIARIZE_MODEL") or DEFAULT_MODEL
+                )
+            except model_cache.ModelNameShadowed as refusal:
+                raise SystemExit(str(refusal)) from refusal
+            # The pipeline names further hub models, so it loads where no entry has such a name.
+            env = {**os.environ, **model_cache.absolute_cache(), "EVERMATTER_DIARIZE_MODEL": model}
+            subprocess.run([str(interpreter), "-P", "-c", _PREWARM], env=env, cwd=PROJECT, check=True)
         else:
             print("HUGGINGFACE_TOKEN/HF_TOKEN not set; skipping prewarm.", file=sys.stderr)
     return interpreter

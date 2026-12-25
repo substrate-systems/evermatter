@@ -84,6 +84,7 @@ LANTERN_RULE_LINE = "Light the lantern at dusk."
 SAMPLES = {
     "served_context": {},
     "read_agenda": {},
+    "session_profile": {},
     "configure_memory:inspect": {"action": "inspect"},
     "coordination_status": {},
     "inspect_captured_sources": {"system": "archive"},

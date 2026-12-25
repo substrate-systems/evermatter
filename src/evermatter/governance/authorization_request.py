@@ -180,6 +180,7 @@ _OPTIONAL_COMMANDS = frozenset(
         "read_guarded_note",
         "create_guarded_note",
         "supersede_guarded_note",
+        "session_profile",
         "set_guarded_note_status",
         "compile_source",
         "connect_memory",

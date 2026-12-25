@@ -370,6 +370,7 @@ class NativeCell:
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONUTF8": "1",
             "FASTMCP_CHECK_FOR_UPDATES": "off",
+            "FASTMCP_ENV_FILE": os.devnull,  # as the server itself sets it
             "FASTMCP_SHOW_SERVER_BANNER": "false",
             "TMPDIR": str(cache / "tmp"),
             "XDG_STATE_HOME": str(cache / "xdg-state"),

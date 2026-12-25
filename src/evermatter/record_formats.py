@@ -2200,13 +2200,15 @@ def inspect_collection(
     authorize_path: Callable[[str], bool] | None = None,
     project_values: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
     snapshot: AdapterSnapshot | None = None,
+    by_view: Callable[[list[Any]], list[Any]] | None = None,
 ) -> CollectionInspection:
     """Inspect one authorized canonical representation without repairing it.
 
     The adapter is deliberately read once.  On parse failure the manifest version
     remains reportable, while the typed diagnostic preserves the canonical error.
     A caller that already holds a snapshot read through the same authorizer passes it
-    as `snapshot`, so one inspection never reads the collection twice.
+    as `snapshot`, so one inspection never reads the collection twice. `by_view` is the
+    reading of a restricted caller (`egress.stored_values_by_view`) for the values it counts.
     """
     adapter = load_adapter(
         vault_root, manifest, authorize_path=authorize_path, project_values=project_values
@@ -2242,7 +2244,7 @@ def inspect_collection(
         diagnostics=diagnostics,
         record_count=len(parsed.records),
         presentation=presentation,
-        observed_values=_observed_field_values(manifest, contributions),
+        observed_values=observed_field_values(manifest, contributions, by_view),
     )
 
 
@@ -2314,9 +2316,10 @@ def inspection_contribution(
     )
 
 
-def _observed_field_values(
+def observed_field_values(
     manifest: collections.CollectionManifest,
     contributions: Sequence[InspectionContribution],
+    by_view: Callable[[list[Any]], list[Any]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Summarize the vocabulary free-string fields already carry.
 
@@ -2332,11 +2335,12 @@ def _observed_field_values(
                 continue
             observed = counts[name]
             observed[value] = observed.get(value, 0) + 1
-    return observed_values_from_counts(counts)
+    return observed_values_from_counts(counts, by_view)
 
 
 def observed_values_from_counts(
     counts: Mapping[str, Mapping[str, int]],
+    by_view: Callable[[list[Any]], list[Any]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Finalize full-value frequencies into bounded inspection vocabulary.
 
@@ -2350,12 +2354,19 @@ def observed_values_from_counts(
     * Selection is by frequency, decided AFTER the whole pass, because the payload
       presents the values in frequency order and a first-seen cap would silently
       drop the collection's most common term.
+
+    `by_view` reads each listed value whole, as a restricted caller reads the row, before
+    the cut: the start of a long path would no longer show that it is one.
     """
     summary: dict[str, dict[str, Any]] = {}
     for name, observed in counts.items():
         ranked = heapq.nsmallest(
             _MAX_OBSERVED_VALUES, observed.items(), key=lambda entry: (-entry[1], entry[0])
         )
+        if by_view is not None:
+            shown = by_view([value for value, _count in ranked])
+            ranked = sorted(zip(shown, (count for _value, count in ranked), strict=True),
+                            key=lambda entry: (-entry[1], entry[0]))
         summary[name] = {
             "values": [
                 {

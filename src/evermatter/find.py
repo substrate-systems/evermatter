@@ -72,10 +72,12 @@ from .find_types import (
     SemanticUnitHit,
 )
 from .governance import policy as governance_policy
+from .governance import raw_protection
 from .kbdir import managed_form, managed_root, managed_split, managed_splitter, stays_in_vault
 from .published_admission import AdmittedPredicate
 
 if TYPE_CHECKING:
+    from . import pending_recall
     from .lexstore import KeywordGroup
     from .vault import WikilinkResolver
 
@@ -771,6 +773,11 @@ class FreshnessSnapshot:
             )
         return visible
 
+    @property
+    def released_paths(self) -> frozenset[str]:
+        """The waiting pages that the word lanes may use. Their unit vectors can hold an older text."""
+        return frozenset() if self._pending is None else self._pending.released
+
     def proven_recall_paths(self, scope: str) -> frozenset[str]:
         """Recall paths the catalogue's checkpoint-proved projection admitted, else none.
 
@@ -872,14 +879,17 @@ class FreshnessSnapshot:
                 path: page.emitted_parent
                 for path in paths if (page := resolve(path)) is not None
             }
-        # Parent authority does not depend on existence: an ordinary orphan stays
-        # visible, while a missing protected parent cannot authorize its child.
+        # Parent authority does not depend on existence, or the answer would tell that a hidden parent is there. A
+        # parent that this caller may not see counts as absent, so its child stays, as an ordinary orphan does. A
+        # protected name is judged without its page, so such a parent refuses its child, present or missing.
         admits_parent = admit_path if named is None else named({
             parent for path in paths if (parent := parents.get(path)) is not None
         }).__contains__
+        hides = isinstance(admit_path, CallerAdmission)
         return {
             path for path in paths if path in parents
-            and ((parent := parents[path]) is None or admits_parent(parent))
+            and ((parent := parents[path]) is None or admits_parent(parent)
+                 or (hides and not raw_protection.floored(parent)))
         }
 
     def _named_cut(self, admit_path: Callable[[str], bool]) -> Callable[[Iterable[str]], set[str]] | None:
@@ -1112,47 +1122,6 @@ class FreshnessSnapshot:
                     raise
                 _set_recall_projection_timing_outcome(self._timings, "unavailable")
                 raise _deadline_refusal("projection_unavailable", "recall_projection") from exc
-
-
-class _EmptyPendingCoverage:
-    """The no-custody projection an offline caller proceeds under.
-
-    Structurally identical to a ready, empty overlay: it shadows nothing, merges
-    nothing, and leaves every existing lane exactly as it was.
-    """
-
-    ready = True
-    servable = True
-    empty = True
-    rows: dict[str, Any] = {}
-    paths: frozenset[str] = frozenset()
-
-    @staticmethod
-    def covers(_rel_path: str) -> bool:
-        return False
-
-    @staticmethod
-    def shadow(rel_paths: Iterable[str]) -> list[str]:
-        return list(rel_paths)
-
-    @staticmethod
-    def page(_rel_path: str) -> ParsedPage | None:
-        return None
-
-    @staticmethod
-    def current_pages() -> tuple:
-        return ()
-
-    @staticmethod
-    def current_paths() -> frozenset[str]:
-        return frozenset()
-
-    @staticmethod
-    def tombstoned_paths() -> frozenset[str]:
-        return frozenset()
-
-
-_EMPTY_PENDING_COVERAGE = _EmptyPendingCoverage()
 
 
 def _relative_to_root(raw_paths: Iterable[str], root: Path) -> set[str]:
@@ -1586,11 +1555,17 @@ def _validated_find_limit(
     return limit
 
 
-def _request_pending_coverage(vault_root: Path, *, managed: bool, timings: FindTimings | None):
+def _request_pending_coverage(
+    vault_root: Path, *, managed: bool, timings: FindTimings | None,
+) -> pending_recall.PendingOverlay:
+    """The waiting pages of this request. A store-mode request has none, and an offline caller whose custody cannot
+    be read goes on without them."""
+    from . import pending_recall
+
     # A store-mode commit writes no pending custody: its snapshot is the whole answer, and a
     # receipt that file mode left behind names bytes the store has since replaced (D9).
     if find_corpus.store_serves(vault_root):
-        return _EMPTY_PENDING_COVERAGE
+        return pending_recall.EMPTY_OVERLAY
     with _span(timings, "pending_visibility", source=find_types.SOURCE_INDEX):
         pending = freshness.recall_pending_coverage(vault_root)
         if not pending.servable:
@@ -1600,8 +1575,39 @@ def _request_pending_coverage(vault_root: Path, *, managed: bool, timings: FindT
                 raise RetrievalIndexWarming(
                     site="pending_visibility_incomplete", status="temporarily_unavailable",
                 )
-            pending = _EMPTY_PENDING_COVERAGE
+            pending = pending_recall.UNREADABLE_OVERLAY
         return pending
+
+
+#: Set while the caller of a search walks the graph from its hits (`graph_walk_follows`).
+_GRAPH_WALK_FOLLOWS: ContextVar[bool] = ContextVar("evermatter_find_graph_walk_follows", default=False)
+
+
+@contextmanager
+def graph_walk_follows() -> Iterator[None]:
+    """The caller walks the graph from the hits of the searches made inside, so those release no waiting page."""
+    token = _GRAPH_WALK_FOLLOWS.set(True)
+    try:
+        yield
+    finally:
+        _GRAPH_WALK_FOLLOWS.reset(token)
+
+
+def _released_to_words(
+    pending: pending_recall.PendingOverlay, view: Any | None, timings: FindTimings | None,
+) -> pending_recall.PendingOverlay:
+    """`pending` without the waiting pages whose exact current text the request's own catalogue view holds.
+
+    The proof reads two stored hashes and no page (`PendingOverlay.releasing`). A request without a retained
+    view has no proof, so it keeps every waiting page suppressed. The proof covers the page's text alone: the
+    graph can still hold the edges of an older text, or none yet. So only `find` calls this, and only for a
+    search that reads no edge of its hits.
+    """
+    if view is None or pending.ready:
+        return pending
+    with _span(timings, "pending_visibility", source=find_types.SOURCE_INDEX):
+        view.capture_page_hashes(pending.unproven_pages())
+        return pending.releasing(view.page_hashes)
 
 
 def _with_catalog_scope(function):
@@ -1814,6 +1820,7 @@ def find(
     dimension_groups_out: list[dimension_display.GroupRequest] | None = None,
     partial_coverage_out: list[str] | None = None,
     unit_listing: unit_listing_module.UnitListing | None = None,
+    released_out: set[str] | None = None,
     _catalog_admission: Any | None = None,
     _pending_coverage: Any | None = None,
     _cache_probe: bool = False,
@@ -1854,6 +1861,11 @@ def find(
     dimension groups (`structured_filters.requested_groups`) and the search
     returns units, it receives one `dimension_display.GroupRequest` for the
     selected units, which `dimension_display.group_hits` turns into the groups.
+
+    `released_out`: optional caller-owned set. A caller that passes it reads no graph
+    edge of a page in it. Then a search without a relation or dimension filter also finds
+    the waiting pages whose current text only the word index is proven to hold, and adds
+    their paths here. Without it, such pages stay hidden while they wait.
 
     `scope` controls the walk root:
     - "kb" (default): only the managed root. Compiled material + sources.
@@ -2240,7 +2252,7 @@ def find(
         filter_plan, dimension_check = _managed_dimension_plan(
             filter_plan, dimension_lookups, result_level=result_level, stored=lexstore.store_catalogue()
         )
-    filter_plan = _withhold_positions(vault_root, filter_plan)
+    filter_plan = _read_by_view(vault_root, _withhold_positions(vault_root, filter_plan))
     if filter_plan.root is not None and (managed_runtime or filter_plan.index_dimensions):
         # A managed reader refuses a field no index can evaluate, and refuses it
         # HERE — before the freshness key, the hot cache, any catalogue query or
@@ -2299,6 +2311,15 @@ def find(
         types = projects = tags = speakers = file_types = exclude_file_types = None
         updated_after = updated_before = None
         recency_days = None
+
+    if (
+        released_out is not None and not _cache_probe and not _GRAPH_WALK_FOLLOWS.get()
+        and not relations and not relation_of and dimension_lookups is None
+    ):
+        # From here `pending` suppresses what the word index cannot answer for. Vectors, images, the
+        # graph lane, the notice and the caches read `pending.waiting`, which holds every waiting page.
+        pending = _released_to_words(pending, catalog_view, timings)
+        released_out.update(pending.released)
 
     # One freshness snapshot + one parsed-page memo per request: every
     # consumer below (relation filter, hot cache, BM25, resolver, auto-widen, boost passes)
@@ -2385,7 +2406,7 @@ def find(
             if (incomplete or lagging) and _RECALL_PROJECTION_STALE_COMPONENT not in degraded:
                 degraded.append(_RECALL_PROJECTION_STALE_COMPONENT)
 
-    pending_active = not pending.empty or not pending.ready
+    pending_active = bool(pending.waiting) or not pending.ready
     if pending_active:
         # Disclose pending omissions through the existing envelope. Appending
         # to `degraded` also keeps
@@ -2644,9 +2665,9 @@ def find(
         0
         if (prefer_used or mixed or retrieval_trace is not None or pending_active or admit_path is not None
             or picture_release is not None  # the order is this caller's own
-            # What a restricted caller may see decides whether BM25 answers, so that answer is its own.
-            # The other modes reach a keyword search only as a failed lane, which no cache keeps.
-            or (mode == "keyword" and query_norm and _release() is not None))
+            # What a restricted caller may see decides whether BM25 answers and which pages count as a parent, so
+            # its answer is its own.
+            or _release() is not None)
         else _find_cache_size()
     )
     cache_key: tuple | None = None
@@ -3604,6 +3625,14 @@ def _withhold_positions(
     if allowed is None:
         return plan
     return plan.with_position_gate(lambda original: not allowed(original))
+
+
+def _read_by_view(vault_root: Path, plan: structured_filters.FilterPlan) -> structured_filters.FilterPlan:
+    """`plan` made to compare a restricted caller's operands with marked values, never with the stored text."""
+    from .governance import egress
+
+    by_view = None if plan.root is None else egress.stored_values_by_view(vault_root)
+    return plan if by_view is None else plan.with_view(by_view)
 
 
 def _origin_view(vault_root: Path) -> bool:
@@ -4977,6 +5006,8 @@ def _find_semantic_units(
         "reason": "requested_mode_keyword",
     }
     if mode in {"hybrid", "vector"}:
+        # A page that the overlay holds stays: each of its rows is compared with its current text.
+        released_only = snapshot.released_paths
         before_lane = partial, candidate_window_exhausted
         try:
             # A catalogue read in here serves this lane alone, so the deadline ends the lane and not the search.
@@ -4987,11 +5018,14 @@ def _find_semantic_units(
                     # DNF clauses down so only rows satisfying a real `(category AND
                     # kind)` branch are admitted — never the giant all-unit query under a
                     # flattened cross-product filter.
-                    vector_allowed_refs = {row.unit_ref for row in indexed or ()}
+                    # The lane never ranks the units of a released page, so their absence is no gap.
+                    vector_allowed_refs = {
+                        row.unit_ref for row in indexed or () if row.parent_path not in released_only
+                    }
                 vector_candidate_limit = (
                     len(vector_allowed_refs) if vector_allowed_refs is not None else window + 1
                 )
-                vector_parent_paths = snapshot.recall_paths(scope)
+                vector_parent_paths = snapshot.recall_paths(scope) - released_only
                 if allowed_parent_paths is not None:
                     vector_parent_paths = vector_parent_paths & allowed_parent_paths
                 # A dimension's members when the vector lane ranks them alone, else its newest members.
@@ -5519,6 +5553,9 @@ def _eligible_filter_paths(
             exclude_file_types=None,
         )
 
+    from .governance import egress
+
+    hides = egress.hidden_parents(vault_root)
     eligibility_by_emitted_path: dict[str, bool] = {}
     eligible: set[str] = set()
     for page in pages.values():
@@ -5526,7 +5563,8 @@ def _eligible_filter_paths(
         # scene-frame child whose match is emitted as its parent video.
         if not _indexable(page):
             continue
-        emitted = pages.get(page.emitted_parent, page) if page.emitted_parent else page
+        parent = page.emitted_parent
+        emitted = pages.get(parent, page) if parent and not (hides is not None and hides(parent)) else page
         if page.part_of and emitted is page:
             # A part is its Source's text, never a memory of its own.
             continue
@@ -5599,6 +5637,8 @@ RETRIEVAL_WARMING_SITES = (
     # A page named by title or short id under a request budget, before the title resolver is ready
     # (`page_names.PageTitlesWarming`): the request may not build it from every page.
     "page_names",
+    # A `skill://` address read before the list of vault skills is built (`skills_extension.SkillListWarming`).
+    "skill_list",
 )
 
 
@@ -6518,9 +6558,13 @@ def _reusable_eligible_filter_paths(
     part of the plan's identity (`FilterPlan.to_dict`), and the values it serves follow inputs the
     proof does not name.
     """
-    # A plan gated for a caller who may not see positions answers differently from the same plan ungated, and the
-    # cache key does not carry the gate, so a gated plan neither reads nor fills the cache.
-    if plan.has_unit_predicate or plan.position_withheld or plan.dimensions is not None:
+    from .governance import egress
+
+    # A plan gated for a caller who may not see positions answers differently from the same plan ungated, and so does
+    # one asked by a caller from whom a page can be hidden. The cache key carries neither, so such a plan neither reads
+    # nor fills the cache.
+    if (plan.has_unit_predicate or plan.position_withheld or plan.dimensions is not None
+            or plan.by_view is not None or egress.hidden_parents(vault_root) is not None):
         return _managed_eligible_filter_paths(vault_root, scope=scope, plan=plan, snapshot=snapshot)
     proof = _eligibility_proof(vault_root, scope, snapshot)
     if proof is None:
@@ -6729,10 +6773,15 @@ def _emission_rule(
     One rule for the eligibility pass and both browse routes. A navigation page, or a page that the
     caller may not see, is dropped. A child is reported as its emitted parent when that parent has a
     view and is a recall candidate, else as itself; the page it is reported as must be visible too.
+    A parent that the caller may not see counts as absent.
     `proven` holds the paths that the catalogue's projection already admitted for recall; the
     symlink and access walk runs only for the others, once per path, in one
     `recall_policy.admitted_among` batch over the rows of `metadata`, which applies the access policy.
     """
+
+    from .governance import egress
+
+    hides = egress.hidden_parents(vault_root)
 
     def viewed(rel: str | None) -> bool:
         row = metadata.get(rel) if rel is not None else None
@@ -6752,7 +6801,8 @@ def _emission_rule(
         if rel.rsplit("/", 1)[-1].lower() in _NAVIGATION_BASENAMES or not visible(rel):
             return None
         parent = metadata[rel].parent
-        emitted = parent if viewed(parent) and recall_admitted(parent) else rel
+        shown = viewed(parent) and recall_admitted(parent) and not (hides is not None and hides(parent))
+        emitted = parent if shown else rel
         return emitted if visible(emitted) else None
 
     return emitted_as
@@ -6913,6 +6963,9 @@ def _indexed_eligible_filter_paths(
             exclude_file_types=None,
         )
 
+    from .governance import egress
+
+    hides = egress.hidden_parents(vault_root)
     eligibility_by_emitted_path: dict[str, bool] = {}
     eligible: set[str] = set()
     for rel_path in candidate_parent_paths:
@@ -6923,8 +6976,10 @@ def _indexed_eligible_filter_paths(
         # scene-frame child whose match is emitted as its parent video.
         if page is None or not _indexable(page):
             continue
+        parent = page.emitted_parent
         emitted = (
-            _resolve_page(vault_root, page.emitted_parent, pending) if page.emitted_parent else None
+            _resolve_page(vault_root, parent, pending)
+            if parent and not (hides is not None and hides(parent)) else None
         ) or page
         if page.part_of and emitted is page:
             # A part is its Source's text, never a memory of its own.
@@ -7768,6 +7823,11 @@ class _KeywordRecall:
         keep = self.release()
         return keep is None or keep(rel_path)
 
+    def parent_of(self, page: ParsedPage) -> str | None:
+        """The parent that `page` is emitted under. One that the caller may not see counts as absent."""
+        parent = page.emitted_parent
+        return parent if parent and self.visible(parent) else None
+
 
 class _KeywordReader:
     """One keyword search's canonical page reads, and the hit that a selected group gives."""
@@ -8039,12 +8099,10 @@ def _bm25_groups(
             judged.add(path)
             if not recall.visible(path) or (source := reader.page(path)) is None:
                 continue
-            if source.emitted_parent and not recall.visible(source.emitted_parent):
-                continue
             seen += 1
             if path.rsplit("/", 1)[-1].lower() in _NAVIGATION_BASENAMES:
                 continue
-            parent = reader.page(source.emitted_parent) if source.emitted_parent else None
+            parent = reader.page(shown) if (shown := recall.parent_of(source)) else None
             if source.part_of and (parent is None or not _listed_part(reader.vault_root, source)):
                 # A part is its Source's text, never a memory of its own; a leftover is no text of it.
                 continue
@@ -8065,6 +8123,7 @@ def _find_managed_keyword(
 ) -> list[Hit]:
     """Fix emitted groups in SQL, then verify only the selected canonical evidence."""
     from . import lexstore
+    from .governance import egress
 
     vault_root, query_norm = reader.vault_root, reader.query_norm
     allowed_paths = eligible_paths if eligible_paths is not None else admitted_paths
@@ -8076,7 +8135,7 @@ def _find_managed_keyword(
             # These keys transport held parser facts, not caller-configured vocabulary.
             pending_rows.append({
                 "path": path,
-                "parent": page.emitted_parent if page is not None else None,
+                "parent": recall.parent_of(page) if page is not None else None,
                 "updated": page.updated if page is not None else None,
                 "hash": page.snapshot_hash if page is not None else None,
                 "media_file": page.media_file if page is not None else None,
@@ -8097,7 +8156,7 @@ def _find_managed_keyword(
     def ranked_groups(depth: int) -> list[KeywordGroup]:
         result = lexstore.search_keyword_groups_result(
             vault_root, query_norm, scope=scope, freshness=freshness_key, limit=depth,
-            allowed_paths=allowed_paths, pending_rows=pending_rows,
+            allowed_paths=allowed_paths, pending_rows=pending_rows, hides_parent=egress.hidden_parents(vault_root),
         )
         if not result.readiness.complete:
             _raise_catalog_outcome(result.readiness, "keyword")
@@ -8273,9 +8332,10 @@ def _find_keyword(
         part_match: dict[str, object] | None = None
         child: ParsedPage | None = None  # the page that lends its text and frame to its parent's hit
         if page.emitted_parent:
-            parent_page = _resolve_page(vault_root, page.emitted_parent, pending)
-            if page_memo is not None:
-                page_memo[page.emitted_parent] = parent_page
+            shown = recall.parent_of(page)
+            parent_page = _resolve_page(vault_root, shown, pending) if shown else None
+            if page_memo is not None and shown:
+                page_memo[shown] = parent_page
             if page.part_of and (parent_page is None or not _listed_part(vault_root, page)):
                 # A part is its Source's text, never a memory of its own; a leftover is no text of it.
                 continue
@@ -8529,6 +8589,7 @@ def _find_semantic(
             query_vector_provider=query_vector_provider,
             prepared_queries=prepared_queries,
             shadow=(pending.shadow if pending is not None and not pending.empty else None),
+            waiting=(pending.waiting if pending is not None else frozenset()),
         )
     except lexstore.CatalogUnavailable as error:
         # `collect_candidates` lets only its ranking query's refusal out, so a deadline stop names that lane.

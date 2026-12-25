@@ -89,7 +89,7 @@ An import from a personal server stages a folder with `upload_files` and the lan
 this block, the lane `import` that you asked for and the archive's name.
 
 An import into Evermatter Cloud runs this pinned command on the person's machine. Replace the folder with theirs:
-`uvx evermatter@0.261.0 cloud import <folder>`.
+`uvx evermatter@0.261.1 cloud import <folder>`.
 
 ## The block
 

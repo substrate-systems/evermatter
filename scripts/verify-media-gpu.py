@@ -165,8 +165,9 @@ def _asr_probe() -> int:
     """Hidden child: imports native ASR only after parent-owned loader setup."""
     from faster_whisper import WhisperModel
 
-    from evermatter import asr_runtime
+    from evermatter import asr_runtime, model_cache
 
+    model_cache.require_hub_name("tiny")
     selection = asr_runtime.select_asr_runtime()
     if selection.device != "cuda":
         raise RuntimeError("GPU verification requires CUDA admission; bounded CPU fallback is not a pass")

@@ -7,6 +7,9 @@ import os
 import sys
 from pathlib import Path
 
+if os.name == "nt":  # program lookup leaves out the working directory
+    os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
+
 
 # Release boundary: this file runs only under interpreters older than the stop protocol, which have no evermatter package; the D5 removal review flips it.
 def placement() -> tuple[str, str, str]:
@@ -27,6 +30,16 @@ def _hand_settings_to_the_release_prefix() -> None:
         os.environ["EXOMEM_" + name[len("EVERMATTER_") :]] = os.environ.pop(name)
 
 
+def _read_settings_like_the_worker() -> None:
+    # The worker is an HTTP server, so this proof reads the file the worker will read. A release without the module
+    # always reads it.
+    try:
+        from exomem import folder_settings
+    except ImportError:
+        return
+    folder_settings.serve_http()
+
+
 def require_placement(expected: tuple[str, str, str]) -> None:
     if placement() != expected:
         raise ValueError("legacy worker uses a different vault or state directory")
@@ -41,6 +54,7 @@ def main(argv: list[str]) -> int:
 
         from exomem import cloud_cell
 
+        _read_settings_like_the_worker()
         inherited = placement()
         if not cloud_cell.cloud_mode_enabled():
             path = working_directory_dotenv()

@@ -41,6 +41,7 @@ _EDITIONS = {
     "openai": ("openai", False, True),
     "codex-hooks": ("codex", True, True),
     "antigravity": ("antigravity", True, True),
+    "antigravity-server": ("antigravity", True, True),
     "grok": ("grok", True, True),
 }
 # Codex reads a marketplace from `.agents/plugins/marketplace.json` in a repository. The root file lists the
@@ -70,13 +71,18 @@ _HOOK_LEVEL_CHANGED = (
 )
 # A self-hosted server's own plugin keeps the resolution of a local install (`_write_hooks`).
 _HOOK_LEVEL_LOCAL = "Until then they use the level in this machine's Evermatter settings, or `balanced`. "
+_HOOK_LEVEL_ANTIGRAVITY = (
+    "While the plugin is connected to the Evermatter service of this machine, they also ask that service for the level "
+    "at each message you send. With any other server they ask nothing, and nothing of this machine's service reaches "
+    "the conversation. "
+)
 _HOOK_CADENCE = (
     "At `balanced` the capture check runs after a turn that lands work (a commit, push, merge, "
     "pull request or a file handed over). At `maximal` it runs after each substantial reply, "
     "within a short per-session cooldown, and a few typed turns are enough to ask for an "
     "episode record even when nothing landed."
 )
-# Antigravity and Grok Build give the hooks no transcript that they can read, so nothing shows a landing.
+# Grok Build gives the hooks no transcript that they can read, so nothing shows a landing.
 _HOOK_CADENCE_NO_TRANSCRIPT = (
     "Below `maximal`, and while they hold no level, the hooks ask for nothing: they cannot see a commit, a "
     "push or a file handed over, so saving rests on {saving}. At `maximal` the capture hook counts the "
@@ -429,21 +435,30 @@ def _write_hooks(
 
 
 # Antigravity and Grok Build run the tool-result hook after each Evermatter tool call and the capture hook when a
-# turn ends. Neither client's plugin hooks add text before a turn, and the continuation checkpoint has no event to
-# run on. The capture hook loads the checkpoint script as its state library and the retrieve script for its test of
-# typed text, so both ship beside it. Grok Build also runs the retrieve script on each prompt, to mark a typed turn.
-_NO_TEXT_HOOK_STEMS = ("tool-result", "capture-nudge", "retrieve-nudge", "continuation-checkpoint")  # nosemgrep: ep-word-set -- the file names of the hook scripts that these editions ship.
-_NO_TEXT_HOOK_ARGUMENTS = f"--activation-mode mcp {_ACCOUNT_LEVEL_FLAG}"
+# turn ends. Grok Build's prompt hook only records that a person typed the turn, because it cannot add text.
+# Antigravity adds what changed before a model call, beside its always-on rule. The capture hook loads the checkpoint
+# script as its state library and the retrieve script for its test of typed text, so both ship beside it.
+_NATIVE_HOOK_STEMS = ("tool-result", "capture-nudge", "retrieve-nudge", "continuation-checkpoint")  # nosemgrep: ep-word-set -- the file names of the hook scripts that these editions ship.
+_NATIVE_HOOK_ARGUMENTS = f"--activation-mode mcp {_ACCOUNT_LEVEL_FLAG}"
 
 
-def _write_antigravity_hooks(root: Path, target: Path, definition: dict) -> None:
+def _write_antigravity_hooks(root: Path, target: Path, definition: dict, *, self_hosted: bool) -> None:
     """The Antigravity `hooks.json` and the scripts it runs, under `scripts/`.
 
     Antigravity runs a plugin hook with the plugin folder as its working directory and
     documents relative paths there, not `${PLUGIN_ROOT}`. State lives under `~/.gemini`, which
-    `--client antigravity` selects.
+    `--client antigravity` selects. The start file runs each script from compiled code, which counts for the
+    message hook: the client runs it before every model call. It answers there, not at `SessionStart` too, because
+    that event fires right before the first of these calls and not when a conversation is resumed.
+
+    The level is what the plugin's own server told. Only a self-hosted plugin's message hook asks for the level and
+    the start context, and only while the plugin is connected to the service of this machine.
     """
-    _copy_hook_scripts(root, target / "scripts", _NO_TEXT_HOOK_STEMS)
+    from . import install_hook
+    from ._hooks import evermatter_retrieve_nudge as retrieve
+
+    stems = ("hook-start", "antigravity", *_NATIVE_HOOK_STEMS, *(("local-credentials",) if self_hosted else ()))
+    _copy_hook_scripts(root, target / "scripts", stems)
 
     server_tools = f"mcp_{definition['server_key']}_"
     # The client names a plugin's tools after the plugin and its server (seen on CLI 1.6.2), and the tools of a
@@ -451,18 +466,24 @@ def _write_antigravity_hooks(root: Path, target: Path, definition: dict) -> None
     own_tools = f"mcp_{definition['name']}_{definition['server_key']}_"
 
     def handler(stem: str) -> dict:
-        script = f"evermatter_{stem.replace('-', '_')}.py"
+        module = f"evermatter_{stem.replace('-', '_')}"
         tail = f" --level-tools {own_tools}" if stem == "tool-result" else ""
+        asks = self_hosted and stem == "antigravity"  # for the start context
         return {
             "type": "command",
-            "command": f"python3 ./scripts/{script} --client antigravity {_NO_TEXT_HOOK_ARGUMENTS}{tail}",
-            "timeout": 5,
+            "command": (
+                f"python3 ./scripts/evermatter_hook_start.py {module} --client antigravity {_NATIVE_HOOK_ARGUMENTS}{tail}"
+                + (" --self-hosted" if asks else "")
+            ),
+            "timeout": install_hook._entry_timeout(retrieve.SESSION_START_BUDGET_SECONDS) if asks else 5,
         }
 
     document = {
+        "evermatter-message": {"PreInvocation": [handler("antigravity")]},
         "evermatter-tool-result": {
             "PostToolUse": [
-                {"matcher": f"{server_tools}.*", "hooks": [handler("tool-result")]}
+                # The second name calls a tool that the client did not load eagerly, of any server.
+                {"matcher": f"{server_tools}.*|call_mcp_tool", "hooks": [handler("tool-result")]}
             ]
         },
         "evermatter-capture": {"Stop": [handler("capture-nudge")]},
@@ -474,7 +495,7 @@ def _write_grok_hooks(root: Path, target: Path, definition: dict) -> None:
     """The Grok Build `hooks/hooks.json` and the scripts it runs. Grok Build reads Claude's format,
     runs the command through a shell and exports `GROK_PLUGIN_ROOT` and `GROK_PLUGIN_DATA`."""
     hooks = target / "hooks"
-    _copy_hook_scripts(root, hooks, _NO_TEXT_HOOK_STEMS)
+    _copy_hook_scripts(root, hooks, _NATIVE_HOOK_STEMS)
     own_tools = f"{definition['server_key']}__"
 
     def handler(stem: str) -> dict:
@@ -484,7 +505,7 @@ def _write_grok_hooks(root: Path, target: Path, definition: dict) -> None:
             "type": "command",
             "command": (
                 f'python3 "$GROK_PLUGIN_ROOT/hooks/{script}" --client grok '
-                f"--hook-home-env GROK_PLUGIN_DATA {_NO_TEXT_HOOK_ARGUMENTS}{tail}"
+                f"--hook-home-env GROK_PLUGIN_DATA {_NATIVE_HOOK_ARGUMENTS}{tail}"
             ),
             "timeout": 5,
         }
@@ -518,16 +539,16 @@ def _antigravity_rule() -> str:
     return f"{retrieve.MCP_ACTIVATION_RULE} {_ANTIGRAVITY_OWN_RULES_FIRST}\n"
 
 
-def _antigravity_mcp_config(definition: dict) -> bytes:
-    """The Cloud server with every tool eager: a hook matcher sees an eager tool as `mcp_<server>_<tool>`,
-    while a lazy tool runs through one generic call that no Evermatter matcher names."""
+def _antigravity_mcp_config(definition: dict, resource: str) -> bytes:
+    """The Cloud server with every tool eager, so that the assistant holds the tools that the rule names from the
+    first call on. The hooks read a tool that the client loaded on demand as well."""
     from .cloud_plugin_tools import tool_names
 
     return _json_bytes(
         {
             "mcpServers": {
                 definition["server_key"]: {
-                    "serverUrl": definition["resource"],
+                    "serverUrl": resource,
                     "tools": {name: {"eager": True} for name in tool_names()},
                 }
             }
@@ -535,13 +556,13 @@ def _antigravity_mcp_config(definition: dict) -> bytes:
     )
 
 
-def _antigravity_manifest(definition: dict, identity: dict, display_name: str) -> dict:
+def _antigravity_manifest(definition: dict, version: str, display_name: str) -> dict:
     """The `plugin.json` of the Antigravity edition. Its schema admits no other field."""
     return {
         "$schema": _ANTIGRAVITY_SCHEMA,
         "name": definition["name"],
         "displayName": display_name,
-        "version": identity["version"],
+        "version": version,
         "description": f"{definition['one_liner']} {_ANTIGRAVITY_DESCRIPTION_TAIL}",
         "logo": "assets/icon.png",
         "suggestedPrompts": definition["default_prompts"][:3],
@@ -662,6 +683,12 @@ def _validate_antigravity_skill_bodies(skills: Path) -> None:
             )
 
 
+def write_antigravity_skills(skills: Path, release: str | None, *, shared_references: bool = False) -> None:
+    _write_skills(skills, release, shared_references=shared_references)
+    _fit_antigravity_core_skill(skills / workflow_skills.CORE_SKILL_NAME / "SKILL.md")
+    _validate_antigravity_skill_bodies(skills)
+
+
 def _build_gemini_edition(definition: dict, version: str, target: Path) -> None:
     """Write the Gemini CLI extension archive's contents: the Cloud server and every skill."""
     target.mkdir()
@@ -746,15 +773,11 @@ def build_packages(
         # A server adds the skills of its own install when it serves the packaged edition. With the skills in that
         # committed archive, any two branches that edit a skill would conflict on it.
         if not packaged:
-            _write_skills(
-                target / "skills", release, shared_references=bool(identity_override.get("shared_references"))
-            )
+            write = write_antigravity_skills if provider == "antigravity" else _write_skills
+            write(target / "skills", release, shared_references=bool(identity_override.get("shared_references")))
             _validate_skill_descriptions(target / "skills")
             if directory:
                 directory_edition.shape_skills(target / "skills", workflow_skills.CORE_SKILL_NAME)
-            if provider == "antigravity":
-                _fit_antigravity_core_skill(target / "skills" / workflow_skills.CORE_SKILL_NAME / "SKILL.md")
-                _validate_antigravity_skill_bodies(target / "skills")
         # The Claude format holds one copy of the icon, at `.claude-plugin/icon.png`, where the
         # Claude directory reads it; a second copy in `assets/` is what its review reported. Grok Build
         # reads that format too.
@@ -817,6 +840,11 @@ def build_packages(
                 "OAuth selects the account. This package reaches Evermatter only through that admitted MCP "
                 "connection. "
                 if directory
+                else "This package reaches your own Evermatter server through the connection that the command wrote "
+                "and, for a file that is saved, through an upload that the connection opens. When a conversation "
+                "starts, the message hook asks the Evermatter service on this machine for the session context and "
+                "the profile, with the key that the service keeps there. "
+                if packaged and provider == "antigravity"
                 else "OAuth selects the account. This package reaches Evermatter through that admitted MCP "
                 "connection and, for a file that is saved, through an upload that the connection opens. "
                 if bundles_server
@@ -873,7 +901,7 @@ def build_packages(
         (target / "README.md").write_text(readme, encoding="utf-8", newline="\n")
         if hooked:
             if provider == "antigravity":
-                _write_antigravity_hooks(root, target, definition)
+                _write_antigravity_hooks(root, target, definition, self_hosted=packaged)
             elif provider == _GROK_EDITION:
                 _write_grok_hooks(root, target, definition)
             else:
@@ -892,6 +920,7 @@ def build_packages(
                 if provider == "antigravity":
                     stream.write(
                         "\n## Antigravity rule and hooks\n\n"
+                        "The hooks were tested on Antigravity CLI 1.6.3. They have not been tested in the App. "
                         "Antigravity CLI 1.5.22 or App 2.38 sends the root conversation key that the "
                         "hooks need. On an older client the hooks do nothing. For an older client, "
                         "create `~/.gemini/config/rules/evermatter.md` with `trigger: always_on` in "
@@ -904,23 +933,38 @@ def build_packages(
                         "recalls only when you ask. Your own Antigravity rules, skills and settings come before "
                         "the rule and before any Evermatter reply. A subagent may load the rule too, and disabling "
                         "the plugin removes it.\n\n"
-                        "A tool-result hook reads each Evermatter tool result, a subagent's "
-                        "included, to learn your saved level and to see which saves landed. A Stop "
-                        "hook acts only in the root conversation, and only when a turn ends with no "
-                        "tool call while the agent is idle: a cancelled turn, an error, a call limit "
-                        "and a subagent's stop record nothing and ask for nothing. Both hooks keep "
-                        "bounded state in `~/.gemini/evermatter-hooks`, keyed on the root "
+                        "A message hook runs before each call of the model. It adds text only in the root "
+                        "conversation, and only what is new there: the level, once it is known and when it "
+                        "changes, and a reminder that waited for your next message. "
+                        + (
+                            "When a conversation starts and the plugin is connected to the Evermatter service of this "
+                            "machine, it also adds the session context and your whole profile. "
+                            if packaged
+                            else ""
+                        )
+                        + "A tool-result hook reads each "
+                        "Evermatter tool result, a subagent's included, to learn your saved level and to see which "
+                        "saves landed. A Stop hook acts only when a turn of the root conversation ends with no "
+                        "tool call: a cancelled turn, an error, a call limit and a subagent's stop record nothing "
+                        "and ask for nothing. It reads what Antigravity's own log of the conversation gained, and "
+                        "from `balanced` on it also names files that a subagent wrote and nothing proves kept. A command "
+                        "in the background does not silence it. The hooks keep bounded state in "
+                        "`~/.gemini/evermatter-hooks`, in a folder for each connection, keyed on the root "
                         "conversation. Hook logs contain metadata only. The commands call `python3` "
                         "with a relative path, so use macOS, Linux or WSL. Evermatter's tools load "
                         "eagerly, which puts their definitions into every request.\n\n"
                         + _HOOK_LEVEL
-                        + _HOOK_CADENCE_NO_TRANSCRIPT.format(
-                            saving="the rule, the Evermatter skill and the server's instructions"
-                        )
-                        + "That ask is the only one on Antigravity, because its Stop hook does not get the "
-                        "assistant's reply. A message from the client itself, such as a task notification, "
-                        "does not count as a turn. A scheduled prompt can count, because Antigravity gives the "
-                        "hook only its text."
+                        + "Until the first such reply they hold no level and ask for no save. "
+                        + (_HOOK_LEVEL_ANTIGRAVITY if packaged else "")
+                        + "At `off` they add the level and nothing else. "
+                        + _HOOK_CADENCE
+                        + " A message from the client itself, such as a task notification, does not count as a typed "
+                        "turn. A scheduled prompt can count, because Antigravity gives the hook only its text.\n\n"
+                        "When Antigravity shortens a long conversation, the text that the hooks added is gone. They add "
+                        "it again before the second model call that follows, because no hook runs before the first. "
+                        "The rule stays in force the whole time.\n\n"
+                        "In a scripted run (`agy -p`) a reminder leads to a second answer, and both are printed. "
+                        "Set `EVERMATTER_CAPTURE_NUDGE_DISABLE=1` for the script to turn the reminders off."
                         + "\n\n## Updating\n\n"
                         + _numbered(identity_override["update_steps"], identity["version"])
                     )
@@ -1026,9 +1070,10 @@ def build_packages(
             )
         elif provider == "antigravity":
             (target / "plugin.json").write_bytes(
-                _json_bytes(_antigravity_manifest(definition, identity, display_name))
+                _json_bytes(_antigravity_manifest(definition, release or identity["version"], display_name))
             )
-            (target / "mcp_config.json").write_bytes(_antigravity_mcp_config(definition))
+            resource = identity_override.get("resource", definition["resource"])
+            (target / "mcp_config.json").write_bytes(_antigravity_mcp_config(definition, resource))
             rules = target / "rules"
             rules.mkdir()
             # No front matter: Antigravity loads `rules/AGENTS.md` as an always-on plugin rule. A named

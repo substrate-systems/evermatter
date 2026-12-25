@@ -378,12 +378,17 @@ class Catalogue:
         The whole ranking is walked until enough resolve, so a name the caller cannot read never displaces one
         it can: the candidates are those the caller would get if only its own relations existed.
         """
+        from ..governance import egress
+
         found: list[str] = []
         if not wanted or not self.admitted:
             return found
         names = [*self._title_index().names, *(f"ref:{cid}" for cid in self.admitted)]
         pool = [*names, *(f"{name}:text" for name in names)]
+        by_view = egress.stored_values_by_view(self._root)
         for name in difflib.get_close_matches(wanted, pool, n=len(pool), cutoff=0.6):
+            if by_view is not None and by_view([name]) != [name]:
+                continue  # The ranking read the stored title, so naming it would confirm the letters in `wanted`.
             resolved = None if name in found else self.resolve(name)
             if resolved is None:
                 continue
@@ -790,7 +795,9 @@ def run(writer, raw, *, production: bool, paged: bool = False) -> dict:
     inherited = runtime.current_deadline() if isinstance(writer.handle, store_connection.SnapshotHandle) else None
     deadline = inherited or Deadline(limits.timeout_ms)
     link_text = LinkText(writer.root)
-    cache = sql_copy.CopyCache(writer.handle.path)
+    from ..governance import egress
+
+    cache = sql_copy.CopyCache(writer.handle.path, by_view=egress.stored_values_by_view(writer.root) is not None)
     found = None
     phase = _RESOLVING if request.describe is None else (
         _DESCRIBING if request.describe.get("relation") is not None else _LISTING)

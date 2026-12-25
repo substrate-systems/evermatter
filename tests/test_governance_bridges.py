@@ -153,7 +153,7 @@ def _external(audience: str = "external") -> RequestPrincipal:
 
 
 def _bridge_source_text(
-    *, marker: str = "RESTRICTED-SENTINEL", title: str = "Private source title"
+    *, marker: str = "RESTRICTED-SENTINEL", title: str = "Private source title", frontmatter: str = ""
 ) -> str:
     return (
         "---\n"
@@ -166,6 +166,7 @@ def _bridge_source_text(
         "updated: 2026-07-28\n"
         "sources: []\n"
         "tags: [private]\n"
+        f"{frontmatter}"
         "---\n\n"
         f"# {title}\n\n"
         f"{marker}\n"
@@ -219,6 +220,7 @@ def _write_bridge_fixture(
     approval: bool,
     review: str = "2026-12-01",
     source_title: str = "Private source title",
+    source_frontmatter: str = "",
     source_ceiling: int = 0,
     source_rule_extra: str = "",
     bridge_path: str = BRIDGE_PATH,
@@ -234,7 +236,7 @@ def _write_bridge_fixture(
     bridge = vault / bridge_path
     source.parent.mkdir(parents=True, exist_ok=True)
     bridge.parent.mkdir(parents=True, exist_ok=True)
-    source.write_text(_bridge_source_text(title=source_title), encoding="utf-8")
+    source.write_text(_bridge_source_text(title=source_title, frontmatter=source_frontmatter), encoding="utf-8")
     bridge.write_text(
         _bridge_text(
             review=review,
@@ -622,6 +624,31 @@ def test_exact_approved_unchanged_bridge_releases_but_source_stays_withheld(
 
     assert "unlimited evening capacity" in page["body"]
     assert BRIDGE_PATH in [hit.get("path") for hit in hits]
+
+
+def test_a_bridge_ends_when_the_video_of_its_scene_is_excluded_as_when_it_is_gone(vault: Path) -> None:
+    video = "Knowledge Base/Notes/Research/Health/talk.mp4"
+    (vault / video).parent.mkdir(parents=True, exist_ok=True)
+    (vault / f"{video}.md").write_text("---\ntype: source\nmedia_type: video\n---\n# Talk\n", encoding="utf-8")
+    _write_bridge_fixture(
+        vault, approval=True, source_path=f"{video}.frames/scene-0001.jpg.md", source_frontmatter=f"parent_media: {video}\n",
+    )
+
+    def asked() -> str:
+        with request_scope(_external()):
+            try:
+                return commands.op_get(vault, path=BRIDGE_PATH)["body"]
+            except ValueError as error:
+                return str(error)
+
+    assert "unlimited evening capacity" in asked()
+    rules = vault / "Knowledge Base/_access.yaml"
+    rules.write_text("excluded:\n  - Notes/Research/Health/talk.mp4.md\n", encoding="utf-8")
+    excluded = asked()
+    rules.unlink()
+    assert "unlimited evening capacity" in asked()
+    (vault / f"{video}.md").unlink()
+    assert excluded == asked() and excluded.startswith("NOT_FOUND")
 
 
 @pytest.mark.parametrize("bridge_suffix", ["", "<!-- exomem-origin:v2 PRIVATE-ATTRIBUTION -->"])

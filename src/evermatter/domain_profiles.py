@@ -11,16 +11,19 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 import os
+import re
 import threading
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 from . import (
+    access,
     activation,
     activation_conventions,
     context_catalogue,
@@ -34,9 +37,12 @@ from . import (
     skills_context,
     source_taxonomy,
     vocabulary_resolution,
+    vocabulary_topics,
     working_set,
 )
 from .governance import egress, principal
+
+log = logging.getLogger(__name__)
 
 # A resource bound, not vault vocabulary. The character bounds are the vault's `budgets` in its conventions.
 CACHE_SIZE = 128
@@ -177,15 +183,17 @@ class ProfilePage:
     domain: str
 
 
-def profile_pages(root: Path, caller: Any, catalogue: Any, taxonomy: source_taxonomy.SourceTaxonomy) -> list[ProfilePage]:
+def profile_pages(
+    root: Path, caller: Any, catalogue: Any, taxonomy: source_taxonomy.SourceTaxonomy, *, with_pending: bool = False,
+) -> list[ProfilePage]:
     """The caller's profile pages whose topics resolve to one registered domain, in path order.
 
     A page that names two domains, or one the registry does not resolve, supplies nothing here: it is neither a
-    domain's profile nor the global one.
+    domain's profile nor the global one. A page whose entry may be behind the vault is left out unless `with_pending`.
     """
     if not caller.domains_admitted:
         return []
-    pending = set(catalogue.pending())
+    pending = set() if with_pending else set(catalogue.pending())
     pages = []
     for entry in catalogue.entries_by_id(catalogue.profile_ids()):
         request_budget.checkpoint()
@@ -316,6 +324,56 @@ def read(
     )
 
 
+class _Reader:
+    """How one compile reads its profile pages: which it accepts, and what their lines' categories mean."""
+
+    def __init__(
+        self, root: Path, caller: Any, catalogue: Any, taxonomy: source_taxonomy.SourceTaxonomy,
+        domain_by_path: Mapping[str, str],
+    ) -> None:
+        self._root, self._caller, self._catalogue = root, caller, catalogue
+        self._taxonomy, self._domain_by_path = taxonomy, domain_by_path
+        self._note_basis = note_types.Basis(root)
+        self._scopes: dict[str, tuple[str | None, tuple[str, ...], str | None]] = {}
+        self._registries: dict[str | None, semantic_language_registry.SemanticLanguageRegistry] = {
+            None: semantic_language_registry.core_registry(),
+        }
+        self._visible: frozenset[str] | None = None
+
+    def accepts(self, page: Any) -> bool:
+        # A missing binding permits shipped meanings only. Never fall back to another overlay.
+        instance = page.definitions.instance_id if page.definitions is not None and not page.definitions_unavailable else None
+        self._scopes[page.path] = instance, page.projects, page.page_type
+        # The catalogue may be a fold behind the page: decide again from the page's own bytes.
+        scope = vocabulary_resolution.profile_scope(self._taxonomy, page.frontmatter.get("topics"))
+        return (
+            self._note_basis.selects(activation.normalized_page_type(page.page_type), note_types.profile)
+            and scope.kind == vocabulary_resolution.SCOPE_DOMAIN and scope.domain == self._domain_by_path[page.path]
+        )
+
+    def meanings(self, entry: dict, items: Sequence[working_set.LaneItem]) -> list[tuple[str, dict[str, Any]]]:
+        registries = self._registries
+        by_ref = {item.ref: self._scopes[item.path] for item in items}
+        result = []
+        for line in entry["lines"]:
+            scope, projects, page_type = by_ref[line["ref"]]
+            if scope not in registries:
+                registries[scope] = semantic_language_registry.load_admitted(self._root, scope) or registries[None]
+            registry = semantic_language_registry.for_attached_projects(registries[scope], projects)
+            for key in dict.fromkeys(line.get("categories") or ()):
+                resolution = registry.resolve_category(key, page_type=page_type)
+                # Out-of-scope labels survive parsing with a warning. Their meaning does not apply here.
+                definition = resolution.definition if not resolution.findings else None
+                text = (definition.teach or definition.description) if definition else ""
+                meaning = {"category": key, "definition": text}
+                if definition and definition.skill:
+                    if self._visible is None:
+                        self._visible = skills_context.skill_names(self._root, self._caller, self._catalogue) or frozenset()
+                    meaning.update(semantic_language_registry.served_skill(definition.skill, self._visible))
+                result.append((line["ref"], meaning))
+        return result
+
+
 def compile_block(
     root: Path, caller: Any, *, turn: str = "", turn_vector: Any = None,
     catalogue: Any = None, known_generations: Mapping[str, str] | None = None, today: date | None = None,
@@ -371,51 +429,11 @@ def compile_block(
         if domain in by_domain and domain not in inherited_order
     ]
     domain_by_path = {page.path: domain for domain in (*order, *cut) for page in by_domain[domain]}
-    note_basis = note_types.Basis(root)
-    scopes: dict[str, tuple[str | None, tuple[str, ...], str | None]] = {}
-
-    def accepts(page: Any) -> bool:
-        # A missing binding permits shipped meanings only. Never fall back to another overlay.
-        instance = page.definitions.instance_id if page.definitions is not None and not page.definitions_unavailable else None
-        scopes[page.path] = instance, page.projects, page.page_type
-        # The catalogue may be a fold behind the page: decide again from the page's own bytes.
-        scope = vocabulary_resolution.profile_scope(taxonomy, page.frontmatter.get("topics"))
-        return (
-            note_basis.selects(activation.normalized_page_type(page.page_type), note_types.profile)
-            and scope.kind == vocabulary_resolution.SCOPE_DOMAIN and scope.domain == domain_by_path[page.path]
-        )
-
-    admitted, status_basis = session_units.admit(root, caller, domain_by_path, accepts, release_groups=domain_by_path)
+    reader = _Reader(root, caller, catalogue, taxonomy, domain_by_path)
+    admitted, status_basis = session_units.admit(root, caller, domain_by_path, reader.accepts, release_groups=domain_by_path)
     admitted_by_domain: dict[str, list[working_set.LaneItem]] = {}
     for item in admitted:
         admitted_by_domain.setdefault(domain_by_path[item.path], []).append(item)
-    registries: dict[str | None, semantic_language_registry.SemanticLanguageRegistry] = {
-        None: semantic_language_registry.core_registry(),
-    }
-    visible: frozenset[str] | None = None
-
-    def meanings_for(entry: dict, items: Sequence[working_set.LaneItem]) -> list[tuple[str, dict[str, Any]]]:
-        nonlocal visible
-        by_ref = {item.ref: scopes[item.path] for item in items}
-        result = []
-        for line in entry["lines"]:
-            scope, projects, page_type = by_ref[line["ref"]]
-            if scope not in registries:
-                registries[scope] = semantic_language_registry.load_admitted(root, scope) or registries[None]
-            registry = semantic_language_registry.for_attached_projects(registries[scope], projects)
-            for key in dict.fromkeys(line.get("categories") or ()):
-                resolution = registry.resolve_category(key, page_type=page_type)
-                # Out-of-scope labels survive parsing with a warning. Their meaning does not apply here.
-                definition = resolution.definition if not resolution.findings else None
-                text = (definition.teach or definition.description) if definition else ""
-                meaning = {"category": key, "definition": text}
-                if definition and definition.skill:
-                    if visible is None:
-                        visible = skills_context.skill_names(root, caller, catalogue) or frozenset()
-                    meaning.update(semantic_language_registry.served_skill(definition.skill, visible))
-                result.append((line["ref"], meaning))
-        return result
-
     meanings: list[tuple[str, dict[str, Any]]] = []
     block = _empty(selection=reading.evidence)
     pinned: list[dict[str, Any]] = []
@@ -436,7 +454,7 @@ def compile_block(
             block["omitted"].append(unfit)
             pinned.extend(units)
             continue
-        offered = meanings_for(entry, admitted_by_domain[domain])
+        offered = reader.meanings(entry, admitted_by_domain[domain])
         # A registry edit can change the reading without changing the profile's Markdown.
         entry["generation"] = _digest([entry["generation"], offered])
         if entry["generation"] == known.get(domain):
@@ -476,6 +494,340 @@ def compile_block(
     _attribute(block, subjects, frozenset((*reading.subjects, *(domain for domain in reading.cut_subjects if domain in cut))))
     _pin(root, caller, block, pinned, requires_full_source=order != inherited_order and block["state"] == "ready")
     return block
+
+
+#: The most characters of printed lines that one session profile holds, counted without their references.
+SESSION_PROFILE_MAX_CHARS = 8000
+#: The `state` values of a session profile.
+SESSION_READY, SESSION_NONE, SESSION_UNAVAILABLE, SESSION_OFF = "ready", "none", "unavailable", "off"
+ROLE_PRODUCT, ROLE_PARENT = "product", "parent"
+#: What each reply without a profile says. Neither text gives a reason: a hidden page could be one.
+SESSION_ABOUT = {
+    SESSION_NONE: "No profile was found for this folder's work.",
+    SESSION_UNAVAILABLE: "The profile for this folder's work could not be read.",
+    SESSION_OFF: "Profiles are switched off.",
+}
+
+
+def session_reply(state: str) -> dict[str, Any]:
+    """A session profile reply that serves no profile."""
+    return {"state": state, "profiles": [], "about": SESSION_ABOUT[state]}
+
+
+@dataclass(frozen=True, slots=True)
+class SessionProfile:
+    """A compiled session profile, with what its release is decided on again before the reply leaves."""
+
+    reply: dict[str, Any]
+    #: The unit shape each served line was admitted as.
+    units: tuple[dict[str, Any], ...] = ()
+    #: Every page that the reply names.
+    paths: tuple[str, ...] = ()
+    #: Whether the counts were read with unrestricted source access, so that a caller who lost it may not have them.
+    full_source: bool = False
+
+
+def _printed_chars(label: str, line: Mapping[str, Any]) -> int:
+    return len(item_line(label, {key: value for key, value in line.items() if key != "ref"}))
+
+
+def compile_session_profile(
+    root: Path, caller: Any, *, repository: str | None = None, workspace: str | None = None,
+    repositories: Sequence[str] = (), today: date | None = None,
+) -> SessionProfile:
+    """The whole profile of the request's working subjects and their parent domains, read without a turn.
+
+    The first bound product comes first and is the only one that `SESSION_PROFILE_MAX_CHARS` can cut: its lines go in
+    page order and the first that does not fit ends it. A further product, then a parent, is whole when it still fits
+    and otherwise named with its pages. A failure is `unavailable`, never `none`.
+    """
+    conventions = activation_conventions.load_conventions(root).conventions
+    # A missing limit reads as 0, as it does in `read`: a broken install serves nothing.
+    limits = ("domain_profile_max_chars", "profiles_max_chars", "profile_subject_domains_max")
+    if not enabled() or any((conventions.budget(limit) or 0) <= 0 for limit in limits):
+        return SessionProfile(session_reply(SESSION_OFF))
+    unread = SessionProfile(session_reply(SESSION_UNAVAILABLE))
+    subjects, registry_readable = vocabulary_topics.read_working_subjects(
+        root, repository=repository, workspace=workspace, repositories=repositories,
+    )
+    if not registry_readable:
+        return unread
+    request_budget.checkpoint()
+    state, catalogue, unlisted = context_catalogue.ensure_unlisted(
+        root, visible=None if caller.visible is None else egress.page_filter_over(root, caller.visible),
+        registry_visible=caller.projects_admitted,
+        # The stored rows are served as they stand: the pages are read from the vault below, and no session start
+        # waits for a fold.
+        fold=context_catalogue.FOLD_DEFER,
+    )
+    if catalogue is None:
+        return unread
+    try:
+        if state != context_catalogue.READY or not catalogue.readable():
+            return unread
+        return _session_profile(root, caller, catalogue, subjects, unlisted, today or date.today())
+    finally:
+        catalogue.close()
+
+
+def session_pages(root: Path, caller: Any) -> Callable[[str], bool]:
+    """Whether a path is a page for this caller: what it may see, outside the `excluded` folders.
+
+    No caller, the owner too, has a page in such a folder, although the catalogue may still hold its entry.
+    """
+    return access.outside_excluded(root, caller.sees) or caller.sees
+
+
+def _session_profile(
+    root: Path, caller: Any, catalogue: Any, subjects: Sequence[Any], unlisted: bool, today: date,
+) -> SessionProfile:
+    taxonomy = source_taxonomy.load_taxonomy(root)
+    # A caller that may not read the domain registry is not told about its state.
+    if caller.domains_admitted and not taxonomy.readable:
+        return SessionProfile(session_reply(SESSION_UNAVAILABLE))
+    pending = set(catalogue.pending())
+    by_domain: dict[str, list[ProfilePage]] = {}
+    shown = session_pages(root, caller)
+    for page in profile_pages(root, caller, catalogue, taxonomy, with_pending=True):
+        if shown(page.path):
+            by_domain.setdefault(page.domain, []).append(page)
+    waiting = {domain for domain, pages in by_domain.items() if any(page.path in pending for page in pages)}
+    topics = dict.fromkeys(topic for subject in subjects for topic in subject.topics)
+    products = [d for d in vocabulary_resolution.resolve_topics(taxonomy, tuple(topics)).resolved if d in by_domain]
+    parents = [d for d in _with_ancestors(taxonomy, products) if d in by_domain and d not in products]
+    readable = [domain for domain in (*products, *parents) if domain not in waiting]
+    read_domains = _SessionDomains(root, caller, catalogue, taxonomy, {domain: by_domain[domain] for domain in readable}, today)
+
+    first: str | None = None
+    served: list[dict[str, Any]] = []
+    units: list[dict[str, Any]] = []
+    paths: list[str] = []
+    meanings: list[dict[str, Any]] = []
+    room = SESSION_PROFILE_MAX_CHARS
+
+    def add(domain: str, role: str) -> None:
+        nonlocal room
+        profile = None if domain in waiting else read_domains.of(domain)
+        label = _label(taxonomy, domain)
+        whole = profile is not None and sum(_printed_chars(label, line) for line, _item in profile.lines) <= room
+        entry: dict[str, Any] = {"domain": domain, "label": label, "role": role}
+        if profile is None or not (whole or domain == first):
+            pages = by_domain[domain]
+            entry.update(pages=[page.ref for page in pages], lines=[], live=None, omitted=None, unreadable=None)
+            paths.extend(page.path for page in pages)
+            served.append(entry)
+            return
+        kept: list[dict[str, Any]] = []
+        for line, item in profile.lines:
+            cost = _printed_chars(label, line)
+            if cost > room:
+                break  # the first line that does not fit ends the profile, so what is missing is its end
+            room -= cost
+            kept.append(line)
+            units.append(working_set._served_unit(item))  # noqa: SLF001 - the shape admission decided
+        entry.update(
+            pages=[page.ref for page in profile.pages], lines=kept, live=len(profile.lines),
+            omitted=len(profile.lines) - len(kept), unreadable=profile.unreadable,
+        )
+        paths.extend(page.path for page in profile.pages)
+        meanings.extend(
+            meaning for _ref, meaning in read_domains.reader.meanings(entry, [item for _line, item in profile.lines])
+        )
+        served.append(entry)
+
+    for domain in products:
+        request_budget.checkpoint()
+        if domain in waiting or read_domains.failed(domain):
+            if first is None:
+                return SessionProfile(session_reply(SESSION_UNAVAILABLE))
+        elif not read_domains.has(domain):
+            continue  # nothing here for this caller: the reply is that of a vault without the page
+        first = first or domain
+        add(domain, ROLE_PRODUCT)
+    if first is None:
+        unknown = _unknown_pages(root, caller, catalogue, pending, unlisted)
+        return SessionProfile(session_reply(SESSION_UNAVAILABLE if unknown else SESSION_NONE))
+    inherited = set(_with_ancestors(taxonomy, [entry["domain"] for entry in served]))
+    for domain in parents:
+        request_budget.checkpoint()
+        if domain in inherited and (domain in waiting or read_domains.failed(domain) or read_domains.has(domain)):
+            add(domain, ROLE_PARENT)
+    reply = {"state": SESSION_READY, "profiles": served, "about": _about(root, caller)}
+    if definitions := _define_once(meanings, room):
+        reply["category_definitions"] = definitions
+    return SessionProfile(reply, tuple(units), tuple(dict.fromkeys(paths)), read_domains.sees_all)
+
+
+def _label(taxonomy: source_taxonomy.SourceTaxonomy, domain: str) -> str:
+    definition = taxonomy.domains.get(domain)
+    return definition.label if definition is not None else source_taxonomy.derive_label(domain)
+
+
+def _unknown_pages(root: Path, caller: Any, catalogue: Any, pending: set[str], unlisted: bool) -> bool:
+    """Whether a page this caller may see is not folded yet, so that it could be the profile that was not found."""
+    if not caller.domains_admitted:
+        return False
+    behind = context_catalogue.unfolded(root, catalogue) if unlisted else pending
+    if behind is None:
+        return True  # the catalogue is behind by pages that nothing can name
+    return any(map(session_pages(root, caller), catalogue.paths_without_entry(behind)))
+
+
+def _define_once(meanings: Sequence[dict[str, Any]], room: int) -> list[dict[str, Any]]:
+    """Each category's definition, once, while it fits after the lines.
+
+    The text carries no references, so it cannot say which line a definition belongs to. A category that two pages
+    define differently is therefore left out: a bare key must never describe a different line.
+    """
+    readings: dict[str, list[dict[str, Any]]] = {}
+    for item in meanings:
+        found = readings.setdefault(item["category"], [])
+        if item not in found:
+            found.append(item)
+    definitions: list[dict[str, Any]] = []
+    used = len(DEFINITIONS_FRAME)
+    for found in readings.values():
+        if len(found) > 1 or not found[0]["definition"]:
+            continue
+        cost = len(definition_text(found[0])) + (len(DEFINITIONS_SEPARATOR) if definitions else 0)
+        if used + cost <= room:
+            definitions.append(found[0])
+            used += cost
+    return definitions
+
+
+#: A row of a page that starts something of its own. Any other row with text goes on with the list item above it.
+# nosemgrep: ep-regex-over-markup -- the start of one Markdown row, never HTML that is read or converted.
+_NEW_BLOCK = re.compile(r"\s*(?:[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$)|#{1,6}(?:\s|$)|[>|]|```|~~~|<!--|---|\*\*\*|___)")
+#: A row that says nothing of its own: a heading or a placeholder comment.
+# nosemgrep: ep-regex-over-markup -- one Markdown row that holds only a comment, never HTML that is read or converted.
+_HEADING = re.compile(r"\s*(?:#{1,6}(?:\s|$)|<!--.*-->\s*$)")
+
+
+def _indent(row: str) -> int:
+    row = row.expandtabs(4)
+    return len(row) - len(row.lstrip())
+
+
+def _goes_on(rows: Sequence[str], unit: Any, starts: Collection[int]) -> bool:
+    """Whether a line of one row has more text on the page: a wrapped row, or anything indented below its bullet that
+    is no line of its own, such as the exceptions in a nested list or a paragraph after a blank row."""
+    if unit.end_line < len(rows) and rows[unit.end_line].strip() and not _NEW_BLOCK.match(rows[unit.end_line]):
+        return True
+    margin, nested = _indent(rows[unit.line - 1]), None
+    for number, row in enumerate(rows[unit.end_line:], unit.end_line + 1):
+        if not row.strip():
+            continue
+        indent = _indent(row)
+        if indent <= margin:
+            return False
+        if number in starts:
+            nested = indent
+        elif nested is None or indent <= nested:  # deeper text belongs to the nested line, which counts it itself
+            return True
+    return False
+
+
+
+@dataclass(frozen=True, slots=True)
+class _DomainLines:
+    """One domain's live lines in page order, the pages that hold them and how many units could not be read."""
+
+    lines: tuple[tuple[dict[str, Any], working_set.LaneItem], ...]
+    pages: tuple[ProfilePage, ...]
+    #: None for a caller without unrestricted source access: the count could reveal a line withheld from it.
+    unreadable: int | None
+
+
+class _SessionDomains:
+    """The admitted lines of the domains that a session profile may serve, read in one admission."""
+
+    def __init__(
+        self, root: Path, caller: Any, catalogue: Any, taxonomy: source_taxonomy.SourceTaxonomy,
+        pages: Mapping[str, Sequence[ProfilePage]], today: date,
+    ) -> None:
+        self.sees_all = egress.unrestricted_source_access(root, purpose=caller.purpose)
+        self._root, self._caller, self._pages, self._today = root, caller, pages, today
+        self._domain_by_path = {page.path: domain for domain, found in pages.items() for page in found}
+        self.reader = _Reader(root, caller, catalogue, taxonomy, self._domain_by_path)
+        self._documents: dict[str, Any] = {}
+        self._read: dict[str, _DomainLines | None] = {}
+        try:
+            self._admit(tuple(pages))
+        except Exception:  # noqa: BLE001 - one page that cannot be read must not hide the others
+            log.warning("session profile pages could not be read together; reading each domain alone", exc_info=True)
+            for domain in pages:
+                try:
+                    self._admit((domain,))
+                except Exception:  # noqa: BLE001 - `failed` names it
+                    self._read[domain] = None
+
+    def _accepts(self, page: Any) -> bool:
+        accepted = self.reader.accepts(page)
+        if accepted:
+            self._documents[page.path] = page
+        return accepted
+
+    def _admit(self, domains: Sequence[str]) -> None:
+        paths = {path: domain for path, domain in self._domain_by_path.items() if domain in domains}
+        admitted, basis = session_units.admit(
+            self._root, self._caller, paths, self._accepts, release_groups=paths, text_of=session_units.authored_text,
+        )
+        by_domain: dict[str, list[working_set.LaneItem]] = {}
+        for item in admitted:
+            by_domain.setdefault(paths[item.path], []).append(item)
+        for domain in domains:
+            items = by_domain.get(domain, ())
+            live = [
+                (session_units.line_of(item, review_due), item)
+                for item, review_due in session_units.current(items, basis, today=self._today).items if item.text
+            ]
+            broken = {page.path: self._unreadable(page.path, items, basis) for page in self._pages[domain]} if self.sees_all else {}
+            holding = {item.path for _line, item in live} | {path for path, count in broken.items() if count}
+            self._read[domain] = _DomainLines(
+                tuple(live), tuple(page for page in self._pages[domain] if page.path in holding),
+                sum(broken.values()) if self.sees_all else None,
+            )
+
+    def _unreadable(self, path: str, items: Sequence[working_set.LaneItem], basis: lifecycle_statuses.Basis) -> int:
+        """The page's units that no line shows whole.
+
+        Those with a parser error, an empty text or no address of their own, and those that go on below their row:
+        the grammar reads one row, so the line lacks the rest. A page with text and no line counts as one.
+        """
+        page = self._documents.get(path)
+        if page is None or page.frontmatter.get("superseded_by"):
+            return 0
+        ordering = basis.ordering(page.status or "", path=path)
+        if ordering is None or ordering.historical:
+            return 0  # the page's lines stay out as a whole, the broken ones too
+        document = page.document
+        shown = sum(1 for item in items if item.path == path and item.text)
+        # A line that the parser refused gives an error and no unit.
+        refused = {
+            error.line for error in document.errors
+            if error.line is not None and not any(unit.line <= error.line <= unit.end_line for unit in document.units)
+        }
+        rows = page.body.splitlines()  # as the unit parser counts them, also at U+2028 and a form feed
+        served = {item.ref for item in items if item.path == path and item.text}  # the others are counted below
+        starts = {unit.line for unit in document.units} | refused
+        wrapped = sum(
+            1 for unit in document.units
+            if unit.unit_ref in served and unit.form == "compact" and _goes_on(rows, unit, starts)
+        )
+        # A page of this domain that holds text and no line at all: its goals stand there in a form that nobody reads.
+        prose = not document.units and not refused and any(row.strip() and not _HEADING.match(row) for row in rows)
+        return max(0, len(document.units) - shown) + len(refused) + wrapped + prose
+
+    def failed(self, domain: str) -> bool:
+        return self._read.get(domain) is None
+
+    def of(self, domain: str) -> _DomainLines | None:
+        return self._read.get(domain)
+
+    def has(self, domain: str) -> bool:
+        found = self._read.get(domain)
+        return found is not None and bool(found.lines or found.unreadable)
 
 
 def _profile(
