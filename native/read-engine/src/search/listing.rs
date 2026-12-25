@@ -6,6 +6,8 @@
 
 use std::cmp::Ordering;
 
+use rusqlite::types::Value as Sql;
+
 use crate::json::J;
 
 use super::paging::{count, short_digest, spell, text, unspell, Refusal, DIGEST_CHARS, VERSION};
@@ -124,6 +126,150 @@ fn read(payload: &J) -> Option<(Cursor, &str)> {
     };
     Some((cursor, text(payload, "r")?))
 }
+
+/// `unit_listing.decode`, for a list that no category ties widen (`unit_listing.for_request`): a value of a widened list
+/// continues another search.
+pub(super) fn continued(token: &str, request: &str) -> Result<Cursor, Refusal> {
+    decode(token, request).and_then(|cursor| if cursor.after.tier.is_some() { Err(Refusal::DifferentSearch) } else { Ok(cursor) })
+}
+
+/// `unit_listing.UnitListing`: one page of a list, as a request asks for it from the memory at `revision`.
+pub(super) struct Listing<'a> {
+    pub size: usize,
+    pub cursor: Option<&'a Cursor>,
+    pub revision: String,
+}
+
+/// What `Listing::place` says of the list.
+#[derive(Debug, PartialEq)]
+pub(super) struct Placed {
+    /// The first key that the page shows and how many it shows, among the keys that were read.
+    pub first: usize,
+    pub shown: usize,
+    pub total: i64,
+    pub exact: bool,
+    pub offset: i64,
+    pub changed: bool,
+    pub next: Option<Cursor>,
+}
+
+impl Listing<'_> {
+    /// `UnitListing.place` with a count: `keys` are what the store read after the cursor, in the list's order, and
+    /// `count` the store's count of the whole list's candidates. `exhausted` says that the read reached the list's end.
+    pub fn place(&self, keys: &[Key], count: i64, exhausted: bool) -> Placed {
+        let first = self.cursor.map_or(0, |cursor| keys.iter().take_while(|key| !follows(key, &cursor.after)).count());
+        let following = keys.len() - first;
+        let shown = following.min(self.size);
+        let offset = self.cursor.map_or(0, |cursor| cursor.position);
+        let changed = self.cursor.is_some_and(|cursor| cursor.changed || cursor.revision != self.revision);
+        let exact = exhausted && !changed;
+        let reached = offset.saturating_add(following as i64);
+        let next = (following > shown).then(|| Cursor {
+            position: offset.saturating_add(shown as i64),
+            revision: self.revision.clone(),
+            after: keys[first + shown - 1].clone(),
+            changed,
+        });
+        Placed { first, shown, total: if exact { reached } else { count.max(reached) }, exact, offset, changed, next }
+    }
+}
+
+impl Placed {
+    /// `commands._agent_search_reply`: the first line of a page, which counts the list when there is anything to say of it.
+    pub fn summary(&self) -> String {
+        let Placed { shown, total, exact, offset, changed, .. } = *self;
+        if shown == 0 && offset == 0 && !changed {
+            return "Found no matches.".to_owned();
+        }
+        // `commands._listing_summary`
+        let of = if exact { total.to_string() } else { format!("up to {total}") };
+        let mut summary = match (offset, &self.next, shown) {
+            (0, None, 1) => "Found 1 match.".to_owned(),
+            (0, None, _) => format!("Found {shown} matches."),
+            (0, Some(_), _) => format!("Found {shown} of {of} {}.", if total == 1 && exact { "match" } else { "matches" }),
+            (_, _, 0) => format!("No matches left after the first {offset}."),
+            _ => format!("Showing matches {} to {} of {of}.", offset + 1, offset + shown as i64),
+        };
+        if changed {
+            summary += " The memory changed since the first page, so a match saved or edited since then may be missing.";
+        }
+        summary
+    }
+
+    /// `unit_listing.reply_fields`.
+    pub fn fields(&self, request: &str) -> Vec<(String, J)> {
+        let mut fields = vec![("total".to_owned(), J::Int(self.total)), ("total_exact".to_owned(), J::Bool(self.exact))];
+        if self.offset > 0 {
+            fields.push(("offset".to_owned(), J::Int(self.offset)));
+        }
+        fields.extend(self.next.iter().map(|next| ("continuation".to_owned(), J::Str(encode(next, request)))));
+        if self.changed {
+            fields.push(("list_changed".to_owned(), J::Bool(true)));
+        }
+        fields
+    }
+}
+
+/// The raw labels that propose a unit (`semantic_language_registry.UnitQueryPlan`): its own category or a further one, the
+/// heading of a unit that goes by its kind, and the heading of an asked kind. None where the search names no category or
+/// no kind.
+pub(super) struct Labels {
+    pub categories: Option<(Vec<String>, Vec<String>)>,
+    pub kinds: Option<Vec<String>>,
+}
+
+impl Labels {
+    /// What the store proposes in `scope`, a column of `semantic_units` (`UnitQueryPlan.predicate`), and the values it
+    /// takes. `several` says that the catalogue keeps the further categories of a unit.
+    fn proposed(&self, scope: &str, several: bool) -> (String, Vec<Sql>) {
+        let list = |labels: &[String]| Sql::Text(serde_json::Value::from(labels.to_vec()).to_string());
+        let mut sql = format!("u.{scope} = 1");
+        let mut values = Vec::new();
+        if let Some((categories, headings)) = &self.categories {
+            sql += &format!(" AND (u.category IN ({EACH}) OR u.kind IN ({EACH})");
+            values.extend([list(categories), list(headings)]);
+            if several {
+                sql += &format!(
+                    " OR u.rowid IN (SELECT su.rowid FROM unit_categories c JOIN semantic_units su \
+                     ON su.parent_path = c.parent_path AND su.unit_ref = c.occurrence_key WHERE c.category_key IN ({EACH}))"
+                );
+                values.push(list(categories));
+            }
+            sql += ")";
+        }
+        if let Some(kinds) = &self.kinds {
+            sql += &format!(" AND u.kind IN ({EACH})");
+            values.push(list(kinds));
+        }
+        (sql, values)
+    }
+
+    /// How many units each page of the whole list proposes (the `count_out` of `lexstore._semantic_unit_query`, before its
+    /// bound to the released pages).
+    pub fn count(&self, scope: &str, several: bool) -> (String, Vec<Sql>) {
+        let (proposed, values) = self.proposed(scope, several);
+        (format!("SELECT u.parent_path, COUNT(*) FROM semantic_units u WHERE {proposed} GROUP BY u.parent_path"), values)
+    }
+
+    /// The proposed units after a key, in the list's order.
+    pub fn rows(&self, scope: &str, several: bool, after: Option<&Key>) -> (String, Vec<Sql>) {
+        let (mut proposed, mut values) = self.proposed(scope, several);
+        if let Some(Key { updated, parent_path, source_order, .. }) = after {
+            proposed += " AND (u.updated < ? OR (u.updated = ? AND (u.parent_path < ? \
+                         OR (u.parent_path = ? AND u.source_order > ?))))";
+            let text = |text: &String| Sql::Text(text.clone());
+            values.extend([text(updated), text(updated), text(parent_path), text(parent_path), Sql::Integer(*source_order)]);
+        }
+        let sql = format!(
+            "SELECT u.unit_ref, u.parent_path, u.source_order, u.updated, u.category, u.content, u.parent_source_hash \
+             FROM semantic_units u WHERE {proposed} ORDER BY u.updated DESC, u.parent_path DESC, u.source_order"
+        );
+        (sql, values)
+    }
+}
+
+/// The values of a JSON list.
+const EACH: &str = "SELECT value FROM json_each(?)";
 
 /// The vectors are the frozen ones of `tests/test_search_token_vectors.py`.
 #[cfg(test)]
@@ -323,5 +469,108 @@ mod tests {
         ] {
             assert_eq!(revision(&freshness), digest);
         }
+    }
+
+    #[test]
+    fn a_value_of_a_widened_list_continues_no_other_list() {
+        let [exact, .., tiered] = &vectors()[..] else { unreachable!() };
+        assert_eq!(continued(exact.2, LIST_DIGEST), Ok(exact.0.clone()));
+        assert_eq!(continued(tiered.2, LIST_DIGEST), Err(Refusal::DifferentSearch));
+    }
+
+    /// Catches a page that repeats the unit it continues from, a total that promises what the read did not see, and a
+    /// value that points past a unit nobody was shown. The numbers and the lines are those of Python's `UnitListing.place`
+    /// and `_listing_summary`.
+    #[test]
+    fn a_page_shows_what_follows_and_counts_the_list() {
+        let keys: Vec<Key> = (0..4).map(|at| key(None, 0, "2026-03-01", "a.md", at)).collect();
+        let place = |cursor: Option<&Cursor>, keys: &[Key], count: i64, exhausted: bool| {
+            let listing = Listing { size: 2, cursor, revision: "now".to_owned() };
+            let placed = listing.place(keys, count, exhausted);
+            let summary = placed.summary();
+            (placed, summary)
+        };
+        let after = |position: i64, revision: &str, changed: bool| cursor(position, revision, keys[0].clone(), changed);
+        let said = |(placed, summary): (Placed, String)| {
+            let next = placed.next.map(|next| (next.position, next.after.source_order, next.changed));
+            ((placed.first, placed.shown, placed.total, placed.exact, placed.offset), next, summary)
+        };
+        let changed = "The memory changed since the first page, so a match saved or edited since then may be missing.";
+        for (found, wanted) in [
+            (place(None, &[], 0, true), ((0, 0, 0, true, 0), None, "Found no matches.".to_owned())),
+            (place(None, &keys[..1], 1, true), ((0, 1, 1, true, 0), None, "Found 1 match.".to_owned())),
+            (place(None, &keys[..2], 3, true), ((0, 2, 2, true, 0), None, "Found 2 matches.".to_owned())),
+            (place(None, &keys, 4, true), ((0, 2, 4, true, 0), Some((2, 1, false)), "Found 2 of 4 matches.".to_owned())),
+            (place(None, &keys, 9, false), ((0, 2, 9, false, 0), Some((2, 1, false)), "Found 2 of up to 9 matches.".to_owned())),
+            (
+                place(Some(&after(1, "now", false)), &keys, 9, true),
+                ((1, 2, 4, true, 1), Some((3, 2, false)), "Showing matches 2 to 3 of 4.".to_owned()),
+            ),
+            (
+                place(Some(&after(1, "then", false)), &keys[1..2], 9, true),
+                ((0, 1, 9, false, 1), None, format!("Showing matches 2 to 2 of up to 9. {changed}")),
+            ),
+            (
+                place(Some(&after(5, "now", true)), &[], 3, true),
+                ((0, 0, 5, false, 5), None, format!("No matches left after the first 5. {changed}")),
+            ),
+            (
+                place(Some(&after(0, "then", false)), &[], 0, true),
+                ((0, 0, 0, false, 0), None, format!("Found 0 matches. {changed}")),
+            ),
+        ] {
+            assert_eq!(said(found), wanted);
+        }
+    }
+
+    #[test]
+    fn a_page_says_only_the_fields_that_apply() {
+        let keys: Vec<Key> = (0..3).map(|at| key(None, 0, "2026-03-01", "a.md", at)).collect();
+        let names = |cursor: Option<&Cursor>, keys: &[Key]| {
+            let placed = Listing { size: 2, cursor, revision: "now".to_owned() }.place(keys, 3, true);
+            placed.fields("r").into_iter().map(|(name, _)| name).collect::<Vec<_>>()
+        };
+        assert_eq!(names(None, &keys[..1]), ["total", "total_exact"]);
+        let then = cursor(4, "then", key(None, 0, "2026-04-01", "a.md", 0), false);
+        assert_eq!(names(Some(&then), &keys), ["total", "total_exact", "offset", "continuation", "list_changed"]);
+    }
+
+    /// Catches a seek that skips or repeats a unit at the edge of a page or of a day, a unit that only its second category
+    /// or its heading proposes, and a kind that is read beside a category instead of within it.
+    #[test]
+    fn the_store_proposes_units_by_label_and_in_the_lists_order() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE semantic_units(unit_ref, parent_path, source_order, updated, category, kind, content, parent_source_hash, in_kb, in_vault);
+             CREATE TABLE unit_categories(parent_path, occurrence_key, position, category_key);
+             INSERT INTO semantic_units VALUES
+                 ('a', 'a.md', 0, '2026-01-02', 'finding', 'observation', '', '', 1, 1), ('b', 'a.md', 1, '2026-01-02', 'fact', 'observation', '', '', 1, 1),
+                 ('c', 'b.md', 0, '2026-01-02', 'finding', 'decision', '', '', 1, 1), ('d', 'c.md', 0, '2026-01-01', 'other', 'finding', '', '', 1, 1),
+                 ('e', 'z.md', 0, '2026-01-03', 'finding', 'observation', '', '', 0, 1), ('f', 'd.md', 0, '0000-00-00', 'fact', 'observation', '', '', 1, 1);
+             INSERT INTO unit_categories VALUES ('a.md', 'b', 1, 'finding');",
+        )
+        .unwrap();
+        let finding = || Some((vec!["finding".to_owned()], vec!["finding".to_owned()]));
+        let read = |labels: &Labels, scope: &str, several: bool, after: Option<&Key>| {
+            let (sql, values) = labels.rows(scope, several, after);
+            let mut statement = conn.prepare(&sql).unwrap();
+            let rows = statement.query_map(rusqlite::params_from_iter(values), |row| row.get::<_, String>(0)).unwrap();
+            rows.collect::<Result<Vec<_>, _>>().unwrap().concat()
+        };
+        let labels = Labels { categories: finding(), kinds: None };
+        assert_eq!(read(&labels, "in_kb", true, None), "cabd");
+        assert_eq!(read(&labels, "in_kb", false, None), "cad");
+        assert_eq!(read(&labels, "in_vault", true, None), "ecabd");
+        assert_eq!(read(&labels, "in_kb", true, Some(&key(None, 0, "2026-01-02", "b.md", 0))), "abd");
+        assert_eq!(read(&labels, "in_kb", true, Some(&key(None, 0, "2026-01-02", "a.md", 0))), "bd");
+        assert_eq!(read(&labels, "in_kb", true, Some(&key(None, 0, "2026-01-02", "a.md", 1))), "d");
+        let decisions = Some(vec!["decision".to_owned()]);
+        assert_eq!(read(&Labels { categories: finding(), kinds: decisions.clone() }, "in_kb", true, None), "c");
+        assert_eq!(read(&Labels { categories: None, kinds: decisions }, "in_kb", true, None), "c");
+        let (sql, values) = labels.count("in_kb", true);
+        let mut statement = conn.prepare(&sql).unwrap();
+        let counts = statement.query_map(rusqlite::params_from_iter(values), |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        let counts: Vec<(String, i64)> = counts.collect::<Result<_, _>>().unwrap();
+        assert_eq!(counts, [("a.md".to_owned(), 2), ("b.md".to_owned(), 1), ("c.md".to_owned(), 1)]);
     }
 }
