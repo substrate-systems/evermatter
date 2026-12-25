@@ -17,6 +17,10 @@ const UNSURE_WORDS: &str = "\n<!-- exomem:sidecar-low-confidence-ocr -->\n";
 const ARTIFACT: &str = "\n<!-- exomem:sidecar-artifact -->\n";
 const PRESERVED_NOTES: &str = "\n<!-- exomem:sidecar-preserved-notes -->\n";
 const UNMARKED_NOTES: &str = "\n## Preserved notes\n";
+/// `ocr_facts._NOTICE_OPENING` and `PAGE_NOTICE`: what Python writes for a reading that was stopped before its end.
+const NOTICE_OPENING: &str = "[This text is incomplete: ";
+const PAGE_NOTICE: &str =
+    "[The reading of this page was stopped before its end, so some or all of its text is missing.]";
 const FRAMES: &str = ".frames";
 const MAPPING_FIELDS: [&str; 3] = ["imported_from", "import_collection", "collection_path"];
 const MONTHS: [&str; 12] = [
@@ -60,14 +64,28 @@ pub fn video_page(path: &str, fields: &V) -> Derived<Option<String>> {
     Ok(Some(format!("{video}.md")))
 }
 
-/// `find_types.searched_media_body`: the body without the words that a model was unsure of, and with those that a reader
-/// corrected in it.
+/// `find_types.searched_media_body`: the body without the words that a model was unsure of, with those that a reader
+/// corrected in it, and without the lines that say that a reading was stopped.
 pub fn searched<'a>(body: &'a str, fields: &V) -> Derived<Cow<'a, str>> {
     let is_read = fields.get("media_type").is_some_and(V::truthy) || fields.has("ocr_confidence");
-    if !is_read && !fields.has("reading_units") {
-        return Ok(Cow::Borrowed(body));
+    let mut searched = Cow::Borrowed(body);
+    if is_read || fields.has("reading_units") {
+        searched = readings::searched(if is_read { without_unsure_words(body) } else { searched }, fields)?;
     }
-    readings::searched(if is_read { without_unsure_words(body) } else { Cow::Borrowed(body) }, fields)
+    // Last, because the readings count their places in the text with these lines.
+    if ["media_type", "part_of", "extracted_by"].into_iter().any(|field| fields.has(field)) {
+        searched = without_notices(searched);
+    }
+    Ok(searched)
+}
+
+/// `ocr_facts.without_notices`.
+fn without_notices(text: Cow<'_, str>) -> Cow<'_, str> {
+    if !text.contains(NOTICE_OPENING) && !text.contains(PAGE_NOTICE) {
+        return text;
+    }
+    let is_notice = |line: &str| line == PAGE_NOTICE || (line.starts_with(NOTICE_OPENING) && line.ends_with(']'));
+    Cow::Owned(text.split('\n').filter(|line| !is_notice(line)).collect::<Vec<_>>().join("\n"))
 }
 
 /// `preserve.without_low_confidence_ocr`.
@@ -278,6 +296,20 @@ mod tests {
             "## Extracted text\n\nsure\n\n<!-- exomem:sidecar-preserved-notes -->\n## Preserved notes\n\nmine\n"
         );
         assert_eq!(searched(body, &fields(&[("type", "insight")])).unwrap(), body);
+    }
+
+    /// A search that finds a file by the words of the notice that its reading was stopped, or a note that quotes the
+    /// notice and is no longer found by it.
+    #[test]
+    fn the_notice_of_a_stopped_reading_is_no_text_of_the_file() {
+        let body = format!(
+            "## Extracted text\n\n{NOTICE_OPENING}it was long. More follows.]\n\nquay\n{PAGE_NOTICE}\n {PAGE_NOTICE}\npier\n"
+        );
+        let kept = format!("## Extracted text\n\n\nquay\n {PAGE_NOTICE}\npier\n");
+        for field in ["media_type", "part_of", "extracted_by"] {
+            assert_eq!(searched(&body, &fields(&[(field, "")])).unwrap(), kept, "{field}");
+        }
+        assert_eq!(searched(&body, &fields(&[("type", "insight")])).unwrap(), body);
     }
 
     /// A page that names a video and takes its scopes without standing in its frames folder, or a frame that loses them

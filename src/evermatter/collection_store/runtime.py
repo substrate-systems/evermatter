@@ -4329,8 +4329,7 @@ class StoreServer:
                     due_state.refresh_after_rows(self.root, rows, points=points)
             finally:
                 foreign_commits.offered(self.root)
-            if self.runtime._publisher is not None:
-                self.runtime._publisher.note_commit()
+            self.runtime._note_commit()
             # The audit log owes the embeddings; this only ends the drain's idle wait.
             semantic_drain.signal(self.root)
             derivation.fold_skills(self.root, paths)

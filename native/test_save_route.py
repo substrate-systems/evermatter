@@ -371,7 +371,8 @@ def test_a_save_that_python_refuses_whatever_its_page_is_not_the_cores(service: 
 
 def test_an_edit_does_not_tell_the_title_of_a_page_that_the_owner_shut_out(service: Service) -> None:
     """Catches a core that still reads a link by the title of an excluded page: an edit then takes a guessed title for
-    the text of the link, and the caller learns that the guess is right."""
+    the text of the link, and the caller learns that the guess is right. Python saves while a folder is excluded, and the
+    core again as soon as none is."""
     def edited(old: str, new: str) -> str:
         return str(service.mcp("edit_note", {
             "note": page, "action": "replace_text", "old_text": old, "new_text": new, "why": "An invented change.",
@@ -387,16 +388,15 @@ def test_an_edit_does_not_tell_the_title_of_a_page_that_the_owner_shut_out(servi
     rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
     rules.write_text(f"excluded: [{hidden.removeprefix('Knowledge Base/')!r}]\n", encoding="utf-8")
     try:
-        # On another page: a note that links to an excluded page goes back to Python, whatever the save changes in it.
-        _on_core(service, service.pages[0])
         before = _made(service, "edit_note")
         assert "STRING_NOT_FOUND" in edited("Sealed as in [[Night rota]]", "Sealed by nobody")
         stamped = edited("Sealed as in", "Stamped as in")
         assert "STRING_NOT_FOUND" not in stamped and "Night rota" not in stamped, stamped
         now = _made(service, "edit_note") - before
-        assert now["page_unported"] and not now["core"], now
+        assert now["excluded_pages"] and not now["core"], now
     finally:
         rules.unlink()
+    _on_core(service, service.pages[0])
 
 
 def test_saves_stop_waiting_for_a_core_that_hangs(service: Service) -> None:

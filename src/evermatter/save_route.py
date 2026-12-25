@@ -537,7 +537,7 @@ def _request(
     """The route of this save and what it tells the core, once the save's claim holds ``token``.
 
     The third part tells of a row whether what its state was read from beside the store is still the same."""
-    from . import save_state_records, save_state_rows, vault, write_intake, writer_lease
+    from . import access, save_state_records, save_state_rows, vault, write_intake, writer_lease
     from .governance import raw_protection
     from .governance.principal import effective_principal
 
@@ -554,6 +554,10 @@ def _request(
     store = route.grant(manager)
     if refusal := _python_refuses(root, _PORTED[public]):
         raise _Passed(refusal)
+    if access.indexable_filter(root)[1] is not None:
+        # No name, title or link leads to a page in an excluded folder, and the core reads them over every page of the
+        # store. The engine reads nothing from such a vault either.
+        raise _Passed("excluded_pages")
     # Read before the state, so that a policy that changes while the state is read is another one at the commit.
     digests = {"governance": read_engine_client.governance_digest(root)}
     try:

@@ -13,6 +13,7 @@ import pytest
 
 from evermatter import __main__ as cli
 from evermatter import (
+    access,
     activation_manifest,
     commands,
     corpus_aware,
@@ -222,6 +223,20 @@ def before_the_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable
 
 #: A save of a page, of a row, and of what Python stores without a look at the manifest or the corpus.
 GATED = ("add_observation", "add_record", "save_episode", "save_source", "save_evidence")
+
+
+@pytest.mark.parametrize(("rules", "passed"), [
+    ("excluded: [Private]\n", "excluded_pages"), ("readonly: [Archive]\n", "the core is asked"),
+])
+def test_python_saves_for_a_vault_that_excludes_a_folder(
+    rules: str, passed: str, before_the_page: Callable[[str], str], tmp_path: Path,
+) -> None:
+    """Catches a core that links a new page to one in an excluded folder, or that takes a name for held or ambiguous
+    because a page there has it. Python lets no name lead to such a page, and the core reads the names of every page."""
+    path = access.access_config_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(rules, encoding="utf-8")
+    assert [before_the_page(command) for command in GATED] == [passed] * len(GATED)
 
 
 def test_python_refuses_a_page_while_nobody_can_read_the_activation_manifest(

@@ -120,8 +120,10 @@ def answer(root: Path) -> None:
 
 
 def store_thread_looks(root: Path) -> None:
-    runtime.StoreServer._follow_core(SimpleNamespace(
-        root=root.resolve(), runtime=SimpleNamespace(_publisher=None), _idle_released=lambda: False))
+    store = SimpleNamespace(_publisher=None, root=root.resolve())
+    store._tell_followers = lambda: runtime.CollectionStoreRuntime._tell_followers(store)
+    store._note_commit = lambda: runtime.CollectionStoreRuntime._note_commit(store)
+    runtime.StoreServer._follow_core(SimpleNamespace(root=store.root, runtime=store, _idle_released=lambda: False))
 
 
 def names(root: Path) -> set[str]:
@@ -225,6 +227,19 @@ def test_a_followed_commit_reaches_the_due_state_queue_with_its_point(followed, 
         assert projection.unstamped == 0
     finally:
         due_state_queue.stop(root)
+
+
+def test_a_saved_row_of_the_core_reaches_what_follows_the_collection_store(followed, writer, monkeypatch):  # noqa: F811
+    """The index of the words of rows starts its next pass when a commit is told. A row that only the core saved would
+    stay out of a search until this service itself writes a row."""
+    root, _dropped = followed
+    told = []
+    monkeypatch.setattr(runtime, "_FOLLOWERS", [told.append])
+    monkeypatch.setattr(due_state, "refresh_after_rows", lambda _root, _rows, *, points: None)
+    with another_process(monkeypatch, marked=True), writer.handle.transaction() as tx:
+        save_row(tx, "Records/Tides/_collection.md", "0" * 24)
+    store_thread_looks(root)
+    assert told == [root.resolve()]
 
 
 @pytest.mark.parametrize("ends", ["the service is killed", "the service closes", "the look fails and it closes"])

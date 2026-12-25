@@ -353,10 +353,11 @@ def test_a_title_kept_under_two_kinds_is_listed_with_two_links(vault: Vault) -> 
 @in_a("root")
 def test_a_page_in_an_excluded_folder_keeps_the_link_long(vault: Vault) -> None:
     """A person keeps a folder out of Evermatter's reach, and a page in it has the name of a new one. An editor still lists
-    both, so a short link in the list of sources can open the wrong one."""
+    both, so a short link in the list of sources can open the wrong one. Python saves for a vault that excludes a
+    folder, because no name may lead to a page there."""
     run = vault.compared("excluded_twin")
     assert differences(run) == []
-    assert by_core(run) == 2
+    assert by_core(run) == 0
 
 
 @in_a("root")

@@ -336,6 +336,10 @@ CASES = [
     replan("no_parent_left", "Étude of the piles", "args_unported", changes={"parent": None}),
     replan("no_status_left", "Étude of the piles", "args_unported", changes={"status": None}),
     replan("now_an_area", "Dredge the harbor basin", "args_unported", changes={"kind": "area"}),
+    # A promise waits in the inbox without a parent. Once it leaves, the parents of its kind in this vault count.
+    plan("a_promise_in_the_inbox", "Phase four", kind="phase", commitment="committed"),
+    replan("a_promise_leaves_the_inbox_alone", "Phase four", "args_unported", status="planned", changes={"horizon": "quarter"}),
+    replan("a_promise_leaves_the_inbox", "Phase four", status="planned", changes={"horizon": "quarter", "parent": "@a_phase"}),
 ]
 
 
