@@ -28,6 +28,7 @@ from test_service_ingress import _scope
 
 from evermatter import (
     context_catalogue,
+    hook_cadence_carrier,
     media_brakes,
     memory_settings,
     read_door,
@@ -117,12 +118,12 @@ class Service:
         await self._answer(scope, self.in_worker, receive, send, self.worker)
 
     async def read(self, tool: str = "read_page", release: str = "1.0.0", gets: dict | bytes = REPLY, client: str = "a-client",
-                   path: str = "/mcp") -> str:
+                   path: str = "/mcp", turn: str = "", headers: tuple[str, ...] = ()) -> str:
         """One request of a caller's: ``served``, or why the worker answered it. The caller gets the whole reply."""
         door = read_door_process.DOOR
         self.door.advertise(door.routes, door.shadowed, release)  # as the manager's probe does, once the door answers it again
         before = self.door.status()
-        asked = [{"type": "http.request", "more_body": False, "body": json.dumps({"turn": ""} if path != "/mcp" else {
+        asked = [{"type": "http.request", "more_body": False, "body": json.dumps({"turn": turn} if path != "/mcp" else {
             "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
                 "name": tool, "arguments": {"page": PAGE},
                 "_meta": {"io.modelcontextprotocol/clientInfo": {"name": client, "version": "1"}}}}).encode()}]
@@ -135,7 +136,8 @@ class Service:
             sent.append(message)
             self.asked_by_then = len(self.in_worker)
 
-        await self.ingress(_scope(target=path), receive, send)
+        said = [(b"host", b"service.example"), *((name.encode(), b"1") for name in headers)]
+        await self.ingress(_scope(target=path, headers=said), receive, send)
         assert b"".join(message.get("body", b"") for message in sent) == (gets if isinstance(gets, bytes) else mcp(gets))
         assert not [name for name, _ in sent[0]["headers"] if b"internal" in name], "the caller learns nothing of the door"
         after = self.door.status()
@@ -322,6 +324,27 @@ def test_one_late_door_is_enough_for_the_hook(hooks, monkeypatch):
     said = read_door_supervisor.status(SimpleNamespace(
         read_door=SimpleNamespace(status=lambda: {"summary": "healthy", "door": None}), ingress=hooks.ingress))["summary"]
     assert "activate_context_rest rests after deadlines: the worker answers it at once" in said
+
+
+def test_a_hook_that_asks_for_the_saved_level_alone_never_waits_for_the_door(hooks):
+    """Catches such a request that goes to the door first, which has no answer to it, so that it waits for a slow door and
+    can begin a rest of every recall of the hook."""
+    session, alone = hook_cadence_carrier.HEADER, hook_cadence_carrier.ONLY_HEADER
+    hooks.engine = out_of_time
+
+    async def scenario():
+        async with hooks:
+            assert await hooks.read(path=HOOK, gets=PACKET, headers=(session, alone)) == "level_alone"
+            assert hooks.in_door == [] and hooks.in_worker == [HOOK], "the worker alone was asked"
+            assert not hooks.door.status()["resting"]
+            hooks.engine = lambda attempt: PACKET
+            # The level goes with a recall as soon as one of the three is missing: the session, the mark, the empty turn.
+            for more in ({"headers": (session,)}, {"headers": (alone,)}, {"headers": (session, alone), "turn": "The mill"}):
+                assert await hooks.read(path=HOOK, gets=PACKET, **more) == "served", more
+            hooks.door._rests[read_door.RECALL_REST].ended("deadline")
+            assert await hooks.read(path=HOOK, gets=PACKET, headers=(session, alone)) == "level_alone", "a rest is not its reason"
+
+    asyncio.run(scenario())
 
 
 def test_the_first_rest_of_the_hook_is_short_and_a_late_try_after_it_begins_a_long_one():

@@ -290,11 +290,14 @@ class DoorUpstream:
         worker's answer. The caller ends that copy in any case.
 
         A door that is gone or silent past its budget loses its routes until it answers a probe again (but see ``_ask``).
-        A reply that comes later goes nowhere. A command that rests is not asked, so nobody waits for it.
+        A reply that comes later goes nowhere. A command that rests is not asked, so nobody waits for it. Nor is the door
+        asked for a hook's saved level alone, which it never answers.
         """
         started, command = time.monotonic(), self.routes.command(scope, body)
         rest, reason = self._rests[command], RESTING
-        if rest.lets_in():
+        if read_door.asks_level_alone(command, headers, body):
+            reason = read_door.LEVEL_ALONE
+        elif rest.lets_in():
             reason, reply, sample = "door_unreachable", None, self._sample(command, body)
             asked = [(read_door.COMPARES_HEADER, read_door.SERVED)]
             if sample is not None:

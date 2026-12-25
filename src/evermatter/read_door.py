@@ -35,6 +35,8 @@ RECALL = "activate_context"
 #: The door's own name for a recall over REST, as the hook of a coding agent asks for one. Its switch, its counts, its
 #: rest and its withdrawal are its own. The command stays ``RECALL``, also in every row and receipt (``command_of``).
 RECALL_REST = "activate_context_rest"
+#: The pass of a hook's fetch that asks for its person's saved level alone. Python answers it before it reads anything.
+LEVEL_ALONE = "level_alone"
 _SWITCH_PREFIX = "EVERMATTER_READ_DOOR_"
 _SWITCH_MODES = frozenset({"off", "shadow", "on"})  # nosemgrep: ep-word-set -- the setting's own closed set of values
 #: Where the worker listens for its door. Only the service manager sets it, and only while it supervises a door.
@@ -132,6 +134,21 @@ def command_of(name: str | None) -> str | None:
 def name_of(command: str, *, rest: bool) -> str:
     """The door's name for a command that is asked for over MCP, or over ``rest``."""
     return RECALL_REST if rest and command == RECALL else command
+
+
+def asks_level_alone(command: str | None, headers: Iterable[tuple[bytes, bytes]], body: bytes) -> bool:
+    """Whether a hook asks over REST for its person's saved level and nothing else. The worker answers that before it
+    reads anything, so neither the ingress nor the door has anything to wait for."""
+    from .hook_cadence_carrier import HEADER, ONLY_HEADER
+
+    said = {name.lower(): value for name, value in headers}
+    if command != RECALL_REST or any(said.get(name.encode("ascii")) != b"1" for name in (HEADER, ONLY_HEADER)):
+        return False
+    try:
+        asked = json.loads(body)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(asked, dict) and not str(asked.get("turn") or "").strip()
 
 
 def commands_in(*modes: str) -> tuple[str, ...]:
