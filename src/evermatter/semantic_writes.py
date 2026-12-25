@@ -2369,6 +2369,10 @@ def preflight_existing(
     `relationship_plan` that gain relocated content, which the profile guard checks as it checks `path`.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
+    if validate_only:
+        from .governance import connector_boundary
+
+        connector_boundary.require_preview_keeps_hidden_references(vault_root, path, after_source)
     with (
         _write_phase("preview" if validate_only else None),
         _write_metric("evermatter_write_preflight_ms", str(operation)),

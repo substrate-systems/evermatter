@@ -539,6 +539,8 @@ def work_item(
 
     Measurements plus recorded content only — zero judgment. Writes nothing.
     """
+    from .governance import egress
+
     root = Path(root)
     # Server-side clamps keep the pack bounded regardless of caller input: a
     # negative char cap must not slice from the end, and a huge one must not
@@ -572,11 +574,11 @@ def work_item(
         excerpt, truncated = "", False
         if imported_path and (root / imported_path).is_file():
             excerpt, truncated = _extract_capture(
-                (root / imported_path).read_text(encoding="utf-8", errors="replace"),
+                egress.text_by_view(root, (root / imported_path).read_text(encoding="utf-8", errors="replace")),
                 max_chars_per_source,
             )
         elif (root / op).is_file():
-            raw = (root / op).read_text(encoding="utf-8", errors="replace")
+            raw = egress.text_by_view(root, (root / op).read_text(encoding="utf-8", errors="replace"))
             truncated = len(raw) > max_chars_per_source
             excerpt = raw[:max_chars_per_source]
         source_rows.append(
@@ -1060,7 +1062,7 @@ def assemble_context(
             page = get_page_module.get_page(root, path=_clean(target_path))
             from .governance import egress
 
-            prose = egress.prose_for_caller(root, page.body, owner_path=page.path)
+            prose = egress.text_by_view(root, egress.prose_for_caller(root, page.body, owner_path=page.path))
             target = {
                 "path": page.path,
                 "content_hash": page.content_hash,
@@ -1163,6 +1165,12 @@ def apply_proposal(
             f"a bound source changed since submission ({changed[0]['path']}); "
             f"refresh and inspect {ref} again",
         )
+
+    # A proposal is often another caller's, and the page takes its file name from this text.
+    from .governance import egress
+
+    if egress.title_hider(root)(payload.get("name" if kind == "entity" else "title")):
+        raise AdoptionProposalError("WRITE_REFUSED", egress.TITLE_NOT_READABLE)
 
     # Persist the transient `applying` marker BEFORE the governed mutation so a
     # crash between the mutation and its completion record stays visible and a

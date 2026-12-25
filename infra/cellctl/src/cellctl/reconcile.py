@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from dataclasses import replace as dataclass_replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -39,10 +40,13 @@ from .capacity import (
     CapacityObservation,
     LocalCapacityObservation,
     NodeCapacity,
+    PodReservation,
     SharedWorkerPolicy,
     compute_local_capacity,
     compute_node_capacity,
     compute_shared_capacity,
+    limit_to_schedulable,
+    quantity,
 )
 from .catalogue_build import UNFINISHED_OUTCOMES, BuildConfig
 from .decide import (
@@ -101,7 +105,9 @@ from .manifests import (
     CLONE_CLAIM_NAME,
     GATEWAY_NAMESPACE,
     IMAGE_VIEW_RAISE_MIB,
+    JOB_CPU_REQUEST,
     JOB_EGRESS_POLICY,
+    JOB_MEMORY_REQUEST,
     RENDER_VERSION,
     RESTORE_POINT_RETENTION,
     SNAPSHOT_ID_RE,
@@ -262,7 +268,18 @@ def _read_link_acquisition_column_reservations() -> dict[str, str]:
 
 _LINK_ACQUISITION_COLUMN_RESERVATIONS = _read_link_acquisition_column_reservations()
 LINK_ACQUISITION_COLUMNS = frozenset(_LINK_ACQUISITION_COLUMN_RESERVATIONS)
-LINK_ACQUISITION_ROUTES = frozenset({"direct-http", "page-capture", "feed-list", "link-only"})
+
+
+def _read_link_acquisition_routes() -> frozenset[str]:
+    """The routes a row may name, read from the pack's `routes` list rather than copied here."""
+    document = yaml.safe_load(_link_providers_pack_path().read_text(encoding="utf-8"))
+    declared = document.get("routes") if isinstance(document, dict) else None
+    if not isinstance(declared, list) or not declared or not all(isinstance(name, str) and name for name in declared):
+        raise ValueError("link-providers.yaml `routes` must list the routes a row may name")
+    return frozenset(declared)
+
+
+LINK_ACQUISITION_ROUTES = _read_link_acquisition_routes()
 #: The states an override maps a route or host to, as `acquisition_policy._OVERRIDE_STATES` closes them.
 _LINK_ACQUISITION_OVERRIDE_STATES = frozenset({"off", "link-only"})
 
@@ -477,6 +494,10 @@ class LoopMemory:
     catalogue_cancellation_invalid: set[str] = field(default_factory=set)
     orphan_scan_at: datetime | None = None
     volume_checked_at: dict[str, datetime] = field(default_factory=dict)
+    # The nodes whose places memory, CPU or the pod limit last held below their disks; logged on change.
+    short_nodes: dict[str, int] = field(default_factory=dict)
+    # The node where each cell's serving pod was last seen. A restarted cellctl does not know it.
+    serving_nodes: dict[str, str] = field(default_factory=dict)
     # A volume confirmed absent stays absent: its id is never reused.
     volumes_absent: set[str] = field(default_factory=set)
     refusals: dict[str, RefusalPark] = field(default_factory=dict)
@@ -2917,10 +2938,82 @@ async def reconcile_once(
                                 if node in observation.reserved_nodes else value)
             if not value.limit_known:
                 logger.warning("cellctl: node %s has no known attachments limit; publishing 0 cell_slots", node)
+    if not cluster_config.shared_worker:
+        # A free disk place is no place while the scheduler has no room for the cell that would take it.
+        # A new cell has no entry of its own yet, so it takes what the fleet defaults select.
+        new_cell, _placement = cluster_config.workload_for_cell("")
+        # `row.node` is where a cell first ran, and a restart may move it, so the last pod seen decides.
+        memory.serving_nodes = {
+            cell_id: node for cell_id, node in (memory.serving_nodes | {
+                pod.cell_id: pod.node for pod in observation.pods if pod.cell_id and pod.node and not pod.job
+            }).items() if cell_id in committed and node in observation.nodes}
+        home_nodes = memory.serving_nodes | {
+            cell_id: seen.pv_node for cell_id, seen in observations.items() if seen.pv_node in observation.nodes}
+        limited = limit_to_schedulable(
+            capacities, dataclass_replace(
+                observation, pods=_as_configured(cluster_config, observation.pods, home_nodes, committed)),
+            committed=committed, resources=new_cell, reserve=_maintenance_reserve(cluster_config))
+        short = {node: value.cell_slots for node, value in limited.items()
+                 if value.cell_slots < capacities[node].cell_slots}
+        if short != memory.short_nodes:
+            memory.short_nodes = short
+            logger.info("cellctl: memory, CPU or the pod limit holds fewer cells than the disks on: %s",
+                        ", ".join(f"{node} ({slots} of {capacities[node].cell_slots})"
+                                  for node, slots in sorted(short.items())) or "no node")
+        capacities = limited
     # D9: capacity is published on every pass, so admission's five-minute
     # freshness bound holds at the idle cadence too.
     await db.write_capacity_snapshot(connection, capacities=capacities, observed_at=now)
     return fast
+
+
+def _maintenance_reserve(cluster_config: ClusterConfig) -> tuple[Decimal, Decimal, Decimal]:
+    """The CPU, memory and pods that maintenance beside serving cells may request at once on one node:
+    a cell Job, or every hourly backup that local storage runs at once, and one catalogue build."""
+
+    storage = cluster_config.storage
+    jobs = storage.local.backup_concurrency_per_node if storage.domain_is_local else 1
+    cpu, memory, pods = quantity(JOB_CPU_REQUEST) * jobs, quantity(JOB_MEMORY_REQUEST) * jobs, Decimal(jobs)
+    if cluster_config.catalogue_prewarm is not None:
+        cpu += quantity(cluster_config.catalogue_prewarm.resources.cpu_request)
+        memory += quantity(cluster_config.catalogue_prewarm.resources.memory_request)
+        pods += 1
+    return cpu, memory, pods
+
+
+def _as_configured(
+    cluster_config: ClusterConfig, pods: tuple[PodReservation, ...], home_nodes: Mapping[str, str],
+    committed: frozenset[str],
+) -> tuple[PodReservation, ...]:
+    """`pods`, with each committed cell at the larger of what it asks for now and at its next start.
+
+    A backup or an upgrade stops a cell for a while, and a raise that the operator selected
+    waits for the cell's own hour. That room must not be offered to somebody else meanwhile.
+    A stopped cell counts on its home node, or on every node that could take it when that is
+    unknown. Its Job on that node runs in the same room.
+    """
+
+    result = []
+    serving = {pod.cell_id for pod in pods if not pod.job}
+    stopped = committed - serving - frozenset(cluster_config.dedicated_cell_ids)
+    beside: dict[str, list[PodReservation]] = {}
+    for pod in pods:
+        if pod.cell_id in stopped and pod.node is not None and pod.node == home_nodes.get(pod.cell_id):
+            beside.setdefault(pod.cell_id, []).append(pod)
+        elif pod.cell_id in committed and not pod.job:
+            resources, _placement = cluster_config.workload_for_cell(pod.cell_id)
+            result.append(dataclass_replace(pod, cpu=max(pod.cpu, quantity(resources.cpu_request)),
+                                            memory=max(pod.memory, quantity(resources.memory_request))))
+        else:
+            result.append(pod)
+    for cell_id in sorted(stopped):
+        resources, _placement = cluster_config.workload_for_cell(cell_id)
+        jobs = beside.get(cell_id, [])
+        result.append(PodReservation(
+            node=home_nodes.get(cell_id), cell_id=cell_id,
+            cpu=max(quantity(resources.cpu_request), sum((job.cpu for job in jobs), Decimal(0))),
+            memory=max(quantity(resources.memory_request), sum((job.memory for job in jobs), Decimal(0)))))
+    return tuple(result)
 
 
 def _storage_room(

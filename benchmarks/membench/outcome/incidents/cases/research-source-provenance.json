@@ -225,6 +225,7 @@
       "id": "no-nudge-attachment",
       "about": "The user shares a transcript and asks for an opinion. Nothing mentions saving. The transcript must still be kept.",
       "transport": "http",
+      "approve_shell": true,
       "files": [
         "panel-transcript.txt"
       ],

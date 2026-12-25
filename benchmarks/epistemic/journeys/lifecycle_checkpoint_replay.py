@@ -212,6 +212,7 @@ def child_env(pins: Mapping[str, str], profile: Path) -> dict[str, str]:
             "DISABLE_AUTOUPDATER": "1",
             "MCP_TIMEOUT": "90000",
             "PYTHONDONTWRITEBYTECODE": "1",
+            "EVERMATTER_CAPTURE_NUDGE_HEADLESS": "1",  # the runs stand for a person's session
             # The hooks find the CLI of this checkout, never an installed release.
             "PATH": f"{Path(sys.executable).parent}{os.pathsep}{floor.get('PATH', '')}",
         }

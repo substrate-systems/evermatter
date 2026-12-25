@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any
+from urllib.parse import urlsplit
 
 import protego
 
@@ -105,7 +106,7 @@ def setting_from(document: object, *, cloud: bool = False) -> Setting:
         raise SettingError(
             f"{SETTING_ENV} column records a site's reservation, which a Cloud cell may not do; "
             "set the column to one whose reservation is link-only")
-    return Setting(column, _overrides(document, "routes", lambda name: name in link_providers.ROUTES),
+    return Setting(column, _overrides(document, "routes", lambda name: name in link_providers.routes()),
                    _overrides(document, "hosts", link_providers.is_host_suffix))
 
 
@@ -124,6 +125,15 @@ def _overrides(document: Mapping[str, Any], field: str, known) -> dict[str, str]
 
 def _suffix_matches(host: str, suffix: str) -> bool:
     return host == suffix or host.endswith("." + suffix)
+
+
+def item_of(url: str) -> link_providers.CanonicalAddress | None:
+    """The one item that a link under a host row names, or None: no row, or an address of no item, such as a channel."""
+    try:
+        row = host_row((urlsplit(url).hostname or "").lower())
+    except ValueError:
+        return None
+    return None if row is None else link_providers.canonical_address(row, url)
 
 
 def host_row(host: str) -> link_providers.ProviderRow | None:

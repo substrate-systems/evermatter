@@ -28,6 +28,7 @@ from . import records as record_events
 from . import structured_collections as collections
 from .collection_store.filenames import MAX_BLOCKERS as _MAX_BLOCKERS
 from .collection_store.filenames import MAX_PLAN_ITEMS as _MAX_PLAN_ITEMS
+from .governance import egress
 from .kbdir import managed_form, managed_join, managed_relative, managed_split
 
 _MAX_CORPUS_FILES = 10_000
@@ -462,6 +463,20 @@ def _build_plan(root: Path, collection: str | Path, *, mutation: bool = False) -
                     "resolved_paths": resolved,
                 }
             )
+
+    hides_part_of = egress.title_hider(root)
+    hidden = {
+        record.identity.key
+        for record in records
+        if item_paths[record.identity.key] != record.source.path
+        and collections.names_hidden_text(manifest, record.values, hides_part_of)
+    }
+    if hidden:
+        _add_blocker(blockers, collections.HIDDEN_NAME, collections.HIDDEN_NAME_REASON)
+        item_paths.update(
+            {record.identity.key: record.source.path for record in records if record.identity.key in hidden}
+        )
+        collisions = [item for item in collisions if hidden.isdisjoint(item["item_keys"])]
 
     provisional_moves = [
         (record.identity.key, record.source.path, item_paths[record.identity.key])

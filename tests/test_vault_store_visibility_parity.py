@@ -51,7 +51,7 @@ from test_vault_store_read_surface import (
 )
 from test_vault_store_readers import EXTERNAL
 
-from evermatter import memory_refs, runtime_resources
+from evermatter import memory_refs, page_names, runtime_resources
 from evermatter.collection_store import connection
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance import (
@@ -136,6 +136,7 @@ LINEAGE_NO_PAGE: dict[str, str] = {
     "browse_memory": "the folders at the top of the browsed tree",
     "configure_memory:inspect": "the configuration of the coding context",
     "connect_memory:resolve-entity": "no match: the sample vault holds no entity page",
+    "connect_memory:resolve-relation": "the vocabulary: a restricted caller does not get its own path back",
     "connect_memory:suggest-links": "no suggestion: the sample's page links nothing that a suggestion could add",
     "coordination_status": "the coordinator's state",
     "evolution": "no timeline: the sample vault holds no dated revisions",
@@ -173,6 +174,7 @@ LINEAGE_NO_PAGE: dict[str, str] = {
     "schema_memory:resolve": "the resolution protocol",
     "schema_memory:resolve-entity-type": "the core entity vocabulary",
     "schema_memory:validate": "the findings of a registry",
+    "session_profile": "no profile: the sample vault holds no domain's profile page",
     "suggest_links": "no suggestion: the sample's page links nothing that a suggestion could add",
     "transfer_artifact:download": "a binary artifact's error",
     "transfer_artifact:status": "that the transfer was not found",
@@ -289,12 +291,21 @@ def test_a_withheld_derived_duplicate_does_not_change_visible_refs(vault, monkey
         grant_reads.append(None)  # one lookup of the session's named paths
         raise authorization_session_lifecycle.AuthorizationSessionUnavailable
 
+    view_reads = []
+
+    def view_grants(_connection, **_kwargs):
+        view_reads.append(1)  # the page's own references read the caller's view of the store
+        raise authorization_session_lifecycle.AuthorizationSessionUnavailable
+
     statements = []
+    # All requests share one title index, whose first use reads every page. It is ready before this request.
+    page_names._default_resolver(vault)
     with monkeypatch.context() as patch:
         patch.setattr(egress.store, "open_authorization_session_read_connection",
                       lambda _root: SimpleNamespace(close=lambda: None))
         patch.setattr(authorization_session_authority, "active_session_grants", active_grants)
         patch.setattr(authorization_session_authority, "read_session_grant_index", grant_candidates)
+        patch.setattr(authorization_session_authority, "active_session_grants_for_projection_resolver", view_grants)
         with request_scope(session), read.request_snapshot(vault), read.snapshot(vault) as snapshot:
             snapshot.connection.set_trace_callback(statements.append)
             try:
@@ -303,6 +314,7 @@ def test_a_withheld_derived_duplicate_does_not_change_visible_refs(vault, monkey
                 snapshot.connection.set_trace_callback(None)
     assert page.get("ref") == memory_refs.memory_ref(identity)
     assert grant_reads.count(None) == 1 and not (set(grant_reads) & twins), grant_reads
+    assert len(view_reads) <= 1
     scope_reads = [sql for sql in statements if "page_admission" in sql and any(path in sql for path in twins)]
     assert 1 < len(scope_reads) < len(twins), scope_reads
     body_reads = [
@@ -320,6 +332,7 @@ def test_a_withheld_derived_duplicate_does_not_change_visible_refs(vault, monkey
         sizes = {path: meta.size for path, meta in snapshot.page_metas(twins).items()}
     byte_limit = 2 * max(sizes.values())
     clear_reader_caches(vault)
+    page_names._default_resolver(vault)
     statements.clear()
     grant_reads.clear()
 
@@ -338,6 +351,7 @@ def test_a_withheld_derived_duplicate_does_not_change_visible_refs(vault, monkey
                       lambda _root: SimpleNamespace(close=lambda: None))
         patch.setattr(authorization_session_authority, "active_session_grants", active_grants)
         patch.setattr(authorization_session_authority, "read_session_grant_index", no_grants)
+        patch.setattr(authorization_session_authority, "active_session_grants_for_projection_resolver", view_grants)
         snapshot.connection.set_trace_callback(statements.append)
         try:
             page = answer(command, vault, {**arguments, "links": False}, source_schema, store=True)
@@ -355,6 +369,7 @@ def test_a_withheld_derived_duplicate_does_not_change_visible_refs(vault, monkey
     # A session whose grant memberships pass the catalog bound must still decide the owner
     # batch with one grant read, not one full grant read per owner.
     clear_reader_caches(vault)
+    page_names._default_resolver(vault)
     grant_reads.clear()
 
     def overflowing(_connection, *, context, audience, purpose, policy_fingerprint, paths=None, **_kwargs):
@@ -374,6 +389,7 @@ def test_a_withheld_derived_duplicate_does_not_change_visible_refs(vault, monkey
                       lambda _root: SimpleNamespace(close=lambda: None))
         patch.setattr(authorization_session_authority, "active_session_grants", active_grants)
         patch.setattr(authorization_session_authority, "read_session_grant_index", overflowing)
+        patch.setattr(authorization_session_authority, "active_session_grants_for_projection_resolver", view_grants)
         page = answer(command, vault, {**arguments, "links": False}, source_schema, store=True)
     assert page.get("ref") == memory_refs.memory_ref(identity)
     restricted = [paths for paths in grant_reads if isinstance(paths, frozenset)]

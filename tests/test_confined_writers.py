@@ -238,6 +238,60 @@ def test_a_fenced_writer_edits_and_appends_to_its_path_selected_page(confined, v
     assert "More text." in (vault / path).read_text()
 
 
+def test_a_confined_writer_reads_a_hidden_link_as_withheld_and_cannot_write_over_it(confined, vault):
+    """The writer's own page links a page it cannot read. Writing its gated read back would put the marker over
+    the owner's link, so that write is refused with what to do instead; an edit of other text keeps the link."""
+    _, authenticate = confined
+    writer = authenticate("writer")
+    (vault / OWN_PAGE).write_text("---\nproject: own-matter\n---\nown text, see [[private]].\n", encoding="utf-8")
+
+    read = _call(vault, writer, "read_memory", path=OWN_PAGE, include_raw=True)
+    written_back = _call(vault, writer, "manage_memory_file", operation="create", path=OWN_PAGE, overwrite=True,
+                         content=f"---\nproject: own-matter\n---\n{read['body']}")
+    edited = _call(vault, writer, *_edit(OWN_PAGE)[:1], **_edit(OWN_PAGE)[1])
+
+    assert read["body"] == f"own text, see {egress.UNAVAILABLE_REFERENCE}.\n"
+    assert "private" not in json.dumps(read)
+    assert written_back["message"].startswith("WRITE_REFUSED: this text puts"), written_back
+    assert "__error__" not in edited, edited
+    assert "own edited text, see [[private]]." in (vault / OWN_PAGE).read_text()
+
+
+def test_a_confined_writer_cannot_drop_one_of_two_references_to_a_hidden_page(confined, vault):
+    """The path that goes is also part of the link that stays, so a search for its text would find it."""
+    _, authenticate = confined
+    stored = f"---\nproject: own-matter\n---\nsee {PRIVATE} and [[{PRIVATE}]]\n"
+    (vault / OWN_PAGE).write_text(stored, encoding="utf-8")
+
+    refused = _call(vault, authenticate("writer"), "manage_memory_file", operation="create", path=OWN_PAGE,
+                    overwrite=True, content=stored.replace(f"see {PRIVATE}", f"see {egress.UNAVAILABLE_REFERENCE}"))
+
+    assert refused["message"].startswith("WRITE_REFUSED: this text puts"), refused
+    assert (vault / OWN_PAGE).read_text() == stored
+
+
+def test_a_confined_writer_cannot_write_over_a_hidden_link_that_yaml_spells_differently(confined, vault):
+    """YAML may fold or escape a link, so the page's raw text need not hold what the read gates in the parsed value."""
+    _, authenticate = confined
+    writer = authenticate("writer")
+    stored = '---\nproject: own-matter\nsummary: "see [[priv\\x61te]]"\n---\nown text\n'
+    (vault / OWN_PAGE).write_text(stored, encoding="utf-8")
+
+    def write(summary):
+        return _call(vault, writer, "manage_memory_file", operation="create", path=OWN_PAGE, overwrite=True,
+                     content=f"---\nproject: own-matter\nsummary: {summary}\n---\nown text\n")
+
+    read = _call(vault, writer, "read_memory", path=OWN_PAGE, include_raw=True)
+    summary = read["frontmatter"]["summary"]
+    assert summary == f"see {egress.UNAVAILABLE_REFERENCE}" and "content" not in read
+    refused = write(json.dumps(summary))
+    assert refused["message"].startswith("WRITE_REFUSED: this text puts"), refused
+    assert (vault / OWN_PAGE).read_text() == stored
+
+    respelled = write('"see [[private]]"')
+    assert "__error__" not in respelled, respelled
+
+
 @pytest.mark.parametrize("detail", ["compact", "full"])
 def test_a_confined_observation_ack_and_exact_unit_read_keep_their_parent(confined, vault, detail):
     """A committed unit reference must survive terminal shaping and remain readable without revision history."""

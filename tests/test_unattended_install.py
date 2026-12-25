@@ -712,7 +712,10 @@ exec "{world}" active "$@"
 
 
 def _install_requirement(version: str = SERVING_VERSION) -> str:
-    return f"exomem[embeddings,media]=={version}"
+    # The standard profile's extras come from service_upgrade.PROFILES, so adding an extra changes no test.
+    from evermatter.service_upgrade import PROFILES
+
+    return f"exomem[{PROFILES['standard']}]=={version}"
 
 
 def _launcher_installs(world: World) -> list[str]:

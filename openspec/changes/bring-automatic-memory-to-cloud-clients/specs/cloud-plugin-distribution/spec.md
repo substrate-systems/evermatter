@@ -46,7 +46,7 @@ The README and the assistant guide SHALL name an edition as the Cloud setup for 
 
 #### Scenario: An Antigravity Cloud user follows the README
 - **WHEN** a person reads the Antigravity section for Evermatter Cloud
-- **THEN** it gives the install step for the `antigravity` edition at a release, the minimum client versions, says to replace an older Evermatter entry, gives the always-on rule file for older clients, and says that below `maximal` the hooks ask for nothing
+- **THEN** it gives the install step for the `antigravity` edition at a release, the minimum client versions, says to replace an older Evermatter entry, gives the always-on rule file for older clients, and says what the hooks ask at each level
 
 #### Scenario: A Grok Build Cloud user follows the README
 - **WHEN** a person reads the Grok Build section for Evermatter Cloud
@@ -62,7 +62,7 @@ The Cloud plugin build SHALL produce an `antigravity` edition: an Agent Plugin w
 
 ### Requirement: Antigravity carries the activation text on every person turn
 
-The `antigravity` edition SHALL carry a level-neutral activation text, generated from the hook script, in an always-on plugin rule that never instructs more than the saved level allows, and its `Stop` hook SHALL act only in the root conversation. Below `maximal` that hook SHALL ask for nothing, and at `maximal` it SHALL ask only for an episode record, because it sees neither a landing nor the reply. The edition's text SHALL say so.
+The `antigravity` edition SHALL carry a level-neutral activation text, generated from the hook script, in an always-on plugin rule that never instructs more than the saved level allows, and its `Stop` hook SHALL act only in the root conversation. The edition's text SHALL say what that hook asks at each level.
 
 #### Scenario: A turn with several model calls
 - **WHEN** one person message leads to three model calls

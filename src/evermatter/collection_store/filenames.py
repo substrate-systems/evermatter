@@ -132,6 +132,7 @@ def plan(
     referrers: Callable[[list[str]], Mapping[str, tuple[Iterable[str], Collection[str]]]],
     regenerated: Callable[[str], bool],
     blockers: list[dict[str, str]],
+    hides_part_of: Callable[[str | None], bool],
 ) -> Plan:
     """One deterministic plan over ``rows``, the collection's complete row set.
 
@@ -140,7 +141,9 @@ def plan(
     ``referrers(paths)`` maps each path to every vault file that wikilinks to it, with the link keys
     that name it in another letter case (``rewrite_wikilinks_for_move``), and
     ``regenerated(path)`` whether a referrer is a view this collection renders from current
-    view paths (its history), so its links follow a move without a rewrite.
+    view paths (its history), so its links follow a move without a rewrite. ``hides_part_of``
+    tells of a text whether the caller reads less than all of it (``egress.title_hider``): a row
+    that would move to a name made from such a text blocks the plan.
     """
     rows = sorted(rows, key=lambda row: row.key)
     truncated = len(rows) > MAX_PLAN_ITEMS
@@ -148,6 +151,12 @@ def plan(
         _add_blocker(blockers, "STRUCTURED_FILE_PLAN_LIMIT", "collection has too many items for one migration")
         rows = rows[:MAX_PLAN_ITEMS]
     targets, collisions = _targets(manifest, rows, blockers)
+    hidden = {row.key for row in rows if targets[row.key] != row.path
+              and collections.names_hidden_text(manifest, row.values, hides_part_of)}
+    if hidden:
+        _add_blocker(blockers, collections.HIDDEN_NAME, collections.HIDDEN_NAME_REASON)
+        targets.update({row.key: row.path for row in rows if row.key in hidden})
+        collisions = [item for item in collisions if hidden.isdisjoint(item["item_keys"])]
     moves = tuple((row.key, row.path, targets[row.key]) for row in rows if targets[row.key] != row.path)
 
     current = {collections._portable_path_key(row.path): row.key for row in rows}

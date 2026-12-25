@@ -5,6 +5,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.261.1](https://github.com/substrate-systems/evermatter/compare/v0.261.0...v0.261.1) (2026-12-25)
+
+
+### What's new
+
+- **Hidden notes stay unnamed for limited agents**
+
+  Limited agents no longer see names of notes they cannot open in links\. PDFs\, pictures and other files that are not text are not checked inside\, and many searches can still reveal a name\.
+
+- **The agenda works from any folder**
+
+  A script that asks for your agenda now gets it from any folder on your computer\, instead of being refused because of an unrelated settings file there\.
+
+- **Your settings no longer depend on the folder**
+
+  If an app stops finding your notes after this update\, ask your assistant to name your notes folder for that app\, or run setup again and let it replace that app\'s entry\.
+
+- **Ending all sessions tells you where it worked**
+
+  The command that ends every session now says where it ended them\, and tells you when it ended none\.
+
+
+### Bug Fixes
+
+* **cloud:** offer a new place only where memory and CPU allow it ([#4464](https://github.com/substrate-systems/evermatter/issues/4464)) ([732a1f2](https://github.com/substrate-systems/evermatter/commit/732a1f2d9aaa068df7105f5c31fbf0fc7083d95d))
+* **cloud:** tighten the cluster reader checks and record its live evidence ([#4460](https://github.com/substrate-systems/evermatter/issues/4460)) ([876d424](https://github.com/substrate-systems/evermatter/commit/876d4240625d8fbd1f5ec6f2e2ed1e04dc5d31dc))
+* **config:** take folder settings and models only from where the operator put them ([#4456](https://github.com/substrate-systems/evermatter/issues/4456)) ([6e3911d](https://github.com/substrate-systems/evermatter/commit/6e3911d2840d60205aa996ea2d5421f4a08eca0d))
+* **governance:** name no withheld page in a restricted caller's page and search answers ([#4373](https://github.com/substrate-systems/evermatter/issues/4373)) ([3d54c2c](https://github.com/substrate-systems/evermatter/commit/3d54c2ce94e14561524fc3a1f2d59287ef148468))
+
+Acceptance unavailable: it is turned off.
+
+
 ## [0.261.0](https://github.com/substrate-systems/evermatter/compare/v0.260.0...v0.261.0) (2026-12-25)
 
 

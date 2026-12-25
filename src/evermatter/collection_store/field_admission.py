@@ -413,7 +413,10 @@ def resolve(operation, manifest, *, catalogue: CatalogueFields | None = None):
     else:
         key_scheme = catalogue.key_scheme
     key_withheld = len(visible.schema.natural_key) < len(manifest.schema.natural_key)
-    spelled = key_scheme == item_keys.ORDERED_V1 and key_withheld
+    # A link names its page by a bare word too, which nothing in the key's text shows to be a link.
+    spelled = key_scheme == item_keys.ORDERED_V1 and (
+        key_withheld or any(manifest.schema.fields[name].type == "link" for name in manifest.schema.natural_key
+                            if name in manifest.schema.fields))
     return FieldPlan(MappingProxyType(selected), visible, False, grants, item_key_withheld=spelled,
                      natural_key_withheld=key_withheld)
 

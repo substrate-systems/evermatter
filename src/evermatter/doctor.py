@@ -2626,7 +2626,8 @@ def _check_media_runtime(vault_root: Path | None) -> DoctorCheck | None:
     memory_blocked = int(status.get("memory_blocked_count", 0))
     over_budget = int(status.get("over_budget_count", 0))
     engine_waiting = int(status.get("engine_waiting_count", 0))
-    # Memory-blocked and engine-waiting rows count as pending, as their rows show.
+    decoder_waiting = int(status.get("decoder_waiting_count", 0))
+    # Memory-blocked, engine-waiting and decoder-waiting rows count as pending, as their rows show.
     blocked = int(counts.get("blocked", 0)) - over_budget
     failed = int(counts.get("failed", 0))
     if blocked or failed:
@@ -2664,6 +2665,7 @@ def _check_media_runtime(vault_root: Path | None) -> DoctorCheck | None:
         )
     queued = int(counts.get("pending", 0)) + int(counts.get("running", 0))
     waiting = f", {engine_waiting} waiting for a switched-off engine" if engine_waiting else ""
+    waiting += f", {decoder_waiting} waiting for a newer photo decoder" if decoder_waiting else ""
     return _check(
         "media.runtime",
         "pass",

@@ -11,6 +11,7 @@ from test_collection_store_writer import store as store
 from test_governance_egress import SCOPE_ID, _external, write_rule, write_scope
 
 from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance import authorization_custody, connector_boundary, policy, schema_v4, tool
 from evermatter.governance import store as authority_store
@@ -1607,3 +1608,165 @@ def test_a_text_column_named_sensitivity_stays_an_ordinary_column(store):
     store.append_record(CID, item={"title": "One", "sensitivity": "high"}, item_key=KEY, why="capture")
 
     assert _sensitivity_of(store, KEY) == []
+
+
+FEED = "Knowledge Base/Sources/Other/2026-01-02-feed.md"
+
+
+def _hidden_link_ledger(store, tmp_path, monkeypatch):
+    """A ledger whose manifest page and one row each link a page withheld from its writer; the calls as that writer."""
+    from evermatter import commands
+    from evermatter.collection_store import capability
+    from evermatter.writer_lease import invoke_command
+
+    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.COLLECTION_VIEWS_V1})
+    hidden = store.root / "Knowledge Base/Notes/Private/quiet-plan.md"
+    hidden.parent.mkdir(parents=True)
+    hidden.write_text("---\ntype: insight\n---\nWithheld.\n", encoding="utf-8")
+    feed = store.root / FEED
+    feed.parent.mkdir(parents=True)
+    feed.write_text("---\ntype: source\nsource_type: other\n---\nFeed.\n", encoding="utf-8")
+    text = manifest_text().replace("    count:", "    note: {type: string}\n    count:")
+    store.create_collection(manifest_path(), text + "\nKept beside [[quiet-plan]].\n", why="declare",
+                            scaffold=False)
+    store.append_record(CID, item={"title": "First"}, body="Row beside [[quiet-plan]].\n", why="record")
+    store.reconcile_views()
+    write_scope(store.root, paths="Notes/Private/**")
+    write_rule(store.root, ceiling=0)
+    writer = _record_writer(store, tmp_path, monkeypatch)
+    # The writer also reads the feed that its bulk rows cite.
+    scope = store.root / "Knowledge Base/_Governance/scopes/record-writes.yaml"
+    scope.write_text(scope.read_text().replace('["Records/**"]', '["Records/**", "Sources/**"]'), encoding="utf-8")
+
+    def call(name, **arguments):
+        command = next(command for command in commands.COMMANDS if command.name == name)
+        with request_scope(writer), preview_store(store.root, store.handle):
+            return invoke_command(command, store.root, **arguments)
+
+    return call
+
+
+def _stored_row_body(store):
+    return store.connection.execute("SELECT body FROM items WHERE collection_id=?", (CID,)).fetchone()[0]
+
+
+@pytest.mark.parametrize("action", ["validate", "revise"])
+def test_a_restricted_revise_cannot_write_the_marker_over_a_manifests_hidden_link(store, tmp_path, monkeypatch, action):
+    """A revise takes the whole manifest page, so one sent from a gated page read would erase the owner's link."""
+    call = _hidden_link_ledger(store, tmp_path, monkeypatch)
+    page = call("get", path=manifest_path())
+    assert "Kept beside [unavailable]." in page["body"] and "quiet-plan" not in json.dumps(page)
+    stored = store.manifest_text(CID)[1]
+    arguments = {} if action == "validate" else {"why": "revise", **store.inspect_collection(CID)["lifecycle_guards"]}
+
+    def send(text):
+        return call("record_memory", action=action, collection=CID, manifest_text=text, **arguments)
+
+    with pytest.raises(OpError, match="this text puts") as refusal:
+        send(stored.replace("[[quiet-plan]]", "[unavailable]"))
+    assert "WRITE_REFUSED" in str(refusal.value) and "quiet-plan" not in str(refusal.value)
+    assert store.manifest_text(CID)[1] == stored
+
+    send(stored.replace("Kept beside", "Still beside"))
+    assert ("Still beside [[quiet-plan]]." in store.manifest_text(CID)[1]) == (action == "revise")
+
+
+def test_a_restricted_bulk_upsert_cannot_write_the_marker_over_a_rows_hidden_link(store, tmp_path, monkeypatch):
+    """A bulk upsert replaces a row whole, so one sent from a gated read of its page would erase the owner's link."""
+    call = _hidden_link_ledger(store, tmp_path, monkeypatch)
+
+    def send(body):
+        return call("record_memory", action="bulk_upsert", collection=CID, source=FEED, why="feed",
+                    rows=[{"item": {"title": "First", "count": 2}, "body": body}],
+                    expected_container_hash=store.inspect_collection(CID)["lifecycle_guards"]["expected_container_hash"])
+
+    refused = send("Row beside [unavailable].\n")
+    assert refused["committed"] is False and refused["rows"][0]["code"] == "WRITE_REFUSED"
+    assert "Leave the text around that reference as it is" in refused["rows"][0]["message"]
+    assert _stored_row_body(store) == "Row beside [[quiet-plan]].\n"
+
+    send("Row still beside [[quiet-plan]].\n")
+    assert _stored_row_body(store) == "Row still beside [[quiet-plan]].\n"
+
+
+def test_a_restricted_update_keeps_a_rows_hidden_link_and_changes_its_other_fields(store, tmp_path, monkeypatch):
+    """A field read as the marker must not be stored as the marker; a change of another field is no such write."""
+    call = _hidden_link_ledger(store, tmp_path, monkeypatch)
+    title = "Second beside [[quiet-plan]]"
+    store.append_record(CID, item={"title": title}, item_key=OTHER, why="record")
+
+    def send(changes):
+        return call("record_memory", action="update", collection=CID, item_key=OTHER, changes=changes, why="update",
+                    expected_item_version=store._version(store._item(CID, OTHER)),
+                    expected_container_hash=store.inspect_collection(CID)["lifecycle_guards"]["expected_container_hash"])
+
+    with pytest.raises(OpError, match="this text puts"):
+        send({"title": "Second beside [unavailable]"})
+    send({"count": 2})
+    assert json.loads(store._item(CID, OTHER)["values_json"]) == {"title": title, "count": 2}
+
+
+@pytest.mark.parametrize("path", ["Elsewhere/closed/plan.md", "Elsewhere/closed/scan(1)[a].png"])
+def test_a_field_that_is_wholly_a_hidden_path_reads_and_keeps_like_a_link(store, tmp_path, monkeypatch, path):
+    """The path starts at a folder that shows the caller nothing. Its row, and the row's history, show the marker, so
+    neither an update nor a bulk upsert may store it."""
+    call = _hidden_link_ledger(store, tmp_path, monkeypatch)
+    store.append_record(CID, item={"title": "Second", "note": path}, why="record")
+    [key] = [row[0] for row in store.connection.execute("SELECT item_key FROM items WHERE values_json LIKE '%Second%'")]
+
+    def container():
+        return {"expected_container_hash": store.inspect_collection(CID)["lifecycle_guards"]["expected_container_hash"]}
+
+    def update(changes):
+        return call("record_memory", action="update", collection=CID, item_key=key, changes=changes, why="update",
+                    expected_item_version=store._version(store._item(CID, key)), **container())
+
+    read = next(row for row in call("record_memory", action="query", collection=CID)["rows"] if row["title"] == "Second")
+    assert read["note"] == "[unavailable]"
+    with pytest.raises(OpError, match="this text puts"):
+        update({"note": read["note"]})
+    refused = call("record_memory", action="bulk_upsert", collection=CID, source=FEED, why="feed",
+                   rows=[{"item": {"title": "Second", "note": read["note"], "count": 2}}], **container())
+    assert refused["committed"] is False and refused["rows"][0]["code"] == "WRITE_REFUSED"
+
+    update({"count": 3})
+    assert json.loads(store._item(CID, key)["values_json"]) == {"title": "Second", "note": path, "count": 3}
+    [revision] = call("record_memory", action="history", collection=CID, item_key=key)["revisions"]
+    assert revision["prior"]["values"] == {"title": "Second", "note": "[unavailable]"}
+
+
+def test_a_restricted_file_mode_update_says_why_it_cannot_replace_a_hidden_link(tmp_path, monkeypatch):
+    """The page write refuses it inside the publication, which would otherwise answer only that it did not commit."""
+    import re
+    from types import SimpleNamespace
+
+    from record_fixtures import copy_vehicle_maintenance_fixture
+
+    from evermatter import record_formats, records
+
+    root = tmp_path / "vault"
+    fixture = copy_vehicle_maintenance_fixture(root)
+    (root / "Knowledge Base/log.md").write_text("# Activity\n", encoding="utf-8")
+    hidden = root / "Knowledge Base/Notes/Private/quiet-plan.md"
+    hidden.parent.mkdir(parents=True)
+    hidden.write_text("---\ntype: insight\n---\nWithheld.\n", encoding="utf-8")
+    item = fixture / "Events/released/2026-06-01-oil.md"
+    stored = re.sub("(?m)^provider: .*$", 'provider: "[[quiet-plan]]"', item.read_text(encoding="utf-8"))
+    item.write_text(stored, encoding="utf-8")
+    write_scope(root, paths="Notes/Private/**")
+    write_rule(root, ceiling=0)
+    writer = _record_writer(SimpleNamespace(root=root), tmp_path, monkeypatch)
+    # A file-mode record write also appends to the activity log.
+    scope = root / "Knowledge Base/_Governance/scopes/record-writes.yaml"
+    scope.write_text(scope.read_text().replace('["Records/**"]', '["Records/**", "log.md"]'), encoding="utf-8")
+    manifest = collections.load_manifest(root, fixture / "_collection.md")
+    snapshot = record_formats.load_adapter(root, manifest).read()
+    record = next(row for row in snapshot.records if row.values.get("provider") == "[[quiet-plan]]")
+
+    with request_scope(writer), pytest.raises(OpError) as refusal:
+        record_memory(root, action="update", collection=manifest.path, item_key=record.identity.key,
+                      changes={"provider": "[unavailable]"}, why="update", expected_item_version=record.source.hash,
+                      expected_container_hash=records.lifecycle_guards(manifest, snapshot)["expected_container_hash"])
+
+    assert refusal.value.code == "WRITE_REFUSED" and "leave that field out" in refusal.value.remediation
+    assert item.read_text(encoding="utf-8") == stored

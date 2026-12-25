@@ -1384,6 +1384,8 @@ def _disable_embeddings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
         # An operator's exported dreamer setting would start a background
         # worker in every runtime fixture; dreamer tests set it themselves.
         "EVERMATTER_DREAMER",
+        # A session that runs the tests says here how it was started; a headless one switches the Stop hook off.
+        "CLAUDE_CODE_ENTRYPOINT",
     ):
         monkeypatch.delenv(_var, raising=False)
     monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
@@ -1497,6 +1499,20 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # prior tmp vault's path would otherwise persist across tests.
     embeddings_module.clear_embedding_indexes()
     return dest
+
+
+@pytest.fixture
+def libheif(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
+    """Sets the version that the loaded libheif answers; until then it gives its real answer.
+
+    Only the answer is replaced: the real library decodes the sample.
+    """
+    pillow_heif = pytest.importorskip("pillow_heif")
+
+    def answer(version: str) -> None:
+        monkeypatch.setattr(pillow_heif, "libheif_version", lambda: version)
+
+    return answer
 
 
 @pytest.fixture

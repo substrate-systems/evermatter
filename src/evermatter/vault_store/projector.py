@@ -778,11 +778,19 @@ class Projector:
             return None
         rel = relationship_files.path_for(intent.path)
         facts = self._facts(rel)
-        if facts.held:
-            return None
+        relation_files = self._relation_files
         disk = observe(filesystem, rel)
         manifest = facts.manifest
-        relation_files = self._relation_files
+        foreign = disk is not None and disk.sha256 != artifact.sha256 and (
+            manifest is None or disk.sha256 != manifest.sha256
+        )
+        if (foreign or facts.held_kind == HELD_EDIT) and self._is_rendering(filesystem, rel, intent.path, disk):
+            foreign = False
+            if facts.held_kind == HELD_EDIT and disk is not None and facts.held_sha256 == disk.sha256:
+                self._run(lambda writer: release_hold(writer, facts.held_row))
+                facts = replace(facts, held_row=None)
+        if facts.held:
+            return None
         if disk is not None and disk.sha256 == artifact.sha256:
             if relation_files is None:
                 def adopt(check, remember):
@@ -812,7 +820,7 @@ class Projector:
                 store_revision=intent.revision, sha256=manifest.sha256, body=None,
             )
             return None
-        if disk is not None and (manifest is None or disk.sha256 != manifest.sha256):
+        if foreign:
             self._hold_edit(filesystem, report, facts, store_revision=intent.revision)
             return None
         if relation_files is not None:
@@ -826,6 +834,9 @@ class Projector:
                     filesystem, rel, artifact.data, disk, check,
                     sha256=artifact.sha256, after_install=remember,
                 ),
+                # In the job that installs the file: the watcher or a later save can come before the page's
+                # own record, and would then take this file for a person's.
+                after=lambda writer, installed: _record_relation_file(writer, rel, installed, intent.revision),
             )
             assert installed is not None
         return rel, installed
@@ -833,7 +844,7 @@ class Projector:
     def _change_relation_identity(
         self, filesystem: held_fs.HeldFilesystem, rel: str, previous: OnDisk | None,
         effect: Callable[[Callable[[], None], Callable[[held_fs.StableIdentity], None]], OnDisk | None],
-        *, changing: bool = True,
+        *, changing: bool = True, after: Callable[[CollectionWriter, OnDisk | None], None] | None = None,
     ) -> OnDisk | None:
         """Publish the reserved identity that results from the writer's held file operation."""
         descriptor = reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID
@@ -864,7 +875,17 @@ class Projector:
                     remember(None)
                 return installed
 
-        return self._with_authority(guarded)
+        return self._with_authority(guarded, after=after)
+
+    def _is_rendering(
+        self, filesystem: held_fs.HeldFilesystem, rel: str, page: str, disk: OnDisk | None,
+    ) -> bool:
+        """Whether the relations file is Evermatter's own although no record names its bytes."""
+        kept = None if disk is None else observe(filesystem, rel, keep_body=True)
+        if kept is None or kept.body is None or disk is None or kept.sha256 != disk.sha256:
+            return False
+        with read.snapshot(self._root) as view:
+            return relationship_files.rendered_revision(view.connection, page, kept.body) is not None
 
     def _project_delete(
         self, filesystem: held_fs.HeldFilesystem, facts: Facts, report: PassReport
@@ -1726,6 +1747,23 @@ def record_held(
         "body = excluded.body",
         (rel, kind, base_revision, store_revision, sha256, body, write.timestamp()),
     )
+
+
+def release_hold(writer: CollectionWriter, held: write.HeldRow | None) -> None:
+    """Drop the hold that ``held`` read, unless a later change replaced it."""
+    assert held is not None
+    # A hold is the vault store's own row: no collection's release reads it.
+    with writer.handle.transaction(collection_free=True) as tx:
+        tx.execute(
+            "DELETE FROM store_held WHERE path = ? AND kind = ? AND detected_at = ? AND sha256 IS ?",
+            (held.rel, held.kind, held.detected_at, held.sha256),
+        )
+
+
+def _record_relation_file(writer: CollectionWriter, rel: str, installed: OnDisk | None, revision: int) -> None:
+    assert installed is not None
+    with writer.handle.transaction(collection_free=True) as tx:
+        write.record_manifest(tx, rel, installed.sha256, installed.size, installed.mtime_ns, revision)
 
 
 def record_file(

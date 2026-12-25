@@ -528,6 +528,7 @@ def context(
 
     def bounded(page_ref):
         page = pages[page_ref]
+        body = egress.text_by_view(vault_root, page["body"])
         return {
             "ref": page_ref,
             "path": page["path"],
@@ -537,8 +538,8 @@ def context(
                 for key in ("type", "title", *memory_refs.IDENTITY_KEYS)
                 if key in page["frontmatter"]
             },
-            "body": page["body"][:max_body_chars],
-            "truncated": len(page["body"]) > max_body_chars,
+            "body": body[:max_body_chars],
+            "truncated": len(body) > max_body_chars,
         }
 
     evidence_refs = [entry.ref for entry in page_evidence]
