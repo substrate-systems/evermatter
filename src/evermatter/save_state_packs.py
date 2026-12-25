@@ -69,11 +69,11 @@ def state(vault_root: Path) -> dict[str, Any]:
         "field": canonical.STATUS_KEY,
         "trash": kbdir.managed_join(trash_metadata.TRASH_SUBPATH) + "/",
         "skills": _skills(Path(vault_root)),
-        "names": _names(),
+        "names": _live_names(),
     }}
 
 
-def _names() -> dict[str, Any]:
+def _live_names() -> dict[str, Any]:
     """What `collisions.live_skill_names` asks the catalogue with."""
     return {
         "built": context_catalogue._built_basis(),

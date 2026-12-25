@@ -92,8 +92,10 @@ pub struct Call {
     pub review: Option<Previewed>,
 }
 
-/// `relation_review._MAX_REASON_POINTS` and `_MAX_REASON_BYTES`.
-const MAX_REASON: (usize, usize) = (2_000, 8_192);
+/// `relation_review._MAX_REASON_POINTS`.
+const MAX_REASON_POINTS: usize = 2_000;
+/// `relation_review._MAX_REASON_BYTES`.
+const MAX_REASON_BYTES: usize = 8_192;
 
 pub fn read(args: &Value, inputs: &Inputs, rules: &Rules) -> Result<Call, Refusal> {
     let wire = Wire::deserialize(args).map_err(|_| back(ArgsUnported))?;
@@ -278,8 +280,7 @@ pub fn clean_tags(written: Vec<String>, rules: &Rules) -> Result<Vec<String>, Re
 
 pub fn reason(written: Option<String>) -> Result<Option<String>, Refusal> {
     let reason = named(written)?;
-    let (points, bytes) = MAX_REASON;
-    let fits = |reason: &String| reason.chars().count() <= points && reason.len() <= bytes;
+    let fits = |reason: &String| reason.chars().count() <= MAX_REASON_POINTS && reason.len() <= MAX_REASON_BYTES;
     require(reason.as_ref().is_none_or(fits), ArgsUnported)?;
     Ok(reason)
 }
