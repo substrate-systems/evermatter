@@ -6,12 +6,14 @@ excluded parent must lend none either: `_access.yaml` names only the parent, and
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 from pathlib import Path
 
 import pytest
+import yaml
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
 from test_access_doors import _scrubbed
@@ -23,14 +25,16 @@ from test_derived_identifier_egress import (
     _materialize,
     _page,
     _principal,
+    _reset,
     _text,
     _writer,
 )
 from test_derived_identifier_egress import granted_writer as granted_writer
 
 from evermatter.extraction_parts import part_path
+from evermatter.governance import egress
 from evermatter.governance.connector_boundary import CONFIG_ENV
-from evermatter.governance.principal import owner_principal
+from evermatter.governance.principal import owner_principal, request_scope
 
 VIDEO, SOURCE = f"{NOTES}/Reef/clip.mp4.md", f"{NOTES}/Reef/long.md"
 SCENE = f"{VIDEO[:-3]}.frames/scene-0001.jpg.md"
@@ -94,6 +98,57 @@ def test_a_child_of_an_excluded_parent_answers_as_one_of_a_missing_parent(tmp_pa
     opened = _answers(excluded)
     assert "marmalade on" in opened["find {'query': 'marmalade'}"], "the removal counts from the next request"
     assert not late or opened == before
+
+
+CLIP, PHOTO = VIDEO[:-3], f"{NOTES}/Reef/photo.jpg"
+SHOT = f"{CLIP}.frames/scene-001-t10000ms.jpg"
+TAGGED = {
+    f"{KB}/_Governance/scopes/tagged.yaml": (
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FC1\nname: Tagged\ntags: ["confidential"]\n'),
+    f"{KB}/_Governance/rules/tagged.yaml": (
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FC2\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FC1"]\n'
+        f"audience: external\nceiling: {egress.LEVEL_NONE}\n"),
+}
+
+
+def _card(path: str, words: str, artifact_class: str, **more: object) -> str:
+    """The page of the binary at `path`, which holds `words`, with the descriptor that binds the two."""
+    bound = {
+        "version": 1, "state": "classified", "artifact_class": artifact_class, "artifact_path": path,
+        "artifact_sha256": hashlib.sha256(words.encode()).hexdigest(), "artifact_size": len(words),
+        "semantics": {"projects": [], "tags": [], "types": ["source"], "classes": []}, **more,
+    }
+    fields = {"type": "source", "title": "Card", "evidence_file": path, "governance_companion": bound}
+    return f"---\n{yaml.safe_dump(fields, sort_keys=False)}---\n# Card\n\nA card.\n"
+
+
+@pytest.mark.parametrize(("picture", "hidden"), [
+    (SHOT, (CLIP, VIDEO)), (SHOT, (CLIP,)), (SHOT, (VIDEO,)), (SHOT, (f"{SHOT}.md",)), (PHOTO, (f"{PHOTO}.md",)),
+], ids=["video-and-page", "video", "page-of-the-video", "page-of-the-scene", "page-of-a-picture"])
+def test_a_picture_shows_no_more_than_its_excluded_page_or_video(tmp_path: Path, picture: str, hidden: tuple[str, ...]) -> None:
+    """A rule selects by tag, so the scopes of a picture come from the page and the video that its descriptor binds."""
+    frame = {"parent_path": CLIP, "parent_sha256": hashlib.sha256(b"video bytes").hexdigest(), "frame_timestamp_ms": 10000}
+    pages = {
+        **_filler(), **TAGGED, CLIP: "video bytes", VIDEO: _page("Clip", "The clip.", type="source", media_type="video"),
+        SHOT: "shot bytes", f"{SHOT}.md": _card(SHOT, "shot bytes", "scene_frame", **frame),
+        PHOTO: "photo bytes",
+        f"{PHOTO}.md": _card(PHOTO, "photo bytes", "media", media_type="image", original_filename="photo.jpg"),
+    }
+    vault = _materialize(tmp_path / "vault", pages, "external", "Notes/Sealed/**")
+
+    def shown() -> tuple[bool, str]:
+        _reset()
+        with request_scope(_principal("external")):
+            allowed = egress.release_allows_download(vault, picture)
+        return allowed, _text(_call(vault, _principal("external"), "read_media", path=picture))
+
+    assert shown()[0], "the control: the picture is open"
+    (vault / KB / "_access.yaml").write_text(
+        "excluded:\n" + "".join(f"  - {path.removeprefix(KB + '/')}\n" for path in hidden), encoding="utf-8")
+    allowed, excluded = shown()
+    assert not allowed, excluded
+    (vault / picture).unlink()
+    assert excluded == shown()[1], "a withheld picture answers as a missing one"
 
 
 def _edit(old: str, **more: object) -> dict:
