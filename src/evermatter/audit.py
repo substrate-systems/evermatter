@@ -404,6 +404,9 @@ class AuditFinding:
     #: composer instead of forming a second opinion about what it means. Only
     #: `unreflected_outcomes` sets it; see `unreflected_component`.
     component: dict | None = None
+    #: Server-internal too: `meta` repeats words of the page at `path`. They stay as written, also where they name a
+    #: page of a closed folder, as they do for a page that is gone.
+    quotes: bool = False
 
     def as_dict(self) -> dict:
         out: dict = {
@@ -1083,7 +1086,8 @@ def _without_replaced_sources(
         if replaced.covers(finding.path) or (members != finding.paths and len(members or ()) < 2):
             continue
         left_out: set[str] = set()
-        meta = _meta_without(finding.meta, replaced, left_out)
+        judge = replace(replaced, opened=None) if finding.quotes else replaced
+        meta = _meta_without(finding.meta, judge, left_out)
         if meta is _REPLACED_PAGE or any(path in finding.detail for path in left_out):
             continue
         unchanged = members == finding.paths and not left_out
@@ -3726,6 +3730,7 @@ def _check_unresolved_source_citations(
                     "citation. Do not reconstruct an original from this derivative."
                 ),
                 meta=details,
+                quotes=True,
             )
         )
     return findings
@@ -3752,6 +3757,7 @@ def _has_non_markdown_collision(vault_root: Path, vault_relative: str, kb_relati
                 and "/" not in sibling.relative_path
                 and Path(sibling.relative_path).stem == candidate.name
                 and Path(sibling.relative_path).suffix.lower() != ".md"
+                and access.is_indexable(vault_root, f"{parent_rel}/{sibling.relative_path}".removeprefix("./"))
             ):
                 return True
     return False

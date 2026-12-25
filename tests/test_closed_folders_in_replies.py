@@ -302,3 +302,20 @@ def test_a_proposed_plan_reads_a_hidden_page_as_one_that_is_gone(tmp_path: Path,
     calls = [("maintain_memory", {"mode": "curation", "curation_action": "propose",
                                   "plan": {"version": 1, "title": "t", "steps": [{"step_id": "s1", **step}]}}) for step in steps]
     assert not (faults := _told(vaults, calls, "external")), "\n\n".join(faults)
+
+
+@pytest.mark.parametrize("by", ["rule", "access file"])
+def test_the_audit_reads_a_link_to_a_hidden_file_as_one_to_no_file(tmp_path: Path, by: str) -> None:
+    """A link to a file is broken when the file is gone. The words of the page that holds the link stay in the report."""
+    scan, plan, tide = (f"{KB}/Evidence/Closed/{name}" for name in ("scan.pdf", "plan.txt", "tide"))
+    body = f"See [[{scan}]], [[Evidence/Closed/scan.pdf]], [[Evidence/Closed/scan]] and [[Evidence/Closed/plan]]."
+    beside = {f"{NOTES}/{name}.md": _page(name.title(), body, type="insight", status="active", sources=[f"[[{tide}.md]]", f"[[{tide}]]"])
+              for name in ("lantern", "pier")}
+    vaults = _hidden_twins(tmp_path, by, {scan: f"%PDF {SECRET}\n", plan: f"{SECRET}\n", f"{tide}.md": _page("Tide", SECRET, type="evidence")},
+                           beside | {f"{KB}/Evidence/Closed/.keep": ""})
+    audits = [("maintain_memory", {"mode": "audit", "detail": "full"}), ("review_memory", {"mode": "audit", "detail": "full"})]
+    for caller in ("external", *([""] if by == "access file" else [])):
+        assert not (faults := _told(vaults, audits, caller)), f"caller {caller or 'owner'}\n" + "\n\n".join(faults)
+    if by == "access file":
+        found = json.dumps(_owner(vaults[0], *audits[0]))
+        assert f"[[{scan}]] points to a file that doesn't exist" in found and "unresolved_source_citation" in found
