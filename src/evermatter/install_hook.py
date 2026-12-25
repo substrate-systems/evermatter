@@ -2724,6 +2724,7 @@ def refresh_wired_profiles(
                 [
                     python_executable,
                     # Release boundary: the staged target's interpreter can be an earlier release (a rollback stages one); the D5 removal review flips it.
+                    "-P",
                     "-m",
                     "exomem",
                     "install-hook",

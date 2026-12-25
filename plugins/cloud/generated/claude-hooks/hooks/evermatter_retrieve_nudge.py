@@ -148,6 +148,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, NamedTuple
 
+if os.name == "nt":  # program lookup leaves out the working directory
+    os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
+
 REMINDER = (
     "[Evermatter retrieval check] If this prompt may touch prior knowledge and recent context "
     "lacks it, run a quiet `search_memory` and cite hits; the KB is the source of truth for "
