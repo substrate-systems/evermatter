@@ -5592,7 +5592,7 @@ def guard_session_profile(vault_root: Path, compiled: Any, caller: Any, *, purpo
     Every served line and every named page is decided again, on the policy as it is now and not as the compile read it.
     The reply carries counts over all of its lines, so one lost release withholds the whole of it.
     """
-    from .. import context_views, domain_profiles
+    from .. import context_views, domain_profiles, skills_context
 
     if compiled.reply["state"] != domain_profiles.SESSION_READY:
         return compiled.reply  # it names nothing of the vault
@@ -5603,7 +5603,7 @@ def guard_session_profile(vault_root: Path, compiled: Any, caller: Any, *, purpo
             (now.binding, now.domains_admitted, now.projects_admitted)
             == (caller.binding, caller.domains_admitted, caller.projects_admitted)
             and (not compiled.full_source or unrestricted_source_access(root, purpose=now.purpose))
-            and all(map(domain_profiles.session_pages(root, now), compiled.paths))
+            and all(map(skills_context.session_pages(root, now), compiled.paths))
             and all(verdict == UNIT_KEPT for verdict in classify_units(
                 root, copy.deepcopy(list(compiled.units)), purpose=now.purpose, whole_pages=True,
             ))
