@@ -1,20 +1,20 @@
 ## 1. The sentence after a save
 
-- [ ] 1.1 Quote the unit of a stored observation, with tests on the MCP reply for a new, corrected, replaced and repeated fact, a preview and a restricted login.
+- [ ] 1.1 Quote the unit of a stored observation, with tests on the MCP reply for a new, corrected, replaced, judged and repeated fact, a preview and a restricted login.
 - [ ] 1.2 Real assistant: proof 1.
 
 ## 2. A search whose hits do not fit
 
-- [ ] 2.1 Real assistant, old against new: proof 2. Without a gain, take decision 2 out of this change.
-- [ ] 2.2 Add the field on the public tool, with a test on both engines.
+- [ ] 2.1 Prototype of the sentence, old against new: proof 2. Without the named gain, take decision 2 out of this change.
+- [ ] 2.2 Add the sentence on the public tool, with a test on both engines.
 - [ ] 2.3 Name `saves.on_day` in it once part 3 is in.
 
 ## 3. The saves of a day
 
-- [ ] 3.1 Write the unit's short id into the log entry of a saved fact.
-- [ ] 3.2 Read the log, the row transactions and the queued-write review for a range of days, with the table of operations and its test.
+- [ ] 3.1 Write the head of the unit's short id into the log entry of a saved fact, and let `vault.read_operation_log` return each entry's body.
+- [ ] 3.2 Read the log, the row transactions and the counts of the queued-write review for a range of days, with the table of operations and its check in the test suite.
 - [ ] 3.3 Add the operation with its reply, limits and refusals, in memories kept in files and in the store.
-- [ ] 3.4 Test closed folders, removed facts, pages and rows, moved pages, other logins, archives, bare dates, the time zone and a record that cannot be read.
+- [ ] 3.4 Test closed folders, removed and moved facts and pages, rows that are gone, imports, other logins, archives, bare dates, the time zone and a record that cannot be read.
 - [ ] 3.5 Measure the reply on a large made-up memory.
 - [ ] 3.6 Real assistant: proof 3.
 

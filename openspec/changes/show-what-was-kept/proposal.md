@@ -9,8 +9,8 @@ A person cannot tell whether something was never saved, was saved and not found,
 ## What Changes
 
 - The sentence after a saved fact quotes it: `Saved in Pottery: "The kiln notes are written the same evening." (personal Evermatter)`.
-- Every search reply tells the assistant what to say when no hit answers the question.
-- A new read operation lists what was kept and changed on a day or in a range of days: pages, facts, files and rows, and the saves that failed or wait.
+- Every search reply tells the assistant, in `limits`, what to say when no hit answers the question.
+- A new read operation lists what was kept and changed on a day or in a range of days: pages, facts, files and rows. It counts the saves of this app that failed or wait.
 
 Not in this change: the app that made a save, the words of a fact in the log, a line that says when memory changed an answer, and any wording that names what was not saved.
 
@@ -27,4 +27,4 @@ Not in this change: the app that made a save, the words of a fact in the log, a 
 
 ## Impact
 
-`mutation_terminal.py`, `command_surface.py`, the log entry of `observe_memory.py`, a new module for the saves of a day and its operation under `inspect_memory`. No new store, no new tool and no change to a stored receipt.
+`mutation_terminal.py`, `command_surface.py`, the log reader in `vault.py`, the log entry of `observe_memory.py`, a new module for the saves of a day and its operation under `inspect_memory`. No new store, no new tool and no change to a stored receipt.

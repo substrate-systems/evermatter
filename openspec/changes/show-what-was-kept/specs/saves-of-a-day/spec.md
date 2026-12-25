@@ -2,13 +2,14 @@
 
 ### Requirement: The owner can ask what was kept in a range of days
 
-`inspect_memory` operation `saves.on_day` SHALL give what was kept and changed from one date to another, at most 31 days, in the owner's time zone, by default today. It SHALL read the operation log with its archives, the transactions of rows, and the saves that the queued-write review lists. The reply SHALL lead with one sentence that counts notes, facts, files, rows, changed pages and failed or waiting saves, each thing once, then list at most 50 items, newest first.
+`inspect_memory` operation `saves.on_day` SHALL give what was kept and changed from one date to another, at most 31 days, in the owner's time zone, by default today. It SHALL read the operation log with its archives, and the transactions of rows. The reply SHALL lead with one sentence that counts notes, facts, files, rows and changed pages, each thing once, and the failed and waiting saves of the calling app. It SHALL then list at most 50 kept or changed items, newest first.
 
 #### Scenario: A day with every kind of save
 
 - **WHEN** a note, a fact, a file and a row were kept on a day and one save failed
 - **THEN** the sentence counts each of them once
-- **AND** the items name the note, the fact by its present words and its page, the file, the row with its collection, and the failed save with its reason
+- **AND** the items name the note, the fact by its present words and its page, the file, and the row with its collection
+- **AND** the failed save stands in the count, and the next call names the queued-write review
 
 #### Scenario: A page changed five times
 
@@ -25,24 +26,29 @@
 - **WHEN** a row was logged with a date and no time
 - **THEN** its item says that the time was not recorded
 
-#### Scenario: Many rows at once
+#### Scenario: Many things at once
 
-- **WHEN** an import adds 500 rows to one collection
+- **WHEN** an import brings 200 files, or a call adds 500 rows to one collection
 - **THEN** one item stands for them with their count
+
+#### Scenario: A new person
+
+- **WHEN** a page of a person is created
+- **THEN** the reply counts it as kept, not as changed
 
 ### Requirement: The saves of a day never claim more than their records
 
-An operation of the log SHALL count as kept, changed or neither by one table; an operation outside the table SHALL be counted as another change. Removals, moves and upkeep SHALL NOT count as saves. The reply SHALL name a record that it could not read and give no count for it. It SHALL say when a login exists that leaves no entry in the log, and when the days are in UTC because no time zone is set. It SHALL NOT say that something was never saved or did not reach the memory.
+The reply SHALL name a record that it could not read and give no count for it. It SHALL say that failed saves of other apps are not counted, that some logins leave no entry when such a login exists, and when the days are in UTC because no time zone is set. "Removed" SHALL be said only of what the log shows removed. The reply SHALL NOT say that something was never saved or did not reach the memory.
 
 #### Scenario: A fact added and removed
 
 - **WHEN** a fact was added and removed on the same day
 - **THEN** the reply counts it as removed since and shows none of its words
 
-#### Scenario: A page that moved
+#### Scenario: A fact that moved to another page
 
-- **WHEN** a page was moved after the day on which it was saved
-- **THEN** the item shows the page under its present title
+- **WHEN** a fact was moved to another page after the day on which it was saved
+- **THEN** its item says that it is no longer found under the first page, and not that it was removed
 
 #### Scenario: Nothing recorded
 
@@ -54,14 +60,33 @@ An operation of the log SHALL count as kept, changed or neither by one table; an
 - **WHEN** a file of the log cannot be read
 - **THEN** the sentence says so and gives no number of pages and facts
 
+### Requirement: Each logged operation counts as kept, changed or neither
+
+One table beside the reader SHALL say whether an operation of the log counts as kept, as changed or as neither. An operation outside the table SHALL be counted as another change. Removals, moves and upkeep SHALL NOT count as saves. An item SHALL show the present title of a page that moved and the present words of a fact that was reworded.
+
+#### Scenario: An operation that the table does not name
+
+- **WHEN** the log holds an entry with an unknown operation
+- **THEN** the reply counts one other change and does not list it as a save
+
+#### Scenario: A fact changed later
+
+- **WHEN** a saved fact was reworded on a later day
+- **THEN** its item shows the present words
+
+#### Scenario: A page that moved
+
+- **WHEN** a page was moved after the day on which it was saved
+- **THEN** the item shows the page under its present title
+
 ### Requirement: The saves of a day respect access and removal
 
-Only an unrestricted owner login SHALL receive the reply; every other login SHALL be refused, and the refusal SHALL name the queued-write review. A page or collection in an excluded folder SHALL be neither named nor counted, also as the page of a failed save. A page, fact or row that is gone SHALL be counted as removed and never named. The log SHALL hold the short id of a saved fact and none of its words.
+Only an unrestricted owner login SHALL receive the reply; every other login SHALL be refused, and the refusal SHALL name the queued-write review. A page or collection in an excluded folder SHALL be neither named nor counted. A page or row that is gone SHALL never be named. A failed save SHALL be counted without its title or reason. The log SHALL hold the head of a saved fact's short id and none of its words.
 
 #### Scenario: A page in a closed folder
 
-- **WHEN** a page in an excluded folder was saved that day, and another save to that folder failed
-- **THEN** the reply neither names nor counts either of them
+- **WHEN** a page in an excluded folder was saved that day
+- **THEN** the reply neither names nor counts it, for the owner too
 
 #### Scenario: A deleted page
 
