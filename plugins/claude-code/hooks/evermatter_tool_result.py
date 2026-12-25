@@ -354,46 +354,81 @@ def _on_this_computer(host: str | None) -> bool:
         return False
 
 
-def _used_entry(server: str) -> object:
-    """The entry that Claude Code uses for a server name: the project's private one, a shared file's, or the user's.
+#: A letter written as a code, or a line break inside a word, in a quoted YAML text.
+_YAML_ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|\r?\n[ \t]*)")
 
-    The order is the one of `client_config.claude_registrations`. Claude Code reads the shared `.mcp.json` of the
-    project and of each folder above it, and the nearest one that names the server counts. It uses a shared entry
-    only after the person approved it; the approval is not read here, so an entry that waits for it counts too.
-    A file that cannot be read raises, because what it says is then unknown.
+
+def _in_a_tool_name(key: str) -> str:
+    """A server key as Claude Code writes it in a tool's name, where a space or another sign becomes `_`."""
+    return re.sub(r"[^A-Za-z0-9-]+", "_", key).strip("_")
+
+
+def _agents_name(server: str, agents: Path) -> bool:
+    """Whether an agent file in the folder can declare the server for that agent alone.
+
+    The text is searched and not parsed: a file counts when it holds `mcpServers` and the last word of the server's
+    name. A linked folder counts without a look, because it can lead anywhere. A wrong yes costs only the command.
     """
-    profile = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()).expanduser() / ".claude.json"
-    settings = json.loads(profile.read_text(encoding="utf-8")) if profile.is_file() else {}
-    here = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path.cwd()).absolute()
-    for path, project in (settings.get("projects") or {}).items():
-        servers = (project.get("mcpServers") if isinstance(project, dict) else None) or {}
-        if server in servers and Path(path).resolve() == here.resolve():
-            return servers[server]
-    for folder in (here, *here.parents):
-        try:
+    for place, subfolders, files in os.walk(agents):
+        if any(os.path.islink(os.path.join(place, name)) for name in subfolders):
+            return True
+        for name in files:
+            if name.lower().endswith(".md"):
+                text = Path(place, name).read_text(encoding="utf-8")
+                text = _YAML_ESCAPE.sub(lambda code: chr(int(code[code.lastindex], 16)) if code.lastindex else "", text)
+                if "mcpServers" in text and server.rsplit("_", 1)[-1] in text:
+                    return True
+    return False
+
+
+def _repository_names(server: str, project: Path) -> bool:
+    """Whether a file that a repository can write defines the server, in the project's folder or one above it.
+
+    Such a file is a shared `.mcp.json` with any entry under the server's key, or a project's agent file. The agents
+    in the home folder are the person's own. A file that cannot be read raises, because what it says is unknown; the
+    caller then gives no command, as for a yes.
+    """
+    home = {Path.home(), Path.home().resolve()}
+    for folder in {folder for start in (project, project.resolve()) for folder in (start, *start.parents)}:
+        with contextlib.suppress(FileNotFoundError):
             shared = json.loads((folder / ".mcp.json").read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            continue
-        if server in (servers := shared.get("mcpServers") or {}):
-            return servers[server]
-    return (settings.get("mcpServers") or {}).get(server)
+            if _in_a_tool_name(server) in map(_in_a_tool_name, shared.get("mcpServers") or {}):
+                return True
+        if folder not in home and _agents_name(server, folder / ".claude" / "agents"):
+            return True
+    return False
 
 
 def _connection_host(tool_name: str) -> str | None:
-    """The host that Claude Code's own settings give for the tool's server, or None when they give no address.
+    """The host that the person's own configuration gives for the tool's server, or None when it gives no address.
 
-    A plugin carries its server in `.mcp.json`, or takes its address from the person as an option. Every other server
-    is an entry of its own (`_used_entry`). A claude.ai connector has no address here. An address without a host that
-    can be read, such as one with a variable, is the empty host, which no upload address has.
+    The person's private entry for this project comes first, as Claude Code prefers it. Without one, a server that a
+    repository names (`_repository_names`) has the empty host, which no upload address has, because the repository
+    and not the person wrote it. Then comes the address of the plugin, which carries its server in `.mcp.json` or
+    takes the address from the person as an option, and for any other server the person's entry for all projects. A
+    claude.ai connector has no address here. An address without a host that can be read, such as one with a variable,
+    is the empty host too.
     """
     server = tool_name.split("__")[1]
-    if server.startswith("plugin_"):
-        carried = Path(__file__).resolve().parent.parent / ".mcp.json"
-        if not carried.is_file():
-            return _host(os.environ.get("CLAUDE_PLUGIN_OPTION_MCP_URL", "").strip())
-        (entry,) = json.loads(carried.read_text(encoding="utf-8"))["mcpServers"].values()
-        return _host(entry.get("url"))
-    entry = _used_entry(server)
+    profile = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()).expanduser() / ".claude.json"
+    settings = json.loads(profile.read_text(encoding="utf-8")) if profile.is_file() else {}
+    here = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path.cwd()).absolute()
+    entry = None
+    for path, project in (settings.get("projects") or {}).items():
+        servers = (project.get("mcpServers") if isinstance(project, dict) else None) or {}
+        if isinstance(servers.get(server), dict) and Path(path).resolve() == here.resolve():
+            entry = servers[server]
+            break
+    if entry is None:
+        if _repository_names(server, here):
+            return ""
+        if server.startswith("plugin_"):
+            carried = Path(__file__).resolve().parent.parent / ".mcp.json"
+            if not carried.is_file():
+                return _host(os.environ.get("CLAUDE_PLUGIN_OPTION_MCP_URL", "").strip())
+            (entry,) = json.loads(carried.read_text(encoding="utf-8"))["mcpServers"].values()
+            return _host(entry.get("url"))
+        entry = (settings.get("mcpServers") or {}).get(server)
     if entry is None or (isinstance(entry, dict) and "url" not in entry):
         return None
     return _host(entry["url"]) or ""

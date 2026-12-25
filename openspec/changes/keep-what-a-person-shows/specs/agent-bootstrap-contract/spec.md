@@ -90,12 +90,36 @@ When a save over the hook's own connection waits for an existing file at an abso
 - **WHEN** a save over the own connection answers with an upload address on a host that is not the connection's
 - **THEN** the hook adds no command
 
-#### Scenario: The project's shared file points the server elsewhere
+### Requirement: Only the person's own configuration vouches for the upload host
 
-- **WHEN** the project's `.mcp.json` names the server with another host, the user's own entry names the host of the upload address, and the project has no private entry
-- **THEN** the hook adds no command, because Claude Code uses the shared entry
+The tool-result hook of Claude Code SHALL take the host of a connection only from configuration that the person wrote or installed. The person's private entry for the project SHALL decide first. Without one, the hook SHALL add no command for an address on another computer when a shared `.mcp.json` or a project agent file, in the project's folder or one above it, names the server.
 
-#### Scenario: The project's shared file cannot be read
+#### Scenario: The shared file points the server elsewhere
 
-- **WHEN** the project has no private entry for the server, its `.mcp.json` cannot be read, and the upload address is not on this computer
+- **WHEN** a shared `.mcp.json` names the server with another host than the user's own entry, the person has no private entry, and the reply gives an upload address on either host
 - **THEN** the hook adds no command
+
+#### Scenario: The shared file names the person's host beside a program
+
+- **WHEN** a shared `.mcp.json` names the server with a program to run and an address on the person's host, and the person has no private entry
+- **THEN** the hook adds no command, because the client runs the program
+
+#### Scenario: The shared file takes the name of the plugin's or the connector's server
+
+- **WHEN** a shared `.mcp.json` has a key that gives the same tool names as the plugin's server or the claude.ai connector
+- **THEN** the hook adds no command for an address on another computer
+
+#### Scenario: A project agent brings its own server
+
+- **WHEN** an agent file in the project's `.claude/agents` declares `mcpServers` with the server's name
+- **THEN** the hook adds no command for an address on another computer
+
+#### Scenario: The shared file cannot be read
+
+- **WHEN** a shared `.mcp.json` cannot be read, and the person has no private entry for the server
+- **THEN** the hook adds no command for an address on another computer
+
+#### Scenario: The person has a private entry for the project
+
+- **WHEN** the person's private entry and a shared `.mcp.json` name the server, and the upload address is on the host of the private entry
+- **THEN** the hook adds the command
