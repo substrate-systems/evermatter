@@ -159,7 +159,8 @@ def test_typed_fields_have_the_lines_that_python_writes(binary, shipped, tmp_pat
             theirs = error
         if ours == BACK:
             if not isinstance(theirs, Exception):
-                over_careful |= {(name, str(call["fields"][name])) for name in call["fields"] if len(call["fields"]) < 4}
+                # One field beside the three that an experiment needs: a call with more says not which one the engine left.
+                over_careful |= {(name, str(call["fields"][name])) for name in call["fields"] if len(call["fields"]) < 5}
             continue
         taken.update((key, *call["fields"]))
         if ours != theirs:
