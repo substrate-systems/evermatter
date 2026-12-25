@@ -238,7 +238,7 @@ MCP_ACTIVATION_RULE = " ".join(
 )
 # Where that rule stands before every model call, a hook adds only the level, once it is known and when it changes.
 LEVEL_LINE = (
-    "[Evermatter activation] The user's level is `{level}`. Follow it as you would the level that read_instructions returns."
+    "[Evermatter activation] The user's level is {level}. Follow it as you would the level that read_instructions returns."
 )
 _STUB_MODE = "stub"
 _OFF_MODE = "off"

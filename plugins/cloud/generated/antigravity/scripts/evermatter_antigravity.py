@@ -436,7 +436,7 @@ def _texts(argv: list[str]) -> list[str]:
     lines, level = [], _known_level(retrieve, core, home)
     if level and level != held.get("level"):
         held["level"] = level
-        lines.append(retrieve.LEVEL_LINE.format(level=level))
+        lines.append(retrieve.LEVEL_LINE.format(level=f"`{level}`"))
     if new and level not in (None, "off"):
         lines.append(retrieve._deferred_capture_reminder(prompt))
         with suppress(Exception):  # the other parts do not wait for it
