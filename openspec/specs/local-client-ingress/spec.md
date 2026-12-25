@@ -111,7 +111,7 @@ never print or log the token. A failure to write the file SHALL revoke the new s
 - **AND** `auth sessions` prints a warning and lists the sessions of the store in force
 
 #### Scenario: The service's settings file cannot be read
-- **WHEN** `service.env` cannot be read, or sets `FASTMCP_ENV_FILE` and no `FASTMCP_HOME`, or a `FASTMCP_HOME` that is not a full path, or a shared storage, or the store, the shared storage or the signing key in a line that the service reads differently, or `EVERMATTER_SERVICE_ENV` names a missing file, and the environment names no store
+- **WHEN** `service.env` cannot be read, or sets `FASTMCP_ENV_FILE` and no `FASTMCP_HOME`, or a `FASTMCP_HOME` that is not a full path, or a shared storage, or the store or the shared storage in a line that the service reads differently, or `EVERMATTER_SERVICE_ENV` names a missing file, and the environment names no store
 - **THEN** `auth revoke` and `auth issue-local` exit with code 2 before they write anything, and `auth sessions` prints a warning
 
 ### Requirement: A local token resolves to the owner, labelled local

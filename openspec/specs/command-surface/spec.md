@@ -4095,6 +4095,12 @@ one request, revoke it afterwards, and never write or print its token.
 - **THEN** the request carries a new local session labelled `agenda-read` that expires after the deadline, the
   CLI prints the census and exits 0, the session is revoked afterwards, and the token appears in no output
 
+#### Scenario: The service reads a session setting differently
+- **WHEN** `service.env` sets the store, the shared storage or the signing key in a line that the service reads
+  differently, and the environment does not set it
+- **THEN** the CLI mints no session, answers `LOCAL_SESSION_UNAVAILABLE`, and says how to write the line so that
+  the service keeps its value
+
 #### Scenario: The session is revoked when the request fails
 - **WHEN** the request with the command's own session raises an error
 - **THEN** the CLI revokes and deletes the session before it answers

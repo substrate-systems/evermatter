@@ -952,6 +952,57 @@ def test_a_text_that_cannot_be_stored_leaves_the_file_as_it_was(tmp_path: Path) 
     assert env_path.read_text(encoding="utf-8") == "OTHER=1\n"
 
 
+@pytest.mark.parametrize("writer", ["setup", "script"])
+@pytest.mark.parametrize("text, name", [
+    ("EXOMEM_VAULT_PATH=/synthetic/vault\nEVERMATTER_STATE_ROOT=${EXOMEM_VAULT_PATH}/state\n", "EVERMATTER_STATE_ROOT"),
+    ('EVERMATTER_VAULT_PATH=/old\nOTHER_TEXT="first\nEVERMATTER_VAULT_PATH=x\nlast"\n', "OTHER_TEXT"),
+], ids=["a line that uses a renamed one", "a line inside another program's value"])
+def test_a_setting_that_the_writer_does_not_own_keeps_its_value(tmp_path: Path, monkeypatch, writer, text, name) -> None:
+    env_path = tmp_path / ".env"
+    env_path.write_text(text, encoding="utf-8")
+    if writer == "setup":
+        code, said, _ = _run(env_path)
+        assert code == 2, said
+    else:
+        said = _ended(_script("set-env.py", env_path, monkeypatch, "EVERMATTER_VAULT_PATH", "/synthetic/vault").main)[1]
+    assert env_path.read_text(encoding="utf-8") == text
+    assert f"would not set {name} as intended" in said and "No changes were written." in said, said
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file owners")
+@pytest.mark.parametrize("writer", ["setup", "script"])
+def test_no_secret_goes_into_a_file_of_another_user(tmp_path: Path, monkeypatch, writer) -> None:
+    env_path = tmp_path / ".env"
+    env_path.write_text("OTHER=1\n", encoding="utf-8")
+    monkeypatch.setattr(os, "geteuid", lambda: env_path.stat().st_uid + 1)
+    if writer == "setup":
+        code, said, doctor_calls = _run(env_path)
+        assert code == 2 and doctor_calls == [], said
+    else:
+        said = _ended(_script("set-rest-key.py", env_path, monkeypatch).main)[1]
+    assert env_path.read_text(encoding="utf-8") == "OTHER=1\n"
+    assert f"{env_path} belongs to another user" in said and "No changes were written." in said, said
+
+
+@pytest.mark.parametrize("after", ["synthetic # a note", '"synthetic" # a note', '"a\\tb"', "'it' # is \\ it"])
+def test_the_advice_for_a_key_line_keeps_the_key_that_the_service_has(tmp_path: Path, monkeypatch, after: str) -> None:
+    """Another key would end every session of the service."""
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    os.environ.pop("EVERMATTER_JWT_SIGNING_KEY", None)
+    path = tmp_path / "service.env"
+    path.write_text(f"EVERMATTER_JWT_SIGNING_KEY={after}\n", encoding="utf-8")
+    kept = env_compat.service_file_settings(path.read_text(encoding="utf-8"))
+    name, _, said = _read_a_setting("agenda key", path, monkeypatch)
+    for advice in ("the quotes hold everything that stands after = now, except quotes around the whole of it",
+                   'with a \\ before each \\ and each " inside'):
+        assert advice in said, said
+    whole = after[1:-1] if after[0] == after[-1] == '"' else after
+    escaped = whole.replace("\\", "\\\\").replace('"', '\\"')
+    path.write_text(f'{name}="{escaped}"\n', encoding="utf-8")
+    assert env_compat.service_file_settings(path.read_text(encoding="utf-8")) == kept
+    assert env_compat.dotenv_settings(path)[0] == kept
+
+
 def _script(name: str, env_path: Path, monkeypatch, *argv: str):
     import importlib.util
 

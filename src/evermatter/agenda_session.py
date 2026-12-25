@@ -47,8 +47,11 @@ _REMEDY = ("set EVERMATTER_LOCAL_TOKEN_FILE to a token from `evermatter auth iss
 #: `read(lane, deadline, own_session=True)`: the census read, told that the bearer is this command's own session.
 Reader = Callable[..., tuple[int, dict]]
 #: Why a line of `service.env` tells this command nothing, and how to write one that does.
-_READ_DIFFERENTLY = ("in a way that the service reads differently; write the line as NAME=\"value\", without export, "
-                     "without ${ and with nothing after it")
+#: The remedy keeps the value that the service has: another signing key would end its sessions.
+_READ_DIFFERENTLY = ("in a way that the service reads differently; to keep the service's value, write the line as "
+                     "NAME=\"value\", without export, where the quotes hold everything that stands after = now, except "
+                     "quotes around the whole of it, with a \\ before each \\ and each \" inside; if it holds ${, set "
+                     "the name in this command's environment instead")
 _UNKNOWN_HOME = f"sets FASTMCP_HOME to a path that is not a full one, or {_READ_DIFFERENTLY}"
 _NO_SESSION_BY_DEADLINE = "the command could not open its own session by the call's deadline; it sent no request"
 

@@ -205,8 +205,9 @@ def _without_held(text: str, updates: dict[str, str | None]) -> dict[str, str | 
     return {key: value for key, value in updates.items() if not stays(key, value)}
 
 
-def _misread(before: str, patched: str, updates: dict[str, str | None]) -> list[str]:
-    """The names that the server's reader does not find in `patched` as `before` with `updates` applied gives them.
+def _misread(before: str, patched: str, updates: dict[str, str | None], text: str) -> list[str]:
+    """The names that the server's reader does not find in `patched` as `before` with `updates` applied gives them, and
+    every other name of the whole old `text`, another program's included, whose expanded value is not the same.
 
     A name without a value sets nothing, so it counts as absent.
     """
@@ -215,12 +216,17 @@ def _misread(before: str, patched: str, updates: dict[str, str | None]) -> list[
                 if name not in rewritten}
     expected |= {env_compat.emitted_name(key): value for key, value in updates.items()}
     found = env_compat.settings_in(patched, *updates)
-    return sorted(name for name in expected.keys() | found.keys() if expected.get(name) != found.get(name))
+    wrong = {name for name in expected.keys() | found.keys() if expected.get(name) != found.get(name)}
+    old, new = env_compat.expanded_in(text), env_compat.expanded_in(patched)
+    changed = {name for name in old.keys() | new.keys() if name not in rewritten and old.get(name) != new.get(name)}
+    # A name that only the new text has can be a piece of a value, so the old names are given when there is one.
+    return sorted(wrong | (changed & old.keys() or changed))
 
 
 def merged_env(
     env_path: Path, text: str, updates: dict[str, str | None], *, before: str | None = None,
-    remedy: str = "Correct the quotes, each # and each second line for a name in that file, or the new value.",
+    remedy: str = ("Correct the quotes, each # and each second line for a name in that file, or the new value; and give a "
+                   "line that uses ${NAME} its plain value."),
 ) -> tuple[str, str | None]:
     """`text` of the file at `env_path` with `updates` merged; and None, or the sentences that say why it must not be
     written and what to change. They name settings and never a value.
@@ -236,15 +242,25 @@ def merged_env(
         return text, (f"the value for {' and '.join(expanded)} holds ${{, which the server would replace. "
                       "Give a value without it.")
     patched = patch_env(text, _without_held(before, updates))
-    if misread := _misread(before, patched, updates):
+    if misread := _misread(before, patched, updates, text):
         return text, (f"with the new lines added, {folder_settings.shown(env_path)} would not set "
                       f"{' and '.join(misread)} as intended. {remedy}")
     return patched, None
 
 
+class ForeignFileError(Exception):
+    """The file belongs to another user, so nothing was written; the message says what to do."""
+
+
 def write_env(env_path: Path, text: str) -> str | None:
-    """Write `text`, which holds secrets, for its owner alone from the first byte; or say that others may read it."""
+    """Write `text`, which holds secrets, for its owner alone from the first byte; or say that others may read it.
+
+    A file of another user would give that user the secrets, so it raises `ForeignFileError` before it writes.
+    """
     text.encode("utf-8")  # a text that cannot be stored leaves the file as it was
+    if os.name == "posix" and env_path.exists() and env_path.stat().st_uid != os.geteuid():
+        raise ForeignFileError(f"{folder_settings.shown(env_path)} belongs to another user of this computer, who could read "
+                               "the secrets. Run the command as that user, or make the file your own.")
     problem = None
     with os.fdopen(os.open(env_path, os.O_WRONLY | os.O_CREAT, 0o600), "w", encoding="utf-8") as handle:
         try:
@@ -266,7 +282,11 @@ def set_one(env_path: Path, key: str, value: str) -> None:
     patched, refused = merged_env(env_path, text, {key: value})
     if refused is not None:
         raise SystemExit(f"refusing: {refused} No changes were written.")
-    if (problem := write_env(env_path, patched)) is not None:
+    try:
+        problem = write_env(env_path, patched)
+    except ForeignFileError as error:
+        raise SystemExit(f"refusing: {error} No changes were written.") from None
+    if problem is not None:
         print(f"warning: {problem}.", file=sys.stderr)
 
 
@@ -684,7 +704,11 @@ def run_remote_setup(
     if refused is not None:
         print_fn(f"setup --remote: {refused} No changes were written.")
         return 2
-    problem = write_env(env_path, patched)
+    try:
+        problem = write_env(env_path, patched)
+    except ForeignFileError as error:
+        print_fn(f"setup --remote: {error} No changes were written.")
+        return 2
     report("env", f"[done] wrote {folder_settings.shown(env_path)}")
     if problem is not None:
         print_fn(f"  warning: {problem}.")

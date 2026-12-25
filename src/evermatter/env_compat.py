@@ -393,6 +393,22 @@ def settings_in(text: str, *also: str) -> dict[str, str | None]:
     return {name.upper(): value for name, value in bindings if name.upper().startswith(ours)}
 
 
+def expanded_in(text: str) -> dict[str, str | None]:
+    """Every name that `.env` text sets, with the value that python-dotenv expands from the lines above it, to compare
+    and never to apply. A `${NAME}` that no line above sets stays as a mark: the environment here is not the server's."""
+    from io import StringIO
+
+    from dotenv.main import DotEnv
+    from dotenv.variables import Variable, parse_variables
+
+    values: dict[str, str | None] = {}
+    for name, value in DotEnv(None, stream=StringIO(text), interpolate=False).parse():
+        values[name] = None if value is None else "".join(
+            repr(part) if isinstance(part, Variable) and part.name not in values else part.resolve(values)
+            for part in parse_variables(value))
+    return values
+
+
 def service_file_settings(text: str) -> dict[str, str]:
     """The `KEY=value` assignments of a service's environment file, as the managed service gives them to its worker.
 

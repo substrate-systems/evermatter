@@ -154,7 +154,7 @@ def test_every_env_file_loader_reads_only_the_working_directory_env() -> None:
                 # Map the names of a path that their caller has already guarded;
                 # each caller is checked here, because both are loader names.
                 continue
-            if (name, function.name) == ("env_compat.py", "settings_in") and all(
+            if name == "env_compat.py" and function.name in {"settings_in", "expanded_in"} and all(
                 map(_reads_only_given_text, calls)
             ):
                 # Exempt only while each loader in it gets the text that its caller holds, and no path; it sets nothing.
