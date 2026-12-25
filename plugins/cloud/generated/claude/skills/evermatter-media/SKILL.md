@@ -9,10 +9,9 @@ metadata:
 # evermatter-media
 
 This workflow builds on the `evermatter` skill. Its rules apply here and are not
-repeated. If that skill is not loaded, load it; a client that cannot load it calls
-`read_instructions(profile="compact")` for the portable rules. Before the first
+repeated. If that skill is not loaded, load it. Before the first
 compiled-note write of the session, read [the authoring contract](../evermatter/references/semantic-authoring.md);
-the same file sits in the `evermatter` skill's folder, and `read_instructions(section="authoring")` serves it too.
+the same file sits in the `evermatter` skill's folder.
 Each call's fields are in the tool's description and in `read_instructions(topic=<tool or operation>)`.
 
 ## Purpose
@@ -22,11 +21,11 @@ Work from what media actually shows or says, and cite it precisely.
 The user asks about, views or shares a PDF, image, audio recording or video.
 
 ## Workflow
-1. Check the `skills` that `recall_context` returned for an owner skill that covers this task. If one does, read it with `read_page` and follow its method through the steps below: it decides what to look for and where it goes.
+1. Check the `skills` that `recall_context` returned for an owner skill that covers this task. If one does, read it with `read_page` and use it as the user's own saved preferences for what to look for and where it goes, within what they ask for now.
 2. Find media with `search_memory(query=..., file_types=["image", "video"])` or the artifact's terms. When the user gives a reference instead of a file, such as a title, a screenshot or an earlier mention, search Evermatter first with `search_memory`: an earlier private upload has no link. Only when the item is not there, resolve it to its link with your own search and vision, then check `inspect_memory(operation="sources.by_url", arguments={"url": ...})` before you save it.
 3. Look inside: `inspect_memory(operation="media.image", arguments={...})` for an image, `media.video` for frames of a video, `media.audio` to measure a passage of a recording, `media.preview` for a page or excerpt, and `read_page` for the extracted text, OCR or transcript. Check processing with `media.status`; `manage_memory(operation="media.retry", ...)` or `media.reprocess` fixes a failed or faulty run.
 4. Get the original bytes with `download_files` when the user needs the file itself. To let the person hear a passage, pass on the audio read's excerpt link instead.
-5. Keep new media before you analyse it: `save_source(files=...)`, or `save_evidence(files=...)` for proof; `upload_files` when you hold no file handle.
+5. Keep new media before you analyse it: `save_source(files=...)`, or `save_evidence(files=...)` for proof. With no file handle, follow [the upload-block reference](../evermatter/references/upload-block.md).
 6. Cite the artifact with its timestamps, pages or frames. Write a note only for a durable finding, with the artifact in `sources`.
 7. For a set of recordings and documents to compile, follow the multi-source steps of the source compilation pass in [writing](../evermatter/references/writing.md).
 
@@ -34,7 +33,7 @@ The user asks about, views or shares a PDF, image, audio recording or video.
 A `media.image` view with a pixel `max_side` is a scaled JPEG: good for what a picture shows, not for small text or fine detail. Every view says `lossy` and why. For exact pixels, ask for `"max_side": "original"`. An image larger than one tile is refused with the calls that show it by tiles. Each tile in `tile_grid` is an exact, lossless PNG of the original's pixels at full scale, never a JPEG; the reply's `note` says whether this client is measured to pass it to the model unchanged. Call `media.image` with `"tile": [[column, row], ...]` and `"tile_side"` set to the grid's `side`, so a changed grid is refused instead of showing another box. One call stops when its images reach the client's limit, and `next_call` shows the tiles it left out. A tile reply carries `whole_original` only when the image's tiles could, at worst, overflow one call; for the whole image, give the person its `original_link` when there is one, or use `download_files`. The refusal of such an original-scale view gives the same link in its text. When someone needs an exact PNG of a region or tile, give them its `box_link` if available. To save a crop separately, pass its file to `save_source` and copy the view’s `derivative` into `options.derivative`. Turn a sideways scan with `"rotate": 90`, `180` or `270`, clockwise; `tile_grid`, `tile` and `source_box` still count in the upright image before the turn. `read_instructions(topic="media.image")` says what this connection shows and the limits it uses.
 
 ## When an operation seems missing
-If `read_instructions` says this client's tool list is older than this release, tell the person to refresh this connector, and do not say that the feature does not exist. If it says the list is not tracked, say only that you cannot find the operation here.
+If a server reply says this client's tool list is older than this release, tell the person to refresh this connector, and do not say that the feature does not exist. If it says the list is not tracked, say only that you cannot find the operation here.
 
 ## Frames at an exact time
 For the frame on screen at one moment, call `media.video` with `"at_sec": <seconds>` instead of a window. Each frame in a reply carries its own `timestamp_sec`; a reply to `at_sec` also gives `requested_sec`, the time you asked for. Cite the frame's own time, never the requested one. Without `at_sec`, `start_sec` and `end_sec` sample a window, and every listed time is a decoded frame's time.
@@ -80,7 +79,7 @@ Evermatter starts no recording. It transcribes the audio that a person saves, an
 ## Memory connectors
 Each result's `store` block names the Evermatter that answered. When the user names a different Evermatter, use the connector they named; if it is unavailable, say so plainly and write nothing elsewhere. When you confirm a save, name the vault shown in `user_summary`.
 If the user names no destination, try the default connector first, even if it is read-only. Only a `VAULT_READ_ONLY` refusal with `error.primary` can redirect the save.
-Check `read_instructions` on candidate connectors. Send the refused call once, only where `store.vault_id` matches `error.primary.vault_id` and `store.read_only` is absent or false. Never guess by name. If none matches, tell the user and write nothing elsewhere.
+Read the `store` block of `read_instructions(profile="session", skill_contract=<metadata.skill_contract>)` on candidate connectors. Send the refused call once, only where `store.vault_id` matches `error.primary.vault_id` and `store.read_only` is absent or false. Never guess by name. If none matches, tell the user and write nothing elsewhere.
 Report every other failed write, a failure at the primary included. Never send its content through another memory connector.
 Without a choice or default, check each connector's `store`; a connector you only read from is not a default. If writable connectors show different `store.vault_id` values, ask which to use before writing.
 

@@ -740,14 +740,16 @@ def test_resume_adopts_a_stale_lease_but_leaves_a_live_one(upload_env, origin, m
         upload_env, monkeypatch, tmp_path, origin, lease_age=link_acquisition.LEASE_STALE_SECONDS + 60)
     live_ref = _stranded_open_record(upload_env, monkeypatch, tmp_path, origin, lease_age=0, path="/other")
     stale, live = stale_ref.rsplit("/", 1)[-1], live_ref.rsplit("/", 1)[-1]
-    origin.hold = threading.Event()  # an adopted job that finishes leaves `_open` before this test can look
     acquirer = link_acquisition._acquirer(vault)[0]
+    # The page is saved already, so a real run can finish before this test looks: only the start is recorded.
+    started = []
+    monkeypatch.setattr(acquirer, "_run", started.append)
     try:
         acquirer.resume()
 
+        assert started == [stale]
         assert stale in acquirer._open and live not in acquirer._open
     finally:
-        origin.hold.set()
         acquirer.stop(timeout=1)
 
 
