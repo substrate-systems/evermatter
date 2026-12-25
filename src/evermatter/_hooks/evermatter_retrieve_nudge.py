@@ -1184,6 +1184,25 @@ def _mcp_activation_text() -> str:
     return _MCP_ACTIVATION
 
 
+#: How Claude Code and Codex mark a picture that the person pasted into a prompt.
+_PASTED_PICTURE = re.compile(r"\[Image #\d+\]")
+#: Sent only with a prompt that carries a pasted picture: the client keeps the file in a temporary folder, so a picture
+#: that nobody saves is lost, and its text alone does not say why the person showed it.
+_PICTURE_CAPTURE = (
+    "This message carries a picture that only a temporary folder holds. As capture allows, keep it now by its exact "
+    "bytes as a Source with upload_files, unless it shows a secret. When it says something a later session needs, "
+    "also save what it means, not only its text: who is in it, when, why the user showed it, what was decided or "
+    "promised and what followed, on the pages of the people and the work it concerns, linked to the kept picture."
+)
+
+
+def _picture_capture(prompt: str) -> str:
+    """The line for a prompt with a pasted picture, or `""`. `light` captures only on request, so it gets none."""
+    if _prominence() not in ("balanced", "maximal") or not _PASTED_PICTURE.search(prompt):
+        return ""
+    return _PICTURE_CAPTURE
+
+
 def _mcp_activation_context() -> str:
     text = _mcp_activation_text()
     try:
@@ -6672,7 +6691,7 @@ def _prompt_context(data: dict) -> str:
             # config file; the person's saved `off` binds this prompt, not only the next one.
             return ""
         lane, session, policy_text = "mcp", fetched.session, fetched.policy_text
-        additional_context = _mcp_activation_context()
+        additional_context = "\n".join(filter(None, (_mcp_activation_context(), _picture_capture(prompt))))
         if fetched.block:
             additional_context = fetched.block + "\n\n" + additional_context
     elif mode == _WORKING_SET_MODE:
