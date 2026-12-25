@@ -120,6 +120,13 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 - **AND** a restricted writer that edits, moves, deletes or files over the scene, or files a page that names the video as its parent, gets the refusal of a vault without the video
 - **AND** the scene stays withheld from a restricted caller after its deletion, in the trash too
 
+#### Scenario: A page is deleted
+
+- **WHEN** a restricted caller lists the trash, after the deletion of a page or a folder that it may not see
+- **THEN** no listing names the copy or its deletion record, whose name holds the old path
+- **AND** the record of a page that the caller may see still shows, and so does the record of a folder with such a page
+- **AND** the unrestricted owner's listing is unchanged
+
 #### Scenario: The unrestricted owner and an excluded page
 
 - **WHEN** the unrestricted owner reads a page that links an excluded page

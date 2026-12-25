@@ -154,9 +154,29 @@ def test_the_trash_shows_no_scene_that_an_excluded_video_withheld(tmp_path: Path
             ("manage_memory_file", {"operation": "recover", "trash_path": copy}),
         ):
             answer = _text(_call(vault, _principal("external"), command, **asked))
-            for shown, sent in ((copy, "the copy"), (Path(copy).name, "the copy"), (Path(copy).parent.as_posix(), "the trash")):
-                answer = answer.replace(shown, sent)
-            assert "marmalade on" not in answer and '"the copy"' not in answer, (command, answer)
+            for shown, sent in ((copy, "the copy"), (SCENE, "the scene"), (Path(copy).parent.as_posix(), "the trash")):
+                answer = re.sub(re.escape(shown) + r"(?![.]meta)", sent, answer)  # What the call named itself.
+            assert "marmalade on" not in answer and "scene-0001" not in answer, (command, answer)
             told.append(_scrubbed(answer))
     half = len(told) // 2
     assert told[:half] == told[half:]
+
+
+def test_the_record_of_a_deletion_shows_with_what_was_deleted(tmp_path: Path) -> None:
+    """The name of the record holds the path of the page or the folder that was deleted."""
+    pages = {f"{NOTES}/{place}.md": _page(place, f"Word {place}.") for place in ("Sealed/one", "Sealed/deep/two", "Open/three", "Plain/four")}
+    vault = _materialize(tmp_path / "vault", {**_filler(), **pages}, "external", "Notes/Sealed/**")
+    owner = owner_principal(surface="mcp")
+    for path in ("Sealed/one.md", "Sealed/deep", "Open/three.md", "Plain"):
+        gone = _call(vault, owner, "manage_memory_file", operation="delete", path=f"{NOTES}/{path}", confirm=True, recursive=True)
+        assert "__error__" not in gone, gone
+    trash = f"{KB}/_trash"
+    for command, asked in (
+        ("browse_memory", {"path": trash}), ("manage_memory_file", {"operation": "list", "path": trash, "recursive": True}),
+        ("manage_memory_file", {"operation": "trash-list"}),
+    ):
+        guest, own = (_text(_call(vault, who, command, **asked)) for who in (_principal("external"), owner))
+        assert "Sealed" not in guest, (command, guest)
+        if asked.get("operation") != "trash-list":  # That list holds no stored page for a guest.
+            assert "Notes__Open__three.md.meta.json" in guest and "Notes__Plain.meta.json" in guest, (command, guest)
+        assert "Notes__Sealed__deep.meta.json" in own, (command, own)

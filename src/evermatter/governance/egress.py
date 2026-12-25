@@ -12640,6 +12640,36 @@ def gate_artifact_references(
                 pass
 
 
+def _trash_record_filter(vault_root: Path, shown: Callable[[str], bool]) -> Callable[[str], bool]:
+    """Whether a listing may name a file, when that file can be the record of a deletion.
+
+    The name of the record holds the path of what was deleted. So the record of a file shows with the file's copy,
+    and the record of a folder when the folder holds a file that shows. A record without its copy does not show.
+    """
+    from ..trash_metadata import METADATA_SUFFIX, TRASH_SUBPATH
+
+    @functools.cache
+    def kinds(folder: str, recursive: bool) -> dict[str, str]:
+        try:
+            entries = reserved_paths.list_generic_tree(vault_root, folder, recursive=recursive)
+        except (OSError, reserved_paths.ReservedPathLeafError):
+            return {}
+        return {entry.relative_path: entry.kind for entry in entries}
+
+    def named(rel_path: str) -> bool:
+        if not rel_path.endswith(METADATA_SUFFIX) or (managed_split(rel_path) or "").split("/")[0] != TRASH_SUBPATH:
+            return True
+        copy = rel_path.removesuffix(METADATA_SUFFIX)
+        folder, _, name = copy.rpartition("/")
+        beside = kinds(folder, False)
+        if beside.get(name) == "directory":
+            return any(kind == "file" and shown(f"{copy}/{below}") for below, kind in kinds(copy, True).items())
+        # The bytes of a deleted original can have left the trash: its page then stands for it.
+        return any(f"{name}{end}" in beside and shown(f"{copy}{end}") for end in ("", ".md"))
+
+    return named
+
+
 def release_walk_filter(
     vault_root: Path,
     *,
@@ -12701,9 +12731,13 @@ def release_walk_filter(
     grants_hash = "" if fail_closed else _grants_hash(policy)
     declared_purpose = _declared_purpose(vault_root, who, purpose)
     verdicts: dict[tuple, tuple[bool, bool]] = {}
+    named = (_trash_record_filter(vault_root, lambda path: verdict(path)[0])
+             if caller_restricted(vault_root, principal=who) else None)
 
     def verdict(rel_path: str) -> tuple[bool, bool]:
         """`(allowed, decided from the page, the policy and the caller alone)`."""
+        if named is not None and not named(rel_path):
+            return False, False
         before = len(failures)
         decided = _verdict(rel_path)
         if len(failures) != before:

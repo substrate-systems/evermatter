@@ -90,6 +90,10 @@ def list_trash(
     if root_identity.kind != "directory":
         return ListTrashResult(entries=[], count=0, orphan_sidecars=[], orphan_files=[])
 
+    from .governance import egress
+
+    # The record of a deletion shows to a restricted caller only with what was deleted.
+    keep = egress.restricted_release_filter(vault_root) if egress.caller_restricted(vault_root) else None
     entries: list[TrashEntry] = []
     orphan_sidecars: list[str] = []
     orphan_files: list[str] = []
@@ -124,6 +128,11 @@ def list_trash(
         except reserved_paths.ReservedPathLeafError:
             continue
 
+        if keep is not None:
+            records = (child.relative_path for child in children if child.relative_path.endswith(METADATA_SUFFIX))
+            hidden = {name for name in records if not keep(f"{date_rel}/{name}")}
+            hidden |= {name.removesuffix(METADATA_SUFFIX) for name in hidden}
+            children = tuple(child for child in children if child.relative_path not in hidden)
         by_name = {child.relative_path: child for child in children}
         sidecar_names = {
             child.relative_path
