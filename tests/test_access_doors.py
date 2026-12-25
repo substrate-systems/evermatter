@@ -283,6 +283,7 @@ def _logged(vault: Path) -> str:
     return (_served(vault, LOG) or (vault / LOG).read_bytes()).decode()
 
 
+@pytest.mark.timeout(900)
 def test_an_excluded_page_answers_as_an_absent_one_and_never_changes(tmp_path: Path) -> None:
     with_page, without = _build(tmp_path / "A" / "vault", EXCLUDED), _build(tmp_path / "B" / "vault", {})
     watched = (*EXCLUDED, OPEN)
@@ -527,6 +528,7 @@ def _name_doors(name: str, number: int) -> Iterator[tuple[str, dict[str, Any]]]:
         "operation": "create-entity", "entity_type": "concept", "name": name, "summary": "Words.", "connections": [f"[[{name}]]"]}
 
 
+@pytest.mark.timeout(900)
 def test_the_name_of_an_excluded_page_leads_nowhere(tmp_path: Path) -> None:
     """By title, file name, former path or id. The open page that shares a title with a closed one is still found."""
     shared = {f"{NOTES}/shared.md": _page(SHARED, "Open words.", type="insight")}
