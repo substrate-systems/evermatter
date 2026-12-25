@@ -228,6 +228,16 @@ def test_a_withheld_skill_reads_as_one_that_does_not_exist(trip: Path, level: in
         assert _refusal(trip, address, _external()) == unknown, address
 
 
+@pytest.mark.parametrize("caller", [None, _external()], ids=["owner", "external"])
+def test_a_skill_in_an_excluded_folder_reads_as_one_that_does_not_exist(trip: Path, caller: Any) -> None:
+    unknown = _refusal(trip, "skill://no-such-skill/SKILL.md", caller)
+    assert _read(trip, "skill://plan-a-trip", caller)["path"] == SKILL
+    _put(trip, f"{SKILL.split('/')[0]}/_access.yaml", "excluded:\n  - Skills/plan-a-trip\n")
+
+    for address in ("skill://plan-a-trip", "skill://plan-a-trip/SKILL.md", REFERENCE, "skill://plan-a-trip/references/missing.md"):
+        assert _refusal(trip, address, caller) == unknown, address
+
+
 def test_a_withheld_file_of_a_visible_skill_reads_as_one_that_does_not_exist(trip: Path) -> None:
     _withhold(trip, "Skills/plan-a-trip/references/checklist.md", ceiling=0)
 

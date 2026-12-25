@@ -230,8 +230,7 @@ installs the edition pinned to a release with
 The repository holds no Grok marketplace file, because an install from one is not pinned. Grok Build also
 reads `.claude-plugin/marketplace.json`, so a person who adds this repository as a Grok marketplace sees the
 Claude plugins, not this edition. The hook payloads follow Grok Build's public source
-(`xai-org/grok-build`) and payloads recorded from version 1.0.116. No setup guide
-names this edition until its proof on the real client is complete.
+(`xai-org/grok-build`) and payloads recorded from version 1.0.116.
 
 The hooked and connector editions name themselves in `plugins/cloud/definition.json`
 under `edition_identities`. The hooked edition shows as "Evermatter" and the

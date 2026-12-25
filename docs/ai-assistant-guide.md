@@ -603,10 +603,11 @@ and hooks. Recall rests on the skill and on the server's own instructions, which
 plain xAI API do not load plugins and
 reach Evermatter only through its MCP server.
 
-1. If you ran `evermatter install-hook` for Claude Code, run `evermatter install-hook --client claude --uninstall`, or set `hooks = false` under `[compat.claude]` in `~/.grok/config.toml`. Grok Build runs the Claude Code hooks too, so each check would run twice.
-2. Replace `<version>` with the newest release, then run the command below.
-3. Open your project in Grok Build and trust the folder with `/hooks-trust`. Grok Build runs a plugin's hooks only in a folder that you trust. `/plugins` shows whether `evermatter` is on.
-4. Sign in to the `evermatter` server when Grok Build asks.
+1. Remove any older Evermatter entry from your Grok Build MCP settings, so Grok Build holds one connection.
+2. If you ran `evermatter install-hook` for Claude Code, run `evermatter install-hook --client claude --uninstall`, or set `hooks = false` under `[compat.claude]` in `~/.grok/config.toml`. Grok Build runs the Claude Code hooks too, so each check would run twice.
+3. Replace `<version>` with the newest release, then run the command below.
+4. Open your project in Grok Build and trust the folder with `/hooks-trust`. Grok Build runs a plugin's hooks only in a folder that you trust. `/plugins` shows whether `evermatter` is on.
+5. Sign in to the `evermatter` server when Grok Build asks.
 
 ```bash
 grok plugin install substrate-systems/evermatter@v<version>#plugins/cloud/generated/grok --trust
