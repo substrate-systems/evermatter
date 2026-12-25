@@ -78,7 +78,8 @@ def own_words(layout: str) -> list[Case]:
         # The reader of the headings ends a line there, and an edit of the lines does not.
         Case("lone return", (
             putting(lambda: [(place(layout, "Rope shelf"), page("Rope shelf", "The rope\ris dry.\n\n## After"))]),
-            about(place(layout, "Rope shelf"), "The rope is dry", kind="hypothesis", as_of="2026-03-04"))),
+            # A date alone puts the remark into the section, so that the engine looks for its line.
+            about(place(layout, "Rope shelf"), "The rope is dry", as_of="2026-03-04"))),
         Case("own words", (
             putting(lambda: [("_Schema/semantic-language-registry.yaml", OWN_WORDS.encode())]),
             Step("read_page", {"page": QUIET}, READ))),

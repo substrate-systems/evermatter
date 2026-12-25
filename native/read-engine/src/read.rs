@@ -219,6 +219,17 @@ struct ScanSkip {
     prefixes: Vec<String>,
 }
 
+impl ScanSkip {
+    /// Whether the scan skips a page for the name of a folder on its way. A backslash ends a name too, as in
+    /// `vault.in_excluded_scan_dir`.
+    fn skips(&self, path: &str) -> bool {
+        let is_skipped = |part: &str| {
+            self.names.iter().any(|name| name == part) || self.prefixes.iter().any(|start| part.starts_with(start))
+        };
+        path.split(['/', '\\']).any(is_skipped)
+    }
+}
+
 /// What the caller named, by the first rule of `page_names.resolve_page` that can take it.
 #[derive(Debug, PartialEq, Eq)]
 enum Name {
@@ -1295,11 +1306,8 @@ impl Reader<'_> {
     /// skips holds none, whatever its bytes say (`memory_refs.is_scanned_page`).
     fn claimed(&self, path: &str) -> Result<Option<String>, Reason> {
         // The scan also skips two kinds of scratch folder that the frame does not name; the store holds no page there.
-        // It ends a folder's name at a backslash too (`vault.in_excluded_scan_dir`).
-        let ScanSkip { names, prefixes } = &self.state.scan_skip;
-        let skipped = |part: &str| names.iter().any(|name| name == part) || prefixes.iter().any(|start| part.starts_with(start));
         let page = path.starts_with(&self.state.vault.managed_prefix) && crate::derive::inputs::is_markdown(path);
-        if !page || path.split(['/', '\\']).any(skipped) {
+        if !page || self.state.scan_skip.skips(path) {
             return Ok(None);
         }
         match self.page(path)? {
@@ -2263,6 +2271,18 @@ mod tests {
             "scan_skip": {"names": ["_trash"], "prefixes": [".exomem-batch-"]},
         }))
         .unwrap()
+    }
+
+    /// Catches a waiting copy whose id counts although Python leaves it out.
+    #[test]
+    fn the_scan_skips_a_folder_that_a_backslash_ends() {
+        let skip = state().scan_skip;
+        for path in ["a/_trash/b.md", "a\\_trash\\b.md", "a\\_trash/b.md", "a\\.exomem-batch-1\\b.md"] {
+            assert!(skip.skips(path), "{path}");
+        }
+        for path in ["a/trash/b.md", "a/x_trash/b.md", "a\\b.md", "a/_trash.md"] {
+            assert!(!skip.skips(path), "{path}");
+        }
     }
 
     #[test]
