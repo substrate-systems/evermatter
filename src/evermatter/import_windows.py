@@ -108,6 +108,7 @@ def census(root: Path) -> list[Window]:
     runs = adoption_run.AdoptionRunStore(root).runs_by_stage()
     # An unrestricted caller reads of every member, an excluded one too: it can be the only copy.
     sees = import_stage.caller_view(root) if restricted else None
+    hidden = import_stage.hidden_from_caller(root) if restricted else None
 
     def seen(import_id: str, members: Iterable[dict]) -> tuple[dict, ...]:
         return tuple(member for member in members
@@ -115,6 +116,8 @@ def census(root: Path) -> list[Window]:
 
     windows = []
     for import_id in import_stage.window_ids(root):
+        if hidden is not None and hidden(f"{import_stage.STAGE_DIR}/{import_id}"):
+            continue  # The whole stage is hidden, so this caller hears of no import.
         record = import_stage.window_record(root, import_id)
         if record is None:
             continue  # A window with no stage and no record has nothing left to report.

@@ -25,7 +25,14 @@ from test_derived_identifier_egress import KB, _call, _materialize, _reset, _wri
 from test_derived_identifier_egress import granted_writer as granted_writer
 from test_takeout_sidecars import ALBUM, photo, sidecar, stage_takeout
 
-from evermatter import adoption_run, export_expansion, import_stage, lexstore, request_budget
+from evermatter import (
+    adoption_run,
+    export_expansion,
+    import_stage,
+    import_windows,
+    lexstore,
+    request_budget,
+)
 from evermatter.collection_store import preview
 from evermatter.governance.principal import library_scope, request_scope
 from evermatter.vault_store import mode, projector
@@ -339,7 +346,8 @@ def test_a_guest_cannot_read_the_record_that_an_import_keeps_of_every_file(way: 
     run_id = _studio(vault, OWNER, "start", path=STAGE)["run_id"]
     _studio(vault, OWNER, "select", run_id=run_id, include=[STAGE])
     _studio(vault, OWNER, "plan", run_id=run_id)
-    records = {f"{KB}/_Adoption/runs/{run_id}/run.json": "inventory", f"{STAGE}/{import_stage.SERIES_FILE}": None}
+    records = {f"{KB}/_Adoption/runs/{run_id}/run.json": "inventory", f"{STAGE}/{import_stage.SERIES_FILE}": None,
+               f"{KB}/_Adoption/stage-runs/{IMPORT_ID}.json": None}
     for path, rows in records.items():
         assert (vault / path).is_file(), path
         absent = f"{path[:-5]}-none.json"
@@ -356,6 +364,16 @@ def test_a_guest_cannot_read_the_record_that_an_import_keeps_of_every_file(way: 
     assert run_id not in json.dumps(_call(vault, GUEST, "browse_memory", path=f"{KB}/_Adoption"))
     rows = _call(vault, OWNER, "query_dataset", path=f"{KB}/_Adoption/runs/{run_id}/run.json", record_path="inventory")
     assert rows.get("total_rows"), rows
+
+
+def test_a_guest_hears_of_no_import_whose_whole_stage_is_hidden(tmp_path: Path) -> None:
+    vault = _materialize(tmp_path / "vault", {}, "external", "_Imports/**")
+    assert stage_takeout(vault, dict(MEMBERS)) == IMPORT_ID
+    _reset()
+    with request_scope(GUEST):
+        assert import_windows.census(vault) == []
+    with library_scope():
+        assert [window.import_id for window in import_windows.census(vault)] == [IMPORT_ID]
 
 
 def test_a_run_reads_as_one_that_does_not_exist_while_the_rules_cannot_be_read(tmp_path: Path) -> None:

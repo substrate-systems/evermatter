@@ -585,7 +585,7 @@ def project_parent_rel(vault_root: Path) -> str | None:
 def child_folder_names(vault_root: Path, directory: Path) -> list[str]:
     """Names of the folders directly under `directory`; stored folders come from the store.
 
-    A new key takes the spelling of such a folder and says so, so a folder that is hidden from the caller is left out.
+    A new key takes the spelling of such a folder and says so, so a folder that is hidden from a restricted caller is left out.
     """
     from .vault import folders_seen
     from .vault_store import directory as store_directory

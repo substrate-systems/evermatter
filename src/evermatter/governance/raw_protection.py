@@ -234,15 +234,16 @@ def _authority(
 
 
 def import_record(path: str) -> bool:
-    """Whether `path` is a record that an import keeps for itself: its run, or the series file at the root of a stage.
+    """Whether `path` is a record that an import keeps for itself: its run, the index of the run of each stage, or the
+    series file at the root of a stage.
 
     It holds the names, the hashes and the captions of every staged file, whoever may see that file. A caller reads the
     import through its replies, which show each caller their own view.
     """
     folded = path.casefold()
-    if "_adoption/runs" in folded:
+    if "_adoption/runs" in folded or "_adoption/stage-runs" in folded:
         below = managed_split(path, key=str.casefold)
-        return below is not None and f"{below.casefold()}/".startswith("_adoption/runs/")
+        return below is not None and f"{below.casefold()}/".startswith(("_adoption/runs/", "_adoption/stage-runs/"))
     return folded.endswith("/.exomem-series.json") and folded.startswith("_imports/")
 
 

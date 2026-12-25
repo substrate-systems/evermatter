@@ -6524,8 +6524,10 @@ def barred_folder_reason(vault_root: Path, folder: str, twin: str) -> str:
     from . import access
     from .governance import egress
 
-    if egress.caller_restricted(vault_root) or not access.is_indexable(vault_root, twin):
+    if egress.caller_restricted(vault_root):
         return "the vault cannot make this folder on disk; ask the vault owner to look at its folder names"
+    if not access.is_indexable(vault_root, twin):
+        return "the vault cannot make this folder on disk, because `_access.yaml` closes one of that name; choose another name"
     return f"folder already exists as '{twin}'; use that spelling"
 
 
@@ -8329,8 +8331,10 @@ def respell_new_path(
     Where the store holds a folder, a spelling that only the disk shows does not count. It counts for a folder that
     holds files a person put there (`holds_outside_files`, the advice for an outside edit).
 
-    A sibling that the caller may not see does not count either (`_siblings_seen`): the write would land in a place
-    that is closed to the caller, and the answer would name it.
+    A sibling that a restricted caller may not see does not count either (`_siblings_seen`): the write would land in a
+    place that is closed to the caller, and the answer would name it. For an unrestricted caller a folder that
+    `_access.yaml` excludes does count: the write is then refused, and never saves in an open folder what was meant for
+    the closed one.
     """
     parts = [part for part in str(rel).replace("\\", "/").split("/") if part]
     stored = _respell_in_store(Path(vault_root), parts, replacing, leaf_is_folder, holds_outside_files)
@@ -8617,7 +8621,7 @@ def _siblings_seen(vault_root: Path, view: Any) -> Callable[[Iterable[str], str,
     """What leaves out of the names in a folder those that are other spellings of a name and hidden from this caller.
 
     The name as the caller wrote it stays, because the write itself decides what that path answers. Only the other
-    spellings are judged (`_hidden_name`).
+    spellings are judged (`_hidden_name`). An unrestricted caller gets every name.
     """
     hidden = _hidden_name(vault_root, view)
     if hidden is None:
@@ -8632,24 +8636,21 @@ def _siblings_seen(vault_root: Path, view: Any) -> Callable[[Iterable[str], str,
 
 
 def _hidden_name(vault_root: Path, view: Any) -> Callable[[str], bool] | None:
-    """Whether a file or folder is hidden from this caller, or None when nothing can be.
+    """Whether a file or folder is hidden from this caller, or None for an unrestricted one.
 
     A folder is judged by the rules on its path, and a file as a write to it is.
     """
     from . import access
     from .governance import egress
 
-    indexable = access.indexable_filter(vault_root)[1]
-    restricted = egress.caller_restricted(vault_root)
-    if indexable is None and not restricted:
+    if not egress.caller_restricted(vault_root):
         return None
+    indexable = access.indexable_filter(vault_root)[1]
     concealed = egress.browse_path_concealment(vault_root, undecided=True)
 
     def hidden(rel: str) -> bool:
         if indexable is not None and not indexable(rel):
             return True
-        if not restricted:
-            return False
         if folder_entries(vault_root, view, rel) is not None:
             return concealed(rel, True)
         return egress.write_target_withheld(vault_root, rel)
@@ -8658,7 +8659,7 @@ def _hidden_name(vault_root: Path, view: Any) -> Callable[[str], bool] | None:
 
 
 def folders_seen(vault_root: Path, parent: str, names: Iterable[str]) -> list[str]:
-    """The folders in `names` under `parent` that this caller may know of, in their order."""
+    """The folders in `names` under `parent` whose spelling a new folder of this caller takes, in their order."""
     from .vault_store import mode, read
 
     if not mode.store_mode_for_reads(vault_root):

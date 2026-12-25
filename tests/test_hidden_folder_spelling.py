@@ -1,7 +1,8 @@
 """A write is never led into a folder that its caller may not see, and no answer names that folder.
 
-A new path takes the spelling of a folder that is already there: `Garden-Beds/x.md` lands in `garden_beds/`. A folder
-that is hidden from the caller counts as missing, so the answer is the one that a vault without it gives.
+A new path takes the spelling of a folder that is already there: `Garden-Beds/x.md` lands in `garden_beds/`. For a
+restricted caller a hidden folder counts as missing, so the answer is the one that a vault without it gives. The owner's
+write beside a closed folder is refused: saved in an open folder, the text would be there for everybody to read.
 """
 
 from __future__ import annotations
@@ -61,14 +62,24 @@ def _answer(vault: Path, who: object, write: Callable[[Path], object]) -> str:
 
 
 @pytest.mark.parametrize("write", list(WRITES))
-@pytest.mark.parametrize("way, who", [("rule", GUEST), ("excluded", GUEST), ("excluded", None)])
-def test_a_write_beside_a_hidden_folder_answers_as_if_the_folder_were_missing(way, who, write, tmp_path) -> None:
-    caller = owner_principal(surface="library") if who is None else _writer(who)
+@pytest.mark.parametrize("way", ["rule", "excluded"])
+def test_a_write_beside_a_hidden_folder_answers_as_if_the_folder_were_missing(way, write, tmp_path) -> None:
+    caller = _writer(GUEST)
     with_it, without = (_vault(tmp_path / name, way, closed=closed) for name, closed in (("with", CLOSED), ("without", None)))
     before = sorted(path.name for path in (with_it / NOTES / CLOSED).iterdir())
     assert (told := _answer(with_it, caller, WRITES[write])) == _answer(without, caller, WRITES[write])
     assert CLOSED not in told and ASKED in told and "WRITE_REFUSED" not in told
     assert sorted(path.name for path in (with_it / NOTES / CLOSED).iterdir()) == before
+
+
+@pytest.mark.parametrize("closed", [CLOSED, "GARDEN-BEDS"])
+@pytest.mark.parametrize("write", list(WRITES))
+def test_the_owner_saves_nothing_in_an_open_folder_beside_a_closed_one(write, closed, tmp_path) -> None:
+    vault = _vault(tmp_path, "excluded", closed=closed)
+    before = sorted(path.relative_to(vault).as_posix() for path in (vault / KB).rglob("*") if ".git" not in path.parts)
+    told = _answer(vault, owner_principal(surface="library"), WRITES[write])
+    assert "READONLY_PROTECTED" in told and closed not in told, told
+    assert sorted(path.relative_to(vault).as_posix() for path in (vault / KB).rglob("*") if ".git" not in path.parts) == before
 
 
 @pytest.mark.parametrize("way, who", [("rule", GUEST), ("excluded", GUEST), ("excluded", None)])
@@ -85,16 +96,14 @@ def test_a_hidden_folder_in_another_letter_case_is_neither_used_nor_named(way, w
 
 
 @pytest.mark.parametrize("way, who", [("rule", GUEST), ("excluded", GUEST), ("excluded", None)])
-def test_no_advice_and_no_new_project_takes_the_name_of_a_hidden_folder(way, who, tmp_path) -> None:
+def test_no_advice_names_a_hidden_folder_and_no_guest_gets_it_for_a_project(way, who, tmp_path) -> None:
     caller = owner_principal(surface="library") if who is None else _writer(who)
     vault = _vault(tmp_path, way, closed=CLOSED)
     (vault / NOTES / ASKED).mkdir()
     with request_scope(caller):
         assert not vault_module.folder_split_warnings(vault, vault / NOTES / ASKED)
-        assert project_keys.child_folder_names(vault, vault / NOTES) == [ASKED, "Shed"]
-    if way == "rule":
-        with request_scope(owner_principal(surface="library")):
-            assert CLOSED in project_keys.child_folder_names(vault, vault / NOTES)
+        # The folder of a new project is a place to write in, so for the owner a closed one still counts.
+        assert (CLOSED in project_keys.child_folder_names(vault, vault / NOTES)) is (who is None)
 
 
 def test_a_caller_who_sees_the_folder_still_lands_in_it(tmp_path) -> None:

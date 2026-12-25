@@ -1538,9 +1538,15 @@ A page or file in a folder that `_access.yaml` excludes SHALL be absent from eve
 
 #### Scenario: A new path beside a hidden folder
 
-- **WHEN** a caller writes a new page, folder or file at a path that is another spelling of a folder that is hidden from them
+- **WHEN** a restricted caller writes a new page, folder or file at a path that is another spelling of a folder that is hidden from them
 - **THEN** the hidden folder does not decide the spelling, and nothing is written into it
 - **AND** no answer gives its name
+
+#### Scenario: The owner writes beside a closed folder
+
+- **WHEN** the unrestricted owner writes at a path that is another spelling of a folder that `_access.yaml` excludes
+- **THEN** the write is refused as a write into that folder is, and nothing is saved in an open folder
+- **AND** the refusal does not give the name of the folder
 
 #### Scenario: The status of all imports
 
@@ -1549,7 +1555,7 @@ A page or file in a folder that `_access.yaml` excludes SHALL be absent from eve
 
 #### Scenario: The record that an import keeps
 
-- **WHEN** a caller other than an unrestricted owner names or lists the run document of an import, or the series file of its stage
+- **WHEN** a caller other than an unrestricted owner reads or lists the run document of an import, the index of its run or the series file of its stage
 - **THEN** the answer equals the one for a file that does not exist
 
 #### Scenario: A link to a closed page

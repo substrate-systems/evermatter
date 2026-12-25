@@ -476,7 +476,7 @@ TEXT = ("runbook", "restart", "stop order", "order changed")
 
 @pytest.mark.parametrize("held", ["withheld", "absent", "namesake"])
 def test_a_stored_step_shows_nothing_of_a_page_the_caller_cannot_see(
-    root_vault: Path, held: str, monkeypatch: pytest.MonkeyPatch
+    root_vault: Path, hidden_by: str, held: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The writer's own refusal repeated the path of the page to edit, and only its last word became the marker. The
     preview repeated that path in the plan's title, and the text that the plan holds of the page. A visible page with
@@ -500,7 +500,8 @@ def test_a_stored_step_shows_nothing_of_a_page_the_caller_cannot_see(
         about.setattr(store, "identities", lambda self, run_id: sealed)
         about.setattr(curation, "_validate_entity_candidate_plan", Mock(side_effect=stale))
         with library_scope():
-            assert "Zebra restart lantern" in str(_curate(root_vault, "preview", run_id=plan["run_id"]))
+            owned = str(_curate(root_vault, "preview", run_id=plan["run_id"]))
+        assert ("Zebra restart lantern" in owned) is (hidden_by == "rule")  # A closed folder is closed to the owner too.
         with request_scope(RESTRICTED_WRITER):
             shown = _curate(root_vault, "preview", run_id=plan["run_id"])
 
