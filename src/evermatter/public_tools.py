@@ -1382,9 +1382,15 @@ class QueryPlanItems(Wire):
     options: dict[str, Any] | None = Field(default=None, description="Rare settings: lifecycle, hierarchy_mode, aggregate, view, output_format.")
 
 
+#: The shipped kinds and statuses, read from their registry pack. A vault adds its own, which a refusal and the help list.
+_PLAN_KINDS, _PLAN_STATUSES = (", ".join(planning_values.PlanningValues(None).values(name)) for name in ("kind", "status"))
+
+
 class AddPlanItem(Wire):
     collection: str
-    item: dict[str, Any] = Field(description="Values and parents: read_instructions(topic='add_plan_item').")
+    item: dict[str, Any] = Field(
+        description=f"Fields by name; kind is {_PLAN_KINDS}, and work-item when left out. "
+                    "Values and parents: read_instructions(topic='add_plan_item').")
     why: str
     body: str | None = None
     detail: Detail | None = _DETAIL
@@ -1392,10 +1398,6 @@ class AddPlanItem(Wire):
 
 def _add_plan_item(wire: dict[str, Any], ctx: Context) -> Translated:
     return "plan_memory", {"action": "add", **_with_detail(wire)}
-
-
-#: The shipped statuses, read from their registry pack. A vault adds its own, which a refusal and the help list.
-_PLAN_STATUSES = ", ".join(planning_values.PlanningValues(None).values("status"))
 
 
 class EditPlanItem(Wire):
