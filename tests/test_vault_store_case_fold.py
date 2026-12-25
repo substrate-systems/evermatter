@@ -839,8 +839,8 @@ def _bays(root: Path, count: int) -> write.PagePut:
 def test_a_domain_is_filed_by_a_registry_that_the_disk_does_not_have_yet(served, writer):  # noqa: F811
     """Defect (25 Dec 2026): between the commit of the first registry and its file, a note by its domain was refused."""
     write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(_bays(served, 1),)))
+    source_taxonomy.KIND_SPEC.overlay(served).unlink()  # a new vault brings a registry, so its file is there before
 
-    assert not source_taxonomy.KIND_SPEC.overlay(served).exists()
     assert vocabulary_resolution.resolve_notes_domain(served, "bay0").destination == "Bay No 0"
     assert save_state_typed.domains(served)["places"]["bay0"] == "Bay No 0"
     assert "bay0" in save_state_typed.topics(served)

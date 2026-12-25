@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .cases import _ROSTER, READ, Case, Step, _create, _edit, _observe, _read, _search
+from .cases import _ROSTER, READ, SAVED, Case, Step, _create, _edit, _observe, _read, _search
 
 #: Relations that the engine knows as Python does: with a second name, below one that names where a claim comes from,
 #: below one that says no more than that two pages are related, with ends of its own, and the same from both sides.
@@ -123,10 +123,15 @@ _ALL_THREE = "Note that settles and quotes a ledger"
 _THREE = ("harbor.as_settles", "harbor.under_cites", "harbor.as_inherits_sensitivity")
 
 
+#: What Python answers to a relation that says too little to stand in a note without a word of the author.
+_WEAK = {"harbor.as_fallback": "FALLBACK_RELATION_NEEDS_REVIEW", "harbor.as_plain_link": "PLAIN_LINK_REFUSED"}
+
+
 def _doing(relation: str) -> Step:
     title = f"Note by {relation.partition('.')[2]}".replace("_", " ")
     return _create(title, f"Rope was bought.\n\n## Observations\n- [finding] Two coils came #harbor\n\n## Relations\n"
-                   f"- {relation} [[{_LEDGER}]]\n- supports [[{_SHED}]]", linked=True, detail="full")
+                   f"- {relation} [[{_LEDGER}]]\n- supports [[{_SHED}]]",
+                   _WEAK.get(relation, SAVED), linked=True, detail="full")
 
 
 #: The shipped relation comes first: a step that differs there too is no fault of the vault's own relations.

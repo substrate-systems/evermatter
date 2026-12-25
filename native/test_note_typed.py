@@ -129,8 +129,10 @@ def _calls(made: note_types.NoteType) -> list[dict[str, Any]]:
              "outcome": KEYS[:3], "duration": TEXTS[:2], "hypothesis": ["a: b #c", "Größe"], "host": ["Quay Radio"],
              "editor": [None, "Ada Quill"], "summary": TEXTS[:12], "topics": TOPICS[:4],
              **{name: made.values_of(name) for name in made.fields if made.values_of(name)}}
+    sound["domain"] = ["equipment", "food"]
     for _ in range(60):
-        names = [name for name in (*made.fields, "summary", "topics") if name in needed or draw.random() < 0.7]
+        names = [name for name in dict.fromkeys((*made.fields, *needed, "summary", "topics"))
+                 if name in needed or draw.random() < 0.7]
         draw.shuffle(names)
         calls.append({"fields": {name: draw.choice(sound[name]) for name in names}, "domain": draw.choice([None, "food"])})
     breaks = " \n\r\t\u2028\u2029ab"
@@ -189,8 +191,8 @@ CORE = {
 }
 
 
-#: Those of the types that a vault adds. In the nested layout a page of such a type that has a part goes to Python.
-OF_OWN_TYPES = {"root": {2, 3, 4, 5, 6}, "nested": {2, 3}}
+#: Those of the types that a vault adds. In the nested layout Python makes them until each of these types has a page.
+OF_OWN_TYPES = {"root": {2, 3, 4, 5, 6, 7, 8, 9}, "nested": {7, 8, 9}}
 
 
 def _saves(case: str, layout: str, out: Path, capsys: pytest.CaptureFixture[str]) -> tuple[dict[int, str | None], int]:

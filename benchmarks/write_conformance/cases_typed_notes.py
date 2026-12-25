@@ -142,6 +142,9 @@ OF_OWN_TYPES = (
         _typed("Second round", type="pier-round", domain="travel", tags=["harbor"], fields={"summary": "All lamps burn."}),
         _coated("Red coat", "equipment"), _coated("Blue coat", "food"),
         _typed("Pine tar", type="tar-study", project="harbor"),
+        # From here on each of these types has a page.
+        _typed("Third round", type="pier-round"), _coated("Green coat", "equipment"),
+        _typed("Birch tar", type="tar-study", project="harbor"),
         _read("Second round"), _read("Red coat"), _read("Pine tar"), _search("which coat held on the hull"),
     )),
 )
