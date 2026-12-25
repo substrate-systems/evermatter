@@ -1,8 +1,9 @@
 """Observed absolute admission capacity, without a reservation ledger.
 
-Legacy capacity is attachment based. A qualified shared envelope additionally
-clamps slots by scheduler reservations and CPU/memory, preserving admission's
-separate charge for every outstanding database commitment.
+Storage gives a node's first count: attachments, or the local cell pool. Every
+node then offers at most the cells whose CPU and memory requests its scheduler
+still has room for, preserving admission's separate charge for every
+outstanding database commitment. A qualified shared envelope has its own clamp.
 """
 
 from __future__ import annotations
@@ -284,6 +285,8 @@ class NodeObservation:
     schedulable: bool = False
     pressure: bool = True
     taints: tuple[tuple[str, str, str], ...] = ()
+    # How many pods the kubelet takes, or None when the node does not say.
+    pods: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -292,6 +295,9 @@ class PodReservation:
     cell_id: str | None
     cpu: Decimal
     memory: Decimal
+    job: bool = False
+    # The nodes an unplaced pod may land on, or None for any.
+    candidates: frozenset[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -360,6 +366,83 @@ def effective_pod_requests(pod) -> tuple[Decimal, Decimal]:
                 result[index] = values[index]
     overhead = spec.overhead or {}
     return tuple(result[index] + quantity(overhead.get(name, "0")) for index, name in enumerate(("cpu", "memory")))
+
+
+def _requests(resources: ResourceSettings) -> tuple[Decimal, Decimal, Decimal]:
+    """The CPU, the memory and the one pod that a serving cell takes on its node."""
+
+    return quantity(resources.cpu_request), quantity(resources.memory_request), Decimal(1)
+
+
+def schedulable_cells(
+    node: NodeObservation, *, pods: tuple[PodReservation, ...], committed: frozenset[str],
+    resources: ResourceSettings, reserve: tuple[Decimal, Decimal, Decimal],
+) -> int:
+    """How many cells the scheduler can hold on `node`, counting the committed ones.
+
+    Admission charges every committed cell one slot, so its request is not
+    subtracted here: only what it asks above one cell's request is. `reserve`
+    is what maintenance pods beside a serving cell may request at once. It is
+    held back always, so a running backup or build does not lower the count.
+    """
+
+    footprint = _requests(resources)
+    limits = (node.cpu, node.memory, node.pods)
+    taken = [Decimal(0)] * 3
+    serving: dict[str, list[Decimal]] = {}
+    jobs: dict[str, list[Decimal]] = {}
+    for pod in pods:
+        demand = (pod.cpu, pod.memory, Decimal(1))
+        if pod.node is None:
+            # A pod that this node could never take waits for another one.
+            if ((pod.candidates is not None and node.name not in pod.candidates)
+                    or pod.cpu > node.cpu or pod.memory > node.memory):
+                continue
+        elif pod.node != node.name:
+            continue
+        if pod.cell_id in committed:
+            target = (jobs if pod.job else serving).setdefault(pod.cell_id, [Decimal(0)] * 3)
+        else:
+            target = taken
+        for index in range(3):
+            target[index] += demand[index]
+    counts = []
+    for index, limit in enumerate(limits):
+        if limit is None or footprint[index] <= 0:
+            continue
+        maintenance = Decimal(0)
+        for cell_id in serving.keys() | jobs.keys():
+            served = serving.get(cell_id, (0, 0, 0))[index]
+            excess = max(Decimal(0), served - footprint[index])
+            taken[index] += excess
+            # A Job of a cell with no serving entry uses that cell's own slot.
+            maintenance += max(Decimal(0), served + jobs.get(cell_id, (0, 0, 0))[index] - footprint[index]) - excess
+        counts.append(int((limit - taken[index] - max(reserve[index], maintenance)) // footprint[index]))
+    # The cells already here keep their places, so a full node hides none that another node offers.
+    placed = {pod.cell_id for pod in pods if pod.node == node.name and pod.cell_id in committed and not pod.job}
+    return max(min(counts, default=0), len(placed))
+
+
+def limit_to_schedulable(
+    capacities: dict[str, NodeCapacity], observation: CapacityObservation, *, committed: frozenset[str],
+    resources: ResourceSettings, reserve: tuple[Decimal, Decimal, Decimal],
+) -> dict[str, NodeCapacity]:
+    """Clamp each node's storage slots to the cells its CPU, memory and pod limit can hold.
+
+    A node whose resources were not observed offers nothing.
+    """
+
+    result = {}
+    for name, value in capacities.items():
+        node = observation.nodes.get(name)
+        if value.cell_slots <= 0:
+            result[name] = value
+        elif node is None:
+            result[name] = replace(value, cell_slots=0, limit_known=False)
+        else:
+            result[name] = replace(value, cell_slots=min(value.cell_slots, schedulable_cells(
+                node, pods=observation.pods, committed=committed, resources=resources, reserve=reserve)))
+    return result
 
 
 def compute_shared_capacity(

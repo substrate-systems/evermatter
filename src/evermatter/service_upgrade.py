@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote_to_bytes
 
-from . import managed_runtime, managed_stop, service_python
+from . import logging_config, managed_runtime, managed_stop, service_python
 from .governance.scrubber import NOTICE, scrub_text
 from .install_info import DISTRIBUTION_NAMES, distribution_probe
 
@@ -244,9 +244,11 @@ def _staged_identity(python: Path, *, wheel: bool = False) -> dict[str, object]:
 
 
 def resolve_uv() -> str:
-    """The project's pinned uv from the working directory, else the uv on PATH."""
-    local = Path.cwd() / ".uvbin" / "uv"
-    executable = os.environ.get("EVERMATTER_UV") or (str(local) if local.is_file() else shutil.which("uv"))
+    """The pinned uv of this package's own source checkout, else the uv on PATH."""
+    checkout = Path(__file__).resolve().parents[2]
+    local = checkout / ".uvbin" / "uv"
+    own = logging_config._is_source_checkout(checkout) and local.is_file()
+    executable = os.environ.get("EVERMATTER_UV") or (str(local) if own else shutil.which("uv"))
     if not executable:
         raise RuntimeError("uv is required to stage a managed release")
     return executable

@@ -385,9 +385,8 @@ def _prose_page(
     else:
         frontmatter, body, _ = vault.parse_frontmatter(source)
     served = media_readings.served_body(body, frontmatter)
-    if served is None:
-        return replace(parsed, frontmatter=frontmatter, body=body), None
-    return replace(parsed, frontmatter=frontmatter, body=served), media_readings.LEFT_OUT
+    shown = egress.text_by_view(vault_root, body if served is None else served)
+    return replace(parsed, frontmatter=frontmatter, body=shown), None if served is None else media_readings.LEFT_OUT
 
 
 def _related_section(
@@ -497,8 +496,14 @@ def _provenance_rows(
     ref_resolver: _ReferenceResolver,
 ) -> list[dict[str, Any]]:
     rows = []
+    # A restricted caller reads rows about the files that it may see. A row about another would tell a withheld file
+    # from an absent one, by its fields or by being there.
+    keep = egress.visible_page_filter(vault_root) if egress.caller_restricted(vault_root) else None
     for value in values:
         path = _named_path(vault_root, value)
+        address = value.startswith(("http://", "https://"))  # It names no page, so its row tells nothing about one.
+        if keep is not None and not address and not (_held(vault_root, path) and keep(path)):
+            continue
         if not path or not access.is_indexable(vault_root, path):
             continue
         rows.append(

@@ -435,6 +435,7 @@ def observe_memory(
                 current.document,
                 existing_anchors,
                 historical_names=historical_names,
+                by_view=egress.stored_values_by_view(vault_root),
             )
             if span is not None
             else _resolved_claim(
@@ -1602,15 +1603,22 @@ def _claim_anchor_edit(
 def _span_claim_target(
     body: str, span: str, document: Any, existing_anchors: set[str | None],
     *, historical_names: unit_anchors.NameReservations | None = None,
+    by_view: Callable[[list[Any]], list[Any]] | None = None,
 ) -> _ResolvedClaim:
-    """The claim an exact span names: a unit it sits in, or the list item it converts."""
+    """The claim an exact span names: a unit it sits in, or the list item it converts.
+
+    `by_view` gives the items as a restricted caller reads them, so its span
+    confirms no hidden name.
+    """
     targets = [
         target
         for target in semantic_units.claim_targets(body, document.units)
         # A rich unit's list rows are its metadata, not claims: `unit` names a rich unit.
         if target.unit is None or target.unit.form != "rich"
     ]
-    matches = [target for target in targets if span in target.item.text]
+    texts = [target.item.text for target in targets]
+    readable = texts if by_view is None else by_view(texts)
+    matches = [target for target, text in zip(targets, readable, strict=True) if span in text]
     if len(matches) > 1:
         raise ObserveMemoryError(
             "SUPERSEDE_TARGET_AMBIGUOUS",

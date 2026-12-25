@@ -3997,7 +3997,7 @@ class StoreServer:
                 candidates = record_governance.require_current_title_candidates(
                     root, paths, selector=selector, profile=profile,
                 )
-                egress.postfilter_error(command, error, root, request_kwargs=arguments)
+                egress.postfilter_error(command, error, root, request_kwargs=arguments, released=paths)
             if tuple(error.details.get("candidates", ())) != paths:
                 raise proof_changed()
 

@@ -801,7 +801,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", required=True)
     parser.add_argument("--port", type=int, required=True)
     args = parser.parse_args(argv)
-    from . import local_ingress
+    from . import folder_settings
+    from .fastmcp_env import server_import
+
+    folder_settings.serve_http()
+    with server_import():  # it loads fastmcp, which reads its settings once
+        from . import local_ingress
 
     # First, before anything can spawn a child that would inherit it.
     local_ingress.claim_proof_key()

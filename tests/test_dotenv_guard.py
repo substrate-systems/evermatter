@@ -138,6 +138,8 @@ def test_working_directory_dotenv_uses_the_process_cwd(
     service_root.mkdir()
     _plant(service_root)
     monkeypatch.chdir(service_root)
+    assert dotenv_guard.working_directory_dotenv() is None  # not yet known to be the operator's folder
+    monkeypatch.setenv("EVERMATTER_FOLDER_ENV", str(service_root))
 
     assert dotenv_guard.working_directory_dotenv() == service_root / ".env"
 
@@ -147,5 +149,6 @@ def test_working_directory_dotenv_refuses_from_inside_a_vault(
 ) -> None:
     _plant(vault)
     monkeypatch.chdir(vault)
+    monkeypatch.setenv("EVERMATTER_FOLDER_ENV", str(vault))
 
     assert dotenv_guard.working_directory_dotenv() is None

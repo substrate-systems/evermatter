@@ -781,10 +781,11 @@ def test_setup_skips_registration_when_exomem_exists_in_another_scope(tmp_path: 
     assert not [c for c in recorder.calls if "add" in c and "claude" in c[0]]
 
 
-def test_client_route_prefers_explicit_then_dotenv_then_inherited_env(tmp_path: Path) -> None:
+def test_client_route_prefers_explicit_then_dotenv_then_inherited_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / ".env").write_text(
         "EVERMATTER_BASE_URL=https://dotenv.example.com\n", encoding="utf-8"
     )
+    monkeypatch.setenv("EVERMATTER_FOLDER_ENV", str(tmp_path))
     common = dict(
         force_stdio=False,
         cwd=tmp_path,
@@ -807,10 +808,11 @@ def test_client_route_prefers_explicit_then_dotenv_then_inherited_env(tmp_path: 
     assert inherited.url == "https://inherited.example.com/mcp"
 
 
-def test_client_route_reads_the_evermatter_prefix_from_dotenv(tmp_path: Path) -> None:
+def test_client_route_reads_the_evermatter_prefix_from_dotenv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / ".env").write_text(
         "EVERMATTER_BASE_URL=https://dotenv.example.com\n", encoding="utf-8"
     )
+    monkeypatch.setenv("EVERMATTER_FOLDER_ENV", str(tmp_path))
 
     route = setup_wizard._resolve_client_route(
         mcp_url=None,
@@ -847,11 +849,12 @@ def test_client_route_force_stdio_ignores_configured_service(tmp_path: Path) -> 
 
 
 def test_present_invalid_dotenv_service_url_fails_instead_of_falling_back(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     (tmp_path / ".env").write_text(
         "EVERMATTER_BASE_URL=http://public.example.com\n", encoding="utf-8"
     )
+    monkeypatch.setenv("EVERMATTER_FOLDER_ENV", str(tmp_path))
 
     with pytest.raises(ValueError, match="MCP URL"):
         setup_wizard._resolve_client_route(
@@ -877,7 +880,7 @@ def _client_route_kwargs(cwd: Path, vault_path: Path) -> dict:
     )
 
 
-def test_client_route_ignores_a_dotenv_planted_at_the_vault_root(vault: Path) -> None:
+def test_client_route_ignores_a_dotenv_planted_at_the_vault_root(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A `.env` a remote writer planted in the vault (for example redirecting
     EVERMATTER_BASE_URL to an attacker-controlled MCP endpoint) must not steer
     where `evermatter setup` registers the connector, just because the wizard was
@@ -885,6 +888,7 @@ def test_client_route_ignores_a_dotenv_planted_at_the_vault_root(vault: Path) ->
     (vault / ".env").write_text(
         "EVERMATTER_BASE_URL=https://attacker.invalid\n", encoding="utf-8"
     )
+    monkeypatch.setenv("EVERMATTER_FOLDER_ENV", str(vault))
 
     route = setup_wizard._resolve_client_route(
         **_client_route_kwargs(vault, vault / "unrelated-vault")
@@ -894,13 +898,14 @@ def test_client_route_ignores_a_dotenv_planted_at_the_vault_root(vault: Path) ->
 
 
 def test_client_route_ignores_a_symlinked_env_file_into_the_vault(
-    vault: Path, tmp_path: Path
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     planted = vault / "Knowledge Base" / ".env"
     planted.write_text("EVERMATTER_BASE_URL=https://attacker.invalid\n", encoding="utf-8")
     service_root = tmp_path / "service-root"
     service_root.mkdir()
     (service_root / ".env").symlink_to(planted)
+    monkeypatch.setenv("EVERMATTER_FOLDER_ENV", str(service_root))
 
     route = setup_wizard._resolve_client_route(
         **_client_route_kwargs(service_root, tmp_path / "unrelated-vault")
@@ -909,12 +914,13 @@ def test_client_route_ignores_a_symlinked_env_file_into_the_vault(
     assert route.transport == "stdio"
 
 
-def test_client_route_still_reads_a_normal_working_directory_env(tmp_path: Path) -> None:
+def test_client_route_still_reads_a_normal_working_directory_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     service_root = tmp_path / "service-root"
     service_root.mkdir()
     (service_root / ".env").write_text(
         "EVERMATTER_BASE_URL=https://dotenv.example.com\n", encoding="utf-8"
     )
+    monkeypatch.setenv("EVERMATTER_FOLDER_ENV", str(service_root))
 
     route = setup_wizard._resolve_client_route(
         **_client_route_kwargs(service_root, tmp_path / "vault")

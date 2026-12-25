@@ -30,6 +30,7 @@ from . import (
 from .vocabulary.registry import PUBLIC_INSTANCE
 
 if TYPE_CHECKING:
+    from .governance.egress import StoredValuesByView
     from .note_types import Basis
 
 MAX_PLAN_BYTES = 16 * 1024
@@ -282,8 +283,34 @@ class FilterPlan:
         default=None, compare=False, repr=False
     )
 
+    #: Set for a restricted caller (`egress.stored_values_by_view`): gives a stored value with the references marked
+    #: that this caller gets no answer for. A comparison then reads the marked value, never the stored one.
+    by_view: StoredValuesByView | None = dataclasses.field(
+        default=None, compare=False, repr=False
+    )
+
     def to_dict(self) -> dict[str, Any]:
         return _node_to_dict(self.root) if self.root is not None else {}
+
+    def with_view(self, by_view: StoredValuesByView) -> FilterPlan:
+        """The plan as a restricted caller's: its operands are marked too, since an index compares them with stored text."""
+        def read(operand: Any) -> Any:
+            if isinstance(operand, tuple):
+                return tuple(read(item) for item in operand)
+            if isinstance(operand, TypedScalar) and isinstance(operand.value, str):
+                return dataclasses.replace(operand, value=by_view([operand.value])[0])
+            return operand
+
+        def visit(node: FilterNode) -> FilterNode:
+            if isinstance(node, Predicate):
+                if node.field.name in _MEMBERSHIP_FIELDS:
+                    return node
+                return dataclasses.replace(node, operators=tuple((op, read(operand)) for op, operand in node.operators))
+            if isinstance(node, Not):
+                return Not(visit(node.child))
+            return dataclasses.replace(node, children=tuple(visit(child) for child in node.children))
+
+        return dataclasses.replace(self, root=None if self.root is None else visit(self.root), by_view=by_view)
 
     def with_dimensions(
         self, source: DimensionSource, *, index_expressions: Mapping[str, FilterNode] | None = None,
@@ -458,7 +485,8 @@ def evaluate_filter(
         page = _as_caller_sees(page, plan.position_withheld)
     return (
         _evaluate_node(
-            plan.root, page=page, unit=unit, instance=plan.unit_instance, dimensions=plan.dimensions
+            plan.root, page=page, unit=unit, instance=plan.unit_instance, dimensions=plan.dimensions,
+            by_view=plan.by_view,
         )
         is True
     )
@@ -1045,6 +1073,11 @@ INDEX_UNIT_LIST_AXES: Final = frozenset({"unit.tags"})
 #: The unit axis compared as a real date.
 INDEX_UNIT_DATE_AXES: Final = frozenset({"unit.check_by"})
 
+#: The axes whose columns hold text that can name a page.
+_INDEX_TEXT_AXES: Final = (
+    INDEX_PAGE_SCALAR_AXES | INDEX_PAGE_LIST_AXES | INDEX_UNIT_SCALAR_AXES | INDEX_UNIT_LIST_AXES
+)
+
 #: Unit axes `unit_view` always names, so `$exists` on them is a constant. The
 #: view sets `context` even when it is None — absence is not the same as a null
 #: value, and only `verdict` and `check_by` are omitted when absent.
@@ -1071,11 +1104,12 @@ class AxisTest:
     but not as a comparable string", and ``range`` bounds the day column (open
     on both ends it means "carries a real date"). ``lower_op`` / ``upper_op``
     carry the strictness, because a day-scoped bound compares whole days and
-    `$gt` on a day is genuinely `>`, not `>=`.
+    `$gt` on a day is genuinely `>`, not `>=`. ``may_name`` tests that a text
+    has a character that every page reference needs (`_or_may_name`).
     """
 
     axis: str
-    op: Literal["eq", "ne", "in", "all", "contains", "exists", "range", "nullish"]
+    op: Literal["eq", "ne", "in", "all", "contains", "exists", "range", "nullish", "may_name"]
     values: tuple[str | float, ...] = ()
     present: bool = True
     lower: str | float | None = None
@@ -1238,6 +1272,8 @@ def plan_index_eligibility(plan: FilterPlan) -> EligibilityPlan:
     expr, exact, _reasons = _eligibility_expr(projected.root, issues, hidden)
     if issues.fields:
         return EligibilityPlan("unsupported", tuple(sorted(set(issues.fields))))
+    if plan.by_view is not None:
+        expr, exact = _or_may_name(projected.root, expr), False
     return EligibilityPlan(
         "resolvable",
         (),
@@ -1246,6 +1282,29 @@ def plan_index_eligibility(plan: FilterPlan) -> EligibilityPlan:
         has_unit_axis=plan.has_unit_predicate,
         inexpressible=tuple(dict.fromkeys(issues.shapes)),
     )
+
+
+def _or_may_name(root: FilterNode | None, expr: EligibilityExpr) -> EligibilityExpr:
+    """`expr`, or a text in a field of the plan that can name a page.
+
+    The columns hold the stored text, and a restricted caller's comparison reads the marked one. The two differ only
+    in a text that names a page, so such a row is always proposed and the evaluator decides it.
+    """
+    if isinstance(expr, EligibilityConst):
+        return expr
+    axes: dict[str, None] = {}
+
+    def visit(node: FilterNode) -> None:
+        if isinstance(node, Predicate):
+            if node.field.name in _INDEX_TEXT_AXES:
+                axes[node.field.name] = None
+        else:
+            for child in (node.child,) if isinstance(node, Not) else node.children:
+                visit(child)
+
+    if root is not None:
+        visit(root)
+    return _fold_any([expr, *(AxisTest(axis, "may_name") for axis in axes)])
 
 
 #: Why one predicate could not be described exactly. Carried out of the walk so
@@ -2532,6 +2591,7 @@ def _evaluate_node(
     unit: Mapping[str, Any] | None,
     instance: str,
     dimensions: DimensionSource | None,
+    by_view: StoredValuesByView | None = None,
 ) -> bool | None:
     if isinstance(node, Predicate):
         if node.field.namespace == "unit" and unit is None:
@@ -2555,13 +2615,16 @@ def _evaluate_node(
                 elif matched == (operator == "$ne"):
                     return False
             return result
+        if by_view is not None:
+            runtime = (by_view([runtime])[0] if node.field.pointer is None
+                       else by_view.frontmatter(node.field.pointer[0], runtime))
         several = unit.get(_CATEGORY_SETS.get(node.field.name, ""), ()) if unit is not None else ()
         if len(several) > 1:
             return all(_any_category(node.field, several, unit, instance, op, arg) for op, arg in node.operators)
         return all(_evaluate_operator(node.field, runtime, op, arg) for op, arg in node.operators)
     if isinstance(node, AllOf):
         values = [
-            _evaluate_node(child, page=page, unit=unit, instance=instance, dimensions=dimensions)
+            _evaluate_node(child, page=page, unit=unit, instance=instance, dimensions=dimensions, by_view=by_view)
             for child in node.children
         ]
         if False in values:
@@ -2569,14 +2632,14 @@ def _evaluate_node(
         return None if None in values else True
     if isinstance(node, AnyOf):
         values = [
-            _evaluate_node(child, page=page, unit=unit, instance=instance, dimensions=dimensions)
+            _evaluate_node(child, page=page, unit=unit, instance=instance, dimensions=dimensions, by_view=by_view)
             for child in node.children
         ]
         if True in values:
             return True
         return None if None in values else False
     value = _evaluate_node(
-        node.child, page=page, unit=unit, instance=instance, dimensions=dimensions
+        node.child, page=page, unit=unit, instance=instance, dimensions=dimensions, by_view=by_view
     )
     return None if value is None else not value
 

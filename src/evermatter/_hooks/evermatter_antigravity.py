@@ -39,6 +39,7 @@ from pathlib import Path
 _MOST_BYTES = 8 * 1024 * 1024
 _STATE_MAX_BYTES = 1024 * 1024
 
+# nosemgrep: ep-regex-over-markup -- one line form that the client writes into its own log, never nested markup.
 _MESSAGE = re.compile(
     r"\A[^\n]*\n\n<SYSTEM_MESSAGE>\n\[Message\] timestamp=\S+ sender=(\S+) priority=\S+ content=(.*)\n</SYSTEM_MESSAGE>\s*\Z",
     re.S,
@@ -49,6 +50,7 @@ _ENDED_TASK = re.compile(
 _RESTARTED = "[Notice] All your subagents and background tasks have been stopped"
 _RESULT_HEAD = re.compile(r"\ACreated At: [^\n]*\n(?:Completed At: [^\n]*\n)?")
 #: `/compact` and its kind: the person tells the client something, not the agent.
+# nosemgrep: ep-regex-over-markup -- the one flat tag that the client puts around a typed message in its log.
 _BARE_COMMAND = re.compile(r"\A\s*(?:<USER_REQUEST>\s*)?/\S+\s*(?:</USER_REQUEST>|\Z)")
 
 

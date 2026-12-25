@@ -98,8 +98,7 @@ BUILD_MIN_AVAILABLE_BYTES = 10 << 30
 SERVED_DEFAULT_THREADS = 2
 
 
-class ModelFilesUnavailable(RuntimeError):
-    """A model file the load needs is neither resident nor fetchable."""
+ModelFilesUnavailable = model_cache.ModelFilesUnavailable
 
 
 class Encoder(Protocol):
@@ -436,6 +435,7 @@ class _TorchEncoder:
     concurrent_encodes = False
 
     def __init__(self, model_name: str, device: str, half: bool) -> None:
+        model_cache.require_hub_name(model_name, folder_loads=False)
         # The tokenizer guard is the first thing a load does, before any import
         # that a lean install may not have.
         require_tokenizer(model_name)
@@ -445,7 +445,9 @@ class _TorchEncoder:
 
         model = model_cache.load_offline_first(
             model_name,
-            lambda **kw: SentenceTransformer(model_name, device=device, **kw),
+            lambda **kw: SentenceTransformer(
+                model_cache.require_hub_name(model_name, folder_loads=False), device=device, **kw
+            ),
         )
         self.profile = profile_from_sentence_transformer(model_name, model)
         limit = getattr(model, "max_seq_length", None)
@@ -1051,7 +1053,7 @@ def _quantize(served: ServedArtifact, source: str, out: str) -> None:
     if served.quantization != ORT_DYNAMIC_INT8 or served.file_format != ONNX_EXTERNAL_DATA:
         raise ValueError(f"no builder for {served.quantization} as {served.file_format}")
     result = subprocess.run(
-        [sys.executable, "-c", _QUANTIZE_CHILD, source, out],
+        [sys.executable, "-P", "-c", _QUANTIZE_CHILD, source, out],
         capture_output=True,
         text=True,
         encoding="utf-8",
