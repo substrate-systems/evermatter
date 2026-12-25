@@ -28,8 +28,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-#: The index pages that one step writes, about a tenth of a second of the store thread.
-STEP_PAGES = 32
+#: The index pages that one step writes. A step reads several old pages for each one, so this stays far below the
+#: slice that a derivation may hold the store thread for (``derivation.SLICE_SECONDS``).
+STEP_PAGES = 16
 #: The time between two looks at the segments of every index.
 LOOK_SECONDS = 600.0
 #: A step is followed by this many times its own duration of rest, so a merge takes a small share of the store thread.
