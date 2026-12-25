@@ -50,7 +50,9 @@ Visibility. Health is recorded in the sidecar at the end of a tick, and also
 within one poll of the gate holding the worker for a new reason, so a process
 without the worker (the CLI, an upkeep review elsewhere) can say why no tick
 has run. A worker that may run and achieved nothing for `STALLED_SECONDS` is
-reported as failing (`failure`, `stalled_since`), whatever holds it.
+reported as failing (`failure`, `stalled_since`), whatever holds it. A page that
+waits for its own derived rows holds only itself: status names it as the wait, and
+a tick that leaves nothing else has done its work.
 """
 
 from __future__ import annotations
@@ -158,9 +160,10 @@ class _State:
     started_mono: float = field(default_factory=_time.monotonic)
     last_tick_mono: float | None = None
     #: When the worker last achieved something: it processed a page, or a run ended
-    #: because nothing was left. Else when it was last allowed to begin (its start, or
-    #: the end of a pause or of standby). A deferred tick and a new wait reason move
-    #: neither, which is why no other field here can say that upkeep stands still.
+    #: because nothing was left but pages that each wait for something of their own.
+    #: Else when it was last allowed to begin (its start, or the end of a pause or of
+    #: standby). Another deferred tick and a new wait reason move neither, which is why
+    #: no other field here can say that upkeep stands still.
     achieved_at: float | None = None
     achieved_mono: float | None = None
     ledger: CpuLedger = field(default_factory=CpuLedger)
@@ -618,6 +621,8 @@ def run_once(
     started_real = _time.monotonic()
     processed: list[str] = []
     held: list[str] = []
+    #: Whether each held page waits for something of its own.
+    held_alone = True
     waiting: str | None = None
     stop_reason = "drained"
     error_code: str | None = None
@@ -673,6 +678,7 @@ def run_once(
                     with store.write(conn):
                         store.pending_hold(conn, rel)
                     held.append(rel)
+                    held_alone = held_alone and deferred.page_alone
                     waiting = deferred.reason
                     if deferred.reason in dreamer_families.VAULT_WIDE_DEFERRALS:
                         # No later page can read what this one could not.
@@ -782,6 +788,7 @@ def run_once(
         error_code=error_code,
         cpu=cpu,
         waiting=waiting,
+        nothing_left=stop_reason == "deferred" and held_alone,
     )
     if conn is not None:
         store.close(conn)
@@ -808,7 +815,7 @@ def _process(
     """One page, one transaction: contribution, `seen` and `pending` together."""
     signature, owed = dreamer_delta.signature_to_process(vault_root, rel)
     if owed:
-        raise dreamer_families.Deferred("derivation_pending")
+        raise dreamer_families.Deferred("derivation_pending", page_alone=True)
     ctx = dreamer_families.Context(
         vault_root=vault_root,
         store=store,
@@ -869,7 +876,9 @@ def _record_tick(
     error_code: str | None,
     cpu: float,
     waiting: str | None = None,
+    nothing_left: bool = False,
 ) -> None:
+    """Record how a tick ended; `nothing_left` is a tick that only left pages which hold themselves alone."""
     now_mono = clock.monotonic()
     with _LOCK:
         state = _STATE
@@ -878,7 +887,7 @@ def _record_tick(
         # so it must not restart the bound that keeps upkeep from going stale.
         if processed or stop not in {"foreground", "generation"}:
             state.last_tick_mono = now_mono
-        if processed or stop in {"drained", "idle"}:
+        if processed or nothing_left or stop in {"drained", "idle"}:
             _note_achieved_locked(clock)
         state.ticks += 1
         state.pages_processed += len(processed)

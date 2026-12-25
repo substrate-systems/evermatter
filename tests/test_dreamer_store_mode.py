@@ -23,6 +23,7 @@ from evermatter import (
     dreamer_delta,
     dreamer_families,
     dreamer_store,
+    foreground_activity,
     freshness,
     graph_drain,
     relation_queue,
@@ -293,6 +294,57 @@ def test_a_failed_derivation_holds_only_its_own_page(
         assert store.pending_next(conn, 10) == [NEW]
         committed = dreamer_delta.checkpoint(store, conn)
         assert committed.generation < dreamer_delta.position(stored).generation
+
+
+def test_a_page_whose_derivation_keeps_failing_is_no_standstill(
+    stored, writer, monkeypatch  # noqa: F811
+):
+    """Fails when one damaged page makes every later upkeep review say that upkeep stands still, or when a hold
+    of every page beside it no longer does."""
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
+    monkeypatch.setattr(foreground_activity, "idle_seconds", lambda _vault: 3600.0)
+    monkeypatch.setattr(dreamer, "_run", lambda _vault, stop: stop.wait(60))
+    hours, clock = [0.0], dreamer.Clock
+    monkeypatch.setattr(dreamer, "Clock", lambda: clock(
+        time=lambda: time.time() + hours[0] * 3600.0, monotonic=lambda: time.monotonic() + hours[0] * 3600.0,
+    ))
+    graph_missing = [False]
+
+    def reads_the_graph(_ctx, _rel) -> None:
+        if graph_missing[0]:
+            raise dreamer_families.Deferred("graph_unavailable")
+
+    monkeypatch.setattr(dreamer_families, "REGISTRY", [dreamer_families.Family(
+        name="recorder", kinds=(), on_page=reads_the_graph, on_delete=reads_the_graph, revalidate=lambda *_args: None,
+    )])
+    ample = dreamer.Budget(wall=600.0, cpu=600.0)  # a loaded machine ends no tick early here
+    dreamer.start(stored)
+    while dreamer.run_once(stored, budget=ample).stop_reason == "pages":
+        pass
+    with monkeypatch.context() as broken:
+
+        def fails(*_args, **_kwargs):
+            raise RuntimeError("this page cannot be derived")
+
+        broken.setattr(derive, "derive_paths", fails)
+        save(stored, writer, NEW, "New.")
+
+    for hour in (1.0, 2.0, 3.0):
+        hours[0] = hour
+        tick = dreamer.run_once(stored, budget=ample)
+        assert (tick.stop_reason, tick.waiting) == ("deferred", "derivation_pending")
+        assert dreamer.failure() is None
+    assert "waiting" not in upkeep.review(stored)
+    # The page stays visible where a held page is reported.
+    assert dreamer.status(stored)["sidecar"]["waiting_reason"] == "derivation_pending"
+
+    graph_missing[0] = True
+    save(stored, writer, ALPHA, "Edited.")
+    for hour in (4.0, 5.0):
+        hours[0] = hour
+        assert dreamer.run_once(stored, budget=ample).processed == ()
+    assert dreamer.failure() is not None
+    assert "Background upkeep has made no progress since" in upkeep.review(stored)["waiting"]["message"]
 
 
 def test_file_modes_graph_receipt_is_no_debt_in_store_mode(stored):  # noqa: F811
