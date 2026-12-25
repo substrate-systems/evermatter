@@ -181,10 +181,15 @@ def _unrecorded(vault_root: Path, import_id: str) -> bool:
 
 
 def unrecorded_note(path: str) -> dict:
-    """What only the person can do when the stage has no record: the files filed from it are still in it."""
+    """What only the person can do when the stage has no record: the files filed from it are still in it.
+
+    With no record there is no residual, so nothing here says which files the import left out. The text is therefore the
+    same for every caller and every outcome, and it never says that the whole folder can go.
+    """
     return {"need": "discard", "text": (
-        f"The staged copies in {path} are kept, because this vault cannot yet vouch for them. "
-        "Never delete them yourself; tell the person that they may.")}
+        f"The staged copies in {path} are kept, because this vault cannot yet vouch for them. Never delete them yourself. "
+        "Tell the person to delete a copy only when its file is in the vault: the import can have left files out, "
+        "and the staged copy of such a file is the only one here.")}
 
 
 def _redeem(vault_root: Path, nonce: str) -> held_uploads.Redeemed:

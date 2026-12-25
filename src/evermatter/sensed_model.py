@@ -1938,7 +1938,7 @@ def _keep(vault_root: Path):
     """This caller's release decision per page (None: every page is released)."""
     from .governance import egress
 
-    return egress.release_walk_filter(Path(vault_root))
+    return egress.stored_row_filter(Path(vault_root))
 
 
 def _current_key() -> str:

@@ -271,11 +271,22 @@ def _outcome(sealed):
             f"host: {APPLY}.")
 
 
-def preview(vault_root) -> dict:
+def preview(vault_root, *, opened=None) -> dict:
     """The read-only cutover plan with its ``plan_id``; the vault, the store and the lease stay untouched.
 
     A run that stopped short previews itself instead, so the owner finishes it with its own ``plan_id``.
+    ``opened`` leaves out what is said of each collection whose path it refuses. The ``plan_id`` still names the
+    whole plan, and the host command gives no ``opened``: the move takes every collection.
     """
+    found = _previewed(vault_root)
+    if opened is None:
+        return found
+    shown = {name: [row for row in found[name] if row["path"] is None or opened(row["path"])]
+             for name in ("collections", "blockers")}
+    return {**found, **shown, **({"outcome": _outcome(shown)} if found["step"] == "preview" else {})}
+
+
+def _previewed(vault_root) -> dict:
     admission.require_owner(vault_root, "the collections cutover")
     root = Path(vault_root).resolve()
     run = _unfinished(root)

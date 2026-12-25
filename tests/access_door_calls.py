@@ -390,7 +390,7 @@ _RUN = "tested by test_an_import_run_tells_nothing_about_a_closed_folder, becaus
 SKIPPED: dict[tuple[str, str, str], str] = {
     **{("adoption_studio", action, argument): _RUN for action, argument in (
         ("select", "include"), ("select", "exclude"), ("work-item", "sources"), ("apply", "only_paths"))},
-    ("manage_faces", "status", "page"): "tested by test_the_face_status_names_no_picture_of_a_closed_folder, because the faces are seeded",
+    ("manage_faces", "status", "page"): "tested by test_the_face_status_names_and_counts_no_picture_of_a_closed_folder, because the faces are seeded",
     ("adoption_studio", "apply-proposal", "ref"): "a proposal of one import run, by its own id",
     ("adoption_studio", "file", "path"): "a file that the client sends, by its name in the import and not in the vault",
     ("adoption_studio", "acknowledge", "paths"): "a file that the client sent, by its name in the import and not in the vault",

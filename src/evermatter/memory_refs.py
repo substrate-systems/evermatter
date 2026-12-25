@@ -937,10 +937,17 @@ class ReferenceIndex:
         owners = (
             _owners_at(conn, self.vault_root, sorted(set(ids.values())), underived) if ids else {}
         )
+        admit_owners = self._admit_open_owners() or list
         for path in lagging:
             held = ids.get(path)
-            refs[path] = memory_ref(held) if held is not None and len(owners[held]) == 1 else None
+            sole = held is not None and len(list(admit_owners(owners[held]))) == 1
+            refs[path] = memory_ref(held) if sole else None
         return refs
+
+    def _admit_open_owners(self) -> Callable[[Iterable[str]], Iterable[str]] | None:
+        """What leaves the pages in `excluded` folders out of the owners of an id. None when no folder is excluded."""
+        indexable = access.indexable_filter(self.vault_root)[1]
+        return None if indexable is None else lambda paths: filter(indexable, paths)
 
     def _refs_for_paths_from_sidecar(
         self, wanted: list[str], *, recall_reader: bool = False
@@ -1055,6 +1062,8 @@ class ReferenceIndex:
                     sorted(ids),
                 ).fetchall()
             }
+        if duplicate_ids and admit_owners is None:
+            admit_owners = self._admit_open_owners()
         admitted_owners = (
             _unique_admitted_owners(conn, sorted(duplicate_ids), admit_owners)
             if duplicate_ids and admit_owners is not None else {}

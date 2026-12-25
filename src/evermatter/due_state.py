@@ -96,6 +96,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import (
+    access,
     call_spans,
     collection_profiles,
     context_refs,
@@ -872,7 +873,15 @@ def _entry(vault_root: Path, finding: Any, refs: dict[str, str]) -> dict[str, An
             if finding.category in ("collection_candidate", NAME_DRIFT)
             else {}
         ),
+        # The rules that this count of the whole vault left closed folders out by (`_counts_closed_pages`).
+        **({"access": access.policy_fingerprint(vault_root)} if finding.category == NAME_DRIFT else {}),
     }
+
+
+def _counts_closed_pages(vault_root: Path, entry: Mapping[str, Any]) -> bool:
+    """Whether a count of the whole vault can hold a page whose folder was closed after the count."""
+    fingerprint, opened = access.indexable_filter(vault_root)
+    return opened is not None and entry.get("access") != fingerprint
 
 
 def entry_for(vault_root: Path, finding: Any) -> dict[str, Any] | None:
@@ -1694,7 +1703,7 @@ def routing_visibility(
                 return writer._operation.allows_file(path)
 
         return allowed
-    keep = authorize_path or egress_module.release_walk_filter(root, principal=principal, purpose=purpose)
+    keep = authorize_path or egress_module.stored_row_filter(root, principal=principal, purpose=purpose)
     return keep if keep is not None else (lambda _path: True)
 
 
@@ -1864,7 +1873,7 @@ def visible_claim_items(vault_root: Path, manifest_path: str) -> list[dict[str, 
     if not isinstance(row, Mapping) or not isinstance(row.get("items"), list):
         return []
     try:
-        keep = egress_module.release_walk_filter(root)
+        keep = egress_module.stored_row_filter(root)
     except Exception:  # noqa: BLE001 -- disclosure failure costs the comparison
         return []
     if keep is not None and not keep(manifest_path):
@@ -2001,15 +2010,17 @@ class _OutOfTime(Exception):
 
 @canonical_read
 def standing_ids(vault_root: Path, payload: Mapping[str, Any], family: str) -> set[str]:
-    """The review ids of one family's stored entries, before any audience filter.
+    """The review ids of one family's stored entries, before any audience filter. A page of an `excluded` folder has none.
 
     An observation entry outlives the route that made it until the next
     recompute, so each one is checked as a serve checks it.
     """
     root = Path(vault_root)
     pages = (payload.get("categories") or {}).get(family)
+    opened = access.indexable_filter(root)[1]
     entries = [
-        entry for bucket in (pages.values() if isinstance(pages, Mapping) else ()) for entry in _unbucket(bucket)
+        entry for path, bucket in (pages.items() if isinstance(pages, Mapping) else ())
+        if opened is None or opened(str(path)) for entry in _unbucket(bucket)
     ]
     if family == _OBSERVATION_FAMILY:
         def keep(_path: str) -> bool:
@@ -2396,8 +2407,8 @@ def _refresh_name_drift(root: Path) -> None:
 def name_drift_reading(vault_root: Path) -> dict[str, Any] | None:
     """The stored name-drift row's meta: `{}` when the row holds no drift, None when none is stored.
 
-    No audit. A projection written before the row kept its meta also answers None, so the caller
-    scans as before until the next rebuild.
+    No audit. A projection written before the row kept its meta also answers None, and so does a count
+    from before a folder was closed. The caller then scans as before until the next rebuild.
     """
     payload = _load_shared(Path(vault_root))
     rows = ((payload or {}).get("categories") or {}).get(NAME_DRIFT)
@@ -2406,7 +2417,8 @@ def name_drift_reading(vault_root: Path) -> dict[str, Any] | None:
     for bucket in rows.values():
         for entry in _unbucket(bucket):
             meta = entry.get("meta")
-            return dict(meta) if isinstance(meta, Mapping) else None
+            stale = _counts_closed_pages(Path(vault_root), entry)
+            return dict(meta) if isinstance(meta, Mapping) and not stale else None
     return {}
 
 
@@ -4089,7 +4101,7 @@ def recurrence_advisory(
     # principal may not read is neither named nor ranked, and a joined group it
     # cannot read produces no advisory at all. The release filter the write
     # carrier's served rows already answer to.
-    keep = egress_module.release_walk_filter(Path(vault_root)) or (lambda _path: True)
+    keep = egress_module.stored_row_filter(Path(vault_root)) or (lambda _path: True)
     if mine.groups:
         joined = next(
             (
@@ -4182,18 +4194,19 @@ def recurrence_advisory(
 
 
 def recurrence_view(
-    vault_root: Path, sees: Any = None
+    vault_root: Path, sees: Any = None, *, payload: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Every recurrence group's served summary, for the recall packet.
 
-    Reads the projection only. `sees(path)` filters rows and group pages under
+    Reads the projection only, this process's own unless `payload` gives one. `sees(path)` filters rows and group pages under
     the caller's disclosure exactly as `_survivors_only` does: a withheld row
     contributes nothing, and a recomposed group below its threshold is absent.
     """
     from . import audit as audit_module
 
     keep = sees or (lambda _path: True)
-    payload = _load_shared(vault_root)
+    if payload is None:
+        payload = _load_shared(vault_root)
     if payload is None:
         return []
     out: list[dict[str, Any]] = []
@@ -4695,6 +4708,7 @@ def _served_rows(
         bool(getattr(who, "resolved", True)),
         purpose,
         today.isoformat(),
+        access.policy_fingerprint(vault_root),
         projection_token,
         review_token,
     )
@@ -4720,7 +4734,7 @@ def _served_rows(
     ):
         with call_spans.span("recall.due_state.verdicts", {"paths": len(hit["asked"])}):
             try:
-                keep = egress_module.release_walk_filter(
+                keep = egress_module.stored_row_filter(
                     Path(vault_root), principal=who, purpose=purpose
                 )
             except Exception:  # noqa: BLE001
@@ -4771,13 +4785,13 @@ def _served_rows(
 
 
 def _serve_slot(key: tuple[Any, ...]) -> tuple[Any, ...]:
-    """What a served build may be reused for: vault, audience, resolution and purpose.
+    """What a served build may be reused for: vault, audience, resolution, purpose and access rules.
 
     The authorization session, the day and the two content tokens are left out.
     A build reused under another session is safe because a reuse re-asks the
     release plane every verdict the build asked, as the requesting principal.
     """
-    return key[0], key[1], key[3], key[4]
+    return key[0], key[1], key[3], key[4], key[6]
 
 
 def _newest_served_build(key: tuple[Any, ...]) -> dict[str, Any] | None:
@@ -5237,7 +5251,7 @@ def _served_entries_uncached(
         writer = bound_writer(vault_root)
         keep = (role_state.keep if role_state is not None else
                 writer._operation.allows_file if writer is not None else
-                egress_module.release_walk_filter(
+                egress_module.stored_row_filter(
                     Path(vault_root), principal=principal, purpose=purpose
                 ))
     except Exception:  # noqa: BLE001
@@ -5347,6 +5361,8 @@ def _served_entries_uncached(
             for bucket_key, date_key in (("open", "due_since"), ("pending", "due_on")):
                 for entry in entries.get(bucket_key) or []:
                     if not isinstance(entry, dict):
+                        continue
+                    if category == NAME_DRIFT and _counts_closed_pages(vault_root, entry):
                         continue
                     due = _date(entry.get(date_key))
                     due_at = _datetime(entry.get("due_at"))

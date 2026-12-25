@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, TypeVar, overload
 
 from rpds import HashTrieMap, HashTrieSet
 
-from .. import find_corpus, request_budget, reserved_paths, semantic_index, vault
+from .. import access, find_corpus, request_budget, reserved_paths, semantic_index, vault
 from ..collection_store import connection, runtime, schema
 from ..governance import trusted_views
 from ..kbdir import managed_state
@@ -1896,7 +1896,7 @@ def case_refusal(vault_root: Path, rel: str, vacated: str | None = None) -> OpEr
         return None
     if twin.endswith("/"):
         rel = "/".join(rel.split("/")[: len(twin.rstrip("/").split("/"))]) + "/"
-    return case_check.refusal(rel, twin)
+    return case_check.refusal(rel, twin, vault_root)
 
 
 def serves_many(vault_root: Path, rels: Iterable[str]) -> dict[str, bool]:
@@ -2070,17 +2070,19 @@ def link_target_exists(reader: Connection, vault_root: Path, rel: str) -> bool:
     """Whether a typed link to ``rel`` lands on a page, as a commit derives the graph rows: for a
     page path, whether ``reader``'s snapshot holds the page; for any other path, the file.
 
+    A target that the access file excludes is none either.
+
     A page path that the store holds no row for is no target, as every reader treats it: its file
     may be one that a commit just removed and the projector has not yet deleted, and nothing
     re-derives the linking page when the file goes. A graph reader that re-derives a page's links
     asks here, so they land as its rows did.
     """
     if ownership.classify(rel) is ownership.Ownership.PAGE:
-        return (
-            reader.execute(f"SELECT 1 FROM {trusted_views.source(reader, 'store_pages')} WHERE path = ?", (rel,)).fetchone()
-            is not None
-        )
-    return (_as_path(vault_root) / rel).exists()
+        held = reader.execute(f"SELECT 1 FROM {trusted_views.source(reader, 'store_pages')} WHERE path = ?", (rel,)).fetchone()
+        exists = held is not None
+    else:
+        exists = (_as_path(vault_root) / rel).exists()
+    return exists and access.is_indexable(_as_path(vault_root), rel)
 
 
 def served_lookup(vault_root: Path) -> Callable[[str], bool | None]:

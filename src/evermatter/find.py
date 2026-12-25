@@ -1212,7 +1212,8 @@ def _corpus_walk(vault_root: Path, scope: str) -> Iterable[Path]:
 
         return walk_vault_md(vault_root, **walk)
 
-    return find_corpus.corpus_paths(vault_root, scope, disk)
+    # Closed pages stay: the file registry and the index keys count each page. `recall_policy` keeps them out of recall.
+    return find_corpus.corpus_paths(vault_root, scope, disk, with_closed_pages=True)
 
 
 #: The last recall projection of each vault and scope without its replaced Sources, with what it came from.
@@ -5458,6 +5459,8 @@ RETRIEVAL_WARMING_SITES = (
     # A page named by title or short id under a request budget, before the title resolver is ready
     # (`page_names.PageTitlesWarming`): the request may not build it from every page.
     "page_names",
+    # A `skill://` address read before the list of vault skills is built (`skills_extension.SkillListWarming`).
+    "skill_list",
 )
 
 

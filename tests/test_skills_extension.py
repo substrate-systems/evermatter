@@ -30,7 +30,14 @@ from test_skills_context import (
     skills_vault,  # noqa: F401 - the fixture `trip_vault` builds on
 )
 
-from evermatter import served_context, server, skill_block, skill_files, skills_extension
+from evermatter import (
+    reserved_paths,
+    served_context,
+    server,
+    skill_block,
+    skill_files,
+    skills_extension,
+)
 from evermatter.governance import egress, lifecycle, principal
 from evermatter.governance import policy as policy_module
 
@@ -212,6 +219,45 @@ def test_a_list_then_a_get_and_reads_walk_the_offered_folders_once_and_release_t
     assert len(walks) == 1 and len(walks[0]) == len(listed)
     assert len(passes) == 1 and len(passes[0]) == len(listed)
     assert len(batches) == 1
+
+
+def test_a_folder_that_cannot_be_listed_now_keeps_the_manifest_served_before(trip_vault, monkeypatch):
+    """Catches a manifest without the skill's files because its folder changed while it was walked. The client then drops
+    them, and the offer repeats that until it ends."""
+    clock, unread, files = [1000.0], [True], [f"skill://plan-a-trip/{name}" for name in ("references/checklist.md", "scripts/book.py")]
+    monkeypatch.setattr(skills_extension, "_now", lambda: clock[0])
+    walk_folders = skill_files.walk_folders
+    monkeypatch.setattr(skill_files, "walk_folders", lambda root, paths: {
+        path: walk._replace(files=(), listed=False) if unread[0] and path.startswith(TRIP) else walk
+        for path, walk in walk_folders(root, paths).items()})
+
+    def offered():
+        """The files of the skill in a list of now, or None while the list leaves the skill out. The others stay in it."""
+        found = {entry["frontmatter"]["name"]: [one["uri"] for one in entry["resources"][1:]] for entry in _list(trip_vault)["skills"]}
+        assert "book-a-hotel" in found
+        return found.get("plan-a-trip")
+
+    def moves(*_args):
+        raise reserved_paths.ReservedPathLeafError("IDENTITY_CHANGED")
+
+    assert offered() is None, "nobody knows its files yet"
+    unread[0] = False
+    assert offered() == files, "the same offer asks again"
+    unread[0] = True
+    clock[0] += skills_extension.RELIST_SECONDS
+    assert offered() == files
+    _write(trip_vault, f"{TRIP}/SKILL.md", "---\nname: plan-a-trip\ndescription: Use when travelling.\n---\n\n# Plan a trip\n")
+    _refresh(trip_vault)
+    entry = _entry(trip_vault, "plan-a-trip")
+    assert entry["frontmatter"]["description"] == "Use when travelling." and [one["uri"] for one in entry["resources"][1:]] == files
+    _write(trip_vault, f"{TRIP}/SKILL.md", "---\nname: plan-a-trip\ndescription: Use when packing.\n---\n\n# Plan a trip\n")
+    _refresh(trip_vault)
+    with monkeypatch.context() as changing:
+        changing.setattr(skills_extension, "_build", moves)
+        assert _entry(trip_vault, "plan-a-trip") == entry, "a file changes while it is read"
+    _cap_below_full(trip_vault, "scripts", "01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FB0", "Skills/plan-a-trip/scripts/**")
+    _refresh(trip_vault)
+    assert offered() is None, "another policy may release less than what was listed"
 
 
 def test_a_page_edit_releases_again_only_the_folders_whose_files_moved(trip_vault, monkeypatch):
@@ -590,3 +636,11 @@ def test_the_composed_server_declares_the_extension(vault, monkeypatch):
             return client.server_capabilities.extensions
 
     assert skills_extension.IDENTIFIER in asyncio.run(declared())
+
+
+def test_a_served_skill_with_files_says_how_read_page_opens_them(trip_vault):
+    trip = _bytes(trip_vault, "skill://plan-a-trip/SKILL.md").decode().split(skills_extension.TRAILER_BEGIN)[1]
+    hotel = _bytes(trip_vault, "skill://book-a-hotel/SKILL.md").decode().split(skills_extension.TRAILER_BEGIN)[1]
+
+    assert "`read_page`" in trip and "`skill://plan-a-trip/<path>`" in trip
+    assert "skill://" not in hotel

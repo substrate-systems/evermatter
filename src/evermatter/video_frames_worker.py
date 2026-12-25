@@ -189,7 +189,7 @@ def _launch_child(vault: Path):
     # Serialized native work must not reserve one BLAS arena per host CPU.
     env["OPENBLAS_NUM_THREADS"] = "1"
     return subprocess.Popen(
-        [sys.executable, "-m", "evermatter.video_frames_worker", str(vault)],
+        [sys.executable, "-P", "-m", "evermatter.video_frames_worker", str(vault)],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         start_new_session=True, env=env,
     )
@@ -292,9 +292,11 @@ def get_frames(vault_root: Path, path: str, *, max_frames: int = 8,
             reserved_paths.require_current_generic_copy(held)
             # Preparation can outlive the request's cached authority; both decisions use live floors.
             with policy.outside_request_policy_snapshot(), state_paths.outside_resolution_scope():
+                # A path through a link is judged where the file lies too. It is refused here and not before the
+                # preparation, so that a hidden original costs what a missing one costs.
                 if access.refuse_if_excluded(vault_root, relative) or not egress.release_allows_frames(
                     vault_root, relative, artifact_copy=held
-                ):
+                ) or egress.write_target_withheld(vault_root, relative):
                     _fail("NOT_FOUND", "video does not exist")
 
         try:

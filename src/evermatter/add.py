@@ -1769,7 +1769,7 @@ def known_kind_counts(
     """
     from .governance import egress
 
-    keep = egress.restricted_release_filter(vault_root)
+    keep = access.outside_excluded(vault_root, egress.restricted_release_filter(vault_root))
 
     def visible(path: str) -> bool:
         return bool(keep(Path(path).relative_to(vault_root).as_posix()))

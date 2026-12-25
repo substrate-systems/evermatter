@@ -1524,7 +1524,7 @@ def _recovery_feedback(
         and item.after_review is None
         and item.requested_decision is None
         and _recovery_result_reviewable(item.contract_result)
-        and preflight.after_corpus.identity_census.paths_by_identity.get(item.after.identity)
+        and preflight.after_corpus.identity_owners(item.after.identity)
         == (item.after.path,)
     ]
     retained_entries = preflight.entries[:_RECOVERY_FEEDBACK_ENTRY_LIMIT]
@@ -2771,7 +2771,7 @@ def _preflight_existing(
             after.identity_kind != "exomem_id"
             or after.review_fingerprint is None
             or not semantic_contract.identity_owners_match(
-                after_corpus.identity_census.paths_by_identity.get(after.identity),
+                after_corpus.identity_owners(after.identity),
                 after.path,
                 folds=vault.vault_casefolds(root),
             )
@@ -3064,7 +3064,7 @@ def _commit_existing_locked(
         and preflight.applicability == "full"
         and preflight.after.identity_kind == "exomem_id"
         and preflight.after.review_fingerprint is not None
-        and preflight.after_corpus.identity_census.paths_by_identity.get(preflight.after.identity)
+        and preflight.after_corpus.identity_owners(preflight.after.identity)
         == (preflight.path,)
     )
     if stable_active:
@@ -4967,7 +4967,7 @@ def _plan_relocation_lifecycle(
             item.after.eligible_compiled
             and item.after.identity_kind == "exomem_id"
             and item.after.review_fingerprint is not None
-            and after_corpus.identity_census.paths_by_identity.get(item.after.identity)
+            and after_corpus.identity_owners(item.after.identity)
             == (item.after.path,)
         )
         if not stable_active:
@@ -5596,7 +5596,7 @@ def preflight_recovery(
                 or not _recovery_result_reviewable(baseline_result)
                 or after.identity_kind != "exomem_id"
                 or after.review_fingerprint is None
-                or after_corpus.identity_census.paths_by_identity.get(after.identity)
+                or after_corpus.identity_owners(after.identity)
                 != (after.path,)
                 or not isinstance(requested_review, Mapping)
                 or set(requested_review) != {"transition_token", "transition_hash", "reason"}
@@ -5705,7 +5705,7 @@ def _plan_recovery_lifecycle(
             item.after.eligible_compiled
             and item.after.identity_kind == "exomem_id"
             and item.after.review_fingerprint is not None
-            and preflight.after_corpus.identity_census.paths_by_identity.get(item.after.identity)
+            and preflight.after_corpus.identity_owners(item.after.identity)
             == (item.after.path,)
         )
         if not stable_active:
@@ -5729,9 +5729,7 @@ def _plan_recovery_lifecycle(
                 assert item.entry.sidecar_source is not None
                 live_owner_paths = tuple(
                     path
-                    for path in preflight.before_corpus.identity_census.paths_by_identity.get(
-                        item.after.identity, ()
-                    )
+                    for path in preflight.before_corpus.identity_owners(item.after.identity) or ()
                     if not trash_metadata.is_inside_trash(path)
                 )
                 trash_proof = relation_review.LifecycleTrashProof(

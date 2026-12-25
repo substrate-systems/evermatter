@@ -54,6 +54,8 @@ STOP_REPLY_UNREADABLE = "IMPORT_FILING_REPLY_UNREADABLE"
 STOP_STALLED = "IMPORT_FILING_STALLED"
 #: What the filing view says of a `working` stage that an agent files, while the cell stands aside from it.
 AGENT_FILING_NOTE = "An assistant is filing this import now. If it stops, Evermatter carries on by itself."
+#: What the filing view tells a restricted caller in place of the stage's counts.
+VIEW_NOTE = "The counts of this import cover every staged file, so they are for the owner alone. The file action counts the files that you may see."
 #: The mutation protocol's final answer for an identity: its outcome will never be known, so the next call has a new one.
 _OUTCOME_UNKNOWN = "MUTATION_OUTCOME_UNKNOWN"
 #: A continuation that `file` no longer knows: the next call names the stage alone and carries on its newest scan.
@@ -223,10 +225,22 @@ def read_view(vault_root: Path, import_id: str) -> dict:
     One record read and one look at the filer's memory. It opens no run, inventory or outcome file, so a client may
     poll it at any rate. A stage with no record is `unknown` and reports no counts, never zero ones. The cell states
     no time left: a caller that derives one from `rate` says "at the measured rate".
+
+    The record counts and names every file of the stage, and a poll judges no path. A restricted caller therefore reads
+    the state alone, with a note of the call that counts the files which it may see.
     """
+    from .governance import egress
+
     record = read_record(vault_root, import_id)
     if record is None:
         return {"state": UNKNOWN, "progress": None, "stop": None, "needs": [], "person": []}
+    if egress.caller_restricted(vault_root):
+        stop = record.get("stop")
+        return {
+            "state": record["state"], "as_of": record.get("as_of"), "progress": None,
+            "stop": {"code": stop.get("code")} if isinstance(stop, dict) else None, "needs": [], "person": [],
+            "note": VIEW_NOTE,
+        }
     view: dict[str, Any] = {
         "state": record["state"], "as_of": record.get("as_of"), "progress": _progress(record),
         "stop": record.get("stop"), "needs": record.get("needs") or [], "person": record.get("person") or [],
@@ -263,7 +277,7 @@ def _stage_total(vault_root: Path, import_id: str) -> int | None:
     stage = import_stage.read(vault_root, import_id, derived=False)  # the counts come from the expansion state, not its rows
     if stage is None:
         return None
-    reading = export_expansion.read(vault_root, import_id)
+    reading = export_expansion.read(vault_root, import_id, whole=True)  # the record counts the stage, not one caller's view of it
     return (
         sum(1 for path in stage.members if path != import_stage.SERIES_FILE) + reading.files
         + reading.failed + reading.skipped + reading.partial - int(reading.sidecar_fault_has_member))
@@ -273,7 +287,7 @@ def _set_aside(vault_root: Path, import_id: str) -> int:
     """The items of the stage's app exports that the registry entry's own rule left out, from the expansion state."""
     from . import export_expansion
 
-    return export_expansion.read(vault_root, import_id).skipped
+    return export_expansion.read(vault_root, import_id, whole=True).skipped
 
 
 def _finished_report(vault_root: Path, import_id: str) -> tuple[dict, dict | None]:
@@ -851,6 +865,7 @@ def agent_filing(vault_root: Path, path: str, collection: str | None = None) -> 
     happens here.
     """
     from . import writer_lease
+    from .governance import egress
 
     call = AgentFileCall()
     filer = filer_for(vault_root)
@@ -863,7 +878,8 @@ def agent_filing(vault_root: Path, path: str, collection: str | None = None) -> 
         _register_caller(filer, import_id, path, collection)
         yield call
     finally:
-        filer.agent_ended(import_id, working=call.working, counts=call.counts)
+        # A restricted caller's counts leave files out, and the record counts the stage for every reader.
+        filer.agent_ended(import_id, working=call.working, counts=None if egress.caller_restricted(vault_root) else call.counts)
 
 
 def _register_caller(filer: Filer, import_id: str, path: str, collection: str | None) -> None:

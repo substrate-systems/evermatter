@@ -69,6 +69,20 @@ On the session's next prompt the UserPromptSubmit hook SHALL add the pending rem
 - **THEN** the prompt hook finishes without the reminder
 
 
+### Requirement: A headless run keeps its answer
+
+In a run of `claude -p`, where the client's entry point is `sdk-cli`, the Stop hook SHALL send no text and SHALL NOT continue the turn, because the result holds only the last message. The environment variable `EVERMATTER_CAPTURE_NUDGE_HEADLESS` with the value `1` SHALL turn the checks on there.
+
+#### Scenario: A program asks for a report
+
+- **WHEN** `claude -p`, with the entry point `sdk-cli`, runs a turn that pushes a commit and ends with a report
+- **THEN** the hook sends nothing, and the report is the run's result
+
+#### Scenario: A person runs the client
+
+- **WHEN** the same turn ends in the terminal, in an editor or in a program on the Agent SDK
+- **THEN** the checks decide as they did before
+
 ## MODIFIED Requirements
 
 ### Requirement: Stop-hook blocks are one short paragraph

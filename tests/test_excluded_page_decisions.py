@@ -19,6 +19,7 @@ from _vault_backend import vault_backend as vault_backend
 from test_derived_identifier_egress import (
     KB,
     NOTES,
+    SCOPE_ID,
     WITHHELD_DIR,
     _call,
     _materialize,
@@ -26,13 +27,28 @@ from test_derived_identifier_egress import (
     _principal,
     _reset,
     _text,
+    _writer,
 )
+from test_derived_identifier_egress import granted_writer as granted_writer
 from test_governance_egress import _hit
 
-from evermatter import deferred_write_advisory, duplicates
+from evermatter import (
+    deferred_write_advisory,
+    duplicates,
+    lexstore,
+    semantic_index,
+    working_set_index,
+    working_set_runtime,
+)
 from evermatter.governance import egress
-from evermatter.governance.principal import effective_principal, owner_principal, request_scope
+from evermatter.governance.principal import (
+    effective_principal,
+    library_scope,
+    owner_principal,
+    request_scope,
+)
 from evermatter.published_admission import admission_of
+from evermatter.vault import content_hash
 from evermatter.vault_store import read as store_read
 
 OPEN, HIDDEN, ABSENT = f"{NOTES}/open.md", f"{WITHHELD_DIR}/plan.md", f"{WITHHELD_DIR}/none.md"
@@ -221,6 +237,166 @@ def test_a_named_file_that_is_hidden_by_itself_answers_as_one_that_is_gone(tmp_p
     )
     assert {asked: (one[asked][:900], two[asked][:900]) for asked in one if one[asked] != two[asked]} == {}
     assert "Marmalade" in one[next(asked for asked in one if asked.startswith("read_memory"))]
+
+
+def _names_are_current(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """As under a running service, whose index of names is current."""
+    lexstore.ensure_fresh(vault)
+    working_set_index.WorkingSetIndex(vault).rebuild()
+    working_set_runtime.reset_caches_for_tests()
+    monkeypatch.setattr(working_set_runtime, "name_lookup", lambda _root: working_set_runtime.NameLookup(
+        working_set_runtime.LOOKUP_CURRENT, None, "", ""))
+
+
+@pytest.mark.parametrize(("folder", "shown"), (("Open", 1), ("Closed", 0)))
+def test_a_page_that_moved_shows_its_earlier_versions_unless_it_came_from_a_hidden_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hidden_by: str, folder: str, shown: int
+) -> None:
+    page, moved = f"{NOTES}/{folder}/history.md", f"{NOTES}/Later/history.md"
+    text = ("---\ntype: insight\nstatus: active\nexomem_id: 0f5b9f3e-1111-4a4a-8a8a-000000000001\n---\n"
+            "# History\n\n## Claim\n- category: rule\n- id: stable\n\nFirst wording.\n")
+    vault = _materialize(tmp_path / "vault", {page: text}, "external", "Notes/Closed/**" if hidden_by == "rule" else "Notes/Nowhere/**")
+    with library_scope():
+        unit = semantic_index.current_parent_index_state(vault, page).document.units[0]
+    _call(vault, None, "observe_memory", path=page, operation="update", category="rule", content="Second wording.",
+          kind="claim", unit_ref=unit.unit_ref, expected_fingerprint=unit.fingerprint, reason="Clearer.",
+          expected_hash=content_hash((vault / page).read_text(encoding="utf-8")))
+    _call(vault, None, "manage_memory_file", operation="move", old_path=page, new_path=moved, update_wikilinks=False)
+    if hidden_by == "excluded":  # The folder closes after the page left it: a closed page cannot be edited or moved.
+        (vault / KB / "_access.yaml").write_text("excluded:\n  - Notes/Closed\n", encoding="utf-8")
+    _names_are_current(vault, monkeypatch)
+    counts = []
+    for who in (None, _principal("external")):
+        answer = _call(vault, who, "read_memory", path=moved, include_history=True)
+        told = answer.get("revision_history") or answer["diagnostics"]["revision_history"]
+        counts.append(len(told["revisions"]))
+    assert counts == [1, shown]
+
+
+def test_a_kept_revision_shows_beside_an_excluded_page_of_the_name_it_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A history that went for it would tell a caller who can write a link that the excluded page exists."""
+    shared, page = "tidal rota", f"{NOTES}/history.md"
+    body = "# History\n\n## Claim\n- category: rule\n- id: stable\n\nFirst wording by [[{}]].\n"
+    files = {f"{NOTES}/Open/{shared}.md": _page("Tidal rota", "The open rota.", type="insight"),
+             page: "---\ntype: insight\nstatus: active\nexomem_id: 0f5b9f3e-1111-4a4a-8a8a-000000000001\n---\n" + body.format(shared)}
+    histories = []
+    for name, held in {"there": {HIDDEN.replace("plan", shared): _page("Tidal rota", "Marmalade.", type="insight")}, "gone": {}}.items():
+        vault = _materialize(tmp_path / name / "vault", files | held, "external", "Notes/Nowhere/**")
+        (vault / KB / "_access.yaml").write_text(
+            f"excluded:\n  - {Path(HIDDEN).parent.relative_to(KB).as_posix()}\n", encoding="utf-8")
+        with library_scope():
+            unit = semantic_index.current_parent_index_state(vault, page).document.units[0]
+        _call(vault, None, "observe_memory", path=page, operation="update", category="rule", content="Second wording.",
+              kind="claim", unit_ref=unit.unit_ref, expected_fingerprint=unit.fingerprint, reason="Clearer.",
+              expected_hash=content_hash((vault / page).read_text(encoding="utf-8")))
+        _names_are_current(vault, monkeypatch)
+        answer = _call(vault, _principal("external"), "read_memory", path=page, include_history=True)
+        told = answer.get("revision_history") or answer["diagnostics"]["revision_history"]
+        histories.append((told["status"], told["coverage"], len(told["revisions"])))
+        assert "Marmalade" not in _text(answer)
+    assert histories[0] == histories[1]
+    assert histories[0][0] == "retained" and histories[0][2] == 1
+
+
+@pytest.mark.parametrize("hidden_when", ("before the scan", "after the plan"))
+def test_an_import_copies_no_file_that_its_caller_may_not_see(
+    tmp_path: Path, granted_writer: None, hidden_by: str, hidden_when: str
+) -> None:
+    """The copy is a page that the caller can read, so a copied file would hand over its text."""
+    draft, late = "Loose/Closed/draft.md", hidden_when == "after the plan"
+    files = {OPEN: _page("Open", "Plain notes.", type="insight"), "Loose/open.md": "# Open\n\nPlain words.\n",
+             draft: "# Draft\n\nMarmalade.\n"}
+    vault = _materialize(tmp_path / "vault", files, "external", "Loose/Elsewhere/**" if late else "Loose/Closed/**")
+
+    def step(command: str, **asked: object) -> dict:
+        return _call(vault, _writer("external"), command, response_detail="full", **asked)
+
+    run = step("adoption_studio", action="start", path="Loose")["run_id"]
+    told = [step("adoption_studio", action="select", run_id=run, include=[{"path": "Loose"}])]
+    planned = step("adoption_studio", action="plan", run_id=run)
+    if late:
+        assert draft in _text(planned)
+        if hidden_by == "excluded":
+            (vault / KB / "_access.yaml").write_text("excluded:\n  - Loose/Closed\n", encoding="utf-8")
+        else:  # A rule of its own: the writer's boundary has pinned the scopes that the vault began with.
+            scope, rule = (f"{SCOPE_ID[:-1]}{end}" for end in "XY")
+            for folder, text in {
+                "scopes": f'id: {scope}\nname: Late\npaths: ["Loose/Closed/**"]\n',
+                "rules": f'id: {rule}\nscope_ids: ["{scope}"]\naudience: external\nceiling: 0\n',
+            }.items():
+                (vault / KB / "_Governance" / folder / "late.yaml").write_text(f"governance_version: 1\n{text}", encoding="utf-8")
+    else:
+        told.append(planned)
+    plan = planned.get("plan_id") or planned["diagnostics"]["plan"]["plan_id"]
+    told.append(step("adoption_studio", action="apply", run_id=run, plan_id=plan))
+    told.extend(step("adopt_vault", mode=mode, selected_paths=[draft]) for mode in ("copy-as-sources", "compile-selected"))
+    made = {found for answer in told for found in re.findall(rf"{KB}/Sources/[^\"]*?\.md", _text(answer))}
+    copies = [_text(_call(vault, _writer("external"), "read_memory", path=path)) for path in sorted(made)]
+    assert "Marmalade" not in "".join([*copies, *map(_text, told)])
+    assert any("Plain words." in copy for copy in copies)
+    if not late:
+        assert draft not in "".join(map(_text, told[:-2]))
+
+
+def test_a_scan_of_a_folder_counts_and_quotes_no_hidden_page(tmp_path: Path) -> None:
+    files = {OPEN: _page("Open", "Plain notes.", type="insight"), "Loose/open.md": "# Open\n\n- [fact] Plain words.\n"}
+    hidden = {"Loose/Closed/draft.md": "# Draft\n\n- [marmalade] Marmalade.\n"}
+    told = [
+        _text(_call(_materialize(tmp_path / name / "vault", files | held, "external", "Loose/Closed/**"), _principal("external"),
+                    "adopt_vault", mode="scan-only", path="Loose"))
+        for name, held in (("there", hidden), ("gone", {}))
+    ]
+    assert told[0] == told[1]
+    assert "marmalade" not in told[0].casefold()
+
+
+
+@pytest.mark.parametrize("packet", ["maps", "anchors"])
+@pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The guard reads the packet, not the backend.
+def test_a_recall_keeps_an_item_whose_text_names_an_excluded_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, packet: str
+) -> None:
+    """In a vault with rules too: an item that goes, or a line of it, would tell that the named page exists."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", packet)
+    link, tally = HIDDEN.removeprefix(f"{KB}/"), HIDDEN.replace("plan", "tally")
+    files = {
+        f"{NOTES}/harbour crane.md": _page("Harbour crane beside [[plan]]", "- [fact] The crane lifts oak. ^c-1", type="hub"),
+        f"{NOTES}/oak ledge.md": _page(f"Oak ledge by [[{link}]]", "- [fact] The ledge is dry. ^o-1", type="hub"),
+        f"{KB}/Entities/People/Ilse Vandermeer.md": _page(
+            "Ilse Vandermeer", "## Summary\n\nWorks on storage.", type="entity", entity_type="person"),
+        # A path field names the page here, and a line names it by its title, which no file name spells.
+        f"{NOTES}/gauge ruling.md": _page(
+            "Gauge ruling", "- [decision] Gauge reviews moved off the [[Tidal rota]] list. ^g-1\n\n[[Ilse Vandermeer]]",
+            type="note", superseded_by=[HIDDEN]),
+        f"{NOTES}/gauge tally.md": _page(
+            "Gauge tally", f"- [decision] The gauge tally is in [[{tally}]]. ^q-1\n\n[[Ilse Vandermeer]]", type="note"),
+    }
+    hidden = {path: _page(title, "- [fact] Marmalade. ^s-1", type="insight", title=title)
+              for path, title in ((HIDDEN, "Tidal rota"), (tally, "Tally"))}
+    vaults = [tmp_path / name / "vault" for name in ("there", "gone")]
+    for vault, held in zip(vaults, (hidden, {}), strict=True):
+        _materialize(vault, files | held, "external", f"{NOTES}/Nowhere/**".removeprefix(f"{KB}/"))
+        (vault / KB / "_access.yaml").write_text(f"excluded:\n  - {Path(link).parent.as_posix()}\n", encoding="utf-8")
+        lexstore.ensure_fresh(vault)
+        working_set_index.WorkingSetIndex(vault).rebuild()
+        working_set_runtime.reset_caches_for_tests()
+    asked = "Ilse Vandermeer asked whether the harbour gauges look healthy this week."
+    answers = []
+    for vault in vaults:
+        told = {
+            turn: _call(vault, _principal("external"), "activate_context", turn=turn)
+            for turn in ("Tell me about the harbour crane", "Tell me about the oak ledge", asked)
+        }
+        answers.append({turn: _text({key: answer.get(key) for key in ("map", "turn_slice", "anchors", "units", "limits")})
+                        for turn, answer in told.items()})
+    assert answers[0] == answers[1]
+    assert "crane" in answers[0]["Tell me about the harbour crane"].casefold()
+    if packet == "anchors":
+        assert "moved off" in answers[0][asked]
+        assert "tally is in" in answers[0][asked]
+    assert "Marmalade" not in "".join(answers[0].values())
 
 
 def test_a_file_or_folder_shows_beside_a_hidden_page_of_its_name(tmp_path: Path) -> None:

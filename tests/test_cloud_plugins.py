@@ -255,7 +255,7 @@ def test_codex_marketplace_entry_and_the_local_hook_skip_follow_the_built_plugin
     assert client_config.ours_plugin_id(key, install_hook._CODEX_HOOK_PLUGIN_NAMES)
 
 
-def test_antigravity_edition_carries_the_server_the_rule_and_the_two_hooks(
+def test_antigravity_edition_carries_the_server_the_rule_and_the_hooks(
     codex_build: Path,
 ) -> None:
     # Catch an Antigravity install that connects the tools but loses the rule or a hook, or whose
@@ -277,22 +277,22 @@ def test_antigravity_edition_carries_the_server_the_rule_and_the_two_hooks(
     assert set(config) == {definition["server_key"]}
     server = config[definition["server_key"]]
     assert server["serverUrl"] == definition["resource"]
-    # A lazy tool runs through `call_mcp_tool`, which a PostToolUse matcher on the tool does not see.
     assert server["tools"] == {name: {"eager": True} for name in cloud_plugin_tools.tool_names()}
     rule = (package / "rules/AGENTS.md").read_text()
     assert rule.startswith(retrieve.MCP_ACTIVATION_RULE)
     assert "The user's own Antigravity rules, skills and settings come before this text" in rule
     hooks = json.loads((package / "hooks.json").read_text())
     events = {event: handlers for entry in hooks.values() for event, handlers in entry.items()}
-    assert set(events) == {"PostToolUse", "Stop"}
+    assert set(events) == {"PreInvocation", "PostToolUse", "Stop"}
     (group,) = events["PostToolUse"]
     # The plugin's server is namespaced by the plugin name, which starts with this prefix.
     assert re.fullmatch(group["matcher"], f"mcp_evermatter_evermatter_{cloud_plugin_tools.tool_names()[0]}")
+    assert re.fullmatch(group["matcher"], "call_mcp_tool")  # a tool that the client loaded on demand
     assert not re.fullmatch(group["matcher"], "mcp_other_server_search")
-    # Stop takes a flat list of handlers, and hook commands start in the plugin root.
-    (stop,) = events["Stop"]
-    for handler in (*group["hooks"], stop):
-        script = re.search(r"\./scripts/(\w+\.py)", handler["command"]).group(1)
+    # These two take a flat list of handlers, and hook commands start in the plugin root.
+    for handler in (*events["PreInvocation"], *group["hooks"], *events["Stop"]):
+        assert handler["command"].startswith("python3 ./scripts/evermatter_hook_start.py evermatter_")
+        script = handler["command"].split()[2] + ".py"
         assert (package / "scripts" / script).read_bytes() == (
             ROOT / "src/evermatter/_hooks" / script
         ).read_bytes()
@@ -301,7 +301,8 @@ def test_antigravity_edition_carries_the_server_the_rule_and_the_two_hooks(
             " --account-level --level-tools mcp_evermatter_evermatter_"
         ) == (script == "evermatter_tool_result.py")
     assert {path.name for path in (package / "scripts").iterdir()} >= {
-        "evermatter_continuation_checkpoint.py",  # both hooks load it as a sibling
+        "evermatter_hook_start.py",
+        "evermatter_continuation_checkpoint.py",  # every hook loads it as a sibling
         "evermatter_retrieve_nudge.py",  # the Stop hook asks it whether a person typed the turn
     }
     with zipfile.ZipFile(codex_build / "antigravity.zip") as archive:
@@ -360,8 +361,8 @@ def test_antigravity_readme_names_versions_and_what_to_remove_first(codex_build:
     assert "CLI 1.5.22" in readme and "App 2.38" in readme
     assert "`~/.gemini/config/rules/evermatter.md`" in readme  # remove an earlier rule file first
     assert f"release `v{version}`" in readme and "agy plugin install" in readme
-    assert "no Antigravity hooks" not in readme
-    assert "Below `maximal`" in readme and "the hooks ask for nothing" in readme
+    assert "no Antigravity hooks" not in readme and "Below `maximal`" not in readme
+    assert "not been tested in the App" in readme and "`EVERMATTER_CAPTURE_NUDGE_DISABLE=1`" in readme
 
 
 def test_grok_edition_carries_the_server_the_skills_and_the_hooks(codex_build: Path) -> None:

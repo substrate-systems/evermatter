@@ -26,6 +26,7 @@ from typing import Any
 import yaml
 
 from .. import (
+    access,
     deferred_index,
     epistemic_graph,
     find_corpus,
@@ -709,11 +710,14 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
 
 
+_ABSENT = "absent"  # what a manifest holds in place of the hash of a file that is not there
+
+
 def _content_hash(path: Path) -> str:
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()
     except FileNotFoundError:
-        return "absent"
+        return _ABSENT
 
 
 def _canonical_documents(documents: Any) -> dict[str, str]:
@@ -894,6 +898,8 @@ def _membership_manifest(
 ) -> list[dict[str, str]]:
     affected = _affected_scope_ids(current, prospective, document_paths)
     rows: dict[str, str] = {}
+    # A page in an `excluded` folder is no page: a proposal neither counts nor names it.
+    opened = access.indexable_filter(vault_root)[1] or (lambda _path: True)
     if affected:
         for candidate in managed_files(vault_root):
             if not candidate.is_file():
@@ -901,7 +907,7 @@ def _membership_manifest(
             rel = candidate.relative_to(vault_root).as_posix()
             if policy_module.is_governance_path(rel):
                 continue
-            if _is_operational_membership_path(vault_root, candidate):
+            if _is_operational_membership_path(vault_root, candidate) or not opened(rel):
                 continue
             union = _memberships_for_path(
                 vault_root, candidate, current
@@ -941,7 +947,7 @@ def _membership_manifest(
         if (identity := memory_refs.parse_memory_ref(ref)) is not None
     }
     for rel in expected_paths:
-        rows[rel] = _content_hash(vault_root / rel)
+        rows[rel] = _content_hash(vault_root / rel) if opened(rel) else _ABSENT
     if wanted_ids:
         for candidate in sorted(vault_root.rglob("*.md")):
             if not candidate.is_file():
@@ -957,7 +963,7 @@ def _membership_manifest(
             if parsed is None:
                 continue
             identity = memory_refs.read_identity(parsed.frontmatter).id
-            if identity in wanted_ids:
+            if identity in wanted_ids and opened(parsed.rel_path):
                 rows[parsed.rel_path] = _content_hash(candidate)
     for path, basis in field_bases.items():
         # One path can bind both canonical fields and file membership; neither authority may overwrite the other.

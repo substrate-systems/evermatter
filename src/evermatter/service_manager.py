@@ -3704,7 +3704,12 @@ def main(argv: list[str] | None = None) -> int:
     if sys.platform != "linux":
         parser.error("managed services currently require Linux systemd user units")
     if args.command == "worker":
-        from . import local_ingress
+        from . import folder_settings
+        from .fastmcp_env import server_import
+
+        folder_settings.serve_http()
+        with server_import():  # it loads fastmcp, which reads its settings once
+            from . import local_ingress
 
         # First, before anything can spawn a child that would inherit it.
         local_ingress.claim_proof_key()

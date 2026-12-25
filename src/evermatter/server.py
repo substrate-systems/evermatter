@@ -25,7 +25,11 @@ from typing import Any
 
 from anyio import CapacityLimiter, to_thread
 from anyio.lowlevel import RunVar
-from fastmcp import FastMCP
+
+from .fastmcp_env import server_import
+
+with server_import():  # fastmcp reads its settings once, here
+    from fastmcp import FastMCP
 from fastmcp.server.middleware.middleware import Middleware, MiddlewareContext
 from fastmcp.server.transforms import Transform
 from fastmcp.utilities.versions import dedupe_with_versions
@@ -1916,8 +1920,10 @@ def run(
     standby: bool = False,
 ) -> None:
     """CLI entry: configure logging, build the server, run it."""
-    from . import cuda_containment, read_door, service_standby
+    from . import cuda_containment, folder_settings, read_door, service_standby
 
+    if transport != "stdio":
+        folder_settings.serve_http()
     # First, before any model can initialize CUDA: a CUDA library can crash the process that loads it, and
     # this process serves requests. The service manager hides the devices of the workers it starts; this
     # covers a foreground or stdio serve too. The media child gets the deployment's list back.

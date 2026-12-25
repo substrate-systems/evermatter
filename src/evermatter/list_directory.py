@@ -119,6 +119,8 @@ class ListDirectoryResult:
 class ListDirectoryError(Exception):
     code: str
     reason: str
+    #: Whether the folder is there and open to this caller, and only its listing failed. The reply does not say so.
+    unread: bool = False
 
     def as_dict(self) -> dict:
         return {"code": self.code, "reason": self.reason}
@@ -243,9 +245,9 @@ def _list_directory(
     ))
     path_concealed = egress.browse_path_concealment(vault_root)
     if rel_path:
-        if keep is not None and _withheld_target(
-            vault_root, rel_path, keep, include_hidden, collapsed, path_concealed=path_concealed,
-        ):
+        if keep is not None and any(_withheld_target(
+            vault_root, place, keep, include_hidden, collapsed, path_concealed=path_concealed,
+        ) for place in dict.fromkeys((rel_path, resolved_path))):
             raise ListDirectoryError(
                 code="NOT_FOUND", reason=f"path does not exist: {rel_path}"
             )
@@ -256,6 +258,11 @@ def _list_directory(
 
     def child_path(relative_path: str) -> str:
         return relative_path if not rel_path else f"{rel_path.rstrip('/')}/{relative_path}"
+
+    def places(relative_path: str) -> tuple[str, ...]:
+        """The entry as the folder was named and, below a link, where it lies."""
+        named = child_path(relative_path)
+        return (named,) if resolved_path == rel_path else (named, f"{resolved_path}/{relative_path}")
 
     omission_visibility = egress.browse_omission_visibility(vault_root)
     # Keep one sort key for each kind of omission so lookahead does not report it on the wrong page.
@@ -270,7 +277,7 @@ def _list_directory(
         if not _listable(parts, include_hidden):
             return False
         child_rel = child_path(relative_path)
-        if access.refuse_if_excluded(vault_root, child_rel):
+        if any(access.refuse_if_excluded(vault_root, place) for place in places(relative_path)):
             return False
         if exclude is not None and exclude(child_rel):
             return False
@@ -305,10 +312,10 @@ def _list_directory(
             if not name_allowed:
                 remember_omission(relative_path, "directory" if is_dir else "file")
             return name_allowed
-        allowed = keep is None or not _withheld_target(
-            vault_root, child_rel, keep, include_hidden, collapsed, is_dir=is_dir,
+        allowed = keep is None or not any(_withheld_target(
+            vault_root, place, keep, include_hidden, collapsed, is_dir=is_dir,
             path_concealed=path_concealed,
-        )
+        ) for place in places(relative_path))
         if not allowed and child_rel in unavailable_before_release:
             remember_omission(relative_path, "directory" if is_dir else "file")
         return allowed
@@ -390,7 +397,7 @@ def _list_directory(
         )
     except reserved_paths.ReservedPathLeafError:
         raise ListDirectoryError(
-            code="NOT_FOUND", reason=f"path does not exist: {rel_path}"
+            code="NOT_FOUND", reason=f"path does not exist: {rel_path}", unread=True
         ) from None
 
     entries = [

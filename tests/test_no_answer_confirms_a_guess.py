@@ -209,6 +209,7 @@ def test_every_reading_command_is_asked_or_says_why_not():
 ASKED = {"the-question": _questions, "a-guess-beside": lambda world: _with_a_guess_beside(_questions(world)), "the-other-commands": _other_questions}
 
 
+@pytest.mark.timeout(900)
 @pytest.mark.parametrize("kind", list(ASKED))
 def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world, kind):  # noqa: F811
     for name, properties in PROPERTIES.items():

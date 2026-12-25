@@ -27,7 +27,15 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from . import capabilities, context_refs, guards, knowledge_packs, lifecycle_statuses, note_types
+from . import (
+    access,
+    capabilities,
+    context_refs,
+    guards,
+    knowledge_packs,
+    lifecycle_statuses,
+    note_types,
+)
 from . import get_page as get_page_module
 from . import relation_registry as relation_registry_module
 from . import review_state as review_state_module
@@ -594,7 +602,7 @@ def work_item(
     max_sources = max(0, min(int(max_sources), 50))
     max_chars_per_source = max(1, min(int(max_chars_per_source), 20_000))
     store = AdoptionRunStore(root)
-    run = _load_run(store, run_id)
+    run = _load_run(root, store, run_id, shown=True)
 
     outcomes = run.get("outcomes") or {}
     plan_items = {it["original_path"]: it for it in (run.get("plan") or {}).get("items") or []}
@@ -675,11 +683,15 @@ def work_item(
 # --------------------------------------------------------------------------- #
 # propose (writes ONLY proposals.json)
 # --------------------------------------------------------------------------- #
-def _load_run(store: AdoptionRunStore, run_id: str | None) -> dict:
-    from .adoption_run import AdoptionRunError
+def _load_run(root: Path, store: AdoptionRunStore, run_id: str | None, *, shown: bool = False) -> dict:
+    """The run as this caller may read it: its fingerprint covers the files that the caller sees.
+
+    With `shown` it is for an answer, which leaves out what `_access.yaml` closed since, for the owner too.
+    """
+    from .adoption_run import AdoptionRunError, load_in_view, shown_run
 
     try:
-        return store.load(run_id)
+        return (shown_run if shown else load_in_view)(root, store, run_id, residual=False)
     except AdoptionRunError as exc:
         raise AdoptionProposalError(exc.code, exc.reason) from exc
 
@@ -778,7 +790,7 @@ def propose(root: Path, *, run_id: str, proposals: list[dict]) -> dict:
     """Validate and persist structured proposals. Writes only ``proposals.json``."""
     root = Path(root)
     store = AdoptionRunStore(root)
-    run = _load_run(store, run_id)
+    run = _load_run(root, store, run_id)
     run_fp = run.get("inventory_fingerprint", "")
 
     payload = store.load_proposals(run_id)
@@ -973,6 +985,8 @@ def build_queue(
         proposals = for_caller(root, (store.load_proposals(rid).get("proposals")) or [])
         items: list[dict] = []
         for proposal in proposals:
+            if access.names_excluded(root, proposal):
+                continue
             status = proposal.get("status")
             if status == "invalid":
                 filtered["invalid"] += 1

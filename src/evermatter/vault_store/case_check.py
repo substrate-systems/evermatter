@@ -21,9 +21,11 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from sqlite3 import Connection
 from typing import TYPE_CHECKING
 
+from .. import access
 from ..cli_ops import OpError
 from . import path_keys
 from .read import AFTER
@@ -183,7 +185,7 @@ def twin_of(conn: Connection, rel: str, vacated: str | None = None) -> str | Non
     return None
 
 
-def verify(tx: Connection, plan: Plan) -> None:
+def verify(tx: Connection, plan: Plan, root: Path) -> None:
     """Refuse the commit with ``CASE_COLLISION`` when a new path or a new folder spelling has a twin.
 
     It runs after the commit's statements. A twin is a remaining row with the new path's key and another
@@ -197,7 +199,7 @@ def verify(tx: Connection, plan: Plan) -> None:
         depth = rel.count("/") + 1
         for twin in _spellings(tx, rel):
             if not _carried(tx, _source(plan.moved, rel, depth), _source(plan.moved, twin, depth), folder=False):
-                raise refusal(rel, twin)
+                raise refusal(rel, twin, root)
     opened = frozenset(plan.folders)
     for folder in plan.folders:
         depth = folder.count("/") + 1
@@ -211,7 +213,7 @@ def verify(tx: Connection, plan: Plan) -> None:
                 own = f"{folder}/"
                 mine = {source for dst in plan.moved if dst.startswith(own) and (source := _source(plan.moved, dst, depth))}
             if not any(_carried(tx, source, theirs, folder=True) for source in mine):
-                raise refusal(f"{folder}/", f"{spelling}/")
+                raise refusal(f"{folder}/", f"{spelling}/", root)
             carried.add(theirs)
 
 
@@ -241,14 +243,21 @@ def _carried(tx: Connection, mine: str | None, theirs: str | None, *, folder: bo
     return not folder or not (_holds_below(tx, mine) and _holds_below(tx, theirs))
 
 
-def refusal(new: str, existing: str) -> OpError:
+def refusal(new: str, existing: str, root: Path) -> OpError:
     """The ``CASE_COLLISION`` error for a new path ``new`` that differs only by case from ``existing``.
 
     A folder has a closing ``/``. A folder split is mended by writing to the folder spelling that exists. A file
     twin is another file that the person may have meant, so its advice is a different name and never the
     existing spelling, which would write over it. The commit and every validation that reads the same keys
     raise this one error, so the message agrees; an upload carries the message under its taken-name code.
+    A name that `_access.yaml` closes is not told: no answer names a closed page, and the name is still taken.
     """
+    if access.refuse_if_excluded(root, existing.rstrip("/")):
+        return OpError(
+            COLLISION,
+            f"`{new}` differs only by case from a name that is taken, so one vault cannot hold both. Choose another name.",
+            "Name the new file or folder differently.",
+        )
     if existing.endswith("/"):
         return OpError(
             COLLISION,

@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote_to_bytes
 
-from . import managed_runtime, managed_stop, service_python
+from . import logging_config, managed_runtime, managed_stop, service_python
 from .governance.scrubber import NOTICE, scrub_text
 from .install_info import DISTRIBUTION_NAMES, distribution_probe
 
@@ -38,12 +38,6 @@ _UV_STDERR_TAIL_MAX_BYTES = 4 * 1024
 #: How much trailing stderr is scrubbed before the tail is clipped. Scrubbing
 #: runs on whole lines inside this window, never on a clipped fragment.
 _UV_STDERR_READ_WINDOW_BYTES = 64 * 1024
-#: The whole userinfo segment of a URL (`user:pass` or a bare token before
-#: `@`). Not a shape the shared egress scrubber recognizes on its own, but
-#: exactly what a leaked package-index or git-source URL carries. It reaches to
-#: the last `@` of the word, because a login can hold an unescaped `/` or `@`.
-#: So the host is lost too where a path holds an `@`, as in a git revision.
-_URL_USERINFO_RE = re.compile(r"(?<=://)\S+(?=@)")
 #: The value of a labelled secret assignment such as `UV_INDEX_PASSWORD=...`,
 #: whose value may be too low-entropy for the shared scrubber to recognize.
 _LABELLED_SECRET_RE = re.compile(
@@ -250,9 +244,11 @@ def _staged_identity(python: Path, *, wheel: bool = False) -> dict[str, object]:
 
 
 def resolve_uv() -> str:
-    """The project's pinned uv from the working directory, else the uv on PATH."""
-    local = Path.cwd() / ".uvbin" / "uv"
-    executable = os.environ.get("EVERMATTER_UV") or (str(local) if local.is_file() else shutil.which("uv"))
+    """The pinned uv of this package's own source checkout, else the uv on PATH."""
+    checkout = Path(__file__).resolve().parents[2]
+    local = checkout / ".uvbin" / "uv"
+    own = logging_config._is_source_checkout(checkout) and local.is_file()
+    executable = os.environ.get("EVERMATTER_UV") or (str(local) if own else shutil.which("uv"))
     if not executable:
         raise RuntimeError("uv is required to stage a managed release")
     return executable
@@ -412,6 +408,19 @@ def _verify_wheel_install(identity: dict[str, object], snapshot: Path, digest: s
         raise RuntimeError("staged candidate files do not match its wheel")
 
 
+def _without_login(word: re.Match[str]) -> str:
+    """One word without the userinfo segment of its URL (`user:pass` or a bare token before `@`).
+
+    The shared egress scrubber does not recognize that shape on its own, but it is exactly what a
+    leaked package-index or git-source URL carries. It reaches to the last `@` of the word, because
+    a login can hold an unescaped `/` or `@`. So the host is lost too where a path holds an `@`, as
+    in a git revision. One look at each word keeps the time in proportion to the text.
+    """
+    head, _, rest = word.group().partition("://")
+    login, _, host = rest.rpartition("@")
+    return f"{head}://{NOTICE}@{host}" if login else word.group()
+
+
 def _uv_stderr_tail(data: bytes) -> str:
     """Bounded, credential-scrubbed tail of a failed uv command's stderr.
 
@@ -425,7 +434,7 @@ def _uv_stderr_tail(data: bytes) -> str:
         # The first line in the window started before it, so it may be the
         # remainder of a credential whose prefix was cut. Never emit it.
         data = data.partition(b"\n")[2]
-    text = _URL_USERINFO_RE.sub(NOTICE, data.decode("utf-8", errors="replace"))
+    text = re.sub(r"\S+", _without_login, data.decode("utf-8", errors="replace"))
     text = _LABELLED_SECRET_RE.sub(lambda match: match.group(1) + match.group(2) + NOTICE, text)
     text = _BASIC_AUTH_RE.sub(lambda match: match.group(1) + NOTICE, text)
     text, _ = scrub_text(text)

@@ -150,7 +150,10 @@ def _read_inventory(vault: Path) -> _Inventory:
     pooled = original_pool.enabled(vault)
     selected = originals.binding_for(vault)
     candidates: list[_Filing] = []
+    indexable = access.indexable_filter(vault)[1]
     for rel, body in media_bindings._pages(vault, join_request=True):  # noqa: SLF001 - the census's page source
+        if indexable is not None and not indexable(rel):
+            continue  # An original of an `excluded` folder stays the ordinary file it is, and the report does not count it.
         if trash_metadata.is_trash_path(rel):
             continue  # A Trash entry keeps an ordinary file at its own path (`originals.may_pool`).
         data = bytes(body) if not isinstance(body, bytes) else body

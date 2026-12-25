@@ -9,7 +9,8 @@ import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, TypeVar
 
@@ -320,7 +321,12 @@ def has_correction(root: Path, metadata: dict) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class Silence:
-    """The replaced Sources of one vault: false, and covering nothing, while no receipt exists."""
+    """The pages of one vault that no reply may name or quote, for the owner too: the replaced Sources, and the
+    pages in a folder that the access policy closed. False, and covering nothing, while there is neither.
+
+    A stored row, a sidecar and a cache keep a page that left; each reader of one leaves out what this covers. So a
+    folder is closed at once, and not after the pass that takes its rows away.
+    """
 
     #: The memory ids that the receipts' file names state.
     identities: frozenset[str] = frozenset()
@@ -332,11 +338,22 @@ class Silence:
     #: `covers` then reads the id of each page that it is asked about.
     unplaced: frozenset[str] = frozenset()
     root: Path | None = None
+    #: The read of the access policy that `opened` judges by; empty while no folder is closed.
+    policy: str = ""
+    opened: Callable[[str], bool] | None = field(default=None, compare=False)
 
     def __bool__(self) -> bool:
-        return bool(self.identities)
+        return bool(self.identities) or self.opened is not None
 
     def covers(self, path: str) -> bool:
+        """Whether no reply may name the page at `path`."""
+        return self.opened is not None and not self.opened(path) or self.replaces(path)
+
+    def names(self, value: str) -> bool:
+        """Whether a string in a stored finding is the path of such a page or of a file in a closed folder."""
+        return (value.endswith(".md") or "/" in value) and self.covers(value)
+
+    def replaces(self, path: str) -> bool:
         """Whether the page at `path` is a replaced Source, or a part or frame of one."""
         return path in self.pages or path.rpartition("/")[0] in self.folders or (
             self.root is not None and bool(self.unplaced)
@@ -345,7 +362,7 @@ class Silence:
 
     def covers_page(self, page: Any) -> bool:
         """`covers` for a page already in hand: its own id also decides, wherever the page is by now."""
-        return bool(self.identities) and (
+        return bool(self) and (
             self.covers(page.rel_path) or memory_refs.read_identity(page.frontmatter).id in self.identities
         )
 
@@ -374,7 +391,7 @@ class Silence:
 
 
 NOTHING_REPLACED = Silence()
-#: What a reader passes that must read the replaced pages too, because it writes, indexes or moves every stored
+#: What a reader passes that must read these pages too, because it writes, indexes or moves every stored
 #: page. The call says why. Every other reader asks `silence`.
 READS_REPLACED_PAGES = NOTHING_REPLACED
 
@@ -382,6 +399,8 @@ READS_REPLACED_PAGES = NOTHING_REPLACED
 _SETTLED_AFTER_NS = 2_000_000_000
 _REPLACED: dict[Path, tuple[tuple[int, int, int], frozenset[str]]] = {}
 _SILENCE: dict[Path, Silence] = {}
+#: The last answer that covers closed folders as well.
+_CLOSED: dict[Path, Silence] = {}
 #: The id that a file held when `_identity_at` last read it, with the file's signature then.
 _HELD_IDS: dict[Path, tuple[tuple[int, int, int], str | None]] = {}
 
@@ -437,13 +456,26 @@ def replaced_identities(root: Path) -> frozenset[str]:
     return replaced
 
 
-def silence(root: Path) -> Silence:
-    """The Sources of this vault that no reply may name or quote, because a successor replaced them.
+def receipts_stamp(root: Path) -> tuple[tuple[int, ...] | None, frozenset[str]]:
+    """What tells a reader that a Source was replaced since it looked: the folder of the receipts, and the ids that they
+    name. Only the ids tell of a receipt that landed within one tick of the file system's clock."""
+    try:
+        now = receipt_root(Path(root)).stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None, frozenset()
+    return (now.st_dev, now.st_ino, now.st_mtime_ns, now.st_ctime_ns), replaced_identities(root)
+
+
+def silence(root: Path, *, with_closed_pages: bool = False) -> Silence:
+    """The pages of this vault that no reply may name or quote: a successor replaced them, or their folder is closed.
 
     The work follows the number of receipts, never the size of the vault. An equal answer is the same
-    object, so a consumer can keep what it derived from it.
+    object, so a consumer can keep what it derived from it. `with_closed_pages` leaves the closed folders to the
+    caller, which says why; it covers the replaced Sources alone.
     """
     root = Path(root)
+    if not with_closed_pages:
+        return _with_closed_folders(root, silence(root, with_closed_pages=True))
     request = _REQUEST.get()
     if request is not None and (held := request.silences.get(root)) is not None:
         return held
@@ -461,12 +493,24 @@ def silence(root: Path) -> Silence:
     return answer
 
 
+def _with_closed_folders(root: Path, replaced: Silence) -> Silence:
+    policy, opened = access.request_indexable_filter(root)
+    if opened is None:
+        return replaced
+    answer = _CLOSED.get(root, NOTHING_REPLACED)
+    if answer.opened is None or (answer.identities, answer.pages, answer.unplaced, answer.policy) != (
+        replaced.identities, replaced.pages, replaced.unplaced, policy
+    ):
+        answer = _CLOSED[root] = replace(replaced, policy=policy, opened=lru_cache(maxsize=1 << 16)(opened))
+    return answer
+
+
 def speaking_path(root: Path, path: str) -> str:
     """`path`, or for a replaced Source the page that speaks for it now, as a page read follows it.
 
     Raises `SourceCorrectionUnavailable` when that page cannot be served to this caller.
     """
-    return resolve_current(root, path).selected_path if silence(root).covers(path) else path
+    return resolve_current(root, path).selected_path if silence(root).replaces(path) else path
 
 
 def _owners(root: Path, identities: frozenset[str]) -> tuple[dict[str, tuple[str, ...]], frozenset[str]]:

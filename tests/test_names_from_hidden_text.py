@@ -775,7 +775,8 @@ def test_the_answer_to_a_planned_move_names_no_hidden_file_beside_the_page(root_
 
 
 def test_a_proposed_undo_shows_a_restricted_caller_no_line_that_it_puts_back(root_vault: Path) -> None:
-    """The answer to a proposed undo holds the whole plan of the undo, with the lines to put back."""
+    """The answer to a proposed undo holds the whole plan of the undo, with the lines to put back. A page that is hidden
+    from the caller is gone for a plan, so the undo is refused as when the page was deleted."""
     with library_scope():
         moved = _write(root_vault, "Quay runbook", note_type="insight")
         with (root_vault / _write(root_vault, "Harbour budget", note_type="insight")).open("a", encoding="utf-8") as page:
@@ -791,25 +792,29 @@ def test_a_proposed_undo_shows_a_restricted_caller_no_line_that_it_puts_back(roo
             done = curation.resume(root_vault, run_id=plan["run_id"], plan_id=plan["plan_id"])
         whole = curation.propose_compensation(root_vault, run_id=plan["run_id"])["plan"]
     find.clear_cache()
-    _withhold_from_external(root_vault, "Archive/**")
-
+    _withhold_from_external(root_vault, "Insights/Another page.md")
     # The dispatcher's own check leaves out most of it too, so ask the module that builds the answer.
     with request_scope(RESTRICTED_WRITER):
         undo = curation.propose_compensation(root_vault, run_id=plan["run_id"])["plan"]
     assert "zebra lantern" in str(whole["steps"])
     assert "zebra lantern" not in str([undo["steps"], undo["binding_manifest"]])
-    # The moved page is readable, but the owner can have opened it because the plan took a line out.
+    # Both pages are readable, but the owner can have opened them because the plan took a line out.
     assert [(step["kind"], step["args"]) for step in undo["steps"]] == [
         ("unrepoint-links", egress.UNAVAILABLE_REFERENCE), ("unmove", egress.UNAVAILABLE_REFERENCE)]
-    # An undo that changes a withheld page is refused like one whose page is gone, and names no page.
+
+    def refusal() -> str:
+        with request_scope(RESTRICTED_WRITER), pytest.raises(curation.CurationError) as refused:
+            writer_lease.invoke_command(
+                MAINTAIN, root_vault, mode="curation", curation_action="propose-compensation", run_id=plan["run_id"])
+        return str(refused.value)
+
     _withhold_from_external(root_vault, HIDDEN)
-    with request_scope(RESTRICTED_WRITER):
-        withheld = _refusal(lambda: curation.propose_compensation(root_vault, run_id=plan["run_id"]))
-        (root_vault / HIDDEN).write_text("The owner rewrote it.\n", encoding="utf-8")
-        assert withheld == _refusal(lambda: curation.propose_compensation(root_vault, run_id=plan["run_id"]))
-        (root_vault / HIDDEN).unlink()
-        assert withheld == _refusal(lambda: curation.propose_compensation(root_vault, run_id=plan["run_id"]))
-    assert withheld[0] == "CURATION_BINDING_STALE" and "Harbour" not in withheld[1]
+    find.clear_cache()
+    hidden = refusal()
+    assert hidden.startswith("CURATION_BINDING_STALE") and "Harbour" not in hidden
+    (root_vault / HIDDEN).unlink()
+    find.clear_cache()
+    assert refusal() == hidden
 
 
 @pytest.mark.parametrize("identity, moves", [("01" * 16, False), (None, True)])

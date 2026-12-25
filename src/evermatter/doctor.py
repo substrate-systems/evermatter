@@ -634,6 +634,13 @@ def _check_registry() -> DoctorCheck:
 
 
 def _check_repo_env() -> DoctorCheck:
+    from . import folder_settings
+
+    if (left_out := folder_settings.current_notice()) is not None:
+        return _check(
+            "env.file", "warn", left_out,
+            "An HTTP server started in this folder still uses the file. If it is another project's, ignore this.",
+        )
     candidates = [Path.cwd() / ".env", _REPO_ROOT / ".env"]
     if any(p.exists() for p in candidates):
         return _check("env.file", "pass", "A .env file is visible.")
@@ -1543,6 +1550,23 @@ def _check_store_case_twins(vault_root: Path | None) -> DoctorCheck | None:
         figure["fix"],
         details=figure,
     )
+
+
+def _check_plans_behind(vault_root: Path | None) -> DoctorCheck | None:
+    """Name each plan that recall cannot follow, and since when; None when there is none. No reply may say it."""
+    from . import working_set_index
+
+    try:
+        behind = {} if vault_root is None else working_set_index.plans_behind_since(vault_root)
+    except (OSError, sqlite3.Error, ValueError) as error:
+        behind = {f"not known, the recall index could not be read ({type(error).__name__})": "unknown"}
+    shown = "; ".join(f"{path}, since {since}" for path, since in behind.items())
+    return _check(
+        "recall.plans_behind", "warn", "Recall cannot read these plans whole, so each recall says that it may be out of "
+        f"date and the read engine answers none: {shown}.", "This ends by itself when a save is still writing an item's "
+        "page. If it stays, an active item of the plan has no page in the vault, so save that item again or archive it, "
+        "or the plan could not be read, and the service's log says why.",
+        details={"plans": behind}) if behind else None
 
 
 def _check_sensitivity_lineage(vault_root: Path | None) -> DoctorCheck | None:
@@ -2586,6 +2610,12 @@ def _check_media_runtime(vault_root: Path | None) -> DoctorCheck | None:
             if compute_blocked
             else "Install the missing media engine or fix the failed input, then restart the service to retry blocked work."
         )
+        # A refused model name carries its own remedy, and no engine is missing for it.
+        errors = [job.get("error") or "" for job in status.get("jobs", ())]
+        refused = [error for error in errors if error.startswith("ModelNameRefused: ")]
+        if refused and not compute_blocked:
+            remedy = refused[0].removeprefix("ModelNameRefused: ") + "."
+            remediation = remedy if len(refused) >= blocked + failed else f"{remedy} {remediation}"
         return _check(
             "media.runtime",
             "warn",
@@ -5022,6 +5052,9 @@ def _doctor_report(
     store_case_twins = _check_store_case_twins(vault_root)
     if store_case_twins is not None:
         checks.append(store_case_twins)
+    plans_behind = _check_plans_behind(vault_root)
+    if plans_behind is not None:
+        checks.append(plans_behind)
     sensitivity_lineage = _check_sensitivity_lineage(vault_root)
     if sensitivity_lineage is not None:
         checks.append(sensitivity_lineage)

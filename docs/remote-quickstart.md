@@ -126,7 +126,17 @@ example behind background indexing in the same process. Set
 warning and the service uses the 5000 ms default. A store read holds its reader
 slot for up to this bound, so a high value can make other reads wait longer.
 
-Validate:
+Validate from the folder that holds this `.env`. An `evermatter` that you installed,
+for example with `uv tool install`, reads the file only when you name that folder
+first. Every line of the file then counts, so name only a folder of your own:
+
+```bash
+export EVERMATTER_FOLDER_ENV="$PWD"
+```
+
+```powershell
+$env:EVERMATTER_FOLDER_ENV = $PWD.Path
+```
 
 ```bash
 evermatter doctor --profile remote
@@ -205,7 +215,17 @@ curl -I https://<host>/mcp
 ### 5. Verify the triple
 
 This is the primary check — run it once the tunnel is up, so a broken
-connector path shows up now instead of when claude.ai's connector add fails:
+connector path shows up now instead of when claude.ai's connector add fails.
+Run it in the folder that holds `.env`. In a new shell, name that folder again first;
+every line of the file then counts, so name only a folder of your own:
+
+```bash
+export EVERMATTER_FOLDER_ENV="$PWD"
+```
+
+```powershell
+$env:EVERMATTER_FOLDER_ENV = $PWD.Path
+```
 
 ```bash
 evermatter doctor --profile remote --probe
@@ -300,20 +320,42 @@ session opened locally cannot be resumed remotely, or the reverse.
   `governance.remote_owner_former_audience`: rules or grants that name your
   remote connector's former `principal:` audience stop applying to it once
   bound. Nothing is migrated; removing the line restores them.
-- `evermatter auth sessions` marks the sessions that act as the owner.
+- `evermatter auth sessions` marks the sessions that act as the owner. Run it in the
+  folder that holds `.env`. In a new shell, name that folder first, only if it is your own:
+
+  ```bash
+  export EVERMATTER_FOLDER_ENV="$PWD"
+  ```
+
+  ```powershell
+  $env:EVERMATTER_FOLDER_ENV = $PWD.Path
+  ```
+
 - On an HA pair, set the line on every replica, or the audience flips between
   replicas.
 
 ### Reuse this service from Claude Code and Codex
 
 Do not leave desktop clients on separate full stdio processes after installing
-the service. From the directory containing `.env`, rerun local setup; it reads
-`EVERMATTER_BASE_URL` automatically. Or name the endpoint explicitly:
+the service. Rerun local setup and name the endpoint, which works in any folder:
 
 ```bash
 evermatter setup --vault "/path/to/vault" \
   --mcp-url https://<host>/mcp \
   --replace-client-registration
+```
+
+Without `--mcp-url`, setup takes `EVERMATTER_BASE_URL` from the `.env` in the folder it
+runs in, when that folder counts. After `install-service.sh --release` the service runs
+in its own folder, not in the checkout that holds `.env`, so name the checkout first.
+Every line of the file then counts, so name only a folder of your own:
+
+```bash
+export EVERMATTER_FOLDER_ENV="$PWD"
+```
+
+```powershell
+$env:EVERMATTER_FOLDER_ENV = $PWD.Path
 ```
 
 In Claude Code, use `/mcp` to sign in. In Codex, run the `codex mcp login`

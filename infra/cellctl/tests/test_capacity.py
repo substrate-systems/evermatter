@@ -108,3 +108,106 @@ def test_shared_capacity_is_absolute_and_charges_pending_and_excess_reservations
         replace(observation, nodes={"worker": node, "second": replace(node, name="second")}),
         policy=policy, config=CapacityConfig(), committed=committed).values())
     assert compute_shared_capacity(observation, policy=policy, config=CapacityConfig(), committed=committed)["worker"].cell_slots == 3
+
+
+GIB = 1024**3
+MIB = 1024**2
+
+
+def _published(pods, *, cpu="4", memory=8 * GIB, slots=11, committed=("a", "b", "c", "d", "e"), pod_limit=None) -> int:
+    from decimal import Decimal
+
+    from cellctl.capacity import (
+        CapacityObservation,
+        NodeCapacity,
+        NodeObservation,
+        limit_to_schedulable,
+    )
+    from cellctl.manifests import ResourceSettings
+
+    observation = CapacityObservation(
+        nodes={"node-1": NodeObservation(name="node-1", cpu=Decimal(cpu), memory=Decimal(memory), pods=pod_limit)}, pods=tuple(pods))
+    return limit_to_schedulable(
+        {"node-1": NodeCapacity(cell_slots=slots, attachments_used=5, limit_known=True)}, observation,
+        committed=frozenset(committed), resources=ResourceSettings(cpu_request="125m", memory_request="1Gi"),
+        reserve=(Decimal("0.1"), Decimal(256 * MIB), Decimal(1)))["node-1"].cell_slots
+
+
+def _pod(cell_id, memory, *, cpu="0.125", node="node-1", job=False, candidates=None):
+    from decimal import Decimal
+
+    from cellctl.capacity import PodReservation
+
+    return PodReservation(node=node, cell_id=cell_id, cpu=Decimal(cpu), memory=Decimal(memory), job=job, candidates=candidates)
+
+
+def test_free_disks_offer_no_place_that_memory_cannot_hold() -> None:
+    # Six disks are free, but the five cells and the platform leave no room for a sixth cell's request.
+    cells = [_pod(cell, GIB) for cell in "abcde"]
+    assert _published([*cells, _pod(None, 2 * GIB)]) == 5
+    # What a cell requests above the ordinary size takes room from the others.
+    assert _published([_pod("a", 2 * GIB), *cells[1:]]) == 6
+    # Where memory is ample, the disks stay the limit.
+    assert _published([*cells, _pod(None, 2 * GIB)], memory=64 * GIB) == 11
+
+
+def test_places_follow_cpu_when_it_is_the_scarce_resource() -> None:
+    assert _published([_pod(None, 0, cpu="3")], memory=64 * GIB) == 7
+
+
+def test_places_do_not_move_while_a_cell_backs_up_or_is_stopped() -> None:
+    # A count that moved with each backup would refuse an invitation already sent.
+    cells = [_pod(cell, GIB) for cell in "abcde"]
+    idle = _published([*cells, _pod(None, GIB)])
+    beside = [*cells, _pod(None, GIB), _pod("a", 256 * MIB, cpu="0.1", job=True)]
+    instead = [*cells[1:], _pod(None, GIB), _pod("a", 256 * MIB, cpu="0.1", job=True)]
+    assert idle == _published(beside) == _published(instead) == _published([*cells[1:], _pod(None, GIB)]) == 6
+
+
+def test_a_pod_that_waits_for_a_node_and_an_uncommitted_cell_take_room() -> None:
+    assert _published([_pod(None, 2 * GIB, node=None), _pod("gone", GIB), _pod(None, 9 * GIB, node="node-2")]) == 4
+
+
+def test_a_pod_that_this_node_can_never_take_closes_nothing() -> None:
+    elsewhere = _pod(None, 2 * GIB, node=None, candidates=frozenset({"node-2"}))
+    too_large = _pod(None, 64 * GIB, node=None)
+    assert _published([elsewhere, too_large]) == _published([]) == 7
+
+
+def test_a_full_node_keeps_the_places_of_the_cells_it_holds() -> None:
+    # Below them it would hide free places of another node, because admission compares sums.
+    cells = [_pod(cell, GIB) for cell in "abcde"]
+    assert _published([*cells, _pod(None, 3 * GIB)]) == 5
+
+
+def test_the_kubelet_pod_limit_counts_too() -> None:
+    from decimal import Decimal
+
+    cells = [_pod(cell, GIB) for cell in "abcde"]
+    assert _published([*cells, _pod(None, 0)], memory=64 * GIB, cpu="64", pod_limit=Decimal(10)) == 8
+
+
+def test_a_cell_that_asks_for_no_cpu_is_not_limited_by_it() -> None:
+    from decimal import Decimal
+
+    from cellctl import capacity
+    from cellctl.capacity import NodeObservation
+    from cellctl.manifests import ResourceSettings
+
+    node = NodeObservation(name="node-1", cpu=Decimal(1), memory=Decimal(8 * GIB))
+    count = capacity.schedulable_cells(
+        node, pods=(), committed=frozenset(), reserve=(Decimal(0), Decimal(0), Decimal(0)),
+        resources=ResourceSettings(cpu_request="0", cpu_limit="1", memory_request="1Gi", memory_limit="2Gi"))
+    assert count == 8
+
+
+def test_a_node_whose_resources_were_not_observed_offers_nothing() -> None:
+    from decimal import Decimal
+
+    from cellctl.capacity import CapacityObservation, NodeCapacity, limit_to_schedulable
+    from cellctl.manifests import ResourceSettings
+
+    limited = limit_to_schedulable(
+        {"node-1": NodeCapacity(cell_slots=9, attachments_used=2, limit_known=True)}, CapacityObservation(),
+        committed=frozenset(), resources=ResourceSettings(), reserve=(Decimal(0), Decimal(0), Decimal(0)))
+    assert limited == {"node-1": NodeCapacity(cell_slots=0, attachments_used=2, limit_known=False)}

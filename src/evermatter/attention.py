@@ -1439,7 +1439,7 @@ def _egress_keep(vault_root: Path):
     try:
         from .governance import egress as egress_module
 
-        return egress_module.release_walk_filter(Path(vault_root))
+        return egress_module.stored_row_filter(Path(vault_root))
     except Exception:  # noqa: BLE001 — an undecidable release plane records nothing
         log.debug("release filter unavailable; not recording first-surfaced", exc_info=True)
         return lambda _path: False

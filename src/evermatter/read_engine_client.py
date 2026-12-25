@@ -14,6 +14,7 @@ import datetime as dt
 import functools
 import itertools
 import json
+import logging
 import os
 import secrets
 import signal
@@ -23,7 +24,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -47,6 +48,8 @@ REPLY_GRACE_MS = 500
 CLOSE_BOUND_SECONDS = 2.0
 MAX_REPLY_BYTES = 64 << 20
 _HEADER = struct.Struct(">I")
+
+log = logging.getLogger(__name__)
 
 
 class EngineFailure(Exception):
@@ -231,15 +234,31 @@ class _Connection:
         self.started = _process_start(self.pid) if self.pid else None
         self.release = engine.get("version")
 
-    def call(self, frame: dict[str, Any], deadline: float) -> dict[str, Any]:
-        try:
-            _send(self.sock, frame)
-        except OSError as error:
-            raise EngineFailure("engine_exit") from error
-        reply = _receive(self.sock, deadline)
-        if reply.get("id") != frame.get("id"):
-            raise EngineFailure("engine_protocol")
-        return reply
+    def call(
+        self, frame: dict[str, Any], deadline: float, answer: Callable[[str, Any], Any] | None = None,
+    ) -> dict[str, Any]:
+        """Send one request and return its reply. ``answer`` answers what the engine asks before that."""
+        said = frame
+        while True:
+            try:
+                _send(self.sock, said)
+            except OSError as error:
+                raise EngineFailure("engine_exit") from error
+            reply = _receive(self.sock, deadline)
+            if reply.get("id") is None and reply.get("reason") == "bad_frame":
+                raise EngineFailure("bad_frame")
+            if reply.get("id") != frame.get("id"):
+                raise EngineFailure("engine_protocol")
+            if answer is None or reply.get("op") != "ask":
+                return reply
+            started = time.monotonic()
+            try:
+                told = answer(str(reply.get("ask")), reply.get("about"))
+            except Exception:  # noqa: BLE001 -- an empty answer says that nobody could look, and the engine refuses
+                log.warning("the read engine's question had no answer", exc_info=True)
+                told = None
+            said = {"id": frame["id"], "op": "answer", "answer": told,
+                    "worked_ms": (time.monotonic() - started) * 1000}
 
     def close(self) -> None:
         try:
@@ -413,8 +432,14 @@ class ReadEngineClient:
         digests: dict[str, Any] | None = None,
         state: dict[str, Any] | None = None,
         wait_ms: int | None = None,
+        answer: Callable[[str, Any], Any] | None = None,
+        rehearsal: bool = False,
     ) -> EngineReply:
-        """Send one read request. Past its budget plus the hard bound, or past ``wait_ms``, it is given up."""
+        """Send one read request. Past its budget plus the hard bound, or past ``wait_ms``, it is given up.
+
+        ``answer`` takes a question that the engine asks before it replies, and what the question is about. None from
+        it, or an exception, says that nobody could look. The engine's status does not count a ``rehearsal``.
+        """
         wait_ms = budget_ms + self.hard_bound_ms if wait_ms is None else wait_ms
         deadline = time.monotonic() + wait_ms / 1000
         frame = {
@@ -428,30 +453,48 @@ class ReadEngineClient:
             "store": store,
             "digests": {"due_state": None, "governance": None, "access": None, "registry": None, **(digests or {})},
             "state": state or {},
+            "answers": answer is not None,
+            "rehearsal": rehearsal,
         }
         connection = None
         try:
             connection = self._checkout(deadline)
-            answer = connection.call(frame, deadline)
+            told = connection.call(frame, deadline, answer)
         except EngineFailure as failure:
-            return self._fail(connection, failure.reason)
+            if connection is None or failure.reason != "bad_frame":
+                return self._fail(connection, failure.reason)
+            # This one request is not JSON to the engine, such as one with a number past the largest float. The engine
+            # is well, so the other requests keep it.
+            connection.close()
+            with self._lock:
+                self._counts[failure.reason] += 1
+            return _fallback(failure.reason)
         except OSError:
             return self._fail(connection, "engine_exit")
-        status, reason = answer.get("status"), answer.get("reason")
+        status, reason = told.get("status"), told.get("reason")
         if status not in {"served", "not_served", "error"}:  # nosemgrep: ep-word-membership -- the wire's closed status set
             return self._fail(connection, "engine_protocol")
-        self._checkin(connection)
+        if reason == "bad_frame":
+            # The engine ends the connection after this refusal, also when it could read the id of the request.
+            connection.close()
+        else:
+            self._checkin(connection)
         with self._lock:
             self._counts["served" if status == "served" else str(reason)] += 1
         return EngineReply(
             status=status,
             reason=reason,
-            reply=answer.get("reply"),
-            records=list(answer.get("records") or []),
-            intents=list(answer.get("intents") or []),
-            revision=answer.get("revision"),
-            timings=dict(answer.get("timings") or {}),
+            reply=told.get("reply"),
+            records=list(told.get("records") or []),
+            intents=list(told.get("intents") or []),
+            revision=told.get("revision"),
+            timings=dict(told.get("timings") or {}),
         )
+
+    def listing(self) -> str | None:
+        """What the engine says of the vault's folder listing: ``kept``, ``unfinished`` where the last walk did not come to
+        its end, ``walks`` while every read walks, ``busy`` or ``none``. Raises ``EngineFailure``."""
+        return probe(self.socket_path).get("listing")
 
     # -- the store grant ---------------------------------------------------------------------------------
 
@@ -721,6 +764,7 @@ def read_frame_state(
         procedure_approval,
         read_engine_unit_state,
         reserved_paths,
+        scene_frames,
         semantic_index,
         sensing,
         session_emission,
@@ -731,7 +775,7 @@ def read_frame_state(
         vault_skills,
     )
     from .collection_store import ownership
-    from .governance import authorization_custody, policy
+    from .governance import authorization_custody, policy, raw_protection
     from .vault_store import derivation, mode, rederive
 
     root = Path(vault_root)
@@ -790,6 +834,9 @@ def read_frame_state(
         },
         "sources": {
             "corrections": str(source_corrections.receipt_root(root)),
+            "parts": extraction_parts.FOLDER_SUFFIX,
+            "frames": scene_frames.FRAMES_DIR_SUFFIX,
+            "protected_prefix": raw_protection.PREFIX,
             "extracted": preserve._EXTRACTED_HEADING,  # noqa: SLF001
             "window": extraction_parts.WINDOW_CHARS,
             "passage": find_parts.MAX_PASSAGE_CHARS,
@@ -860,15 +907,21 @@ def _released_whole(root: Path) -> bool:
 
 def governance_digest(vault_root: str | os.PathLike[str]) -> str:
     """The frame's ``digests.governance``: what ``state.records`` decided a release by, which the door re-checks
-    before it releases a reply."""
+    before it releases a reply.
+
+    The stamps of the rules' files are in it too. A rule that was away while the engine read, and is back with the same
+    bytes, leaves the content equal and the stamps not.
+    """
     import hashlib
 
     from . import access, layout
     from .governance import lifecycle, policy
 
     root = Path(vault_root)
+    # The stamps come first, so a file that changes after them no longer matches at the release.
+    stamps = access.policy_file_stamp(root), policy.files_stamp(root)
     fingerprint, _rules, blocked = access._policy_state(root)  # noqa: SLF001
-    parts = (layout.fold_selector_identity(policy.load(root).fingerprint), fingerprint, blocked,
+    parts = (stamps, layout.fold_selector_identity(policy.load(root).fingerprint), fingerprint, blocked,
              access.unread_rules(root), sorted(lifecycle.tombstoned_paths(root)))
     return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
 

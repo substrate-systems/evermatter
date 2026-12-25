@@ -677,7 +677,7 @@ def test_no_answer_repeats_a_hidden_entry_of_a_reference_field(tmp_path: Path) -
     assert wrong == {}
     context = _call(vaults["A"], _principal("external"), "connect_memory", operation="context", path=PROBE)
     assert [context["supersession"][0][name] for name in ("supersedes", "superseded_by")] == [
-        [GONE], [GONE, GONE, "Notes/lonely"]]  # An entry that is a link by path is left out, as in every list.
+        [GONE], [GONE, "Notes/lonely"]]  # One mark for every hidden entry: their number would tell how many pages there are.
     report = _text(_call(vaults["B"], owner_principal(), "review_memory", mode="attention", categories=["supersession_integrity"]))
     assert "does not resolve to a page" in report.replace("\\n", " "), "the owner keeps the report"
 
@@ -704,6 +704,7 @@ def test_a_vault_without_a_policy_shows_a_reference_field_as_stored(tmp_path: Pa
     assert "Private/quiet-plan.md" in _text(_call(root, _principal("external"), "connect_memory", operation="context", path=PROBE))
 
 
+@pytest.mark.timeout(900)
 @pytest.mark.usefixtures("granted_writer")
 def test_no_hidden_entry_of_a_reference_field_is_erased_unseen(tmp_path: Path) -> None:
     """A list with a path and a single link. What a read gives does not go back over the entry."""

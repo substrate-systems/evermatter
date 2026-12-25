@@ -622,10 +622,14 @@ def scan(
             enumeration_incomplete = True
             unreadable_directories += 1
     indexable = access.indexable_filter(root_path)[1]
+    # The start folder as it is spelled, and where it lies when a link leads to it.
+    lies, base = scan_root.resolve(), root_path.resolve()
+    starts = {scan_root.relative_to(root_path)} | ({lies.relative_to(base)} if lies.is_relative_to(base) else set())
 
     def closed(entry: os.DirEntry[str] | store_directory.Entry) -> bool:
         """A page or a folder that `_access.yaml` excludes is absent for every caller: no count, no example."""
-        return indexable is not None and not indexable(Path(entry.path).relative_to(root_path).as_posix())
+        below = Path(entry.path).relative_to(scan_root)
+        return indexable is not None and not all(indexable((start / below).as_posix()) for start in starts)
 
     pending_directories = (
         [(scan_root, initial_ancestors)] if initial_ancestors or source is not None else []
