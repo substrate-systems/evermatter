@@ -60,17 +60,19 @@ def test_source_capture_reuses_one_legacy_domain_spelling(
     assert _front(vault, captured["source"]["path"])["domain"] == "health"
 
 
-def test_source_capture_refuses_equivalent_legacy_domain_siblings(
+def test_source_capture_lands_beside_the_files_of_its_domain_and_not_in_an_empty_twin(
     vault: Path, source_schema: schema_module.SourceSchema
 ) -> None:
     articles = vault / SOURCES / "Articles"
     (articles / "Health").mkdir(parents=True)
     (articles / "health").mkdir()
+    if len(_children(articles)) < 2:
+        pytest.skip("this volume folds case, so the two folders are one")
+    (articles / "health" / "earlier.md").write_text("# Earlier\n", encoding="utf-8")
 
-    with pytest.raises(ValueError, match="AMBIGUOUS_DOMAIN_DESTINATION"):
-        _capture(vault, source_schema, title="Sleep trial", domain="health")
+    captured = _capture(vault, source_schema, title="Sleep trial", domain="health")
 
-    assert _children(articles) == ["Health", "health"]
+    assert captured["source"]["path"].startswith("Knowledge Base/Sources/Articles/health/")
     assert list((articles / "Health").iterdir()) == []
 
 
@@ -269,18 +271,16 @@ def test_adoption_resolves_the_legacy_spelling_it_commits_into(
     assert result["vocabulary_resolution"]["canonical"] == "health"
 
 
-def test_adoption_refuses_an_ambiguous_domain_before_fetch(
+def test_adoption_refuses_an_unreadable_domain_registry_before_fetch(
     vault: Path,
     source_schema: schema_module.SourceSchema,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    reports = vault / SOURCES / "Reports"
-    (reports / "Health").mkdir(parents=True)
-    (reports / "health").mkdir()
+    _registry(vault, "domains: [not, a, mapping]\n")
     monkeypatch.setattr(
         client_artifacts,
         "stage_artifact",
-        lambda *_args, **_kwargs: pytest.fail("an ambiguous destination must not fetch"),
+        lambda *_args, **_kwargs: pytest.fail("a refused destination must not fetch"),
     )
 
     result = client_artifacts.capture_source_artifacts(
@@ -290,10 +290,10 @@ def test_adoption_refuses_an_ambiguous_domain_before_fetch(
         source_type="research-report",
         domain="health",
         files=[{"download_url": "https://files.example/b", "file_id": "file-b"}],
-        adoption={"key": "ambiguous-domain", "trigger": "selected", "selected_file_id": "file-b"},
+        adoption={"key": "unreadable-registry", "trigger": "selected", "selected_file_id": "file-b"},
     )
 
-    assert result["files"][0]["code"] == "AMBIGUOUS_DOMAIN_DESTINATION"
+    assert result["files"][0]["code"] == "INVALID_DOMAIN_TAXONOMY"
     assert "capture without `domain`" in result["files"][0]["reason"]
 
 

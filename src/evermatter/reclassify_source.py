@@ -632,9 +632,9 @@ def _projection(
 ):  # noqa: ANN202 - (kind, domain, destination)
     """Resolve a correction through the capture's own domain seam.
 
-    A domain projects through the strict snapshot and reuses the one existing
-    equivalent folder, so restating a source's domain never moves it into a
-    case-only sibling of the folder it already lives in.
+    A domain projects through the strict snapshot and reuses an existing
+    equivalent folder. Where a domain has several, restating a source's
+    domain can move it into the one that new writes take.
 
     A malformed registry refuses only a domain the caller supplied. A kind-only
     correction carries the source's existing domain, so it falls back to the
