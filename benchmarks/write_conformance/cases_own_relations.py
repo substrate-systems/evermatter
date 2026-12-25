@@ -74,3 +74,44 @@ CASES: tuple[Case, ...] = (
         _read(_PIER), _read(_PIER, "units"), _read(_GAUGE), _read(_CHART), _search("which pier leans on the tide"),
     )),
 )
+
+#: Relations of the vault by which a page takes the sensitivity classes of the page that it names: one says so itself,
+#: and one has it from its parent.
+BRINGING: dict[str, dict[str, Any]] = {
+    "harbor.rests_on": {"parent": "supports", "description": "Rests on what a bill says",
+                             "attributes": {"behaviours": ["inherits_sensitivity"]}},
+    "harbor.quotes": {"parent": "cites", "description": "Quotes another page"},
+}
+_BILL, _BOARD = "Tar bill of the pier", "Notice board of the pier"
+
+
+def _bringing() -> list[Step]:
+    (look, asked), (save, given) = registered(0)
+    return [Step(look, asked, READ), Step(save, lambda replies: {**given, "arguments": {
+        **given["arguments"], "proposal": {"upsert": BRINGING}, "expected_hash": replies[0]["content_hash"]}}, READ)]
+
+
+def _moved(relation: str) -> list[Step]:
+    """A note that rests on the bill by this relation, and that then lets go of the bill's class in two edits."""
+    title, line = f"Note that {relation.partition('.')[2] or relation} a bill".replace("_", " "), f"- {relation} [[{_BILL}]]"
+    return [
+        _create(title, "Tar was bought.\n\n## Observations\n- [finding] Two barrels came #harbor\n\n## Relations\n" + line,
+                linked=True, detail="full"),
+        _observe(title, "A third barrel came", detail="full"),
+        _edit(title, "replace_text", old_text=line, new_text=f"- supports [[{_BILL}]]", detail="full"),
+        _read(title),
+        _edit(title, "replace_text", old_text=f"[[{_BILL}]]", new_text=f"[[{_BOARD}]]", detail="full"),
+        _read(title),
+    ]
+
+
+#: The shipped relation comes first: a step that differs there too is no fault of the vault's own relations.
+CLASSED: tuple[Case, ...] = (
+    Case("create_note/own_relation_class", (
+        *_bringing(),
+        _create(_BILL, "What the tar cost.\n\n## Observations\n- [finding] The tar was paid #harbor", sensitivity=["financial"]),
+        _create(_BOARD, "What hangs there.\n\n## Observations\n- [finding] The board is wet #harbor"),
+        *(step for relation in ("derived_from", *BRINGING) for step in _moved(relation)),
+        _read(_BILL),
+    )),
+)

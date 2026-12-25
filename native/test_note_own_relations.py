@@ -33,8 +33,8 @@ from test_note_plans import (
     reworded,
     shown,
 )
-from write_conformance import served
-from write_conformance.cases_own_relations import CASES, OTHERS, registered
+from write_conformance import cli, served
+from write_conformance.cases_own_relations import CASES, CLASSED, OTHERS, registered
 
 __all__ = ["binary"]  # a fixture of that module
 
@@ -148,3 +148,17 @@ def test_the_service_stores_and_answers_the_case_as_python_does(
     """Catches a wrong row of a relation of the vault, which no plan shows, and a save that the engine leaves to Python
     although it knows each relation of the page."""
     served_alike(CASES, layout, tmp_path, capsys)
+
+
+@pytest.mark.parametrize("layout", plans.LAYOUTS)
+@pytest.mark.skipif(served.BINARY not in os.environ, reason=f"{served.BINARY} names no engine")
+def test_a_class_that_a_relation_brings_comes_and_goes_as_in_python(layout: str, tmp_path: Path) -> None:
+    """Catches a page that takes no class by a relation of the vault, or keeps or loses it another way than in Python once
+    its line says another relation or names another page. It names each step that differs, what of it, and both values."""
+    (case,) = CLASSED
+    found = cli.run_fixture(case.fixture, layout, [case.id], cli.SERVED, tmp_path)
+    steps = [f"{step.name} {step.tool}, made by {'Python: ' + step.python_made if step.python_made else 'the engine'}"
+             for step in found.steps]
+    told = [f"{name}: {diff.cls}: {diff.example}" for name, step in zip(steps, found.steps, strict=True) for diff in step.diffs]
+    assert (found.broken, told) == ([], []), "\n".join([*found.broken, *told, "ALL STEPS", *steps])
+    print("\n".join(steps))

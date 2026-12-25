@@ -887,6 +887,7 @@ from .cases_named_pages import CASES as _NAMED_PAGES  # noqa: E402
 from .cases_note_fields import CASES as _NOTE_FIELDS  # noqa: E402
 from .cases_own_categories import CASES as _OWN_CATEGORIES  # noqa: E402
 from .cases_own_relations import CASES as _OWN_RELATIONS  # noqa: E402
+from .cases_own_relations import CLASSED as _CLASSED_RELATIONS  # noqa: E402
 from .cases_revert import CASES as _REVERT  # noqa: E402
 from .cases_schema import CASES as _SCHEMA  # noqa: E402
 from .cases_sensitivity import CASES as _SENSITIVITY  # noqa: E402
@@ -898,5 +899,5 @@ from .cases_typed_notes import CASES as _TYPED_NOTES  # noqa: E402
 
 CASES = (_FIRST, _FIRST_APPENDED, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_LINKED, *_TOTALS, *_SUPERSEDE, *_NOTE_FIELDS, *_SMALL_EDITS,
          *_TYPED_NOTES, *_ENTITY_LINKS, *_SENSITIVITY, *_REVERT, *_NAMED_PAGES, *_SPELLINGS, *_LEFTOVERS,
-         *_APPENDED, *_SCHEMA, *_OWN_CATEGORIES, *_OWN_RELATIONS)
+         *_APPENDED, *_SCHEMA, *_OWN_CATEGORIES, *_OWN_RELATIONS, *_CLASSED_RELATIONS)
 BY_ID = {case.id: case for case in CASES}
