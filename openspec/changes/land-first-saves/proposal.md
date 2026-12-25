@@ -10,6 +10,7 @@ A person who starts with an empty store meets refusals on ordinary first saves: 
 - A finished plan item takes any commitment and horizon, as a cancelled one already does.
 - A new row in a collection without value timelines may state the effective date that it holds in one of its fields.
 - Each active currency is a unit of its own quantity. Nothing converts between currencies.
+- The first page of an empty store records the reason that it stands alone when the caller gives one, so later edits do not ask again.
 - The texts that led to a refusal say what is needed: the shipped plan statuses, a link that leads to no existing page, an unknown unit, and whose task it is to report a refused save.
 
 ## Capabilities
@@ -19,8 +20,9 @@ A person who starts with an empty store meets refusals on ordinary first saves: 
 - `sensitivity-classification`: how a row declares its classes in a collection that lacks the field.
 - `planning`: the state a completed item needs.
 - `records`: an effective date that the row holds, and currencies as units.
+- `semantic-write-contract`: the first page records the reviewed-none decision that it carries.
 
 ## Impact
 
-- `automatic_collection`, `record_memory`, `planning`, the unit vocabulary pack, the tool descriptions and the notice of refused saves.
+- `relation_review`, `automatic_collection`, `record_memory`, `planning`, the unit vocabulary pack, the tool descriptions and the notice of refused saves.
 - No stored row, collection or plan item changes. A vault overlay that already names a currency code as a symbol must rename it.

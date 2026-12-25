@@ -5,4 +5,5 @@
 - [x] 1.3 Accept an effective date that the new row holds.
 - [x] 1.4 Add the active ISO 4217 currencies to the unit pack.
 - [x] 1.5 Correct the tool descriptions and refusal texts.
+- [x] 1.6 Record the reviewed-none decision that the first page carries.
 - [ ] 2.1 Run the scoped tests and the strict specification gate.

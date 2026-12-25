@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -348,6 +349,61 @@ def test_an_unlinked_reason_on_a_page_that_takes_no_link_review_is_ignored_and_t
     assert "'relation_review_fields': {'ignored': ['unlinked_reason']}" in str(previewed), previewed
     text = entity.read_text(encoding="utf-8")
     assert "Opens at nine" in text and "Sells seeds and bulbs." in text
+
+
+_NOT_RECORDED = "No link review applies to this page, so the unlinked reason was not recorded."
+
+
+@pytest.mark.parametrize("previewed", [False, True])
+def test_the_reason_of_the_first_note_is_recorded_and_carries_later_edits(build, vault, previewed) -> None:
+    shutil.rmtree(vault / "Knowledge Base" / "Notes", ignore_errors=True)
+    shutil.rmtree(vault / "Knowledge Base" / "Entities", ignore_errors=True)
+    first = {
+        "title": "Kiln schedule", "type": "insight", "unlinked_reason": "No existing pages yet.",
+        "content": "# Kiln schedule\n\n## Observations\n\n- [finding] Bisque firing takes nine hours\n",
+    }
+
+    async def scenario(client):
+        preview = await _call(client, "create_note", {**first, "preview": True}) if previewed else {}
+        bound = {"review": preview["review_token"]} if "review_token" in preview else {}
+        created = await _call(client, "create_note", {**first, **bound})
+        second = await _new_note(client, "Glaze recipe")
+        added = await _call(client, "add_observation", {
+            "note": "Kiln schedule", "category": "finding", "text": "Glaze firing takes twelve hours",
+        })
+        return preview, created, second, added
+
+    preview, created, second, added = _session(build(), scenario)
+
+    assert "'ignored'" not in str(preview), preview
+    assert "error" not in created and _NOT_RECORDED not in str(created), created
+    assert "error" not in second, second
+    assert "error" not in added, added
+    assert "Glaze firing takes twelve hours" in _vault_text(vault, "Kiln schedule")
+    reviews = (vault / "Knowledge Base" / "_Schema" / "relation-reviews").glob("*.json")
+    stored = {(record["kind"], record["reason"]) for record in map(json.loads, (p.read_text("utf-8") for p in reviews))}
+    assert ("reviewed_none", "No existing pages yet.") in stored, stored
+
+
+def test_a_first_note_without_a_reason_goes_stale_when_a_second_page_exists(build, vault) -> None:
+    shutil.rmtree(vault / "Knowledge Base" / "Notes", ignore_errors=True)
+    shutil.rmtree(vault / "Knowledge Base" / "Entities", ignore_errors=True)
+
+    async def scenario(client):
+        created = await _call(client, "create_note", {
+            "title": "Kiln schedule", "type": "insight",
+            "content": "# Kiln schedule\n\n## Observations\n\n- [finding] Bisque firing takes nine hours\n",
+        })
+        await _new_note(client, "Glaze recipe")
+        added = await _call(client, "add_observation", {
+            "note": "Kiln schedule", "category": "finding", "text": "Glaze firing takes twelve hours",
+        })
+        return created, added
+
+    created, added = _session(build(), scenario)
+
+    assert "error" not in created, created
+    assert added.get("error", {}).get("code") == "RELATION_DISPOSITION_STALE", added
 
 
 def test_a_stale_unit_id_is_refused_and_leaves_the_page_unchanged(build, vault) -> None:
