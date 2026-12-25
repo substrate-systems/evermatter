@@ -624,6 +624,68 @@ def test_a_review_folder_that_changes_during_the_identity_check_is_busy_and_not_
     assert (tmp_path / _PAGE_B).exists()
 
 
+def _commit_reviewed(root: Path, source: str, validation, **options):
+    return relation_review.commit_creation_draft(
+        root, path=_PAGE_B, source=source, draft_id=_ID_B, operation="create",
+        relation_disposition="reviewed_none", relation_review_hash=validation.draft_hash,
+        relation_review_reason="No honest typed relation yet", **options,
+    )
+
+
+@pytest.mark.parametrize("moment", ["the check", "the commit", "another file"])
+def test_a_fault_that_proves_no_holder_is_busy_and_the_retry_saves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    """Defect (25 Dec 2026): a review folder that moved, or another file of the save that existed, read as a taken identity."""
+    source, validation = _reviewed_validation(tmp_path)
+    reviews = relation_review.review_artifact_path(tmp_path, _ID_B).parent
+    reviews.mkdir(parents=True)
+    navigation = vault.PlannedWrite(tmp_path / "Knowledge Base/nav.md", "new\n", create_only=True)
+
+    def moved(*_args, **_kwargs):
+        if moment == "the commit":
+            reviews.rename(reviews.with_name("replaced"))
+            reviews.mkdir()
+        raise vault.PathGuardError("PATH_GUARD_CHANGED", "guarded directory changed")
+
+    with monkeypatch.context() as patched:
+        if moment == "the check":
+            patched.setattr(vault.DirectoryCensusGuard, "capture", moved)
+        elif moment == "the commit":
+            patched.setattr(vault, "batch_atomic_write", moved)
+        else:
+            navigation.path.write_text("earlier\n", encoding="utf-8")
+        with pytest.raises(OpError) as busy:
+            _commit_reviewed(tmp_path, source, validation, auxiliary_writes=(navigation,))
+
+    assert (busy.value.code, busy.value.details["committed"]) == ("MUTATION_BUSY", False)
+    assert not (tmp_path / _PAGE_B).exists()
+    navigation.path.unlink(missing_ok=True)
+    _commit_reviewed(tmp_path, source, validation, auxiliary_writes=(navigation,))
+    assert (tmp_path / _PAGE_B).exists()
+
+
+@pytest.mark.parametrize(
+    "held", [b"\xff", b"{", b"[]", b'{"a": 1, "a": 2}', b'{"schema_version": 99}', b" " * 20_000, None, "history"]
+)
+def test_an_unreadable_file_under_the_identity_still_holds_it(tmp_path: Path, held: bytes | str | None) -> None:
+    source, validation = _reviewed_validation(tmp_path)
+    artifact = relation_review.review_artifact_path(tmp_path, _ID_B)
+    if held == "history":
+        artifact = relation_review.lifecycle_prepared_path(tmp_path, _ID_B).with_name("another.json")
+    artifact.parent.mkdir(parents=True)
+    if held is None:
+        artifact.symlink_to(tmp_path / _PAGE_A)
+    else:
+        artifact.write_bytes(b"{}" if held == "history" else held)
+
+    with pytest.raises(relation_review.RelationReviewError) as taken:
+        _commit_reviewed(tmp_path, source, validation)
+
+    assert taken.value.code == "DRAFT_ID_IN_USE"
+    assert not (tmp_path / _PAGE_B).exists()
+
+
 def test_sync_conflict_duplicate_identity_fails_closed(tmp_path: Path) -> None:
     _write(tmp_path, _PAGE_A, _source(_ID_A))
     _write(

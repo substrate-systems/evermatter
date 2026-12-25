@@ -22,6 +22,7 @@ from . import (
     call_spans,
     lifecycle_statuses,
     memory_schema,
+    mutation_lock,
     relation_registry,
     semantic_contract,
     semantic_language_registry,
@@ -3172,6 +3173,18 @@ def _open_review_directory(
         os.close(descriptor)
 
 
+#: The faults that only a file found under a draft's identity can raise, here and in the lifecycle
+#: checks above: each proves that the identity is taken. A new fault stays out of this set, and so
+#: means "busy", unless it proves that too.
+_IDENTITY_HELD_FAULTS = frozenset({  # nosemgrep: ep-word-set -- closed fault codes that this module raises.
+    "RELATION_REVIEW_ALIAS", "RELATION_REVIEW_DIRECTORY_LIMIT", "RELATION_REVIEW_DUPLICATE_KEY",
+    "RELATION_REVIEW_FILENAME_MISMATCH", "RELATION_REVIEW_HISTORY_LIMIT",
+    "RELATION_REVIEW_INVALID_ENCODING", "RELATION_REVIEW_INVALID_JSON", "RELATION_REVIEW_INVALID_SCHEMA",
+    "RELATION_REVIEW_NONCANONICAL", "RELATION_REVIEW_TOO_LARGE", "RELATION_REVIEW_UNSAFE_FILE",
+    "RELATION_REVIEW_UNSUPPORTED_VERSION",
+})
+
+
 def _artifact_children_for(opened: _OpenReviewDirectory | None, identity: str) -> tuple[str, ...]:
     if opened is None:
         return ()
@@ -3882,18 +3895,30 @@ def _occupancy_refusal(
 
 
 def _identity_unproven(error: RelationReviewError) -> Exception:
-    """The refusal of a draft whose identity check failed.
+    """The refusal of a draft whose identity check failed: taken when the fault proves it, else busy.
 
-    A review folder that changed while it was read proves nothing about the identity, so the save is told to come
-    again: a queued save then stays queued. Every other fault names an artifact that holds the identity.
+    A folder that changed while it was read, a history that could not be read in time and a disk
+    error prove nothing about the identity, so the save is told to come again and a queued save
+    stays queued.
     """
-    if error.code == "RELATION_REVIEW_SWAPPED":
-        from . import mutation_lock
+    if error.code in _IDENTITY_HELD_FAULTS:
+        logger.warning("a draft's identity check failed with %s; the save is refused", error.code)
+        return RelationReviewError("DRAFT_ID_IN_USE", "draft identity is already reserved")
+    logger.warning("a draft's identity check ended with %s; the save may run again", error.code)
+    if error.code == "STALE_SEMANTIC_WRITE":
+        return mutation_lock.preparation_spent_busy()
+    return mutation_lock.planned_write_moved_busy()
 
-        logger.warning("the review folder changed during a draft's identity check; the save may run again")
-        return mutation_lock.planned_write_moved_busy()
-    logger.warning("a draft's identity check failed with %s; the save is refused", error.code)
-    return RelationReviewError("DRAFT_ID_IN_USE", "draft identity is already reserved")
+
+def _free_identity_guard(root: Path, identity: str) -> vault.DirectoryCensusGuard:
+    """The guard over an identity that no lifecycle history holds; it raises the refusal of any other."""
+    try:
+        _, _, guard = _inspect_lifecycle_identity(root, identity)
+    except RelationReviewError as error:
+        raise _identity_unproven(error) from error
+    if guard.exists:
+        raise RelationReviewError("DRAFT_ID_IN_USE", "draft identity is already reserved")
+    return guard
 
 
 def _attempt(
@@ -3925,16 +3950,7 @@ def _attempt(
         if error.code == "RELATION_REVIEW_DIRECTORY_UNSAFE":
             raise
         raise _identity_unproven(error) from error
-    lifecycle_guard: vault.DirectoryCensusGuard | None = None
-    if artifact is None:
-        try:
-            _, _, lifecycle_guard = _inspect_lifecycle_identity(root, identity)
-        except RelationReviewError as error:
-            raise _identity_unproven(error) from error
-        if lifecycle_guard.exists:
-            raise RelationReviewError(
-                "DRAFT_ID_IN_USE", "draft identity is already reserved"
-            )
+    lifecycle_guard = _free_identity_guard(root, identity) if artifact is None else None
     destination_exists = os.path.lexists(destination_path)
     if destination_exists:
         try:
@@ -5009,6 +5025,8 @@ def commit_prepared_creation_draft(
                     raise RelationReviewError(
                         "DRAFT_DESTINATION_OCCUPIED", "draft destination became occupied"
                     ) from error
+                if error.target != artifact_rel:
+                    raise mutation_lock.planned_write_moved_busy() from error
                 raise RelationReviewError(
                     "DRAFT_ID_IN_USE", "draft identity became reserved"
                 ) from error
@@ -5032,9 +5050,9 @@ def commit_prepared_creation_draft(
                     try:
                         attempt.lifecycle_guard.recheck(root)
                     except vault.PathGuardError as lifecycle_error:
-                        raise RelationReviewError(
-                            "DRAFT_ID_IN_USE", "draft identity became reserved"
-                        ) from lifecycle_error
+                        # Checked again, a history that appeared holds the identity; a folder that moved proves nothing.
+                        _free_identity_guard(root, identity)
+                        raise mutation_lock.planned_write_moved_busy() from lifecycle_error
                 if vault.any_guard_changed(root, closure_guards):
                     raise RelationReviewError(
                         "STALE_SEMANTIC_WRITE",

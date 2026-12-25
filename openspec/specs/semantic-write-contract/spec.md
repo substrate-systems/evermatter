@@ -1431,3 +1431,15 @@ The move SHALL behave the same in file mode and store mode.
 #### Scenario: One compiled type to another
 - **WHEN** an agent sets `type: insight` on a profile note
 - **THEN** the edit previews and commits as before
+
+### Requirement: Only a found holder makes a draft identity taken
+A creation draft SHALL be refused with `DRAFT_ID_IN_USE` only when a page or a review file under its identity was found, readable or not. A fault of that check that proves no holder, such as a folder that changed, a history that was not read in time or another file of the save that appeared, SHALL answer the retryable `MUTATION_BUSY` or name an unsafe review folder, and SHALL write nothing.
+
+#### Scenario: The review history could not be read in time
+- **WHEN** a person accepts a relation and the check of the draft's identity runs out of time
+- **THEN** the save answers `MUTATION_BUSY` with nothing committed
+- **AND** the same save succeeds when it is sent again
+
+#### Scenario: A damaged review file holds the identity
+- **WHEN** the review file under the draft's identity is not valid JSON
+- **THEN** the save is refused with `DRAFT_ID_IN_USE`

@@ -468,6 +468,37 @@ def test_creation_guards_an_unguarded_stored_auxiliary(stored, writer, projectio
     assert stored_body(stored, _PAGE_B) == source.encode("utf-8")
 
 
+def test_a_history_that_could_not_be_read_in_time_is_busy_and_not_a_taken_identity(stored, writer, monkeypatch):
+    """Defect (25 Dec 2026): the check of a draft's identity ran out of time, and the save ended as taken."""
+    from test_relation_review import _ID_B, _PAGE_B, _source
+
+    from evermatter import relation_review
+    from evermatter.cli_ops import OpError
+    from evermatter.collection_store import preview
+
+    source = _source(_ID_B)
+    with preview.preview_store(stored, writer.handle):
+        validation = relation_review.validate_creation_draft(
+            stored, path=_PAGE_B, source=source, draft_id=_ID_B, operation="create",
+        )
+
+        def commit():
+            relation_review.commit_creation_draft(
+                stored, path=_PAGE_B, source=source, draft_id=_ID_B, operation="create",
+                relation_disposition="reviewed_none", relation_review_hash=validation.draft_hash,
+                relation_review_reason="No matching relation in this draft",
+            )
+
+        with monkeypatch.context() as patched:
+            patched.setattr(relation_review, "_LIFECYCLE_CENSUS_SECONDS", 0)
+            with pytest.raises(OpError) as busy:
+                commit()
+        assert (busy.value.code, busy.value.details["committed"]) == ("MUTATION_BUSY", False)
+        assert not rows(stored, "SELECT 1 FROM store_pages WHERE path = ?", _PAGE_B)
+        commit()
+    assert stored_body(stored, _PAGE_B) == source.encode("utf-8")
+
+
 def test_a_file_mode_vault_refuses_a_snapshot_instead_of_reading_empty(vault):  # noqa: F811
     """A reader that takes a vault whose mode it cannot confirm for an empty store."""
     with pytest.raises(connection.CollectionStoreError, match=read.NOT_ACTIVE):
