@@ -842,7 +842,7 @@ def test_an_import_behind_a_link_counts_a_closed_file_as_gone(tmp_path: Path) ->
         return [row["path"] for row in rows], adoption_run.probe_staleness(vault, run)
 
     scanned = adoption_run.walk_inventory(vault, path="Way")[0]
-    run = {"inventory": scanned, "selection": {"paths": ["Way/open.md", "Way/shut.md"]}}
+    run = {"source_root": "Way", "inventory": scanned, "selection": {"paths": ["Way/open.md", "Way/shut.md"]}}
     assert steps() == (["Way/open.md", "Way/shut.md"], [])
     (vault / KB / "_access.yaml").write_text(LOOSE, encoding="utf-8")
     assert steps() == (["Way/open.md"], ["Way/shut.md"])

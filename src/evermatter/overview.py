@@ -266,6 +266,9 @@ def _file_kept_by_rules(root: Path, rel: str, include_hidden: bool) -> bool:
 
 def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, omission_visibility, path_concealed):
     """Prune one directory at a time using the same rules for counts and root presence."""
+    # The walk follows no link but its own start, so only there a path can lie elsewhere than it is spelled.
+    lies = scan.resolve()
+    linked = lies != root.resolve() / rel and lies.is_relative_to(root.resolve())
     for dirpath, dirnames, filenames, stored_entries, source in _walk(root, scan):
         dirnames.sort()
         filenames.sort()
@@ -276,11 +279,17 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, 
         # `_access.yaml` entries are keyed from the vault root, not the scanned
         # subtree.
         root_rp = f"{rel}/{rp}" if rel and rp else (rel or rp)
+        closed = {
+            name for name in (*dirnames, *filenames)
+            if access.refuse_if_excluded(root, (lies / rp / name).relative_to(root.resolve()).as_posix())
+        } if linked else set()
 
         unsafe_name = False
         excluded_files = 0
         kept: list[str] = []
         for d in dirnames:
+            if d in closed:
+                continue
             child_rel = f"{root_rp}/{d}" if root_rp else d
             if _skips_directory(d, include_hidden) and d != GOVERNANCE_DIRNAME:
                 # The contents of a skipped folder do not establish that the caller may see it.
@@ -306,7 +315,7 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, 
         pruned = excluded_files
         for fn in filenames:
             child_rel = f"{root_rp}/{fn}" if root_rp else fn
-            if release_keep is not None and access.refuse_if_excluded(root, child_rel):
+            if fn in closed or (release_keep is not None and access.refuse_if_excluded(root, child_rel)):
                 pruned += 1
                 continue
             if not _file_kept_by_rules(root, child_rel, include_hidden):

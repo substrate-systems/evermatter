@@ -116,10 +116,14 @@ def test_a_list_answers_for_a_page_closed_later_as_for_one_that_is_gone(tmp_path
 
 
 def test_a_scan_names_no_closed_folder_that_it_skips(tmp_path: Path) -> None:
-    """The scan names each hidden folder that it does not enter."""
-    vaults = _twins(tmp_path, "excluded:\n  - Loose/.attic\n", {"Loose/.attic/draft.md": SECRET}, _open() | {"Loose/.shed/x.md": "Open."})
+    """The scan names each hidden folder that it does not enter, and each empty file. `Way` is a link to the folder."""
+    closed = {"Loose/.attic/draft.md": SECRET, "Loose/empty.md": ""}
+    vaults = _twins(tmp_path, "excluded:\n  - Loose/.attic\n  - Loose/empty.md\n", closed, _open() | {"Loose/.shed/x.md": "Open.", "Loose/open.md": "Open."})
     shutil.rmtree(vaults[1] / "Loose/.attic")
-    calls = [*(("browse_memory", {"path": path}) for path in ("", "Loose")), ("adopt_vault", {"mode": "scan-only", "path": "Loose"})]
+    for vault in vaults:
+        (vault / "Way").symlink_to(vault / "Loose", target_is_directory=True)
+    calls = [*(("browse_memory", {"path": path}) for path in ("", "Loose", "Way")),
+             *(("adopt_vault", {"mode": "scan-only", "path": path}) for path in ("Loose", "Way"))]
     assert not (faults := _told(vaults, calls)), "\n\n".join(faults)
     assert ".shed" in json.dumps(_owner(vaults[0], *calls[0]))
 
