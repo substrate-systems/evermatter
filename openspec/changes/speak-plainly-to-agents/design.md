@@ -83,7 +83,7 @@ Recall never says that the person has none of something.
 |---|---|
 | The request deadline was reached, or a block reports `budget` or a deadline as missing | "Memory ran out of time, so part of it was not searched." |
 | A block is `unavailable` | "Part of memory could not be read this time (<plain names of the blocks: the Records list, recorded positions, topic profiles, the leads for this message>)." |
-| `index_stale` or a stale map | "Recent changes may not be searchable yet." |
+| `index_stale` or a stale map | "Recent changes may be missing, or shown as they were before." |
 | Collections appear among this turn's items (`skills.turn_items` or turn-slice items of kind collection) | "Records were not searched. <Names> may hold rows for this; read them with query_records before relying on this answer." |
 | Any other cause in this table fired, and the packet lists collections but none among the turn's items | "Recall never reads Records rows, and this recall was incomplete: check query_records before saying what the person has, bought or planned." |
 | The collections block is unavailable | "The list of Records collections could not be loaded; query_records lists them." |

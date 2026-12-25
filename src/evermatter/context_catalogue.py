@@ -1021,13 +1021,14 @@ class ContextCatalogue:
             elif not plan.decide_named():
                 return {"generation": token[1], "changed": False, "folded": 0, "owed": True}
             foreground_priority.check_cancelled()
+            log_entry = working_set_index.log_entry_at(self.vault_root, freshness_stamp)
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 if sidecar_store.read_meta_token(conn) != token:
                     # Another writer committed while this fold read the vault: its rows are newer than the ones read here.
                     conn.rollback()
                     continue
-                moved = plan.commit(conn, freshness_stamp=freshness_stamp)
+                moved = plan.commit(conn, freshness_stamp=freshness_stamp, log_entry=log_entry)
                 generation = (
                     sidecar_store.bump_meta(conn, "generation") if moved else sidecar_store.read_meta_token(conn)[1]
                 )
@@ -1156,6 +1157,8 @@ class _Fold:
         index = working_set_index.WorkingSetIndex(vault_root)
         anchor_rows: Iterable[tuple[str, str, str]] | None
         if self.only is None:
+            #: The projects that the mirrored anchors are of. Read before them, so that it is never newer than they are.
+            self.project_registry_hash = index.project_registry_hash()
             self.activation_token = index.token()
             anchors = index.anchors()
             # A page anchor's id is its page; plan and project anchors have no page of their own.
@@ -1628,7 +1631,7 @@ class _Fold:
 
     # -- committing --------------------------------------------------------- #
 
-    def commit(self, conn: sqlite3.Connection, *, freshness_stamp: str | None) -> bool:
+    def commit(self, conn: sqlite3.Connection, *, freshness_stamp: str | None, log_entry: str) -> bool:
         """Apply the fold inside the caller's write transaction. True when any row changed."""
         moved = False
         digests = {
@@ -1656,7 +1659,7 @@ class _Fold:
         if self.only is not None:
             # The state the meta records is the last full or delta fold's: a named fold judged a few rows of it.
             return moved
-        for key, value in self._meta_updates(freshness_stamp).items():
+        for key, value in self._meta_updates(freshness_stamp, log_entry).items():
             conn.execute("INSERT OR REPLACE INTO catalogue_meta (key, value) VALUES (?, ?)", (key, value))
         return moved
 
@@ -1683,12 +1686,13 @@ class _Fold:
         conn.executemany("INSERT INTO membership_edges (entry_id, target_path) VALUES (?, ?)", inserted)
         return True
 
-    def _meta_updates(self, freshness_stamp: str | None) -> dict[str, str]:
+    def _meta_updates(self, freshness_stamp: str | None, log_entry: str) -> dict[str, str]:
         updates = {
             "built": _built_basis(),
             "conventions_hash": self.registry.conventions_hash,
             "status_dependency": json.dumps(list(self.basis.dependency)),
             "activation_token": json.dumps(list(self.activation_token)),
+            "project_registry_hash": self.project_registry_hash,
             "graph_state": self.edge_state,
             "graph_token": self.graph_token,
         }
@@ -1696,7 +1700,7 @@ class _Fold:
             updates["entry_tags_filled"] = "1"
         # A build that met a graph without its edges leaves the stamp out, so the next reader pulls them.
         if freshness_stamp is not None and (not self.full or self.edge_state == EDGES_AVAILABLE):
-            updates["freshness_key"] = freshness_stamp
+            updates |= {"freshness_key": freshness_stamp, "freshness_entry": log_entry}
         return updates
 
 
@@ -1738,6 +1742,13 @@ def pages_behind(vault_root: Path, held: Mapping[str, str]) -> dict[str, bool]:
         elif not _same_page(page, now[path]):
             behind[path] = bool(now[path])
     return behind
+
+
+def pages_gone(vault_root: Path, paths: Collection[str]) -> frozenset[str]:
+    """Those of these pages that the vault has no more."""
+    # No page has this signature, so each one is behind, and says whether it is there.
+    behind = pages_behind(vault_root, dict.fromkeys(paths, "unread")) if paths else {}
+    return frozenset(path for path, there in behind.items() if not there)
 
 
 def _built_basis() -> str:
@@ -2149,6 +2160,7 @@ def ensure_unlisted(
             return WARMING, None, False
         with _inline_lock(root.absolute()):
             if not catalogue.built():
+                # With no state recorded, the next recall would call these new rows older than the vault.
                 result = catalogue.rebuild(freshness_stamp=freshness_stamp or None)
                 if result.get("unavailable"):
                     return UNAVAILABLE, None, False
