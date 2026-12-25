@@ -614,6 +614,21 @@ When a kept write misses its bound, the service SHALL hold the arguments in the 
 - **WHEN** the held save had files
 - **THEN** the reply says that the files are not held and must be sent again
 
+### Requirement: A kept save whose content stands leaves the notice
+
+After a start the service SHALL supersede an open kept row with a definite refusal when the vault holds exactly what the row would save: the same value in every field of its row, or a current statement of its page with the same text and the same tags and dates. It SHALL read as the login that sent the save and write nothing to the vault. Any other row SHALL stay open.
+
+#### Scenario: The correction landed under an earlier release
+
+- **WHEN** a row save was refused for its unit, the same row landed with the number under a longer field name, and the kept row stayed open
+- **AND** the service starts with this release
+- **THEN** the kept row leaves `unsettled_writes` and the notice, and keeps its input
+
+#### Scenario: Another value stands there
+
+- **WHEN** a kept row save sets a field to one value and the stored row holds another value in that field
+- **THEN** the kept row stays open
+
 ### Requirement: An unknown outcome is checked, then kept for the owner
 
 `MUTATION_OUTCOME_UNKNOWN` SHALL first take the target check of the operation's effect kind. A match SHALL settle the row as applied and keep its arguments. A create whose target is missing within the sweep window SHALL be `failed` with `committed: false`. Every other case SHALL be a `failed` row marked outcome unknown, with its arguments, that no redeem runs. Its reply SHALL lead with "Not confirmed:" and name the title.

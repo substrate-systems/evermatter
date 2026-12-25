@@ -635,6 +635,21 @@ The claim store is rebuildable state: an export or a move of the vault does not 
 
 `custody`, `effect`, `target` and `guard` live on operation entries, as data. The JSON-text reading takes its id key from the collection profile's `item_id_property`. Row states, effect kinds, guard readings (`item_ref`, `content_hash`, `as_sent`, `checked`), refusal codes, argument forms and redeem phases are closed protocol values that the intake schema fixes. Coercion reads the declared field type from the collection schema. The change adds no word list, regex or keyed dict of vocabulary to code.
 
+### 21. A kept row leaves the notice when its content stands
+
+Decision 15 compares a refused save with a later one at the moment when the later one lands. A row whose correction landed before that rule existed stays open for good, and so does one whose settlement was missed. Each answer about saves then names it as failed, although the vault holds every word of it.
+
+After each start, once the service is warm, one background pass reads the open `kept` rows that hold their input and a definite refusal, and asks the vault instead of the later call. A row is superseded only when the vault holds exactly what the row would save:
+
+- **A row save.** The row of its key exists. Every field that the kept save sets has the same value there, as the collection's schema reads both, or the same number under a longer name as in decision 15. Every field that it removes is absent.
+- **A fact, or the replacement of one.** A current statement of that page has the same text, and everything that stood beside it, such as tags and dates, has the same value. The category and the kind do not count. For a replacement, the replaced statement is no longer current either.
+
+Another value proves nothing here, because it can be older than the refused save. This is stricter than decision 15, where the later call shows that somebody corrected the value. A text of the row's body, an edit of a page's text, a save of a file, a save with an unknown outcome and a row whose target cannot be read stay open.
+
+If the same content stood there before the refused save, the save would have changed nothing, so closing the row loses nothing.
+
+The pass reads as the login that sent the save, so it finds only what that login may read. It writes nothing to the vault. The row ends as any superseded row: it keeps its input, stays redeemable, and leaves `unsettled_writes` and the notice. The kept caps bound the number of rows, each read has the bound of a kept write's settlement, and a row that could not be read is asked again at the next start. No new column and no mark is needed.
+
 ## Load target, latency budgets and measurement gate
 
 The product's load target is 20,000 pages (`make-vault-store-canonical`, restated in `adopt-root-vault-layout/design.md:285`). The budgets come from `src/exomem/request_latency_contract.json`:

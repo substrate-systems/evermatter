@@ -151,6 +151,11 @@ Write `tests/test_write_no_loss.py` on the drainer fixtures of `tests/test_write
 - [ ] 8b.4 Resolve a held reference in the read, the redeem, the dismissal and `evermatter intake list`, for its own caller scope only.
 - [ ] 8b.5 Prove it through a real MCP client on a generated vault: send saves that land and saves refused for schema, vocabulary and destination while another process holds the intake; kill the service after the replies and start it. Every input whose reply said kept or held is there whole, every landed save exists once, and no landed save is listed as failed.
 
+## 8c. A kept row leaves the notice when its content stands (decision 21)
+
+- [ ] 8c.1 Read the open kept rows once after a start and supersede each whose content stands. Tests: a field with the same value, a measured number under a longer name, another value, a removed field that is still there, a row with a body text, a fact with the same text and another label, with another tag, on another page, a replaced statement that is still current, a page edit, a row with a file, an unknown outcome, a login that may not read the page, a store without the late columns, and no vault write in any of them.
+- [ ] 8c.2 Prove it on a copy of a memory that an earlier release wrote with refused and then corrected saves: the four kinds of rows close, a second start changes nothing, and a question about earlier saves no longer names them.
+
 ## 9. Measurement gate
 
 Every step runs on a generated vault of 20,000 pages with the drainer active.
