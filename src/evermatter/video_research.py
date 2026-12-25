@@ -365,6 +365,8 @@ class Ranking:
     too_common: list[str]
     #: The videos whose words were not looked through, because the time ended.
     left: list[str] = field(default_factory=list)
+    #: Words of a script without spaces that were not found as written. That does not show that nobody said them.
+    unsure: list[str] = field(default_factory=list)
 
 
 def cut(video: str, lines: str, asked: Sequence[str]) -> list[Passage]:
@@ -450,9 +452,10 @@ def rank(texts: Mapping[str, str], topic: str, until: float = math.inf) -> Ranki
             if len(chosen) < MAX_PASSAGES and len(beside) < allowed and all(
                     abs(other.start - passage.start) >= PASSAGE_SECONDS for other in beside):
                 chosen.append(passage)
-    # Where a script has no spaces, a word can be there in a form that this search does not see, so the reply claims nothing.
-    unsaid = [word for word in asked if not holding[word] and not text_scripts.contains_scriptio_continua(word)]
-    return Ranking(chosen, unsaid, common, left)
+    # Where a script has no spaces, one run can be several words, and each of them can be there apart from the others.
+    unheld = [word for word in asked if not holding[word]]
+    unsure = [word for word in unheld if text_scripts.contains_scriptio_continua(word)]
+    return Ranking(chosen, [word for word in unheld if word not in unsure], common, left, unsure)
 
 
 # --- the call ---------------------------------------------------------------------------------------------------------
@@ -875,6 +878,9 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
         summary = f"None of the {len(videos)} videos found could be read now, so this says nothing about what they hold."
     elif ranking.passages:
         summary = f"Read {count} video{plural} and found {len(ranking.passages)} passages. Nothing was saved, and it cost nothing."
+    elif ranking.unsure:
+        summary = (f"Read {count} video{plural} and matched no passage. The topic is written without spaces, so this does not show that "
+                   "nobody spoke of it. Nothing was saved, and it cost nothing.")
     elif ranking.too_common:
         said = ", ".join(f'"{word}"' for word in ranking.too_common)
         summary = (f"Most passages of the {count} videos read hold {said}, and none holds another word of the topic, so none was "
@@ -895,6 +901,8 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
         reply["not_read"] = unread
     if count and ranking.not_said:
         reply["words_not_said"] = ranking.not_said
+    if ranking.unsure:
+        reply["words_not_matched_as_written"] = ranking.unsure
     if ranking.too_common:
         reply["words_too_common"] = ranking.too_common
     causes = Counter(failure.cause for failure in reading.failed.values())
@@ -912,7 +920,8 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
             _NEXT[causes.most_common(1)[0][0]] if causes else
             "try again later, or look for other videos" if withheld else "look for other videos")
     elif not ranking.passages:
-        reply["next_step"] = "try another word that the maker would say for it"
+        reply["next_step"] = ("write the topic again with a space between its words" if ranking.unsure else
+                              "try another word that the maker would say for it")
     if ranking.passages:
         reply["captions"] = _CAPTION_NOTE
         reply["next_step"] = "; ".join(

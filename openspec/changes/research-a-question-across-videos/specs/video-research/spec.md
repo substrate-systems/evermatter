@@ -142,7 +142,7 @@ With `read=true`, `find_videos` SHALL read the captions of a bounded number of c
 
 ### Requirement: Passages Are Matched By The Topic's Words
 
-A passage that holds any word of the topic SHALL count, and rarer words SHALL weigh more. Once four videos are read, a word that most of their passages hold SHALL NOT make a passage count, unless every word of the topic is that common. The reply SHALL say that the order is a word match, and SHALL name the words that no video held and the words that were too common. No list of common words SHALL live in code.
+A passage that holds any word of the topic SHALL count, and rarer words SHALL weigh more. Once four videos are read, a word that most of their passages hold SHALL NOT make a passage count, unless every word of the topic is that common. The reply SHALL say that the order is a word match, and SHALL name the words that no video held and the words that were too common, except as the next requirement says. No list of common words SHALL live in code.
 
 #### Scenario: The maker uses another word
 
@@ -154,6 +154,15 @@ A passage that holds any word of the topic SHALL count, and rarer words SHALL we
 - **WHEN** the topic holds "of", and nearly every passage of the videos read holds it too
 - **THEN** a passage that holds only "of" does not count
 - **AND** when nobody said the other word of the topic, the reply gives no passage and says that the videos do hold "of"
+
+### Requirement: A Script Without Spaces Is Not Called Silent
+
+In a script without spaces, a word of the topic SHALL be looked for inside the text. One that was not found as written SHALL be named apart, never as a word that was not said.
+
+#### Scenario: A topic written without spaces
+
+- **WHEN** the topic is one run of a script without spaces, and the videos hold its words apart from each other
+- **THEN** the reply says that this does not show that nobody spoke of it, and asks for the topic with a space between its words
 
 ### Requirement: The Owner's Override Turns The Search Off
 

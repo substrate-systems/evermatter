@@ -556,6 +556,21 @@ def test_words_that_were_not_said_are_named_and_words_without_spaces_are_found()
     assert set(unspaced.passages[0].held) == {"显卡", "价格"} and unspaced.not_said == []
 
 
+@pytest.mark.parametrize("topic", ["显卡价格", "of 显卡价格"])
+@pytest.mark.parametrize("videos", [1, 5])
+def test_a_topic_without_spaces_that_was_not_matched_is_no_word_that_nobody_said(vault, site, topic, videos):
+    """Every video spoke of graphics card prices, and the reply said that none held a word of the topic."""
+    site.lists(*range(1, videos + 1))
+    site.videos = {_id(n): _speech((0, "今年显卡的价格会下降")) for n in range(1, videos + 1)}
+
+    whole = _find(vault, topic=topic, read=True)
+    spaced = _find(vault, topic="显卡 价格", read=True)
+
+    assert whole["passages"] == [] and whole["words_not_matched_as_written"] == ["显卡价格"]
+    assert "does not show that nobody" in whole["user_summary"] and "space between" in whole["next_step"]
+    assert "显卡价格" not in whole.get("words_not_said", []) and spaced["passages"]
+
+
 def test_a_long_passage_keeps_the_word_that_it_was_chosen_for(vault, site):
     site.lists(1)
     site.videos = {_id(1): _speech((0, "so " * 600 + "the pegs held"))}
