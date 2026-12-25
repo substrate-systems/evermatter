@@ -416,10 +416,11 @@ def _bounded(text: str, limit: int) -> tuple[str, bool]:
 
 
 def _no_visible_attachment(vault_root: Path, entry: str) -> bool:
-    """Whether `entry` is the path of a file other than a page, and the bound caller sees no such file.
+    """Whether `entry` is the path of a file other than a page, and the bound caller sees no such file or archived original.
 
     The release gate drops the path of a hidden file and keeps that of a file that is gone, so both are left out here.
     """
+    from . import originals
     from .governance import egress
     from .kbdir import managed_join
     from .vault_store import read as store_read
@@ -428,7 +429,8 @@ def _no_visible_attachment(vault_root: Path, entry: str) -> bool:
     if "/" not in path or "://" in path or PurePosixPath(path).suffix.lower() in ("", ".md"):
         return False
     return not any(
-        store_read.holds_file(vault_root, place) and not egress.write_target_withheld(vault_root, place)
+        (store_read.holds_file(vault_root, place) or originals.available(vault_root, place))
+        and not egress.write_target_withheld(vault_root, place)
         for place in (path, managed_join(path))
     )
 
