@@ -1112,7 +1112,7 @@ A later save SHALL supersede a kept row only when it is the same command on the 
 
 ### Requirement: A corrected value still says what was refused
 
-A kept row SHALL record the arguments that its refusals name, not read from the message. A corrected text SHALL hold each non-empty line of the kept one in the same words, without its list marker, label, relation name, link brackets, emphasis and capitals. A corrected list or object SHALL NOT have fewer entries, and at most one MAY differ. An `as_of` or a `kind` MAY be left out only as its refusal advises: the date stands in the text beside the kept words, or the kind does not exist.
+A kept row SHALL record the arguments that its refusals name, not read from the message. A corrected text SHALL hold each non-empty line of the kept one in the same words, without its list marker, label, refused relation name, link brackets, emphasis and capitals. A corrected list or object SHALL NOT have fewer entries, and at most one MAY differ. An `as_of` or a `kind` MAY be left out only as its refusal advises: the date stands in the text beside the kept words, or the kind does not exist.
 
 #### Scenario: A corrected status supersedes the kept edit
 
@@ -1142,6 +1142,7 @@ A kept row SHALL record the arguments that its refusals name, not read from the 
 - **AND** the same text with that relation name, link or label corrected lands under the same title
 - **THEN** the kept row is superseded
 - **AND** the same correction with another word, name or number in one line leaves the kept row listed
+- **AND** another relation name leaves a row listed whose refusal was about a label
 
 #### Scenario: A date moves into the text
 

@@ -157,6 +157,11 @@ def test_a_text_with_its_refused_markup_corrected_closes_and_a_reworded_line_doe
     assert not client.lists(code, "create_note", note("Gate", *refused), note("Gate", *corrected))
     reworded = corrected_fact.replace("oak", "elm")
     assert client.lists(code, "create_note", note("Shed", *refused), note("Shed", reworded, corrected_link))
+    if link == corrected_link:
+        # The refusal was about the label or the missing unit, so the link has to say what it said.
+        barn = note("Barn", *corrected)
+        renamed = {**barn, "content": barn["content"].replace("- supports", "- refines")}
+        assert client.lists(code, "create_note", note("Barn", *refused), renamed)
 
 
 def test_the_same_change_in_another_place_leaves_the_refused_one_listed(client: _Client) -> None:

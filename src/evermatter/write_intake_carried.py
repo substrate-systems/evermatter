@@ -86,7 +86,7 @@ def _holds(kept: Mapping[Key, Any], landed: Mapping[Key, Any], refused: frozense
     # A refusal of a whole object is about one entry of it, as for a value that is read whole (`_one_part_corrected`).
     whole = Counter(key[0] for key in other if isinstance(key, tuple) and key[0] in refused)
     return all(count == 1 for count in whole.values()) and all(
-        _was_refused(key, refused) and _corrected(key, kept[key], landed.get(key)) for key in other)
+        _was_refused(key, refused) and _corrected(key, kept[key], landed.get(key), refused) for key in other)
 
 
 def _was_refused(key: Key, refused: frozenset[str]) -> bool:
@@ -99,10 +99,10 @@ def _was_refused(key: Key, refused: frozenset[str]) -> bool:
     return bag in refused or any(f".{each}".endswith(f".{bag}.{name}") for each in refused)
 
 
-def _corrected(key: Key, kept: Any, landed: Any) -> bool:
+def _corrected(key: Key, kept: Any, landed: Any, refused: frozenset[str]) -> bool:
     """Whether `landed` can be the correction of the refused value `kept`: of a value with parts, the other parts stand."""
     if key in TEXTS | _SENTENCES or isinstance(kept, str) and "\n" in kept.strip():
-        return isinstance(kept, str) and isinstance(landed, str) and _repaired(kept, landed)
+        return isinstance(kept, str) and isinstance(landed, str) and _repaired(kept, landed, "relations" in refused)
     if isinstance(kept, list | Mapping):
         return isinstance(landed, type(kept)) and _one_part_corrected(_parts(kept), _parts(landed))
     # An unsupported kind is in no save, and a statement without a kind is a plain observation.
@@ -119,15 +119,17 @@ def _one_part_corrected(kept: Counter[str], landed: Counter[str]) -> bool:
     return landed.total() >= kept.total() and (kept - landed).total() <= 1
 
 
-def _repaired(kept: str, landed: str) -> bool:
+def _repaired(kept: str, landed: str, about_a_relation: bool) -> bool:
     """Whether every line of the refused text stands in the `landed` one, in the same words.
 
-    Only the name of a relation may be another one, so the lines that no whole line matches are compared without it.
+    The name of a relation may be another one only where the refusal was about a relation: then the lines that no whole
+    line matches are compared without it.
     """
     asked, made = _lines(kept), _lines(landed)
     lost = _unmatched(asked, made)
-    return bool(asked) and not (
-        lost and Counter(map(_unnamed, lost)) - Counter(map(_unnamed, _unmatched(made, asked))))
+    if lost and about_a_relation:
+        lost = list((Counter(map(_unnamed, lost)) - Counter(map(_unnamed, _unmatched(made, asked)))).elements())
+    return bool(asked) and not lost
 
 
 def _unmatched(lines: list[str], others: list[str]) -> list[str]:

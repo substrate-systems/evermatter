@@ -38,9 +38,11 @@ def arguments(error: BaseException, tool: str | None = None) -> frozenset[str]:
             for part in (details, *(issues if isinstance(issues, (list, tuple)) else ())):
                 if isinstance(part, Mapping):
                     names.update(_texts([part.get("field")]))
-        if getattr(each, "validation_findings", None):
-            # The semantic contract judges the page as it would stand, so its findings are about the text.
+        if findings := getattr(each, "validation_findings", None):
+            # The semantic contract judges the page as it would stand, so its findings are about the text, and one that
+            # a rule for relations made is about a relation in it.
             names |= TEXTS
+            names.update(finding.resolved_rule[0] for finding in findings if finding.resolved_rule[:1] == ("relations",))
         # Some writers raise a plain error whose text begins with its code, and the reply reads the code there too.
         names |= of_code(getattr(each, "code", None) or cli_ops.leaf_contract_code(each))
         spelled = _texts(getattr(each, "refused_fields", None))
