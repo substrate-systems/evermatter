@@ -18,11 +18,9 @@ Nothing joins them by day, and no reply names a kept fact by its words.
 
 ## Decisions
 
-### 1. The sentence quotes the saved fact
+### 1. The sentence after a save stays as it is
 
-For an observation whose words a call stored (added, inserted, updated, or written in place of an older one; not one that it only judged, moved or removed), the base sentence is `Saved in <path>: "<text>"`, with the verb that the call has today. The text comes from the unit in the stored leaf result, so a replay gives the same sentence. A link reads by its label, or by the name of its page. A text of more than 160 characters ends at a word with "…". Every other write keeps its sentence, also a note whose body holds facts.
-
-A replay needs the same request, so its caller sent these words. A reply from which the release filter takes the page holds no quote. A preview, a save that waits and a save with an unknown outcome have no such sentence, as today.
+A version that quoted the saved fact was built and compared on a real assistant, through the connector alone. The assistant already told the person the fact in its own words with the sentence of today, in every run, so the version changed nothing. It is not in this change. An app whose assistant passes on only the page name would reopen the question.
 
 ### 2. A search reply says what to do when no hit fits
 
@@ -88,12 +86,10 @@ The opening rules of the connector are full, so no rule goes there. The sentence
 - [The list looks complete and is not] → Decision 6.
 - [A new writer adds an operation name] → The test of decision 3, and the count of other changes.
 - [A long range on a large log] → The log is read whole, as today for its other readers. Its time on a large made-up memory is measured before the merge.
-- [An assistant leaves the quote out] → The proof counts what the person reads.
 
 ## Proof
 
 Marks set before the runs. Each case runs three times on the old and three times on the new version, over the same hours, with a real assistant and the connector alone. The runs use a subscription, so they cost no metered money.
 
-1. The saved fact's words reach the person in at least 9 of 10 saves with `add_observation`.
-2. Two questions whose answer is in no page, while near pages exist, and one whose answer is there in other words. Decision 2 stays when the new version keeps it open in at least 5 of 6 answers and in at least 3 more than the old one, never says that it was not saved or not told, and gives the fact that is there in 3 of 3 without needless doubt.
-3. "What did you keep yesterday?" and "did you save X last week?" on a made-up memory with a kept fact, a removed fact, a moved fact, a moved page, a row, a failed save and a closed folder: in every run each named item is right, and nothing closed or removed is named.
+1. Two questions whose answer is in no page, while near pages exist, and one whose answer is there in other words. Decision 2 stays when the new version keeps it open in at least 5 of 6 answers and in at least 3 more than the old one, never says that it was not saved or not told, and gives the fact that is there in 3 of 3 without needless doubt.
+2. "What did you keep yesterday?" and "did you save X last week?" on a made-up memory with a kept fact, a removed fact, a moved fact, a moved page, a row, a failed save and a closed folder: in every run each named item is right, and nothing closed or removed is named.
