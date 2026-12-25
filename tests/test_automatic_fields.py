@@ -139,6 +139,57 @@ def test_a_label_on_a_collection_without_the_field_is_kept_by_the_retry_that_the
     assert {row["title"]: row.get("sensitivity") for row in rows(vault)} == {"first": None, "second": ["health"]}
 
 
+@pytest.mark.parametrize("resumed", [False, True], ids=["with its row", "from the held row"])
+def test_a_label_written_as_one_string_is_kept_as_a_class_in_an_added_field(build, vault, resumed):
+    """Defect: the string declared a text field, so the row carried no class."""
+    row = {"item": {"title": "second", "sensitivity": "Health"}}
+    refusal, = add_record(build, row)
+    retry = refusal["error"]["retry"]["arguments"]
+    kept, = add_record(build, {**({} if resumed else row), **retry, **({"item": {}} if resumed else {})})
+    # A repeat of the call, whose field is declared by now, stores the same class.
+    third, = add_record(build, {"item": {"title": "third", "sensitivity": "health"},
+                                 "options": {"new_fields": ["sensitivity"]}})
+
+    assert kept["sensitivity"]["classes"] == third["sensitivity"]["classes"] == ["health"]
+    assert {row["title"]: row.get("sensitivity") for row in rows(vault)} == {
+        "first": None, "second": ["health"], "third": ["health"]}
+
+
+def test_a_new_label_that_the_registry_does_not_hold_adds_no_field(file_vault):
+    file_create(file_vault, "Ledger")
+
+    with pytest.raises(OpError) as refused:
+        append(file_vault, item={"title": "second", "sensitivity": "passport-ish"}, new_fields=["sensitivity"])
+
+    assert refused.value.details["field"] == "sensitivity" and "health" in refused.value.message
+    assert "sensitivity" not in declared(file_vault) and rows(file_vault) == []
+
+
+def test_an_effective_time_that_the_row_does_not_hold_adds_no_field_on_a_file_vault(file_vault):
+    """Defect: the row was refused, but the collection had the new field by then."""
+    file_create(file_vault, "Ledger")
+    row = {"title": "second", "checked_on": "2026-03-01"}
+
+    with pytest.raises(OpError) as refused:
+        append(file_vault, item=row, new_fields=["checked_on"], effective_at="2026-03-02")
+    assert refused.value.code == "TIMELINE_UNAVAILABLE"
+    assert "checked_on" not in declared(file_vault) and rows(file_vault) == []
+
+    receipt = append(file_vault, item=row, new_fields=["checked_on"], effective_at="2026-03-01")
+    assert receipt["added_fields"] == {"checked_on": "date"}
+    assert [row["checked_on"] for row in rows(file_vault)] == ["2026-03-01"]
+
+
+def test_a_collections_own_text_column_named_sensitivity_keeps_its_text(file_vault):
+    text = records_manifest("Ledger").replace("    f1: {type: string}\n", "    sensitivity: {type: string}\n")
+    commands.op_record_memory(file_vault, "create", manifest_path=manifest_path().replace("Work", "Ledger"),
+                              manifest_text=text, why=WHY)
+
+    append(file_vault, item={"title": "film", "sensitivity": "ISO 400"})
+
+    assert [row["sensitivity"] for row in rows(file_vault)] == ["ISO 400"]
+
+
 def test_an_undeclared_field_is_refused_with_the_call_that_adds_it_under_silent_capture(build, vault):
     refusal, = add_record(build, {})
     retry = refusal["error"]["retry"]["arguments"]

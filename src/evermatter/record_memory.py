@@ -26,6 +26,7 @@ from . import (
     record_page,
     records,
     request_budget,
+    sensitivity_classes,
     structured_collections,
     vault,
     writer_lease,
@@ -787,6 +788,9 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
     item, body = values["item"], values["body"]
     if not isinstance(item, Mapping):
         raise CollectionError("INVALID_ITEM", "item must be an object")
+    if sensitivity_classes.is_lone(item):
+        # This call declares the label's field, so the row and a resend of it both carry the list that it stores.
+        item = sensitivity_classes.listed(item)
     append = {"item": item, "why": values["why"], "body": body, "hold": values["hold"],
               "effective_at": values["effective_at"]}
     request_id = writer_lease.active_mutation_request_id()
@@ -887,14 +891,20 @@ def _as_row_call(
     """`values` as a row's call hands them to the writer, with the line of each conversion.
 
     The `item` (append) or `changes` (update) has each measured value converted under the manifest that `manifest_of`
-    reads, only when it carries one (`_converted`). The facade's row call and every check of that row before it runs
+    reads, and one class written as a string in the row's own list of classes becomes a list of one; the manifest is
+    read only when the row carries either. The facade's row call and every check of that row before it runs
     take their values from here, so they judge the same values. A value that cannot be converted raises that call's
     refusal.
     """
     carried_key = "item" if action == "append" else "changes" if action == "update" else None
-    if carried_key is None or not measurement_units.any_measured(values.get(carried_key)):
+    carried = values.get(carried_key) if carried_key else None
+    lone = sensitivity_classes.is_lone(carried)
+    if not measurement_units.any_measured(carried) and not lone:
         return dict(values), ()
-    carried, conversions = _converted(vault_root, manifest_of(), values[carried_key])
+    manifest = manifest_of()
+    if lone and sensitivity_classes.takes_list(manifest.schema.fields.get(sensitivity_classes.FIELD)):
+        carried = sensitivity_classes.listed(carried)
+    carried, conversions = _converted(vault_root, manifest, carried)
     return {**values, carried_key: carried}, conversions
 
 
@@ -1188,6 +1198,11 @@ def _with_new_fields(
     targets = _reference_targets(vault_root, references, carried, "references") if references is not None else None
     manifest, text, store_created = current()
     added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names}, vault_root, targets)
+    label = sensitivity_classes.FIELD
+    if values["held"] is not None and label in names and sensitivity_classes.is_lone(carried):
+        # The held row keeps the string as it was sent, so the call overrides it; `_as_row_call` reads the call's values.
+        carried_key = "item" if action == "append" else "changes"
+        values = {**values, carried_key: {**(values[carried_key] or {}), label: carried[label]}}
     if added:
         _refuse_row_save(vault_root, action, values, (manifest, text, store_created), added)
         try:
@@ -1233,10 +1248,11 @@ def _refuse_row_save(
     The row is checked as its save checks it, under the manifest with `added` declared, with the values that its call
     carries (`_as_row_call`) and a held candidate that it resumes: an edit by a stale id that does not apply
     (`row_binding.named_version`), a value, or any other refusal of the row's preparation. A store collection is read
-    at the store's last commit; a file collection is checked as far as its row values. `current` is the manifest, its
+    at the store's last commit; a file collection is checked as far as its row values, and refuses a timeline
+    argument that its save refuses. `current` is the manifest, its
     text and the store-created flag (`_current_manifest`).
     """
-    from .collection_store import preview, record_inputs
+    from .collection_store import preview, record_inputs, timeline
 
     manifest, text, store_created = current
     declared = _declared_with(vault_root, manifest, text, added)
@@ -1247,6 +1263,8 @@ def _refuse_row_save(
     if store_created is not None:
         with record_inputs.declaring(declared):
             refused = preview.row_save_refusal(vault_root, "records", action, dict(values), released_manifest=manifest)
+    elif timeline.given(values) and not timeline.carried_by_row(action, values):
+        refused = timeline.unavailable()
     else:
         try:
             refused = records.file_save_value_refusal(vault_root, manifest, action, values, declared=declared)

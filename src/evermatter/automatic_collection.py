@@ -207,8 +207,10 @@ def _label_type(name: str, value: Any) -> dict[str, Any] | None:
 
     It is the one list that a row carries by contract, so one row does declare it: a refused label would be left out,
     and the row would be stored as if nobody had judged it. An empty list declares it too, so a later row can use it.
+    One class written as a string is a list of one, which the row's write then stores (`record_memory._as_row_call`).
     """
-    if name != sensitivity_classes.FIELD or not isinstance(value, list) or not all(isinstance(key, str) for key in value):
+    named = [value] if isinstance(value, str) else value
+    if name != sensitivity_classes.FIELD or not isinstance(named, list) or not all(isinstance(key, str) for key in named):
         return None
     return {"type": "array", "items": {"type": "string"}}
 

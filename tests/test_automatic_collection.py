@@ -993,10 +993,11 @@ def test_an_effective_time_on_a_file_vault_is_refused_before_anything_is_created
     assert commands.op_record_memory(file_vault, "inspect")["collections"] == []
 
 
-@pytest.mark.parametrize("place", ["argument", "item"])
-def test_the_first_row_of_a_new_collection_keeps_its_sensitivity_label_on_a_file_only_vault(build, vault, place):
-    """Refused, the label was left out and the row was stored as if nobody had judged it."""
-    labelled = {"sensitivity": ["Health"]} if place == "argument" else {"item": {**ROW, "sensitivity": ["Health"]}}
+@pytest.mark.parametrize("labelled", [
+    {"sensitivity": ["Health"]}, {"item": {**ROW, "sensitivity": ["Health"]}}, {"item": {**ROW, "sensitivity": "Health"}},
+], ids=["argument", "item", "item with one string"])
+def test_the_first_row_of_a_new_collection_keeps_its_sensitivity_label_on_a_file_only_vault(build, vault, labelled):
+    """Refused, or stored as plain text, the label was lost and the row stood as if nobody had judged it."""
 
     receipt = add_record(build, **labelled)
 
@@ -1005,10 +1006,11 @@ def test_the_first_row_of_a_new_collection_keeps_its_sensitivity_label_on_a_file
     assert receipt["sensitivity"]["classes"] == ["health"] and receipt["sensitivity"]["basis"] == "declared"
 
 
-def test_the_first_row_of_a_new_collection_keeps_its_sensitivity_label_on_a_served_store_vault(service):
-    receipt = served_ledger(service, item={**ROW, "sensitivity": ["health"]})
+@pytest.mark.parametrize("written", [list, "".join], ids=["list", "one string"])
+def test_the_first_row_of_a_new_collection_keeps_its_sensitivity_label_on_a_served_store_vault(service, written):
+    receipt = served_ledger(service, item={**ROW, "sensitivity": written(["health"])})
     served_call(service.root, "record_memory", action="append", collection="Ledger", why=WHY,
-                item={**ROW, "title": "second", "sensitivity": ["financial"]})
+                item={**ROW, "title": "second", "sensitivity": written(["financial"])})
 
     rows = served_call(service.root, "record_memory", action="query", collection="Ledger")["rows"]
     assert receipt["sensitivity"]["classes"] == ["health"]
@@ -1025,10 +1027,11 @@ def test_an_empty_label_on_the_first_row_leaves_room_for_a_later_rows_label(file
     assert {row["title"]: row.get("sensitivity") or [] for row in rows} == {"first": [], "second": ["health"]}
 
 
-def test_a_label_that_the_registry_does_not_hold_is_refused_before_anything_is_created(file_vault):
+@pytest.mark.parametrize("label", [["passport-ish"], "passport-ish"], ids=["list", "one string"])
+def test_a_label_that_the_registry_does_not_hold_is_refused_before_anything_is_created(file_vault, label):
     with pytest.raises(OpError) as refused:
         commands.op_record_memory(file_vault, "append", collection="Ledger", why=WHY, new_collection=NEW,
-                                  item={**ROW, "sensitivity": ["passport-ish"]})
+                                  item={**ROW, "sensitivity": label})
 
     assert refused.value.details["field"] == "sensitivity" and "health" in refused.value.message
     assert commands.op_record_memory(file_vault, "inspect")["collections"] == []

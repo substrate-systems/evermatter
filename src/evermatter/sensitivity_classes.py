@@ -125,6 +125,22 @@ def validated(
     return tuple(classes)
 
 
+def takes_list(field: Any) -> bool:
+    """Whether a collection's own `sensitivity` field (a `FieldSpec`, or None) holds its rows' classes. Only an array
+    of strings does: a column of the same name and another type is an ordinary column, and no class."""
+    return field is not None and field.type == "array" and field.items is not None and field.items.type == "string"
+
+
+def is_lone(row: object) -> bool:
+    """Whether a row writes its own `sensitivity` as one string, a list of one where the field takes a list."""
+    return isinstance(row, Mapping) and isinstance(row.get(FIELD), str)
+
+
+def listed(row: Mapping[str, Any]) -> dict[str, Any]:
+    """`row` with its lone class as a list of one."""
+    return {**row, FIELD: [row[FIELD]]}
+
+
 def _example(vault_root: Path | None) -> str:
     return ", ".join(active_keys(vault_root)[:2])
 
