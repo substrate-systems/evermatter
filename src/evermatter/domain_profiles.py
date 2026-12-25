@@ -190,15 +190,16 @@ def profile_pages(
     """The caller's profile pages whose topics resolve to one registered domain, in path order.
 
     A page that names two domains, or one the registry does not resolve, supplies nothing here: it is neither a
-    domain's profile nor the global one. A page whose entry may be behind the vault is left out unless `with_pending`.
+    domain's profile nor the global one. A page in an `excluded` folder is a page for no caller. A page whose entry may be behind the vault is left out unless `with_pending`.
     """
     if not caller.domains_admitted:
         return []
     pending = set() if with_pending else set(catalogue.pending())
     pages = []
+    shown = session_pages(root, caller)
     for entry in catalogue.entries_by_id(catalogue.profile_ids()):
         request_budget.checkpoint()
-        if not entry.path or entry.path in pending or not caller.sees(entry.path):
+        if not entry.path or entry.path in pending or not shown(entry.path):
             continue
         scope = vocabulary_resolution.profile_scope(taxonomy, entry.topics)
         if scope.kind == vocabulary_resolution.SCOPE_DOMAIN:
@@ -587,10 +588,8 @@ def _session_profile(
         return SessionProfile(session_reply(SESSION_UNAVAILABLE))
     pending = set(catalogue.pending())
     by_domain: dict[str, list[ProfilePage]] = {}
-    shown = session_pages(root, caller)
     for page in profile_pages(root, caller, catalogue, taxonomy, with_pending=True):
-        if shown(page.path):
-            by_domain.setdefault(page.domain, []).append(page)
+        by_domain.setdefault(page.domain, []).append(page)
     waiting = {domain for domain, pages in by_domain.items() if any(page.path in pending for page in pages)}
     topics = dict.fromkeys(topic for subject in subjects for topic in subject.topics)
     products = [d for d in vocabulary_resolution.resolve_topics(taxonomy, tuple(topics)).resolved if d in by_domain]

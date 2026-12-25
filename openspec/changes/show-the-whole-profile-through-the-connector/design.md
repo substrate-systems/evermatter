@@ -32,7 +32,7 @@ Python uses the same numbers when it answers a recall itself, so both engines gi
 
 ### 2. Only recalls of the default size or more
 
-Full detail, the CLI, REST and the hooks keep the ordinary budgets. So does a caller that asks for less than the default size: it gets the shorter profile, and the fit may cut it. The generation of a shorter form differs from that of the whole one, so a later recall of the default size sends the whole profile. A small recall in between makes the whole profile come once more.
+Full detail, the CLI, REST and the hooks keep the ordinary budgets. So does a caller that asks for less than the default size: it gets the shorter profile, and the fit may cut it. The generation of a shorter form differs from that of the whole one, so a later recall of the default size sends the whole profile. A small recall in between makes the whole profile come once more. So a reply that holds the profiles whole does not send the assistant to full detail for more skills; it names the search instead.
 
 ### 3. Profiles stand beside the size
 
@@ -48,7 +48,7 @@ The connector's short form drops the count of lines that a profile left out. It 
 
 ### 5. Skills by name
 
-When the reply describes only some skills, it names the others, up to 600 characters, beside the size as well, and counts what is left. All that the names add stands beside the size: the sentence that opens a skill by its name, and the whole block where it holds nothing else. Otherwise a tight reply gives up a page that it found, or the reason of a failed save, for names that nobody asked for. Below the default size it keeps the count alone, as today. The names come from the packet. A name works in place of a ref in `read_page`. Collections stay a count.
+When the reply describes only some skills, it names the others, up to 600 characters, beside the size as well, and counts what is left. A skill, a list or a profile in an `excluded` folder is neither named nor counted, for the owner too. All that the names add stands beside the size: the sentence that opens a skill by its name, and the whole block where it holds nothing else. Otherwise a tight reply gives up a page that it found, or the reason of a failed save, for names that nobody asked for. Below the default size it keeps the count alone, as today. The names come from the packet. A name works in place of a ref in `read_page`. Collections stay a count.
 
 ### 6. A client that does not send the token back
 

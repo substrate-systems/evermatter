@@ -36,7 +36,7 @@ from test_recall_work_parity import install_knowing  # noqa: E402
 from test_search_parity import underived  # noqa: E402
 from test_working_set_withheld_twins import _withhold  # noqa: E402
 
-from evermatter import init, kbdir, prominence_preferences, read_door_recall  # noqa: E402
+from evermatter import init, kbdir, prominence_preferences, read_door_recall, unit_corrections  # noqa: E402
 from evermatter.governance.principal import request_scope  # noqa: E402
 
 pytestmark = pytest.mark.timeout(550)
@@ -359,6 +359,7 @@ def test_a_connector_recall_brings_the_whole_profile_as_python_does(
 ):
     """Catches an engine that keeps the ordinary budget, one that takes the larger one for every caller, and a line past
     the ordinary budget whose page the engine does not record: the door could then not keep it back."""
+    monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 30.0)
     monkeypatch.setattr(kbdir, "_BOUND", kbdir._BOUND)  # The layout of this vault ends with this test.
     monkeypatch.setattr(init, "NEW_VAULT_LAYOUT", kbdir.Layout.NESTED if nested else kbdir.Layout.ROOT)
     root = request.getfixturevalue("vault_root")

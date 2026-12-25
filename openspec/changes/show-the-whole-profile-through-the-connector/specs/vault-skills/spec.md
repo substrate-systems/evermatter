@@ -27,8 +27,13 @@ Without room for the catalogue, a compact connector reply SHALL keep in `turn_it
 #### Scenario: No skill fits the turn
 
 - **WHEN** no listed or named item fits the turn
-- **THEN** the block holds the count and the two calls, and from the default size up the names that fit their bound
+- **THEN** below the default size the block holds the count and the two calls, and from the default size up the names that fit their bound, the count and the search call
 
 #### Scenario: Skills without a description
 - **WHEN** a reply of the default size has no room for the skills' lines
 - **THEN** it names them, and one of the names opens the skill in `read_page`
+
+#### Scenario: A skill in a closed folder
+
+- **WHEN** a skill lies in a folder that the owner set to `excluded`, and any caller, the owner too, sends a default recall
+- **THEN** the reply neither names nor counts it

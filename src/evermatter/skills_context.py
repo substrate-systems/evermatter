@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import (
+    access,
     activation_conventions,
     capabilities,
     context_catalogue,
@@ -151,9 +152,10 @@ def _records_manifest_paths(root: Path) -> list[str]:
         index.close()
 
 
-def _visible(caller: Any, entries: Collection[Any], pending: Collection[str]) -> list[Any]:
-    """The entries whose page is current in the catalogue and visible to the caller."""
-    return [entry for entry in entries if entry.path and entry.path not in pending and caller.sees(entry.path)]
+def _visible(root: Path, caller: Any, entries: Collection[Any], pending: Collection[str]) -> list[Any]:
+    """The entries whose page is current in the catalogue, outside the `excluded` folders and visible to the caller."""
+    shown = access.outside_excluded(root, caller.sees) or caller.sees
+    return [entry for entry in entries if entry.path and entry.path not in pending and shown(entry.path)]
 
 
 def _standing(catalogue: Any, entries: Sequence[Any]) -> tuple[list[Any], int]:
@@ -183,7 +185,9 @@ def live_skills(
     """
     pending = set(catalogue.pending()) if pending is None else pending
     skills = [
-        entry for entry in _visible(caller, catalogue.entries_by_id(catalogue.skill_ids()), pending)
+        entry for entry in _visible(
+            catalogue.vault_root, caller, catalogue.entries_by_id(catalogue.skill_ids()), pending
+        )
         if offer(vault_skills.mode(entry.skill_mode, entry.lifecycle_class))
     ]
     return sorted(skills, key=lambda entry: (entry.skill, entry.path))
@@ -305,7 +309,7 @@ def compile_listing(
         behind = behind or any(vault_skills.names_skill_file(path) for path in pending)
         skills = live_skills(caller, catalogue, pending)
         collections, unread = _standing(
-            catalogue, _visible(caller, catalogue.entries_by_id(_records_manifest_paths(root)), pending)
+            catalogue, _visible(root, caller, catalogue.entries_by_id(_records_manifest_paths(root)), pending)
         )
     finally:
         if own_catalogue:

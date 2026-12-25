@@ -635,7 +635,8 @@ def _own_block(block: Mapping[str, Any], own: list[dict[str, Any]], *, whole: bo
         full = capabilities.active_call_text("activate_context", {"turn": "<turn>", "response_detail": "full"})
         one = capabilities.active_call_text("search_memory", {"query": "<task>"})
         more = "" if names else "skills and collections "
-        note.append(f"{rest} more {more}not listed: {full} lists them, {one} finds one.")
+        # Full detail keeps the ordinary budget of the profiles, so a reply that holds them whole does not lead there.
+        note.append(f"{rest} more {more}not listed: {'' if whole else f'{full} lists them, '}{one} finds one.")
     if names:
         note.append(connector_profiles.names_open())
     kept = {key: value for key, value in block.items()

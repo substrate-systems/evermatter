@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 import test_recall_reply_fits as fits
 from fastmcp.tools.base import default_serializer
-from test_context_catalogue import _page
+from test_context_catalogue import _page, _write
 from test_domain_profiles import (
     BOTH_TURN,
     GAMES_TURN,
@@ -208,6 +208,42 @@ def test_a_restricted_caller_sees_no_trace_of_a_withheld_goal(profiles_vault: Pa
 
 #: What differs between any two recalls, whatever the vault holds.
 _OF_ONE_RECALL = ("served_context_id", "continuity", "generation")
+
+
+@pytest.mark.parametrize("restricted", (False, True), ids=("owner", "restricted"))
+def test_a_skill_in_a_closed_folder_is_neither_named_nor_counted(
+    profiles_vault: Path, connector, restricted: bool,
+) -> None:
+    """Catches a skill of an `excluded` folder in a default recall that has nothing to do with it."""
+    who = _external() if restricted else None
+    _write(profiles_vault, f"{KB}/_access.yaml", "excluded:\n  - Notes/Closed\n")
+    for n in range(40):
+        _skill_page(profiles_vault, f"shelf-check-{n:02}")
+    _refresh(profiles_vault)
+    before = connector(GAMES_TURN, who=who)
+    _write(profiles_vault, f"{KB}/Notes/Closed/divorce-papers-review/SKILL.md",
+           "---\nname: divorce-papers-review\ndescription: Reads the drafts.\n---\n\nThe steps.\n")
+    _refresh(profiles_vault)
+
+    assert before["skills"]["names"] and "full" not in before["skills"]["note"]
+    assert connector(GAMES_TURN, who=who)["skills"] == before["skills"]
+
+
+@pytest.mark.parametrize("restricted", (False, True), ids=("owner", "restricted"))
+def test_a_profile_without_room_never_points_at_a_page_in_a_closed_folder(
+    profiles_vault: Path, connector, restricted: bool,
+) -> None:
+    """Catches the first page by path as the page to open when the owner closed its folder."""
+    who = _external() if restricted else None
+    _long_games(profiles_vault, domain_profile_max_chars=100, profiles_max_chars=100, **{SETTING: 0})
+    before = connector(GAMES_TURN, who=who)["domain_profiles"]
+    _write(profiles_vault, f"{KB}/_access.yaml", "excluded:\n  - Notes/Closed\n")
+    _write(profiles_vault, f"{KB}/Notes/Closed/a-secret-game.md",
+           f"---\ntype: profile\nstatus: active\ntopics: [games]\n---\n\n# Secret\n\n{_goals('secret')}")
+    _refresh(profiles_vault)
+
+    assert [entry["domain"] for entry in before["omitted"]] == ["games"]
+    assert connector(GAMES_TURN, who=who)["domain_profiles"]["omitted"] == before["omitted"]
 
 
 def _alike(packet: dict[str, Any], *also: str) -> str:
