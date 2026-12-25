@@ -281,12 +281,12 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, 
         excluded_files = 0
         kept: list[str] = []
         for d in dirnames:
+            child_rel = f"{root_rp}/{d}" if root_rp else d
             if _skips_directory(d, include_hidden) and d != GOVERNANCE_DIRNAME:
                 # The contents of a skipped folder do not establish that the caller may see it.
-                if skipped_dirs is not None:
+                if skipped_dirs is not None and not access.refuse_if_excluded(root, child_rel):
                     skipped_dirs.add(d)
                 continue
-            child_rel = f"{root_rp}/{d}" if root_rp else d
             disk = None if d in stored_entries else Path(dirpath) / d
             if _directory_kept(root, child_rel, include_hidden, disk):
                 kept.append(d)

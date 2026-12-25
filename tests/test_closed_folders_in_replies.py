@@ -6,6 +6,7 @@ The vaults of a pair have the same rules. Only the first one holds the closed fi
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -112,6 +113,15 @@ def test_a_list_answers_for_a_page_closed_later_as_for_one_that_is_gone(tmp_path
         _regraph(vault)
     faults = _told(vaults, LISTS)
     assert not faults, "\n\n".join(faults)
+
+
+def test_a_scan_names_no_closed_folder_that_it_skips(tmp_path: Path) -> None:
+    """The scan names each hidden folder that it does not enter."""
+    vaults = _twins(tmp_path, "excluded:\n  - Loose/.attic\n", {"Loose/.attic/draft.md": SECRET}, _open() | {"Loose/.shed/x.md": "Open."})
+    shutil.rmtree(vaults[1] / "Loose/.attic")
+    calls = [*(("browse_memory", {"path": path}) for path in ("", "Loose")), ("adopt_vault", {"mode": "scan-only", "path": "Loose"})]
+    assert not (faults := _told(vaults, calls)), "\n\n".join(faults)
+    assert ".shed" in json.dumps(_owner(vaults[0], *calls[0]))
 
 
 def test_a_protected_original_of_a_closed_folder_is_not_released(vault: Path) -> None:
