@@ -23,7 +23,7 @@ from test_access_doors import (
 from test_derived_identifier_egress import KB, NOTES, _call, _page, _text
 from test_domain_profiles import _refresh
 
-from evermatter import activation_conventions, commands, context_views, media_jobs, unit_corrections
+from evermatter import activation_conventions, commands, context_views, lexstore, media_jobs, unit_corrections
 from evermatter.governance.principal import owner_principal, request_scope
 
 SECRET = "tidemarkword"
@@ -70,6 +70,7 @@ def test_the_map_and_the_context_hold_no_page_of_a_folder_that_was_closed_later(
     assert SECRET in json.dumps([_owner(vaults[0], *call) for call in MAP]), "the map must know the page before"
     for vault in vaults:
         (vault / KB / "_access.yaml").write_text(RULES, encoding="utf-8")
+        lexstore.ensure_fresh(vault)  # Else a busy machine answers one vault before its word index has caught up.
     _check(vaults, MAP)
 
 
