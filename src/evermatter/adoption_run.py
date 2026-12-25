@@ -76,6 +76,7 @@ from .vault import (
     ContentHashMismatchError,
     PlannedWrite,
     batch_atomic_write,
+    excluded_path,
     is_import_id,
     kb_root,
     parse_frontmatter,
@@ -1089,7 +1090,7 @@ def probe_staleness(root: Path, run: dict) -> list[str]:
     for p in selected:
         fpath = root / p
         row = inv.get(p)
-        if not fpath.exists() or (importable is not None and not importable(p)):
+        if not fpath.exists() or excluded_path(root, p) or (importable is not None and not importable(p)):
             # Adoption removes a staged copy after it files it; that copy is not missing, it is consumed.
             # The flag settles it at once; the index is read only for a call that stopped before it saved.
             if not (outcomes.get(p) or {}).get("consumed") and (
