@@ -4451,7 +4451,11 @@ def _status_job(row: Any) -> dict[str, Any]:
             row["blocked_context"], media_type=str(row["media_type"]), reprocess=False
         )
     elif reason == ENGINE_UNAVAILABLE:
-        actions[BLOCKED] = media_engines.unavailable_next_action(row["blocked_context"])
+        actions[BLOCKED] = (
+            media_engines.model_name_next_action()
+            if (error or "").startswith("ModelNameRefused:")
+            else media_engines.unavailable_next_action(row["blocked_context"])
+        )
     # A stopped reprocess leaves the completed transcript as it was, and a retry would
     # find that transcript complete, so only a new request runs it again.
     reprocess_stopped = (

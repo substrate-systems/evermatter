@@ -192,7 +192,8 @@ instruction for each client's `CLAUDE.md` or `AGENTS.md`, and writes it only if
 you agree. The instruction asks the agent to recall Evermatter before a task and
 save what it learns.
 
-If cwd `.env` or the process contains `EVERMATTER_BASE_URL`, setup registers its
+If the process, or a `.env` that setup [may read](#configuration) in its folder,
+contains `EVERMATTER_BASE_URL`, setup registers its
 canonical `/mcp` endpoint with Claude Code and Codex so they share the existing
 service. Otherwise it uses the explicit local stdio fallback. Use `--mcp-url`
 to choose a service directly, `--stdio` to force local stdio, and
@@ -604,7 +605,15 @@ diarization, and remote-service details.
 
 ## Configuration
 
-The server reads environment variables or a `.env` file. The main ones are:
+Evermatter reads environment variables. An HTTP server also reads the `.env` in the
+folder it starts in. `evermatter doctor`, `auth` and `setup`, and a server that an app
+starts, read that file only when the folder is the source checkout they run from, the
+folder that the installed service uses, or the folder whose full path
+`EVERMATTER_FOLDER_ENV` holds in the environment. Name only a folder of your own: every
+line of its file then counts. Otherwise they do not use the file, and say so when it
+holds a setting of Evermatter that they would take.
+Every other command takes its vault from the environment. See
+[whose `.env` is read](docs/deployment.md#whose-env-is-read). The main settings are:
 
 | Variable | Purpose |
 | --- | --- |

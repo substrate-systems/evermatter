@@ -210,6 +210,9 @@ class DisclosureCollector:
     restricted_by_principal: dict[RequestPrincipal, bool] = field(default_factory=dict)
     #: Whether the deployment sends candidate pages to an API model (`_api_placement`), read once per boundary.
     api_placement: bool | None = None
+    #: The ref of the page that was asked for, by its path. The read door sets it, because its filter meets that page as
+    #: one path among others. `annotate_page` gives the ref to the worker's receipt.
+    refs: dict[str, str] = field(default_factory=dict)
 
     def discard_release_outcomes(self) -> None:
         """Keep withheld outcomes and credential redactions for a rejected whole reply."""
@@ -722,6 +725,8 @@ def _outcome_for_decision(
             if raw is not None:
                 value["content_hash"] = hashlib.sha256(raw).hexdigest()
                 value["size"] = len(raw)
+        if rel_path in collector.refs:
+            value["ref"] = collector.refs[rel_path]
     _record_outcome(value)
 
 
@@ -2026,8 +2031,14 @@ def reserve_decision_memo(entries: int) -> None:
     membership_module.reserve_memo(_DECISION_MEMO_MAX)
 
 
-def clear_decision_memo() -> None:
+def forget_decisions() -> None:
+    """Drop every kept decision. The names of the vault's files stay: a request without a published census checks the
+    stamp of each folder, and reads again those that changed."""
     _DECISION_MEMO.clear()
+
+
+def clear_decision_memo() -> None:
+    forget_decisions()
     artifact_census.clear()
 
 
@@ -5900,13 +5911,12 @@ def _matches_project_anchor_shape(text: str) -> bool:
 
 
 def _matches_plan_anchor_shape(text: str) -> bool:
-    """`plan:<manifest-path>#<title>` — `working_set_index.py`'s plan-
-    candidate `anchor_id` (line ~1013). In practice `anchor_ref()`
+    """`plan:<manifest-path>#<item key>` — `working_set_index.plan_anchor_id`. In practice `anchor_ref()`
     (`working_set_resolve.py`) prefers a plan candidate's always-truthy
     `path` over this id, so it should never actually reach a packet's `ref`
     field — kept as an explicit shape anyway, in case that fallback chain
     ever changes. A real plan anchor id always has a `#` separating the
-    manifest path from the title; `plan:` followed by anything else is a
+    manifest path from the key; `plan:` followed by anything else is a
     near miss and falls through to ordinary candidate handling.
     """
     prefix = "plan:"
@@ -9237,6 +9247,13 @@ def full_release_among(
     vault_root: Path, paths: Iterable[str], *, require_unstripped: bool = False,
 ) -> frozenset[str]:
     """Admit unit endpoints through the existing release decision without emitting receipts."""
+    return release_among(vault_root, paths, level=LEVEL_FULL, require_unstripped=require_unstripped)
+
+
+def release_among(
+    vault_root: Path, paths: Iterable[str], *, level: int, require_unstripped: bool = False,
+) -> frozenset[str]:
+    """The pages among ``paths`` that the caller may read at ``level`` or above, decided together, without a receipt."""
     # The scope-class route below asks no `release_level_for`, so the folder rules are asked here.
     indexable = access.indexable_filter(vault_root)[1]
     wanted = [path for path in dict.fromkeys(paths) if indexable is None or indexable(path)]
@@ -9257,14 +9274,14 @@ def full_release_among(
         )
 
     def scalar(path: str, _publish: bool) -> tuple[bool, bool]:
-        level = release_level_for(
+        released = release_level_for(
             vault_root, path, principal=who, policy=policy, tombstones=tombstones, record=False,
         )
-        return (level is not None and level >= LEVEL_FULL and not (strip_for and strip_for(path)), False)
+        return (released is not None and released >= level and not (strip_for and strip_for(path)), False)
 
     return frozenset(path for path, (allowed, _) in _stored_admission_many(
         vault_root, wanted, False, policy=policy, who=who, purpose=purpose,
-        tombstones=tombstones, identity=identity, scalar=scalar, minimum_level=LEVEL_FULL,
+        tombstones=tombstones, identity=identity, scalar=scalar, minimum_level=level,
     ).items() if allowed)
 
 

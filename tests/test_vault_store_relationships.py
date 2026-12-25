@@ -17,11 +17,13 @@ from evermatter import (
     commands,
     context_refs,
     context_views,
+    entity_types,
     epistemic_graph,
     find,
     held_operation,
     memory_refs,
     observe_memory,
+    read_engine_unit_state,
     request_budget,
     reserved_paths,
     semantic_index,
@@ -49,6 +51,7 @@ from evermatter.vault_store import (
     write,
 )
 from evermatter.vault_store import read as store_read
+from evermatter.vocabulary import registry as vocabulary_registry
 
 
 def test_relationship_only_commit_queues_both_pages_without_changing_their_bytes(
@@ -1377,6 +1380,22 @@ def test_an_unasked_unit_read_that_cannot_check_its_stored_links_says_so_and_sti
         unit = _unit_read(served, unit_ref)
     assert unit["status"] == "found" and "stored_relationships" not in unit, unit
     assert unit["stored_relationships_unchecked"] == commands.STORED_RELATIONSHIPS_UNCHECKED
+
+
+def test_the_read_engine_gets_no_unit_read_while_the_entity_types_cannot_be_read(served, writer):  # noqa: F811
+    """Catches an engine that shows a unit as one without stored links, where Python says that it could not look."""
+    _claim_with_stored_links(served, writer, 1)
+    unchecked = {"stored_relationships_unchecked": commands.STORED_RELATIONSHIPS_UNCHECKED}
+    with library_scope():
+        assert read_engine_unit_state.state(served) is not None
+        assert commands._unasked_stored_relationships(served, SIGNAL, "lamp")["stored_relationships"]["total"] == 1
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Too many types.", puts=(write.PagePut(
+        entity_types.extension_registry_path(served).relative_to(served).as_posix(),
+        b"#" * (vocabulary_registry.MAX_OVERLAY_BYTES + 1),
+    ),)))
+    with library_scope():
+        assert commands._unasked_stored_relationships(served, SIGNAL, "lamp") == unchecked
+        assert read_engine_unit_state.state(served) is None
 
 
 @pytest.mark.parametrize("secret", [(1,), (0, 1)], ids=["one withheld", "all withheld"])

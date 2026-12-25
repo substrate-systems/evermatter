@@ -62,6 +62,7 @@ from .asr_facts import (
     AsrFacts,
 )
 from .capture_metadata import CaptureFacts
+from .env_compat import no_dotenv_autoload
 from .media_types import (
     DOC_READERS as _DOC_READERS,
 )
@@ -181,6 +182,20 @@ class ExtractionUnavailable(Exception):
     def missing_module(self) -> str | None:
         """The top-level module whose import failed anywhere in the cause chain, else None."""
         return _missing_module(self)
+
+
+class ModelNameRefused(ExtractionUnavailable):
+    """The working directory holds an entry with the speech model's name, so no engine got it."""
+
+
+def _require_hub_name(model_name: str) -> str:
+    """`model_cache.require_hub_name`, with a refusal that a media job reports as unavailable."""
+    from . import model_cache
+
+    try:
+        return model_cache.require_hub_name(model_name)
+    except model_cache.ModelNameShadowed as refusal:
+        raise ModelNameRefused(str(refusal)) from refusal
 
 
 class UnsupportedLanguage(Exception):
@@ -443,6 +458,7 @@ def _get_whisper():
         with _WHISPER_LOCK:
             if _WHISPER is not None:
                 return _WHISPER
+            _require_hub_name(WHISPER_MODEL)
             selection = asr_runtime.select_asr_runtime()
             _ensure_cuda_dll_path()
             try:
@@ -458,7 +474,7 @@ def _get_whisper():
 
             def load(chosen: asr_runtime.ASRSelection):
                 return WhisperModel(
-                    WHISPER_MODEL,
+                    _require_hub_name(WHISPER_MODEL),
                     device=chosen.device,
                     compute_type=chosen.compute_type,
                     cpu_threads=runtime_resources.resolve_policy().cpu_threads,
@@ -964,11 +980,13 @@ class MlxWhisperBackend:
         if multilingual or languages:
             raise MultilingualUnsupported(ENGINE_MLX)
         mlx_whisper = self._require_mlx()
+        _require_hub_name(MLX_WHISPER_MODEL)
         # mlx-whisper rejects a code it does not know; with none it detects the language.
         options = {"language": language} if language is not None else {}
         # A track needs its own stream or channel, which mlx-whisper's loader cannot select.
         audio = self._load_audio(path) if track is None else _decode_audio_float32(path, track)
-        result = mlx_whisper.transcribe(audio, path_or_hf_repo=MLX_WHISPER_MODEL, **options)
+        model = _require_hub_name(MLX_WHISPER_MODEL)
+        result = mlx_whisper.transcribe(audio, path_or_hf_repo=model, **options)
         if report is not None:
             report.language = result.get("language")
         segments = [_MlxSegment(s) for s in result.get("segments", [])]
@@ -978,6 +996,7 @@ class MlxWhisperBackend:
         import numpy as np
 
         mlx_whisper = self._require_mlx()
+        _require_hub_name(MLX_WHISPER_MODEL)
         # A 1 s silent buffer forces the download + model load into MLX's in-memory cache
         # (public API only — no reliance on mlx-whisper internals), so the first real job
         # isn't a cold start.
@@ -2065,7 +2084,8 @@ def _extract_document(path: Path, media_type: str) -> ExtractResult:
     here: markitdown's PDF path is weaker than PDFium + our scanned-page OCR fallback.
     """
     try:
-        from markitdown import FileConversionException, MarkItDown, MissingDependencyException
+        with no_dotenv_autoload():
+            from markitdown import FileConversionException, MarkItDown, MissingDependencyException
     except ImportError as e:
         raise ExtractionUnavailable(f"markitdown not installed: {e}") from e
     try:

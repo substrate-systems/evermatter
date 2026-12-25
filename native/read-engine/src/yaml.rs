@@ -114,17 +114,22 @@ struct Parser<'a> {
     live: &'a dyn Fn() -> bool,
 }
 
-/// What ends a line for libyaml beside a line feed.
-const LINE_ENDS: [char; 4] = ['\r', '\u{85}', '\u{2028}', '\u{2029}'];
+/// What no header may hold here, beside its line feeds: a tab, what ends a line for libyaml, and the characters that
+/// libyaml refuses, for which Python says that the page has no header.
+fn refused(c: char) -> bool {
+    (c.is_control() && c != '\n') || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}')
+}
 
 /// The lines of a header for a reader of single keys, which knows a key by its place at the first column. None where it
 /// could miss one: another character ends a line, a tab stands beside a key, or the first line that is neither blank
-/// nor a comment is indented or a document mark, below which each key can be indented.
+/// nor a comment is indented, a document mark or a directive, below which each key can be indented, or opens a flow
+/// mapping.
 pub fn lines(header: &str) -> Option<std::str::Lines<'_>> {
     let mut texts = header.lines().map(|line| (line, line.trim_start_matches(' ')));
-    let (first, _) = texts.find(|(_, text)| !text.is_empty() && !text.starts_with('#'))?;
-    let sure = !first.starts_with([' ', '-']) && !header.contains('\t') && !header.contains(LINE_ENDS);
-    sure.then(|| header.lines())
+    let first = texts.find(|(_, text)| !text.is_empty() && !text.starts_with('#'));
+    // A header without any key, as of a page that has none, hides none.
+    let sure = first.is_none_or(|(first, _)| !first.starts_with([' ', '-', '.', '%', '{']));
+    (sure && !header.contains(refused)).then(|| header.lines())
 }
 
 /// Load `text` as one block mapping.
@@ -136,8 +141,8 @@ pub fn parse(text: &str, mode: Mode) -> Parsed<Y> {
 pub fn parse_while(text: &str, mode: Mode, live: &dyn Fn() -> bool) -> Parsed<Y> {
     let mut lines = Vec::new();
     for raw in text.split('\n') {
-        if raw.contains('\t') || raw.contains(LINE_ENDS) {
-            return Err(Outside("tab or unusual line end"));
+        if raw.contains(refused) {
+            return Err(Outside("tab, unusual line end or a character that is no text"));
         }
         if raw.starts_with("---") || raw.starts_with("...") || raw.starts_with('%') {
             return Err(Outside("document marker or directive"));
@@ -1100,6 +1105,16 @@ mod tests {
         }
     }
 
+    /// Python gives such a page no header, so a title that is read from it is not the page's title.
+    #[test]
+    fn a_character_that_libyaml_refuses_is_refused() {
+        for c in ['\0', '\u{7}', '\u{b}', '\u{1b}', '\u{7f}', '\u{80}', '\u{9f}', '\u{feff}', '\u{fffe}', '\u{ffff}'] {
+            let text = format!("title: Tide{c}log\n");
+            assert!(parse(&text, Mode::Frontmatter).is_err() && lines(&text).is_none(), "{c:?}");
+        }
+        assert_eq!(load("title: Tide\u{a0}\u{fffd}\u{1f30a}log\n"), load("title: \"Tide\u{a0}\u{fffd}\u{1f30a}log\"\n"));
+    }
+
     #[test]
     fn plain_scalars_take_the_types_pyyaml_gives_them() {
         let cases = [
@@ -1294,5 +1309,24 @@ mod tests {
             entries.get("failure").and_then(|e| e.get("attributes")).and_then(|a| a.get("required_frontmatter")),
             entries.get("insight").and_then(|e| e.get("attributes")).and_then(|a| a.get("required_frontmatter")),
         );
+    }
+
+    #[test]
+    fn the_lines_of_a_header_are_given_only_where_each_key_shows() {
+        for header in ["", "# none", "title: Quay\nbody: |\n  - text\n", "\n# first\ntitle: Quay"] {
+            assert!(lines(header).is_some(), "{header:?}");
+        }
+        for header in [
+            "  title: Quay",
+            "# first\n  title: Quay",
+            "--- # a mark\n  title: Quay",
+            "...\n  title: Quay",
+            "%YAML 1.1\n--- # a mark\n  title: Quay",
+            "{title: Quay}",
+            "title: Quay\t# the name",
+            "title: Quay # the name\u{85}status: past",
+        ] {
+            assert!(lines(header).is_none(), "{header:?}");
+        }
     }
 }
