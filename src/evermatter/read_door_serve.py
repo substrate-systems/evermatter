@@ -600,7 +600,8 @@ def _tool(command: str) -> str:
 
 def _forget(root: Path) -> None:
     """Drop every governance input an earlier request left in this process. The worker's own writes clear these in
-    the worker; nothing tells the door, so it asks again for each request."""
+    the worker; nothing tells the door, so it asks again for each request. Two lists stay: the names of the vault's
+    files, which each use checks, and the private files as they were when the door started (design D10)."""
     from .governance import (
         admission_memo,
         connector_boundary,
