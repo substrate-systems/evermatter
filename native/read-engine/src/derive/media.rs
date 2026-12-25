@@ -11,6 +11,7 @@ use super::temporal::{self, Date, Iso};
 use super::unicode::{casefold, is_digit, is_space, lower, nfc, strip};
 use super::value::V;
 use super::{readings, Derived, Refusal};
+use crate::fold::heading_at;
 
 pub const EXTRACTED: &str = "## Extracted text";
 const UNSURE_WORDS: &str = "\n<!-- exomem:sidecar-low-confidence-ocr -->\n";
@@ -93,7 +94,7 @@ fn without_unsure_words(body: &str) -> Cow<'_, str> {
     if !body.contains(UNSURE_WORDS.trim_matches('\n')) {
         return Cow::Borrowed(body);
     }
-    let Some(start) = body.find(EXTRACTED).map(|at| at + EXTRACTED.len()) else { return Cow::Borrowed(body) };
+    let Some(start) = heading_at(body, EXTRACTED).map(|at| at + EXTRACTED.len()) else { return Cow::Borrowed(body) };
     let (end, _) = extraction_end(body, start);
     match unsure_words(body, start, end) {
         Some(at) => Cow::Owned(format!("{}{}", &body[..at], body[end..].trim_start_matches('\n'))),
@@ -108,7 +109,7 @@ fn unsure_words(text: &str, start: usize, end: usize) -> Option<usize> {
 
 /// `preserve.extracted_text_bounds`: the text that a model read and was sure of.
 pub fn extracted_bounds(text: &str) -> Option<Span> {
-    let start = text.find(EXTRACTED)? + EXTRACTED.len();
+    let start = heading_at(text, EXTRACTED)? + EXTRACTED.len();
     let (end, _) = extraction_end(text, start);
     let raw = &text[start..unsure_words(text, start, end).unwrap_or(end)];
     let start = start + raw.len() - raw.trim_start_matches(is_space).len();
@@ -146,7 +147,7 @@ fn is_artifact(text: &str) -> bool {
 /// `name_mentions.media_text_spans`: where a model wrote the text, which is no author's prose.
 pub fn machine_text(text: &str, fields: &V, read_by_model: &BTreeSet<String>) -> Option<Span> {
     fields.get("media_type").and_then(V::as_str).filter(|kind| read_by_model.contains(*kind))?;
-    let start = text.find(EXTRACTED)? + EXTRACTED.len();
+    let start = heading_at(text, EXTRACTED)? + EXTRACTED.len();
     let (end, is_unowned) = extraction_end(text, start);
     let (start, end) =
         if is_unowned && !strip(&text[start..end]).is_empty() { (0, text.len()) } else { (start, end) };
@@ -296,6 +297,10 @@ mod tests {
             "## Extracted text\n\nsure\n\n<!-- exomem:sidecar-preserved-notes -->\n## Preserved notes\n\nmine\n"
         );
         assert_eq!(searched(body, &fields(&[("type", "insight")])).unwrap(), body);
+        // A site's own title that holds the words of the heading begins no text.
+        let named = "# A talk on ## Extracted text\n\n## Extracted text\n\nsaid\n";
+        assert_eq!(extracted_bounds(named).map(|(from, to)| &named[from..to]), Some("said"));
+        assert_eq!(extracted_bounds("# A talk on ## Extracted text\n\nsaid\n"), None);
     }
 
     /// A search that finds a file by the words of the notice that its reading was stopped, or a note that quotes the

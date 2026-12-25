@@ -58,7 +58,7 @@ dependencies = [
     "pyjwt[crypto]>=2.8",       # Cloudflare Access JWT verification for /upload (optional path)
     "rank-bm25>=0.2.2",
     "numpy>=1.26",
-    "snowballstemmer>=2.2",
+    "snowballstemmer==3.1.0",    # its English stems are ported to the read engine, which refuses any other version
     "watchdog>=4.0",            # live file-watcher: re-embed out-of-band .md edits (lazy import; soft-fails if absent)
     "filelock>=3.29,<4",
     "SQLAlchemy>=2.1.4,<3",
@@ -91,8 +91,10 @@ Issues = "https://github.com/substrate-systems/evermatter/issues"
 [project.optional-dependencies]
 image-codecs = [
     "pillow>=13.0.0",
-    # HEIF decode only: its wheels bundle LGPL libheif and libde265 and no encoder.
-    "pi-heif==1.4.0",
+    # HEIF, which Evermatter only decodes. The PyPI wheels bundle libheif and libde265 (LGPL) and the
+    # x265 encoder (GPL), which Evermatter never calls. The container images carry none of these
+    # wheels: the Dockerfile's `heif-lgpl` stage builds the same package without an encoder.
+    "pillow-heif>=1.9.0,<2",
     # Camera raw (DNG) through LibRaw. It publishes no Intel macOS wheel, and building LibRaw
     # from source is not something an install should attempt; those Macs keep raw undecodable.
     "rawpy>=0.28,<0.29; sys_platform != 'darwin' or platform_machine != 'x86_64'",

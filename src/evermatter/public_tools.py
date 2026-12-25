@@ -1678,7 +1678,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); "
           "never a repository file you work on, nor one holding a secret such as a key, token or card code. "
           "Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. "
-          "To fetch a web page, document or audio file, send only title and its https url.",
+          "To fetch a web page, document or audio file, or to save a video's captions and comments, send only title and its https url.",
           SaveSource, "write", _save_source,
           [Route("capture_source", inverse={"why_captured": "why", "response_detail": "detail"}, bag="options",
                  derived=frozenset({"fetch_link"}))],

@@ -8,6 +8,7 @@ use std::ops::Range;
 
 use serde::Deserialize;
 
+use crate::fold::heading_at;
 use crate::protocol::Reason;
 
 use super::excerpt;
@@ -66,7 +67,7 @@ impl Passages {
 
     /// Where the extraction stands in `content`: after its heading, up to its withheld words, and its end.
     fn extraction(&self, content: &str) -> Result<Option<(usize, Option<usize>, usize)>, Reason> {
-        let Some(heading) = content.find(&self.heading) else { return Ok(None) };
+        let Some(heading) = heading_at(content, &self.heading) else { return Ok(None) };
         let start = heading + self.heading.len();
         let end = self.end(content, start)?;
         let within = &content[start..content.len().min(end + 1)];
@@ -77,7 +78,7 @@ impl Passages {
     /// `media_readings._find`: the block of a picture's readings, with the empty line after it.
     fn readings(&self, content: &str) -> Option<Range<usize>> {
         let [opens, closes] = &self.readings;
-        let head = &content[..content.find(&self.heading).unwrap_or(content.len())];
+        let head = &content[..heading_at(content, &self.heading).unwrap_or(content.len())];
         let mut starts = head.match_indices(opens.as_str()).map(|(at, _)| at);
         let start = starts.find(|at| *at == 0 || head[..*at].ends_with('\n'))?;
         // The line break that ends the opening can begin the closing.
@@ -120,9 +121,9 @@ impl Passages {
     /// `transcript_passages.source_text`: whether the extraction on a Source page is one that a quote may address.
     /// Its heading must be a heading for Markdown too.
     pub fn quotable(&self, body: &str) -> Result<bool, Reason> {
-        let Some(at) = body.find(&self.heading) else { return Ok(false) };
+        let Some(at) = heading_at(body, &self.heading) else { return Ok(false) };
         let line = body[at..].split('\n').next().unwrap_or_default();
-        if !(at == 0 || body[..at].ends_with('\n')) || line.trim_end_matches([' ', '\t']) != self.heading {
+        if line.trim_end_matches([' ', '\t']) != self.heading {
             return Ok(false);
         }
         // Inside a fence or a block of HTML it is none, and the port reads neither.
@@ -272,6 +273,9 @@ mod tests {
         assert_eq!(config.extracted("## Text\nTide\n## Notes\nmine").unwrap(), Some("Tide"));
         assert_eq!(config.extracted("## Text\n\n<!-- file -->\n").unwrap(), None);
         assert_eq!(config.extracted("no heading").unwrap(), None);
+        // A title that holds the words of the heading begins no text.
+        assert_eq!(config.extracted("On ## Text\nTide").unwrap(), None);
+        assert_eq!(config.extracted("On ## Text\n## Text\nTide").unwrap(), Some("Tide"));
         assert_eq!(config.extracted("## Text\nTide\n## File\nx"), Err(Reason::PageUnported));
         // A mark without an extraction is an author's text.
         assert_eq!(config.searched("<!-- low -->\nTide").unwrap(), "<!-- low -->\nTide");

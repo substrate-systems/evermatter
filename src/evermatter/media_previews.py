@@ -19,7 +19,15 @@ from itertools import islice
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, BinaryIO
 
-from . import media_engines, media_types, originals, private_state, reserved_paths, state_paths
+from . import (
+    image_codecs,
+    media_engines,
+    media_types,
+    originals,
+    private_state,
+    reserved_paths,
+    state_paths,
+)
 
 if TYPE_CHECKING:
     from .media_jobs import MediaJob, MediaJobStore
@@ -359,6 +367,8 @@ def generate(
         inline_bytes = MAX_RECORD_BYTES - len(json.dumps(record))
         max_jpeg_bytes = (inline_bytes // 4) * 3
         if jpeg is None or len(jpeg) > max_jpeg_bytes:
+            if kind == "image" and image_codecs.withheld_decoder(opened.stream, job.binary_path.suffix):
+                raise image_codecs.DecoderWithheld  # `recover` queues it again once a newer decoder is loaded
             opened.stream.seek(0)
             jpeg = _decode(opened.stream, kind, job.binary_path.suffix, inline_bytes, deadline)
 

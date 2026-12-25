@@ -39,6 +39,8 @@ def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "config.json"))
     for name in ("EVERMATTER_PROMINENCE", "EVERMATTER_CAPTURE_NUDGE_DISABLE", "EVERMATTER_RETRIEVE_INJECT"):
         monkeypatch.delenv(name, raising=False)
+    for nudge in (capture_hook, retrieve_hook):
+        monkeypatch.setattr(nudge, "_account_level", False)  # a hook run in this process by another module sets it
     return root
 
 

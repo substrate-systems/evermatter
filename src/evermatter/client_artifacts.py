@@ -16,6 +16,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import partial, wraps
 from pathlib import Path, PurePosixPath
@@ -2696,6 +2697,21 @@ def capture_source_correction(
     )
 
 
+_EVIDENCE_SOURCE_ACCESS: ContextVar[Callable[[], tuple[bool, list[str]]] | None] = ContextVar(
+    "evidence_source_access", default=None,
+)
+
+
+@contextmanager
+def evidence_source_access(resolve: Callable[[], tuple[bool, list[str]]]) -> Iterator[None]:
+    """Resolve restrictions on related Sources inside the Evidence commit guard."""
+    token = _EVIDENCE_SOURCE_ACCESS.set(resolve)
+    try:
+        yield
+    finally:
+        _EVIDENCE_SOURCE_ACCESS.reset(token)
+
+
 @_names_unapplied_files
 def preserve_artifacts(
     vault_root: Path,
@@ -2883,19 +2899,23 @@ def preserve_artifacts(
                         vault_root, artifact, scope=scope, category=category, guard=commit_guard
                     )
                     continue
-                protected = validate_raw_capture(
-                    artifact.filename, destination=_destination(vault_root, "Evidence", scope, category),
-                    raw_protection=raw_protection,
-                )
                 transcription = transcribed.get(index)
                 with commit_guard():
+                    resolve_access = _EVIDENCE_SOURCE_ACCESS.get()
+                    current_protection, current_sensitivity = (
+                        resolve_access() if resolve_access is not None else (raw_protection, declared_sensitivity)
+                    )
+                    protected = validate_raw_capture(
+                        artifact.filename, destination=_destination(vault_root, "Evidence", scope, category),
+                        raw_protection=current_protection,
+                    )
                     # A retry under a new identity must report what is already there rather than write a
                     # second copy of one fact into an append-only tree, and two identical files, in this
                     # batch or two calls, must not both find nothing. So the lookup runs under the same hold
                     # that stores a miss.
                     held = evidence_reuse.reuse(
                         vault_root, scope=scope, category=category, sha256=artifact.sha256, protected=protected,
-                        filename=artifact.filename, description=description, sensitivity=declared_sensitivity,
+                        filename=artifact.filename, description=description, sensitivity=current_sensitivity,
                         title=page_title if title is not None else None, domain=domain,
                     )
                     if held.duplicate is None:
@@ -2908,12 +2928,12 @@ def preserve_artifacts(
                                 stream=stream,
                                 content_type=artifact.content_type,
                                 max_bytes=budget.max_file_bytes,
-                                raw_protection=raw_protection,
+                                raw_protection=current_protection,
                                 media_pending=True,
                                 diarize=artifact.diarize,
                                 tracks=artifact.tracks,
                                 description=description,
-                                sensitivity=declared_sensitivity,
+                                sensitivity=current_sensitivity,
                                 title=page_title,
                                 domain=domain,
                                 **(

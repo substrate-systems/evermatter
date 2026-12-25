@@ -1684,6 +1684,29 @@ def test_a_machine_short_of_memory_ends_the_shadow_before_the_engine_works(halve
     assert halves.asked == [] and list(halves.counted()["handed_back"]) == ["memory"]
 
 
+def test_a_short_stall_of_memory_costs_the_comparisons_one_minute(halves, monkeypatch):
+    """Catches a rest that loses ten minutes of comparisons to one stall, and one that a stall that lasts does not renew."""
+    short, passed = [True], [0.0]
+    monkeypatch.setattr(media_brakes, "short_of_memory", lambda: short[0])
+    monkeypatch.setattr(read_door_ingress, "time", SimpleNamespace(
+        **{**vars(time), "monotonic": lambda: time.monotonic() + passed[0]}))
+
+    async def scenario():
+        await halves.read()
+        passed[0] = 50
+        assert await halves.read() == "resting"
+        passed[0] = 61
+        assert await halves.read() is None, "it looks again"
+        passed[0] = 111
+        assert await halves.read() == "resting", "the stall lasts, so it rests again"
+        short[0], passed[0] = False, 122
+        assert await halves.read() is None
+        assert halves.upstream.status()["shadow"]["resting"] is None
+
+    asyncio.run(scenario())
+    assert halves.counted()["same"]["count"] == 1
+
+
 def test_a_door_that_hangs_or_keeps_nothing_is_counted_by_the_ingress_once(halves, monkeypatch):
     """Catches a read that both processes count, or neither."""
     async def scenario():

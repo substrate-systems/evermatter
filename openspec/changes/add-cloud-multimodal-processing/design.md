@@ -144,14 +144,12 @@ Reuse wins where it fits.
   - The captioner is never an instruction-following model. The authority matrix in `openspec/config.yaml` admits pinned-weight frozen captioners as transducers, default-off because they emit prose. It puts an instruction-following generative model out of bounds in every modality pairing, except as an instrument.
   - A selected captioner needs a pinned build that meets the shared model runtime rule.
   - It ships behind its own D7 switch after images.
-- **HEIC.** Use the released `pillow-heif` 1.8.1 wheels through the shared image-codec dependency.
-  The Python wrapper uses BSD-3-Clause; its bundled libheif 1.23.6 and libde265 1.1.3 use LGPLv3.
-  The wheel also includes x265 4.3, whose source grants GPLv2 or later.
+- **HEIC.** Decode through the shared image-codec dependency, `pillow-heif` 1.9.0 or newer: its PyPI wheel for pip, a decode-only build of it in the images.
+  Decision D4 of the change `adopt-fair-source-licence` holds the reasons and the licences.
   Retain the bundled notices and corresponding-source links in distributed packages.
-  Sources: [wheel inventory](https://github.com/bigcat88/pillow_heif/blob/v1.8.1/LICENSES_bundled.txt) and [x265 source licence](https://github.com/Multicorewareinc/x265/blob/4.3/source/x265.h).
   This records software licence terms; it does not claim patent clearance.
   Register the maintained Pillow opener lazily with one decoding thread.
-  OCR and image embeddings use that same decoding boundary; no custom codec or native build pipeline is introduced.
+  OCR and image embeddings use that same decoding boundary; no custom codec is introduced.
   A real HEIC version of the existing neutral OCR fixture joins the offline Cloud image gate.
 
 ### D6. Speech

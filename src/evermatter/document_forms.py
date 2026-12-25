@@ -43,6 +43,8 @@ SPEC = registry.RegistrySpec(
 
 #: The form of the record a link-only fetch files; the duplicate check tells it from a Source that holds the content.
 CITATION_RECORD = "citation-record"
+#: The form of a Source whose original is the work's own text, such as the captions of a video.
+FULL_TEXT = "full-text"
 
 
 def holds_work_text(form: object) -> bool:
