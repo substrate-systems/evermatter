@@ -1,6 +1,7 @@
 """Structured consumers read committed rows before Markdown publication."""
 
 import datetime as dt
+import json
 import uuid
 from dataclasses import replace
 
@@ -34,6 +35,7 @@ from evermatter import structured_collections as collections
 from evermatter.collection_store import governance
 from evermatter.collection_store.preview import preview_store
 from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance import egress
 from evermatter.governance.principal import owner_principal, request_scope
 
 
@@ -345,7 +347,9 @@ def test_claims_census_reads_canonical_rows_without_views(store):
     assert [item["key"] for item in result[manifest_path()]["items"]] == [KEY]
 
 
-def test_occurrence_disposition_returns_runnable_canonical_guards_under_policy(store, tmp_path, monkeypatch):
+@pytest.mark.parametrize("page_exists", [True, False])
+def test_occurrence_disposition_returns_runnable_canonical_guards_under_policy(store, tmp_path, monkeypatch, page_exists):
+    """The query shows the citation that the update added, or the marker when no page that the caller sees answers it."""
     from granted_writer import grant_writer
     from test_governance_egress import SCOPE_ID
 
@@ -357,6 +361,11 @@ def test_occurrence_disposition_returns_runnable_canonical_guards_under_policy(s
                                   "    sources: {type: array, items: {type: string}}")
     store.create_collection(manifest_path(), text, why="create", scaffold=False)
     store.append_record(CID, item={"title": "One"}, item_key=KEY, why="observe")
+    observation = "exomem://memory/33333333-3333-4333-8333-333333333333"
+    if page_exists:
+        note = store.root / "Knowledge Base/Notes/seen.md"
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text(f"---\nexomem_id: {observation.rsplit('/', 1)[1]}\ntitle: Seen\n---\n# Seen\n", encoding="utf-8")
     write_scope(store.root, paths="Unrelated/**")
     write_rule(store.root, ceiling=0)
     writer = grant_writer(store.root, tmp_path, monkeypatch, writable_paths=["Records/**"],
@@ -364,14 +373,14 @@ def test_occurrence_disposition_returns_runnable_canonical_guards_under_policy(s
     with preview_store(store.root, store.handle), request_scope(writer):
         manifest = due_state._load_manifest(store.root, manifest_path())
         call = records_disposition._occurrence_call(store.root, manifest, manifest.path, KEY,
-                                                  "exomem://memory/33333333-3333-4333-8333-333333333333",
-                                                  "add occurrence")
+                                                  observation, "add occurrence")
         result = record_memory(store.root, **call)
         rows = record_governance.query_collection(store.root, CID).rows
         with pytest.raises(OpError, match="STALE_RECORD"):
             record_memory(store.root, **call)
     assert result["outcome"] == "committed"
-    assert rows[0]["sources"] == ["exomem://memory/33333333-3333-4333-8333-333333333333"]
+    assert rows[0]["sources"] == ([observation] if page_exists else [egress.UNAVAILABLE_REFERENCE])
+    assert json.loads(store._item(CID, KEY)["values_json"])["sources"] == [observation]
 
 
 @pytest.mark.parametrize("withheld", ["field", "held"])

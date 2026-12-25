@@ -191,6 +191,7 @@ def check() -> dict:
     report = {"client": "antigravity", "plugin": str(folder), "package": release, "installed": None, "differs": []}
 
     def outcome(text: str) -> dict:
+        # nosemgrep: ep-lexical-intent -- `ok` is this function's own closed value, never a person's words.
         return {**report, "success": text == "ok", "outcome": text}
 
     try:

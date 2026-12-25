@@ -877,7 +877,8 @@ def _dependency_snapshot(
         return None
     digest = hashlib.sha256(raw).hexdigest()
     try:
-        scopes = membership.evaluate_snapshot(parsed, policy, content_hash=digest)
+        with membership.excluded_parents_absent(vault_root):
+            scopes = membership.evaluate_snapshot(parsed, policy, content_hash=digest)
     except membership.MembershipUnresolved:
         return None
     try:

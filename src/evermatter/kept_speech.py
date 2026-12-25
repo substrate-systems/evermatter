@@ -82,8 +82,11 @@ def part_folder(page_rel: str) -> str:
 
 
 def _read(root: Path, rel: str) -> bytes | None:
+    from .governance import egress
     from .media_store import open_original
 
+    if egress.write_target_withheld(root, rel):
+        return None
     try:
         with open_original(root, rel, physical=True) as source:
             if source.version.size > _READ_CAP:

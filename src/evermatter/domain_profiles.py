@@ -696,8 +696,10 @@ def _define_once(meanings: Sequence[dict[str, Any]], room: int) -> list[dict[str
 
 
 #: A row of a page that starts something of its own. Any other row with text goes on with the list item above it.
+# nosemgrep: ep-regex-over-markup -- the start of one Markdown row, never HTML that is read or converted.
 _NEW_BLOCK = re.compile(r"\s*(?:[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$)|#{1,6}(?:\s|$)|[>|]|```|~~~|<!--|---|\*\*\*|___)")
 #: A row that says nothing of its own: a heading or a placeholder comment.
+# nosemgrep: ep-regex-over-markup -- one Markdown row that holds only a comment, never HTML that is read or converted.
 _HEADING = re.compile(r"\s*(?:#{1,6}(?:\s|$)|<!--.*-->\s*$)")
 
 

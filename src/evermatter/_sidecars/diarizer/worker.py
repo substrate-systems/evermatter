@@ -20,11 +20,16 @@ pre-decode and hand pyannote a waveform dict, so its decoder is never used.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import sys
 import time
 import warnings
+from pathlib import Path
+
+if os.name == "nt":  # program lookup leaves out the working directory
+    os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
 
 # Quiet HF/torchcodec/lightning chatter before the heavy imports. (The parent also sets these in
 # the child env; setdefault keeps the worker robust when run directly.)
@@ -71,15 +76,30 @@ def _device() -> str:
     return "cpu"
 
 
+def _model_cache():
+    """The package's `model_cache` by its path: standard library only, and no package import."""
+    path = Path(__file__).resolve().parents[2] / "model_cache.py"
+    spec = importlib.util.spec_from_file_location("_exomem_model_cache", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _load_pipeline():
     """Load the pretrained pyannote diarization pipeline (model + HF token from env)."""
-    from pyannote.audio import Pipeline
-
     model = (
         os.environ.get("EVERMATTER_DIARIZE_MODEL")
         or os.environ.get("KB_MCP_DIARIZE_MODEL")
         or "pyannote/speaker-diarization-3.1"
     )
+    model_cache = _model_cache()
+    model = model_cache.resolved_name(model)
+    # The pipeline names further hub models, so it loads where no entry has such a name.
+    # The hub client reads its cache settings at import, which therefore comes after this.
+    os.environ.update(model_cache.absolute_cache())
+    os.chdir(Path(__file__).resolve().parent)
+    from pyannote.audio import Pipeline
+
     token = os.environ.get("HUGGINGFACE_TOKEN") or os.environ.get("HF_TOKEN")
     # pyannote 4.x uses `token`; 3.x used `use_auth_token`. Support both.
     try:
@@ -145,7 +165,7 @@ def main(argv: list[str]) -> int:
     if len(argv) < 3:
         print("usage: worker.py <audio_path> <out_json_path>", file=sys.stderr)
         return 2
-    audio_path, out_path = argv[1], argv[2]
+    audio_path, out_path = os.path.abspath(argv[1]), os.path.abspath(argv[2])
     # Redirect stdout → stderr so any pyannote/lightning/tqdm/torchcodec print can't corrupt the
     # result; the contract is the out-file (+ exit code), never stdout.
     sys.stdout = sys.stderr

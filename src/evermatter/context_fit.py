@@ -192,12 +192,12 @@ def _released_for_model(
     if shared is None:
         return None
     text = egress.redact_withheld_references(
-        root, egress.prose_for_caller(root, text_of(shared), owner_path=path), purpose=caller.purpose,
+        root, egress.prose_for_caller(root, text_of(shared), owner_path=path), purpose=caller.purpose, by_view=True,
     )
     if provider is not None:
         text = egress.redact_withheld_references(
             root, egress.prose_for_caller(root, text, owner_path=path, principal=provider),
-            principal=provider, purpose=caller.purpose,
+            principal=provider, purpose=caller.purpose, by_view=True,
         )
     return source, shared, text
 

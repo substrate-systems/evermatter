@@ -35,6 +35,7 @@ def _record(*, generation: str = "current", status: str = "active") -> SessionRe
 def _empty_working_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The CLI loads the working directory's `.env`; run in an empty one, never a developer's."""
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FASTMCP_HOME", str(tmp_path / "fastmcp-home"))  # these tests name their session store
     return tmp_path
 
 
@@ -43,11 +44,17 @@ class FakeAuthority:
         self.records = [_record()] if records is None else records
         self.tombstone_calls: list[tuple[str, str]] = []
         self.replace_calls = 0
+        self.generation_reads = 0
+        self.known_key = True
+
+    async def has_generation(self) -> bool:
+        return self.known_key
 
     async def list_sessions(self) -> list[SessionRecord]:
         return self.records
 
     async def current_generation(self) -> str:
+        self.generation_reads += 1
         return "current"
 
     async def tombstone(self, session_id: str, *, reason: str) -> bool:
@@ -186,6 +193,61 @@ def test_auth_revoke_all_replaces_generation_without_printing_it(
     assert "new-secret-generation" not in output
 
 
+@pytest.mark.parametrize("flags", [[], ["--json"]])
+def test_auth_revoke_all_names_its_store_and_fails_where_the_key_is_unknown(
+    flags: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The exit code is 1 for a store that holds no record of the signing key."""
+    from fastmcp import settings
+
+    monkeypatch.setattr(settings, "home", tmp_path / "fastmcp-home")
+    authority = FakeAuthority()
+    _install_authority(monkeypatch, authority)
+    store = str(tmp_path / "fastmcp-home" / "oauth-sessions")
+
+    assert main(["auth", "revoke", "--all", *flags]) == 0
+    printed = capsys.readouterr()
+    assert store in printed.out + printed.err
+
+    authority.known_key = False
+    assert main(["auth", "revoke", "--all", *flags]) == 1
+    printed = capsys.readouterr()
+    assert store in printed.err and "revoked" not in (printed.out + printed.err).lower()
+    assert authority.replace_calls == 1
+
+
+def test_auth_revoke_all_names_shared_storage_without_its_credentials(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _install_authority(monkeypatch, FakeAuthority())
+    monkeypatch.setenv("EVERMATTER_OAUTH_STORAGE_URL", "https://user:synthetic-password@storage.example/v1?k=synthetic-query")
+    monkeypatch.setenv("EVERMATTER_OAUTH_STORAGE_NAMESPACE", "home-vault")
+    monkeypatch.setenv("EVERMATTER_OAUTH_STORAGE_TOKEN", "synthetic-token")
+
+    assert main(["auth", "revoke", "--all"]) == 0
+    printed = capsys.readouterr()
+    assert "storage.example" in printed.out and "home-vault" in printed.out
+    assert "synthetic" not in printed.out + printed.err
+
+
+def test_listing_no_sessions_leaves_no_generation_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reading the generation creates it, and `revoke --all` would then take the store for one that knows the key."""
+    authority = FakeAuthority([])
+    _install_authority(monkeypatch, authority)
+    assert main(["auth", "sessions"]) == 0
+    assert authority.generation_reads == 0
+
+
+def test_auth_revoke_of_an_unknown_session_fails(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _install_authority(monkeypatch, FakeAuthority())
+    assert main(["auth", "revoke", "--", "unknown-session"]) == 1
+    assert capsys.readouterr().out == "Session unknown-session was not found.\n"
+    assert main(["auth", "revoke", "--json", "--", "unknown-session"]) == 1
+    assert json.loads(capsys.readouterr().out) == {"revoked": False, "session_id": "unknown-session"}
+
+
 @pytest.mark.parametrize(
     "argv",
     [
@@ -213,6 +275,7 @@ def test_auth_authority_loads_dotenv_from_service_working_directory(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (tmp_path / ".env").write_text("EVERMATTER_BASE_URL=https://dotenv.example.com\n", encoding="utf-8")
+    monkeypatch.setenv("EVERMATTER_FOLDER_ENV", str(tmp_path))
     # The loader writes the process environment: have monkeypatch remove what it writes.
     monkeypatch.setenv("EVERMATTER_BASE_URL", "removed-below")
     monkeypatch.delenv("EVERMATTER_BASE_URL")
@@ -234,6 +297,7 @@ def test_auth_promotes_legacy_env_after_loading_dotenv(
     monkeypatch.delenv("EVERMATTER_BASE_URL", raising=False)
     monkeypatch.delenv("KB_MCP_BASE_URL", raising=False)
     (tmp_path / ".env").write_text("KB_MCP_BASE_URL=https://legacy.example.com\n", encoding="utf-8")
+    monkeypatch.setenv("EVERMATTER_FOLDER_ENV", str(tmp_path))
     seen: list[str] = []
     monkeypatch.setattr(env_compat, "_advised", False)
     monkeypatch.setattr(
