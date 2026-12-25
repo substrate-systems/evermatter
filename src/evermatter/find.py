@@ -7389,7 +7389,17 @@ def _browse_hits(
     select_pages: Callable[[list[str]], set[str]] | None,
     type_basis: note_types.Basis,
 ) -> list[Hit]:
-    """Hydrate the first `limit` emitted pages of `order`, refilling from it after a failed hydration."""
+    """Hydrate the first `limit` emitted pages of `order`, refilling from it after a failed hydration.
+
+    A store-mode commit stores a page before its catalogue rows follow, so `order` can hold an older date, parent or
+    filter value of a page that was just saved. There the page itself decides: it takes the place of its current date,
+    and it is left out when it is gone, belongs to another page or no longer passes the filters. The reply's notice
+    already says that recently saved pages may be missing (`vault_store.read.registry_notice`). A file catalogue has
+    its own list of waiting pages (`pending`), so a disagreement there still refuses.
+    """
+    from . import lexstore
+
+    rows_trail = lexstore.store_rows_serve(vault_root)
     emitted_pages = iter(order)
     if select_pages is not None:
         # Preserve the original lane limit and freeze mixed identities before
@@ -7405,18 +7415,28 @@ def _browse_hits(
         return pages[path]
 
     hits: list[Hit] = []
+    moved = False
     for emitted in emitted_pages:
+        if moved:
+            # A page that moved down can belong after pages that `order` still holds.
+            row_key = _browse_order_key(emitted.path, emitted.metadata[emitted.path].updated)
+            if sum(_browse_order_key(hit.path, hit.updated) >= row_key for hit in hits) >= limit:
+                break
         candidate = resolve(emitted.first)
         page = candidate if emitted.first == emitted.path else resolve(emitted.path)
         if candidate is None or page is None:
-            from . import lexstore
-
             view = lexstore._admitted_catalog_view(vault_root)
             if view is not None:
                 view.incomplete = True
                 continue
+            if rows_trail:
+                continue
             raise RetrievalIndexWarming(site="browse_snapshot_unavailable")
-        for current in (candidate, page):
+        if rows_trail and any(
+            current.emitted_parent != emitted.metadata[current.rel_path].parent for current in (candidate, page)
+        ):
+            continue
+        for current in () if rows_trail else (candidate, page):
             expected = emitted.metadata[current.rel_path]
             if (
                 _browse_order_key(current.rel_path, current.updated)
@@ -7436,7 +7456,7 @@ def _browse_hits(
         ):
             # The maintained eligibility query has already applied these
             # predicates. A disagreement means its proof no longer holds.
-            if filtered:
+            if filtered and not rows_trail:
                 raise RetrievalIndexWarming(site="browse_eligibility_stale")
             continue
         frame = None if emitted.frame is None else emitted.metadata[emitted.frame]
@@ -7464,9 +7484,14 @@ def _browse_hits(
             # Named by path from the catalogue row: the frame's own page is not read for this.
             hit.lend_path(emitted.frame, LENT_FRAME)
         hits.append(hit)
-        if len(hits) >= limit:
+        moved = moved or _browse_order_key(page.rel_path, page.updated) != _browse_order_key(
+            page.rel_path, emitted.metadata[page.rel_path].updated
+        )
+        if len(hits) >= limit and not moved:
             break
-    return hits
+    if moved:
+        hits.sort(key=lambda hit: _browse_order_key(hit.path, hit.updated), reverse=True)
+    return hits[:limit]
 
 
 def _listed_part(vault_root: Path, page: ParsedPage) -> bool:
