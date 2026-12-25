@@ -43,7 +43,7 @@ An empty plan inventory SHALL give the hint for the first plan collection, with 
 
 ### Requirement: A committed inbox item is readable before any text asks for it
 
-The first release that accepts a committed inbox item without a parent SHALL ask for such an item in no served text. A served text SHALL ask for it only in a later release, after the floor has been live. The rollback floor is the first release that accepts both such an item and a completed item with any commitment and horizon: it SHALL query, complete and cancel every item that the later release saves. `docs/release.md` SHALL name that floor and both kinds of item. No release SHALL rewrite stored items for a rollback.
+No served text SHALL ask for a committed inbox item before a release after the floor. The rollback floor is the first release that accepts both such an item and a completed item with any commitment and horizon. It SHALL query, complete and cancel every item that the later release saves. `docs/release.md` SHALL name the floor and both kinds of item. No release SHALL rewrite stored items for a rollback.
 
 #### Scenario: A rollback to the floor keeps the plan usable
 - **WHEN** a later release saved a committed inbox item without a parent, and the service returns to the floor
