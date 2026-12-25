@@ -14,6 +14,7 @@ import datetime as dt
 import functools
 import io
 import json
+import random
 import time
 from pathlib import Path
 
@@ -48,6 +49,7 @@ from evermatter import (
     query_data,
     read_engine_client,
     record_currency,
+    record_page,
     records,
     server_transfer,
     structured_collections,
@@ -663,14 +665,15 @@ def test_a_child_row_that_python_cannot_show_withholds_every_reply_of_its_collec
 @pytest.mark.parametrize("storage", ["sqlite", "markdown-items"])
 @pytest.mark.parametrize("gap", ["required", "size"])
 def test_python_checks_the_child_rows_that_the_table_shows(ask, vault_root, monkeypatch, storage, gap):  # noqa: F811
-    """The stored row fits its schema and size limit. The table drops a required cell or adds enough nulls to exceed the limit."""
+    """The table drops a required cell or adds enough nulls to exceed the node limit."""
     manifest = VOYAGES.replace("strategy: sqlite", f"strategy: {storage}")
     if gap == "required":
         manifest = manifest.replace("items: {type: object}", (
             "items: {type: object, properties: {seal: {type: string, required: true}}}"), 1)
         stops = [{"port": "Pier", "seal": "closed"}]
     else:
-        # Each empty object becomes an object with four null cells. Together they exceed the query's 4,096 nodes.
+        # Isolate the node limit from page byte sizing. Each object gains four nulls.
+        monkeypatch.setattr(record_page, "BUDGET_BYTES", 256 * 1024)
         stops = [{} for _ in range(820)]
 
     async def scenario(client, asker):
@@ -686,6 +689,71 @@ def test_python_checks_the_child_rows_that_the_table_shows(ask, vault_root, monk
             oracle.get("truncated") and oracle.get("continuation") and [row["voyage"] for row in oracle["rows"]] == ["Early"]
         ), oracle
         assert (served.status, served.reason) == ("not_served", "page_unported"), list(oracle)
+
+    ask(scenario)
+
+
+def test_drawn_child_table_queries_match_python_or_go_back_to_it(ask):
+    """Draw manifests, rows, and requests while including each shape that can change the projection."""
+    rng = random.Random(7283)
+    shapes = ["optional", "required", "hidden required", "enum", "parent name", "null row", "wrong type"]
+    rng.shuffle(shapes)
+
+    async def scenario(client, asker):
+        equal = asked = 0
+        for number, shape in enumerate(shapes, 31):
+            identity = f"00000000-0000-4000-8000-{number:012}"
+            title = f"Crossings {number}"
+            field = "voyage" if shape == "parent name" else rng.choice(["pier", "dock"])
+            options = rng.sample(["Cove", "Pier", "Mole"], 2)
+            properties = {field: {"type": "string"}}
+            if shape == "required":
+                properties[field]["required"] = True
+            elif shape == "hidden required":
+                properties["seal"] = {"type": "string", "required": True}
+            elif shape == "enum":
+                properties[field] = {"type": "enum", "enum": options}
+            item = json.dumps({"type": "object", "properties": properties})
+            manifest = (
+                VOYAGES.replace(VOYAGED, identity).replace("title: Voyages", f"title: {title}")
+                .replace("{field: port, type: string}", f"{{field: {field}, type: string}}")
+                .replace("items: {type: object}", f"items: {item}", 1)
+            )
+            path = f"Knowledge Base/Records/{title}/_collection.md"
+            rows = []
+            for index in range(rng.randint(3, 5)):
+                children = []
+                for _ in range(rng.randint(1, 4)):
+                    child = {field: rng.choice(options), "hours": rng.choice([None, 0, 2.5])}
+                    if shape == "hidden required":
+                        child["seal"] = "closed"
+                    if shape not in {"required", "enum"} and rng.choice([False, True]):
+                        child.pop(field)
+                    children.append(child)
+                rows.append({"voyage": f"Passage {index}", "tons": rng.randint(1, 20), "stops": children})
+            if shape == "null row":
+                rows[-1]["stops"].append(None)
+            elif shape == "wrong type":
+                rows[-1]["stops"][0]["hours"] = "late"
+            await collection(client, path, manifest, rows)
+
+            # Include an ordinary browse and draw both requests the engine ports and requests for Python.
+            requests = [{}]
+            for _ in range(8):
+                choices = [
+                    {"columns": rng.choice([["stops"], ["voyage", "stops"], ["voyage"]])},
+                    {"sort_by": rng.choice(["voyage", "tons", "stops"]), "descending": rng.choice([True, False])},
+                    {"filters": [{"column": "voyage", "value": rng.choice(rows)["voyage"]}]},
+                    {"options": {"expand_child": "stops"}},
+                ]
+                requests.append({"limit": rng.randint(1, len(rows)), **rng.choice(choices)})
+            for args in requests:
+                reason = await asker.agree({"collection": identity, **args})
+                assert reason in {None, "args_unported", "page_unported"}, (shape, args, reason)
+                equal += reason is None
+                asked += 1
+        print(f"Child table parity: {equal} of {asked} replies equal")
+        assert equal >= asked // 3, (equal, asked)
 
     ask(scenario)
 
