@@ -764,6 +764,9 @@ def _compact_block(name: str, block: Any) -> dict[str, Any] | None:
             out["methods"] = {
                 "items": [_reduce_item(item, METHOD_ITEM_KEEP) for item in methods.get("items") or []]
             }
+    if name == "stance" and block.get("omitted"):
+        # How many lines the reply lacks: those that it holds do not show that there are more.
+        out["omitted"] = block["omitted"]
     return out
 
 

@@ -5,43 +5,68 @@ bounds of their own beside it, so the reply came out longer than its caller aske
 release and the projection's own choices, on the released packet alone: it reads the blocks' wire shapes and nothing
 that one engine only could tell it.
 
-What rides on every call yields first, then the turn's own skills, and what this turn reached stays longest. The saving
+What rides on every call yields first, then the turn's own skills, and what this turn reached stays longest. Between the
+two stand the lines that the person approved for every chat and for this turn's subjects, and that the caller does not
+hold: the reply owes them. They outlive every lead but the first two, and a reply that lacks one counts it. The saving
 policy shortens and never goes. A reply that already fits is returned as it is.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
-from collections.abc import Callable, Mapping
+import logging
+import math
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import agenda, capabilities, prominence, read_next_action, recall_summary
+from . import (
+    agenda,
+    capabilities,
+    domain_profiles,
+    prominence,
+    read_next_action,
+    recall_summary,
+    stance,
+    working_set,
+)
+
+_log = logging.getLogger(__name__)
 
 #: The reply's field that names each block the fit cut, in part or whole.
 OMITTED = "omitted"
 
-#: How far a step cuts its block: to its form without the text on how to use a rule, to the turn's own skills, to its
-#: first lead with the owner's approaches, to that lead alone, or away. `_ABOUT` does so where no rule is in force. `_USE`
-#: does so for every other rules block, and leaves one sentence of the text beside a rule. `_NO_RULE` takes away a block
-#: without a rule, and leaves one with a rule.
-_ABOUT, _USE, _OWN, _METHODS, _LEAD, _NO_RULE, _GONE = "about", "use", "own", "methods", "lead", "no_rule", "gone"
-_POLICY, _RULES = "capture_policy", "standing_rules"
-#: The optional blocks in the order they yield, first to go first. A block that this names nowhere goes before all of
+#: How far a step cuts its block: to its form without the text on how to use a rule, to the turn's own skills, to the
+#: first half of the stance, to a short sentence, to its first lead alone, or away. A number is that of the leads that stay,
+#: with the owner's approaches. `_ABOUT` cuts a rules block where no rule is in force. `_USE` cuts every other rules block,
+#: and leaves one sentence of the text beside a rule. `_NO_RULE` takes away a block without a rule, and leaves one with a rule.
+_ABOUT, _USE, _OWN, _HALF, _BRIEF, _LEAD, _NO_RULE, _GONE = "about", "use", "own", "half", "brief", "lead", "no_rule", "gone"
+_POLICY, _RULES, _LEADS, _STANCE, _PROFILES = "capture_policy", "standing_rules", "task_context", "stance", "domain_profiles"
+#: The parts of a block that have a place of their own in the order, each named by its block: the profiles that the caller
+#: holds, with the block when it owes none; the meanings of the categories; the agenda's rows beyond the day; and the
+#: sentence that counts the owed lines which the reply lacks. The caller lacks no line without the first two.
+_KNOWN, _MEANINGS = f"{_PROFILES}.unchanged", f"{_PROFILES}.category_definitions"
+_LATER, _COUNTED = "agenda.later", "limits.counted"
+#: The optional parts in the order they yield, first to go first. A block that this names nowhere goes before all of
 #: them. What rides on every call goes before what the turn reached: the owner reads the first again on any call.
-_STEPS: tuple[tuple[str, str], ...] = (
+_STEPS: tuple[tuple[str, str | int], ...] = (
     (_RULES, _ABOUT),
     ("owner_page", _GONE), ("related", _GONE), ("domain_registers", _GONE),
-    ("skills", _OWN), ("map", _GONE), ("stance", _GONE),
+    ("skills", _OWN), ("map", _GONE),
     # These come once, not on every call: behind the map, which fills any room, none would ever arrive.
     ("learning", _GONE), ("vocabulary_delta", _GONE), ("episode_due", _GONE),
-    ("capture_policy", _GONE), ("domain_profiles", _GONE), ("relevant_due_refs", _GONE),
+    (_POLICY, _GONE), (_KNOWN, _GONE), ("relevant_due_refs", _GONE),
     # An own skill only shares words or a page with the turn, so it costs nothing that the turn reached.
     ("skills", _GONE), (_RULES, _USE),
-    ("records", _GONE), ("subject_records", _GONE), ("positions", _GONE), ("task_context", _METHODS),
+    ("records", _GONE), ("subject_records", _GONE), ("positions", _GONE), (_LEADS, 3), (_LATER, _GONE),
+    # A profile is of this very subject, and the first lines of the stance are for every chat. So the half of the stance
+    # that gives way to the profile comes on the next call, which owes no profile. A line reads without its meaning.
+    (_MEANINGS, _GONE), (_STANCE, _HALF), (_LEADS, 2), (_PROFILES, _GONE), (_STANCE, _GONE),
+    (_COUNTED, _BRIEF), (_LEADS, 1),
     # That no rule is in force is worth a later lead, and never the only one.
-    (_RULES, _NO_RULE), ("task_context", _GONE),
-    (_RULES, _GONE), ("anchors", _GONE), ("ambiguity", _GONE), ("turn_slice", _GONE),
+    (_RULES, _NO_RULE), (_LEADS, _GONE),
+    (_COUNTED, _GONE), (_RULES, _GONE), ("anchors", _GONE), ("ambiguity", _GONE), ("turn_slice", _GONE),
 )
 #: The blocks that hold what this turn reached.
 _REACHED = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the activation reply.
@@ -62,6 +87,8 @@ _STATUS = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the act
 _REWORDED = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the activation reply.
     "user_summary", "limits", "next_action", "continuity", "update_notice",
 })
+#: The blocks whose words a fit shortens, or whose references, while they hold the same.
+_SHORTENED = (_RULES, _STANCE, _PROFILES, _LEADS)
 #: The lists that a block shortens from the end before it goes: the projection's own, and the rows' whole entries.
 _LISTS: Mapping[str, tuple[str, ...]] = {
     **{name: lists for name, lists in recall_summary._BLOCK_ITEM_LISTS.items() if name != "skills"},  # noqa: SLF001
@@ -72,8 +99,10 @@ _LISTS: Mapping[str, tuple[str, ...]] = {
 #: counts, and one short sentence each for summary, limits and next step. A shorter one serves only when it lets the
 #: reply hold more of what `_Cutting._held` counts.
 _WHOLE, _COUNTS, _SHORT = _FORMS = range(3)
-#: What the agenda keeps as counts. The agreed follow-ups' count leaves with the rule that it may only travel with.
+#: What the agenda keeps as counts.
 _AGENDA_COUNTS = ("available", "reason", "day", "counts", "cut", "unchecked")  # nosemgrep: ep-word-set -- closed fields of the agenda block.
+#: What it keeps for the day: all but the rows that wait, that come in the next days, that ended, and that were agreed.
+_AGENDA_DAY = (*_AGENDA_COUNTS, "plans", "closed_left_out", "today", "overdue")  # nosemgrep: ep-word-set -- closed fields of the agenda block.
 
 _SAYS_CUT = "This reply was cut to fit."
 _LIMIT_CUT = "This reply was cut to fit max_chars. What `omitted` names may still be in memory: "
@@ -93,6 +122,7 @@ _LIMIT_RULES = "Rules in force may exist that this reply does not show: look wit
 _RULES_USE = "Rules in force on the pages this turn reached: apply only one that settles the question, and name its title and date."
 _RULES_UNCHECKED = " Say that a later change to a rule may not be shown."
 _LIMIT_AGENDA_COUNTS = "The agenda shows only counts for <names>."
+_LIMIT_AGENDA_DAY = "The agenda shows only what <names> hold for today or have overdue, and counts for the rest."
 _SHORT_LEADS = "Memory found <n>."
 _SHORT_LIMIT = "More may still be in memory."
 #: The same after a recall that was incomplete, where the fit itself cut no rows.
@@ -109,6 +139,9 @@ _OPEN = (" Open it with read_page before relying on it.", " Open one with read_p
 #: Where the rest of the policy is: this same recall in full, when the engine's packet holds it. It rides on every short
 #: reply, so it names the argument only.
 _POLICY_REST = " Rest: response_detail='full'."
+#: How a reply calls the standing lines that are of no single subject, and why some of them never come.
+_EVERY_CHAT = "every chat"
+_STANCE_FULL = "the list for every chat is full."
 
 #: The blocks whose items a move tells the agent to use. A move that this does not name stands on its own.
 _MOVE_BLOCKS: Mapping[str, tuple[str, ...]] = {  # nosemgrep: ep-word-dict -- closed states of the read-next-action contract.
@@ -131,29 +164,56 @@ class Fitted(NamedTuple):
 
 def uncut(one: Mapping[str, Any], other: Mapping[str, Any], also: tuple[str, ...] = ()) -> list[dict[str, Any]] | None:
     """Two replies to one turn without what their fits may have made different: the blocks that either names in `omitted`,
-    the text that a rules block explains itself with, and the fields that a fit words anew. None when neither was cut.
+    the words of the blocks that a fit shortens, and the fields that it words anew. None when no fit changed either.
     `also` names the blocks that had less room in one of the packets, which its summary and its limits tell too."""
-    def about(reply: Mapping[str, Any]) -> Any:
-        return block.get("about") if isinstance(block := reply.get(_RULES), Mapping) else None
-
     cut = {*also, *(name for reply in (one, other) for name in reply.get(OMITTED) or ())}
-    if not cut and about(one) == about(other):
+    if not cut and all(_reworded(name, one.get(name))[1] == _reworded(name, other.get(name))[1] for name in _SHORTENED):
         return None
-    return [{key: {name: item for name, item in value.items() if name != "about"} if key == _RULES and isinstance(value, Mapping)
-             else value for key, value in reply.items() if key not in cut and key not in _REWORDED and key != OMITTED}
+    return [{key: value for key, value in plain(reply).items() if key not in cut and key not in _REWORDED and key != OMITTED}
             for reply in (one, other)]
 
 
-def text_chars(reply: Any) -> int:
+def plain(reply: Mapping[str, Any]) -> dict[str, Any]:
+    """`reply` with its standing lines, its rules and its leads in the one form that no fit changes."""
+    return {key: _reworded(key, value)[0] if key in _SHORTENED else value for key, value in reply.items()}
+
+
+def _reworded(name: str, block: Any) -> tuple[Any, Any]:
+    """What a reply's block says in any form, and the words around it that its fit may have shortened or left out."""
+    if not isinstance(block, Mapping):
+        return block, None
+    said = {key: value for key, value in block.items() if key not in ("about", "category_definitions", "definitions_omitted")}
+    short = False
+    if name == _STANCE:
+        items = block.get("items") or []
+        said["items"], short = _flat(items), any("lines" in item for item in items)
+    elif name == _PROFILES:
+        entries = block.get("profiles") or []
+        said["profiles"] = [{**entry, "lines": _flat(entry["lines"])} if entry.get("lines") else entry for entry in entries]
+        short = any("lines" in item for entry in entries for item in entry.get("lines") or ())
+    elif name == _LEADS and block.get("candidates"):
+        said["candidates"] = [{key: value for key, value in lead.items() if key != "read_ref" or "ref" not in lead}
+                              for lead in block["candidates"]]
+        short = any("read_ref" not in lead for lead in block["candidates"])
+    return said, (block.get("about"), block.get("category_definitions"), short)
+
+
+def _flat(items: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Each standing line of a reply with its page. The long form of a stance line shows no review date, so none is told."""
+    return [{"ref": _page(item), "text": text.partition(domain_profiles.REVIEW_DUE)[0]}
+            for item in items for text in (item["lines"] if "lines" in item else [domain_profiles.line_text(item)])]
+
+
+def text_chars(reply: Any, most: float = math.inf) -> int:
     """Characters of the JSON text that the connector sends for `reply`: keys and escapes included.
 
     The tool writes it, and the transport writes it again when it adds a line (`authorization_transport`). The two spell
-    some numbers differently, so the longer text counts.
+    some numbers differently, so the longer text counts. Above `most` the first text alone settles it.
     """
     from fastmcp.tools.base import default_serializer
 
-    rewritten = json.dumps(reply, ensure_ascii=False, separators=(",", ":"), default=str)
-    return max(len(default_serializer(reply)), len(rewritten))
+    rewritten = len(json.dumps(reply, ensure_ascii=False, separators=(",", ":"), default=str))
+    return rewritten if rewritten > most else max(len(default_serializer(reply)), rewritten)
 
 
 def added_chars(add: Callable[[dict[str, Any]], Any]) -> int:
@@ -165,31 +225,30 @@ def added_chars(add: Callable[[dict[str, Any]], Any]) -> int:
 
 def fit(
     packet: dict[str, Any], appended: Mapping[str, Any], limit: int, *,
-    turn: str = "", own_chars: int = 0, grows: bool = True, policy_in_full: bool = True,
+    turn: str = "", own_chars: int = 0, stance_half: int = 0, opens: Callable[[], Collection[str]] = frozenset,
+    grows: bool = True, policy_in_full: bool = True,
 ) -> Fitted | None:
     """The compact reply of the released `packet` with the seam's `appended` fields, within `limit` characters.
 
-    `own_chars` bounds the skills that the fit itself finds for the `turn`, `grows` says whether the caller could ask
-    for more characters, and `policy_in_full` whether this call in full detail returns the saving policy. None means
-    that the reply needs more room: its status alone does not fit, or it would hold nothing that the turn reached
-    although something was found.
+    `own_chars` bounds the skills that the fit itself finds for the `turn`, and `stance_half` the first half of the
+    stance. `opens` finds the leads whose `ref` opens their page, and a reply that fits never asks. `grows` says whether
+    the caller could ask for more characters, and `policy_in_full` whether this call in full detail returns the saving
+    policy. None means that the reply needs more room: its status alone does not fit, or it would hold nothing that the
+    turn reached although something was found.
     """
     if grows and _found_no_room(packet):
         return None
-    reply = recall_summary.project(packet) | dict(appended)
-    if text_chars(reply) <= limit:
-        return Fitted(packet, reply)
-    if (bare := recall_summary.without_lists(packet)) is not packet:
-        # The names of lists are the first to go, before a limit, a row or a lead. They return where the room is left.
-        fitted = fit(bare, appended, limit, turn=turn, own_chars=own_chars, grows=grows, policy_in_full=policy_in_full)
-        for sentence in (recall_summary._LIMIT_WORDS_UNSHOWN, recall_summary._SUMMARY_WORDS_UNSHOWN) if fitted else ():  # noqa: SLF001
-            named = recall_summary.reworded(fitted.reply, sentence, bare, packet)
-            fitted = fitted._replace(reply=named) if text_chars(named) <= limit else fitted
-        return fitted
-    work = _Cutting(packet, reply, dict(appended), limit, turn=turn, own_chars=own_chars, grows=grows,
-                    policy_in_full=policy_in_full)
+    # The short words lose nothing, so they come before any step, and a reply that they make fit was not cut.
+    for form in (packet, _worded(packet)):
+        reply = recall_summary.project(form) | dict(appended)
+        if text_chars(reply) <= limit:
+            return Fitted(packet, reply)
+    # The names of lists are the first to go, before a limit, a row or a lead. They return where the room is left.
+    bare = recall_summary.without_lists(packet)
+    work = _Cutting(bare, reply, dict(appended), limit, turn=turn, own_chars=own_chars, stance_half=stance_half,
+                    opens=opens(), grows=grows, policy_in_full=policy_in_full)
     best: Fitted | None = None
-    held = (0 if work.reached else -1, False, False)
+    held = (0 if work.reached else -1, False)
     for form in _FORMS:
         found = work.fitted(form)
         if found is None:
@@ -199,49 +258,75 @@ def fit(
             best, held = candidate, wanted
         if held == work.wants:
             break
+    if best is not None and bare is not packet:
+        for sentence in (recall_summary._LIMIT_WORDS_UNSHOWN, recall_summary._SUMMARY_WORDS_UNSHOWN):  # noqa: SLF001
+            named = recall_summary.reworded(best.reply, sentence, bare, packet)
+            best = best._replace(reply=named) if text_chars(named) <= limit else best
     return best
 
 
 class _Cutting:
-    """One reply being cut. Each optional block has a level: its fullest form, fewer items below it, and 0 for none."""
+    """One reply being cut. Each optional part has a level: its fullest form, fewer items below it, and 0 for none."""
 
     def __init__(
         self, packet: dict[str, Any], uncut: Mapping[str, Any], appended: dict[str, Any], limit: int, *,
-        turn: str, own_chars: int, grows: bool, policy_in_full: bool,
+        turn: str, own_chars: int, stance_half: int, opens: Collection[str], grows: bool, policy_in_full: bool,
     ) -> None:
-        self.packet, self.appended, self.limit, self.grows = packet, appended, limit, grows
+        self.packet, self.appended, self.limit, self.opens, self.grows = packet, appended, limit, opens, grows
         self.own = _own_skills(packet, turn, own_chars) if "skills" in uncut else []
         # Only blocks that the reply carries: one that the projection already left out is not a cut.
-        named = [name for name in uncut if name in packet and name not in _STATUS]
+        self.named = [name for name in uncut if name in packet and name not in _STATUS]
         #: The forms of each block that shortens by form, the shortest first: the policy's shortest is status.
         rest = _POLICY_REST if policy_in_full else ""
-        self.forms = {name: forms for name in named if (forms := _forms(name, packet[name], rest))}
-        self.full = {name: self._fullest(name) for name in named}
-        ordered = dict.fromkeys(name for name, _ in _STEPS)
-        self.steps = [(name, _GONE) for name in named if name not in ordered] + [
+        self.forms = {name: forms for name in self.named if (forms := _forms(name, packet[name], rest))}
+        self.rules = len(_items(packet[_RULES], _RULES)) if _RULES in self.named else 0
+        self.stance: list[dict[str, Any]] = packet[_STANCE].get("items") or [] if _STANCE in self.named else []
+        self.half = _first_half(self.stance, stance_half)
+        self.profiles: list[dict[str, Any]] = packet[_PROFILES].get("profiles") or [] if _PROFILES in self.named else []
+        #: The profiles whose lines the caller does not hold, each by its place.
+        self.owed = [place for place, entry in enumerate(self.profiles)
+                     if entry.get("lines") and entry.get("state") != recall_summary._UNCHANGED]  # noqa: SLF001
+        parts = (*self.named, _KNOWN, _MEANINGS, _LATER, _COUNTED)
+        self.full = {part: level for part in parts if (level := self._fullest(part))}
+        ordered = {part for part, _ in _STEPS}
+        self.steps: list[tuple[str, str | int]] = [(name, _GONE) for name in self.named if name not in ordered] + [
             step for step in _STEPS if step[0] in self.full]
-        self.reached = [name for name in named if name in _REACHED and _items(packet[name], name)]
-        self.rules = len(_items(packet[_RULES], _RULES)) if _RULES in named else 0
-        self.leads = "task_context" in self.reached and _items(packet["task_context"], "task_context")[0] != _APPROACHES
+        self.reached = [name for name in self.named if name in _REACHED and _items(packet[name], name)]
+        self.leads = _LEADS in self.reached and _items(packet[_LEADS], _LEADS)[0] != _APPROACHES
         #: The steps of the shortest status, where the first lead yields last: no shorter form is left to make it room.
-        gone = ("task_context", _GONE)
-        self.last = [("task_context", _LEAD) if step == gone else step for step in self.steps] + [gone] if self.leads else self.steps
-        self.wants = self._held(self.full, _WHOLE)
+        gone = (_LEADS, _GONE)
+        self.last = [(_LEADS, _LEAD) if step == gone else step for step in self.steps] + [gone] if self.leads else self.steps
+        self.wants = self._held(self.full)
 
-    def _fullest(self, name: str) -> int:
-        if name in self.forms:
-            return len(self.forms[name])
-        if name == "skills":
+    def _fullest(self, part: str) -> int:
+        """The level of a part as released; 0 for a part that this packet does not have."""
+        block = self.packet.get(part.partition(".")[0])
+        if part in self.forms:
+            return len(self.forms[part])
+        if part == "skills":
             return max(len(self.own), 1) + 1
-        items = max(len(_items(self.packet[name], name)), 1)
+        if part == _PROFILES:
+            return len(self.owed)
+        if part == _KNOWN:
+            return int(_PROFILES in self.named and (not self.owed or len(self.owed) < len(self.profiles)))
+        if part == _MEANINGS:
+            return int(bool(self.owed and block.get("category_definitions")))
+        if part == _LATER:
+            return int(_agenda_less(block, _AGENDA_DAY) is not block)
+        if part == _COUNTED:
+            return _SHORT if self.owed or _STANCE in self.named else 0
+        items = max(len(_items(block, part)), 1)
         # A rules block has one level above its rules: beside its whole text, not only the sentence that replaces it.
-        return items + (name == _RULES and len(str(self.packet[name].get("about") or "")) > len(_RULES_USE))
+        return items + (part == _RULES and len(str(block.get("about") or "")) > len(_RULES_USE))
 
-    def _complete(self, name: str) -> int:
-        """The level from which a block lacks no content: a rules block may still lack the text that explains it."""
-        if name == _RULES:
+    def _complete(self, part: str) -> int:
+        """The level from which a part lacks nothing that the caller lacks: a rules block may still lack the text that
+        explains it, and a profiles block the meanings of its categories and the profiles that the caller holds."""
+        if part == _RULES:
             return self.rules or 1
-        return self.full[name]
+        if part == _KNOWN:
+            return int(not self.owed and bool(self.packet[_PROFILES].get("omitted")))
+        return self.full[part] if "." not in part else 0
 
     def _hides_rules(self, levels: Mapping[str, int]) -> bool:
         """Whether rules may exist that the reply neither shows nor speaks of in the block's own text."""
@@ -252,98 +337,156 @@ class _Cutting:
         partial = block.get("state") not in ("ready", "empty") or block.get("overflow_refs") or block.get("omitted")
         return level < self.rules or bool(partial)
 
-    def _held(self, levels: Mapping[str, int], form: int) -> tuple[int, bool, bool]:
+    def _held(self, levels: Mapping[str, int]) -> tuple[int, bool]:
         """How much a reply holds of what it should, the most wanted first, to compare the forms of the status by.
 
         That is how many of three it holds: something that the turn reached, the first lead, a rule in force. Then the
-        lead before the rule, and an own skill last: it is worth the agenda's rows, never the words of the status, and it
-        never stands in for a find.
+        lead before the rule. A standing line is none of them: it answers no question.
         """
         reached = [name for name in self.reached if levels[name]]
-        own = bool(self.own and levels["skills"]) and form < _SHORT and (bool(reached) or not self.reached)
         # The first lead is the block's first item, so any level holds it.
-        lead = self.leads and "task_context" in reached
-        return bool(reached) + lead + (_RULES in reached), lead, own
+        lead = self.leads and _LEADS in reached
+        return bool(reached) + lead + (_RULES in reached), lead
 
-    def _floor(self, name: str, how: str) -> int:
+    def _floor(self, part: str, how: str | int) -> int:
+        """The level to which a step cuts its part."""
+        if isinstance(how, int):
+            return how + (_APPROACHES in _items(self.packet[part], part))
         if how == _NO_RULE:
-            return self.full[name] if self.rules else 0
+            return self.full[part] if self.rules else 0
         if how == _ABOUT:
-            return 1 if self.packet[name].get("state") == "empty" else self.full[name]
+            return 1 if self.packet[part].get("state") == "empty" else self.full[part]
         if how == _USE:
-            return self._complete(name)
-        if name == _POLICY:
-            return 1
-        if how == _METHODS:
-            return 2 if self.leads and _APPROACHES in _items(self.packet[name], name) else 1
-        if how == _LEAD:
-            return 1
-        return max(len(self.own), 1) if how == _OWN else 0
+            return self._complete(part)
+        if how == _HALF:
+            return self.half
+        if how == _OWN:
+            return max(len(self.own), 1)
+        return int(part == _POLICY or how in (_LEAD, _BRIEF))
 
-    def fitted(self, form: int) -> tuple[Fitted, tuple[int, bool, bool]] | None:
+    def fitted(self, form: int) -> tuple[Fitted, tuple[int, bool]] | None:
         """The fullest reply with this form of the status, and how much of what is wanted it holds."""
-        steps = self.last if form == _SHORT else self.steps
-        low, high = 0, len(steps)
-        if not self._fits(self._compose(self._after(steps), form)):
-            return None
-        while low < high:  # the fewest steps that fit
-            middle = (low + high) // 2
-            if self._fits(self._compose(self._after(steps[:middle]), form)):
-                high = middle
-            else:
-                low = middle + 1
-        levels = self._after(steps[:low])
+        levels, taken = dict(self.full), []
+        steps = iter(self.last if form == _SHORT else self.steps)
+        # One step at a time: the sentence on a missing line can be longer than the line, so a step may add characters.
+        while self._chars(levels, form) > self.limit:
+            step = next(((part, how) for part, how in steps if self._floor(part, how) < levels[part]), None)
+            if step is None:
+                return None
+            part, how = step
+            if how != _BRIEF:  # the long form of the sentence does not come back: its room goes to the lines it is about
+                taken.append((part, levels[part]))
+            levels[part] = self._floor(part, how)
         # Put back what still fits, the most wanted first: a block's items from the front, and whole blocks where a
         # large one left room. The last step is the block that this shortens.
-        for index in range(low - 1, -1, -1):
-            name = steps[index][0]
-            levels[name] = self._raised(levels, name, self._after(steps[:index])[name], form)
-        return self._compose(levels, form), self._held(levels, form)
+        back = list(reversed(taken))
+        if form == _SHORT:
+            # The status is that short to make room for a find, a lead or a rule. A block of rows that is shorter than the
+            # sentence on rows left out makes room too, so it comes first.
+            back.sort(key=lambda step: not self._frees(levels, step, form))
+        full = self._put_back(levels, back, form)
+        if form == _SHORT and not self._held(full)[0]:
+            # An owed line is no find, so it does not take the room of the only one.
+            full = self._put_back(levels, sorted(back, key=lambda step: step[0] not in _REACHED), form)
+        return self._compose(full, form), self._held(full)
 
-    def _after(self, steps: list[tuple[str, str]]) -> dict[str, int]:
-        levels = dict(self.full)
-        for name, how in steps:
-            levels[name] = min(levels[name], self._floor(name, how))
-        return levels
+    def _frees(self, levels: Mapping[str, int], step: tuple[str, int], form: int) -> bool:
+        """Whether the reply gets no longer when the block of rows that a step took comes back."""
+        return step[0] in _ROWS and self._chars({**levels, step[0]: step[1]}, form) <= self._chars(levels, form)
 
-    def _raised(self, levels: Mapping[str, int], name: str, to: int, form: int) -> int:
-        """The most of `name` that fits beside `levels`, up to `to`."""
+    def _put_back(self, levels: Mapping[str, int], back: list[tuple[str, int]], form: int) -> dict[str, int]:
+        full = dict(levels)
+        for part, level in back:
+            full[part] = self._raised(full, part, level, form)
+        return full
+
+    def _raised(self, levels: Mapping[str, int], part: str, to: int, form: int) -> int:
+        """The most of `part` that fits beside `levels`, up to `to`: it stops at the first item that does not fit."""
         def fits(level: int) -> bool:
-            return self._fits(self._compose({**levels, name: level}, form))
+            return self._chars({**levels, part: level}, form) <= self.limit
 
-        low, high = levels[name], to
-        if low >= high or fits(high):
-            return max(low, high)
-        while high - low > 1:
-            middle = (low + high) // 2
-            low, high = (middle, high) if fits(middle) else (low, middle)
-        return low
+        level = levels[part]
+        if level < to and fits(to):
+            return to
+        while level + 1 < to and fits(level + 1):
+            level += 1
+        return level
 
-    def _fits(self, fitted: Fitted) -> bool:
-        return text_chars(fitted.reply) <= self.limit
+    def _chars(self, levels: Mapping[str, int], form: int) -> int:
+        return text_chars(self._compose(levels, form).reply, self.limit)
 
     def _compose(self, levels: Mapping[str, int], form: int) -> Fitted:
         # The text that a rules block explains itself with is not something left out; a rule or the block itself is.
-        cut = [name for name in dict.fromkeys(name for name, _ in self.steps) if levels[name] < self._complete(name)]
+        cut = [part.partition(".")[0] for part in dict.fromkeys(part for part, _ in self.steps) if levels[part] < self._complete(part)]
         trimmed: dict[str, Any] = {}
         for name, value in self.packet.items():
-            if name not in levels:
-                trimmed[name] = value
-            elif levels[name]:
-                trimmed[name] = value if levels[name] == self.full[name] else self._at(name, value, levels[name])
-        if form >= _COUNTS and (counts := _agenda_counts(trimmed.get("agenda"))) is not None:
-            trimmed["agenda"] = counts
+            kept = self._kept(name, value, levels, form)
+            if kept is not None or value is None:
+                trimmed[name] = kept
+        if trimmed.get("agenda") is not self.packet.get("agenda"):
             cut.append("agenda")
         appended = {key: value for key, value in self.appended.items() if not (key == "update_notice" and form == _SHORT)}
+        missing = self._missing(levels, form) if cut else []
         if cut:
-            _unattest(trimmed, cut)
+            # The token goes on saying that the caller holds the profiles it holds.
+            _unattest(trimmed, [name for name in cut if name != _PROFILES or self.owed])
         # The policy is no part of memory: `omitted` names it, and the token leaves the rest of it owed.
         if form == _SHORT or set(cut) - {_POLICY}:
-            self._say(trimmed, cut, form)
+            self._say(trimmed, cut, missing, form)
+        elif missing:
+            trimmed["limits"] = [*missing, *(trimmed.get("limits") or ())]
         if self._hides_rules(levels):
             trimmed["limits"] = [*(trimmed.get("limits") or ()), _LIMIT_RULES]
         named = {OMITTED: cut} if cut else {}
-        return Fitted(trimmed, recall_summary.project(trimmed) | named | appended, tuple(cut))
+        # The short words stand in the reply alone: the delivery records read each line's own reference, and each lead's path.
+        return Fitted(trimmed, recall_summary.project(_worded(trimmed, self.opens)) | named | appended, tuple(cut))
+
+    def _kept(self, name: str, block: Any, levels: Mapping[str, int], form: int) -> Any:
+        """What is left of a field of the packet at these `levels`; None for a block that is gone."""
+        if name == "agenda":
+            if form >= _COUNTS:
+                return _agenda_less(block, _AGENDA_COUNTS)
+            return block if levels.get(_LATER, 1) else _agenda_less(block, _AGENDA_DAY)
+        if name == _PROFILES and name in self.named:
+            return self._profiles(block, levels)
+        if name not in self.full or levels[name] == self.full[name]:
+            return block
+        return self._at(name, block, levels[name]) if levels[name] else None
+
+    def _profiles(self, block: Mapping[str, Any], levels: Mapping[str, int]) -> dict[str, Any] | None:
+        """The profiles block with its first owed entries, and each entry that it had to give up named in `omitted`."""
+        count, known = levels.get(_PROFILES, 0), levels.get(_KNOWN, 1)
+        held, lost = self.owed[:count], [self.profiles[place] for place in self.owed[count:]]
+        if not held and (lost or not known):
+            return None
+        short = {**block, "profiles": [
+            entry for place, entry in enumerate(self.profiles) if place in held or (known and place not in self.owed)]}
+        if lost:
+            short["omitted"] = [*(block.get("omitted") or ()), *(
+                {"domain": entry["domain"], "label": entry["label"], "ref": _page(entry["lines"][0]), "basis": entry.get("basis")}
+                for entry in lost)]
+        used = {category for place in held for line in self.profiles[place]["lines"] for category in line.get("categories") or ()}
+        meanings = block.get("category_definitions") or []
+        shown = [item for item in meanings if levels.get(_MEANINGS, 1) and (not lost or item["category"] in used)]
+        if len(shown) < len(meanings):
+            short["definitions_omitted"] = int(block.get("definitions_omitted") or 0) + len(meanings) - len(shown)
+            short["category_definitions"] = shown
+            if not shown:
+                del short["category_definitions"]
+        return short
+
+    def _missing(self, levels: Mapping[str, int], form: int) -> list[str]:
+        """The sentence that counts the standing lines which the reply lacks; nothing where it lacks none or has no room."""
+        level = min(levels.get(_COUNTED, 0), _SHORT - form)
+        lines = self.stance[levels.get(_STANCE, 0):]
+        entries = [self.profiles[place] for place in self.owed[levels.get(_PROFILES, 0):]]
+        gone = [*lines, *(line for entry in entries for line in entry["lines"])]
+        bound = int(self.packet[_STANCE].get("omitted") or 0) if _STANCE in self.named else 0
+        if not level or not (gone or bound):
+            return []
+        subjects = ", ".join([*(str(entry["label"]) for entry in entries), *([_EVERY_CHAT] if lines else [])])
+        page = _page(gone[0]) if gone and not self.grows else None
+        return [_lines_missing(len(gone), bound, subjects, page, short=level < _SHORT)]
 
     def _at(self, name: str, block: Any, level: int) -> Any:
         """`block` in its form of this `level`, or with its first `level` items."""
@@ -363,12 +506,12 @@ class _Cutting:
             del short["methods"]
         if name == _RULES and level < self.full[name] and self.full[name] > len(items):
             short["about"] = _RULES_USE + (_RULES_UNCHECKED if block.get("supersession") == "unchecked" else "")
-        if type(block.get("omitted")) is int:
-            # The block's own count of what it lacks; `domain_profiles` holds names there, which the reply's list covers.
-            short["omitted"] = block["omitted"] + sum(item != _APPROACHES for item in items[level:])
+        if type(block.get("omitted")) is int or name == _STANCE:
+            # The block's own count of what it lacks.
+            short["omitted"] = int(block.get("omitted") or 0) + sum(item != _APPROACHES for item in items[level:])
         return short
 
-    def _say(self, trimmed: dict[str, Any], cut: list[str], form: int) -> None:
+    def _say(self, trimmed: dict[str, Any], cut: list[str], missing: list[str], form: int) -> None:
         """Say in the summary, the limits and the next step that the reply was cut, and nothing that is no longer so."""
         from . import serving_vault
 
@@ -391,10 +534,11 @@ class _Cutting:
             named = [sentence for sentence in asked if not sentence.startswith(_INCOMPLETE_ROWS)]
             limits = [_SHORT_LIMIT if rows or named == asked else _SHORT_LIMIT_ROWS, *rows, *named]
         else:
-            limits = [_LIMIT_CUT + (_LIMIT_CUT_GROW if self.grows else _LIMIT_CUT_FULL), *rows]
+            limits = [_LIMIT_CUT + (_LIMIT_CUT_GROW if self.grows else _LIMIT_CUT_FULL), *missing, *rows]
             # The first sentence says that not all fitted, and the second covers the rows of an incomplete recall.
             said = (recall_summary._LIMIT_DID_NOT_FIT, *(_INCOMPLETE_ROWS if rows else ()))  # noqa: SLF001
-            limits += [_agenda_counted(sentence) if form == _COUNTS else sentence
+            shows = _LIMIT_AGENDA_COUNTS if form == _COUNTS else _LIMIT_AGENDA_DAY if "agenda" in cut else None
+            limits += [_agenda_said(sentence, shows) if shows else sentence
                        for sentence in trimmed.get("limits") or () if not sentence.startswith(said)]
         trimmed["user_summary"] = f"{summary} {suffix}"
         trimmed["limits"] = limits
@@ -510,14 +654,13 @@ def _points_nowhere(action: Mapping[str, Any], trimmed: Mapping[str, Any]) -> bo
     return bool(blocks) and not any(holds(name) for name in blocks)
 
 
-def _agenda_counts(block: Any) -> dict[str, Any] | None:
-    """The agenda without its rows, or None when it shows none. The rows that leave join its count of cut rows."""
-    if not isinstance(block, Mapping):
-        return None
-    rows = sum(len(block[part]) for part in agenda.PARTS if isinstance(block.get(part), list))
-    short = {key: value for key, value in block.items() if key in _AGENDA_COUNTS}
-    if len(short) == len(block):
-        return None
+def _agenda_less(block: Any, kept: Collection[str]) -> Any:
+    """The agenda with only the fields in `kept`, or as it is when it has no other. The rows that leave join its count of
+    cut rows, and the agreed follow-ups' count leaves with the rule that it may only travel with."""
+    if not isinstance(block, Mapping) or set(block) <= set(kept):
+        return block
+    rows = sum(len(block[part]) for part in agenda.PARTS if part not in kept and isinstance(block.get(part), list))
+    short = {key: value for key, value in block.items() if key in kept}
     if isinstance(short.get("counts"), Mapping):
         short["counts"] = {name: count for name, count in short["counts"].items() if name != agenda.AGREED_UNDATED}
     if rows:
@@ -525,12 +668,95 @@ def _agenda_counts(block: Any) -> dict[str, Any] | None:
     return short
 
 
-def _agenda_counted(sentence: str) -> str:
-    """A limit that says which of a plan's items the agenda shows, for an agenda that is down to its counts."""
-    shows, _, tail = recall_summary._LIMIT_PLANNING_AGENDA.partition("<names>")  # noqa: SLF001
-    before, found, rest = sentence.partition(shows)
+def _agenda_said(sentence: str, shows: str) -> str:
+    """A limit that says which of a plan's items the agenda shows, for an agenda that `shows` less."""
+    whole, _, tail = recall_summary._LIMIT_PLANNING_AGENDA.partition("<names>")  # noqa: SLF001
+    before, found, rest = sentence.partition(whole)
     names, ended, after = rest.partition(tail)
-    return before + _LIMIT_AGENDA_COUNTS.replace("<names>", names) + after if found and ended else sentence
+    return before + shows.replace("<names>", names) + after if found and ended else sentence
+
+
+# --------------------------------------------------------------------------- #
+# The standing lines
+# --------------------------------------------------------------------------- #
+
+
+def _page(line: Mapping[str, Any]) -> str:
+    """The reference of the page that a line stands on."""
+    return str(line.get("ref") or "").partition("#")[0]
+
+
+def _first_half(lines: list[dict[str, Any]], room: int) -> int:
+    """How many lines, from the first, take at most `room` characters as the stance's own bound counts them; one at least."""
+    used = list(itertools.accumulate(len(stance.item_line(line)) + 1 for line in lines))
+    return max(sum(chars <= room for chars in used), min(len(lines), 1))
+
+
+def _worded(packet: dict[str, Any], opens: Collection[str] | None = None) -> dict[str, Any]:
+    """The packet as a reply without much room words it: every line whole, and what stands around the lines shorter.
+
+    Neighbouring lines of one page name it once. With `opens`, a lead whose `ref` opens its page has no `read_ref`.
+    """
+    def by_page(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [{"ref": page, "lines": [domain_profiles.line_text(line) for line in run]}
+                for page, run in itertools.groupby(lines, key=_page)]
+
+    short = dict(packet)
+    if isinstance(block := packet.get(_STANCE), Mapping) and block.get("items"):
+        short[_STANCE] = {**block, "items": by_page(block["items"])}
+    if isinstance(block := packet.get(_PROFILES), Mapping):
+        short[_PROFILES] = {**block, "profiles": [{**entry, "lines": by_page(entry["lines"])} if entry.get("lines") else entry
+                                                  for entry in block.get("profiles") or ()]}
+        if "about" in block:
+            short[_PROFILES]["about"] = domain_profiles.ABOUT_SHORT
+    block = packet.get(_LEADS)
+    if opens is None or not isinstance(block, Mapping) or not block.get("candidates"):
+        return short
+    leads = _once(block["candidates"], opens)
+    short[_LEADS] = {**block, "candidates": leads}
+    paths = sum("read_ref" in lead for lead in leads)
+    move = packet.get("next_action")
+    if paths < len(leads) and isinstance(move, Mapping):
+        named = read_next_action.TASK_REF_MIXED if paths else read_next_action.TASK_REF_ALONE
+        short["next_action"] = {**move, "say": move["say"].replace(read_next_action.TASK_REF, named)}
+    return short
+
+
+def _once(leads: list[dict[str, Any]], opens: Collection[str]) -> list[dict[str, Any]]:
+    """The leads, each with one reference where that one opens its page."""
+    return [{key: value for key, value in lead.items() if key != "read_ref"}
+            if lead.get("ref") and (lead["ref"] in opens or lead["ref"] == lead.get("read_ref")) else lead for lead in leads]
+
+
+def _lines_missing(cut: int, bound: int, subjects: str, page: str | None, *, short: bool) -> str:
+    """How many standing lines a reply lacks: those that it was `cut` by, and those that the stance's own `bound` left out.
+
+    A larger reply brings the first back. No size does so where `page` names the page to read instead.
+    """
+    most = working_set.MAX_BUDGET_CHARS
+    read = f"open {page} with {capabilities.active_spell_call('read_memory', {})[0]}"
+    many = cut + bound > 1
+    if short:
+        said = f"{cut + bound} standing line{'s are' if many else ' is'} missing: "
+        if not cut:
+            return said + _STANCE_FULL
+        some = cut if bound else "they" if many else "it"
+        said += read if page else f"{some} come{'s' * (cut == 1)} with max_chars {most}"
+        return f"{said}; for {bound} {_STANCE_FULL}" if bound else f"{said}."
+    said = f"{cut + bound} of the person's standing lines {'are' if many else 'is'} not in this reply."
+    if cut:
+        if page:
+            way = read + (f" for the first of {cut}" if cut > 1 else " for 1 of them" if bound else "")
+        else:
+            way = f"call {capabilities.active_spell_call('activate_context', {})[0]} again with max_chars {most}"
+            way += f" for {cut} of them" if bound else ""
+        said += f" Before you write or decide for {'them' if many else 'it'}, {way} ({subjects})."
+    if bound:
+        rest = "They have" if many else "It has"
+        if cut:
+            rest = f"The other {bound} have" if bound > 1 else "The other has"
+        said += f" {rest} no room: {_STANCE_FULL}"
+    return said
 
 
 def _unattest(trimmed: dict[str, Any], cut: list[str]) -> None:
@@ -620,8 +846,32 @@ def _own_block(block: Mapping[str, Any], own: list[dict[str, Any]]) -> dict[str,
     return kept
 
 
-def own_skills_chars(vault_root: Path) -> int:
-    """The vault's own bound on the items that a catalogue names for a turn."""
+def bounds(vault_root: Path) -> dict[str, int]:
+    """The vault's own bounds that `fit` takes: on the items that a catalogue names for a turn, and on half a stance."""
     from . import activation_conventions
 
-    return int(activation_conventions.load_conventions(vault_root).conventions.budget("skills_turn_max_chars") or 0)
+    budget = activation_conventions.load_conventions(vault_root).conventions.budget
+    return {"own_chars": int(budget("skills_turn_max_chars") or 0), "stance_half": int(budget("stance_max_chars") or 0) // 2}
+
+
+def refs_that_open(vault_root: Path, packet: Mapping[str, Any], purpose: str | None) -> frozenset[str]:
+    """The references of the leads that `read_page` opens for this caller as the page of the lead's `read_ref`.
+
+    One look-up covers all leads, through the resolver that the page door asks. A lead that it does not settle keeps
+    both references, so a failure here costs characters and never a page.
+    """
+    from . import memory_refs, request_budget
+    from .governance import egress
+
+    leads = {lead["ref"]: lead["read_ref"] for lead in recall_summary._leads(packet)  # noqa: SLF001
+             if lead.get("ref") and lead.get("read_ref") and lead["ref"] != lead["read_ref"]}
+    if not leads:
+        return frozenset()
+    try:
+        with egress.decide_without_receipt(vault_root):
+            found = egress.visible_memory_ref_paths(vault_root, list(leads), purpose=purpose, _optional=True, serve_stale=True) or {}
+        return frozenset(ref for ref, path in found.items() if path == leads.get(ref) and memory_refs.read_reference_owner(
+            vault_root, vault_root / path) == memory_refs.parse_memory_ref(ref))
+    except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - see above
+        _log.debug("lead references were not looked up", exc_info=True)
+        return frozenset()

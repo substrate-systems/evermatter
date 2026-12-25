@@ -2140,10 +2140,12 @@ def fitted_recall(
     policy_in_full = "capture_policy" in released
     released = capture_carrier.with_owed(
         released, vault_root, arguments.get("continuity"), purpose=arguments.get("purpose"))
+    # Each fit below asks the same question of the same leads, so one look-up answers them all.
+    opens = functools.cache(functools.partial(
+        recall_fit.refs_that_open, vault_root, released, arguments.get("purpose")))
     fit = functools.partial(
-        recall_fit.fit, released, added, turn=str(arguments.get("turn") or ""),
-        own_chars=recall_fit.own_skills_chars(vault_root), grows=size < working_set.MAX_BUDGET_CHARS,
-        policy_in_full=policy_in_full,
+        recall_fit.fit, released, added, turn=str(arguments.get("turn") or ""), opens=opens,
+        grows=size < working_set.MAX_BUDGET_CHARS, policy_in_full=policy_in_full, **recall_fit.bounds(vault_root),
     )
     size_left = size - reporting_detail.room(vault_root)
     form = write_intake_recall.WHOLE
@@ -2179,7 +2181,8 @@ def fitted_recall(
         reply.pop("vocabulary_delta", None)
     if fitted.cut:
         served_context.restate(vault_root, row, fitted.packet)
-        left_out(whole, reply)
+    # Short words alone name fewer references too: not a line's own, and not the path of a lead.
+    left_out(whole, reply)
     if pending is not None and "update_notice" in reply and not pending[1]():
         del reply["update_notice"]
     return notices.send(reply, form)

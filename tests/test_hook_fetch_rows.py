@@ -151,7 +151,7 @@ def test_a_prompt_that_got_no_context_has_not_arrived_whatever_the_reason(run, m
         clock += hook.SESSION_FIRST_PAUSE_SECONDS + 1
         for _ in range(3):
             run(service)
-        monkeypatch.setattr(hook, "_format_session_context", lambda *args, **more: ("", False, False, False))
+        monkeypatch.setattr(hook, "_format_session_context", lambda *args, **more: ("", False, False))
         run(service)  # a new map that finds no room
         run(service, session="chat-two")
         sent = _sent(service)

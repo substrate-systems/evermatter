@@ -836,23 +836,23 @@ def test_hook_keeps_reset_stance_and_move_when_optional_routes_cannot_fit():
             {"attribution": "Inspection procedure", "read_ref": "method.md"}]}},
         "next_action": {"state": "method_reset", "say": "Read the current method source."},
     }
-    stance_text, _ = hook._format_stance_block(packet["stance"])
+    stance_text = hook._format_stance_block(packet["stance"])
     # The map's floor is reserved too: a token must not name a map that reached the agent in no form.
     floor = len(hook._map_floor(packet["map"])) + 1
     # The stance has its own bound, so the cap covers only the reset, the move and the map's floor.
     cap = len(hook._METHOD_RESET_LINE) + len(packet["next_action"]["say"]) + 1 + floor
-    first, complete, stance_complete, map_shown = hook._format_map_with_slice(packet, cap, "")
+    first, complete, map_shown = hook._format_map_with_slice(packet, cap, "")
     assert first.splitlines()[0] == hook._METHOD_RESET_LINE
     assert "Keep the source." in first and first.endswith(packet["next_action"]["say"])
-    assert "method.md" not in first and not complete and stance_complete
+    assert "method.md" not in first and not complete and "stance" not in hook._standing_cut(packet, first, "")
     assert map_shown and "[exomem://map]" in first
     assert len(first) <= cap + len(stance_text) + 1
     full, *_ = hook._format_map_with_slice(packet, 4000, "")
     assert full.index(hook._METHOD_RESET_LINE) < full.index("method.md")
     packet["task_context"]["methods"]["reset"] = False
-    second, _, held_complete, _ = hook._format_map_with_slice(packet, cap, "", "stance")
+    second, *_ = hook._format_map_with_slice(packet, cap, "", "stance")
     assert "already held" in second and second.endswith(packet["next_action"]["say"])
-    assert hook._METHOD_RESET_LINE not in second and held_complete and len(second) <= cap + len(hook._STANCE_HELD) + 1
+    assert hook._METHOD_RESET_LINE not in second and len(second) <= cap + len(hook._STANCE_HELD) + 1
 
 
 def test_served_task_routes_keep_identities_without_retrieved_prose(stance_vault):
@@ -988,11 +988,11 @@ def test_the_hook_renders_the_same_working_set_with_the_stance_on_or_off(stance_
     # A ceiling the working set just fits: a stance charged to it would have to push the map or the slice out.
     cap = len(off_text)
 
-    on_text, on_complete, stance_complete, _ = hook._format_map_with_slice(with_stance, cap, "")
+    on_text, on_complete, _ = hook._format_map_with_slice(with_stance, cap, "")
     off_text, off_complete, *_ = hook._format_map_with_slice(without, cap, "")
 
     on_lines = on_text.splitlines()
-    assert stance_complete and "Keep a source for each claim." in on_text
+    assert "stance" not in hook._standing_cut(with_stance, on_text, "") and "Keep a source for each claim." in on_text
     assert [line for line in on_lines if not line.startswith("- stance:")] == off_text.splitlines()
     assert on_complete == off_complete
 

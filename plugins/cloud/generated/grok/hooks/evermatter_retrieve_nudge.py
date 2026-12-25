@@ -125,6 +125,7 @@ hook crash must not break the session.
 from __future__ import annotations
 
 import argparse
+import base64
 import configparser
 import hashlib
 import importlib.util
@@ -262,7 +263,7 @@ HOOK_CONTEXT_MAX_CHARS = 10_000
 # Room kept for the lines `main` appends after the prompt's context (the deferred capture reminder, the stale-hooks line).
 _HOOK_CONTEXT_EXTRAS_CHARS = 800
 # The order in which session-context parts give way to the client's cap, after the skills (`_format_session_context`).
-_SHED_ORDER = ("agenda", "stance", "map", "upkeep", "registers", "profiles")  # nosemgrep: ep-word-set -- the hook's own render parts, a closed set of `_format_session_context`.
+_SHED_ORDER = ("agenda", "map", "upkeep", "registers", "stance", "profiles")  # nosemgrep: ep-word-set -- the hook's own render parts, a closed set of `_format_session_context`.
 _CONTEXT_CUT_LINE = "- more session context was left out to fit this context; recall_context serves it all."
 # The server sends at most 700 characters of new vocabulary; the rendered block never exceeds this.
 _VOCABULARY_DELTA_MAX_CHARS = 900
@@ -2706,6 +2707,28 @@ def _write_activation_token(session_id: str, token: str) -> None:
     _write_activation_value(path, token)
 
 
+#: The token field that names each standing block, as `working_set_runtime.ATTESTED_BY_BLOCK` has it, which a
+#: standalone hook cannot import; a test ties the two. The holder of a field is not sent that block again.
+_STANDING_FIELDS = {  # nosemgrep: ep-word-dict -- closed wire fields of the packet and its token.
+    "stance": "stance_generation", "domain_profiles": "profile_generations", "domain_registers": "register_generations",
+}
+
+
+def _token_without(token: str, blocks: Iterable[str]) -> str:
+    """`token` without the fields that name `blocks`, written as the service writes it, so the next request is served
+    them again; `""`, which saves nothing, for a token that cannot be read."""
+    fields = {_STANDING_FIELDS[name] for name in blocks}
+    if not fields:
+        return token
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)).decode("utf-8", "surrogatepass"))
+        kept = {key: value for key, value in payload.items() if key not in fields}
+    except (ArithmeticError, AttributeError, RecursionError, ValueError):
+        return ""
+    text = json.dumps(kept, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return base64.urlsafe_b64encode(text.encode("utf-8", "surrogatepass")).decode("ascii").rstrip("=")
+
+
 def _write_activation_value(path: Path, token: str) -> None:
     """Atomically persist a token or rendered map generation, never decoded."""
     if not token or len(token) > _ACTIVATION_TOKEN_MAX_CHARS:
@@ -3979,22 +4002,23 @@ _STANCE_MAX_CHARS = 8000
 _STANCE_HELD = "- stance: use the global lines already held for this generation."
 
 
-def _format_stance_block(block: object, last_generation: str = "", max_chars: int = _STANCE_MAX_CHARS) -> tuple[str, bool]:
-    """Whole global lines; remember only a complete generation.
+def _stance_lines(block: object) -> list[str]:
+    """Each global line that the packet serves, as the agent reads it."""
+    items = (block.get("items") or ()) if isinstance(block, dict) and block.get("state") == "ready" else ()
+    return [_packet_line("stance", line_text(item), str(item.get("ref") or "")) for item in items]
+
+
+def _format_stance_block(block: object, last_generation: str = "", max_chars: int = _STANCE_MAX_CHARS) -> str:
+    """Whole global lines, all of them or none.
 
     The stance has its own bound beside the working set's, as the skills block has, so it takes nothing from the
     map's or the turn's room.
     """
     if _stance_is_held(block, last_generation):
-        return _STANCE_HELD, True
+        return _STANCE_HELD
     if not isinstance(block, dict) or block.get("state") != "ready":
-        return "", True
-    lines = []
-    for item in block.get("items") or ():
-        text = str(item.get("text") or "")
-        if item.get("review_due"):
-            text += f" (review due {item['review_due']})"
-        lines.append(_packet_line("stance", text, str(item.get("ref") or "")))
+        return ""
+    lines = _stance_lines(block)
     # The service's bound covers the lines, not this count, so the count stays outside the cap, as for skills.
     tail = f"- stance: {block['omitted']} more not shown." if block.get("omitted") else ""
     kept, used = [], 0
@@ -4003,9 +4027,7 @@ def _format_stance_block(block: object, last_generation: str = "", max_chars: in
             break
         kept.append(line)
         used += len(line) + (1 if len(kept) > 1 else 0)
-    if len(kept) != len(lines):
-        return "", False
-    return "\n".join([*kept, *([tail] if tail else [])]), True
+    return "\n".join([*kept, *([tail] if tail else [])]) if len(kept) == len(lines) else ""
 
 
 #: The service already bounds the block to the vault's `budgets.skills_max_chars`; this is the most a vault may set
@@ -4126,6 +4148,15 @@ def _whole_lines(lines: list[str], max_chars: int) -> list[str]:
     return kept
 
 
+def _profile_lines(block: object) -> list[str]:
+    """Each profile line that the packet serves, as the agent reads it; a held profile (`unchanged`) has none."""
+    return [
+        item_line(str(entry.get("label") or entry.get("domain") or ""), item)
+        for entry in ((block.get("profiles") or ()) if isinstance(block, dict) and block.get("state") == "ready" else ())
+        if isinstance(entry, dict) and entry.get("state") == "ready" for item in entry.get("lines") or ()
+    ]
+
+
 def _format_domain_profiles_block(block: object) -> str:
     """The profiles the service sends this turn, whole lines under the block's own framing, then those it left out.
 
@@ -4136,13 +4167,7 @@ def _format_domain_profiles_block(block: object) -> str:
     """
     if not isinstance(block, dict) or block.get("state") != "ready":
         return ""
-    lines, left_out = [], []
-    for entry in block.get("profiles") or ():
-        if not isinstance(entry, dict) or entry.get("state") != "ready":
-            continue
-        label = str(entry.get("label") or entry.get("domain") or "")
-        for item in entry.get("lines") or ():
-            lines.append(item_line(label, item))
+    lines, left_out = _profile_lines(block), []
     pieces = [
         definition_text(item) for item in block.get("category_definitions") or ()
         if isinstance(item, dict) and item.get("category") and item.get("definition")
@@ -4188,14 +4213,20 @@ def register_line(label: str, keys: Iterable[object], omitted: object) -> str:
 
 DEFINITIONS_FRAME = '- profile definitions: '
 DEFINITIONS_SEPARATOR = '; '
+REVIEW_DUE = ' (review due '
+
+
+def line_text(item: Mapping[str, Any]) -> str:
+    """A standing line as one text: its categories before its words, and its review date behind them."""
+    marker = f"{REVIEW_DUE}{item['review_due']})" if item.get("review_due") else ""
+    keys = item.get("categories")
+    categories = f"[{', '.join(map(str, keys))}] " if isinstance(keys, list) and keys else ""
+    return f"{categories}{item.get('text') or ''}{marker}"
 
 
 def item_line(label: str, item: Mapping[str, Any]) -> str:
     """One profile line shared by the budget and the standalone hook."""
-    marker = f" (review due {item['review_due']})" if item.get("review_due") else ""
-    keys = item.get("categories")
-    categories = f"[{', '.join(map(str, keys))}] " if isinstance(keys, list) and keys else ""
-    fields = (label, f"{categories}{item.get('text') or ''}{marker}", str(item.get("ref") or ""))
+    fields = (label, line_text(item), str(item.get("ref") or ""))
     kind, body, handle = (" ".join(field.split()) for field in fields)
     return f"- profile {kind}: {body} [{handle}]" if handle else f"- profile {kind}: {body}"
 
@@ -4208,6 +4239,16 @@ def definition_text(item: Mapping[str, Any]) -> str:
 # END GENERATED DOMAIN REGISTER DISPLAY
 
 
+def _register_lines(block: object) -> list[str]:
+    """Each register that the packet serves, as the agent reads it: its keys, or that it has none any more."""
+    return [
+        register_line(str(entry.get("label") or entry.get("domain") or ""), entry["keys"], entry.get("keys_omitted"))
+        for entry in ((block.get("registers") or ()) if isinstance(block, dict) and block.get("state") == "ready" else ())
+        if isinstance(entry, dict) and entry.get("state") == "ready" and isinstance(entry.get("keys"), list)
+        and (entry["keys"] or entry.get("cleared") is True)
+    ]
+
+
 def _format_domain_registers_block(block: object) -> str:
     """The registers the service sends this turn, one whole line each under one framing line, then those it left out.
 
@@ -4216,13 +4257,7 @@ def _format_domain_registers_block(block: object) -> str:
     """
     if not isinstance(block, dict) or block.get("state") != "ready":
         return ""
-    lines, left_out, stale = [], [], []
-    for entry in block.get("registers") or ():
-        if not isinstance(entry, dict) or entry.get("state") != "ready" or not isinstance(entry.get("keys"), list):
-            continue
-        if entry["keys"] or entry.get("cleared") is True:
-            label = str(entry.get("label") or entry.get("domain") or "")
-            lines.append(register_line(label, entry["keys"], entry.get("keys_omitted")))
+    lines, left_out, stale = _register_lines(block), [], []
     omitted = block.get("omitted")
     for entry in omitted if isinstance(omitted, list) else ():
         if isinstance(entry, dict) and entry.get("domain"):
@@ -4418,17 +4453,17 @@ def _format_standing_rules_block(block: object) -> str:
     return "\n".join([header, *lines, *tail, *([note] if note else [])])
 
 
-def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, last_stance: str = "") -> tuple[str, bool, bool, bool]:
+def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, last_stance: str = "") -> tuple[str, bool, bool]:
     """Keep reset and standing data before optional routes, with one supplied move last.
 
-    Returns the block, whether the map rendered whole, whether the stance did, and whether the map reached the
-    agent in any form (`_format_session_context` says why the last one decides the token).
+    Returns the block, whether the map rendered whole, and whether the map reached the agent in any form
+    (`_format_session_context` says why the last one decides the token).
     """
     methods = (packet.get("task_context") or {}).get("methods") or {}
     # This fixed protocol reset must reach the agent before any method content.
     reset = _METHOD_RESET_LINE if methods.get("reset") else ""
     if len(reset) > max_chars:
-        return "", False, False, False
+        return "", False, False
     action_room = max_chars - len(reset) - (1 if reset else 0)
     action = _next_action_text(packet, action_room)
     if not action and not (packet.get("next_action") or {}).get("say") and (
@@ -4444,7 +4479,7 @@ def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, l
     # This layout frames upkeep with no header of its own, so none is charged.
     upkeep = "\n".join(_bounded_lines(_upkeep_lines(packet), room, header=""))
     room -= len(upkeep) + (1 if upkeep else 0)
-    stance_text, stance_complete = _format_stance_block(packet.get("stance"), last_stance)
+    stance_text = _format_stance_block(packet.get("stance"), last_stance)
     text, complete = _format_map_block(packet["map"], room, last_generation)
     shown = bool(text) or _map_is_held(packet["map"], last_generation)
     room -= len(text) + (1 if text else 0)
@@ -4472,7 +4507,7 @@ def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, l
         reset, positions_text, rules_text, agenda_text, stance_text, upkeep, skills_text, profiles_text, registers_text, text, task, turn, tally,
         current, action,
     )
-    return "\n".join(part for part in parts if part), complete, stance_complete, shown
+    return "\n".join(part for part in parts if part), complete, shown
 
 
 def _map_is_held(block: dict, last_generation: str) -> bool:
@@ -4483,7 +4518,7 @@ def _map_is_held(block: dict, last_generation: str) -> bool:
 
 def _format_session_context(
     packet: dict, max_chars: int, last_generation: str, last_stance: str = "", *, client_max_chars: int | None = None,
-) -> tuple[str, bool, bool, bool]:
+) -> tuple[str, bool, bool]:
     """The blocks of an empty-turn packet that the caller does not already hold, under the session-context header.
 
     An empty turn compiles no turn stage, so the packet carries only the turn-independent map, stance, skills and
@@ -4492,11 +4527,12 @@ def _format_session_context(
     Whatever does render follows the data header, so a stance, upkeep or skills line never reaches the agent
     unframed.
 
-    Returns the block, whether the map rendered whole, whether the stance did, and whether the map reached the
-    agent in any form. The last decides the token: a token names the map held, and the service then answers it
-    `unchanged`, so a changed map must not be acknowledged unseen. Room goes first to an upkeep item, which the
-    service records delivered when it attaches it, then to the owner's agenda (`_agenda_in_room`), then
-    to the map. A map with no room keeps the old token and comes back on the next prompt. The stance, the skills and the domain profiles and registers have their own bounds, so none takes this room.
+    Returns the block, whether the map rendered whole, and whether the map reached the agent in any form. The last
+    decides the token: a token names the map held, and the service then answers it `unchanged`, so a changed map must
+    not be acknowledged unseen (`_standing_cut` says it for the stance and the domain blocks). Room goes first to an
+    upkeep item, which the service records delivered when it attaches it, then to the owner's agenda
+    (`_agenda_in_room`), then to the map. A map with no room keeps the old token and comes back on the next prompt.
+    The stance, the skills and the domain profiles and registers have their own bounds, so none takes this room.
     """
     room = max_chars - len(_SESSION_CONTEXT_HEADER)
     upkeep = "\n".join(_bounded_lines(_upkeep_lines(packet), room, header=""))
@@ -4506,16 +4542,17 @@ def _format_session_context(
     room -= len(agenda_text) + (1 if agenda_text else 0)
     block = packet["map"]
     stance = packet.get("stance")
-    stance_text, stance_complete = ("", True) if _stance_is_held(stance, last_stance) else _format_stance_block(stance, last_stance)
+    stance_text = "" if _stance_is_held(stance, last_stance) else _format_stance_block(stance, last_stance)
     held = _map_is_held(block, last_generation)
     map_text, complete = ("", True) if held else _format_map_block(block, room - 1, last_generation, turn_activated=False)
     profiles_text = _format_domain_profiles_block(packet.get("domain_profiles"))
     registers_text = _format_domain_registers_block(packet.get("domain_registers"))
     # The goals lead and the skills close: the client shows only a short preview of a context over its limit, so
     # what the agent must see comes first. Over the limit the parts give way in a fixed order (`_SHED_ORDER`): the
-    # skills, the longest and the one recall also lists; the agenda, which renders again each turn; the stance; the
-    # map, down to its floor, which still counts as seen; the upkeep; and last the registers and the goals. Each step
-    # re-measures every part still shown, and a context that lost any part closes with one line.
+    # skills, the longest and the one recall also lists; the agenda, which renders again each turn; the map, down to its
+    # floor, which still counts as seen; the upkeep; the registers; and last the lines that the person or a project
+    # wrote for every conversation, the stance and then the goals. Each step re-measures every part still shown, and a
+    # context that lost any part closes with one line.
     parts = {
         "profiles": profiles_text, "registers": registers_text, "stance": stance_text, "agenda": agenda_text,
         "upkeep": upkeep, "map": map_text, "skills": _format_skills_block(packet.get("skills")),
@@ -4539,13 +4576,24 @@ def _format_session_context(
                 parts[name] = _fit_lines(parts[name], budget - shown(without=name) - 1)
                 if name == "agenda":
                     parts[name] = _without_lone_move(parts[name])
-                if name == "stance" and parts["stance"] != whole["stance"]:
-                    stance_complete = False
             parts["skills"] = _fit_lines(whole["skills"], budget - shown() - 1)
     body = [text for text in parts.values() if text]  # `parts` is built in render order
     if parts != whole:
         body.append(_CONTEXT_CUT_LINE)
-    return ("\n".join([_SESSION_CONTEXT_HEADER, *body]) if body else ""), complete, stance_complete, held or bool(parts["map"])
+    return ("\n".join([_SESSION_CONTEXT_HEADER, *body]) if body else ""), complete, held or bool(parts["map"])
+
+
+def _standing_cut(packet: dict, shown: str, last_stance: str) -> list[str]:
+    """The standing blocks of which the packet held a line that `shown`, the rendered context, lacks. A stance that the
+    hook's own record names held lacks nothing, and neither does a block that came with no lines."""
+    seen = set(shown.split("\n"))
+    stance = packet.get("stance")
+    lines = {
+        "stance": [] if _stance_is_held(stance, last_stance) else _stance_lines(stance),
+        "domain_profiles": _profile_lines(packet.get("domain_profiles")),
+        "domain_registers": _register_lines(packet.get("domain_registers")),
+    }
+    return [name for name in _STANDING_FIELDS if not seen.issuperset(lines[name])]
 
 
 def _client_size(text: str) -> int:
@@ -5917,7 +5965,8 @@ def _fetch_context(
 
     Every state write happens here, on the prompt's thread, from a packet that arrived inside the budget. Both
     modes persist the generations they rendered and the returned continuity token, so the next prompt is served
-    `unchanged`, but only once a changed map reached the agent, whole or as its floor (`_map_floor`).
+    `unchanged`, but only once a changed map reached the agent, whole or as its floor (`_map_floor`), and without the
+    standing blocks of which the agent saw a part (`_standing_cut`).
     `start_budget` makes it the session-start fetch (`--session-start`): a session fetch joined against that
     budget, sent with no continuity token because a session start begins a new run of turns, and outside the
     session's prompt back-off, which it neither reads nor extends. It stores what it rendered as a prompt fetch does.
@@ -6000,13 +6049,13 @@ def _fetch_context(
                 # The whole hook context stays within the client's cap: the policy text, this block, the vocabulary
                 # delta appended below, and on a prompt the activation text and the lines `main` appends.
                 tail = 0 if start_budget is not None else _client_size(_mcp_activation_context()) + 2 + _HOOK_CONTEXT_EXTRAS_CHARS
-                block, complete, stance_complete, map_shown = _format_session_context(
+                block, complete, map_shown = _format_session_context(
                     packet, render_cap, last_generation, last_stance,
                     client_max_chars=HOOK_CONTEXT_MAX_CHARS - tail
                     - sum(_client_size(text) + 1 for text in (policy_text, delta_text) if text),
                 )
             else:
-                block, complete, stance_complete, map_shown = _format_map_with_slice(
+                block, complete, map_shown = _format_map_with_slice(
                     packet, render_cap, last_generation, last_stance
                 )
             if generation_path is not None and overhead_path is not None:
@@ -6029,11 +6078,6 @@ def _fetch_context(
                         _state_core().unlink_nudge_file(generation_path)
                 except (AttributeError, OSError, ValueError):
                     pass
-            if block and stance_complete and stance_path is not None and (packet.get("stance") or {}).get("state") == "ready":
-                try:
-                    _write_activation_value(stance_path, str(packet["stance"].get("generation") or ""))
-                except (AttributeError, OSError, ValueError):
-                    pass
             # A changed map that reached the agent in no form keeps the old token, so the next prompt's request is
             # served the map again: one request per prompt, as every prompt makes, until the map's floor fits.
             acknowledged = map_shown
@@ -6049,9 +6093,20 @@ def _fetch_context(
                 except (AttributeError, OSError, ValueError):
                     pass
             block = _format_working_set_block(packet, render_cap)
+        # The token names what the agent holds, so it is saved without a standing block that was shown in part: the
+        # service serves that block again. The hook's own record of the stance follows the same rule.
+        cut = _standing_cut(packet, block, last_stance)
+        if stance_path is not None and block and (packet.get("stance") or {}).get("state") == "ready":
+            try:
+                if "stance" in cut:
+                    _state_core().unlink_nudge_file(stance_path)
+                else:
+                    _write_activation_value(stance_path, str(packet["stance"].get("generation") or ""))
+            except (AttributeError, OSError, ValueError):
+                pass
         methods_reset = ((packet.get("task_context") or {}).get("methods") or {}).get("reset")
         if acknowledged and (not methods_reset or _METHOD_RESET_LINE in block.splitlines()):
-            _write_activation_token(session_id, str(packet.get("continuity") or ""))
+            _write_activation_token(session_id, _token_without(str(packet.get("continuity") or ""), cut))
         if delta_text:
             block = f"{block}\n{delta_text}" if block else delta_text
             _record_vocabulary_delta_shown(session_id, delta, delta_delivered)

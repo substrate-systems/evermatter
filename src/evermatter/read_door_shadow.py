@@ -582,14 +582,14 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
                      for reply in (mine, its))
     found = _differences(mine, its, left, kept)
     if both and recall and found:
-        from .recall_fit import uncut
+        from .recall_fit import plain, uncut
 
         squeezed = _LEADS if led or crowded or cold and _no_room(its) else ()
         # What only one of the two had to hold, or a cut that took such a part away.
         uneven = uneven or notice or quotes or any(name in _omitted(reply) for reply in (mine, its) for name in TOLD_ONCE)
         if (squeezed or uneven) and (rest := uncut(mine, its, squeezed)):
             excused[TOLD_APART] = found
-            found = [*_differences(*rest, left, kept), *_differences(*_in_both(mine, its))]
+            found = [*_differences(*rest, left, kept), *_differences(*_in_both(plain(mine), plain(its)))]
     if quotes:
         excused[WORKER_WARMING] = quotes
     if ours.refused != theirs.refused:
