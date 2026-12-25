@@ -7,7 +7,6 @@ of its photo, and a recording that brings its transcript. Each is asked in a sta
 from __future__ import annotations
 
 import json
-import re
 import shutil
 from pathlib import Path
 
@@ -17,11 +16,19 @@ from test_app_export_import import _private_journal_folder as _private_journal_f
 from test_app_export_import import claude_conversation
 from test_app_export_import import vault as vault
 from test_derived_identifier_egress import KB, RULE_ID, SCOPE_ID, _reset
-from test_kept_speech_adoption import STAGE, _stage, _transcribed
+from test_kept_speech_adoption import _stage, _transcribed
+from test_kept_speech_adoption import long_transcripts as long_transcripts
 from test_kept_speech_adoption import owner as owner
 from test_takeout_sidecars import ALBUM, photo, sidecar, stage_takeout
 
-from evermatter import adoption_run, export_expansion, export_sidecars, import_stage, import_windows
+from evermatter import (
+    adoption_run,
+    export_expansion,
+    export_sidecars,
+    import_stage,
+    import_windows,
+    kept_speech,
+)
 from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 
 pytestmark = pytest.mark.timeout(300)
@@ -65,30 +72,34 @@ def test_a_stage_gives_a_restricted_caller_nothing_of_a_hidden_member(way: str, 
     assert derived == [], "the export made transcripts for a caller who may not see it"
 
 
-@pytest.mark.parametrize("hidden_when", ("before the plan", "after the plan"))
-@WAYS
+@pytest.mark.parametrize(("way", "hidden"), (("rule", "page"), ("excluded", "page"), ("excluded", "parts")))
 def test_a_recording_brings_no_transcript_that_its_caller_may_not_see(
-    way: str, hidden_when: str, owner: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    way: str, hidden: str, owner: Path, long_transcripts: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
-    binary, page = _transcribed(owner, monkeypatch, "talk.m4a")
+    """The plan examines the page beside a recording, and the copy loads it again: the page can be hidden between them.
+
+    A rule decides a part by its page, so only the access file closes the parts alone.
+    """
+    binary, page = _transcribed(owner, monkeypatch, "talk.m4a", lines=40)
     vault = tmp_path / "vault"  # noqa: F811
     shutil.copytree(FIXTURE_VAULT, vault)
     initialize_vault_state_offline(vault, source="import by view")
     staged = _stage(vault, binary, page)
+
+    def examined() -> object:
+        return kept_speech.examine(vault, staged["page"], media_type="audio", expect=None)
+
     with library_scope():
-        run = adoption_run.start(vault, path=STAGE)["run_id"]
-        adoption_run.select(vault, run_id=run, include=[STAGE])
-    if hidden_when == "before the plan":
-        _hide(vault, way, staged["page"])
+        planned = examined()
+    assert isinstance(planned, kept_speech.Examined) and planned.pages > 1
+    record = {
+        "page": staged["page"], "pages": planned.pages, "content_sha256": planned.content_sha256, "media_type": "audio",
+        "recording_sha256": planned.sha256, "recording_bytes": planned.size,
+    }
     with request_scope(GUEST):
-        planned = adoption_run.plan(vault, run_id=run)
-    if hidden_when == "after the plan":
-        _hide(vault, way, staged["page"])
+        assert kept_speech.load(vault, record)
+    _hide(vault, way, staged[hidden])
     with request_scope(GUEST):
-        try:
-            adoption_run.apply(vault, run_id=run, plan_id=planned["plan"]["plan_id"])
-        except ValueError as refused:
-            assert re.search("re-scan|stale|changed", str(refused))
-    copies = [path.read_text(encoding="utf-8") for path in (vault / KB / "Sources").rglob("*.md")]
-    assert not any("Line 1 of the talk" in copy for copy in copies)
+        assert isinstance(examined(), kept_speech.Unpaired)
+        with pytest.raises(kept_speech.Changed):
+            kept_speech.load(vault, record)
