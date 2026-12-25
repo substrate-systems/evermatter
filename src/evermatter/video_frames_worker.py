@@ -264,7 +264,7 @@ def get_frames(vault_root: Path, path: str, *, max_frames: int = 8,
         _fail("VIDEO_BUSY", "memory admission refused the frame read; retry later")
     try:
         target, relative = resolve_under_vault(vault_root, path)
-        if access.refuse_if_excluded(vault_root, relative) or egress.write_target_withheld(vault_root, relative):
+        if access.refuse_if_excluded(vault_root, relative):
             _fail("NOT_FOUND", "video does not exist")
         effective = max(1, min(max_frames, _tool_frames_cap()))
         request = _Request(path=relative, max_frames=effective, start_sec=start_sec,
@@ -292,9 +292,11 @@ def get_frames(vault_root: Path, path: str, *, max_frames: int = 8,
             reserved_paths.require_current_generic_copy(held)
             # Preparation can outlive the request's cached authority; both decisions use live floors.
             with policy.outside_request_policy_snapshot(), state_paths.outside_resolution_scope():
-                if access.refuse_if_excluded(vault_root, relative) or not egress.release_allows_frames(
-                    vault_root, relative, artifact_copy=held
-                ):
+                # A path through a link is judged where the file lies too. It is refused here and not before the
+                # preparation, so that a hidden original costs what a missing one costs.
+                if access.refuse_if_excluded(vault_root, relative) or egress.write_target_withheld(
+                    vault_root, relative
+                ) or not egress.release_allows_frames(vault_root, relative, artifact_copy=held):
                     _fail("NOT_FOUND", "video does not exist")
 
         try:

@@ -7491,7 +7491,12 @@ def _annotate_page(
     for name in _PAGE_PROVENANCE_FIELDS:
         referenced.update(_iter_path_strings(page.get(name)))
 
+    # A page of a folder that the access file closes is no page for any caller, the owner too.
+    opened = access.request_indexable_filter(vault_root)[1]
+
     def _below_floor(rel: str) -> bool:
+        if opened is not None and not opened(rel):
+            return True
         ref_decision = _decide_path(
             vault_root,
             rel,

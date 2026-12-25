@@ -12326,12 +12326,14 @@ class EpistemicGraphIndex:
             nodes = trusted_source(conn, "graph_node_rows")
             edges = trusted_source(conn, "graph_edges")
             leads_on = speaking_rows(conn, view.replaced, "e.dst_key")
+            # A page of a closed folder does not make the id of an open page ambiguous.
+            open_ids = f" AND {kept}" if (kept := access.open_rows(conn, self.vault_root, "ids.path")) else ""
             both_lead_on = speaking_rows(conn, view.replaced, "e1.dst_key", "e2.source_path")
             rows = conn.execute(
                 "SELECT n.path, n.title, n.source_hash, n.activation_signal_version, "
                 "n.exomem_id, CASE WHEN n.exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-                "AND ids.exomem_id = n.exomem_id) END, n.page_type, n.tags_json, n.metadata "
+                f"AND ids.exomem_id = n.exomem_id{open_ids}) END, n.page_type, n.tags_json, n.metadata "
                 f"FROM {nodes} n WHERE n.kind = 'file' ORDER BY n.path"
             ).fetchall()
             # Retain these already-read endpoints for menus; no extra query or page read.
@@ -12418,7 +12420,7 @@ class EpistemicGraphIndex:
             target_identity = (
                 "d.exomem_id, CASE WHEN d.exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-                "AND ids.exomem_id = d.exomem_id) END"
+                f"AND ids.exomem_id = d.exomem_id{open_ids}) END"
             )
             # Debt (wikilink producer): the authored-match check names the plain link's raw label.
             wiki_and_authored_rows = conn.execute(
@@ -12445,7 +12447,7 @@ class EpistemicGraphIndex:
                 "raw_relation, exomem_id, "
                 "CASE WHEN exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-                "AND ids.exomem_id = ranked.exomem_id) END, authored_match, source_total "
+                f"AND ids.exomem_id = ranked.exomem_id{open_ids}) END, authored_match, source_total "
                 "FROM ranked WHERE source_rank <= ? "
                 "ORDER BY source_path, candidate_kind, source_rank, target_path LIMIT ?",
                 (*selected, per_source_cap, branch_cap + 1),
@@ -12473,7 +12475,7 @@ class EpistemicGraphIndex:
 
             def identity(path: str) -> tuple[bool, Any, int]:
                 if path not in identities:
-                    identities[path] = _page_identity(conn, path)
+                    identities[path] = _page_identity(conn, path, open_ids)
                 return identities[path]
 
             unit_candidates = []
@@ -12547,7 +12549,7 @@ class EpistemicGraphIndex:
                 "d.exomem_id, "
                 "CASE WHEN d.exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-                "AND ids.exomem_id = d.exomem_id) END, "
+                f"AND ids.exomem_id = d.exomem_id{open_ids}) END, "
                 "CASE WHEN d.node_key IS NULL THEN 0 ELSE 1 END AS target_exists, "
                 f"EXISTS (SELECT 1 FROM {edges} p "
                 "WHERE p.origin = 'markdown_relation' "
@@ -12571,7 +12573,7 @@ class EpistemicGraphIndex:
                 "SELECT source_path, target_path, exomem_id, "
                 "CASE WHEN exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-                "AND ids.exomem_id = ranked.exomem_id) END, target_exists, "
+                f"AND ids.exomem_id = ranked.exomem_id{open_ids}) END, target_exists, "
                 "authored_match, source_total "
                 "FROM ranked WHERE source_rank <= ? "
                 "ORDER BY source_path, source_rank, target_path LIMIT ?",
@@ -12586,7 +12588,7 @@ class EpistemicGraphIndex:
                 "e2.source_path AS target_path, e1.dst_key, d.exomem_id, "
                 "CASE WHEN d.exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-                "AND ids.exomem_id = d.exomem_id) END, "
+                f"AND ids.exomem_id = d.exomem_id{open_ids}) END, "
                 f"EXISTS (SELECT 1 FROM {edges} p "
                 "WHERE p.origin = 'markdown_relation' "
                 "AND p.src_key = ('file:' || e1.source_path) "
@@ -12610,7 +12612,7 @@ class EpistemicGraphIndex:
                 "SELECT source_path, target_path, dst_key, exomem_id, "
                 "CASE WHEN exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-                "AND ids.exomem_id = ranked.exomem_id) END, authored_match, source_total "
+                f"AND ids.exomem_id = ranked.exomem_id{open_ids}) END, authored_match, source_total "
                 "FROM ranked WHERE source_rank <= ? "
                 "ORDER BY source_path, target_path, dst_key LIMIT ?",
                 (
@@ -20728,13 +20730,13 @@ def _question_units(
     return found
 
 
-def _page_identity(conn: sqlite3.Connection, path: str) -> tuple[bool, Any, int]:
-    """Whether the page has a file node, and its Evermatter id and id multiplicity."""
+def _page_identity(conn: sqlite3.Connection, path: str, open_ids: str) -> tuple[bool, Any, int]:
+    """Whether the page has a file node, and its Evermatter id and the number of open pages that hold it."""
     nodes = trusted_source(conn, "graph_nodes")
     row = conn.execute(
         "SELECT n.exomem_id, CASE WHEN n.exomem_id IS NULL THEN 0 ELSE "
         f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-        f"AND ids.exomem_id = n.exomem_id) END FROM {nodes} n "
+        f"AND ids.exomem_id = n.exomem_id{open_ids}) END FROM {nodes} n "
         "WHERE n.node_key = ? AND n.kind = 'file'",
         (_file_key(path),),
     ).fetchone()

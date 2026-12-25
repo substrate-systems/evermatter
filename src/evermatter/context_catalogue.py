@@ -512,12 +512,12 @@ class ContextCatalogue:
             return ()
         if not yielding or conn.in_transaction:
             # No pause inside the caller's transaction: it may hold the write lock, and a pause holds it as long.
-            return _load(conn, self._opened(), kind=kind)
+            return _load(conn, opened=self._opened(), kind=kind)
         # One read snapshot for all five tables: a writer that commits while the read pauses would otherwise
         # pair one entry's row with another moment's declarations. In WAL mode the snapshot blocks no writer.
         conn.execute("BEGIN")
         try:
-            return _load(conn, self._opened(), kind=kind, yielding=True)
+            return _load(conn, opened=self._opened(), kind=kind, yielding=True)
         finally:
             conn.rollback()
 
@@ -742,7 +742,7 @@ class ContextCatalogue:
     def entries_reached(self, kind: str, match: str) -> tuple[Entry, ...]:
         """The entries one carrier reaches, with their declarations."""
         conn = self._connect()
-        return () if conn is None else _load(conn, self._opened(), ids=self.reached_ids(kind, match))
+        return () if conn is None else _load(conn, opened=self._opened(), ids=self.reached_ids(kind, match))
 
     def membership_edges_of(self, ids: Iterable[str]) -> dict[str, tuple[str, ...]]:
         """`membership_edges` for the named entries only."""
@@ -752,7 +752,7 @@ class ContextCatalogue:
     def entries_by_id(self, ids: Iterable[str]) -> tuple[Entry, ...]:
         """The named entries with their declarations, ordered by id; an unknown id is skipped."""
         conn = self._connect()
-        return () if conn is None else _load(conn, self._opened(), ids=list(ids))
+        return () if conn is None else _load(conn, opened=self._opened(), ids=list(ids))
 
     def membership_edges(self) -> dict[str, tuple[str, ...]]:
         """Entry id -> the page paths its authored membership relations name."""
@@ -896,10 +896,13 @@ class ContextCatalogue:
         by_kind: dict[str, int] = {}
         descriptions: dict[str, dict[str, int]] = {}
         opened = self._opened()
-        for (kind, origin), count in Counter(
+        counted = conn.execute(
+            "SELECT kind, description_origin, COUNT(*) FROM entries GROUP BY kind, description_origin"
+        ) if opened is None else [(*key, count) for key, count in Counter(
             (kind, origin) for kind, origin, path in conn.execute("SELECT kind, description_origin, path FROM entries")
-            if opened is None or not path or opened(path)
-        ).items():
+            if not path or opened(path)
+        ).items()]
+        for kind, origin, count in counted:
             by_kind[kind] = by_kind.get(kind, 0) + count
             descriptions.setdefault(kind, {})[origin] = count
         joined = self.memberships()
@@ -1091,7 +1094,8 @@ def _grouped(
 
 
 def _load(
-    conn: sqlite3.Connection, opened: Callable[[str], bool] | None, *, kind: str | None = None, ids: list[str] | None = None, yielding: bool = False
+    conn: sqlite3.Connection, *, opened: Callable[[str], bool] | None, kind: str | None = None,
+    ids: list[str] | None = None, yielding: bool = False,
 ) -> tuple[Entry, ...]:
     """Rows with their declarations: all of them, one kind, or the named ids, each only where `opened` gives its page.
 
@@ -1962,7 +1966,7 @@ def _loaded_chunk(
 ) -> list[Entry]:
     request_budget.checkpoint()
     # `_load` returns its entries by id; the chunk keeps the order of the read that named them.
-    return sorted(_load(conn, opened, ids=ids), key=lambda entry: entry.activity, reverse=True)
+    return sorted(_load(conn, opened=opened, ids=ids), key=lambda entry: entry.activity, reverse=True)
 
 
 def _selected(
