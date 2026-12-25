@@ -555,6 +555,17 @@ def test_words_that_did_not_match_are_named_and_words_without_spaces_are_found()
     assert set(unspaced.passages[0].held) == {"显卡", "价格"} and unspaced.not_matched == ["内存"]
 
 
+def test_punctuation_of_a_script_without_spaces_ends_a_word():
+    assert video_research.words("iPhone・電池、価格。") == ["iphone", "電池", "価格"]
+
+
+def test_a_long_passage_without_spaces_keeps_the_name_that_it_was_chosen_for(vault, site):
+    site.lists(1)
+    site.videos = {_id(1): _speech((0, "今年价格会下降" * 200 + "我觉得iPhone的价格"))}
+
+    assert "iPhone" in _find(vault, topic="iphone", read=True)["passages"][0]["text"]
+
+
 def test_a_product_name_inside_a_script_without_spaces_is_found():
     assert video_research.rank({_id(1): _speech((0, "我觉得iPhone的价格会下降"))}, "iPhone").passages
 

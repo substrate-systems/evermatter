@@ -338,8 +338,8 @@ def sweep(vault_root: Path) -> None:
 @functools.lru_cache(maxsize=1)
 def _word_shape() -> re.Pattern[str]:
     """A run of word characters, cut where a script without spaces meets another one ("我觉得iPhone的")."""
-    unspaced = text_scripts.continua_character_class()
-    return re.compile(rf"[{unspaced}]+|[^\W{unspaced}]+")
+    unspaced, marks = text_scripts.continua_character_class(), text_scripts.character_tables()[0]
+    return re.compile(rf"(?:(?=[\w{marks}])[{unspaced}])+|[^\W{unspaced}]+")  # their punctuation ends a word as well
 
 
 def words(text: str) -> list[str]:
@@ -417,7 +417,7 @@ def _excerpt(passage: Passage) -> str:
     text = passage.text
     if len(text) <= MAX_PASSAGE_CHARS:
         return text
-    first = next((found.start() for found in re.finditer(r"\w+", text)
+    first = next((found.start() for found in _word_shape().finditer(text)
                   if any(_same_word(ask, found.group().casefold()) for ask in passage.held)), 0)
     start = 0 if first < MAX_PASSAGE_CHARS - 100 else first - 200
     return ("… " if start else "") + text[start:start + MAX_PASSAGE_CHARS] + (" …" if start + MAX_PASSAGE_CHARS < len(text) else "")
