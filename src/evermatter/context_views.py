@@ -1379,8 +1379,6 @@ def _select(
 
     def item_for(row: Row) -> Mapping[str, Any]:
         nonlocal available, index, anchors
-        if foreground_priority.in_bulk():
-            foreground_priority.check_cancelled()  # each state is read by itself, and the pass may give way between two
         if available and row.kind in (KIND_ANCHOR, KIND_COLLECTION) and row.entry_id not in states:
             try:
                 if index is None:
@@ -1685,9 +1683,6 @@ def _owner_map_pass(root: Path) -> None:
     due += [(family, (asker, "")) for family, asker in _changed_by_build(root, askers)]
     if not due:
         return
-    with _OWNER_MAPS_LOCK:
-        # An owner who holds no map is refused until his is built: his goes first and keeps the slot.
-        due.sort(key=lambda owed: owed[0] in _OWNER_MAPS)
     index = working_set_index.WorkingSetIndex(root)
     try:
         # Read when the pass runs: a later index build may have recorded a newer key.
@@ -1699,13 +1694,11 @@ def _owner_map_pass(root: Path) -> None:
             foreground_priority.check_cancelled()
             _refresh_logged(root, asker, freshness_key or index_key, family)
         except BaseException as stop:
-            # What the pass did not finish stays owed to the next one: the slot runs it again when it gave way to a
-            # request, and never after a stop. A build that failed is not retried on every pass. The index build that
-            # a pass gave way to may bring a newer key than the one owed here, so the next pass reads the index's own.
+            # The slot never reruns an ended job: what it did not finish stays owed to the next pass. A request
+            # cancels it; a build that failed is not retried on every pass.
             cancelled = isinstance(stop, foreground_priority.BulkCancelled)
-            gave_way = isinstance(stop, foreground_priority.GaveWay)
             for family_left, (asker_left, key_left) in due[position if cancelled else position + 1:]:
-                _owe(family_left, asker_left, "" if gave_way else key_left, newest=False)
+                _owe(family_left, asker_left, key_left, newest=False)
             raise
 
 
@@ -1781,16 +1774,14 @@ def _refresh_owner_map(
         if held is not None and held[0] == exact:
             return False  # an earlier pass already built the map for this key
         built_at = _built_at(prepared, freshness_key, index_generation)
-        # From here on the pass does only the owner's work: a restricted caller waits for the fold above, not for this.
-        with nullcontext() if held is None else working_set_runtime.giving_way(root):
-            world = _world(catalogue, caller, yielding=True)
-            foreground_priority.yield_in_bulk()  # the build holds no lock a request waits on; `_owner_map` sorts every row next
-            foreground_priority.check_cancelled()
-            owner = _owner_map(prepared, world, None, index_generation=built_at[0], freshness_key=built_at[1])
-            # Selecting at the budget that asked reads its states here, so the request that follows reads none.
-            compiled, owner = _select(
-                owner, prepared, map_chars, stale=False, graph=owner.graph, timings=None, source="computed"
-            )
+        world = _world(catalogue, caller, yielding=True)
+        foreground_priority.yield_in_bulk()  # the build holds no lock a request waits on; `_owner_map` sorts every row next
+        foreground_priority.check_cancelled()
+        owner = _owner_map(prepared, world, None, index_generation=built_at[0], freshness_key=built_at[1])
+        # Selecting at the budget that asked reads its states here, so the request that follows reads none.
+        compiled, owner = _select(
+            owner, prepared, map_chars, stale=False, graph=owner.graph, timings=None, source="computed"
+        )
         # A losing build cannot publish rows from an obsolete catalogue state.
         if not compiled.view.state_available or catalogue.token() != exact[0]:
             return False

@@ -286,10 +286,6 @@ class BulkCancelled(BaseException):
     """Owned bulk work stopped; ordinary proof failures must not swallow it."""
 
 
-class GaveWay(BulkCancelled):
-    """A pass ended at a check because a request waits for a build that needs its slot (`giving_way`)."""
-
-
 def cancellation_event() -> threading.Event | None:
     """Return this scope's stop signal for a guarded operation on another thread."""
     return getattr(_local, "stop", None)
@@ -303,24 +299,6 @@ def check_cancelled() -> None:
     stop = getattr(_local, "stop", None)
     if stop is not None and stop.is_set():
         raise BulkCancelled()
-    awaited = getattr(_local, "awaited", None)
-    if awaited is not None and awaited.is_set():
-        raise GaveWay()
-
-
-@contextmanager
-def giving_way(awaited: threading.Event) -> Iterator[None]:
-    """End this thread's pass with `GaveWay` at its next check once `awaited` is set.
-
-    The scope's stop still cancels it. A `StopEvent` also wakes a pass parked behind a request.
-    """
-    previous = getattr(_local, "awaited", None)
-    _local.awaited = awaited
-    try:
-        check_cancelled()
-        yield
-    finally:
-        _local.awaited = previous
 
 
 def wait_for_retry(seconds: float) -> None:
@@ -477,18 +455,14 @@ def yield_to_foreground(*, max_wait: float = MAX_YIELD_SECONDS, owner: Hashable 
     check = request_budget.current_checkpoint()
     if check is not None:
         limit = min(limit, check.remaining())
-    ends = (getattr(_local, "stop", None), getattr(_local, "awaited", None))
-    released = _park(limit, ends, independent=independent, owner=owner)
+    released = _park(limit, getattr(_local, "stop", None), independent=independent, owner=owner)
     return _account_wait(started, budget, released=released)
 
 
-def _park(
-    limit: float, ends: Iterable[threading.Event | None], *, independent: bool, owner: Hashable | None,
-) -> bool:
-    """Wait up to `limit` for bulk work to be free; whether it is, or an event that ends the scope is set."""
+def _park(limit: float, stop: threading.Event | None, *, independent: bool, owner: Hashable | None) -> bool:
+    """Wait up to `limit` for bulk work to be free; whether it is, or the scope's stop is set."""
     def ready() -> bool:
-        return _bulk_may_run(independent=independent, owner=owner) or any(
-            end is not None and end.is_set() for end in ends)
+        return _bulk_may_run(independent=independent, owner=owner) or (stop is not None and stop.is_set())
 
     with _condition:
         return _condition.wait_for(ready, timeout=limit)
