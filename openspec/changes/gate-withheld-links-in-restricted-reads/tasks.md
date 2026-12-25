@@ -62,7 +62,9 @@
       Verify: `test_a_kept_revision_shows_beside_an_excluded_page_of_the_name_it_links` passes.
 - [x] 1.31 Give an import only the files that its caller may see, when it scans, plans and copies.
       Verify: `test_an_import_copies_no_file_that_its_caller_may_not_see`, `test_a_scan_of_a_folder_counts_and_quotes_no_hidden_page` and `tests/test_import_by_view.py` pass.
-- [x] 1.32 Never tell a caller whose view can leave files out that the source of an import is no longer needed.
+- [x] 1.32 Record what an import derives from every file, and give each caller the part that they may see.
+      Verify: `tests/test_import_view_twins.py` passes: an import with hidden files against the same import without them, by a rule and by the access file, with the number of calls, and an owner and a restricted caller in turns.
+- [x] 1.33 Never tell a caller whose view can leave files out that the source of an import is no longer needed.
       Verify: `test_nobody_is_told_to_let_go_of_a_source_that_can_be_the_only_copy` and `test_the_owner_reads_of_an_excluded_file_that_a_finished_run_leaves` and `test_an_import_by_a_restricted_caller_offers_no_discard` pass.
 
 ## 2. Verify the released package
