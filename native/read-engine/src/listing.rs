@@ -17,6 +17,9 @@ use crate::protocol::Reason;
 #[cfg(target_os = "linux")]
 mod tree;
 
+#[cfg(target_os = "linux")]
+pub(crate) use tree::is_told;
+
 use tree::Tree;
 
 /// The other systems tell of a change only some time after it, so nothing is kept there.

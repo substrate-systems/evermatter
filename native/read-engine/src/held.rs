@@ -71,7 +71,7 @@ impl Root {
 }
 
 /// A path to an open file or folder, wherever it is moved to and whatever is mounted over it.
-pub fn path_of(open: &File) -> String {
+pub fn path_of(open: &impl AsRawFd) -> String {
     format!("/proc/self/fd/{}", open.as_raw_fd())
 }
 

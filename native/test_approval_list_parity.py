@@ -864,6 +864,7 @@ def test_no_list_mixes_two_states_of_the_ledger(bench):
     finally:
         over.set()
         thread.join(30)
+    print(f"mixed={states[False, True]} served={bench.answered} refused={sum(bench.refused.values())}")
     print({f"revoked first {one}, last {two}": count for (one, two), count in states.items()})
     assert states[False, True] == 0, "a state that never was"
     bench.report(answered=5, refused=5)

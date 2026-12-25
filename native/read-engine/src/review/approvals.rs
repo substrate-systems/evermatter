@@ -4,8 +4,9 @@
 //! An entry counts only when its MAC is right. The approval key is read as `procedure_approval._read_key` reads it and
 //! stays in this module: no reply, refusal or other text holds it, or anything made from it.
 //!
-//! The entries and the key are files, and the pages are rows of one snapshot of the store. The files are read before the
-//! snapshot opens and again after the last page: if they differ, no one moment has them all, and the call is refused.
+//! The entries and the key are files, and the pages are rows of one snapshot of the store. The files must agree across
+//! two reads that bracket the snapshot. A watch started before each ledger folder is read catches changes that the
+//! second read could miss, such as a removed entry returning with the same bytes.
 //!
 //! What a registry says comes with the call (`evermatter.approvals_frame`), and the snapshot must hold the vault's own
 //! vocabulary files as Python read them. Where Python raises, and where this port does not decide, the call is refused by
@@ -129,7 +130,7 @@ pub(crate) struct Admitted {
     state: read::State,
     rules: Rules,
     cap: usize,
-    files: Files,
+    files: CheckedFiles,
     deadline: Instant,
 }
 
@@ -151,7 +152,7 @@ pub(crate) fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Re
     if rules.pages.as_ref().is_some_and(|pages| Some(&pages.access) != read_part) {
         return Err(Reason::Governance); // the two parts of the frame are from two access policies
     }
-    let files = Files::read(&rules, cap, deadline)?;
+    let files = CheckedFiles::read(&rules, cap, deadline)?;
     Ok(Admitted { state, rules, cap, files, deadline })
 }
 
@@ -178,7 +179,8 @@ fn limit(args: &Value, rules: &Rules) -> Result<usize, Reason> {
 
 /// Serve the list inside its window.
 pub(crate) fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Result<Reply, Reason> {
-    let Admitted { state, rules, cap, files, deadline } = admitted;
+    let Admitted { state, rules, cap, files: checked, deadline } = admitted;
+    let files = &checked.files;
     let control = window.control();
     let shown = files.shown(*cap);
     let held = read::held(window, state, shown)?;
@@ -202,7 +204,7 @@ pub(crate) fn serve(request: &Request, admitted: &Admitted, window: &mut Window)
         };
         list.add(&reference, page, ledger, &rules.findings);
     }
-    files.confirm(rules, *cap, *deadline)?;
+    checked.confirm(rules, *cap, *deadline)?;
     control.stop_reason().map_or(Ok(()), Err)?;
     Ok(Reply {
         id: Some(request.id.clone()),
@@ -533,22 +535,35 @@ struct Files {
     key: Key,
 }
 
-impl Files {
+struct CheckedFiles {
+    files: Files,
+    watch: held::Watch,
+}
+
+impl CheckedFiles {
+    fn read(rules: &Rules, cap: usize, deadline: Instant) -> Result<Self, Reason> {
+        let watch = held::Watch::open().map_err(|_| Reason::Approval)?;
+        let files = Files::read(rules, cap, deadline, Some(&watch))?;
+        Ok(Self { files, watch })
+    }
+
     fn confirm(&self, rules: &Rules, cap: usize, deadline: Instant) -> Result<(), Reason> {
-        if Files::read(rules, cap, deadline)? != *self {
+        if Files::read(rules, cap, deadline, None)? != self.files || !self.watch.quiet() {
             return Err(Reason::Approval);
         }
         Ok(())
     }
+}
 
+impl Files {
     fn shown(&self, cap: usize) -> &[String] {
         &self.refs[..self.refs.len().min(cap)]
     }
 
-    fn read(rules: &Rules, cap: usize, deadline: Instant) -> Result<Files, Reason> {
+    fn read(rules: &Rules, cap: usize, deadline: Instant, watch: Option<&held::Watch>) -> Result<Files, Reason> {
         // Python answers a vault or a ledger that does not read with an error of its own.
         let vault = held::Folder::anchor(&rules.ledger.anchor).map_err(|_| Reason::Approval)?;
-        let ledger = match vault.below(&rules.ledger.folders) {
+        let ledger = match vault.below(&rules.ledger.folders, watch) {
             Ok(ledger) => ledger,
             Err(held::Failure::Missing) => return Ok(Files { refs: Vec::new(), folders: Vec::new(), key: Key::Unread }),
             Err(_) => return Err(Reason::Approval),
@@ -563,7 +578,7 @@ impl Files {
             if Instant::now() >= deadline {
                 return Err(Reason::Deadline);
             }
-            files.folders.push(entries(&ledger, &id, rules)?);
+            files.folders.push(entries(&ledger, &id, rules, watch)?);
         }
         if files.folders.iter().any(|folder| matches!(folder, Folder::Items(items) if !items.is_empty())) {
             files.key = key(rules);
@@ -573,12 +588,15 @@ impl Files {
 }
 
 /// `_list_entries`. A name that goes away while its folder is read is a change, and the call is refused.
-fn entries(ledger: &held::Folder, id: &str, rules: &Rules) -> Result<Folder, Reason> {
-    let folder = match ledger.below(&[id.to_owned()]) {
+fn entries(ledger: &held::Folder, id: &str, rules: &Rules, watch: Option<&held::Watch>) -> Result<Folder, Reason> {
+    let folder = match ledger.subfolder(id) {
         Ok(folder) => folder,
         Err(held::Failure::Missing) => return Err(Reason::Approval),
         Err(_) => return Ok(Folder::Unavailable),
     };
+    if let Some(watch) = watch {
+        watch.folder(&folder).map_err(|_| Reason::Approval)?;
+    }
     let children = match folder.children() {
         Ok(children) => children,
         Err(held::Failure::Missing) => return Err(Reason::Approval),
@@ -603,7 +621,7 @@ fn entries(ledger: &held::Folder, id: &str, rules: &Rules) -> Result<Folder, Rea
 /// its mode, so a key that others may read counts, and one that this process may not read has failed.
 fn key(rules: &Rules) -> Key {
     let read = held::Folder::anchor(&rules.key.anchor)
-        .and_then(|anchor| anchor.below(&rules.key.folders))
+        .and_then(|anchor| anchor.below(&rules.key.folders, None))
         .and_then(|folder| folder.file(&rules.key_file, KEY_BYTES));
     match read {
         Ok(file) if file.links == 1 => file.data.try_into().map_or(Key::Failed, Key::Held),
@@ -653,6 +671,59 @@ mod held {
     }
 
     pub struct Folder(OwnedFd);
+
+    #[cfg(target_os = "linux")]
+    pub struct Watch(OwnedFd);
+
+    #[cfg(not(target_os = "linux"))]
+    pub enum Watch {}
+
+    #[cfg(target_os = "linux")]
+    impl Watch {
+        pub fn open() -> io::Result<Self> {
+            // SAFETY: this creates a new descriptor with no pointers passed in.
+            owned(unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) }).map(Self)
+        }
+
+        pub fn folder(&self, folder: &Folder) -> io::Result<()> {
+            // An overlay can miss changes made through its backing filesystem.
+            if !crate::listing::is_told(&folder.0) {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            let path = crate::held::path_of(&folder.0);
+            let path = c_text(&path)?;
+            let changes = libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO
+                | libc::IN_MOVE_SELF | libc::IN_DELETE_SELF | libc::IN_ATTRIB | libc::IN_MODIFY;
+            // SAFETY: both descriptors and the terminated path live through the call.
+            if unsafe { libc::inotify_add_watch(self.0.as_raw_fd(), path.as_ptr(), changes | libc::IN_ONLYDIR) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        pub fn quiet(&self) -> bool {
+            // A full-size event fits. Any event, including overflow or a dropped watch, invalidates the read.
+            let mut event = [0_u8; 4096];
+            // SAFETY: the buffer lives through the call and its length bounds the write.
+            let n = unsafe { libc::read(self.0.as_raw_fd(), event.as_mut_ptr().cast(), event.len()) };
+            n < 0 && io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    impl Watch {
+        pub fn open() -> io::Result<Self> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+
+        pub fn folder(&self, _: &Folder) -> io::Result<()> {
+            match *self {}
+        }
+
+        pub fn quiet(&self) -> bool {
+            match *self {}
+        }
+    }
 
     const FOLDER: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW;
     const FILE: libc::c_int = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
@@ -786,12 +857,22 @@ mod held {
             Ok(Folder(owned(unsafe { libc::open(path.as_ptr(), FOLDER) })?))
         }
 
-        pub fn below(&self, folders: &[String]) -> Result<Folder, Failure> {
-            let mut at = self.0.try_clone()?;
+        pub fn subfolder(&self, name: &str) -> Result<Folder, Failure> {
+            Ok(Folder(open_below(&self.0, &c_text(name)?, FOLDER)?))
+        }
+
+        pub fn below(&self, folders: &[String], watch: Option<&Watch>) -> Result<Folder, Failure> {
+            let mut at = Folder(self.0.try_clone()?);
             for name in folders {
-                at = open_below(&at, &c_text(name)?, FOLDER)?;
+                if let Some(watch) = watch {
+                    watch.folder(&at).map_err(|_| Failure::Refused)?;
+                }
+                at = at.subfolder(name)?;
             }
-            Ok(Folder(at))
+            if let Some(watch) = watch {
+                watch.folder(&at).map_err(|_| Failure::Refused)?;
+            }
+            Ok(at)
         }
 
         /// `HeldFilesystem.children`, with the things that it leaves out as `Kind::Other`.
@@ -976,6 +1057,7 @@ fn token(written: &str) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_entry_that_leaves_and_returns_between_passes_invalidates_the_list() {
         use std::fs;
@@ -985,7 +1067,8 @@ mod tests {
         let folder = root.join("ledger/00000000-0000-4000-8000-000000000001");
         fs::create_dir_all(&folder).unwrap();
         let entry = folder.join("entry");
-        let aside = root.join("aside");
+        let aside = root.join("aside/entry");
+        fs::create_dir(aside.parent().unwrap()).unwrap();
         fs::write(&entry, b"{}").unwrap();
         let rules: Rules = serde_json::from_value(serde_json::json!({
             "default_limit": 1, "max_limit": 1,
@@ -997,8 +1080,9 @@ mod tests {
         }))
         .unwrap();
         let deadline = Instant::now() + std::time::Duration::from_secs(30);
-        let files = Files::read(&rules, 1, deadline).unwrap();
-        assert_eq!(files.refs.len(), 1);
+        let files = CheckedFiles::read(&rules, 1, deadline).unwrap();
+        assert_eq!(files.files.refs.len(), 1);
+        assert_eq!(files.confirm(&rules, 1, deadline), Ok(()));
         fs::rename(&entry, &aside).unwrap();
         fs::rename(&aside, &entry).unwrap();
         let result = files.confirm(&rules, 1, deadline);

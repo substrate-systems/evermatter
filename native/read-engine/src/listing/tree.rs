@@ -267,7 +267,7 @@ fn place_of(root: &Root) -> Option<Place> {
 /// Whether each change of the names in a folder gives an event. This alone decides on which file systems a listing is
 /// kept. In an encrypted folder all names change when its key comes or goes, with no event, and a watch would keep them
 /// readable without the key.
-fn is_told(folder: &File) -> bool {
+pub(crate) fn is_told(folder: &impl AsRawFd) -> bool {
     // SAFETY: `statfs` is plain data that is valid as zeros. It outlives the call.
     let kind = unsafe {
         let mut found: libc::statfs = std::mem::zeroed();
@@ -282,7 +282,7 @@ fn is_told(folder: &File) -> bool {
 
 /// What the kernel says of an open folder beyond `fstat`. It is called by its number, for the C library that the package
 /// is built with has no `statx`.
-fn facts(folder: &File) -> io::Result<libc::statx> {
+fn facts(folder: &impl AsRawFd) -> io::Result<libc::statx> {
     // SAFETY: `statx` is plain data that is valid as zeros. It and the empty path outlive the call.
     unsafe {
         let mut found: libc::statx = std::mem::zeroed();
