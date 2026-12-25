@@ -16,13 +16,48 @@ decision for the moved page's scopes, under the same grants, reaches it.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
 from . import membership, projections
 from . import policy as policy_module
 from .decisions import decide
+
+
+def _levels(
+    policy: policy_module.Policy, first: frozenset[str], second: frozenset[str], *, granted: Iterable[str] = (),
+) -> Iterator[tuple[Any, Any]]:
+    """How far each audience of the policy may read a page in the scopes `first` and one in `second`, for each purpose,
+    with full session grants on the scopes `granted` besides the policy's own rules and grants."""
+    audiences, purposes = projections.equivalence_domains(policy)
+    scopes = sorted(granted)
+    for audience in audiences:
+        grants = (*policy.grants, *(
+            projections.synthetic_scope_grant(scope, audience, index, 6) for index, scope in enumerate(scopes)
+        ))
+        for purpose in purposes:
+            yield tuple(
+                decide(held, audience=audience, purpose=purpose, policy=policy, active_grants=grants).level
+                for held in (first, second)
+            )
+
+
+def same_readers(policy: policy_module.Policy, first: frozenset[str], second: frozenset[str]) -> bool:
+    """Whether everybody may read a page in the scopes `first` exactly as far as one in `second`, also with a session
+    grant on the scopes of either. Two such pages may hold each other's names."""
+    return first == second or all(
+        one == other for granted in ((), first, second) for one, other in _levels(policy, first, second, granted=granted)
+    )
+
+
+def opens_to_more(policy: policy_module.Policy, before: frozenset[str], after: frozenset[str]) -> bool:
+    """Whether the policy lets somebody read a page further once its scopes are `after` instead of `before`.
+
+    A sensitivity class can do that: a rule may share a scope that takes the pages of a class, and another scope may
+    leave them out. Only the rules and grants of the policy count, because a session grant names its scopes itself.
+    """
+    return before != after and any(later > earlier for earlier, later in _levels(policy, before, after))
 
 
 def withholder(
@@ -61,23 +96,14 @@ def withholder(
         )
     except membership.MembershipUnresolved:
         return lambda _rel, _text: True
-    audiences, purposes = projections.equivalence_domains(compiled)
     # Decisions grow with the distinct scope sets of the linking pages, not with the pages.
     decided: dict[frozenset[str], bool] = {}
 
     def reaches_a_reader_that_may_not_read(scopes: frozenset[str]) -> bool:
-        for audience in audiences:
-            grants = (*compiled.grants, *(
-                projections.synthetic_scope_grant(scope, audience, index, 6)
-                for index, scope in enumerate(sorted(scopes))
-            ))
-            for purpose in purposes:
-                reads_page = decide(scopes, audience=audience, purpose=purpose, policy=compiled,
-                                    active_grants=grants).level >= RELEASE_FLOOR
-                if reads_page and decide(target, audience=audience, purpose=purpose, policy=compiled,
-                                         active_grants=grants).level < RELEASE_FLOOR:
-                    return True
-        return False
+        return any(
+            page >= RELEASE_FLOOR > named
+            for named, page in _levels(compiled, target, scopes, granted=scopes)
+        )
 
     def withholds(rel: str, text: str) -> bool:
         # A restricted read of a generated listing omits each entry that names a page the caller may not

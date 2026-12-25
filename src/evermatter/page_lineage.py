@@ -37,6 +37,10 @@ MERGED_FIELD = "merged_from"
 FIELDS = frozenset({LINEAGE_FIELD, LEGACY_FIELD, MERGED_FIELD})
 #: The entry key that names a path the page left; also fixed by the specification.
 PATH_KEY = "path"
+#: The key by which a reply says that the call was about a merge (`page_merge_plan`), and the fields of that
+#: reply that its short form keeps.
+MERGE_KEY = "merge"
+MERGE_REPLY_KEYS = (MERGE_KEY, "classes_added", "way_back")
 #: The entry key that names the path a captured Markdown original left when its note's move
 #: carried it. The relocation specification fixes it with the other keys.
 ORIGINAL_PATH_KEY = "original_path"

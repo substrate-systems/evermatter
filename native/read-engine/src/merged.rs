@@ -23,6 +23,13 @@ fn kept(conn: &Connection) -> rusqlite::Result<bool> {
     conn.prepare_cached("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'prior_paths'")?.exists([])
 }
 
+/// Whether another page was merged into the one at `path`. A fact's name can then mean another fact there than on the
+/// merged page (`memory_refs.fact_through_merge`), which Python decides.
+pub(crate) fn keeps(conn: &Connection, path: &str) -> rusqlite::Result<bool> {
+    Ok(kept(conn)?
+        && conn.prepare_cached("SELECT 1 FROM prior_paths WHERE path = ? AND substr(prior_stem, 1, 1) = '/'")?.exists([path])?)
+}
+
 /// The pages that claim `name` on one of the axes above (`prior_claims.PriorClaims.merged_named`).
 pub(crate) fn claims(conn: &Connection, axis: &str, name: &str) -> rusqlite::Result<Vec<Claim>> {
     if !kept(conn)? {

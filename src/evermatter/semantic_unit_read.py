@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
-from . import lifecycle_statuses, semantic_index, semantic_units, vault
+from . import lifecycle_statuses, memory_refs, semantic_index, semantic_units, vault
 from .get_page import GetResult
 
 PARENT_CONTEXT_MAX_CHARS = 2400
@@ -90,6 +91,23 @@ class SemanticUnitReadResponse:
         return out
 
 
+def _resolution(
+    document: semantic_units.SemanticUnitDocument, path: str, front: Mapping[str, Any], unit_ref: str,
+) -> semantic_units.SemanticUnitResolution:
+    """The unit that `unit_ref` names on the page at `path`, also by the address of a page that was merged into it."""
+    address, _, fragment = unit_ref.rpartition("#")
+    if document.parent_ref is None or not memory_refs.merged_through(path, front, address):
+        return document.resolve_unit(unit_ref)
+    name = memory_refs.fact_through_merge(path, front, address, fragment)
+    found = None if name is None else document.resolve_unit(
+        semantic_units._anchored_unit_ref(document.parent_ref, unquote(name))
+    )
+    if found is None or found.unit is None and found.status != "ambiguous":
+        # A fact that stayed behind was not changed here, so it is missing and not stale.
+        return semantic_units.SemanticUnitResolution(status="missing", unit_ref=unit_ref)
+    return replace(found, unit_ref=unit_ref)
+
+
 def read_semantic_unit(
     vault_root: Path,
     *,
@@ -127,7 +145,9 @@ def read_semantic_unit(
         source=page.content,
     )
     parsed_frontmatter, body, _ = vault.parse_frontmatter(page.content)
-    resolution = state.document.resolve_unit(unit_ref) if resolve is None else resolve(state.document)
+    resolution = (
+        _resolution(state.document, page.path, parsed_frontmatter, unit_ref) if resolve is None else resolve(state.document)
+    )
     parent = _parent_citation(
         page,
         state.document.parent_ref,

@@ -12982,7 +12982,10 @@ def render_title_links(
                 whole = [found.group(0) for found in _rewritable_wikilinks(link)] == [link]
                 written_back = resolve(title) if whole else None
                 if written_back is not None and written_back.path == candidate.path:
-                    shown_by_target[target] = title + split_wikilink_target(target)[1]
+                    page, anchor = split_wikilink_target(target)
+                    # By the name of a page that was merged into this one, a fragment can mean another fact than by the title.
+                    if _current_claims(resolver, vault_root).fact(candidate.path, page, anchor[1:]) == anchor[1:]:
+                        shown_by_target[target] = title + anchor
         return shown_by_target[target]
 
     pieces: list[str] = []

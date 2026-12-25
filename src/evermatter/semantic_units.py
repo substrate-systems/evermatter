@@ -1809,6 +1809,11 @@ def _bind_unit_identities(
     return tuple(bound), errors
 
 
+def same_fact_key(unit: SemanticUnit) -> str:
+    """The key that two units share when their author wrote the same fact, whatever their anchors."""
+    return _stable_json(_semantic_unit_signature(unit))
+
+
 def _semantic_unit_signature(unit: SemanticUnit) -> dict[str, Any]:
     metadata = {
         key: _normalize_authored_text(value)

@@ -216,7 +216,7 @@ def _released_ranges(root: Path, view: epistemic_graph.GraphView, addresses: lis
     landed: dict[tuple[str, str], tuple[str, str] | None] = {}
     if not view._land_unit_addresses(set(addresses), destinations, landed):
         raise epistemic_graph.GraphSnapshotUnavailable("an embed target is not current")
-    endpoints = [landed.get((destinations[address], fragment)) for address, fragment in addresses]
+    endpoints = [landed.get(address) for address in addresses]
     candidates = {key for key in endpoints if key is not None}
     allowed = egress.full_release_among(root, {key[0] for key in candidates}, require_unstripped=True)
     ranges = {}

@@ -4574,6 +4574,31 @@ def _renewed_decision(
     )
 
 
+def _in_activation_baseline(
+    root: Path,
+    page: semantic_contract.SemanticPageState,
+    corpus: semantic_contract.SemanticCorpusContext,
+    manifest: activation_manifest.ActivationManifest | None,
+    status_basis: lifecycle_statuses.Basis,
+) -> bool:
+    """Whether a page that comes back into `corpus` keeps the errors that it had when the contract was activated."""
+    return bool(
+        page.identity_kind == "exomem_id"
+        and page.eligible_compiled
+        and activation_manifest.is_grandfathered(
+            root,
+            page.path,
+            source_hash=page.baseline_hash,
+            exomem_id=page.identity,
+            manifest=manifest,
+            census=corpus.activation_census,
+            identity_census=corpus.identity_census,
+            eligible_compiled=page.eligible_compiled,
+            status_basis=status_basis,
+        )
+    )
+
+
 def _evaluate_relocation(
     root: Path,
     *,
@@ -4584,9 +4609,13 @@ def _evaluate_relocation(
     after_corpus: semantic_contract.SemanticCorpusContext,
     loaded_contracts: tuple[memory_schema.LoadedMemoryContract, ...],
     language: semantic_language_registry.SemanticLanguageRegistry,
+    grandfathered: bool | None = None,
 ) -> list[MovePageEvaluation]:
     """Judge each page a relocation changes, as `move`: the moved page as the move's own write,
     every other page as a read whose links the relocation rewrites.
+
+    `grandfathered` is None for a page that moves inside the corpus. A moved page that enters it is judged as a
+    recovered one: it keeps its errors only when it was in the activation baseline.
 
     A page that keeps a reviewed-none decision in force records which decision it was
     (`carried_from`), as an edit does, so that the page's next write finds it again: the
@@ -4681,7 +4710,8 @@ def _evaluate_relocation(
             # A relocation changes paths and link spellings, not what a page says: each page,
             # moved or rewritten, grandfathered or not, is refused only for the error keys the
             # relocation adds.
-            non_worsening=True,
+            non_worsening=grandfathered is None or before_path != moved_path,
+            grandfathered=bool(grandfathered) and before_path == moved_path,
             include_relation_disposition=applicability == "full",
             language_registry=language,
         )
@@ -4822,6 +4852,14 @@ def preflight_move(
             root, before_corpus, old_path=old_path, new_path=new_path, source=source,
             registry=registry, language=language, status_basis=status_basis,
         )
+    activation_census = before_corpus.activation_census
+    manifest = activation_manifest.load_manifest(root)
+    entering = vault.in_excluded_scan_dir(old_path) and not vault.in_excluded_scan_dir(new_path)
+    if entering:
+        # The corpus leaves the archive out, so the page that leaves it is put there for the comparison.
+        before_corpus, _changed = _corpus_with_pages(
+            root, before_corpus, {old_path: source}, registry=registry, language=language, status_basis=status_basis
+        )
     before_moved = before_corpus.pages.get(old_path)
     if before_moved is None or before_moved.source_hash != vault.content_hash(source):
         raise SemanticWriteError(
@@ -4848,9 +4886,8 @@ def preflight_move(
         language=language,
         status_basis=status_basis,
     )
-    manifest = activation_manifest.load_manifest(root)
     boundary = activation_manifest.plan_activation_boundary(
-        before_corpus.activation_census, manifest=manifest, vault_root=root
+        activation_census, manifest=manifest, vault_root=root
     )
     pairs = _move_evaluation_pairs(
         old_path=old_path,
@@ -4868,6 +4905,9 @@ def preflight_move(
         after_corpus=after_corpus,
         loaded_contracts=loaded_contracts,
         language=language,
+        grandfathered=(
+            _in_activation_baseline(root, changed[new_path], after_corpus, manifest, status_basis) if entering else None
+        ),
     )
     return MovePreflight(
         old_path,
@@ -4878,7 +4918,7 @@ def preflight_move(
         tuple(evaluations),
         before_corpus,
         after_corpus,
-        before_corpus.activation_census,
+        activation_census,
         boundary.manifest,
         boundary.install_required,
         source_guard,
@@ -5563,21 +5603,7 @@ def preflight_recovery(
             before_hash=before.source_hash,
             after_hash=after.source_hash,
         )
-        grandfathered = bool(
-            after.identity_kind == "exomem_id"
-            and after.eligible_compiled
-            and activation_manifest.is_grandfathered(
-                root,
-                after.path,
-                source_hash=after.baseline_hash,
-                exomem_id=after.identity,
-                manifest=manifest,
-                census=after_corpus.activation_census,
-                identity_census=after_corpus.identity_census,
-                eligible_compiled=after.eligible_compiled,
-                status_basis=status_basis,
-            )
-        )
+        grandfathered = _in_activation_baseline(root, after, after_corpus, manifest, status_basis)
         baseline_result = semantic_contract.evaluate(
             before=before,
             after=after,

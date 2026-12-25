@@ -194,8 +194,11 @@ impl<'a> Links<'a> {
             }
             let back = self.resolve(&page_key(&title).0)?;
             decided.extend(back.paths().iter().cloned());
-            if back != Found::One(path) {
+            if back != Found::One(path.clone()) {
                 continue;
+            }
+            if !anchor.is_empty() && merged::keeps(self.conn, &path).map_err(self.fail(Reason::StoreError))? {
+                return Err(Reason::PageUnported);
             }
             pieces.push_str(&body[cursor..start + 2]);
             pieces.push_str(&title);

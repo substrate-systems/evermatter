@@ -1322,6 +1322,7 @@ _COMMAND_PATH_ROLES = MappingProxyType(
         "move_file": _roles(
             ("old_path", "source", "path"),
             ("new_path", "destination", "path"),
+            ("merged_into", "source", "path-or-ref"),
         ),
         "delete": _roles(("path", "recursive-source", "path")),
         "append_to_file": _roles(("path", "source-destination", "path")),
@@ -1413,6 +1414,7 @@ _COMMAND_PATH_ROLES = MappingProxyType(
             ("path", "source-destination", "path"),
             ("old_path", "source", "path"),
             ("new_path", "destination", "path"),
+            ("merged_into", "source", "path-or-ref"),
             ("trash_path", "recovery-source", "path"),
             ("restore_path", "recovery-destination", "path"),
         ),

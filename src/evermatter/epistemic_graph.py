@@ -2742,7 +2742,7 @@ def fragment_dependency_targets(
             )
         except ValueError:
             continue
-        if canonical and not warning:
+        if canonical and not warning and (fragment := _fact_named(root, resolver, canonical, target, fragment)):
             resolved.add((canonical, fragment))
     return resolved
 
@@ -13720,9 +13720,11 @@ def stored_family_edges(
                     else {**row, "dst_key": named_key, "dst_page_key": named_key}
                 )
             else:
-                _target, fragment = _split_target_fragment(str(raw))
+                target, fragment = _split_target_fragment(str(raw))
                 dst, dst_page, target_kind, metadata = _land_relation_target(
-                    vault_root, selected.canonical, fragment, landing=view._snapshot_landing,
+                    vault_root, selected.canonical,
+                    prior_claims.current(vault_root).fact(_page_rel(selected.canonical), target, fragment) or "",
+                    landing=view._snapshot_landing,
                     target_exists=existing.__contains__,
                 )
                 row = {**row, "dst_key": dst, "dst_page_key": dst_page,
@@ -16610,12 +16612,27 @@ def _link_target(
         else:
             fragment_metadata = _unlanded_fragment(fragment)
     else:
+        named = _fact_named(vault_root, resolver, canonical, target, fragment)
+        if named is None:
+            page_key = _file_key(canonical)
+            # Without its fragment: a reader would resolve that again, among the facts that this page has itself.
+            return canonical, page_key, page_key, {"target_resolution": "resolved", "fragment_resolution": "missing"}
         return canonical, *_land_link_target(
-            vault_root, canonical, fragment, landing=landing, resolved=not warning,
+            vault_root, canonical, named, landing=landing, resolved=not warning,
         )
     return canonical, dst_key, dst_page_key, {
         "target_resolution": "unresolved", **fragment_metadata,
     }
+
+
+def _fact_named(
+    vault_root: Path, resolver: vault_module.WikilinkResolver, canonical: str, address: str, fragment: str,
+) -> str | None:
+    """The fragment that names on the page at `canonical` the fact that a link `address#fragment` to it names; None when
+    the address is that of a page merged into this one, and this one does not hold the fact (`PriorClaims.fact`)."""
+    if not fragment:
+        return fragment
+    return vault_module._current_claims(resolver, vault_root).fact(_page_rel(canonical), address, fragment)
 
 
 def _land_relation_target(
@@ -19038,7 +19055,7 @@ class GraphView:
                 raise GraphSnapshotUnavailable("the unit link index lacks a selected target")
             for source, link, address in addresses:
                 target = destinations[address]
-                resolved = landed.get((target, link.fragment)) if target is not None else None
+                resolved = landed.get((address, link.fragment)) if target is not None else None
                 if resolved is None or (incoming and resolved[0] != path):
                     continue
                 target, destination = resolved
@@ -19057,7 +19074,7 @@ class GraphView:
         self, addresses: set[tuple[str, str]], destinations: dict[str, str | None],
         landed: dict[tuple[str, str], tuple[str, str] | None],
     ) -> bool:
-        """Land the batch against the selected view. False means incomplete coverage."""
+        """Land each `(address, fragment)` against the selected view. False means incomplete coverage."""
         shared = self._shared_resolver()
         names = {address for address, _ in addresses}.difference(destinations)
         claims = prior_claims.current(self.vault_root)
@@ -19082,14 +19099,16 @@ class GraphView:
             target = destinations[address]
             if target is None or not self.allowed(target):
                 continue
-            key = target, fragment
+            key = address, fragment
             if key in landed:
                 continue
             parent = self.parent(target)
             if parent is None or not parent.structure.complete:
                 return False
-            match = parent.structure.resolve_fragment(fragment)
             landed[key] = None
+            if (fragment := claims.fact(target, address, fragment)) is None:
+                continue
+            match = parent.structure.resolve_fragment(fragment)
             if match.index is not None:
                 unit = parent.structure.units[match.index]
                 landed[key] = target, _candidate_key(target, unit.occurrence_key, unit.form)

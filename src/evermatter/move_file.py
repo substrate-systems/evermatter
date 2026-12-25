@@ -40,6 +40,7 @@ from . import (
     original_pool,
     originals,
     page_lineage,
+    page_merge_plan,
     path_mentions,
     pointer_write,
     recap_folder,
@@ -73,6 +74,7 @@ from .vault import (
     folder_split_warnings,
     in_append_only_tree,
     in_curated_tree,
+    in_excluded_scan_dir,
     kept_name_refusal,
     parse_frontmatter,
     plan_log_entry,
@@ -121,9 +123,12 @@ class MoveFileResult:
     debt_next_action: str | None = None
     #: The owner's folder job needs the actual paths after steering. Keep them out of the public move reply.
     paired_original: tuple[str, str] | None = None
+    #: A move that merges two pages or takes a merge back: what the answer says first (`page_merge_plan.Plan.reply`).
+    merge: dict[str, Any] | None = None
 
     def as_dict(self) -> dict:
         answer = {
+            **(self.merge or {}),
             "old_path": self.old_path,
             "new_path": self.new_path,
             "wikilinks_updated": self.wikilinks_updated,
@@ -949,6 +954,7 @@ def move_file(
     _exact_content: bool = False,
     _caller_judges_contract: bool = False,
     fields: Mapping[str, Any] | None = None,
+    merged_into: str | None = None,
 ) -> MoveFileResult | MoveFileValidation:
     """Relocate a file; see `_move_file_local`.
 
@@ -974,6 +980,10 @@ def move_file(
     `_caller_judges_contract` leaves a validation's contract to its caller, which judges the move
     from another state: curation's inverse move, from what the plan's earlier steps leave
     (`semantic_writes.ProjectedMoves`). Its commit judges the vault as it is then.
+
+    `merged_into` names the page that takes the moved page's names: the move archives the page and writes the
+    other one in the same commit. A page that such a move archived, moved back, takes the merge back
+    (`page_merge_plan`). Neither writes another page.
     """
     manager = writer_lease.active_manager()
     validate_only = validate_only or preview
@@ -986,7 +996,7 @@ def move_file(
         if not (validate_only and store_targets.owns_any(vault_root, files=(old_path, new_path))):
             mutation_context.enter_context(boundary(vault_root, operation="move_file"))
         try:
-            return _move_file_local(vault_root, old_path=old_path, new_path=new_path, update_wikilinks=update_wikilinks, allow_curated=allow_curated, today=today, promotion_reason=promotion_reason, content_transform=content_transform, extra_writes=extra_writes, validate_only=validate_only, _validate_prepared_bindings=_validate_prepared_bindings, _referrer_proof=_referrer_proof, originals_context=originals_context, mutation_context=mutation_context, lineage_entry=lineage_entry, undo_lineage=undo_lineage, preview=preview, preview_digest=preview_digest, record_repoints=record_repoints, _preview_call=_preview_call, _stage=_stage, _exact_content=_exact_content, _caller_judges_contract=_caller_judges_contract, fields=fields)
+            return _move_file_local(vault_root, old_path=old_path, new_path=new_path, update_wikilinks=update_wikilinks, allow_curated=allow_curated, today=today, promotion_reason=promotion_reason, content_transform=content_transform, extra_writes=extra_writes, validate_only=validate_only, _validate_prepared_bindings=_validate_prepared_bindings, _referrer_proof=_referrer_proof, originals_context=originals_context, mutation_context=mutation_context, lineage_entry=lineage_entry, undo_lineage=undo_lineage, preview=preview, preview_digest=preview_digest, record_repoints=record_repoints, _preview_call=_preview_call, _stage=_stage, _exact_content=_exact_content, _caller_judges_contract=_caller_judges_contract, fields=fields, merged_into=merged_into)
         except originals.RetirementUnconfirmed as error:
             raise MoveFileError(code=error.code, reason=error.reason) from error
 
@@ -1285,6 +1295,38 @@ def _resolve_source_on_files(
     return old_abs, old_rel, stored_original
 
 
+def _plan_merge(
+    vault_root: Path, old_rel: str, new_rel: str, merged_into: str | None, *, newest: bool, special: bool
+) -> page_merge_plan.Plan | None:
+    """The merge that a move makes (`merged_into`), or takes back when the page that leaves the archive was merged.
+
+    ``special`` is a move that also changes the page in another way, such as a reclassification.
+    """
+    returns = (
+        in_excluded_scan_dir(old_rel) and not in_excluded_scan_dir(new_rel)
+        and old_rel.lower().endswith(".md") and new_rel.lower().endswith(".md")
+        and not trash_metadata.is_trash_path(old_rel)
+    )
+    try:
+        if merged_into is not None:
+            try:
+                kept_rel = resolve_under_vault(vault_root, merged_into)[1]
+            except VaultPathError as error:
+                raise MoveFileError(code=error.code, reason=error.reason) from error
+            plan = page_merge_plan.plan_merge(vault_root, old_rel=old_rel, new_rel=new_rel, kept_rel=kept_rel)
+        elif returns:
+            plan = page_merge_plan.plan_undo(vault_root, old_rel=old_rel, new_rel=new_rel, newest=newest)
+        else:
+            return None
+    except page_merge_plan.PageMergeError as error:
+        raise MoveFileError(error.code, error.reason) from error
+    if plan is not None and special:
+        raise MoveFileError(
+            "MERGE_KIND", "this move makes a merge or takes one back, and nothing else; leave out the other changes",
+        )
+    return plan
+
+
 def _move_file_local(
     vault_root: Path,
     *,
@@ -1311,6 +1353,7 @@ def _move_file_local(
     _exact_content: bool = False,
     _caller_judges_contract: bool = False,
     fields: Mapping[str, Any] | None = None,
+    merged_into: str | None = None,
 ) -> MoveFileResult | MoveFileValidation:
     """Relocate a file, optionally rewriting wikilinks that point at it.
 
@@ -1446,6 +1489,24 @@ def _move_file_local(
             ),
         )
 
+    merge = _plan_merge(
+        vault_root, old_rel, new_rel, merged_into, newest=not validate_only,
+        special=bool(
+            content_transform or extra_writes or _exact_content or undo_lineage or lineage_entry or record_repoints
+            or promotion_reason or kind_fields is not None
+        ),
+    )
+    if merge is not None:
+        if merge.new_rel != new_rel:
+            new_rel = merge.new_rel
+            new_abs = vault_root / new_rel
+            _admit_destination(vault_root, new_rel)
+        _admit_publication(vault_root, merge.kept_rel, merge.kept.encode("utf-8"))
+        if (protected := access.writable_reason_among(vault_root, (merge.kept_rel,))) is not None:
+            raise MoveFileError("READONLY_PROTECTED", protected)
+        # The plan alone decides the bytes of both pages, and every other page keeps its links.
+        update_wikilinks, _exact_content, content_transform = False, True, merge.content
+
     # An artifact and its page move as one unit. Whichever half the caller
     # named, the operation is normalized onto the page — that is the `.md` path
     # the semantic write machinery below is written for — and the bytes are
@@ -1482,6 +1543,8 @@ def _move_file_local(
         )
     )
     if pair is not None:
+        if merge is not None:
+            raise MoveFileError("MERGE_KIND", f"{pair[0]} belongs to the kept file {pair[1]}, so it cannot be merged")
         page_rel, binary_rel = pair
         if (protected := access.writable_reason_among(vault_root, pair)) is not None:
             raise MoveFileError("READONLY_PROTECTED", protected)
@@ -1650,14 +1713,17 @@ def _move_file_local(
     if not recovering_from_trash:
         for _start, end in page_moves:
             _refuse_reserved_destination(
-                vault_root, tuple(start for start, _end in page_moves), end, validate_only=validate_only
+                vault_root,
+                (*(start for start, _end in page_moves), *(() if merge is None else (merge.kept_rel,))),
+                end,
+                validate_only=validate_only,
             )
 
     promotion = _refuse_held_move(vault_root, old_rel, new_rel, promotion_reason)
     src_append = in_append_only_tree(old_rel)
 
     # Curated-tree guards on EITHER end.
-    src_curated = in_curated_tree(old_rel)
+    src_curated = in_curated_tree(old_rel) or (merge and in_curated_tree(merge.kept_rel))
     dst_curated = in_curated_tree(new_rel)
     if (src_curated or dst_curated) and not allow_curated:
         which = src_curated or dst_curated
@@ -1717,7 +1783,9 @@ def _move_file_local(
     for target in tuple(targets):
         if originals.is_note_path(target) and not target.endswith(".md"):
             targets.append(target[:-3] + ".md")
-    if store_writer is not None and update_wikilinks:
+    # The preview of a merge names the pages that link the merged page, though none of them changes.
+    listed = merge is not None and preview and not merge.undo
+    if store_writer is not None and (update_wikilinks or listed):
         # The store's links and the disk's, each once; the commit binds the store's linking pages. A
         # limited mover that rewrites for itself reads its linking pages through its governed views.
         own_view = _referrer_proof is None and referrer_visible is not None
@@ -1726,7 +1794,7 @@ def _move_file_local(
             hit for item in stored_checks.values()
             for hit in (item.links if item.released is None else item.released)
         ]
-    elif update_wikilinks:
+    elif update_wikilinks or listed:
         by_target = find_inbound_wikilinks_many(vault_root, targets, visible=referrer_visible)
         inbound = [hit for links in by_target.values() for hit in links]
     else:
@@ -1779,6 +1847,10 @@ def _move_file_local(
     # Stage inbound-link rewrites. The file itself moves with one filesystem
     # rename so bytes of any type are preserved without a copy/unlink window.
     writes: list[PlannedWrite] = []
+    if merge is not None:
+        writes.append(merge.kept_write(vault_root))
+        files_touched.append(merge.kept_rel)
+        reported_touched.append(merge.kept_rel)
     batch_index_reports: list[object] = []
     batch_fanout_paths: list[Path] = []
     left_unchanged: list[str] = []
@@ -1795,6 +1867,8 @@ def _move_file_local(
     keeps_lineage = not orphan and records_lineage(
         vault_root, old_rel, new_rel, undo=undo_lineage and not keep_vacated
     )
+    if merge is not None:
+        keeps_lineage = True  # The kept page's entry, or the page itself once it is back, resolves the old path.
     store_rows = (
         store_rows_outcome(vault_root, KEPT if keeps_lineage else KEPT_DANGLING) if preview else None
     )
@@ -1823,6 +1897,8 @@ def _move_file_local(
                 code="SOURCE_CHANGED",
                 reason="the source changed before publication; read it again and retry.",
             ) from error
+        if merge is not None and source != merge.source:
+            raise MoveFileError("SOURCE_CHANGED", "the page changed while the merge was prepared; try again")
         if orphan and (kind_fields is not None or declared_transform is not None):
             raise MoveFileError("APPEND_ONLY", "move the original without changing its content")
         if kind_fields is not None:
@@ -1928,8 +2004,14 @@ def _move_file_local(
                 reported_touched.append(rel)
                 reported_updated += item.changes
                 reported_mentions += item.mentions
+    if listed:
+        referrers.extend(
+            {"path": rel, "outcome": KEPT}
+            for rel in sorted({hit.path for hit in inbound} - {old_rel, merge.kept_rel})
+        )
     moves = {old_rel: new_rel}
-    digest = None if refused else pointer_write.preview_digest(moves, repoints, fields=kind_fields)
+    bound_fields = kind_fields if merge is None else merge.bound()
+    digest = None if refused else pointer_write.preview_digest(moves, repoints, fields=bound_fields)
     if refused and not preview:
         raise refused[0]
     if preview and refused:
@@ -1949,7 +2031,7 @@ def _move_file_local(
             pointer_write.require_preview(
                 moves, repoints, digest if _referrer_proof is not None else preview_digest,
                 preview_call=capabilities.active_call_text("manage_memory_file", _preview_call),
-                fields=kind_fields,
+                fields=bound_fields,
             )
         except pointer_write.PointerWriteError as error:
             raise MoveFileError(code=error.code, reason=error.reason) from None
@@ -2013,6 +2095,7 @@ def _move_file_local(
                 referrers=referrers if preview else None,
                 preview_digest=digest if preview else None,
                 store_rows=store_rows,
+                merge=None if merge is None else merge.reply(done=False),
                 **_kind_report(kind_change, kind_debt),
             ),
             tuple(before),
@@ -2050,6 +2133,8 @@ def _move_file_local(
         )
         if logged_mentions:
             body += f" path_mentions_updated={logged_mentions}."
+        if merge is not None:
+            body += f" Merge into {merge.kept_rel!r} {'taken back' if merge.undo else 'made'}."
         if src_curated or dst_curated:
             body += f" allow_curated=true (tree: {src_curated or dst_curated})."
         if promotion:
@@ -2157,7 +2242,13 @@ def _move_file_local(
                     raise
 
             preflight = run_preflight()
-            while visible is not None:
+            if merge is not None:
+                # The checks of `page_merge_plan` decide a merge. The state of the two pages, or of a page that links
+                # one of them, neither stops it nor its undo.
+                preflight = dataclasses.replace(
+                    preflight, waived_blockers=frozenset(item.after.path for item in preflight.evaluations)
+                )
+            while visible is not None and merge is None:
                 # A withheld linker whose rewrite its contract would refuse
                 # is skipped, and the move is judged again without it.
                 refused = {
@@ -2428,7 +2519,7 @@ def _move_file_local(
                     _stage("after-batch")
                 heat_moved.append(working_set_heat.observe_commit(heat_move))
 
-            if visible is not None:
+            if visible is not None and merge is None:
                 # A page withheld from this mover whose bytes the move does not
                 # rewrite stays in the closure for publication, but is never
                 # asserted against the move: its standing is the owner's to
@@ -2692,6 +2783,7 @@ def _move_file_local(
             files_touched=reported_touched,
             warnings=warnings,
             semantic=semantic,
+            merge=None if merge is None else merge.reply(done=True),
             paired_original=None if restricted else paired_binary,
             pointer_writes=pointer_writes,
             pointer_repointed=[write.reported() for write in (*repoints, *restored)],
@@ -2851,6 +2943,7 @@ def _move_file_local(
         files_touched=reported_touched,
         warnings=warnings,
         semantic=semantic,
+        merge=None if merge is None else merge.reply(done=True),
         paired_original=None if restricted else paired_binary,
         pointer_writes=pointer_writes,
         pointer_repointed=[write.reported() for write in (*repoints, *restored)],

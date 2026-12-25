@@ -21,7 +21,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from sqlite3 import Connection
-from typing import TYPE_CHECKING, TypeVar, overload
+from typing import TYPE_CHECKING, Any, TypeVar, overload
 
 from rpds import HashTrieMap, HashTrieSet
 
@@ -501,6 +501,15 @@ class StoreSnapshot:
             "WHERE instr(frontmatter_json, ?) AND json_extract(frontmatter_json, ?) = ?",
             (name, f"$.{name}", value),
         ))
+
+    def pages_with_field(self, field: str) -> list[tuple[str, dict[str, Any]]]:
+        """Path and frontmatter of each page that has ``field``, by path, from the metadata index."""
+        name = json.dumps(field, ensure_ascii=False)
+        return [(path, json.loads(front)) for path, front in self.connection.execute(
+            f"SELECT path, frontmatter_json FROM {self._trusted('store_pages_meta')} "
+            "WHERE instr(frontmatter_json, ?) AND json_extract(frontmatter_json, ?) IS NOT NULL ORDER BY path",
+            (name, f"$.{name}"),
+        )]
 
     def pages_with_text(self, field: str, part: str, *, beside: str) -> list[tuple[str, str]]:
         """Path and value of each page whose text in the frontmatter ``field`` holds ``part``, by path, from the metadata index.

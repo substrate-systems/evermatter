@@ -1942,8 +1942,11 @@ def append_markdown_sequence_item(text: str, key: str, item: Any) -> str | None:
     at = _line_end(yaml_text, _value_end(yaml_text, node))
     newline = _span_terminator(yaml_text, (0, at)) or vault.document_newline(text)
     indent = " " * node.start_mark.column
-    # The serializer renders `key:` and then the one item at column 0.
-    lines = vault.serialize_frontmatter({key: [item]}).split("\n")[1:]
+    # The serializer renders `key:` and then a mapping at column 0, and a list of plain values in one line.
+    lines = (
+        vault.serialize_frontmatter({key: [item]}).split("\n")[1:]
+        if isinstance(item, (dict, list)) else [f"- {vault._yaml_scalar(item)}"]
+    )
     rendered = "".join(indent + line + newline for line in lines)
     patched = yaml_text[:at] + rendered + yaml_text[at:]
     _reparsed(patched, {**before, key: [*before[key], item]}, key)
@@ -1966,6 +1969,31 @@ def remove_last_markdown_sequence_item(text: str, key: str) -> str | None:
         return None
     patched = yaml_text[:first] + yaml_text[_line_end(yaml_text, _value_end(yaml_text, node)) :]
     _reparsed(patched, {**before, key: before[key][:-1]}, key)
+    return text[:start] + patched + text[end:]
+
+
+def markdown_field_source(text: str, key: str) -> str | None:
+    """The bytes of the top-level frontmatter field `key`, without the line ending that closes it; None without one."""
+    match = vault._FM_PATTERN.match(text)
+    if match is None:
+        return None
+    end = match.end(1) + len(vault.frontmatter_line_break(text, match))
+    yaml_text = text[match.start(1) : end]
+    span = frontmatter_entry_spans(yaml_text).get(key)
+    return None if span is None else yaml_text[slice(*span)].removesuffix(_span_terminator(yaml_text, span) or "")
+
+
+def set_markdown_field_source(text: str, key: str, source: str) -> str:
+    """`text` with the bytes of its frontmatter field `key` replaced by `source` (`markdown_field_source`)."""
+    match = vault._FM_PATTERN.match(text)
+    if match is None:
+        raise FrontmatterSpliceError("NO_FRONTMATTER", "the page has no frontmatter block")
+    start = match.start(1)
+    end = match.end(1) + len(vault.frontmatter_line_break(text, match))
+    yaml_text = text[start:end]
+    span = frontmatter_entry_spans(yaml_text)[key]
+    patched = yaml_text[: span[0]] + source + (_span_terminator(yaml_text, span) or "") + yaml_text[span[1] :]
+    _reparsed(patched, vault.yaml.safe_load(yaml_text) | vault.yaml.safe_load(source), key)
     return text[:start] + patched + text[end:]
 
 

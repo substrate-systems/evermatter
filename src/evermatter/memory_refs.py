@@ -28,6 +28,7 @@ from . import vault as vault_module
 from .kbdir import managed_join, managed_root, managed_split
 
 if TYPE_CHECKING:
+    from . import page_lineage
     from .pending_recall import ReferenceProjection
     from .semantic_contract import ReferenceIdentitySnapshot
 
@@ -70,6 +71,8 @@ def _sqlite_connect_owned(
 class ReferenceError(Exception):
     code: str
     reason: str
+    #: The page into which the named one was merged, for the caller that can answer with it (`MERGED_CODE`).
+    kept: str | None = None
 
     def as_dict(self) -> dict[str, str]:
         return {"code": self.code, "reason": self.reason}
@@ -2026,21 +2029,24 @@ def scan_issues(vault_root: Path) -> list[dict[str, str]]:
     return sorted(issues, key=lambda item: (item["kind"], item["value"], item["path"]))
 
 
+#: What `drift` says of a page whose rows leave out a name or an id that its frontmatter claims.
+UNCLAIMED = "the index does not hold an earlier name or id that this page answers for"
+
+
 def drift(vault_root: Path) -> list[dict[str, str]]:
     """Compare the derived sidecar to Markdown without mutating either.
 
     A store-mode vault has none: no reader consults the sidecar, and each commit derives a page's
-    identity row with its bytes, so there is nothing to compare and reconcile rebuilds nothing.
+    identity row with its bytes. Only the claims for merged pages can be missing there, when a build
+    that did not know them derived the page.
     """
     from .vault_store import mode
 
     if mode.store_mode_for_reads(Path(vault_root)):
-        return []
+        return [{"path": path, "reason": UNCLAIMED} for path in _stored_without_claims(Path(vault_root))]
     index = ReferenceIndex(vault_root)
-    current = {
-        row[0]: (row[1], row[2], row[3], row[4])
-        for row in _scan_pages(vault_root)
-    }
+    identities, claims = _scan_rows(vault_root)
+    current = {row[0]: (row[1], row[2], row[3], row[4]) for row in identities}
     if not index.path.exists():
         return ([{"path": managed_join(""), "reason": "reference sidecar missing"}]
                 if current else [])
@@ -2052,6 +2058,7 @@ def drift(vault_root: Path) -> list[dict[str, str]]:
             rows = conn.execute(
                 "SELECT path, exomem_id, raw_id, source_hash, status FROM identities"
             ).fetchall()
+            claimed = set(conn.execute("SELECT prior_path, path, prior_stem FROM prior_paths"))
         finally:
             conn.close()
     except (OSError, RuntimeError, sqlite3.Error) as exc:
@@ -2073,7 +2080,42 @@ def drift(vault_root: Path) -> list[dict[str, str]]:
     for path in sorted(current.keys() & indexed.keys()):
         if current[path] != indexed[path]:
             findings.append({"path": path, "reason": "stale identity in reference sidecar"})
+    findings.extend({"path": path, "reason": UNCLAIMED} for path in sorted({row[1] for row in set(claims) - claimed}))
     return findings
+
+
+def _stored_without_claims(root: Path) -> list[str]:
+    """The stored pages that lack a claim row for a page that was merged into them (`merge_claim_rows`)."""
+    from . import page_lineage
+    from .governance import trusted_views
+    from .vault_store import read
+
+    with read.snapshot(root) as view:
+        if not (kept := [item for item in view.pages_with_field(page_lineage.MERGED_FIELD) if is_scanned_page(item[0])]):
+            return []
+        prior_paths = trusted_views.source(view.connection, "prior_paths")
+        held = set(view.connection.execute(
+            f"SELECT prior_path, path, prior_stem FROM {prior_paths} WHERE NOT ({PATH_ROWS})"  # noqa: S608
+        ))
+    return [path for path, front in kept if not held.issuperset(merge_claim_rows(path, front))]
+
+
+def settle_drift(vault_root: Path, paths: Iterable[str]) -> bool:
+    """Derive the reference rows of `paths`, which `drift` found, again; False where no writer serves the vault.
+
+    Without a store the whole sidecar is rebuilt, because it is one file that the next read replaces.
+    """
+    from .collection_store import preview
+    from .vault_store import mode, rederive
+
+    root = Path(vault_root)
+    if not mode.store_mode_for_reads(root):
+        ReferenceIndex(root).rebuild_all()
+        return True
+    if (writer := preview.bound_writer(root)) is None:
+        return False
+    rederive.derive_again(root, writer, paths)
+    return True
 
 
 _T = TypeVar("_T")
@@ -2110,7 +2152,7 @@ def merged_owner(vault_root: Path, exomem_id: str, kept: Sequence[str], *, store
         raise ReferenceError("AMBIGUOUS_REFERENCE", f"memory id {exomem_id} appears in {len(kept)} pages")
     if stored or writer_lease.invocation_reads():
         return kept[0]
-    raise ReferenceError(MERGED_CODE, page_names.merged_refusal(Path(vault_root), exomem_id, kept[0]))
+    raise ReferenceError(MERGED_CODE, page_names.merged_refusal(Path(vault_root), exomem_id, kept[0]), kept[0])
 
 
 def _one_owner(vault_root: Path, exomem_id: str, rows: list[str], *, stored: bool = False) -> str:
@@ -2511,6 +2553,54 @@ def merge_claim_rows(rel: str, front: Mapping[str, Any]) -> list[PriorRow]:
         for key in keys:
             given.setdefault(key, {})[merged.path] = None
     return [(key, rel, "\n".join(CLAIM_MARK + path for path in paths)) for key, paths in given.items()]
+
+
+def merged_through(rel: str, front: Mapping[str, Any], address: str) -> list[page_lineage.MergedPage]:
+    """The pages merged into the one at `rel` that `address` names; none when it names the page at `rel` itself.
+
+    `address` is a memory or vault reference, an id, a path, or a link's name that leads to that page.
+    """
+    from . import page_lineage
+
+    if not (merged := page_lineage.merged_pages(front)):
+        return []
+    owner = parse_memory_ref(address) or normalize_id(address)
+    if owner is not None:
+        return [] if owner == read_identity(front).id else [entry for entry in merged if entry.id == owner]
+    page_key = vault_module.wikilink_page_key
+    key = page_key(vault_module.split_wikilink_target(_path_of_reference(address))[0])
+    if not key:
+        return []
+    places, title, end = (key, managed_join(key)), vault_module.title_key(key), f"/{key}".casefold()
+    own_title = front.get("title")
+    own = ((rel,), own_title if isinstance(own_title, str) else "")
+    # A link's own order: the path, the file name, the title, then the end of the path.
+    for fits in (
+        lambda paths, _title: any(page_key(path) in places for path in paths),
+        lambda paths, _title: prior_stem(paths[0]) == key,
+        lambda _paths, held: vault_module.title_key(held) == title,
+        lambda paths, _title: any(f"/{page_key(path)}".casefold().endswith(end) for path in paths),
+    ):
+        if fits(*own):
+            return []
+        if found := [entry for entry in merged if fits((entry.path, *entry.paths), entry.title)]:
+            return found
+    return []
+
+
+def fact_through_merge(rel: str, front: Mapping[str, Any], address: str, fragment: str) -> str | None:
+    """The fragment that names on the page at `rel` the fact that `address#fragment` names, for an address that leads there.
+
+    It is `fragment` itself, unless `address` names a page that was merged into this one and the fact has another name
+    here. None when this page does not hold the fact: its own fact of that name is another one.
+    """
+    name = unquote(fragment).removeprefix("^")
+    # Two merged pages of one name can each have given the fact.
+    new = {entry.anchors.get(name, name) for entry in merged_through(rel, front, address)} or {name}
+    if new == {name}:
+        return fragment
+    found = new.pop()
+    return None if new or found is None else f"^{found}" if fragment.startswith("^") else found
 
 
 def claimed_names(prior: str, mark: str) -> tuple[str, ...]:

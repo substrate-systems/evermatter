@@ -599,7 +599,12 @@ impl<'a> Units<'a> {
     /// says whether the unit was found and its page is current.
     pub fn one(&self, reader: &Reader, asked: &str, frontmatter: &Y) -> Result<(Vec<(String, J)>, bool), Reason> {
         let mut fields = vec![("unit_ref", J::str(asked)), ("parent", self.parent(frontmatter)?)];
-        let status = match self.found(asked) {
+        let found = self.found(asked);
+        // The address of a page that was merged into this one can name a fact here (`semantic_unit_read._resolution`).
+        if !matches!(found, Found::Unit(_)) && !matches!(frontmatter.get("merged_from"), None | Some(Y::Null)) {
+            return Err(Reason::NameUnresolved);
+        }
+        let status = match found {
             Found::Unit(at) => {
                 let unit = &self.units[at];
                 fields.push(("unit", unit.whole(self)?));

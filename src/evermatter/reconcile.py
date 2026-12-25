@@ -76,7 +76,7 @@ class ReconcileReport:
     lexical_status: str = "not_run"
     lexical_next_step: str | None = None
     references_refreshed: int = 0
-    references_status: str = "current"  # "current" | "refreshed"
+    references_status: str = "current"  # "current" | "refreshed" | "drifted"
     semantic_unit_parents_refreshed: int = 0
     semantic_unit_orphans_removed: int = 0
     clip_orphans_removed: int = 0
@@ -1424,16 +1424,17 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
     maintenance_jobs.checkpoint("references")
 
     reference_drift = memory_refs.drift(vault_root)
+    settled = True
     if reference_drift and not dry_run:
-        # The rebuild reads every page again under this hold, then replaces the table.
-        _phase_hold(
+        # Without a store, the rebuild reads every page again under this hold, then replaces the table.
+        settled = _phase_hold(
             vault_root,
             "reconcile_references",
-            lambda: memory_refs.ReferenceIndex(vault_root).rebuild_all(),
+            lambda: memory_refs.settle_drift(vault_root, [item["path"] for item in reference_drift]),
             dry_run=dry_run,
         )
-    report.references_refreshed = references_settled + len(reference_drift)
-    report.references_status = "refreshed" if report.references_refreshed else "current"
+    report.references_refreshed = references_settled + (len(reference_drift) if settled else 0)
+    report.references_status = "refreshed" if report.references_refreshed else "current" if settled else "drifted"
 
     remaining_unit_drift = semantic_index.audit_semantic_unit_sidecars(
         vault_root,

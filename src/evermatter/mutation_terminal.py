@@ -18,6 +18,7 @@ from . import (
     memory_refs,
     operation_entries,
     page_ids,
+    page_lineage,
     relation_registry,
     serving_vault,
     source_result_attribution,
@@ -2937,10 +2938,11 @@ def _stated_outcome(leaf: Any) -> str | None:
     An approval has no page `path` for `_user_summary` to name, and its outcome (approved, already
     approved, revoked, moved aside) depends on the ledger's state, so the leaf carries the sentence.
     An import step that stopped before its end (`plan` or `finish` with a continuation) says so, because a
-    reader who stops at "Saved" never calls the step again.
+    reader who stops at "Saved" never calls the step again. A merge of two pages says what became of them.
     """
     if not isinstance(leaf, Mapping) or not (
         leaf.get("operation") in _STATED_OUTCOME_OPERATIONS or _is_adoption_leaf(leaf)
+        or page_lineage.MERGE_KEY in leaf
     ):
         return None
     sentence = leaf.get("outcome")
@@ -3093,6 +3095,8 @@ def project_terminal(
             page["title"] for page in repointed[:_MAX_REPOINTED_PAGES]
         ]
         compact["pointer_repointed_paths"] = [page["path"] for page in repointed]
+    if isinstance(leaf, Mapping) and page_lineage.MERGE_KEY in leaf:
+        compact.update({key: leaf[key] for key in page_lineage.MERGE_REPLY_KEYS if key in leaf})
     if vault_root is not None and result.get("state") == "committed" and result.get("ok") is True:
         projection, blocker = projection_report(vault_root, written_paths(result))
         if projection is not None:

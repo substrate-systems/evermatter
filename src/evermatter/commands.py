@@ -86,6 +86,7 @@ from . import (
     find_types,
     note_types,
     operation_entries,
+    page_merge_plan,
     query_log,
     retrieval_models,
     semantic_census,
@@ -159,6 +160,7 @@ from . import page_names as page_names_module
 from . import picture_pointers as picture_pointers_module
 from . import plan_memory as plan_memory_module
 from . import plan_progress as plan_progress_module
+from . import prior_claims as prior_claims_module
 from . import procedure_approval_operation as procedure_approval_operation_module
 from . import prominence as prominence_module
 from . import promotions as promotions_module
@@ -6979,6 +6981,7 @@ def op_move_file(
     validate_only: bool = False,
     preview_digest: str | None = None,
     fields: dict[str, Any] | None = None,
+    merged_into: str | None = None,
 ) -> dict:
     """Tier 2: relocate a file, optionally rewriting inbound wikilinks.
 
@@ -7014,6 +7017,16 @@ def op_move_file(
     Its lineage entry records each prior value, so a move back with those
     values restores the page.
 
+    `merged_into` makes two pages about one person or thing one page, once
+    the facts worth keeping are on the page that stays. The move takes the
+    other page to the `_archive` folder beside it; from then on its links,
+    names and memory id lead to the kept page. Links in other pages stay as
+    they are. Nothing is deleted: moving the archived page back to its old
+    path takes the latest merge back, and both pages have their own text
+    again. Two pages can become one when they have the same type and the same
+    people and connections may read both. Each gets the sensitivity classes
+    of both, and the answer names each class that a page got.
+
     Args:
         old_path: Vault-relative source.
         new_path: Vault-relative destination (must not exist).
@@ -7026,9 +7039,13 @@ def op_move_file(
         preview_digest: The preview's digest, which approves its repoints and
             binds its `fields`.
         fields: Frontmatter values that change with the move; null removes a key.
+        merged_into: The page that stays, by path or reference; `new_path` is
+            then `<folder of old_path>/_archive/<file name>`.
 
     Returns: {old_path, new_path, wikilinks_updated, path_mentions_updated,
-    files_touched, warnings[, pointer_writes]}; a preview adds referrers and
+    files_touched, warnings[, pointer_writes]}; a merge, and the move that
+    takes one back, leads with `outcome`, a sentence to repeat to the person,
+    and adds `classes_added` and `way_back`; a preview adds referrers and
     preview_digest, and store_rows, the one outcome of the rows the collection
     store keeps without a page, when the vault keeps collections in the store.
     A move with `fields` adds undeclared_fields, the keys the page keeps that
@@ -7041,9 +7058,19 @@ def op_move_file(
             (a shared original renamed to a name without an extension);
             with `fields`: FIELD_PROTECTED; INVALID_SET; EXCLUDED_FIELD; INVALID_OUTCOME;
             KIND_FOLDER_MISMATCH; KIND_UNKNOWN; ENTITY_TYPE_UNKNOWN; ENTITY_EXISTS;
-            ENTITY_NAME_SHARED.
+            ENTITY_NAME_SHARED;
+            for a merge: MERGE_KIND; MERGE_ACCESS; SOURCE_CHANGED; LATER_MERGE;
+            MERGED_PAGE_GONE; MERGED_PAGE.
     """
-    old_path = _resolve_memory_identifier(vault_root, old_path)
+    if merged_into is not None:
+        # Two addresses of one page change nothing, so they also may be addresses of a merged page.
+        if (answer := page_merge_plan.one_page(vault_root, old_path, merged_into)) is not None:
+            return answer
+        merged_into = _resolve_memory_identifier(vault_root, merged_into)
+    try:
+        old_path = _resolve_memory_identifier(vault_root, old_path)
+    except ValueError as error:
+        raise page_merge_plan.with_way_back(vault_root, old_path, error) from error.__cause__
     try:
         result = move_file_module.move_file(
             vault_root,
@@ -7055,6 +7082,7 @@ def op_move_file(
             preview=validate_only,
             preview_digest=preview_digest,
             fields=fields,
+            merged_into=merged_into,
         )
     except move_file_module.MoveFileError as e:
         raise _refusal_with_diagnostics(e.code, e.reason, e.diagnostics) from e
@@ -9907,11 +9935,21 @@ def read_memory_stored(
         alias = unit_anchors.lookup(vault_root, unit_ref)
         selected = None
         if alias is not None:
-            selected = _read_unit_page(
-                vault_root, alias.parent_path, unit_ref,
-                resolve=lambda document: unit_anchors.resolve(document, unit_ref, alias),
-                probe=True,
+            parent_ref = unit_anchors.identity_parent(alias)
+            merged_into = prior_claims_module.current(vault_root).merged_named(
+                "memory", memory_refs_module.parse_memory_ref(parent_ref) or ""
             )
+            if len(merged_into) == 1:
+                # The fact stands on a page that was merged since, so its own reference leads on to the kept page.
+                selected = _read_unit_page(
+                    vault_root, merged_into[0], semantic_units_module._anchored_unit_ref(parent_ref, alias.anchor), probe=True,
+                )
+            else:
+                selected = _read_unit_page(
+                    vault_root, alias.parent_path, unit_ref,
+                    resolve=lambda document: unit_anchors.resolve(document, unit_ref, alias),
+                    probe=True,
+                )
         if selected is None:
             resolve = None
             if alias is not None:
@@ -9923,7 +9961,7 @@ def read_memory_stored(
         page, released, unit = selected
         query_log.log_get_call(read_path=page.path, frontmatter_only=False, include_history=False)
         working_set_heat_module.note_selection(vault_root, [page.path], "read")
-        out = unit.as_dict()
+        out = {**unit.as_dict(), "unit_ref": unit_ref}
         if relationships_requested and unit.status == "found" and unit.unit is not None:
             from . import unit_edges
 
@@ -17613,6 +17651,7 @@ def op_manage_memory_file(
     revert_record: str | None = None,
     expected_hash: str | None = None,
     fields: dict[str, Any] | None = None,
+    merged_into: str | None = None,
 ) -> dict:
     """Manage files when typed tools do not fit.
 
@@ -17649,6 +17688,9 @@ def op_manage_memory_file(
         fields: move only: the frontmatter values that change with the move, null removing
             a key, so the page changes kind in one move; for example `type: entity` and
             `entity_type: person` with a `new_path` in the people folder.
+        merged_into: move only: the page that stays when two pages about one person or thing become
+            one. `old_path` is the other page and `new_path` its place in the `_archive` folder beside
+            it. Copy the facts worth keeping first. Moving it back later takes the merge back.
         preview_run_id: Follow a background reclassification preview for the same Source.
         cursor: Read the next page of that preview's completed reference report.
     """
@@ -17731,6 +17773,7 @@ def op_manage_memory_file(
             validate_only=validate_only,
             preview_digest=preview_digest,
             fields=fields,
+            merged_into=merged_into,
         )
     if operation == "delete":
         return op_delete(

@@ -547,6 +547,25 @@ def settle(
     return outcome
 
 
+def derive_again(root: Path, writer, rels: Iterable[str]) -> None:
+    """Derive the stored pages among ``rels`` again now, for rows that an older build left out.
+
+    It moves no registry state and no pass cursor: an unfinished pass derives these pages again in its turn.
+    """
+    with writer.handle.transaction() as tx:
+        held = [row[0] for row in tx.execute(
+            "SELECT path FROM store_pages WHERE path IN (SELECT value FROM json_each(?)) ORDER BY path",
+            (json.dumps(list(rels)),),
+        )]
+        if not held:
+            return
+        revision = tx.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()[0]
+        delta = derive.rederive_pages(tx, root, held, before=resident_catalogue.batch_start(root, tx, revision))
+        tx.execute("UPDATE store_mode SET revision = ? WHERE id = 1", (revision + 1,))
+        after = vault_triple(tx, revision + 1)
+    resident_catalogue.remember(root, after, delta.catalogue)
+
+
 def _resumed(conn: Connection, registry: Registry) -> dict | None:
     """The cursor that the next batch goes on from, or None when the pass starts at the first page.
 

@@ -20,7 +20,7 @@ import threading
 from collections.abc import Callable, Collection, Iterable, Mapping
 from itertools import islice
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from . import access, request_budget
 from .governance import trusted_views
@@ -141,9 +141,11 @@ class PriorClaims:
             for key, path, mark in rows:
                 if merged := memory_refs.claim_paths(mark):
                     self._merged.setdefault(key, []).append((path, merged))
+        self._fronts: dict[str, Mapping[str, Any]] = {}
         self._identified: dict[str, bool] = {}
         self._reserved: dict[str, tuple[str, ...]] | None = None
         self._names: dict[str, frozenset[str]] | None = None
+        self._keepers: frozenset[str] | None = None
 
     def with_pages(self, pages: Mapping[str, bytes | None]) -> PriorClaims:
         """These claims once each page in `pages` holds its bytes, or is gone where they are None.
@@ -151,7 +153,7 @@ class PriorClaims:
         A derivation of the state a commit will leave binds them before the index has refreshed,
         as a store commit binds its own transaction's claims (`from_connection`).
         """
-        from . import memory_refs, relayout_record
+        from . import memory_refs, page_lineage, relayout_record
 
         relayout = relayout_record.load(self.root)
         rows = [row for row in self._rows if row[1] not in pages]
@@ -160,6 +162,9 @@ class PriorClaims:
                 rows.extend(memory_refs.prior_path_rows(rel, raw, relayout))
         claims = PriorClaims(self.root, self._stored, rows, self._connection)
         claims._identified.update(self._identified)
+        claims._fronts = {
+            rel: page_lineage.read_front_of_bytes(raw)[0] for rel, raw in pages.items() if raw is not None and claims.keeps(rel)
+        }
         for rel, raw in pages.items():
             row = None if raw is None else memory_refs.identity_row(self.root, rel, raw)
             claims._identified[rel] = row is not None and row[4] == "valid"
@@ -270,6 +275,28 @@ class PriorClaims:
 
         prefixes = (memory_refs.STEM_CLAIM, memory_refs.TITLE_CLAIM)
         return frozenset(key.partition(":")[2] for key in self._merged if key.startswith(prefixes))
+
+    def keeps(self, path: str) -> bool:
+        """Whether another page was merged into the page at `path`."""
+        if self._keepers is None:
+            self._keepers = frozenset(page for claims in self._merged.values() for page, _paths in claims)
+        return path in self._keepers
+
+    def fact(self, path: str, address: str, fragment: str) -> str | None:
+        """The fragment that names on the page at `path` the fact that `address#fragment` names (`fact_through_merge`)."""
+        from . import memory_refs, page_lineage, vault
+
+        if not fragment or not self.keeps(path):
+            return fragment
+        if path not in self._fronts:
+            if self._connection is not None:
+                pages = trusted_views.source(self._connection, "store_pages")
+                row = self._connection.execute(f"SELECT body FROM {pages} WHERE path = ?", (path,)).fetchone()  # noqa: S608
+                raw = None if row is None else bytes(row[0])
+            else:
+                raw = vault.served_page_bytes(self.root, path)
+            self._fronts[path] = {} if raw is None else page_lineage.read_front_of_bytes(raw)[0]
+        return memory_refs.fact_through_merge(path, self._fronts[path], address, fragment)
 
     def has_identity(self, path: str) -> bool:
         """Whether the page at `path` holds a well-formed `exomem_id`, from the identity index."""

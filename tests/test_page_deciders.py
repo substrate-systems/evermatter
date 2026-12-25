@@ -130,7 +130,7 @@ DECIDERS = {
         "governance/membership.py:_container_membership",
         "governance/membership.py:_path_only_outcome",
         "governance/membership.py:live_inherited_scopes",
-        "governance/name_disclosure.py:withholder.reaches_a_reader_that_may_not_read",
+        "governance/name_disclosure.py:_levels",
         "governance/projection_authorization.py:build_authorization_map",
         "governance/projections.py:enumerate_projection_variants",
         "governance/projections.py:page_reader_states",

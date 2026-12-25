@@ -13,7 +13,7 @@ import json
 import os
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import closing, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -258,6 +258,40 @@ def _read_portable_edit(root: Path, rel: str, receipt: projector.OnDisk) -> byte
     if body is None:
         raise _relation_changed(rel)
     return body
+
+
+def changed_files(vault_root: Path, view: read.StoreSnapshot, paths: Sequence[str]) -> list[str]:
+    """Which of the stored pages at ``paths`` have a file that a person changed or removed and the store did not take
+    in: the answer of ``inspect`` for a few pages, by the same rules."""
+    conn, marks = view.connection, ",".join("?" * len(paths))
+    held = {path for (path,) in conn.execute(f"SELECT path FROM store_held WHERE path IN ({marks})", paths)}  # noqa: S608
+    queued = {
+        path for (path,) in conn.execute(
+            f"SELECT path FROM store_projection_queue q WHERE path IN ({marks}) AND {mode.UNHELD_INTENT}", paths  # noqa: S608
+        )
+    }
+    waiting: dict[str, str | None] = {}
+    for rel, sha256, projected in conn.execute(
+        "SELECT p.path,p.sha256,m.sha256 FROM store_pages p LEFT JOIN store_manifest m"
+        f" ON m.path = p.path AND m.revision = p.revision WHERE p.path IN ({marks})", paths  # noqa: S608
+    ):
+        on_disk = _disk_sha256(vault_root, rel)
+        if on_disk == sha256:
+            continue
+        if rel in queued:
+            waiting[rel] = on_disk
+        elif on_disk is None or on_disk != projected or not _has_projected_block(vault_root, rel, sha256):
+            held.add(rel)
+    held |= projector.preview_holds(view, waiting, {})
+    return [path for path in paths if path in held]
+
+
+def persons_file(vault_root: Path, view: read.StoreSnapshot, rel: str) -> bool:
+    """Whether a file stands at ``rel`` that the store neither wrote nor is about to write or remove: a person put it there."""
+    known = view.connection.execute(
+        "SELECT 1 FROM store_manifest WHERE path=? UNION ALL SELECT 1 FROM store_projection_queue WHERE path=?", (rel, rel)
+    ).fetchone()
+    return known is None and _disk_sha256(vault_root, rel) is not None
 
 
 def _has_projected_block(root: Path, rel: str, canonical_sha: str) -> bool:

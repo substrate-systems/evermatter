@@ -7,12 +7,14 @@ own module; here the `merged_from` entry stands on the kept page as the merge wr
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 import pytest
+from _vault_backend import backend_writer, page_bytes, write_page
 from _vault_backend import coordinator_url as coordinator_url
-from _vault_backend import page_bytes, write_page
 from _vault_backend import vault_backend as vault_backend
 from test_derived_identifier_egress import (
     KB,
@@ -25,7 +27,8 @@ from test_derived_identifier_egress import (
     _principal,
 )
 
-from evermatter import memory_refs, page_ids, page_lineage, writer_lease
+from evermatter import audit, memory_refs, page_ids, page_lineage, reconcile, writer_lease
+from evermatter.collection_store import connection
 from evermatter.governance import egress
 from evermatter.governance.principal import library_scope, request_scope
 from evermatter.vault_store import mode
@@ -123,6 +126,35 @@ def test_a_live_page_that_holds_the_id_wins(tmp_path: Path, form: str) -> None:
     vault = _vault(tmp_path, {back: _page("Bryony again", "She is back.", type="insight", exomem_id=MERGED_ID)})
 
     assert _named(_call(vault, None, "read_memory", path=FORMS[form](MERGED_ID))) == (back, None)
+
+
+def test_the_audit_names_a_page_that_lost_its_claims_and_reconcile_derives_it_again(
+    tmp_path: Path, vault_backend: str,
+) -> None:
+    """An id that stays unknown for good because an older build derived the kept page, and no check that sees it."""
+    vault = _vault(tmp_path)
+
+    def found() -> list[str]:
+        return [item.path for item in audit._check_reference_identity(vault) if item.detail == memory_refs.UNCLAIMED]
+
+    with library_scope():
+        assert found() == []
+        if vault_backend == "store":
+            with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle, handle.transaction() as tx:
+                tx.execute("DELETE FROM prior_paths")
+                tx.execute("UPDATE store_mode SET revision = revision + 1")
+        else:
+            with closing(sqlite3.connect(memory_refs.ReferenceIndex(vault).path)) as index, index:
+                index.execute("DELETE FROM prior_paths")
+        assert found() == [KEPT]
+    assert "__error__" in _call(vault, None, "read_memory", path=memory_refs.memory_ref(MERGED_ID))
+
+    with library_scope(), backend_writer(vault):
+        assert reconcile.reconcile(vault).references_status == "refreshed"
+
+    assert _named(_call(vault, None, "read_memory", path=memory_refs.memory_ref(MERGED_ID))) == (KEPT, SAID)
+    with library_scope():
+        assert found() == []
 
 
 def test_a_claim_answers_before_its_page_is_derived(tmp_path: Path, vault_backend: str) -> None:
