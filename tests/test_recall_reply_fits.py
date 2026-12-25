@@ -134,6 +134,8 @@ def _small(**changes: Any) -> dict[str, Any]:
 def reply_text(vault: Path, monkeypatch: pytest.MonkeyPatch):
     """The text that the connector's tool returns for a released packet, before the transport's reporting line."""
     monkeypatch.setattr(disk_report, "warning", lambda root: None)
+    # A refusal names the vault that the process serves, which an earlier test of this process may have bound.
+    monkeypatch.setattr(serving_vault, "_BOUND", [vault.resolve()])
     command = command_surface.resolve_command("activate_context", commands.PRODUCT_COMMANDS)
     bound = command_surface.bind_vault(command.leaf, vault, command=command)
 
