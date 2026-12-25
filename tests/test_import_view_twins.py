@@ -24,7 +24,7 @@ from test_derived_identifier_egress import KB, _call, _materialize, _reset, _wri
 from test_derived_identifier_egress import granted_writer as granted_writer
 from test_takeout_sidecars import ALBUM, photo, sidecar, stage_takeout
 
-from evermatter import adoption_run, export_expansion, import_stage
+from evermatter import adoption_run, export_expansion, import_stage, request_budget
 from evermatter.governance.principal import library_scope
 
 pytestmark = pytest.mark.timeout(900)
@@ -61,9 +61,20 @@ class _FixedIds:
         return uuid.UUID(IMPORT_ID)
 
 
+class _SteadyBudget(request_budget.RequestBudget):
+    """A budget that never runs down, so that a call stops for the work that it did and not for the speed of the machine."""
+
+    def remaining(self) -> float:
+        return self.seconds
+
+
 @pytest.fixture(autouse=True)
-def _one_import_id(monkeypatch: pytest.MonkeyPatch, granted_writer: None) -> None:
+def _steady_twins(monkeypatch: pytest.MonkeyPatch, granted_writer: None) -> None:
+    """The same import ID for each stage, and a call that reads one staged file or one item of an export, as a long import does."""
     monkeypatch.setattr(series, "uuid", _FixedIds)
+    monkeypatch.setattr(adoption_run, "_call_budget", lambda: _SteadyBudget(seconds=1e6))
+    whole = export_expansion.expand
+    monkeypatch.setattr(export_expansion, "expand", lambda root, import_id, **asked: whole(root, import_id, **{**asked, "keep_going": lambda: False}))
 
 
 def _stage(tmp_path: Path, way: str, hidden: str, *, absent: bool = False) -> Path:
@@ -83,10 +94,7 @@ def _stage(tmp_path: Path, way: str, hidden: str, *, absent: bool = False) -> Pa
 
 
 def _studio(vault: Path, who: object, action: str, **arguments: object) -> dict:
-    reply = _call(vault, who, "adoption_studio", action=action, response_detail="full", **arguments)
-    # The report of a write's indexes follows the time that they need and not the import.
-    (reply.get("diagnostics") or {}).pop("derived_components", None)
-    return reply
+    return _call(vault, who, "adoption_studio", action=action, response_detail="full", **arguments)
 
 
 def _file(vault: Path, who: object, *, calls: int = 60, more: str | None = None) -> list[dict]:
@@ -107,6 +115,18 @@ def _to_the_end(vault: Path, who: object, *, more: str | None = None) -> list[di
     return replies
 
 
+def _timeless(value: object) -> object:
+    """A reply without the parts that say how far the indexes of the pages are, which follow the time and not the import."""
+    if isinstance(value, list):
+        return [_timeless(part) for part in value]
+    if not isinstance(value, dict):
+        return value
+    kept = {key: _timeless(part) for key, part in value.items() if key not in ("derived_components", "indexing", "first_question", "route")}
+    if isinstance(kept.get("recall"), dict):
+        kept["recall"] = {"sampled": kept["recall"].get("sampled")}
+    return kept
+
+
 def _plain(replies: list[dict]) -> list[str]:
     """The replies without what no two imports share: the times, and the random part of an ID or of a digest."""
     names: dict[str, str] = {}
@@ -114,7 +134,7 @@ def _plain(replies: list[dict]) -> list[str]:
     def name(match: re.Match) -> str:
         return names.setdefault(match.group(0), f"<id{len(names)}>")
 
-    text = json.dumps(replies, indent=1, sort_keys=True)
+    text = json.dumps(_timeless(replies), indent=1, sort_keys=True)
     text = re.sub(r"\d{4}-\d\d-\d\dT[\d:.+\-Z]+", "<time>", text)
     text = re.sub(r"\b[a-z]+-\d{4}-[0-9a-f]{8}\b", "<cursor>", text)
     text = re.sub(r'"([a-z_]*(?:seconds|elapsed|free_bytes))": [\d.]+', r'"\1": 0', text)
