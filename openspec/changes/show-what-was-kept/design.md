@@ -12,7 +12,7 @@ Nothing joins them by day, and no reply names a kept fact by its words.
 
 ## Goals / Non-Goals
 
-**Goals:** a person hears what was kept when it is kept, can ask later what was kept on a day, and never hears a guess as a fact.
+**Goals:** a person can ask what was kept on a day, and never hears a guess as a fact.
 
 **Non-Goals:** better ranking; the app that made a save; a claim that something was never saved.
 
@@ -22,11 +22,9 @@ Nothing joins them by day, and no reply names a kept fact by its words.
 
 A version that quoted the saved fact was built and compared on a real assistant, through the connector alone. The assistant already told the person the fact in its own words with the sentence of today, in every run, so the version changed nothing. It is not in this change. An app whose assistant passes on only the page name would reopen the question.
 
-### 2. A search reply says what to do when no hit fits
+### 2. A search reply gains no sentence on a miss
 
-Only the assistant can see that hits came back and none of them answers. So each search reply on the public tools carries one sentence in `limits`, which the connector's opening rules already tell the assistant to follow: when no hit answers, say that you did not find it, that this does not settle whether it was saved, and never say that they did not tell you. The server adds it after the read, so both engines give it. The sentence "Found N matches." stays.
-
-The sentence costs some 200 characters in each search reply, for good. So a prototype runs against the old reply first, on real assistants (proof 2). Without the gain that the proof names, this decision leaves the change and nothing of it is built.
+The idea was one sentence in `limits` of each search reply: when no hit answers, say that you did not find it, and that this does not settle whether it was saved. The version of today was tried first, on a real assistant with its hooks and with near pages in the memory. The replies of today already lead it to say so, and the sentence would cost space in each search reply for good. It is not in this change. The connector alone was not tried. An assistant that says "you never told me" there would reopen the question.
 
 ### 3. The saves of a day are one read operation
 
@@ -78,18 +76,16 @@ It says which record could not be read, and gives no count for that record. It s
 
 ### 7. Where the assistant learns of it
 
-The opening rules of the connector are full, so no rule goes there. The sentence of decision 2 names the operation once it exists, for a login that may call it. The description of `inspect_memory` names it for questions such as "what did you keep today?" and "did you save X last week?".
+The opening rules of the connector are full, so no rule goes there. The description of `inspect_memory` names it for questions such as "what did you keep today?" and "did you save X last week?".
 
 ## Risks / Trade-offs
 
-- [Each search reply grows] → One sentence, kept only if real assistants answer better with it.
 - [The list looks complete and is not] → Decision 6.
 - [A new writer adds an operation name] → The test of decision 3, and the count of other changes.
 - [A long range on a large log] → The log is read whole, as today for its other readers. Its time on a large made-up memory is measured before the merge.
 
 ## Proof
 
-Marks set before the runs. Each case runs three times on the old and three times on the new version, over the same hours, with a real assistant and the connector alone. The runs use a subscription, so they cost no metered money.
+Marks set before the runs. Each case runs three times with a real assistant and the connector alone. The runs use a subscription, so they cost no metered money.
 
-1. Two questions whose answer is in no page, while near pages exist, and one whose answer is there in other words. Decision 2 stays when the new version keeps it open in at least 5 of 6 answers and in at least 3 more than the old one, never says that it was not saved or not told, and gives the fact that is there in 3 of 3 without needless doubt.
-2. "What did you keep yesterday?" and "did you save X last week?" on a made-up memory with a kept fact, a removed fact, a moved fact, a moved page, a row, a failed save and a closed folder: in every run each named item is right, and nothing closed or removed is named.
+"What did you keep yesterday?" and "did you save X last week?" on a made-up memory with a kept fact, a removed fact, a moved fact, a moved page, a row, a failed save and a closed folder: in every run each named item is right, and nothing closed or removed is named.
