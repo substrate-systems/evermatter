@@ -535,9 +535,10 @@ def test_every_non_nested_build_path_stamps_the_token_its_scan_validated(
     """The locked fail-safe proves its inventory too, not only the seqlock path.
 
     Both optimistic attempts are made to lose their seqlock by bumping the
-    shared token across each walk, so the build falls through to the fail-safe
-    branch that holds the gate for the whole scan.  That branch reads a token as
-    well, and the inventory it returns must carry it.
+    shared token across each walk, as an owner that then ends without saying what
+    it changed. So the build falls through to the fail-safe branch that holds the
+    gate for the whole scan.  That branch reads a token as well, and the
+    inventory it returns must carry it.
     """
 
     vault_root = _vault(tmp_path)
@@ -554,7 +555,7 @@ def test_every_non_nested_build_path_stamps_the_token_its_scan_validated(
         # Only the two optimistic walks run outside the gate; bumping inside the
         # fail-safe's own scope would wait on the gate that scope is holding.
         if walks <= 2:
-            _bump_generation(vault_root)
+            writer_lease._bump_reserved_identity_generation(manager.config.state_dir, vault_root)
         return original_from_vault(cls, root)
 
     monkeypatch.setattr(
@@ -569,6 +570,54 @@ def test_every_non_nested_build_path_stamps_the_token_its_scan_validated(
     assert catalogue.generation is not None
     assert catalogue.generation == _current_token(manager, vault_root)
     assert reserved_paths.revalidate_identity_catalogue_generation(vault_root) is True
+
+
+@pytest.mark.parametrize("background", [False, True], ids=["foreground", "background"])
+@pytest.mark.parametrize("changed_first", [True, False], ids=["before the names are read", "after"])
+def test_a_private_name_that_changes_during_the_walk_is_read_again_without_another_walk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed_first: bool, background: bool,
+) -> None:
+    """Catches a start that keeps every save waiting for a whole walk because one save crossed the free ones, and a list
+    that then misses what the save changed."""
+    vault_root = _vault(tmp_path)
+    manager = _manager(tmp_path, monkeypatch)
+    owner = reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID
+    rewritten, retired, new = names = [
+        f"Knowledge Base/Notes/{note}.md{reserved_paths.RELATIONS_FILE_SUFFIX}" for note in ("one", "two", "three")]
+    for name in (rewritten, retired):
+        (vault_root / name).write_bytes(b"{}\n")
+
+    def save() -> None:
+        with reserved_paths._subsystem_authority_scope("vault_store.relationships"):
+            with reserved_paths._identity_coordination_scope(vault_root, descriptor_ids=(owner,)):
+                (vault_root / rewritten).rename(vault_root / new)
+                (vault_root / rewritten).write_bytes(b"{}\n")
+                (vault_root / retired).unlink()
+                reserved_paths._note_identity_changes(vault_root, owner, names)
+
+    walks = 0
+    original_from_vault = reserved_paths.IdentityCatalogue.from_vault.__func__
+
+    def crossed_from_vault(cls, root, **how):
+        nonlocal walks
+        assert not reserved_paths._identity_coordination_active(vault_root), "no save waits for this walk"
+        walks += 1
+        if changed_first:
+            save()
+        found = original_from_vault(cls, root, **how)
+        if not changed_first:
+            save()
+        return found
+
+    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(crossed_from_vault))
+
+    catalogue = reserved_paths._baseline_identity_catalogue(vault_root, background=background)
+
+    assert walks == 1
+    assert catalogue.generation == _current_token(manager, vault_root)
+    for name in (rewritten, new):
+        assert catalogue.descriptor_for(reserved_paths._lstat_identity(vault_root / name)) == owner
+    assert {name for entries in catalogue.published_paths.values() for _owner, name in entries} == {rewritten, new}
 
 
 def test_c6_a_follower_that_outwaits_its_budget_gets_the_typed_unavailable_outcome(

@@ -4805,7 +4805,8 @@ def identity_catalogue_refusal(vault_root: Path) -> str | None:
 def _replay_identity_changes(
     vault_root: Path, cached: IdentityCatalogue, current: str,
 ) -> IdentityCatalogue | None:
-    """Bring a carried inventory forward over the logged name changes since its stamp, or None.
+    """Bring an inventory forward over the logged name changes since its stamp, or None. It is a carried one, or one
+    whose walk began at its stamp and was crossed by those changes.
 
     Each advance links the token it replaced, and each advancing scope that ended normally logs the
     names it published. An advance without both, such as one by a previous release or by a scope
@@ -4850,7 +4851,7 @@ def _replay_identity_changes(
         if identities.setdefault(key, descriptor_id) != descriptor_id:
             return None  # Two owners claim one file; the walk decides.
         paths.setdefault(key, []).append((descriptor_id, logical_name))
-    log.info("carried identity inventory brought forward over %d private names", len(targets))
+    log.info("identity inventory brought forward over %d private names", len(targets))
     return IdentityCatalogue(
         MappingProxyType(identities),
         MappingProxyType({key: tuple(entries) for key, entries in paths.items()}),
@@ -5259,7 +5260,9 @@ def _walk_baseline_identity_catalogue(vault_root: Path, *, background: bool = Fa
     # every owner stopped for that duration. Exact owners advance the shared
     # token before their domain is released from the gate, so equal snapshots
     # prove that no cooperative private identity publication crossed the walk.
-    # A busy startup gets two optimistic attempts before a coordinated scan.
+    # A publication that did cross it is read again by its name in the change log.
+    # Only a walk that the log cannot explain is repeated, and after two of them
+    # a coordinated scan keeps every owner waiting.
     for _attempt in range(2):
         with _identity_coordination_scope(vault_root) as before:
             pass
@@ -5285,6 +5288,12 @@ def _walk_baseline_identity_catalogue(vault_root: Path, *, background: bool = Fa
                 return _install_baseline_identity_catalogue(
                     vault_key, _stamp_identity_generation(candidate, after), promotion=promotion,
                 )
+            if before is not None and after is not None:
+                # The walk saw every name that no owner changed since `before`. The log names the others, and this
+                # scope keeps them still while they are read again. A gap in the log leaves it to the next walk.
+                brought = _replay_identity_changes(vault_root, _stamp_identity_generation(candidate, before), after)
+                if brought is not None:
+                    return _install_baseline_identity_catalogue(vault_key, brought, promotion=promotion)
 
     if background:
         try:
