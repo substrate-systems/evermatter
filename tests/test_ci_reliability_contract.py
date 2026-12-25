@@ -1503,11 +1503,26 @@ def test_the_release_workflow_names_each_action_by_its_commit_and_each_job_its_r
     text = (ROOT / ".github/workflows/release-please.yml").read_text(encoding="utf-8")
     used = re.findall(r"(?m)^\s*(?:- )?uses: (.+)$", text)
     workflow = yaml.safe_load(text)
-    steps = [step["uses"] for job in workflow["jobs"].values() for step in job.get("steps", ()) if "uses" in step]
-    assert len(used) == len(steps) > 0
-    assert [use for use in used if not re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40} # v[\d.]+", use)] == []
+    jobs = workflow["jobs"]
+    parts = [part for job in jobs.values() for part in (job, *job.get("steps", ())) if "uses" in part]
+    assert len(used) == len(parts) > 0
+    pinned = r"[\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+|\./[\w./-]+"
+    assert [use for use in used if not re.fullmatch(pinned, use)] == []
     assert workflow["permissions"] == {}
-    assert [name for name, job in workflow["jobs"].items() if "permissions" not in job] == []
+    assert [name for name, job in jobs.items() if not isinstance(job.get("permissions"), dict)] == []
+
+
+def test_the_release_workflow_takes_each_tool_at_a_fixed_version() -> None:
+    """Catches a tool or an image that a release would take in whatever version is the newest that day."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/release-please.yml").read_text(encoding="utf-8"))["jobs"]
+    steps = [step for job in jobs.values() for step in job.get("steps", ())]
+    installs = [step["run"] for step in steps if step.get("name") == "Install distribution filename parser"]
+    assert len(installs) > 1 and len(set(installs)) == 1 and "--require-hashes" in installs[0]
+    assert [step["run"] for step in steps if re.search(r"pip install packaging|releases/latest/download", step.get("run", ""))] == []
+    publisher = next(step["run"] for step in steps if step.get("name") == "Install mcp-publisher")
+    assert publisher.index("sha256sum --check") < publisher.index("tar -xzf")
+    emulators = [step.get("with", {}).get("image", "") for step in steps if step.get("uses", "").startswith("docker/setup-qemu-action@")]
+    assert emulators and all(re.search(r"@sha256:[0-9a-f]{64}$", image) for image in emulators)
 
 
 def test_the_job_with_the_engine_s_pypi_identity_runs_only_code_named_by_its_hash() -> None:
