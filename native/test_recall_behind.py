@@ -488,7 +488,8 @@ def test_python_shows_a_project_and_a_topic_as_they_are_now(held):  # noqa: F811
             note: _page("Reed bed", "Reeds stand in it.", topics="[games]").replace("2026-09-10", day)})
         await asyncio.to_thread(indexed, root)
         shown = compact((await held.same(APART))["map"])
-        assert all(said in shown for said in ("Slate Quay", "Kelp Farm", "Reed games", day)), "control: the map has them"
+        missed = [said for said in ("Slate Quay", "Kelp Farm", "Reed games", day) if said not in shown]
+        assert not missed, f"control: the map has them, not {missed}: {shown}"
         await held.write({registry: f"projects:\n{project.format('slate-quay', 'Granite Quay')}"})
         await held.save("manage_memory_file", {
             "operation": "delete", "path": note, "confirm": True, "force_orphan": True})
@@ -532,9 +533,9 @@ def test_a_page_closed_after_the_last_fold_leaves_in_no_reply_of_the_engine(held
     closed = {"Quillon Vantry window": f"{NOTES}/quillon-window.md", "Tar kettle": f"{PRODUCTS}/Tar kettle.md"}
     turns = (APART, {"turn": "What are the Cargo Sled constraints?"}, {"turn": "Thanks!"})
 
-    def kept_back(served) -> list[str]:
+    def kept_back(served, args: dict) -> list[str]:
         with request_scope(owner_principal(surface="mcp")), library_scope():
-            return sorted(read_door_recall.withheld(root, served))
+            return sorted(read_door_recall.withheld(root, served, args))
 
     async def scenario() -> None:
         await held.write(PAGES)
@@ -551,14 +552,14 @@ def test_a_page_closed_after_the_last_fold_leaves_in_no_reply_of_the_engine(held
             unplaced = [name for name in reply_judge.only_named(served.reply, {}) if not lets_go(name)]
             unplaced += [title for title, path in closed.items() if title in compact(served.reply) and path not in recorded]
             assert not unplaced, f"no record tells the door of {unplaced}"
-            assert await asyncio.to_thread(kept_back, served) == [], "control: nothing is closed yet"
+            assert await asyncio.to_thread(kept_back, served, args) == [], "control: nothing is closed yet"
             earlier.append((args, served, sorted(recorded.intersection(closed.values()))))
         assert earlier[0][2] == sorted(closed.values()), "control: the first reply names both pages"
 
         await asyncio.to_thread(_close_to_everyone, root, list(closed.values()))
         assert await asyncio.to_thread(read_engine_client.governance_digest, root) != before
         for args, served, named in earlier:
-            assert await asyncio.to_thread(kept_back, served) == named, args
+            assert await asyncio.to_thread(kept_back, served, args) == named, args
             now = await asyncio.to_thread(engine_recall, held.engine, root, args)
             assert (now.status, now.reason, now.reply) == ("not_served", "governance", None), args
 

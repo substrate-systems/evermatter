@@ -32,6 +32,7 @@ from evermatter import (
     freshness,
     graph_sync,
     readiness,
+    reserved_paths,
     schema,
     working_set,
     working_set_index,
@@ -158,6 +159,9 @@ def _managed(root: Path, monkeypatch):
         context_views._OWNER_MAPS.clear()
     readiness.manage_runtime()
     try:
+        # A managed process serves once it has the names of the private pages. Until then it refuses a save.
+        reserved_paths.schedule_identity_catalogue_warm(root)
+        assert reserved_paths.await_identity_catalogue_warm(root, 60)
         yield
         working_set_runtime.join_builds(root)
     finally:
@@ -689,7 +693,8 @@ def test_a_topic_takes_its_date_from_the_pages_that_are_left(served, monkeypatch
 
 @pytest.mark.parametrize("served", ["files"], indirect=True)
 def test_a_project_shows_as_the_registry_has_it_now(served, monkeypatch):
-    """Catches a recall that goes on with a project that was taken off the list, or with the name that one had before."""
+    """Catches a recall that goes on with a project that was taken off the list, or with the name that one had before.
+    The new name shares no word with the old one, so only a recall that knows it finds the project by it."""
     registry = served.root / KB / "_Schema/project-keys.yaml"
     entry = "  {}:\n    folder: {}\n    category: works\n"
     kept, removed = ("slate-quay", "Slate Quay"), ("kelp-farm", "Kelp Farm")
@@ -698,10 +703,10 @@ def test_a_project_shows_as_the_registry_has_it_now(served, monkeypatch):
     assert "Slate Quay" in shown and "Kelp Farm" in shown, "control: the overview lists both"
     _freeze(monkeypatch)
 
-    registry.write_text(f"projects:\n{entry.format(kept[0], 'Granite Quay')}", encoding="utf-8")
+    registry.write_text(f"projects:\n{entry.format(kept[0], 'Granite Pier')}", encoding="utf-8")
 
     for turn in ("", "what is new at the kelp farm?", "what is new at the slate quay?"):
         packet = _recall(served.root, turn)
-        assert "Granite Quay" in str(packet["map"]) and packet["map"]["stale"] is True, turn
+        assert "Granite Pier" in str(packet["map"]) and packet["map"]["stale"] is True, turn
         assert "Kelp Farm" not in str(packet) and "Slate Quay" not in str(packet), turn
-    assert "Granite Quay" in str(_recall(served.root, "what is new at the granite quay?")["turn_slice"])
+    assert "Granite Pier" in str(_recall(served.root, "what is new at the granite pier?")["turn_slice"])
