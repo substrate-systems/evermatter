@@ -31,6 +31,7 @@ from evermatter import (
     request_budget,
     server,
     vault,
+    viewer_map,
 )
 from evermatter.__main__ import main
 from evermatter.cli_ops import OpError
@@ -779,3 +780,36 @@ def test_large_managed_vault_bounds_transport_without_a_source_walk(
     assert result["state"] in {"complete", "partial"}
     assert len(result["nodes"]) <= 200 and len(result["edges"]) <= 400
     assert sentinel.count == 0, sentinel.report()
+
+
+@pytest.mark.parametrize("cut", ["expired", "raised"])
+def test_a_map_whose_inspection_runs_out_of_time_still_has_its_nodes(
+    tmp_path: Path, vault_backend, monkeypatch: pytest.MonkeyPatch, cut: str,
+) -> None:
+    """Reading the page texts used the whole budget, and the owner got a map with no node at all."""
+    root = tmp_path / "vault"
+    _small(root)
+    preflight = epistemic_graph.GraphView.preflight
+
+    def slow(self, *args, **kwargs):
+        budget = viewer_budgets[-1]
+        while budget.can_afford(viewer_map._DELIVERY_SECONDS + budget.seconds * viewer_map._DRAWING_SHARE):
+            time.sleep(0.01)
+        if cut == "raised":
+            raise TimeoutError("viewer preparation deadline")
+        return preflight(self, *args, **kwargs)
+
+    viewer_budgets = []
+    made = request_budget.RequestBudget
+
+    def remember(*args, **kwargs):
+        viewer_budgets.append(made(*args, **kwargs))
+        return viewer_budgets[-1]
+
+    monkeypatch.setattr(viewer_map.request_budget, "RequestBudget", remember)
+    monkeypatch.setattr(epistemic_graph.GraphView, "preflight", slow)
+    drawn = commands.op_viewer_map(root)
+    assert drawn["state"] == "partial"
+    assert {"stage": "inspection_edges", "reason": "deadline", "limit": viewer_map._SECONDS} in drawn["truncation"]
+    assert drawn["nodes"] and drawn["counts"]["drawn_nodes"] == len(drawn["nodes"])
+    assert drawn["ranking_complete"] is False
