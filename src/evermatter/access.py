@@ -283,6 +283,24 @@ def unbounded_policy_state(vault_root: Path) -> _PolicyState:
         _BOUND_ACCESS_POLICY.reset(token)
 
 
+@contextmanager
+def held_policy(vault_root: Path) -> Iterator[Callable[[], bool]]:
+    """Read the Access state once for a build that asks for the tier of every page.
+
+    The yielded function says, at the end of the build, whether the file moved meanwhile: the build then judged by
+    rules that no longer hold and starts again. It compares the stat that each read of the rules compares, so it
+    sees every change that a read for each page would see. A file that cannot be opened is not held: each page asks
+    again, because no stat says when it opens.
+    """
+    before = policy_file_stamp(vault_root)
+    state = _policy_state(vault_root)
+    if state[2] or str(access_config_path(vault_root)) in _UNOPENED:
+        yield lambda: False
+        return
+    with bind_bounded_policy(vault_root, state):
+        yield lambda: policy_file_stamp(vault_root) != before
+
+
 def policy_file_stamp(vault_root: Path) -> _PolicySignature | str:
     """The stat of `_access.yaml`, following links, for a recheck at fixed cost. Absence and a failed stat
     are values of their own."""

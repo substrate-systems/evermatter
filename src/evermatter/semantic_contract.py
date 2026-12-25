@@ -6503,6 +6503,26 @@ def _corpus_context_of_every_page(
     relation_definitions: relation_registry.RelationRegistry,
     language: semantic_language_registry.SemanticLanguageRegistry,
 ) -> SemanticCorpusContext:
+    def read() -> SemanticCorpusContext:
+        return _read_every_page(
+            root, candidate=candidate, relation_definitions=relation_definitions, language=language,
+        )
+
+    with access.held_policy(root) as moved:
+        context = read()
+        if not moved():
+            return context
+    # The Access rules changed while the pages were read. This pass reads them for each page, as they are now.
+    return read()
+
+
+def _read_every_page(
+    root: Path,
+    *,
+    candidate: SemanticPageState | None,
+    relation_definitions: relation_registry.RelationRegistry,
+    language: semantic_language_registry.SemanticLanguageRegistry,
+) -> SemanticCorpusContext:
     request_budget.checkpoint()
     from . import capture_inventory
 

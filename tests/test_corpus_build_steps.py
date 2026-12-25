@@ -203,3 +203,64 @@ def test_the_context_is_built_once_with_its_inventory(tmp_path: Path, monkeypatc
     assert len(made) == 1
     assert context.capture_inventory is not None
     assert replace(context) == context
+
+
+# --- The access rules are read once for a build ---
+
+
+def _tiers(context) -> dict[str, bool]:
+    return {PurePosixPath(path).stem: state.eligible_governed for path, state in context.pages.items()}
+
+
+@pytest.mark.parametrize("before", [None, "excluded: [Notes/Other]\n", "readonly: [Notes/Insights]\n"])
+def test_an_access_rule_that_changes_during_a_build_holds_for_every_page(tmp_path: Path, monkeypatch, before) -> None:
+    """The build holds the rules that it read first. A page that it judged before the change must not keep that answer."""
+    root = _notes(tmp_path, {name: f"- [risk] Tide {name}." for name in ("First", "Second", "Third")})
+    config = access.access_config_path(root)
+    if before is not None:
+        config.write_text(before, encoding="utf-8")
+    after = "excluded: [Notes/Insights/First.md, Notes/Insights/Third.md]\n"
+    parsed, real = [], semantic_contract._parse_page_state
+
+    def parse(*args, **kwargs):
+        state = real(*args, **kwargs)
+        parsed.append(state.path)
+        if len(parsed) == 2:
+            config.write_text(after, encoding="utf-8")
+        return state
+
+    monkeypatch.setattr(semantic_contract, "_parse_page_state", parse)
+    changed = semantic_contract.build_corpus_context(root)
+    assert len(parsed) > 3
+    monkeypatch.setattr(semantic_contract, "_parse_page_state", real)
+    fresh = semantic_contract.build_corpus_context(root)
+    assert _tiers(changed) == _tiers(fresh) == {"First": False, "Second": True, "Third": False}
+
+
+def test_a_build_reads_the_access_rules_as_often_for_many_pages_as_for_few(tmp_path: Path, monkeypatch) -> None:
+    reads, real = [], access._policy_signature
+    monkeypatch.setattr(access, "_policy_signature", lambda path: reads.append(path) or real(path))
+    counts = []
+    for number in (1, 30):
+        root = _notes(tmp_path, {f"Tide {number} {page}": "Body." for page in range(number)})
+        reads.clear()
+        semantic_contract.build_corpus_context(root)
+        counts.append(len(reads))
+    assert counts[1] <= counts[0] + 2
+
+
+def test_rules_that_cannot_be_opened_are_asked_for_again_by_each_page(tmp_path: Path, monkeypatch) -> None:
+    """No stat says when such a file opens, so a held answer could outlive the fault."""
+    root = _notes(tmp_path, {})
+    access.access_config_path(root).write_text("excluded: [Notes/closed]\n", encoding="utf-8")
+    real = access._policy_signature
+
+    def fail(path):
+        raise PermissionError("closed")
+
+    monkeypatch.setattr(access, "_policy_signature", fail)
+    with access.held_policy(root) as moved:
+        monkeypatch.setattr(access, "_policy_signature", real)
+        assert access.access_tier(root, "Knowledge Base/Notes/Tide.md") == access.TIER_READ_WRITE
+        assert access.access_tier(root, "Knowledge Base/Notes/closed/Tide.md") == access.TIER_EXCLUDED
+        assert not moved()
