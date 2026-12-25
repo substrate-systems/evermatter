@@ -62,6 +62,7 @@ from evermatter import (
     server_transfer,
     write_intake,
     write_intake_access,
+    write_intake_held,
     write_intake_kept,
     write_intake_notice,
     write_intake_settle,
@@ -2910,9 +2911,10 @@ def test_a_replace_that_ended_unknown_and_could_not_be_kept_is_not_sent_again_on
             "title": "Revised filter note"}
     error = OpError("MUTATION_OUTCOME_UNKNOWN", "the store lost its answer",
                     details={"status": "uncertain", "committed": None})
-    # The intake store is unavailable, so no row holds the save.
+    # The intake store and the claim store are both unavailable, so no row holds the save.
     monkeypatch.setattr(write_intake_kept, "keep_with_files",
                         lambda *_args, **_kwargs: write_intake_kept.Keeping(None, not_kept="unavailable"))
+    monkeypatch.setattr(write_intake_held, "_insert", lambda *_args: None)
     with request_scope(local_owner_principal(surface="mcp")):
         write_intake_kept.keep_exit(vault, _command("replace_memory"), leaf, error)
 

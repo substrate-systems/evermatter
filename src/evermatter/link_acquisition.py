@@ -1330,7 +1330,7 @@ class _Job:
         # The reply filter withholds a page that background work rewrites while it looks, and a reply can be lost after
         # or during its commit, so one answer can name no Source or leave the outcome open. The same identity replays
         # the stored result: asking again never saves twice. A repeat's refusal speaks for that repeat only, so it
-        # takes back neither a landed save nor an open outcome.
+        # takes back neither a landed save nor an open outcome. An outcome that left no claim is not asked again.
         # A writable process admitted this fetch, so a read-only restart lands it, retries included, rather than
         # strand it (D12).
         landed, unknown = False, None
@@ -1351,6 +1351,8 @@ class _Job:
                     landed = landed or answer is True
                     if answer is None:
                         unknown, self.unsettled = error, True
+                        if getattr(error, "left_no_claim", False) is True:
+                            break  # no claim replays this outcome, so the same identity would run the save again
                     continue
                 if filed.get("source") is not None or (filed.get("queued_write") is not None and not landed):
                     return filed

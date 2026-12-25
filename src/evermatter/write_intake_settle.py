@@ -204,7 +204,7 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
     The row is a kept save, or a failed queued save for a `dismiss`. It is the caller's own, or one that the save
     notice names to the caller: a row of the caller's own client registration, for a caller that may read stored details.
     """
-    from . import write_intake, write_intake_redeem
+    from . import write_intake, write_intake_held, write_intake_redeem
     from .governance.principal import effective_principal
 
     intake_id = _intake_id(ref)
@@ -219,6 +219,7 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
     if caller.details:
         # A title in the reply needs the stored-details check again at delivery.
         write_intake.require_receipt_release(principal)
+    write_intake_held.place(Path(vault_root), [intake_id], principal, dismissing=True)
     base = _service_base()
     try:
         with write_intake._write(Path(vault_root)) as conn:  # noqa: SLF001
@@ -268,7 +269,13 @@ def prepare_dismissals(
     vault_root: Path, refs: list[str], why: str | None, *, outcome: str | None = None,
 ) -> dict[str, Any]:
     """Prepare a shared dismissal after checking every named save in the same transaction."""
-    from . import context_refs, write_intake, write_intake_access, write_intake_redeem
+    from . import (
+        context_refs,
+        write_intake,
+        write_intake_access,
+        write_intake_held,
+        write_intake_redeem,
+    )
     from .governance.principal import effective_principal
 
     # Both reference spellings may name the same row. Keep the first spelling in any refusal.
@@ -295,6 +302,7 @@ def prepare_dismissals(
     if caller.details:
         # The unknown-outcome refusal can carry a title too.
         write_intake.require_receipt_release(principal)
+    write_intake_held.place(root, ids, principal, dismissing=True)
     base = _service_base()
     invalid = {
         ref: "Pass a kept save's ref from the reply that kept it."
@@ -633,7 +641,7 @@ def settle(vault_root: Path, ref: Any, outcome: Any) -> dict[str, Any]:
 
     `evermatter intake settle` calls this.
     """
-    from . import write_intake
+    from . import write_intake, write_intake_held
 
     intake_id = _intake_id(ref)
     write_intake.touched(intake_id)
@@ -646,6 +654,7 @@ def settle(vault_root: Path, ref: Any, outcome: Any) -> dict[str, Any]:
     # Landed needs no confirmation, as in the agent's call (`settles_immediately`); only not landed waits for it.
     if outcome == NOT_LANDED:
         require_confirmation_available(write_intake.ref_for(intake_id))
+    write_intake_held.place(Path(vault_root), [intake_id], None)
     try:
         with write_intake._write(Path(vault_root)) as conn:  # noqa: SLF001
             row = _row(conn, intake_id, queued=False)
@@ -681,6 +690,7 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
     from . import (
         write_intake,
         write_intake_access,
+        write_intake_held,
         write_intake_kept,
         write_intake_redeem,
         write_intake_unknown,
@@ -691,6 +701,7 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
     caller = write_intake_redeem.access(vault_root, principal)
     # Check release for refusals and pending replies too, before learning whether the receipt exists.
     write_intake.require_receipt_release(principal)
+    write_intake_held.place(vault_root, [intake_id], principal)
     ref = write_intake.ref_for(intake_id)
     reason = why.strip()[:_WHY_CHARS]
     unresolved = write_intake_access.unresolved_effect_sql()

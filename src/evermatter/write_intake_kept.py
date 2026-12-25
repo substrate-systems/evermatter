@@ -21,9 +21,9 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -191,6 +191,12 @@ class Keeping:
     not_kept: NotKept | None = None
     #: A new row that holds the attempt's input: it takes the attempt's staged files.
     created: bool = False
+    #: The intake missed its bound, so the claim store holds the input under this id until a sweep writes the row
+    #: (`write_intake_held`). `files_left`: the call had files, which a held input does not hold.
+    held: bool = False
+    files_left: bool = False
+    #: The attempt that a missed write would have stored, with the target and the guard that it read.
+    missed: Attempt | None = field(default=None, compare=False, repr=False)
 
 
 #: Each input not kept, by its `NotKept` cause, and the time of the last one (`/metrics.json`).
@@ -531,6 +537,8 @@ class Attempt:
     pinned_bytes: int = 0
     #: Whether an outcome-unknown row is read-first (`read_first_of`); None for every other row.
     read_first: bool | None = None
+    #: A write that misses its bound is held instead (`write_intake_held.keep`), which counts the miss of both stores.
+    held_on_miss: bool = False
 
 
 def read_first_of(command: Any, leaf: Mapping[str, Any] | None) -> bool:
@@ -604,8 +612,9 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float | None = None,
         return keeping
     except Exception as error:  # noqa: BLE001 - keeping fails open: the refusal still answers
         log.warning("a refused save's input could not be kept: %s", type(error).__name__)
-        _count_miss("unavailable")
-        return Keeping(None, not_kept="unavailable")
+        if not attempt.held_on_miss:
+            _count_miss("unavailable")
+        return Keeping(None, not_kept="unavailable", missed=attempt)
 
 
 def _refusal_awaited(attempt: Attempt) -> bool:
@@ -642,7 +651,8 @@ def keep_with_files(vault_root: Path, attempt: Attempt, *,
         return keep(vault_root, replace(attempt, identity=identity, files=states))
     with write_intake_pins.holding(pinning) as held:
         if not held:
-            _count_miss("unavailable")
+            if not attempt.held_on_miss:
+                _count_miss("unavailable")
             return Keeping(None, not_kept="unavailable")
         keeping = keep(vault_root, replace(
             attempt, arguments=pinning.arguments, identity=identity, files=[*states, *pinning.states()],
@@ -803,44 +813,54 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
             encoded, argument_digest = None, None
         intake_id = uuid.uuid4().hex
         # Only a row that keeps the input takes the attempt's files.
-        pins = encoded is not None and bool(attempt.files)
-        if pins and pinning is not None:
+        if encoded is not None and attempt.files and pinning is not None:
             write_intake_pins.place(vault_root, intake_id, attempt.scope, pinning, deadline=deadline)
-        declared = write_intake_pins.parameters(attempt.command, attempt.form, (attempt.surface or {}).get("tool"))
-        names_link = encoded is not None and write_intake_pins.names_link(attempt.arguments, declared)
-        collection, item = (tuple(attempt.target) + (None, None))[:2]
-        write_intake._add_declaration_marker(conn)  # noqa: SLF001 - one seek; an upgraded store lacks the column
-        seq = conn.execute(
-            "INSERT INTO intake (id, command, arguments, principal, surface, state, accepted_at, updated_at, "
-            "next_attempt_at, error_code, error, finished_at, argument_form, argument_digest, attempt_count, "
-            "scope, target_collection, target_item, claim_key, told_at, kept_custody, write_attempt, outcome, "
-            # A kept row never replays, so it cannot change a declaration before a later save does.
-            "redeem_fill, declaration_change, file_states, pinned_bytes, links_until, "
-            "resolved_guard, resolved_target, resend_digest, read_first, read_first_at, resend_claim) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 1, ?, ?, ?, 0, "
-            "?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                intake_id, attempt.command, encoded, write_intake._json(dict(attempt.principal)),  # noqa: SLF001
-                write_intake._json(dict(attempt.surface)) if attempt.surface else None,  # noqa: SLF001
-                attempt.state, now, now, now, attempt.error_code, error,
-                now if attempt.state in (write_intake.FAILED, write_intake.APPLIED) else None,
-                attempt.form, argument_digest, attempt.scope,
-                _key_text(collection), _key_text(item), attempt.claim_key, told_at, attempt.write_attempt,
-                write_intake._json(dict(attempt.outcome)) if attempt.outcome else None,  # noqa: SLF001
-                attempt.fill,
-                write_intake._json(list(attempt.files)) if pins else None,  # noqa: SLF001
-                attempt.pinned_bytes if pins else 0,
-                now + GRACE_SECONDS if names_link else None,
-                write_intake._json(dict(attempt.guard)) if attempt.guard else None,  # noqa: SLF001
-                write_intake._json(attempt.resolved_target) if attempt.resolved_target else None,  # noqa: SLF001
-                resend_digest, _flag(attempt.read_first), now if attempt.read_first else None,
-                attempt.resend_claim,
-            ),
-        ).lastrowid
-        if attempt.title:
-            write_intake._add_titles(conn)  # noqa: SLF001
-            conn.execute("INSERT INTO intake_titles (seq, title) VALUES (?, ?)", (seq, attempt.title))
+        insert_row(conn, attempt, intake_id, encoded, argument_digest=argument_digest, resend_digest=resend_digest, now=now)
         return Keeping(intake_id, attempts=1, not_kept=full, created=encoded is not None)
+
+
+def insert_row(conn: sqlite3.Connection, attempt: Attempt, intake_id: str, encoded: str | None, *,
+               argument_digest: str | None, resend_digest: str, now: float) -> None:
+    """Insert the attempt's row, dated `now`, in the caller's write transaction. `encoded` is the input that it keeps."""
+    from . import write_intake, write_intake_pins
+
+    pins = encoded is not None and bool(attempt.files)
+    declared = write_intake_pins.parameters(attempt.command, attempt.form, (attempt.surface or {}).get("tool"))
+    names_link = encoded is not None and write_intake_pins.names_link(attempt.arguments, declared)
+    collection, item = (tuple(attempt.target or ()) + (None, None))[:2]
+    write_intake._add_declaration_marker(conn)  # noqa: SLF001 - one seek; an upgraded store lacks the column
+    seq = conn.execute(
+        "INSERT INTO intake (id, command, arguments, principal, surface, state, accepted_at, updated_at, "
+        "next_attempt_at, error_code, error, finished_at, argument_form, argument_digest, attempt_count, "
+        "scope, target_collection, target_item, claim_key, told_at, kept_custody, write_attempt, outcome, "
+        # A kept row never replays, so it cannot change a declaration before a later save does.
+        "redeem_fill, declaration_change, file_states, pinned_bytes, links_until, "
+        "resolved_guard, resolved_target, resend_digest, read_first, read_first_at, resend_claim) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 1, ?, ?, ?, 0, "
+        "?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            intake_id, attempt.command, encoded, write_intake._json(dict(attempt.principal)),  # noqa: SLF001
+            write_intake._json(dict(attempt.surface)) if attempt.surface else None,  # noqa: SLF001
+            attempt.state, now, now, now, attempt.error_code,
+            write_intake._report_json(dict(attempt.error)),  # noqa: SLF001
+            now if attempt.state in (write_intake.FAILED, write_intake.APPLIED) else None,
+            attempt.form, argument_digest, attempt.scope,
+            _key_text(collection), _key_text(item), attempt.claim_key, now if attempt.told else None,
+            attempt.write_attempt,
+            write_intake._json(dict(attempt.outcome)) if attempt.outcome else None,  # noqa: SLF001
+            attempt.fill,
+            write_intake._json(list(attempt.files)) if pins else None,  # noqa: SLF001
+            attempt.pinned_bytes if pins else 0,
+            now + GRACE_SECONDS if names_link else None,
+            write_intake._json(dict(attempt.guard)) if attempt.guard else None,  # noqa: SLF001
+            write_intake._json(attempt.resolved_target) if attempt.resolved_target else None,  # noqa: SLF001
+            resend_digest, _flag(attempt.read_first), now if attempt.read_first else None,
+            attempt.resend_claim,
+        ),
+    ).lastrowid
+    if attempt.title:
+        write_intake._add_titles(conn)  # noqa: SLF001
+        conn.execute("INSERT INTO intake_titles (seq, title) VALUES (?, ?)", (seq, attempt.title))
 
 
 def _flag(value: bool | None) -> int | None:
@@ -947,6 +967,19 @@ INPUT_KEPT = _kept_is("Your input is")
 INPUT_HELD_UNKNOWN = "Your input is kept: Evermatter holds a copy while the outcome is unknown, and does not retry it on its own."
 
 
+#: A held input (`write_intake_held`): the intake missed its bound, and a sweep places the input soon.
+HELD = "held"
+_INPUT_RECEIVED_BUSY = "Your input was received and is not placed yet."
+INPUT_RECEIVED = f"{_INPUT_RECEIVED_BUSY} {_HELD_COPY}"
+INPUT_RECEIVED_UNKNOWN = (f"{_INPUT_RECEIVED_BUSY} Evermatter holds a copy while the outcome is unknown, and does not "
+                          "retry it on its own.")
+_FILES_NOT_HELD = "Its files are not held, so a new send must include them again."
+
+
+def _received(sentence: str, keeping: Keeping) -> str:
+    return f"{sentence} {_FILES_NOT_HELD}" if keeping.files_left else sentence
+
+
 _WIRE_CALL: ContextVar[tuple[str, str, dict[str, Any]] | None] = ContextVar("exomem_kept_wire_call", default=None)
 
 
@@ -1039,6 +1072,10 @@ def _committed(refusal: Mapping[str, Any]) -> bool | None:
     return refusal.get("committed", False)
 
 
+#: The refusal of a batch whose files could not all be taken back (`vault.BatchWriteError`).
+_ROLLBACK_INCOMPLETE = "BATCH_ROLLBACK_INCOMPLETE"
+
+
 def commit_answer(error: BaseException) -> bool | None:
     """What a refusal proves about its save, read the same way by a redeem, the drainer and a receipt's settlement.
 
@@ -1046,12 +1083,13 @@ def commit_answer(error: BaseException) -> bool | None:
     `committed: true` at the top; a committed cleanup failure carries it in its outcome, and is not this). `False`:
     a coded refusal that proves nothing was written, raised as an `OpError` or as a "CODE: reason" error. `None`:
     a fault, an unknown outcome, a committed failure, or a commit that may have left parts unapplied (it carries
-    `unapplied`, even as null when no result said which).
+    `unapplied`, even as null when no result said which). So does a batch that could not take all of its files back:
+    it states `committed: false`, and some of them may remain.
     """
     from . import cli_ops
 
     refusal = cli_ops.public_refusal(error) if isinstance(error, Exception) else None
-    if refusal is None or refusal.get("code") == OUTCOME_UNKNOWN:
+    if refusal is None or refusal.get("code") in (OUTCOME_UNKNOWN, _ROLLBACK_INCOMPLETE):
         return None
     if refusal.get("committed") is True:
         return None if "unapplied" in refusal else True
@@ -1076,12 +1114,13 @@ def keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: Bas
               resend: Callable[[], str | None] | None = None) -> BaseException:
     """Keep one refused covered save's input, mark its refusal with what was kept, return it.
 
-    The refusal returned is `error`, except for a partly saved capture that the dispatch reported
-    as an uncertain outcome (`_partial`): the capture's own refusal names each file it stored.
+    The refusal returned is `error`, with two exceptions. A partly saved capture that the dispatch reported
+    as an uncertain outcome (`_partial`) answers with the capture's own refusal, which names each file it stored.
+    An error that ends a save where some of it may be stored answers as an unknown outcome (`_ended`).
 
     The seam's one writer for a synchronous exit. It keeps nothing inside an intake replay (the replay's own row is
     the entry), for a caller whose authority the intake may not replay (a delegated session has no stored
-    principal, so no scope), for a fault without a code, for a refusal that wrote a held candidate, and for a save
+    principal, so no scope), for a refusal that wrote a held candidate, and for a save
     whose outcome is committed or not yet known, nor on a Cloud cell that serves read-only. A save whose outcome
     nobody can tell (`MUTATION_OUTCOME_UNKNOWN`) keeps its input too, as a row that no redeem runs
     (`_settle_unknown`). Authority refusals come before this seam (the credential and owner checks in the
@@ -1326,16 +1365,26 @@ def _fill_field(command: Any, leaf: Mapping[str, Any], custody: Any, form: Argum
 def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: BaseException,
                resend: Callable[[], str | None] | None = None) -> Exception | None:
     """Keep one exit's input. A refusal that is no certain, uncommitted one of the owner's own keeps nothing:
-    a fault without a code, a committed or unknown outcome, a login the service could not verify
+    a committed or unknown outcome, a login the service could not verify
     (an authority refusal), a refusal that wrote a held candidate, a busy answer whose leaf wrote nothing. Returns the refusal to answer
     with in place of `error`, if any."""
-    from . import cli_ops, write_intake
+    from . import cli_ops, write_intake, write_intake_held, writer_lease
 
     if getattr(error, "kept", None) is not None or not isinstance(error, Exception):
         return None
     if getattr(error, "nothing_to_keep", False) is True:
         return None
     refusal = cli_ops.public_refusal(error)
+    ended = _ended(command, leaf, error, refusal)
+    if ended == "unclear":
+        answer = writer_lease.unclear_outcome_error(error, refusal)
+        _settle_unknown(vault_root, command, leaf, answer, cli_ops.public_refusal(answer) or {})
+        if getattr(answer, "kept", None) is None:
+            answer.message = f"{_NOT_CONFIRMED_LEAD} {answer.message}"  # no kept part carries the lead
+        return answer
+    if ended == "refused":
+        error.refused_before_commit = True  # type: ignore[attr-defined]
+        refusal = cli_ops.public_refusal(error)
     if refusal is not None and refusal.get("code") == OUTCOME_UNKNOWN:
         _settle_unknown(vault_root, command, leaf, error, refusal)
         return None
@@ -1349,8 +1398,43 @@ def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: Ba
     captured = capture(vault_root, command, leaf)
     if captured is not None:
         captured = replace(captured, resend_claim=_resend_claim(resend))
-        kept = keep_with_files(Path(vault_root), captured.attempted(refusal))
+        kept = write_intake_held.keep(Path(vault_root), captured.attempted(refusal), resend_claim=captured.resend_claim)
         mark(error, kept, fill=captured.fill)
+
+
+def _ended(command: Any, leaf: Mapping[str, Any], error: Exception, refusal: Mapping[str, Any] | None,
+           ) -> Literal["refused", "unclear"] | None:
+    """How an error that states no reliable commit state ended a covered save; None where the error's own answer stands.
+
+    An error without a public code is a bug, a disk error or a conflict that a leaf raised as a plain exception. Before
+    the commit gate (`write_intake.mark_replay_reached_commit`) nothing was written, so it is a refusal. After it, with
+    no commit proven, nobody can tell. An incomplete rollback states `committed: false`, but files of its batch may
+    remain, so nobody can tell there either.
+
+    A replay's own row records how it ended. A redeem and an open receipt end as unknown even before the gate.
+    """
+    from . import write_intake, writer_lease
+    from .commands import save_custody
+    from .governance.authorization_request import (
+        AuthorizationContextUnavailable,
+        AuthorizationRouteUnclassified,
+    )
+
+    rollback = refusal is not None and refusal.get("code") == _ROLLBACK_INCOMPLETE
+    if (refusal is not None and not rollback) or write_intake._REPLAY.get() is not None:  # noqa: SLF001
+        return None
+    if isinstance(error, AuthorizationContextUnavailable | AuthorizationRouteUnclassified):
+        return None  # lost authority, which the transport answers itself
+    if save_custody(command, leaf) is None:
+        return None
+    if rollback:
+        return "unclear"
+    note = writer_lease.commit_note()
+    if note is None or note.committed:
+        return None
+    if note.reached_gate or note.receipt is not None:
+        return "unclear"
+    return None if write_intake._REDEEM.get() is not None else "refused"  # noqa: SLF001
 
 
 def _resend_claim(resend: Callable[[], str | None] | None) -> str | None:
@@ -1417,25 +1501,51 @@ def _settle_unknown(vault_root: Any, command: Any, leaf: Mapping[str, Any], erro
     A match is inferred applied and keeps the arguments, since it does not prove this attempt wrote them. Either way
     the reply leads with "Not confirmed:", and no redeem runs for it: the save may already have landed.
     """
-    from . import write_intake, write_intake_target
-    from .commands import save_custody
+    from . import writer_lease
 
     captured = capture(vault_root, command, leaf)
-    custody = save_custody(command, leaf) if captured is not None else None
-    if captured is None or custody is None:
+    if captured is None:
         return  # a call that the intake cannot keep keeps its fail-closed claim and its text
-    read_first = read_first_of(command, leaf)
-    inferred = write_intake_target.check(vault_root, custody, leaf) == "match"
-    attempt = captured.attempted(
-        refusal, state=write_intake.APPLIED if inferred else write_intake.FAILED,
-        outcome={"inferred": True} if inferred else {"outcome_unknown": True},
-        # The call's claim names the row, so the call's next identical call finds it (`claim_hold`).
-        claim_key=getattr(error, "claim_key", None),
+    note = writer_lease.commit_note()
+    if note is not None and note.receipt is not None:
+        # The save's open receipt holds the call already, and settles it.
+        mark(error, Keeping(note.receipt), unconfirmed=captured.title or "", read_first=read_first_of(command, leaf))
+        return
+    resend_claim = note.claim if note is not None else None
+    keeping, inferred, read_first = _keep_unknown(
+        vault_root, command, leaf, captured, refusal, claim_key=getattr(error, "claim_key", None), resend_claim=resend_claim,
     )
-    attempt = replace(attempt, ending=True, read_first=None if inferred else read_first)
-    keeping = keep_with_files(Path(vault_root), attempt)
     # "" names the save's target: an untitled save is read there (`write_intake_settle.named`).
     mark(error, keeping, unconfirmed=captured.title or "", inferred=inferred, read_first=read_first)
+
+
+def _keep_unknown(vault_root: Any, command: Any, leaf: Mapping[str, Any] | None, captured: Capture, refusal: Mapping[str, Any], *,
+                  claim_key: str | None, resend_claim: str | None, told: bool = True) -> tuple[Keeping, bool, bool]:
+    """Keep a save whose outcome nobody can tell: its row, whether the target infers it applied, whether it is read-first."""
+    from . import request_budget, write_intake, write_intake_held, write_intake_target
+    from .commands import save_custody
+
+    custody = save_custody(command, leaf) if leaf is not None else None
+    read_first = read_first_of(command, leaf)
+    inferred = False
+    # With no caller to wait for it, the read can run on the store's request thread, so it gets the short bound.
+    bounded = nullcontext() if told else request_budget.checking(request_budget.ReadCheckpoint(
+        request_budget.RequestBudget(seconds=WRITE_BOUND_SECONDS), bound_store_reads=True))
+    try:
+        with bounded:
+            inferred = custody is not None and write_intake_target.check(vault_root, custody, leaf) == "match"
+    except request_budget.ReadBudgetExhausted:
+        if told:
+            raise
+        log.debug("an abandoned save's target was not read within its bound")
+    attempt = captured.attempted(
+        refusal, state=write_intake.APPLIED if inferred else write_intake.FAILED, told=told,
+        outcome={"inferred": True} if inferred else {"outcome_unknown": True},
+        # The call's claim names the row, so the call's next identical call finds it (`claim_hold`).
+        claim_key=claim_key,
+    )
+    attempt = replace(attempt, ending=True, read_first=None if inferred else read_first)
+    return write_intake_held.keep(Path(vault_root), attempt, resend_claim=resend_claim), inferred, read_first
 
 
 
@@ -2344,25 +2454,53 @@ def claims_named(vault_root: Path, keys: Sequence[str]) -> set[str]:
     return named
 
 
-def keep_abandoned(vault_root: Any, captured: Capture, error: BaseException, *, claim_key: str | None = None) -> None:
+def keep_abandoned(vault_root: Any, captured: Capture, error: BaseException, *, claim_key: str | None = None,
+                   note: Any = None) -> None:
     """Keep the input of a request whose caller left on `MUTATION_ACKNOWLEDGEMENT_PENDING` and then saw it refused.
 
-    No reply carried the row's reference, so it counts at once (no grace). Never raises.
+    No reply carried the row's reference, so it counts at once (no grace). `note` says how far the request came
+    (`writer_lease.commit_note`), which decides what an error without a public code means (`_ended`). Never raises.
     """
-    from . import cli_ops
+    from . import cli_ops, write_intake_held, writer_lease
 
     try:
-        refusal = cli_ops.public_refusal(error) if isinstance(error, Exception) else None
-        if refusal is None or _committed(refusal) is not False:
+        if not isinstance(error, Exception):
+            return
+        refusal = cli_ops.public_refusal(error)
+        rollback = refusal is not None and refusal.get("code") == _ROLLBACK_INCOMPLETE
+        if refusal is None or rollback:
+            if not rollback and (note is None or note.committed):
+                return
+            if rollback or note.reached_gate:
+                _keep_abandoned_unknown(vault_root, captured, writer_lease.unclear_outcome_error(error, refusal))
+                return
+            refusal = cli_ops.error_dict(error)
+        if _committed(refusal) is not False:
             return
         held = refusal.get("held")
         if isinstance(held, Mapping) and held.get("held_id"):
             return
-        keep_with_files(
-            Path(vault_root), captured.attempted(refusal, told=False, claim_key=claim_key)
+        write_intake_held.keep(
+            Path(vault_root), captured.attempted(refusal, told=False, claim_key=claim_key),
+            resend_claim=captured.resend_claim, note=note,
         )
     except Exception:  # noqa: BLE001 - keeping never changes what the request ends with
         log.warning("an abandoned request's input could not be kept", exc_info=True)
+
+
+def _keep_abandoned_unknown(vault_root: Any, captured: Capture, unknown: Exception) -> None:
+    """Keep the input of a request that ended after its caller left where some of it may be stored.
+
+    The target is read as the save's own login, since the completion hook runs outside the call's context.
+    """
+    from . import cli_ops, commands, write_intake
+    from .command_surface import resolve_command
+    from .governance.principal import request_scope
+
+    command = resolve_command(captured.command, commands.product_commands_for("mcp"))
+    with request_scope(write_intake.restore_principal(captured.principal)):
+        _keep_unknown(vault_root, command, captured.leaf(), captured, cli_ops.public_refusal(unknown) or {},
+                      claim_key=None, resend_claim=captured.resend_claim, told=False)
 
 
 def titled(leaf: Mapping[str, Any]) -> str | None:
@@ -2434,6 +2572,10 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
             "kept_state": "applied" if inferred else "outcome_unknown", "attempts": keeping.attempts,
             **({} if inferred else {"read_first": read_first}),
         }
+        if keeping.held:
+            error.kept_diagnostics["kept_state"] = HELD  # type: ignore[attr-defined]
+            error.kept_fate = f"{found} {_received(INPUT_RECEIVED_UNKNOWN, keeping)}{where}"  # type: ignore[attr-defined]
+            return
         if keeping.not_kept is not None:
             # Past a cap the row records how the save ended, without its input (`Attempt.ending`).
             because = _because(keeping.not_kept)
@@ -2446,10 +2588,10 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
     if keeping.intake_id is not None:
         ref = write_intake.ref_for(keeping.intake_id)
         error.kept = _retry(ref, fill, overrides)  # type: ignore[attr-defined]
-        error.kept_fate = INPUT_KEPT  # type: ignore[attr-defined]
+        error.kept_fate = _received(INPUT_RECEIVED, keeping) if keeping.held else INPUT_KEPT  # type: ignore[attr-defined]
         if fill is not None and fill not in (overrides or {}):
             error.kept_fate += f" {fill_sentence(fill)}"  # type: ignore[attr-defined]
-        error.kept_diagnostics = {"kept_state": KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
+        error.kept_diagnostics = {"kept_state": HELD if keeping.held else KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
         return
     # An unconfirmed save may have landed, so a resend there waits for the agent's own read.
     resend = step if unknown else _RESEND
@@ -2477,8 +2619,9 @@ def _mark_busy(
     if keeping.intake_id is not None:
         ref = write_intake.ref_for(keeping.intake_id)
         error.kept = _retry(ref, fill, overrides)  # type: ignore[attr-defined]
-        error.kept_fate = "Your input is kept."  # type: ignore[attr-defined]
-        error.kept_diagnostics = {"kept_state": KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
+        error.kept_fate = (  # type: ignore[attr-defined]
+            _received(_INPUT_RECEIVED_BUSY, keeping) if keeping.held else "Your input is kept.")
+        error.kept_diagnostics = {"kept_state": HELD if keeping.held else KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
     elif keeping.not_kept == "unavailable":
         error.kept = "unavailable"  # type: ignore[attr-defined]
         error.kept_fate = "Your input was not kept."  # type: ignore[attr-defined]

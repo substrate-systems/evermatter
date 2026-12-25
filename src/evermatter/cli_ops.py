@@ -625,11 +625,13 @@ def public_refusal(exc: Exception) -> dict[str, Any] | None:
     exception that `leaf_contract_code` finds a code on: a public-dict carrier
     such as a committed batch failure, or the "CODE: reason" convention. The
     block is the one `error_dict` builds, so it reads the same on every facade.
-    An exception without a code is a fault and returns `None`.
+    An exception without a code is a fault and returns `None`, unless the write-intake seam found that it stopped a
+    save before anything was written (`write_intake_kept.keep_exit`): that save is refused like any other.
     """
     if isinstance(exc, OpError):
         return _with_kept(_with_commit_state(exc.as_public_dict()), exc)
-    if semantic_validation_error_dict(exc) is None and leaf_contract_code(exc) is None:
+    if (semantic_validation_error_dict(exc) is None and leaf_contract_code(exc) is None
+            and getattr(exc, "refused_before_commit", False) is not True):
         return None
     return error_dict(exc)
 

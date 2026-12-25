@@ -212,7 +212,7 @@ def test_a_kept_file_from_an_upload_ticket_says_so_on_its_status(
     assert server_transfer._saved_answer(answer)["diagnostics"]["cite"] == saved["files"][0]["cite"]
 
 
-def test_a_failed_pin_reports_a_retention_miss_and_the_same_hold_can_still_send(
+def test_a_failed_pin_holds_the_arguments_without_the_files_and_the_same_upload_can_still_send(
     vault: Path, managers, monkeypatch
 ) -> None:
     """A pin store failure must leave the upload in its original hold and promise no kept bytes."""
@@ -229,7 +229,8 @@ def test_a_failed_pin_reports_a_retention_miss_and_the_same_hold_can_still_send(
             with _Hold(holder, vault), pytest.raises(OpError) as busy:
                 _evidence(vault, handle)
         assert busy.value.code == "MUTATION_BUSY"
-        assert busy.value.kept == "unavailable"
+        assert busy.value.kept_diagnostics["kept_state"] == "held"
+        assert "Its files are not held" in busy.value.kept_fate
         assert _pinned_files(vault) == []
         saved = _evidence(vault, handle)
 
@@ -275,7 +276,9 @@ def test_the_pin_sweep_checks_the_row_before_reclaiming_interrupted_publication(
             saved = _send(_command("triage_memory"), vault, {"ref": ref, "action": "redeem-save"}, principal=_OWNER)
             assert saved["redeemed"]["state"] == "applied"
         else:
-            assert busy.value.kept == "unavailable"
+            # The claim store held the arguments, and the sweep wrote their row, which owns no file.
+            assert busy.value.kept_diagnostics["kept_state"] == "held"
+            assert _kept_row(vault, busy.value.kept["ref"])["state"] == "kept"
             assert _pinned_files(vault) == []
             saved = _evidence(vault, handle)
 

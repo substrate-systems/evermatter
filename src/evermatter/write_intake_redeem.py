@@ -497,10 +497,17 @@ def _take(
     vault_root: Path, ref: str, intake_id: str, principal: Any, overrides: Mapping[str, Any],
 ) -> _Taken | _PendingSettlement | dict[str, Any]:
     """Move the row to `redeeming` under one conditional update, or answer without a dispatch."""
-    from . import write_intake, write_intake_access, write_intake_kept, writer_lease
+    from . import (
+        write_intake,
+        write_intake_access,
+        write_intake_held,
+        write_intake_kept,
+        writer_lease,
+    )
 
     caller = access(vault_root, principal)
     started_at = caller.started_at
+    write_intake_held.place(vault_root, [intake_id], principal)
     owner = writer_lease.get_manager().idempotency.owner_id
     if owner is None:
         # Without its process lock, no sweep could ever tell that this redeem died.

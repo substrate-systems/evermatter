@@ -370,9 +370,22 @@ class _ResendCommit:
     second_copy: str | None = None
     #: When the call came, on the clock of the intake's rows.
     entered_at: float = field(default_factory=time.time)
+    #: The save committed, in whole or in part, and its result reached the dispatcher.
+    committed: bool = False
+    #: The current try reached a commit gate (`write_intake.mark_replay_reached_commit`), so it may have written.
+    reached_gate: bool = False
+    #: The open receipt that the current try wrote for its caller, which holds the call from then on.
+    receipt: str | None = None
+    #: The identity under which the intake queues this call, derived only for an input that has to be held.
+    origin: Callable[[], str | None] | None = None
 
 
 _RESEND_COMMIT: ContextVar[_ResendCommit | None] = ContextVar("exomem_resend_commit", default=None)
+
+
+def commit_note() -> _ResendCommit | None:
+    """What the call on this thread, or the call that this store thread serves, did so far."""
+    return _RESEND_COMMIT.get()
 
 
 @contextmanager
@@ -3764,6 +3777,29 @@ def _unobserved_commit_error(*, resumable: bool = False) -> OpError:
     )
 
 
+def unclear_outcome_error(error: BaseException, first: Mapping[str, Any] | None) -> OpError:
+    """The unknown outcome of a save that `error` ended where some of it may be stored.
+
+    `first` is the public block of `error`, or None for an error without a public code. Its code and its targets go
+    in the diagnostics. The attempt's claim ended with the error, so the same key would run the save again
+    (`left_no_claim`).
+    """
+    cause: dict[str, Any] = {"code": type(error).__name__}
+    if first is not None:
+        outcome = first.get("outcome")
+        targets = outcome.get("targets") if isinstance(outcome, Mapping) else None
+        cause = {"code": str(first.get("code")), **({"targets": list(targets)} if targets else {})}
+    answer = OpError(
+        "MUTATION_OUTCOME_UNKNOWN",
+        "an error stopped this save after it began to write, so some or all of it may be stored",
+        "Read the target to check whether the change is there before you send anything.",
+        details={"status": "uncertain", "committed": None, "diagnostics": {"first_error": cause}},
+    )
+    answer.left_no_claim = True  # type: ignore[attr-defined]
+    answer.__cause__ = error
+    return answer
+
+
 def _generate_owner_id() -> str:
     """`pid:nonce` — immune to PID reuse because the nonce is random per
     process, never reused across a reboot the way a bare PID can be."""
@@ -6637,6 +6673,16 @@ def _resend_claim(
     return None if origin is None else _claim_name(origin.digest, origin.key)
 
 
+def _intake_origin(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]) -> str | None:
+    """The identity under which the intake queues this call: `write_intake.admission` reads the JSON as it came."""
+    from pydantic_core import to_jsonable_python
+
+    control = invoke_control_arguments()
+    sent = to_jsonable_python({name: value for name, value in kwargs.items() if name not in control})
+    origin = replay_origin(command, injected, {**sent, **{name: kwargs[name] for name in control if name in kwargs}})
+    return None if origin is None else origin.intake_key
+
+
 def explicit_claim_key(
     vault_root: Path, idempotency_key: str, principal_scope: str | None, *, intake_replay: bool = False,
     deadline: float | None = None,
@@ -6941,6 +6987,8 @@ class _StoreAttempt:
     receipted: bool = False
     #: The covered save's input, set where the request runs: the claim site and the completion hook keep it.
     kept: Any = None
+    #: What the request did so far (`commit_note`), for the completion hook, which runs outside the call's context.
+    note: _ResendCommit | None = None
 
 
 def active_store_attempt() -> _StoreAttempt | None:
@@ -6955,7 +7003,7 @@ def keep_abandoned_request(attempt: _StoreAttempt | None, error: BaseException |
     from . import write_intake_kept
 
     root, captured = attempt.kept
-    write_intake_kept.keep_abandoned(root, captured, error)
+    write_intake_kept.keep_abandoned(root, captured, error, note=attempt.note)
 
 
 _ACTIVE_STORE_ATTEMPT: ContextVar[_StoreAttempt | None] = ContextVar(
@@ -8395,6 +8443,7 @@ class LeaseManager:
                 kept_capture = replace(kept_capture, resend_claim=_claim_name(digest, key))
         if store_attempt is not None and kept_capture is not None:
             store_attempt.kept = (receipt_vault_root, kept_capture)
+            store_attempt.note = commit_note()
         claim_input = None
         if key is not None and kept_capture is not None:
             encoded_capture = kept_capture.encode()
@@ -8407,7 +8456,7 @@ class LeaseManager:
             if store_attempt is not None and store_attempt.abandoned and kept_capture is not None:
                 from . import write_intake_kept
 
-                write_intake_kept.keep_abandoned(receipt_vault_root, kept_capture, error)
+                write_intake_kept.keep_abandoned(receipt_vault_root, kept_capture, error, note=commit_note())
 
         # A queued save that runs through its caller's claim ends an unknown one in its turn, as its own route does.
         runs_through_claim = (key is not None and intake_replay is not None
@@ -9714,6 +9763,7 @@ class LeaseManager:
         if resend_commit is not None:
             # A kept save closes only with its whole input: a text that the reply does not account for stays with it.
             resend_commit.complete = effect is WriteEffect.COMPLETE and not left_out
+            resend_commit.committed = effect in (WriteEffect.COMPLETE, WriteEffect.PARTIAL)
             resend_commit.already_stored = already_stored
         if (redeeming is not None and key is not None and redeeming.claim == key
                 and redeeming.vault_root == receipt_vault_root):
@@ -9961,6 +10011,8 @@ class LeaseManager:
         # still names the holder that kept it waiting.
         last_busy: OpError | None = None
         shared_file_reruns = 0
+        note = commit_note()
+        gate_before = note is not None and note.reached_gate
 
         def holderless_busy() -> OpError:
             return _mutation_busy(None, wait_ms=wait.waited_ms())
@@ -10013,6 +10065,9 @@ class LeaseManager:
                         last_busy, "capture_wait_exhausted", _CAPTURE_WAIT_EXHAUSTED_REMEDIATION
                     )
                 attempt_started = time.monotonic()
+                if note is not None:
+                    # The refusal that ended the last try proves that it wrote nothing.
+                    note.reached_gate, note.receipt = gate_before, None
                 try:
                     # The write's turn ends the moment its attempt holds the
                     # boundary, not when its command returns: a long batch
@@ -11573,7 +11628,8 @@ def _busy_write_intake(
 
         # The files a save stages and does not store wait for its exit: a kept row takes them.
         with write_intake_pins.deferral():
-            proof = _ResendCommit()
+            outer = commit_note()
+            proof = _ResendCommit(origin=partial(_intake_origin, command, injected, kwargs))
             token = _RESEND_COMMIT.set(proof)
             try:
                 return _serve(command, injected, kwargs, proof)
@@ -11590,8 +11646,12 @@ def _busy_write_intake(
                     raise
             finally:
                 _RESEND_COMMIT.reset(token)
+                if outer is not None and proof.reached_gate:
+                    # A command that ran this one inside it may have written through it.
+                    outer.reached_gate = True
             # A partly saved capture answers with its own refusal, which `error` wraps; raised
-            # here, outside the handler, so neither exception names the other.
+            # here, outside the handler, so neither exception names the other. An unknown outcome names the error
+            # that it stands for as its cause.
             raise answer
 
     def _leaf_arguments(kwargs: dict[str, Any]) -> dict[str, Any]:

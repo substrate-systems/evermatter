@@ -24,6 +24,7 @@ from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance.principal import ClientBinding, OriginSessionBinding, request_scope
+from evermatter.vault import BatchTargetSummary, BatchWriteError
 
 service = test_collection_store_service.service
 
@@ -325,6 +326,36 @@ def test_an_open_receipt_whose_request_ended_unknown_commits_once_on_the_same_ca
 
     assert "identical retry" not in json.dumps(again)
     assert titles(root, CID) == ["Canonical", "Receipted row"]
+
+
+@pytest.mark.parametrize("ending", [
+    BatchWriteError("BATCH_ROLLBACK_INCOMPLETE", BatchTargetSummary(1, ("Notes/left-behind.md",), 0), False),
+    RuntimeError("the store stopped"),
+], ids=["incomplete rollback", "no public code"])
+def test_an_open_receipt_whose_request_may_have_left_something_ends_unknown_and_runs_once(
+    service, monkeypatch: pytest.MonkeyPatch, ending: Exception,
+) -> None:
+    """Defect: the drainer replayed a save whose batch could not be taken back, over the files that remained."""
+    root, calls = service.root, []
+
+    def broken(*_args, **_kwargs):
+        calls.append(1)
+        writer_lease.validate_active_write_fence()
+        raise ending
+
+    write_intake.start(root)
+    release = _hold_the_append(monkeypatch, then=broken)
+    try:
+        assert _slow_save(root, "receipt-then-broken")["user_summary"] == _SUMMARY
+        release.set()
+        _wait_for(lambda: [row["state"] for row in _rows(root)] == ["failed"])
+    finally:
+        release.set()
+        write_intake.stop(root)
+
+    (row,) = _rows(root)
+    assert json.loads(row["error"])["code"] == "MUTATION_OUTCOME_UNKNOWN" and row["has_arguments"] == 1
+    assert calls == [1]
 
 
 @pytest.mark.parametrize("first", ["the-sweep", "a-resend"])

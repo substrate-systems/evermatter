@@ -35,6 +35,7 @@ from evermatter import (
     serving_vault,
     vocabulary_gate,
     write_intake,
+    write_intake_held,
     writer_lease,
 )
 from evermatter import write_intake_kept as kept
@@ -232,7 +233,13 @@ def test_a_busy_answer_at_a_kept_cap_says_the_input_was_not_kept_and_still_asks_
 def test_a_busy_answer_whose_kept_write_missed_says_the_input_was_not_kept(
     vault: Path, managers, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Both stores miss: the intake is locked, and so is the claim store, which would hold the input."""
     _writer, holder = managers
+
+    def stuck_claim_store(*_args):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(write_intake_held, "_insert", stuck_claim_store)
     with write_intake._write(vault, create=True):  # noqa: SLF001 - give the peer below an existing store to lock
         pass
     keep = kept.keep
@@ -298,9 +305,10 @@ def test_a_cloud_busy_answer_cannot_reset_its_deadline_on_a_cold_intake(
 
     reply = _reply(busy.value, kwargs)
     assert reply["code"] == "COLLECTION_STORE_BUSY"
-    assert reply["diagnostics"]["kept"] == "unavailable"
-    assert "Your input was not kept." in reply["message"]
-    assert elapsed < _W_SECONDS + kept.WRITE_BOUND_SECONDS + 1.0
+    # The claim store holds the input within a second bound of the same length.
+    assert reply["diagnostics"]["kept_state"] == "held"
+    assert "Your input was received and is not placed yet." in reply["message"]
+    assert elapsed < _W_SECONDS + 2 * kept.WRITE_BOUND_SECONDS + 1.0
 
 
 # --------------------------------------------------------------------------- an identical claim still executing

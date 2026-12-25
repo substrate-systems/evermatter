@@ -13,7 +13,7 @@ from pathlib import Path
 from test_write_intake import _ledger_declaring_a_status, _record_a_draft_entry, _status_call
 from test_write_no_loss import _command, _misses
 
-from evermatter import agent_refusal, cli_ops, write_intake
+from evermatter import agent_refusal, cli_ops, write_intake, write_intake_held
 from evermatter import write_intake_kept as kept
 from evermatter.cli_ops import OpError
 from evermatter.governance.principal import local_owner_principal, request_scope
@@ -102,16 +102,22 @@ def test_an_unconfirmed_save_reply_keeps_its_queued_write_ref_out_of_its_text_an
     assert "does not retry it on its own" in reply["message"]
 
 
+def _stuck_claim_store(*_args):
+    raise sqlite3.OperationalError("database is locked")
+
+
 def test_an_input_that_cannot_be_kept_still_says_not_confirmed_and_never_invites_a_resend(
     vault: Path, monkeypatch,
 ) -> None:
-    """Fail-open: with the intake store held past its bound the reply says `kept: unavailable` and the miss is counted."""
+    """Fail-open: with both stores held past their bounds the reply says `kept: unavailable` and the miss is counted."""
     collection = _ledger_declaring_a_status(vault)
     leaf = _status_call(collection, "append", "published", slug="held-store")
     with write_intake._write(vault, create=True):  # noqa: SLF001 - give the peer below an existing store to lock
         pass
     keep = kept.keep
     monkeypatch.setattr(kept, "keep", lambda root, attempt: keep(root, attempt, bound=0.3))
+    # The claim store, which would hold the input, is stuck too.
+    monkeypatch.setattr(write_intake_held, "_insert", _stuck_claim_store)
     before = _misses("unavailable")
     locked, release = threading.Event(), threading.Event()
 

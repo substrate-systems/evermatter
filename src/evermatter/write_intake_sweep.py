@@ -59,6 +59,7 @@ def sweep(vault_root: Any, manager: Any = None, *, limit: int = SWEEP_BATCH) -> 
 
 def _sweep(vault_root: Path, manager: Any, limit: int) -> int:
     from . import (
+        write_intake_held,
         write_intake_kept,
         write_intake_pins,
         write_intake_redeem,
@@ -69,6 +70,8 @@ def _sweep(vault_root: Path, manager: Any, limit: int) -> int:
     manager = manager or writer_lease.get_manager()
     # The claim stores the root as the invocation resolved it (`LeaseManager._receipt_vault_root`).
     root = vault_root.resolve(strict=False)
+    # An input that the claim store holds, because the intake missed its bound, becomes the row that was missed.
+    write_intake_held.sweep(root, manager.idempotency)
     # A redeem whose process died ends on its own row, by its phase and its claim.
     claims = _sweep_claims(root, manager, limit)
     ended = write_intake_redeem.sweep_dead(root, manager, limit)

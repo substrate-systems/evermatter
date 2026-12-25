@@ -1189,12 +1189,17 @@ def prepare_refusal_retry() -> None:
 def mark_replay_reached_commit() -> None:
     """Record, before a queued save's replay writes its first canonical byte, that it reached its commit.
 
-    The commit gates call this; outside a replay it does nothing. The first call of an attempt
+    The commit gates call this. For every call it notes that the try reached a gate, so an error without a public
+    code tells what it left (`write_intake_kept.keep_exit`); outside a replay it does nothing more. The first call of an attempt
     writes `commit_reached` for the row's current replay identity. A marker that cannot be
     written refuses the attempt as `MUTATION_BUSY` with `committed: false`, so nothing commits
     and the drainer tries again: an unmarked commit could be replayed under a fresh identity
     after a stop, and so land twice.
     """
+    from .writer_lease import commit_note
+
+    if (note := commit_note()) is not None:
+        note.reached_gate = True
     replay = _REPLAY.get()
     if replay is None:
         return
@@ -3510,6 +3515,10 @@ class Admission:
             log.warning("write intake could not write the open receipt of a %s save", self.command.name, exc_info=True)
             return None
         written[:] = [reply]
+        from .writer_lease import commit_note
+
+        if receipt is not None and (note := commit_note()) is not None:
+            note.receipt = receipt.id
         return receipt
 
     def _open_receipt_reply(self, started: float, reason: str, *, hold: bool = False) -> tuple[dict[str, Any], OpenReceipt | None]:
@@ -6370,6 +6379,9 @@ def read(
         if not verified_at_transport:
             _check_login(principal, exact=True)
         current = principal_record(principal) if principal is not None else None
+        from .write_intake_held import place
+
+        place(vault_root, [intake_id], principal)
         sequence = None
         if signed:
             try:
@@ -6532,8 +6544,10 @@ def read(
     # may look one of them up by reference (`_registration_reach`) finds it here too, from as many other sign-ins as
     # the notice reads for its names.
     reach = _registration_reach(principal, details) if scopes is not None else None
+    from .write_intake_held import place_all
     from .write_intake_kept import KEPT
 
+    not_placed = place_all(vault_root, principal)
     position = 0
     try:
         with _receipt_list_reader(vault_root, principal) as conn:
@@ -6569,7 +6583,8 @@ def read(
         if row["seq"] in titles:
             items[-1]["title"] = titles[row["seq"]]
     page: dict[str, Any] = {
-        "user_summary": _summary_line(counts, open_kept),
+        "user_summary": _summary_line(counts, open_kept) + (
+            f" {not_placed} more received, not placed yet: list again in a moment." if not_placed else ""),
         "items": items,
         "counts": {state: counts.get(state, 0)
                    for state in (QUEUED, APPLYING, FAILED, APPLIED, KEPT)},
@@ -6729,13 +6744,14 @@ def dismiss(vault_root: Path, intake_id: str, *, effect_checked: bool = False) -
     A save that reached or may have reached its commit needs ``effect_checked``: the local owner
     confirms its effect was checked. The same save can then be sent again as a new save.
     """
-    from . import write_intake_pins
+    from . import write_intake_held, write_intake_pins
     from .write_intake_kept import KEPT
     from .write_intake_settle import require_confirmation_available
 
     require_confirmation_available()
     named = context_refs.parse_ref(intake_id, NAMESPACE)
     intake_id = intake_id if named is None else named
+    write_intake_held.place(vault_root, [intake_id], None, dismissing=True)
     try:
         with _write(vault_root) as conn:
             row = conn.execute("SELECT state, error_code, commit_reached FROM intake WHERE id = ?",
