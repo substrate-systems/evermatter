@@ -22,7 +22,7 @@ One build lane does sections 1 to 4. The gateway's tasks are in Substrate's chan
 
 ## 4. Delivery
 
-- [ ] 4.1 Add one file under `user-notes/`. Verify: the user-note check passes.
+- [x] 4.1 Add one file under `user-notes/`. Verify: the user-note check passes.
 - [ ] 4.2 Run the gates: strict OpenSpec validation, the public-artifact privacy gate and the changed test files. Verify: each passes in the pull request.
 - [ ] 4.3 Get a blind review and a second blind pass for credentials. Both read D1 and D2. Verify: no open finding.
 
