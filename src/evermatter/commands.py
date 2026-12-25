@@ -15758,8 +15758,10 @@ def op_maintain_memory(
                 "INVALID_ARGUMENTS: collections-store-export previews without arguments; "
                 "apply needs true, plan_id and why, and runs only offline"
             )
-        # The service answering this refuses an apply; the offline CLI applies it.
-        return store_admission.export_route(vault_root, plan_id=plan_id, why=why)
+        # The service answering this refuses an apply; the offline CLI applies it. The plan takes every collection
+        # out of the store, and the reply tells of those in open folders.
+        found = store_admission.export_route(vault_root, plan_id=plan_id, why=why)
+        return access_module.without_excluded(vault_root, found)
     if mode == "collections-cutover":
         from .collection_store import cutover as store_cutover
 
