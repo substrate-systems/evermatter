@@ -5,6 +5,7 @@ Each field's kind and spelling is what Python's own line for it shows, so no lis
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 from collections.abc import Callable
 from pathlib import Path
@@ -30,6 +31,29 @@ def topics(vault_root: Path) -> list[str]:
         return []  # Python words that refusal
     return sorted(key for key in taxonomy.domains
                   if vocabulary_resolution.resolve_topics(taxonomy, [key]).resolved == (key,))
+
+
+def domains(vault_root: Path) -> dict[str, Any] | None:
+    """The folder of each domain that a call names by its key, and what the registry held then.
+
+    None where Python words why it files no page by a domain. A folder that is there decides the spelling. A domain that
+    two folders would do for is left out: Python chooses by what they hold (`vocabulary_resolution.resolve_notes_domain`),
+    and the marks of this state only know their names (`save_state._new`).
+    """
+    try:
+        taxonomy, _guard, snapshot = vocabulary_resolution._strict_taxonomy(vault_root)
+        parent = vocabulary_resolution._experiments_parent(vault_root)
+        below = parent.relative_to(vault_root).as_posix()
+        vault.DirectoryCensusGuard.capture(vault_root, below, max_entries=vocabulary_resolution.MAX_PARENT_ENTRIES)
+    except (vocabulary_resolution.VocabularyResolutionError, registry.RegistryError, vault.PathGuardError):
+        return None
+    there = {*vocabulary_resolution._stored_folders(vault_root, below, list), *vocabulary_resolution._disk_folders(parent)}
+    places = {}
+    for key, known in taxonomy.domains.items():
+        if sum(vocabulary_resolution._names_domain(name, key, known.path_label, known.aliases) for name in there) < 2:
+            with contextlib.suppress(vocabulary_resolution.VocabularyResolutionError):
+                places[key] = vocabulary_resolution._projection_folder(vault_root, taxonomy, key, parent)
+    return {"snapshot": snapshot, "places": places}
 
 
 def _spelling(line: Callable[[Any], str | None], name: str) -> str:
@@ -58,6 +82,8 @@ def _field(name: str, made: note_types.NoteType, verdicts: tuple[str, ...]) -> d
         "values": sorted(verdicts) if is_key else None if values is None else sorted(values),
         "is_lead": note_types.WRITER_FIELDS[name] == "lead",
         "is_required": name in made.required_fields,
+        # Whether the file name starts with the month of this value.
+        "opens_name": made.stem == name,
         "absent": None if name in made.required_fields else line(None),
         "is_listed": _is_told(name, note._activity_summary),
         "is_logged": _is_told(name, note._log_entry_body),
@@ -70,4 +96,9 @@ def verdicts(vault_root: Path) -> tuple[str, ...]:
 
 def typed(made: note_types.NoteType, known: list[str], outcomes: tuple[str, ...]) -> dict[str, Any]:
     """What a new note of the type ``made`` takes, its fields in the order of their lines."""
-    return {"fields": [_field(name, made, outcomes) for name in made.fields], "topics": known}
+    return {
+        "fields": [_field(name, made, outcomes) for name in made.fields],
+        "topics": known,
+        # The value in `fields` that files the page and that its header names after its projects.
+        "filed_by": made.partition if made.partition in {"domain", "medium"} else None,
+    }

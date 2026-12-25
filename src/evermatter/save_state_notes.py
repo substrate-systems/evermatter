@@ -35,6 +35,7 @@ from . import (
     lifecycle_statuses,
     memory_refs,
     memory_schema,
+    note,
     note_types,
     page_fields,
     positions,
@@ -47,6 +48,7 @@ from . import (
     save_state_classes,
     save_state_entities,
     save_state_fields_note,
+    save_state_typed,
     semantic_contract,
     semantic_kinds,
     semantic_language_registry,
@@ -62,6 +64,7 @@ from . import (
     vault,
     vocabulary_authority,
     vocabulary_fold,
+    vocabulary_resolution,
 )
 from .collection_store import runtime
 from .governance import policy, scrubber
@@ -340,29 +343,45 @@ def routing(vault_root: Path, store: sqlite3.Connection) -> dict[str, object]:
     return route(targets, dict(manifests), is_quiet=reviewed != "normal")
 
 
-def _folders(vault_root: Path) -> dict[str, tuple[str, dict[str, str] | None]]:
-    """The folder of each type that a new note may have, and its folder by project in a vault that has one for each."""
+def _areas(vault_root: Path) -> dict[str, tuple[note_types.NoteType, str]]:
+    """Each type that a new note may have, with its folder."""
     lay, basis = layout.of(vault_root), note_types.Basis(vault_root)
-    projects = project_keys.load_project_registry(vault_root)
     found = {}
     for key in basis.keys(note_types.writable):
         made = basis.resolve(key).note_type
-        if (area := layout.area_folder(made, lay)) is None:
-            continue
-        # What a project adds is looked up below, once for all of them.
-        folder = vault.respell_new_path(vault_root, managed_join(area), leaf_is_folder=True)
-        # `root` files a page by its type alone, so no project stands in its folder.
-        is_filed = made.partition == "project" and lay is not layout.Layout.ROOT
-        found[key] = folder, {
-            project: f"{folder}/{projects.folder_for(project) or project.capitalize()}" for project in projects.keys
-        } if is_filed else None
+        if (area := layout.area_folder(made, lay)) is not None:
+            # What a project, a domain or a medium adds is looked up below, once for all of them.
+            found[key] = made, vault.respell_new_path(vault_root, managed_join(area), leaf_is_folder=True)
     return found
+
+
+def _by_part(
+    vault_root: Path, made: note_types.NoteType, folder: str, domains: Mapping[str, str],
+) -> dict[str, str] | None:
+    """The folder of each project, domain or medium by which the type files its pages. None where the type alone does.
+
+    The media are open, so only one whose folder holds a page is named. Python makes the first page of the others.
+    """
+    if made.partition == "none" or layout.of(vault_root) is layout.Layout.ROOT:
+        return None
+    if made.partition == "project":
+        projects = project_keys.load_project_registry(vault_root)
+        named = {project: projects.folder_for(project) or project.capitalize() for project in projects.keys}
+    elif made.partition == "domain":
+        named = dict(domains)
+    else:
+        with snapshot(vault_root) as view:
+            names = [child.name for child in view.children(folder) if child.is_dir]
+        named = {name: name for name in names if note._medium_folder(name) == name}
+    return {part: f"{folder}/{name}" for part, name in named.items()}
 
 
 def folders(vault_root: Path) -> list[str]:
     """Every folder that a save files a new note in."""
+    domains = (save_state_typed.domains(vault_root) or {}).get("places", {})
     return sorted({
-        path for folder, by_project in _folders(vault_root).values() for path in (folder, *(by_project or {}).values())
+        path for made, folder in _areas(vault_root).values()
+        for path in (folder, *(_by_part(vault_root, made, folder, domains) or {}).values())
     })
 
 
@@ -376,11 +395,14 @@ def names_in(vault_root: Path, view: StoreSnapshot, folder: str) -> frozenset[st
 
 
 def siblings(vault_root: Path) -> list[str]:
-    """The folders whose names decide how a new note's folder is spelled."""
-    return sorted({
-        parent for folder, by_project in _folders(vault_root).values()
-        for parent in [*(at.as_posix() for at in PurePosixPath(folder).parents), *([folder] if by_project else [])]
-    } - {"."}) + [""]
+    """The folders whose names decide how a new note's folder is spelled, and which one its domain names."""
+    is_flat = layout.of(vault_root) is layout.Layout.ROOT
+    named = {vocabulary_resolution._experiments_parent(vault_root).relative_to(vault_root).as_posix()}
+    for made, folder in _areas(vault_root).values():
+        named.update(at.as_posix() for at in PurePosixPath(folder).parents)
+        if made.partition != "none" and not is_flat:
+            named.add(folder)
+    return sorted(named - {"."}) + [""]
 
 
 def _lone(names: frozenset[str], paths: Mapping[str, str]) -> dict[str, str]:
@@ -393,39 +415,42 @@ def _lone(names: frozenset[str], paths: Mapping[str, str]) -> dict[str, str]:
         path: {*keys.get(vault.vault_name_key(name), ()), *keys.get(vault.folder_lookalike_key(name), ())} - {name}
         for path in paths.values() for name in [PurePosixPath(path).name]
     }
-    return {project: path for project, path in paths.items() if not alike[path]}
+    return {part: path for part, path in paths.items() if not alike[path]}
 
 
 def _new_types(vault_root: Path, owners: tuple[indexes._NotesOwner, ...]) -> dict[str, dict[str, object]]:
-    """Each type that a new page may have, with its folder and its values, for the types that ask for none."""
-    from . import save_state_typed
-
-    basis, found = note_types.Basis(vault_root), {}
+    """Each type that a new page may have, with its folder and its values."""
+    found = {}
     topics, verdicts = save_state_typed.topics(vault_root), save_state_typed.verdicts(vault_root)
-    for key, (folder, by_project) in _folders(vault_root).items():
-        made = basis.resolve(key).note_type
-        if made.required_fields or made.stem != "slug" or made.partition not in {"none", "project"} \
-                or made.skill_folder or note_types.profile(made):
+    domains = save_state_typed.domains(vault_root)
+    for key, (made, folder) in _areas(vault_root).items():
+        if made.skill_folder or note_types.profile(made) \
+                or made.partition == "domain" and domains is None \
+                or made.stem == "started" and "started" not in made.required_fields:
             continue
         below = note_types.folder_below_notes(managed_relative(folder))
         owner = indexes._owner_of(owners, below)
         # The index counts a new page only where a listed folder holds it.
         if owner is None or owner.parts != below or vault.folder_split_warnings(vault_root, vault_root / folder):
             continue
-        if by_project is not None:
+        by_part = _by_part(vault_root, made, folder, (domains or {}).get("places", {}))
+        if by_part is not None:
             with snapshot(vault_root) as view:
-                by_project = _lone(names_in(vault_root, view, folder), {
-                    project: path for project, path in by_project.items()
+                by_part = _lone(names_in(vault_root, view, folder), {
+                    part: path for part, path in by_part.items()
                     if indexes._owner_of(owners, (*below, PurePosixPath(path).name)) is owner
                 })
         found[key] = {
             "folder": folder,
-            "by_project": by_project,
+            "partition": made.partition,
+            "by_part": by_part,
+            "domains": domains if made.partition == "domain" else None,
+            # The name of a page starts with the month of its save, or with the one that a field names (`typed`).
+            "is_dated": made.stem == "dated",
             "row": owner.token,
             "status": made.statuses[0],
             "shows_status": made.statuses != note_types.default_statuses(),
             "projects": made.project_field,
-            "needs_project": made.partition == "project",
             "needs_sources": note_types.sources_required(made),
             "typed": save_state_typed.typed(made, topics, verdicts),
         }

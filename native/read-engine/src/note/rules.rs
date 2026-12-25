@@ -104,8 +104,15 @@ pub struct New {
 #[derive(Deserialize)]
 pub struct NewType {
     folder: String,
-    /// The folder of each project, in a vault that files the pages of the type by project.
-    by_project: Option<BTreeMap<String, String>>,
+    /// What files the pages of the type below its folder.
+    pub partition: Partition,
+    /// The folder of each project, domain or medium, in a vault that files the pages by it. Of the media, which are open,
+    /// only those are here whose folder holds a page.
+    by_part: Option<BTreeMap<String, String>>,
+    /// The domains that a page of the type may have. None for a type that asks for none.
+    pub domains: Option<Domains>,
+    /// Whether the name of a page starts with the month of its save.
+    pub is_dated: bool,
     /// How the index pages name the type (`Listing`).
     pub row: String,
     /// The status of a new page, and whether the log and the index name it.
@@ -113,7 +120,6 @@ pub struct NewType {
     pub shows_status: bool,
     /// How the page names its projects, or None for a type without any.
     pub projects: Option<Projects>,
-    pub needs_project: bool,
     /// Whether an answer says that sources are missing.
     pub needs_sources: bool,
     /// The values that a call may give in `fields`. None where it may give none.
@@ -121,13 +127,65 @@ pub struct NewType {
 }
 
 impl NewType {
-    /// The folder of a new page of these projects, and the name that an index gives it below the folder of its type.
-    /// None for a project whose folder Python would spell after another one.
-    pub fn folder(&self, projects: &[String]) -> Option<(&str, Option<&str>)> {
-        let Some(by_project) = &self.by_project else { return Some((&self.folder, None)) };
-        let folder = by_project.get(projects.first()?)?;
+    /// The folder of a new page of these projects and of the domain or medium `filed`, and the name that an index gives
+    /// it below the folder of its type. None where Python would spell the folder after another one, or make the first
+    /// page of a medium.
+    pub fn folder(&self, projects: &[String], filed: Option<&str>) -> Option<(&str, Option<&str>)> {
+        let Some(by_part) = &self.by_part else { return Some((&self.folder, None)) };
+        let folder = match self.partition {
+            Partition::None => None,
+            Partition::Project => by_part.get(projects.first()?),
+            Partition::Domain => by_part.get(filed?),
+            Partition::Medium => by_part.get(&medium_folder(filed?)),
+        }?;
         Some((folder, folder.rsplit('/').next()))
     }
+}
+
+/// `note_types.PARTITIONS`.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Partition {
+    None,
+    Project,
+    Domain,
+    Medium,
+}
+
+/// The domains by which a page is filed (`vocabulary_resolution.resolve_notes_domain`).
+#[derive(Deserialize)]
+pub struct Domains {
+    /// The mark of the registry that they come from.
+    snapshot: String,
+    /// The folder of each one. A call that names a domain in another way gives the call back.
+    places: BTreeMap<String, String>,
+}
+
+/// The fields of `vocabulary_resolution.DomainBinding`, in Python's order.
+pub type Bound<'a> = [(&'static str, &'a str); 6];
+
+impl Domains {
+    pub fn bound(&self, key: &str) -> Option<Bound<'_>> {
+        let (key, folder) = self.places.get_key_value(key)?;
+        Some([
+            ("family", "domain"),
+            ("requested", key),
+            ("canonical", key),
+            ("destination", folder),
+            ("match_kind", "exact"),
+            ("snapshot", &self.snapshot),
+        ])
+    }
+}
+
+/// `note._medium_folder`.
+fn medium_folder(medium: &str) -> String {
+    let mut name = String::new();
+    for c in medium.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-') {
+        let is_inside = name.ends_with(|before: char| before.is_ascii_alphabetic());
+        name.push(if is_inside { c.to_ascii_lowercase() } else { c.to_ascii_uppercase() });
+    }
+    if name.is_empty() { "Misc".to_owned() } else { name }
 }
 
 /// The index pages, and what in them counts a new note, by `NewType::row`.

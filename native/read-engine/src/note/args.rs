@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::review::Previewed;
-use super::rules::{New, NewType, Projects, Rules};
+use super::rules::{Bound, New, NewType, Partition, Projects, Rules};
 use super::typed::{self, Typed};
 use super::{back, require};
 use crate::derive::inputs::Inputs;
@@ -201,6 +201,8 @@ pub struct NewCall<'a> {
     pub reason: Option<String>,
     /// What the call says in `fields` and `domain`.
     pub typed: Typed,
+    /// What the save binds of the domain by which it files the page.
+    pub bound: Option<Bound<'a>>,
 }
 
 pub fn created<'a>(args: &Value, rules: &Rules, new: &'a New) -> Result<NewCall<'a>, Refusal> {
@@ -217,7 +219,6 @@ pub fn created<'a>(args: &Value, rules: &Rules, new: &'a New) -> Result<NewCall<
     require(has_plain_lines(&wire.content), ArgsUnported)?;
     let (projects, warning) = projects(key, made, wire.project, wire.projects)?;
     require(projects.iter().all(|project| new.projects.contains(project)), ArgsUnported)?;
-    let folder = made.folder(&projects).ok_or_else(|| back(VaultLayout))?;
     let tags = clean_tags(wire.tags.unwrap_or_default(), rules)?;
     let (cited, mut sources) = (wire.sources.unwrap_or_default(), Vec::new());
     for source in &cited {
@@ -233,8 +234,30 @@ pub fn created<'a>(args: &Value, rules: &Rules, new: &'a New) -> Result<NewCall<
     let reason = reason(wire.unlinked_reason)?;
     require(reason.as_ref().is_none_or(|reason| is_plain(reason, rules)), ArgsUnported)?;
     let typed = typed::read(wire.fields, wire.domain, made.typed.as_ref(), |text| is_plain(text, rules))?;
+    let filed = typed.filed.as_ref().map(|(_, value)| value.as_str());
+    let bound = match (&made.domains, made.partition) {
+        (Some(domains), Partition::Domain) => filed.and_then(|key| domains.bound(key)),
+        _ => None,
+    };
+    require(bound.is_some() || made.partition != Partition::Domain, ArgsUnported)?;
+    let folder = made.folder(&projects, filed).ok_or_else(|| back(VaultLayout))?;
     let content = wire.content;
-    Ok(NewCall { key, made, folder, title, content, projects, warning, cited, sources, tags, classes, reason, typed })
+    Ok(NewCall {
+        key,
+        made,
+        folder,
+        title,
+        content,
+        projects,
+        warning,
+        cited,
+        sources,
+        tags,
+        classes,
+        reason,
+        typed,
+        bound,
+    })
 }
 
 /// Whether each line ends as the lines of a page do.
@@ -250,7 +273,7 @@ fn projects(
     many: Option<Vec<String>>,
 ) -> Result<(Vec<String>, Option<String>), Refusal> {
     require(!many.as_ref().is_some_and(Vec::is_empty), ArgsUnported)?;
-    require(one.is_some() || !made.needs_project, ArgsUnported)?;
+    require(one.is_some() || made.partition != Partition::Project, ArgsUnported)?;
     Ok(match (made.projects, one, many) {
         (_, None, None) => (Vec::new(), None),
         (Some(Projects::Single), Some(one), None) => (vec![one], None),

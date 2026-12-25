@@ -1,7 +1,7 @@
 //! A new note before its save: its name, its page, the pages that it cites, and what its receipt binds (`note.note` up
 //! to its navigation, `semantic_writes.preflight_creation`).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
@@ -17,7 +17,7 @@ use super::review::{base64url, fingerprint};
 use super::routing::Basis;
 use super::rules::{New, Projects, Rules};
 use super::stated::{gained, in_prose, rows, stated, Row};
-use super::{back, clock, is_shared, require, tags, units, Vault};
+use super::{back, clock, is_shared, require, tags, typed, units, Vault};
 use crate::derive::inputs::{Headings, Inputs};
 use crate::derive::interpret::recognised;
 use crate::derive::page::Page;
@@ -139,7 +139,10 @@ pub fn draft<'a>(
     tags::check(store, &call.tags, new, &rules.routing.words)?;
     let mut names = Resolver::over(store, inputs, rules)?;
     let holds = |path: &str| holds_name(vault, store, path);
-    let named = new.names.free(store, names.names(), call.folder.0, &call.title, holds)?;
+    // The name of some types starts with a month, which the call gives or the day of the save.
+    let month = call.typed.month.as_deref().or(if made.is_dated { given.day.get(..typed::MONTH) } else { None });
+    let prefix = month.map(|month| format!("{month}-")).unwrap_or_default();
+    let named = new.names.free(store, names.names(), call.folder.0, &prefix, &call.title, holds)?;
     let path = format!("{}/{}.md", call.folder.0, named.stem);
     names.add(&path, &call.title);
     if let Some(older) = older {
@@ -168,6 +171,7 @@ pub fn draft<'a>(
         top: &call.typed.top,
         classes: Classes { field: &new.classes.field, names: &call.classes },
         project: call.projects.first().filter(|_| made.projects == Some(Projects::Single)).map(String::as_str),
+        filed: call.typed.filed.as_ref().map(|(field, value)| (field.as_str(), value.as_str())),
         status: &made.status,
         made: &second,
         lead: &call.typed.lead,
@@ -221,9 +225,10 @@ pub fn draft<'a>(
     require(is_reviewed(&page, rules)?, PageUnported)?;
     // Python looks for the names in the text among the pages from before the save, and so asks about the note's own title.
     require(!names_itself(&page, rules, names.names())?, NameUnresolved)?;
+    let bound = call.bound.map(|bound| bound.into_iter().collect::<BTreeMap<_, _>>());
     let token = json!({
         "version": TOKEN_VERSION, "writer": "note", "operation": operation, "destination": path,
-        "render_date": given.day, "render_stamp": second, "registrations": [], "vocabulary_binding": null,
+        "render_date": given.day, "render_stamp": second, "registrations": [], "vocabulary_binding": bound,
     });
     let token = base64url(token.to_string().as_bytes());
     let fingerprint = fingerprint(&id, &reading.stored);

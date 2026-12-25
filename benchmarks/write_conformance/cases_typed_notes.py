@@ -17,6 +17,21 @@ def _typed(title: str, expect: str = SAVED, *, type: str = "insight", fields: di
     return _create(title, f"Seen from the pier.{_UNIT.format(title.lower())}", expect, type=type, **given, **more)
 
 
+#: As many bytes as a file name may have, without the month before it.
+_CUT_BY_ITS_MONTH = "Hull " + "\u6e2f\u53e3" * 31 + " rinse"
+
+
+def _tried(title: str, expect: str = SAVED, **fields: Any) -> Step:
+    """A note that is filed by its domain, under the month in which the work started."""
+    given = {"started": "2026-02-03", "duration": "nine days", "domain": "equipment", **fields}
+    return _typed(title, expect, type="experiment", fields=given)
+
+
+def _made(title: str, medium: str, **more: Any) -> Step:
+    """A note that is filed by its medium, under the month of the save."""
+    return _typed(title, type="production-log", fields={"medium": medium}, **more)
+
+
 def _summed(title: str, summary: str) -> Step:
     return _typed(title, fields={"summary": summary})
 
@@ -67,6 +82,19 @@ CASES = (
             "recorded": "2026-02-28", "medium": "Posts", "published": "2026-03-01", "editor": "Ada Quill", "host": "Quay Radio"}),
         _typed("Keel reel", type="production-log", fields={"medium": "Posts"}), _read("Keel film"),  # the name is taken
         _typed("Keel rules", type="profile", domain="food", expect="PROFILE_PREVIEW_REQUIRED"),
+    )),
+    # A name that starts with a month: taken, free in another month, too long, and with a mark that no file name holds.
+    Case("create_note/typed_filed", (
+        _tried("Hull rub"), _tried("Hull rub", started="2026-02-20"), _tried("Hull rub", started="2026-03-01"),
+        _tried(_CUT_BY_ITS_MONTH), _tried(_CUT_BY_ITS_MONTH),
+        _tried("Hull: dry?", domain="travel"), _read("Hull: dry?"),
+        _tried("Hull oil", domain="Equipment"),  # another spelling of a key
+        _tried("Hull pitch", domain="hull nets"),  # a domain that no registry has
+        _typed("Hull cord", type="experiment", expect="INVALID_NOTE", fields={"started": "2026-02-03", "domain": "travel"}),
+        _made("Hull call", "Audio notes"),  # the first page of a medium makes its folder
+        _made("Hull call", "audio notes", projects=["harbor"], tags=["hull"]), _made("Hull: call?", "AUDIO notes"),
+        _typed("Hull tale", type="production-log", expect="INVALID_NOTE"),
+        _search("hull call"),
     )),
     # Python answers each of these but the first, which only shows that the engine is there.
     Case("create_note/typed_refused", (

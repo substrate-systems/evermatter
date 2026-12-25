@@ -6,6 +6,7 @@ one change through Python's own commands, on a store that a service serves.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 import threading
@@ -33,10 +34,13 @@ from evermatter import (
     save_state,
     save_state_notes,
     save_state_rows,
+    save_state_typed,
     semantic_contract,
     semantic_language_registry,
     structured_collections,
+    vocabulary_resolution,
 )
+from evermatter import vault as vault_module
 from evermatter.collection_store import admission, capability, connection, replica, runtime
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.vault import kb_root
@@ -424,6 +428,78 @@ def test_a_type_of_entities_that_the_vault_adds_is_known_to_the_next_save(door):
     after = door.now("inputs")["entity_types"]
     assert set(after["folders"]) - set(before["folders"]) == {"Burrow wardens"}
     assert set(after["tokens"]) > set(before["tokens"])
+
+
+DOMAINS = """version: 1
+domains:
+  nets: {label: Nets, path_label: Net shed, aliases: [mesh]}
+  cords: {label: Cords, status: deprecated, replaced_by: nets}
+"""
+
+
+@pytest.mark.parametrize(("there", "moved"), [
+    ((), {}),
+    (("equipment", "Pier food"), {"equipment": "equipment"}),
+    (("mesh",), {"nets": "mesh"}),
+    (("Nets", "Net shed"), {"nets": None}),
+])
+def test_the_engine_files_a_note_by_its_domain_where_python_does(tmp_path, there, moved):
+    """Catches a second folder beside the one that a domain has, and a note in one of two that would both do.
+
+    Between two folders Python chooses by what they hold, which the engine does not know, so such a note stays with Python.
+    Python also files by a domain that is out of use, and says no word of it.
+    """
+    overlay = vocabulary_resolution.source_taxonomy.KIND_SPEC.overlay(tmp_path)
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text(DOMAINS, encoding="utf-8")
+    parent = vocabulary_resolution._experiments_parent(tmp_path)
+    for name in there:
+        (parent / name).mkdir(parents=True)
+
+    stated = save_state_typed.domains(tmp_path)
+
+    known = vocabulary_resolution._strict_taxonomy(tmp_path)[0].domains
+    assert {"nets", "cords", "food", *moved} <= set(known)
+    asked = {}
+    for key in (*known, "mesh"):
+        with contextlib.suppress(vocabulary_resolution.VocabularyResolutionError):
+            asked[key] = vocabulary_resolution.resolve_notes_domain(tmp_path, key).as_dict()
+    assert stated["places"] == {key: bound["destination"] for key, bound in asked.items() if bound["match_kind"] == "exact"
+                                and bound["canonical"] == key and moved.get(key, "") is not None}
+    assert {stated["snapshot"]} == {bound["snapshot"] for bound in asked.values()}
+    assert {key: stated["places"].get(key) for key in ("nets", "food", *moved)} == {"nets": "Net shed", "food": "Food", **moved}
+    assert "mesh" not in stated["places"]
+
+
+@pytest.mark.parametrize(("text", "entries"), [("domains: [", 0), (DOMAINS, vocabulary_resolution.MAX_PARENT_ENTRIES + 1)])
+def test_the_engine_files_no_note_by_its_domain_where_python_refuses_to(tmp_path, text, entries):
+    """Catches a note that the engine saves in a vault whose registry is broken, or whose folder holds too much to watch."""
+    overlay = vocabulary_resolution.source_taxonomy.KIND_SPEC.overlay(tmp_path)
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text(text, encoding="utf-8")
+    parent = vocabulary_resolution._experiments_parent(tmp_path)
+    parent.mkdir(parents=True)
+    for number in range(entries):
+        (parent / f"Trial {number}.md").touch()
+
+    assert save_state_typed.domains(tmp_path) is None
+    with pytest.raises((vocabulary_resolution.VocabularyResolutionError, vault_module.PathGuardError)):
+        vocabulary_resolution.resolve_notes_domain(tmp_path, "food")
+
+
+def test_the_folder_of_a_domain_or_a_medium_is_known_to_the_next_save(door):
+    """Catches a note beside the folder that another program just made for its domain, and a medium that stays unknown."""
+    def by_part(key: str) -> dict[str, str]:
+        return door.now()["new"]["types"][key]["by_part"]
+
+    assert by_part("experiment")["equipment"].endswith("/Equipment") and "Posts" not in by_part("production-log")
+
+    (kb_root(door.root) / "Notes" / "Experiments" / "equipment").mkdir(parents=True)
+    call(door.root, "remember", title="Quokka film", note_type="production-log", medium="posts", relation_disposition="reviewed_none",
+         relation_review_reason=WHY, content="## Observations\n\n- [finding] The quokkas look up.\n")
+
+    assert by_part("experiment")["equipment"].endswith("/equipment")
+    assert by_part("production-log")["Posts"].endswith("/Posts")
 
 
 def test_the_index_pages_are_the_ones_that_the_last_save_left(door):

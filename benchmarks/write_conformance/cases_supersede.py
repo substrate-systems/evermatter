@@ -121,6 +121,16 @@ CASES: tuple[Case, ...] = (
         _replaced("Cracked bell", type="failure", fields={"severity": "serious"}),
         _old("Cracked bell"), _new("Cracked bell"),
     )),
+    # The new note is filed by its domain under the month of the work, and its own replacement by a medium.
+    Case("supersede_note/filed", (
+        _older("Split bell"),
+        _replaced("Split bell", type="experiment", tags=["rope"], fields={
+            "started": "2026-02-03", "duration": "nine days", "domain": "equipment"}),
+        _old("Split bell"), _new("Split bell"),
+        _supersede("Split bell chain method", "Split bell show", "The bell hangs on a stage.", type="production-log",
+                   fields={"medium": "Posts"}),
+        _new("Split bell"), _read("Split bell show"),
+    )),
     Case("supersede_note/names_an_entity", (
         _older("Hall bell"), _replaced("Hall bell", content="The [[Marlowe Tide Cooperative]] hangs it on a chain."), _new("Hall bell"),
     )),
