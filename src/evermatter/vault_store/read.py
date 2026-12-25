@@ -452,16 +452,16 @@ class StoreSnapshot:
                 break
         return frozenset(found)
 
-    def case_twin(self, rel: str, vacated: str | None = None) -> str | None:
+    def case_twin(self, rel: str, vacated: str | None = None, folds_into: str | None = None) -> str | None:
         """The stored spelling that a new path ``rel`` would split by case, as the commit's check finds it.
 
         A file twin is the stored path; a folder twin is the stored folder with a trailing "/". None when
         the store holds ``rel`` itself, holds no twin of it, or has no keys yet. ``vacated`` is the path
-        that the caller's own move leaves.
+        that the caller's own move leaves, and ``folds_into`` the folder that its merge folds a split into.
         """
         from . import case_check
 
-        return case_check.twin_of(self.connection, rel, vacated) if self._keyed() else None
+        return case_check.twin_of(self.connection, rel, vacated, folds_into) if self._keyed() else None
 
     def holds_case_key(self, rel: str) -> bool:
         """Whether the store holds ``rel`` in any spelling, as a page, a binary or a folder that holds one.
@@ -1861,7 +1861,9 @@ def serves(vault_root: Path, rel: str) -> bool:
     return owned_as_page(vault_root, rel) and mode.store_mode_for_reads(vault_root)
 
 
-def stored_case_twin(vault_root: Path, rel: str, vacated: str | None = None) -> str | None:
+def stored_case_twin(
+    vault_root: Path, rel: str, vacated: str | None = None, folds_into: str | None = None
+) -> str | None:
     """The stored spelling that a new path ``rel`` would split by case, or None.
 
     A validation asks it before any bytes land, as the commit asks it after: a file twin is the stored
@@ -1872,7 +1874,7 @@ def stored_case_twin(vault_root: Path, rel: str, vacated: str | None = None) -> 
     if owned not in (ownership.Ownership.PAGE, ownership.Ownership.BINARY) or not mode.store_mode_for_reads(vault_root):
         return None
     with snapshot(vault_root) as view:
-        return view.case_twin(rel, vacated)
+        return view.case_twin(rel, vacated, folds_into)
 
 
 def holds_case_key(vault_root: Path, rel: str) -> bool:
@@ -1888,7 +1890,9 @@ def holds_case_key(vault_root: Path, rel: str) -> bool:
         return view.holds_case_key(rel)
 
 
-def case_refusal(vault_root: Path, rel: str, vacated: str | None = None) -> OpError | None:
+def case_refusal(
+    vault_root: Path, rel: str, vacated: str | None = None, folds_into: str | None = None
+) -> OpError | None:
     """The ``CASE_COLLISION`` error that a governed commit of the new path ``rel`` would raise, or None.
 
     A door that takes a path from its caller reads this before any bytes land, so that it refuses a twin with
@@ -1898,12 +1902,12 @@ def case_refusal(vault_root: Path, rel: str, vacated: str | None = None) -> OpEr
     """
     from . import case_check
 
-    twin = stored_case_twin(vault_root, rel, vacated)
+    twin = stored_case_twin(vault_root, rel, vacated, folds_into)
     if twin is None:
         return None
     if twin.endswith("/"):
         rel = "/".join(rel.split("/")[: len(twin.rstrip("/").split("/"))]) + "/"
-    return case_check.refusal(rel, twin)
+    return case_check.refusal(rel, twin, vault_root)
 
 
 def serves_many(vault_root: Path, rels: Iterable[str]) -> dict[str, bool]:

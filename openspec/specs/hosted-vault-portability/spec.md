@@ -321,7 +321,7 @@ When a destination passes through, or ends at, a folder that has a variant sibli
 
 ### Requirement: A split's canonical spelling comes from data
 
-The canonical spelling of a split SHALL be, in order: the spelling in NFC form; a spelling the vault's layout declares (the managed root, the scaffold's folders, a folder a registry gives a type or placement) or the project registry names; the folder with the most direct entries; the first in code-point order. At the top of the vault or of the managed root, a split with no declared spelling SHALL have none. Writers and the merge SHALL use this one rule.
+The canonical spelling of a split SHALL be, in order: the one in NFC form; one that the vault's layout declares (the managed root, the scaffold's folders, a folder that a registry gives a type or placement) or the project registry names; one below which the store holds a page or binary; the one with the most direct entries; the first by code point. At the vault's top or the managed root, a split with no declared spelling SHALL have none. Writers and the merge SHALL use this one rule.
 
 #### Scenario: The registry names the canonical spelling
 
@@ -338,6 +338,11 @@ The canonical spelling of a split SHALL be, in order: the spelling in NFC form; 
 - **WHEN** a folder's decomposed spelling holds more entries than its precomposed spelling
 - **THEN** a write into either spelling lands under the precomposed one
 
+#### Scenario: The right folder is empty
+
+- **WHEN** the layout's `Notes/Insights/` is empty and a stray `Notes/insights/` holds a page
+- **THEN** the merge moves the page into `Notes/Insights/` and removes `Notes/insights/`
+
 ### Requirement: A preview lists every folder split
 
 `maintain_memory(mode="path-variants")`, a dry run by default, SHALL list without changing the vault every split among the names an export keeps, with its canonical spelling, every move into it, each file it can tell will not move and why, the other spellings it removes once empty, and a `plan_id` that binds the moves and those folders. A split with a file among its names, outside the managed root, or without a canonical spelling SHALL be listed as not mergeable.
@@ -353,6 +358,12 @@ The canonical spelling of a split SHALL be, in order: the spelling in NFC form; 
 - **WHEN** `Evidence/Garden/` holds files and `Evidence/garden/` holds none at any depth
 - **THEN** the preview lists `Evidence/garden` among the folders it removes, with no move
 - **AND** an empty folder without such a sibling is not listed
+
+#### Scenario: A stored picture has no file
+
+- **WHEN** the store records a picture under `Evidence/garden/` whose file is missing, beside `Evidence/Garden/`
+- **THEN** the preview names the picture as a file that will not move, and does not list `Evidence/garden` for removal
+- **AND** an apply does not report the merge as complete, and offers a new preview
 
 ### Requirement: The preview's apply merges every split into its canonical spelling
 
@@ -391,7 +402,7 @@ Each move of a split merge SHALL keep the file's bytes, rewrite the links to it,
 
 ### Requirement: The preview's apply removes emptied variant folders
 
-After its moves, the apply SHALL remove each other spelling that the plan listed, holds no file, is writable and is still a split, also inside an append-only tree, and record the removal in the vault log. A spelling that still holds a file SHALL be kept and listed.
+After its moves, the apply SHALL remove each other spelling that the plan listed, holds no file, is writable and is still a split, also inside an append-only tree, and record the removal in the vault log. It SHALL keep and list the canonical spelling, one that still holds a file, and one below which the store records a page or a binary, whether its file is there, missing or still to be written.
 
 #### Scenario: Emptied variant folders are removed
 
@@ -403,6 +414,26 @@ After its moves, the apply SHALL remove each other spelling that the plan listed
 
 - **WHEN** one file under `Evidence/garden/` cannot move
 - **THEN** `Evidence/garden/` is kept and listed with its reason
+
+#### Scenario: A committed move still has to fill the folder
+
+- **WHEN** the store has committed a move of a picture into the empty `Evidence/Garden/`, the file still stands under `Evidence/garden/`, and the owner previews and applies a merge
+- **THEN** `Evidence/Garden/` stays, and the picture's file and its record end in one folder
+
+### Requirement: A refusal over a folder's spelling gives advice that works
+
+A refusal SHALL NOT tell a caller to use the spelling that it already used. Where another spelling on disk bars a folder that the store holds, the refusal SHALL name both and say to rename the one on disk. To a caller limited to some folders, no refusal or warning of a merge, a move, a create or a preserve SHALL name a folder that it may not see.
+
+#### Scenario: The disk shows another spelling than the store
+
+- **WHEN** the store holds `Notes/garden/`, only `Notes/Garden/` stands on disk, and a create names `Notes/Garden/plan.svg`
+- **THEN** the refusal names both folders and says to rename `Notes/Garden` by hand
+- **AND** nothing is written
+
+#### Scenario: A limited caller writes beside a hidden folder
+
+- **WHEN** a caller that may not see `Notes/garden_beds/` creates a page in `Notes/Garden-Beds/`
+- **THEN** the page is saved in `Notes/Garden-Beds/`, and no warning names `garden_beds`
 
 ### Requirement: Folder identity is the folder key
 

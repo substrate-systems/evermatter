@@ -67,6 +67,7 @@ from .vault import (
     PlannedWrite,
     VaultPathError,
     WikilinkResolver,
+    barred_folder_reason,
     batch_atomic_write,
     case_link_keys,
     case_spellings,
@@ -955,6 +956,7 @@ def move_file(
     preview: bool = False,
     preview_digest: str | None = None,
     record_repoints: bool = False,
+    folds_into: str | None = None,
     _preview_call: Mapping[str, object] = _MOVE_PREVIEW,
     _stage: Callable[[str], None] | None = None,
     _exact_content: bool = False,
@@ -974,6 +976,8 @@ def move_file(
     `record_repoints` marks the move undoable: its entry names its operation, which the
     owner-only map of the move's pointer-write records keys, so the undo restores each
     append-only referrer from its record.
+    `folds_into` is the folder that a merge of a folder split folds the file's folder into (`path_variants`): the
+    store then takes that spelling though it still holds other files under the old one (`case_check`).
 
     `preview` validates without writing and returns the result with one outcome per referrer
     and the `preview_digest` that a commit repointing append-only pages must pass.
@@ -997,7 +1001,7 @@ def move_file(
         if not (validate_only and store_targets.owns_any(vault_root, files=(old_path, new_path))):
             mutation_context.enter_context(boundary(vault_root, operation="move_file"))
         try:
-            return _move_file_local(vault_root, old_path=old_path, new_path=new_path, update_wikilinks=update_wikilinks, allow_curated=allow_curated, today=today, promotion_reason=promotion_reason, content_transform=content_transform, extra_writes=extra_writes, validate_only=validate_only, _validate_prepared_bindings=_validate_prepared_bindings, _referrer_proof=_referrer_proof, originals_context=originals_context, mutation_context=mutation_context, lineage_entry=lineage_entry, undo_lineage=undo_lineage, preview=preview, preview_digest=preview_digest, record_repoints=record_repoints, _preview_call=_preview_call, _stage=_stage, _exact_content=_exact_content, _caller_judges_contract=_caller_judges_contract, fields=fields)
+            return _move_file_local(vault_root, old_path=old_path, new_path=new_path, update_wikilinks=update_wikilinks, allow_curated=allow_curated, today=today, promotion_reason=promotion_reason, content_transform=content_transform, extra_writes=extra_writes, validate_only=validate_only, _validate_prepared_bindings=_validate_prepared_bindings, _referrer_proof=_referrer_proof, originals_context=originals_context, mutation_context=mutation_context, lineage_entry=lineage_entry, undo_lineage=undo_lineage, preview=preview, preview_digest=preview_digest, record_repoints=record_repoints, folds_into=folds_into, _preview_call=_preview_call, _stage=_stage, _exact_content=_exact_content, _caller_judges_contract=_caller_judges_contract, fields=fields)
         except originals.RetirementUnconfirmed as error:
             raise MoveFileError(code=error.code, reason=error.reason) from error
 
@@ -1317,6 +1321,7 @@ def _move_file_local(
     preview: bool = False,
     preview_digest: str | None = None,
     record_repoints: bool = False,
+    folds_into: str | None = None,
     _preview_call: Mapping[str, object] = _MOVE_PREVIEW,
     _stage: Callable[[str], None] | None = None,
     _exact_content: bool = False,
@@ -1653,7 +1658,7 @@ def _move_file_local(
         # page or binary of another spelling, so a validation reads the same keys. The move's own source
         # is vacated by then, so a case-only rename of a path to itself passes.
         for destination, vacated in ((new_rel, old_rel), *(() if paired_binary is None else (paired_binary[::-1],))):
-            if (collision := store_read.case_refusal(vault_root, destination, vacated)) is not None:
+            if (collision := store_read.case_refusal(vault_root, destination, vacated, folds_into)) is not None:
                 raise MoveFileError(code=collision.code, reason=collision.message)
             if (
                 not store_ownership.is_markdown(destination)
@@ -1663,8 +1668,7 @@ def _move_file_local(
                 # The commit would record the new path while the bytes could never follow.
                 raise MoveFileError(
                     "PATH_VARIANT_EXISTS",
-                    f"{twin} stands on disk in place of the stored folder for {destination}; "
-                    "rename it to the stored spelling by hand",
+                    barred_folder_reason(vault_root, "/".join(destination.split("/")[: twin.count("/") + 1]), twin),
                 )
     else:
         for start, end in page_moves:
@@ -2538,6 +2542,7 @@ def _move_file_local(
                         **{moved_to: Expect(absent=True) for moved_to in companion_moves.values()},
                         **relocation.expect(),
                     },
+                    folds_into=folds_into,
                 )
                 # The moved page is the move's one piece of work; its link rewrites earn nothing.
                 with working_set_heat.primary_paths((new_rel,)):
@@ -2635,6 +2640,7 @@ def _move_file_local(
                 writes=[*writes, *log_plan.writes],
                 originals_context=originals_context,
                 validate_prepared_bindings=_validate_prepared_bindings,
+                folds_into=folds_into,
             )
             warnings.extend(left)
             store_targets.publish_catalog(
@@ -3143,6 +3149,7 @@ def _move_binary_in_store(
     writes: list[PlannedWrite],
     originals_context: ExitStack,
     validate_prepared_bindings: Callable[[], None] | None,
+    folds_into: str | None,
 ) -> list[str]:
     """Move a binary that pairs with no page: commit its record's move and the rewrites of the
     pages that link to it in one store transaction, then rename it, as file mode renames it and
@@ -3163,7 +3170,7 @@ def _move_binary_in_store(
                 writer,
                 relocation,
                 list(writes),
-                store_batch.Lifecycle(expect=relocation.expect()),
+                store_batch.Lifecycle(expect=relocation.expect(), folds_into=folds_into),
                 sources={old_rel},
                 destinations={new_rel},
                 validate_prepared_bindings=validate_prepared_bindings,
