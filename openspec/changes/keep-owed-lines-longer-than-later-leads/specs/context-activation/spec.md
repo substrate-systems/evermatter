@@ -212,12 +212,17 @@ In a cut reply that lacks owed lines, or that owes a stance whose own bound left
 
 ### Requirement: The count costs no first lead and no rule
 
-The sentence on missing standing lines SHALL take a short form once the agenda gave up its rows for the day, and SHALL be absent in the shortest status. Before a rule in force goes, the sentence SHALL take its short form and then leave. Where it is absent, `omitted` alone SHALL name a block that was cut.
+The sentence on missing standing lines SHALL take its short form before the second lead goes, and in any case once the agenda gave up its rows for the day. It SHALL leave before a rule in force goes, and SHALL be absent in the shortest status. Where it is absent, `omitted` alone SHALL name a block that was cut.
 
 #### Scenario: The shortest status
 
 - **WHEN** a small reply holds the first lead, the shortest status and one of three owed stance lines
 - **THEN** `omitted` names `stance`, `stance.omitted` is 2, and `limits` has no sentence on standing lines
+
+#### Scenario: The second lead stays
+
+- **WHEN** a cut reply lacks owed lines, and the second lead fits only beside the short form of the sentence
+- **THEN** the reply holds the second lead and the short form, with the same number
 
 #### Scenario: Rules and no lead
 

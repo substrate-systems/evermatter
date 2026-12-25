@@ -33,7 +33,7 @@ None.
 - `context-activation`, modified requirements: "What the turn reached outlives what rides on every call", "A reply with leads holds the first one before the owner's approaches", "A fitted reply keeps its status", "A cut reply says what it left out", "Only what a reply holds counts as delivered", "Recall carries the owner's dated agenda". The last one promises less than today for a reply that must be cut: the rows for today and the overdue ones, and counts for the rest.
 - `context-activation`, added requirements: which lines are owed, when they arrive, the order between the stance and the profiles, the short wording, one reference per lead, the definitions of the categories, the numbers in the blocks, the count in `limits` and what it may not cost, and the search for the fewest steps.
 - `domain-profiles`, one added requirement: the short form of the framing for a cut reply. It says the same four things, so "The profiles block frames its lines as goals" stays as it is.
-- `retrieve-inject-hook`, two added requirements: the order in which session context gives way, which no requirement fixed before, and the token that the hook keeps.
+- `retrieve-inject-hook`, two added requirements: the order in which session context gives way, and the token that the hook keeps. No current requirement fixes that order. The open change `deliver-session-context-at-session-start` states another one, with the stance before the map; this change replaces it.
 
 ## Impact
 
