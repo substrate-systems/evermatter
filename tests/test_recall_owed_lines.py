@@ -271,9 +271,9 @@ def test_owed_lines_cost_no_only_find_no_first_lead_and_no_rule(blocks: dict[str
 ORDER = (
     "unnamed", "empty rules' text", "owner_page", "related", "domain_registers", "skills list", "map", "learning",
     "vocabulary_delta", "episode_due", "long policy", "held profile", "relevant_due_refs", "own skills", "rules' text",
-    "records", "subject_records", "positions", "later leads", "other agenda rows", "definitions", "rest of the stance",
-    "third lead", "owed profiles", "first half of the stance", "second lead", "empty rules", "approaches", "first lead",
-    "rules", "anchors", "ambiguity", "turn_slice",
+    "records", "subject_records", "positions", "later leads", "follow-ups' count alone", "other agenda rows", "definitions",
+    "rest of the stance", "third lead", "owed profiles", "first half of the stance", "second lead", "empty rules",
+    "approaches", "first lead", "rules", "anchors", "ambiguity", "turn_slice",
 )
 
 
@@ -316,7 +316,7 @@ def _amounts(reply: dict[str, Any], half: int) -> dict[str, int]:
     """How much of each part of `ORDER` a reply holds."""
     leads, rules, skills = _leads_of(reply), reply.get("standing_rules"), reply.get("skills") or {}
     lines, shown = len(_stance_of(reply)), reply.get("domain_profiles") or {}
-    policy = reply["capture_policy"]
+    policy, follow_ups = reply["capture_policy"], reply["agenda"].get(agenda.AGREED_UNDATED, {})
     return {
         "unnamed": "weather" in reply,
         "empty rules' text": bool(rules and not rules["items"] and "about" in rules),
@@ -325,7 +325,8 @@ def _amounts(reply: dict[str, Any], half: int) -> dict[str, int]:
         "held profile": any(entry["state"] == "unchanged" for entry in shown.get("profiles", ())),
         "definitions": bool(shown.get("category_definitions")), "owed profiles": len(_entries_of(reply)),
         "later leads": max(leads - 3, 0), "third lead": leads > 2, "second lead": leads > 1, "first lead": leads > 0,
-        "other agenda rows": sum(part in reply["agenda"] for part in ("waiting", "next_days", agenda.ENDED, agenda.AGREED_UNDATED)),
+        "follow-ups' count alone": bool(follow_ups) and "rows" not in follow_ups,
+        "other agenda rows": sum(part in reply["agenda"] for part in ("waiting", "next_days", agenda.ENDED)) + ("rows" in follow_ups),
         "rest of the stance": max(lines - half, 0), "first half of the stance": min(lines, half),
         "empty rules": bool(rules and not rules["items"]), "rules": len((rules or {}).get("items", ())),
         "approaches": bool((reply.get("task_context") or {}).get("methods", {}).get("items")),
@@ -357,8 +358,8 @@ def test_the_parts_go_in_the_order_of_the_design(monkeypatch: pytest.MonkeyPatch
             gone += sorted(changed, key=order.index)
             before = now
         absent = {"rules' text", "rules"} if not rules else {"empty rules' text", "empty rules"}
-        if form == recall_fit._SHORT:
-            absent = absent | {"other agenda rows"}
+        # The rows leave with the form of the status, or in one step after the count that would stand without them.
+        absent = absent | {"other agenda rows" if form == recall_fit._SHORT else "follow-ups' count alone"}
         assert list(dict.fromkeys(gone)) == [name for name in order if name not in absent]
 
 
@@ -581,7 +582,7 @@ def test_the_rows_for_the_day_outlive_the_leads_and_the_owed_lines() -> None:
             # A row can fill room that is too small for the first owed line.
             instead = {**reply, "agenda": recall_fit._agenda_less(block, recall_fit._AGENDA_DAY), "stance": one_line, "limits": [
                 limit.replace("only some items of Kitchen plan", "only items of Kitchen plan for today or overdue")
-                for limit in reply["limits"]]}
+                .replace(", and counts for the rest", "") for limit in reply["limits"]]}
             assert recall_fit.text_chars(instead) > size, size
         elif rest:
             assert lines == 20 and leads >= 3, size
@@ -594,7 +595,9 @@ def test_the_rows_for_the_day_outlive_the_leads_and_the_owed_lines() -> None:
         assert plans not in reply["limits"], size
         follow_ups = block.get(agenda.AGREED_UNDATED)
         assert bool(follow_ups) == (agenda.AGREED_UNDATED in block["counts"]) == ("follow-up" in reply["user_summary"]), size
-        if follow_ups:
+        if follow_ups and "rows" not in follow_ups:
+            assert follow_ups == {"more": 3, "move": agenda.MOVE_ALONE}, size
+        elif follow_ups:
             assert len(follow_ups["rows"]) + follow_ups["more"] == block["counts"][agenda.AGREED_UNDATED] == 3, size
             assert follow_ups["read"] == {"plans": {"Garden plan": 1, "Kitchen plan": 1}} and "move" in follow_ups, size
         if day:
@@ -671,14 +674,78 @@ def _said_of_the_agenda(block: dict[str, Any]) -> dict[tuple[str, bool], set[int
     return said
 
 
-def test_the_agendas_sentence_claims_no_count_of_follow_ups_that_left() -> None:
-    """Their count leaves with their rule, so "counts for the rest" was not true. A sentence that names them without that
+def test_the_agendas_sentence_claims_no_count_of_follow_ups_where_all_of_them_left() -> None:
+    """Where not even their count has room, "counts for the rest" was not true. A sentence that names them without their
     rule could read as leave to raise them, so the reply only stops claiming the count."""
-    said = _said_of_the_agenda(_agenda(today=2, waiting=2, overdue=1, next_days=3))
-    assert said == {
+    block = _agenda(today=2, waiting=2, overdue=1, next_days=3)
+    assert _said_of_the_agenda(block) == {
         ("The agenda shows only items of Kitchen plan for today or overdue.", False): {0},
         ("The agenda shows only some items of Kitchen plan.", False): {0},
-        ("The agenda shows only some items of Kitchen plan, and counts for the rest.", True): {1}}
+        ("The agenda shows only some items of Kitchen plan, and counts for the rest.", True): {0, 1}}
+    # Their count is longer than an ordinary row, and shorter than a long one.
+    block["waiting"][0]["title"] += " and say the size" * 40
+    day = "The agenda shows only items of Kitchen plan for today or overdue, and counts for the rest."
+    assert _said_of_the_agenda(block)[day, True] == {0}
+
+
+def _long_rule(block: dict[str, Any]) -> dict[str, Any]:
+    """The agenda with the engine's own rule on the follow-ups, which is longer than a row."""
+    return {**block, agenda.AGREED_UNDATED: {**block[agenda.AGREED_UNDATED], "move": agenda.MOVE}}
+
+
+def test_the_count_of_the_follow_ups_stays_with_the_short_rule_where_their_rows_left() -> None:
+    """No other surface brings an agreed follow-up up unasked, so a reply without a word of them reads as nothing to do."""
+    block = _long_rule(_agenda(today=2, waiting=2, overdue=1, next_days=3))
+    block[agenda.AGREED_UNDATED]["put_off"] = 2
+    counted, seen = {"more": 3, "put_off": 2, "move": agenda.MOVE_ALONE}, set()
+    for size, reply in _cuts(_packet(agenda=block, stance=_stance(*WISHES))):
+        part = reply["agenda"].get(agenda.AGREED_UNDATED)
+        if part is None:
+            assert agenda.AGREED_UNDATED not in reply["agenda"]["counts"] and "follow-up" not in reply["user_summary"], size
+        else:
+            assert reply["agenda"]["counts"][agenda.AGREED_UNDATED] == 3 and "3 agreed follow-ups" in reply["user_summary"], size
+            assert part == counted if "rows" not in part else part["move"] == agenda.MOVE, size
+        # Without the count, the same reply with at most three leads and the count is too long.
+        if part is None and _leads_of(reply) > 3:
+            three = {**reply["task_context"], "candidates": reply["task_context"]["candidates"][:3]}
+            more = {**reply["agenda"], "counts": block["counts"], agenda.AGREED_UNDATED: counted}
+            summary = reply["user_summary"] + " and 3 agreed follow-ups"
+            assert recall_fit.text_chars({**reply, "agenda": more, "task_context": three, "user_summary": summary}) > size, size
+        seen.add("gone" if part is None else "rows" if "rows" in part else "count")
+    assert seen == {"gone", "count", "rows"}
+
+
+@pytest.mark.parametrize("words", (1, 12), ids=("ordinary rows", "long rows"))
+def test_the_count_of_the_follow_ups_costs_no_row_no_owed_line_and_no_lead_before_the_fourth(
+    words: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    block = _long_rule(_agenda(today=2, waiting=2, overdue=1, next_days=3))
+    for part in agenda.PARTS:
+        for row in block[part]:
+            row["title"] += " and say the size" * words
+    packet = _packet(agenda=block, stance=_stance(*WISHES), domain_profiles=_profiles(_entry("Cooking", COOKING, "Cooks for two.")))
+
+    def held(reply: dict[str, Any]) -> tuple[Any, ...]:
+        day = [row["id"] for part in ("today", "overdue") for row in reply["agenda"].get(part, ())]
+        return (day, _later_rows(reply["agenda"]), _stance_of(reply), _entries_of(reply), min(_leads_of(reply), 3),
+                "standing_rules" in reply)
+
+    with_count = dict(_cuts(packet))
+    monkeypatch.setattr(recall_fit, "_follow_ups_counted", lambda block: None)
+    without = dict(_cuts(packet))
+    assert {size: held(reply) for size, reply in with_count.items()} == {size: held(reply) for size, reply in without.items()}
+    assert any(_leads_of(with_count[size]) < _leads_of(without[size]) for size in without), "the count takes a later lead's room"
+
+
+def test_follow_ups_that_the_engine_only_counted_are_no_row_that_left() -> None:
+    block = _agenda(today=2, waiting=2, overdue=1, next_days=3)
+    block[agenda.AGREED_UNDATED] = {"more": 3, "move": agenda.MOVE_ALONE}
+    whole = 0
+    for size, reply in _cuts(_packet(agenda=block)):
+        if len(_later_rows(reply["agenda"])) == len(_later_rows(block)) and agenda.AGREED_UNDATED in reply["agenda"]:
+            assert reply["agenda"] == block and "agenda" not in _omitted(reply), size
+            whole += 1
+    assert whole
 
 
 def test_the_agendas_sentence_still_names_the_counts_where_no_follow_up_left() -> None:

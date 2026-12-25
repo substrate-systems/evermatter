@@ -19,6 +19,7 @@ from fastmcp.tools.base import default_serializer
 from test_context_catalogue import _built, _page
 
 from evermatter import (
+    agenda,
     capture_carrier,
     command_surface,
     commands,
@@ -79,7 +80,7 @@ def _packet(**changes: Any) -> dict[str, Any]:
             "counts": {"today": 3, "waiting": 1, "agreed_undated": 2},
             "today": [{"title": f"Load kiln {n}", "in": "Studio plan", "state": "open", "starts": "2026-03-02"}
                       for n in range(3)],
-            "agreed_undated": {"items": [{"title": "Sort the glaze shelf"}], "move": "Raise these once."},
+            "agreed_undated": {"rows": [{"title": "Sort the glaze shelf"}], "more": 1, "move": "Raise these once."},
             "cut": {"rows": 1, "collections": ["Studio plan"]},
         },
         "stance": {"state": "ready", "generation": "stance-g", "items": [
@@ -491,8 +492,9 @@ def test_the_agenda_gives_up_its_rows_only_when_the_turn_would_get_nothing(vault
     # The sixteen rows that left join the one that the agenda had already cut.
     assert reply["agenda"]["counts"]["today"] == 17 and reply["agenda"]["cut"]["rows"] == 17
     assert "today" not in reply["agenda"] and "agenda" in reply["omitted"]
-    # The rule against raising agreed follow-ups in a crisis went with their part, so their count goes with it.
-    assert "agreed_undated" not in reply["agenda"]["counts"]
+    # The whole rule on raising agreed follow-ups went with their rows, so their count stays beside the short one.
+    assert reply["agenda"]["counts"]["agreed_undated"] == 2
+    assert reply["agenda"]["agreed_undated"] == {"more": 2, "move": agenda.MOVE_ALONE}
 
 
 @pytest.mark.parametrize("size", SIZES)

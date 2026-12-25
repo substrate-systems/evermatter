@@ -270,7 +270,7 @@ A reply that is too long SHALL give up its parts in the order of the scenario "T
   18. `subject_records`;
   19. `positions`;
   20. the leads after the third;
-  21. the rows of `agenda` other than those for `today` and `overdue`, down to their counts;
+  21. the rows of `agenda` other than those for `today` and `overdue`, down to their counts, and before these rows the count of the agreed follow-ups where it stands without a row of them;
   22. the definitions of the categories in `domain_profiles`;
   23. the owed stance lines beyond the first half;
   24. the third lead;
@@ -421,8 +421,9 @@ A fitted reply SHALL keep `user_summary` with the vault's name, `limits`, `next_
 
 #### Scenario: Agreed follow-ups without their rule
 
-- **WHEN** the agenda is reduced to its counts, or to its rows for `today` and `overdue`
-- **THEN** neither its counts nor `user_summary` counts the agreed follow-ups, whose rule on when to raise them left with their part
+- **WHEN** no row of the agreed follow-ups fits, and so their rule on when to raise them leaves
+- **THEN** the agenda gives how many there are, with the short rule never to raise them in a crisis turn or an autonomous or agent-only session, before a lead after the third comes back
+- **AND** where that does not fit beside the agenda's other rows that came back, neither its counts nor `user_summary` counts them, and `limits` does not say that the agenda gives counts for the rest
 
 ### Requirement: A cut reply says what it left out
 

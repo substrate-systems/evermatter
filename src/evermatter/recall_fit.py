@@ -45,10 +45,11 @@ OMITTED = "omitted"
 _ABOUT, _USE, _OWN, _HALF, _BRIEF, _LEAD, _NO_RULE, _GONE = "about", "use", "own", "half", "brief", "lead", "no_rule", "gone"
 _POLICY, _RULES, _LEADS, _STANCE, _PROFILES = "capture_policy", "standing_rules", "task_context", "stance", "domain_profiles"
 #: The parts of a block that have a place of their own in the order, each named by its block: the profiles that the caller
-#: holds, with the block when it owes none; the meanings of the categories; the agenda's rows beyond the day; and the
-#: sentence that counts the owed lines which the reply lacks. The caller lacks no line without the first two.
+#: holds, with the block when it owes none; the meanings of the categories; the agenda's rows beyond the day; the count of
+#: its agreed follow-ups where it has no row of them; and the sentence that counts the owed lines which the reply lacks.
+#: The caller lacks no line without the first two.
 _KNOWN, _MEANINGS = f"{_PROFILES}.unchanged", f"{_PROFILES}.category_definitions"
-_LATER, _COUNTED = "agenda.later", "limits.counted"
+_LATER, _AGREED, _COUNTED = "agenda.later", f"agenda.{agenda.AGREED_UNDATED}", "limits.counted"
 #: The optional parts in the order they yield, first to go first. A block that this names nowhere goes before all of
 #: them. What rides on every call goes before what the turn reached: the owner reads the first again on any call.
 _STEPS: tuple[tuple[str, str | int], ...] = (
@@ -60,7 +61,8 @@ _STEPS: tuple[tuple[str, str | int], ...] = (
     (_POLICY, _GONE), (_KNOWN, _GONE), ("relevant_due_refs", _GONE),
     # An own skill only shares words or a page with the turn, so it costs nothing that the turn reached.
     ("skills", _GONE), (_RULES, _USE),
-    ("records", _GONE), ("subject_records", _GONE), ("positions", _GONE), (_LEADS, 3), (_LATER, _GONE),
+    # The count of the follow-ups is worth a later lead, and no row of the agenda, no owed line and no third lead.
+    ("records", _GONE), ("subject_records", _GONE), ("positions", _GONE), (_LEADS, 3), (_AGREED, _GONE), (_LATER, _GONE),
     # A profile is of this very subject, and the first lines of the stance are for every chat. So the half of the stance
     # that gives way to the profile comes on the next call, which owes no profile. A line reads without its meaning.
     (_MEANINGS, _GONE), (_STANCE, _HALF), (_LEADS, 2), (_PROFILES, _GONE), (_STANCE, _GONE),
@@ -126,8 +128,8 @@ _LIMIT_AGENDA_COUNTS = "The agenda shows only counts for <names>."
 _LIMIT_AGENDA_DAY = "The agenda shows only items of <names> for today or overdue, and counts for the rest."
 #: The same where some of the later rows came back.
 _LIMIT_AGENDA_SOME = "The agenda shows only some items of <names>, and counts for the rest."
-#: What both leave out where the agreed follow-ups left, because the count of these leaves too. No sentence names them
-#: without their rule: an agent took a count alone as leave to mention the items in a crisis.
+#: What both leave out where all agreed follow-ups left with their count. No sentence names them without their rule: an
+#: agent took a count alone as leave to mention the items in a crisis.
 _AGENDA_REST = ", and counts for the rest"
 _SHORT_LEADS = "Memory found <n>."
 _SHORT_LIMIT = "More may still be in memory."
@@ -292,7 +294,7 @@ class _Cutting:
         #: The profiles whose lines the caller does not hold, each by its place.
         self.owed = [place for place, entry in enumerate(self.profiles)
                      if entry.get("lines") and entry.get("state") != recall_summary._UNCHANGED]  # noqa: SLF001
-        parts = (*self.named, _KNOWN, _MEANINGS, _LATER, _COUNTED)
+        parts = (*self.named, _KNOWN, _MEANINGS, _LATER, _AGREED, _COUNTED)
         self.full = {part: level for part in parts if (level := self._fullest(part))}
         ordered = {part for part, _ in _STEPS}
         self.steps: list[tuple[str, str | int]] = [(name, _GONE) for name in self.named if name not in ordered] + [
@@ -319,6 +321,8 @@ class _Cutting:
             return int(bool(self.owed and block.get("category_definitions")))
         if part == _LATER:
             return len(_later_rows(block))
+        if part == _AGREED:
+            return int(bool(_follow_ups_counted(block)))
         if part == _COUNTED:
             return _SHORT if self.owed or _STANCE in self.named else 0
         items = max(len(_items(block, part)), 1)
@@ -450,9 +454,10 @@ class _Cutting:
     def _kept(self, name: str, block: Any, levels: Mapping[str, int], form: int) -> Any:
         """What is left of a field of the packet at these `levels`; None for a block that is gone."""
         if name == "agenda":
+            counted = _follow_ups_counted(block) if levels.get(_AGREED) else None
             if form >= _COUNTS:
-                return _agenda_less(block, _AGENDA_COUNTS)
-            return _agenda_less(block, _AGENDA_DAY, _later_rows(block)[:levels.get(_LATER, 0)])
+                return _agenda_less(block, _AGENDA_COUNTS, counted=counted)
+            return _agenda_less(block, _AGENDA_DAY, _later_rows(block)[:levels.get(_LATER, 0)], counted)
         if name == _PROFILES and name in self.named:
             return self._profiles(block, levels)
         if name not in self.full or levels[name] == self.full[name]:
@@ -668,19 +673,34 @@ def _points_nowhere(action: Mapping[str, Any], trimmed: Mapping[str, Any]) -> bo
 
 def _later_rows(block: Any) -> list[tuple[str, int]]:
     """The places of the agenda's rows beyond the day, in the order in which they come back: that of the block's own parts.
-    A part without rows is one place, and the first follow-up brings the rule on when to raise them."""
+    A part without rows is one place, and the first follow-up brings the rule on when to raise them. Follow-ups that the
+    engine released as a count alone have none here."""
     places: list[tuple[str, int]] = []
+    counted = _follow_ups_counted(block)
     for name, part in block.items() if isinstance(block, Mapping) else ():
-        if name not in _AGENDA_DAY:
+        if name not in _AGENDA_DAY and part != counted:
             rows = part.get("rows") if isinstance(part, Mapping) else part
             places += [(name, index) for index in range(len(rows) if isinstance(rows, list) and rows else 1)]
     return places
 
 
-def _agenda_less(block: Any, kept: Collection[str], later: Sequence[tuple[str, int]] = ()) -> Any:
+def _follow_ups_counted(block: Any) -> dict[str, Any] | None:
+    """The agenda's agreed follow-ups as the engine releases them without a row: how many, and when never to raise them."""
+    part, counts = (block.get(agenda.AGREED_UNDATED), block.get("counts")) if isinstance(block, Mapping) else (None, None)
+    count = counts.get(agenda.AGREED_UNDATED) if isinstance(counts, Mapping) else None
+    if not count or not isinstance(part, Mapping):
+        return None
+    short = {"more": count, "put_off": part.get("put_off"), "move": agenda.MOVE_ALONE}
+    return {name: value for name, value in short.items() if value}
+
+
+def _agenda_less(
+    block: Any, kept: Collection[str], later: Sequence[tuple[str, int]] = (), counted: Mapping[str, Any] | None = None,
+) -> Any:
     """The agenda with only the fields in `kept` and the rows in `later`, or as it is when it has no other. The rows that
-    leave join its count of cut rows, and the agreed follow-ups' count leaves with the rule that it may only travel with."""
-    if not isinstance(block, Mapping) or set(block) <= set(kept) or (later and len(later) == len(_later_rows(block))):
+    leave join its count of cut rows. Agreed follow-ups without a row stay as `counted`, or leave with their count, which
+    may only travel with a rule."""
+    if not isinstance(block, Mapping) or set(block) <= set(kept):
         return block
     short, rows, stay = {}, 0, Counter(name for name, _ in later)
     for name, part in block.items():
@@ -691,11 +711,13 @@ def _agenda_less(block: Any, kept: Collection[str], later: Sequence[tuple[str, i
             short[name] = part[:count] if isinstance(part, list) else _fewer_follow_ups(part, count)
         if name in agenda.PARTS and isinstance(part, list):
             rows += len(part) - len(short.get(name, ()))
+    if counted and agenda.AGREED_UNDATED not in short:
+        short[agenda.AGREED_UNDATED] = counted
     if isinstance(short.get("counts"), Mapping) and agenda.AGREED_UNDATED not in short:
         short["counts"] = {name: count for name, count in short["counts"].items() if name != agenda.AGREED_UNDATED}
     if rows:
         short["cut"] = {"rows": int((block.get("cut") or {}).get("rows") or 0) + rows}
-    return short
+    return block if short == block else short
 
 
 def _fewer_follow_ups(part: Any, count: int) -> Any:
