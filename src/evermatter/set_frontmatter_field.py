@@ -145,7 +145,7 @@ def set_frontmatter_field(
 
     try:
         abs_path, rel_path = resolve_under_vault(
-            vault_root, path, must_exist=True, must_be_file=True
+            vault_root, path, must_exist=True, must_be_file=True, refuse_withheld=True
         )
     except VaultPathError as e:
         raise SetFrontmatterError(code=e.code, reason=e.reason) from e
@@ -446,7 +446,7 @@ def set_pointer_field(
     _require_settable(field, why)
     try:
         abs_path, rel_path = resolve_under_vault(
-            vault_root, path, must_exist=True, must_be_file=True
+            vault_root, path, must_exist=True, must_be_file=True, refuse_withheld=True
         )
     except VaultPathError as e:
         raise SetFrontmatterError(code=e.code, reason=e.reason) from e
@@ -542,7 +542,7 @@ def revert_pointer_field(
     _require_settable(next(iter(fields), ""), why)
     try:
         abs_path, rel_path = resolve_under_vault(
-            vault_root, path, must_exist=True, must_be_file=True
+            vault_root, path, must_exist=True, must_be_file=True, refuse_withheld=True
         )
         text, guard = read_guarded_text(vault_root, abs_path)
     except VaultPathError as e:

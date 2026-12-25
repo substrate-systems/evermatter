@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO
 import yaml
 
 from . import (
+    access,
     capture_dates,
     capture_metadata,
     document_identity,
@@ -493,6 +494,8 @@ def stored_artifact(
     artifact, protected = evidence_artifact(
         vault_root, scope=scope, category=category, filename=filename, raw_protection=raw_protection
     )
+    if access.refuse_if_excluded(vault_root, artifact.relative_to(vault_root).as_posix()):
+        return None
     sidecar = _sidecar_path(artifact, protected=protected)
     digest = hashlib.sha256()
     try:
@@ -537,8 +540,9 @@ def admit_destination(
 
     Every upload door calls this first: `preserve`, the duplicate index, archive
     members and upload-session creation. `target` is the artifact, or with
-    `directory` its folder. A refusal is `WRITE_REFUSED` and says nothing of what
-    the destination holds.
+    `directory` its folder. A refusal is `WRITE_REFUSED`, or `READONLY_PROTECTED`
+    for a place that `_access.yaml` protects, and says nothing of what the
+    destination holds.
 
     `members` is an archive kept as its members. Its blobs are written outside
     the vault's write path, so a capture namespace could not classify them and
@@ -552,6 +556,8 @@ def admit_destination(
         connector_boundary.require_create(root, relative.as_posix(), directory=directory)
     except ValueError:
         _raise("WRITE_REFUSED", [], _UNAVAILABLE)
+    if (protected := access.writable_reason(root, relative.as_posix())) is not None:
+        _raise("READONLY_PROTECTED", [], protected)
     if members and connector_boundary.capture_namespace(root, relative.as_posix()):
         _raise("WRITE_REFUSED", [], _MEMBERS_IN_CAPTURE)
     # The vault's path guard refuses a linked ancestor; archive blobs and the
@@ -623,8 +629,11 @@ def taken_name_refusal(vault_root: Path, artifact_path: Path) -> PreserveError |
     """The `ARTIFACT_EXISTS` refusal of a preservation whose name the vault already holds, or None.
 
     Evidence is append-only, so the caller needs a new filename. `preserve` raises it, and the busy intake
-    asks it at the call (`commands.declared_refusal_before_queueing`).
+    asks it at the call (`commands.declared_refusal_before_queueing`). A place that `_access.yaml` protects answers
+    `READONLY_PROTECTED` whether or not the name is taken.
     """
+    if (protected := access.writable_reason(vault_root, artifact_path.relative_to(vault_root).as_posix())) is not None:
+        return PreserveError("READONLY_PROTECTED", [], protected)
     # A pooled filing has no file at its logical name, which stays taken while its companion binds it.
     try:
         taken = artifact_path.exists() or originals.pooled(vault_root, artifact_path) is not None
