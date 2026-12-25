@@ -217,6 +217,59 @@ def test_a_slow_target_read_leaves_the_kept_row_without_its_key_within_the_bound
                             (keeping.intake_id,)).fetchall() == [("kept", None)]
 
 
+@contextlib.contextmanager
+def _store_held_for(vault: Path, seconds: float):
+    """A peer that holds the intake store's write lock for `seconds`, or until the body ends."""
+    held, done = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with contextlib.closing(sqlite3.connect(write_intake.store_path(vault), timeout=0)) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            held.set()
+            done.wait(seconds)
+            conn.rollback()
+
+    peer = threading.Thread(target=hold, daemon=True)
+    peer.start()
+    try:
+        assert held.wait(10)
+        yield
+    finally:
+        done.set()
+        peer.join(10)
+
+
+def test_a_refused_save_is_kept_although_the_store_was_held_past_the_first_bound(vault: Path, monkeypatch) -> None:
+    """Defect (25 Dec 2026): on a busy machine the 0.2 s bound ran out, and the whole text of a refused note was lost."""
+    assert kept.keep(vault, _owner_attempt(title="First")).intake_id is not None
+    monkeypatch.setattr(kept, "WRITE_BOUND_SECONDS", 0.2)
+    sent = {"title": "Trial", "content": "# Trial\n\nEvery line of it."}
+
+    with _store_held_for(vault, 0.8):
+        keeping = kept.keep(vault, _owner_attempt(**sent))
+
+    assert (keeping.not_kept, keeping.attempts) == (None, 1)
+    view = write_intake.read(vault, ref=write_intake.ref_for(keeping.intake_id))["queued_write"]
+    assert view["arguments"] == sent
+
+
+@pytest.mark.parametrize(
+    "changes", [{"error_code": "MUTATION_BUSY"}, {"told": False}], ids=["a busy answer", "an abandoned request"],
+)
+def test_a_save_that_no_caller_waits_for_or_sends_again_keeps_the_short_bound(vault: Path, monkeypatch, changes) -> None:
+    """A busy answer stays quick, and the store's own request thread never waits for the intake."""
+    assert kept.keep(vault, _owner_attempt(title="First")).intake_id is not None
+    monkeypatch.setattr(kept, "WRITE_BOUND_SECONDS", 0.2)
+
+    with _store_held_for(vault, 30):
+        started = time.monotonic()
+        keeping = kept.keep(vault, replace(_owner_attempt(title="Second"), **changes))
+        took = time.monotonic() - started
+
+    assert keeping.not_kept == "unavailable"
+    assert took < kept.REFUSED_BOUND_SECONDS / 2, took
+
+
 def test_a_kept_write_waits_for_a_held_store_no_longer_than_its_bound(vault: Path, monkeypatch) -> None:
     """Defect: the wait for the write lock began anew after a slow opening, so a kept write took up to twice its bound."""
     assert kept.keep(vault, _owner_attempt(title="First")).intake_id is not None
