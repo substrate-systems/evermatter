@@ -379,8 +379,11 @@ def test_a_stale_review_pass_drops_a_deleted_page_and_names_an_edited_one(
     assert view.changed == {ALPHA}
 
 
-def test_a_page_with_an_id_gets_its_link_proposal(stored, writer):  # noqa: F811
+def test_a_page_with_an_id_gets_its_link_proposal(stored, writer, monkeypatch):  # noqa: F811
     """Such a page needs the resident corpus, which names its id: it waits for the warm-up, and then gets its link."""
+    # The suite turns this cache off; a service runs with it.
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    semantic_contract.reset_corpus_context_cache()
     pages = {
         fx.SOURCE_ONE: fx.source("Field report one"),
         fx.ENTITY: fx.with_id(fx.entity(), fx.ENTITY),
