@@ -6157,7 +6157,9 @@ def _fetch_context(
                     packet["domain_profiles"] = _without_profiles(
                         packet.get("domain_profiles"), _printed_profiles(session_id, started_at),
                     )
-                tail = 0 if start_budget is not None else _client_size(_mcp_activation_context()) + 2 + _HOOK_CONTEXT_EXTRAS_CHARS
+                tail = 0 if start_budget is not None else _client_size(
+                    _mcp_activation_context() + _picture_capture(_prompt(data))
+                ) + 3 + _HOOK_CONTEXT_EXTRAS_CHARS
                 block, complete, stance_complete, map_shown = _format_session_context(
                     packet, render_cap, last_generation, last_stance,
                     client_max_chars=HOOK_CONTEXT_MAX_CHARS - tail
@@ -6629,7 +6631,9 @@ def _prompt_context(data: dict) -> str:
     # gates below drop them — and they are precisely the turns a compiled
     # packet's recent-context block answers. Direct and native activation both
     # include them; the legacy reminder and routing-stub modes stay quiet.
-    referential = mode in {_WORKING_SET_MODE, _MCP_MODE} and _is_referential_prompt(prompt)
+    # A pasted picture is a short prompt too, and the only words of a turn that shows one can be its mark.
+    picture = _picture_capture(prompt) if mode in {_WORKING_SET_MODE, _MCP_MODE} else ""
+    referential = bool(picture) or (mode in {_WORKING_SET_MODE, _MCP_MODE} and _is_referential_prompt(prompt))
 
     length_gate = not referential or (
         mode == _MCP_MODE and "EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS" in os.environ
@@ -6691,7 +6695,7 @@ def _prompt_context(data: dict) -> str:
             # config file; the person's saved `off` binds this prompt, not only the next one.
             return ""
         lane, session, policy_text = "mcp", fetched.session, fetched.policy_text
-        additional_context = "\n".join(filter(None, (_mcp_activation_context(), _picture_capture(prompt))))
+        additional_context = _mcp_activation_context()
         if fetched.block:
             additional_context = fetched.block + "\n\n" + additional_context
     elif mode == _WORKING_SET_MODE:
@@ -6730,6 +6734,8 @@ def _prompt_context(data: dict) -> str:
         # First, before any retrieved material or reminder: the agent reads its authority before its
         # context, and whatever would have followed is unchanged.
         additional_context = f"{policy_text}\n{additional_context}" if additional_context else policy_text
+    if picture:
+        additional_context = f"{additional_context}\n{picture}" if additional_context else picture
     # Stamped after the transport ran: a hook the client kills mid-ladder must
     # not also burn the session's cooldown and the client-wide one. The session
     # stamp moves after every fetch, printed or not, so an unreachable service
