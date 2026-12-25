@@ -2520,8 +2520,9 @@ class StoreServer:
         # When each maintenance tick is next due; between two requests the most overdue one runs.
         self._ticks = {
             "create": 0.0, "import": 0.0, "backfill": 0.0, "views": 0.0, "derived": 0.0,
-            "registry": 0.0, "anchors": 0.0, "scopes": 0.0, "lineage": 0.0,
+            "registry": 0.0, "anchors": 0.0, "scopes": 0.0, "lineage": 0.0, "merge": 0.0,
         }
+        self._merging = None  # the full-text index that the merge tick works on, made at its first tick
         self._scope_retry = None  # when the scope-set pass next tries its unresolved rows, made at its first tick
         self._served_at = 0.0  # when the store thread last finished a request
         self._slice_ended = 0.0  # when the store thread last finished a slice of derivation
@@ -5421,6 +5422,41 @@ class StoreServer:
         # Rows that stayed unresolved wait for their own delay, which may fall due before the next look at the epoch.
         retry = self._scope_retry
         return min(SCOPES_IDLE_SECONDS, retry.wait(time.monotonic())) if retry.due else SCOPES_IDLE_SECONDS
+
+    def _merge_tick(self):
+        """Merge a full-text index that holds many old entries, one short step per tick.
+
+        The job is ``vault_store.text_merge``. It waits for every other derivation, because each derived page adds
+        entries, and it rests after each step. A plain read decides first, so a tick with nothing to do opens no writer.
+        """
+        from ..governance import policy, principal
+        from ..vault_store import derivation, rederive, text_merge
+        from ..vault_store import mode as store_mode
+        from .preview import preview_store
+
+        if self.runtime is None or self._idle_released():
+            return text_merge.LOOK_SECONDS
+        if self._merging is None:
+            self._merging = text_merge.Merging()
+        try:
+            if not store_mode.store_mode_for_reads(self.root):
+                return text_merge.LOOK_SECONDS
+            with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
+                if derivation.due(reader):
+                    return DERIVED_RETRY_SECONDS
+                if not self._merging.look(reader, time.monotonic()):
+                    return text_merge.LOOK_SECONDS
+            began = time.monotonic()
+            # Index segments only, so the step holds no vault boundary, as a drain does.
+            with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
+                  state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot(),
+                  derivation.scope(self.root)):
+                outcome = text_merge.step(writer, self._merging)
+        except Exception:  # noqa: BLE001 - an index that is not merged still answers, and a later tick retries
+            logger.warning("a full-text index of the vault store could not be merged; retrying later", exc_info=True)
+            self._merging = None
+            return text_merge.LOOK_SECONDS
+        return (time.monotonic() - began) * text_merge.REST_SHARE if outcome == rederive.ADVANCED else 0.0
 
     def _lineage_tick(self):
         """Derive the sensitivity lineage that commits left owed: page debt, Records rows and rechecks.
