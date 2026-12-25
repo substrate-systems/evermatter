@@ -1502,6 +1502,20 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture
+def libheif(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
+    """Sets the version that the loaded libheif answers; until then it gives its real answer.
+
+    Only the answer is replaced: the real library decodes the sample.
+    """
+    pillow_heif = pytest.importorskip("pillow_heif")
+
+    def answer(version: str) -> None:
+        monkeypatch.setattr(pillow_heif, "libheif_version", lambda: version)
+
+    return answer
+
+
+@pytest.fixture
 def duplicate_index(vault: Path) -> Path:
     """The fixture vault with its duplicate index built, as the background repair leaves a live vault.
 

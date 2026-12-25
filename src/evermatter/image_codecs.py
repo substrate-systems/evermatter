@@ -5,6 +5,7 @@ from __future__ import annotations
 import platform
 import struct
 import sys
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
@@ -12,30 +13,73 @@ from typing import BinaryIO
 # TIFF tags the DNG and EXIF specifications fix.
 _DNG_VERSION = 50706
 _DATE_TIME = 0x0132
-# The formats that libheif decodes, by file extension.
+# The suffixes that stand for HEIF when the bytes cannot be read here.
 _HEIF_EXTS = frozenset({".heic", ".heif"})
-#: The oldest libheif that a Cloud cell decodes with. When this fires wrongly, a cell keeps iPhone
-#: photos unread and unshown; the files stay downloadable, and a newer decoder ends the wait.
-_CLOUD_MIN_LIBHEIF = (1, 23, 7)
+#: The brands that AVIF files lead with as well.
+_GENERIC_BRANDS = (b"mif1", b"msf1")
+#: The first letters of the brands that the HEIF specification fixes: its HEVC brands, and its two generic ones.
+_HEIF_BRANDS = (b"hei", b"hev", *_GENERIC_BRANDS)
+#: Enough of a file to hold its `ftyp` box, which lists the brands that the file is compatible with.
+_FTYP_BYTES = 256
+#: Needs libheif 1.23.7 or newer.
+_MIN_LIBHEIF = (1, 23, 7)
 
 
-def withheld_decoder(suffix: str) -> str | None:
-    """Why this server does not decode files with this suffix, or None when it does."""
-    if suffix.lower() not in _HEIF_EXTS:
-        return None
+class DecoderWithheld(ImportError):
+    """The loaded libheif is too old for the picture, which stays unread until a newer one is loaded."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "this version of Evermatter cannot read photos of this type yet "
+            f"(needs libheif {'.'.join(map(str, _MIN_LIBHEIF))} or newer)"
+        )
+
+
+def heif_decoder_current() -> bool:
+    """Whether the libheif loaded in this process is new enough to decode with; reads its version only.
+
+    An installed one that does not load is not. Raises ImportError when none is installed and the person
+    who runs the server can install it, which on Cloud nobody can.
+    """
     from . import cloud_cell
 
-    if not (cloud_cell.cloud_mode_enabled() or cloud_cell.hosted_mode_enabled()):
-        return None
     try:
-        import pi_heif
+        import pillow_heif
 
-        version = tuple(int(part) for part in pi_heif.libheif_version().split("."))
-    except (ImportError, ValueError):
-        version = ()
-    if version >= _CLOUD_MIN_LIBHEIF:
-        return None
-    return "this version of Evermatter Cloud does not open HEIC photos"
+        return tuple(int(part) for part in pillow_heif.libheif_version().split(".")) >= _MIN_LIBHEIF
+    except ImportError as error:
+        absent = error.name in ("pillow_heif", "PIL")
+        if absent and not (cloud_cell.cloud_mode_enabled() or cloud_cell.hosted_mode_enabled()):
+            raise
+        return False
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
+def decodes_heif() -> bool:
+    """Whether this process decodes HEIF pictures now; False also when no codec is installed."""
+    try:
+        return heif_decoder_current()
+    except ImportError:
+        return False
+
+
+def withheld_decoder(source: Path | BinaryIO, suffix: str | None = None) -> bool:
+    """Whether `source` is a HEIF picture that this process does not decode, because its libheif is too old.
+
+    False when the codec is a missing extra (`heif_decoder_current` raises): `open_image` names that one.
+    The bytes decide, whatever the file is called; the suffix decides only for a file whose bytes are
+    not on the volume.
+    """
+    try:
+        if heif_decoder_current():
+            return False
+    except ImportError:
+        return False
+    try:
+        return _is_heif(source)
+    except OSError:
+        return (suffix if suffix is not None else Path(source).suffix).lower() in _HEIF_EXTS
 
 
 def open_image(path: Path | BinaryIO, *, suffix: str | None = None, max_pixels: int | None = None):
@@ -45,39 +89,47 @@ def open_image(path: Path | BinaryIO, *, suffix: str | None = None, max_pixels: 
     `max_pixels` refuses a camera raw larger than that before it is demosaiced; without it,
     Pillow's own decompression-bomb limit applies, as it does to every other format.
     """
-    extension = (suffix if suffix is not None else Path(path).suffix).lower()
-    if (withheld := withheld_decoder(extension)) is not None:
-        raise ImportError(withheld)
+    # The bytes name HEIF, not the suffix: phones and exports save HEIC pictures as .jpg, and JPEG pictures as .heic.
+    heif = _is_heif(path)
+    if heif:
+        try:
+            current = heif_decoder_current()
+        except ImportError as error:
+            raise ImportError("HEIC decoding requires pillow-heif; install evermatter[image-codecs]") from error
+        if not current:
+            raise DecoderWithheld
     try:
         from PIL import Image
     except ImportError as error:
         raise ImportError("Image decoding requires Pillow; install evermatter[image-codecs]") from error
     from .media_types import RAW_EXTS
 
+    extension = (suffix if suffix is not None else Path(path).suffix).lower()
     # LibRaw chooses its parser from the bytes, and also decodes headerless sensor dumps by their
     # length, so only a DNG, which a TIFF directory declares, may reach it. A phone or photo export
     # often saves its JPEG rendering under a raw extension: those bytes take the decoders below.
     if extension in RAW_EXTS and _is_dng(path):
         return _open_raw(path, max_pixels)
     # Pillow reads the registry's other formats without an extra codec.
-    if extension in _HEIF_EXTS:
-        try:
-            from pi_heif import register_heif_opener
-        except ImportError as error:
-            raise ImportError("HEIC decoding requires pi-heif; install evermatter[image-codecs]") from error
-        register_heif_opener(decode_threads=1)
+    if heif:
+        from pillow_heif import register_heif_opener
+
+        register_heif_opener(decode_threads=1, thumbnails=False)
     # Pillow chooses a decoder by sniffing content, and some (EPS) run external programs. Only
     # the decoders of the registry's image extensions may run, whatever the file claims to be.
-    return Image.open(path, formats=_image_formats())
+    return Image.open(path, formats=_image_formats(heif=heif))
 
 
-def _image_formats() -> list[str]:
+def _image_formats(*, heif: bool) -> list[str]:
+    """The Pillow formats of the registry's image extensions; HEIF only for a picture that passed the version check."""
     from PIL import Image
 
     from .media_types import IMAGE_EXTS
 
     registered = Image.registered_extensions()
-    return sorted({registered[ext] for ext in IMAGE_EXTS if ext in registered})
+    return sorted({
+        registered[ext] for ext in IMAGE_EXTS if ext in registered and (heif or registered[ext] != "HEIF")
+    })
 
 
 def _open_raw(path: Path | BinaryIO, max_pixels: int | None):
@@ -161,6 +213,21 @@ def read_raw_facts(path: Path) -> tuple[datetime | None, int, int] | None:
         return (taken if taken is not None and taken.timestamp() > 0 else None), sizes.width, sizes.height
 
 
+def _is_heif(path: Path | BinaryIO) -> bool:
+    """Whether the bytes are a HEIF picture that is not AVIF, which Pillow reads with its own library."""
+
+    def declares_heif(stream: BinaryIO) -> bool:
+        head = stream.read(_FTYP_BYTES)
+        if head[4:8] != b"ftyp" or not head[8:12].startswith(_HEIF_BRANDS):
+            return False
+        if head[8:12] not in _GENERIC_BRANDS:
+            return True
+        brands = head[16:int.from_bytes(head[:4])]
+        return not any(brands[at:at + 4] in (b"avif", b"avis") for at in range(0, len(brands), 4))
+
+    return _peek(path, declares_heif)
+
+
 def _is_dng(path: Path | BinaryIO) -> bool:
     """Whether the bytes are a TIFF whose first directory declares a DNG version."""
     from PIL.TiffImagePlugin import ImageFileDirectory_v2
@@ -174,11 +241,17 @@ def _is_dng(path: Path | BinaryIO) -> bool:
             return False
         return _DNG_VERSION in directory
 
+    return _peek(path, declares_dng)
+
+
+def _peek(path: Path | BinaryIO, declares: Callable[[BinaryIO], bool]) -> bool:
+    """Ask `declares` about the bytes; an open stream keeps its position."""
     if hasattr(path, "read"):
         start = path.tell()
         try:
-            return declares_dng(path)
+            path.seek(0)
+            return declares(path)
         finally:
             path.seek(start)
     with open(path, "rb") as stream:
-        return declares_dng(stream)
+        return declares(stream)

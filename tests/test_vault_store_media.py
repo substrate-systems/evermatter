@@ -884,6 +884,43 @@ def test_a_media_result_that_lands_while_the_store_is_busy_commits_on_the_store_
     assert threads and set(threads) == {store_thread.ident}
 
 
+@pytest.mark.frame_codecs
+def test_a_heic_photo_waits_in_the_store_and_is_read_with_a_newer_library(stored, store_thread, monkeypatch, libheif):
+    """Failure caught: a photo that waits for a newer libheif has no waiting page in store mode, or never returns."""
+    from pathlib import Path
+
+    from evermatter.ocr_models import OcrReading
+
+    photo = PICTURE.replace(".png", ".heic")
+    original = (Path(__file__).parent / "fixtures" / "media-samples" / "ocr-eng.heic").read_bytes()
+    monkeypatch.setattr(extract, "_ocr_png", lambda *_args, **_kwargs: OcrReading("Words in the photo.", ()))
+    monkeypatch.setattr(media_worker.media_engines, "stage_available", lambda _kind: True)
+    libheif("1.23.6")
+    (stored / photo).write_bytes(original)
+    importer.Importer(stored, run=store_thread.run).import_paths([photo])
+    jobs = media_jobs.MediaJobStore(stored)
+    worker = media_worker.MediaWorker(stored, execution_mode="process")
+
+    def read_once():
+        job = jobs.claim_next()
+        assert job is not None and job.binary_path == stored / photo
+        worker._process(job)
+        worker._drain_parent_results()
+
+    read_once()
+    page = stored_sidecar(stored, photo)
+    assert b"processing_state: pending" in page and b"the photo is saved" in page
+    worker._converge_engines(jobs.engine_waits())
+    assert jobs.claim_next() is None
+
+    libheif("1.23.7")
+    worker._converge_engines(jobs.engine_waits())
+    read_once()
+    page = stored_sidecar(stored, photo)
+    assert b"processing_state: completed" in page and b"Words in the photo." in page
+    assert (stored / photo).read_bytes() == original
+
+
 def test_a_picture_read_before_its_offload_commits_still_gets_its_text(
     stored, selected_store, store_thread, monkeypatch
 ):
