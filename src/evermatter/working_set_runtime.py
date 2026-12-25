@@ -186,6 +186,8 @@ def activation_released_corpus_tasks() -> bool:
 _DEFERRED_BUILDS: ContextVar[dict[Path, tuple[str, bool, float, bool]] | None] = ContextVar(
     "activation_deferred_index_builds", default=None
 )
+#: The vaults whose catalogue fold follows the index build that the same request holds back (`fold_after_held_index`).
+_DEFERRED_FOLDS: ContextVar[set[Path] | None] = ContextVar("activation_deferred_catalogue_folds", default=None)
 
 
 #: The vectors this activation encoded, by the text each one encodes, held by `turn_vector_scope` so a later stage
@@ -238,31 +240,56 @@ def _defer_lexical_repair(vault_root: Path) -> None:
     lexstore.request_lag_repair(vault_root)
 
 
+def fold_after_held_index(vault_root: Path) -> bool:
+    """Ask for the catalogue fold right after the index build that this request holds back; False when it holds none.
+
+    For a request that needs both and has nothing to serve meanwhile. A fold that started before that build would
+    mirror the older index, and the fold that then follows the build would wait out its job's gap.
+    """
+    root = Path(vault_root).absolute()
+    folds = _DEFERRED_FOLDS.get()
+    if folds is None or root not in (_DEFERRED_BUILDS.get() or {}):
+        return False
+    folds.add(root)
+    return True
+
+
 @contextmanager
 def defer_index_refreshes() -> Iterator[None]:
     """Dispatch this activation's refreshes after its live evidence guards.
 
     A request must not invalidate its own catalogue evidence. Independent
     publishers still meet the unchanged token guards; no worker waits here.
-    The lexical catalogue's lag-only repair is such a refresh.
+    The lexical catalogue's lag-only repair is such a refresh. A catalogue fold
+    that follows the index (`fold_after_held_index`) is dispatched after it.
     """
     if _DEFERRED_BUILDS.get() is not None:
         yield
         return
     pending: dict[Path, tuple[str, bool, float, bool]] = {}
     repairs: set[Path] = set()
+    folds: set[Path] = set()
+    fold_token = _DEFERRED_FOLDS.set(folds)
     token = _DEFERRED_BUILDS.set(pending)
     repair_token = _DEFERRED_LEXICAL_REPAIRS.set(repairs)
     try:
         yield
     finally:
         _DEFERRED_BUILDS.reset(token)
+        _DEFERRED_FOLDS.reset(fold_token)
         _DEFERRED_LEXICAL_REPAIRS.reset(repair_token)
         for root, (stamp, cold, at, live) in pending.items():
             try:
                 _schedule_build(root, freshness_stamp=stamp, cold=cold, triggered_at=at, live=live)
             except Exception:  # noqa: BLE001 - optional dispatch cannot replace the earned result
                 log.warning("deferred activation refresh could not start", exc_info=True)
+        for root in folds:
+            from . import context_catalogue
+
+            try:
+                context_catalogue.follow_index_build(root, cold=True)
+            except Exception:  # noqa: BLE001 - optional dispatch cannot replace the earned result
+                log.warning("deferred catalogue fold could not start", exc_info=True)
         if repairs:
             from . import lexstore
 

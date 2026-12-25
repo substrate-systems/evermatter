@@ -2129,7 +2129,8 @@ def ensure_unlisted(
 
     `abstains_on_lag` says the reader answers warming while the catalogue is
     behind by unlisted work, so a background build scheduled for that lag
-    starts without waiting out its gap.
+    starts without waiting out its gap. When its request holds back the index
+    build that it needs too, the fold follows that build.
     """
     if fold not in FOLD_MODES:
         raise ValueError(f"unknown fold mode: {fold!r}")
@@ -2169,6 +2170,8 @@ def ensure_unlisted(
         with _inline_lock(root.absolute()):
             result = catalogue.update(freshness_stamp=freshness_stamp or None, fill_tags=True)
         return READY, catalogue, index_stale or bool(result.get("unavailable"))
+    if index_stale and abstains_on_lag and working_set_runtime.fold_after_held_index(root):
+        return READY, catalogue, True  # its reader needs that index build too, and a fold before it would not mirror it
     unlisted = _advance(root, catalogue, index, freshness_stamp, fold, cold=abstains_on_lag)
     return READY, catalogue, unlisted or index_stale
 
@@ -2411,9 +2414,11 @@ def _schedule(root: Path, freshness_stamp: str, reason: str | None, *, cold: boo
     )
 
 
-def follow_index_build(root: Path) -> None:
+def follow_index_build(root: Path, *, cold: bool = False) -> None:
     """Fold the catalogue to the activation index build that just landed, as the catalogue's own job in the slot.
 
+    `cold` asks for it without its gap, for a request that waits for both; of the builds that are ready the slot runs
+    the index first (`working_set_runtime._schedule_build`).
     The fold reads the key the index records when it runs, since a later build may have recorded a newer one.
     A catalogue that has no sidecar yet is left to the first request that reads it.
     """
@@ -2430,7 +2435,7 @@ def follow_index_build(root: Path) -> None:
         if catalogue is not None:
             catalogue.close()
 
-    working_set_runtime._schedule_build(root, job=fold, label="context catalogue")
+    working_set_runtime._schedule_build(root, job=fold, label="context catalogue", cold=cold)
 
 
 def _fold_all(root: Path, freshness_stamp: str, reason: str) -> dict[str, Any]:
