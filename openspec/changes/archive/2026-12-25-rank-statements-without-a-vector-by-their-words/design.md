@@ -8,12 +8,14 @@ The word rank is the only evidence on this statement, so it stands in for the mi
 
 The alternatives were worse. A fixed middle rank ignores the words. Leaving the lane off costs every other statement its meaning. Making the vector during the search would let a read wait for indexing work.
 
-## 2. Everyday words lend no rank
+## 2. Each word match lends its rank, also a common word
 
-With the first rule alone, a statement that shares only "the" with the query gets two contributions for it, and stands before the statement that answers in other words. A shared everyday word says nothing about meaning.
+A statement that shares only "the" with the query takes its word rank too, so it can stand above the statement that answers in other words. An exception for words that more than half of the statements hold would prevent that. It was tried and removed, because it brings the first fault back.
 
-A word is everyday when more than half of the statements that the filter admits hold it. That is the point where word ranking gives a word a weight below zero, so the rule reuses the test that ranking already has. It needs no word list for any language. In a category about cranes, "crane" is an everyday word too.
+In a category about cranes, "crane" is on most statements. With the exception, a new statement that shares only "crane" with the query gets one contribution, and each older one gets two. The new statement then comes last and leaves the results at the limit. The number of statements that hold a word does not tell the topic of a category from an article.
 
-The fallback is for a query in which every word is everyday. Then no better evidence exists, so each match lends its rank. A query word that no statement holds is not everyday: it shows that the query asks for more than the shared words, so the fallback does not apply.
+The two errors do not cost the same. A rank that is lent wrongly puts the answer lower until the vector exists. A rank that is withheld wrongly hides a statement that was just saved.
 
-The cost is small. In hybrid mode an everyday match keeps its contribution from the word lane. In vector mode it follows the statements that have a vector.
+The accepted cost grows with the number of new statements. When many of them share a common word with the query, a hybrid search can return them all before the answer.
+
+A word that most statements hold ranks them by little more than their length. So a new statement that shares only that word, and is longer than the others, can still leave the results at the limit until its vector exists. A search by words alone gives it the same place.

@@ -16,7 +16,7 @@ import logging
 import os
 import threading
 import time
-from collections import ChainMap, Counter, OrderedDict
+from collections import ChainMap, OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from concurrent.futures import Future
@@ -4107,40 +4107,21 @@ def _python_unit_scores(
     }
 
 
-def _query_words_held(
+def _unit_text_match_refs(
     records: dict[str, tuple[ParsedPage | _UnitCandidate, Any, int]],
     query: str,
-) -> dict[str, set[str]]:
-    """The stemmed query words that each statement holds, for those that hold any: the OR membership that
-    both lexical rungs share.
-    """
+) -> set[str]:
+    """Exact OR/stemming membership shared with both lexical rungs."""
     from . import bm25
 
     wanted = set(bm25.tokenize(query, query=True))
     if not wanted:
-        return {}
-    held = {
-        unit_ref: wanted.intersection(bm25.tokenize(unit.content))
+        return set()
+    return {
+        unit_ref
         for unit_ref, (_page, unit, _source_order) in records.items()
+        if wanted.intersection(bm25.tokenize(unit.content))
     }
-    return {unit_ref: words for unit_ref, words in held.items() if words}
-
-
-def _matched_by_more_than_everyday_words(
-    held: dict[str, set[str]], query: str, statements: int,
-) -> set[str]:
-    """The statements of `held` that hold a query word which is not on more than half of `statements`.
-
-    From that share on, the word ranking itself floors the weight of a word (`bm25.idf_term` below zero). A
-    query of such words alone has nothing better to go by, so each of its matches stays.
-    """
-    from . import bm25
-
-    counts = Counter(itertools.chain.from_iterable(held.values()))
-    everyday = {word for word, count in counts.items() if bm25.idf_term(statements, count) < 0}
-    if everyday.issuperset(bm25.tokenize(query, query=True)):
-        return set(held)
-    return {unit_ref for unit_ref, words in held.items() if words - everyday}
 
 
 def _unit_rank_score(
@@ -5019,11 +5000,9 @@ def _find_semantic_units(
             repair=_bounded_lexical_repair_allowed(snapshot.for_scope(scope)),
             _validate_current=False,
         )
-    words_held: dict[str, set[str]] = {}
     if indexed is None:
         scores = _python_unit_scores(records, query)
     else:
-        words_held = _query_words_held(records, query)
         indexed_scores = {
             hit.unit_ref: hit.lexical_score
             for hit in indexed
@@ -5036,7 +5015,7 @@ def _find_semantic_units(
         # rung rather than returning a false negative.
         scores = (
             indexed_scores
-            if indexed_scores.keys() == words_held.keys()
+            if set(indexed_scores) == _unit_text_match_refs(records, query)
             else _python_unit_scores(records, query)
         )
 
@@ -5086,11 +5065,8 @@ def _find_semantic_units(
     vector_rank = {unit_ref: rank for rank, unit_ref in enumerate(vector_ranking, 1)}
     raw_fused_score_by_ref: dict[str, float] = {}
     # A missing measurement is not a zero: a statement without a vector takes the rank of its words for the
-    # vector lane too. A match on everyday words alone says nothing about its meaning, so it takes none.
-    borrowed: dict[str, int] = {}
-    if unscored and vector_ranking:
-        telling = unscored & _matched_by_more_than_everyday_words(words_held, query, len(records))
-        borrowed = {ref: rank for ref, rank in lexical_rank.items() if ref in telling}
+    # vector lane too. A common word counts as well: it can be the topic that all these statements share.
+    borrowed = {ref: rank for ref, rank in lexical_rank.items() if ref in unscored}
     # Each statement's place and word place where the two orders are merged without a common score.
     place_by_ref: dict[str, tuple[int, int]] = {}
 
@@ -5098,16 +5074,13 @@ def _find_semantic_units(
         final_ranking = _preferred_ranking(scores)
     elif mode == "vector" or not lexical_ranking:
         final_ranking = _preferred_ranking(vector_scores)
-        if unscored:
-            # On one place the better word match goes first; everyday matches follow every scored statement.
-            after = len(records)
+        if borrowed:
+            # On one place the better word match goes first.
             word_place = {ref: place for place, ref in enumerate(_preferred_ranking(scores), 1)}
             place_by_ref = {
-                ref: (place, word_place.get(ref, after + 1)) for place, ref in enumerate(final_ranking, 1)
+                ref: (place, word_place.get(ref, len(records) + 1)) for place, ref in enumerate(final_ranking, 1)
             }
-            for ref in unscored & word_place.keys():
-                place = word_place[ref]
-                place_by_ref[ref] = (place if ref in borrowed else after + place, place)
+            place_by_ref.update((ref, (word_place[ref], word_place[ref])) for ref in borrowed)
             final_ranking = sorted(place_by_ref, key=place_by_ref.__getitem__)
     else:
         from . import fusion

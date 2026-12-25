@@ -292,7 +292,7 @@ def test_a_warm_edit_and_deletion_preserve_ranked_units_and_missing_coverage(
     assert gaps == cold_gaps == [states[1].path]
     assert revised.path in {hit.parent_path for hit in warm}
     assert states[-1].path not in {hit.parent_path for hit in warm}
-    assert [hit[:-1] for hit in warm] == [hit[:-1] for hit in cold]
+    assert [hit._replace(cosine=0.0) for hit in warm] == [hit._replace(cosine=0.0) for hit in cold]
     assert [hit.cosine for hit in warm] == pytest.approx([hit.cosine for hit in cold], abs=1e-5)
 
 

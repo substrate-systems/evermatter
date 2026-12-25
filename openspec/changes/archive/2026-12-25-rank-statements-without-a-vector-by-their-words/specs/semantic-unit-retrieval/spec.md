@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A Statement Without A Vector Takes The Rank Of Its Words
-A filter is exact when the index names every statement that it admits, as for a category or a kind. In a statement search with an exact filter, a matched statement without a current vector SHALL take its word rank for the vector lane too. Hybrid mode SHALL add that rank's contribution to the fused score. Vector mode SHALL merge the two orders by place, the better word match first on the same place. The other statements SHALL keep their vector ranks.
+A filter is exact when the index names every statement that it admits, as for a category or a kind. In a statement search with an exact filter, each statement without a current vector that matches by any word SHALL take its word rank for the vector lane too. Hybrid mode SHALL add that rank's contribution to the fused score. Vector mode SHALL merge the two orders by place, the better word match first on the same place. The other statements SHALL keep their vector ranks.
 
 #### Scenario: One missing vector leaves the search by meaning on
 - **WHEN** a category holds two statements with vectors and one without, and the query shares a word only with the last one
@@ -9,19 +9,16 @@ A filter is exact when the index names every statement that it admits, as for a 
 - **AND** no lane is reported as failed
 
 #### Scenario: Statements with both ranks do not push out the answer
-- **WHEN** many statements with vectors share at most everyday words with the query, and the one that holds its other words has no vector yet
+- **WHEN** many statements with vectors share at most a common word with the query, and the one that holds its other words has no vector yet
 - **THEN** that statement comes first, the best statement with a vector follows, and the result fills the limit
 
-### Requirement: Everyday Words Lend No Rank
-A query word is everyday when more than half of the statements that the exact filter admits hold it. A word match SHALL lend its rank to the vector lane only when the statement holds a query word that is not everyday, or when every query word is everyday. A match on everyday words alone SHALL keep its contribution from the word lane in hybrid mode, and SHALL follow every statement with a vector in vector mode. The rule SHALL use no word list.
+#### Scenario: A new statement that shares only the topic stays in the results
+- **WHEN** a category on one topic holds more statements than the limit, and the query names the topic and one word that no statement holds
+- **THEN** hybrid and vector mode return the short new statement on that topic, which has no vector yet
 
-#### Scenario: An everyday word does not put a statement before the answer
-- **WHEN** a statement without a vector shares only "the" with the query, most statements hold "the", and another statement answers in other words
-- **THEN** hybrid and vector mode return the statement that answers first
-
-#### Scenario: A query of everyday words alone still ranks its matches
-- **WHEN** every statement holds the only word of a hybrid query, and one of them has no vector
-- **THEN** that statement keeps the place that its words give it
+#### Scenario: A common word does not push the answer out
+- **WHEN** one statement without a vector shares only "the" with the query, and another statement answers in other words
+- **THEN** the one without a vector may come first, and hybrid and vector mode still return the answer in the first two places
 
 ### Requirement: An Unchanged Statement Keeps Its Vector
 In a search with an exact filter, a vector from an older image of a page SHALL still rank its statement while the authored state of that statement and the parser version are the same. An edited or added statement SHALL count as without a vector. A reader that cannot compare the two states SHALL count every statement of that page so. When no usable vector remains, the vector lane SHALL be reported as failed. A search without an exact filter SHALL refuse every vector from an older image.
