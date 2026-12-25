@@ -727,7 +727,7 @@ fn relation_bullet(line: &str, canonical: bool) -> Option<(&str, bool, &str)> {
     Some((kind, colon, strip(target.split('|').next().unwrap_or(target))))
 }
 
-fn note_relations(lines: &[Line], found: &mut Units) {
+pub(crate) fn note_relations(lines: &[Line], found: &mut Units) {
     let mut in_fence = false;
     let mut section: Option<usize> = None;
     for (at, line) in lines.iter().enumerate() {

@@ -38,7 +38,7 @@ from test_read_page_parity import (  # noqa: E402
     store_vault,
 )
 from test_recall_parity import indexed  # noqa: E402
-from test_review_parity import held_at  # noqa: E402
+from test_review_parity import held_at, passed  # noqa: E402
 from test_search_parity import serving, settled  # noqa: E402
 
 from evermatter import (  # noqa: E402
@@ -135,6 +135,7 @@ class Side:
             if served.status == "served" and json.dumps(served.reply, ensure_ascii=False) == oracle:
                 self.told["served"] += 1
                 self.records = {record["path"]: record["revision"] for record in served.records}
+                assert not passed({"mode": "audit", **args}, served), (args, oracle[:2000])
                 return json.loads(oracle)
             if served.status != "served" and served.reason in refusals:
                 self.told[served.reason] += 1

@@ -10,7 +10,8 @@ use crate::fold;
 use crate::json::J;
 use crate::protocol::Reason;
 use crate::read;
-use crate::search::{self, units};
+use crate::search;
+use crate::search::units::{self, Unit};
 
 use super::super::corpus::{Corpus, Page};
 use super::super::finding::{Finding, Outcome};
@@ -74,7 +75,7 @@ struct Section {
 
 /// A relation in the rows of a unit.
 #[derive(Deserialize)]
-struct Named {
+pub(super) struct Named {
     target: String,
     raw: String,
     line: i64,
@@ -83,13 +84,14 @@ struct Named {
 
 /// A relation in a list of the page.
 #[derive(Deserialize)]
-struct Note {
-    kind: String,
+pub(super) struct Note {
+    pub kind: String,
     raw_kind: Option<String>,
     target: Option<String>,
     raw: String,
     line: i64,
-    canonical: bool,
+    /// Whether it stands in the section of the relations.
+    pub canonical: bool,
     has_colon: bool,
 }
 
@@ -174,8 +176,18 @@ pub fn check(corpus: &Corpus, config: &Config) -> Result<Outcome, Reason> {
     Ok(Outcome::from(findings))
 }
 
-/// The relations of a page in Python's order (`memory_schema._scan_relation_observations`).
-fn observed(corpus: &Corpus, config: &Config, search: &search::State, page: &Page) -> Result<Vec<Observed>, Reason> {
+/// The relations that a page writes, as its parser stored them (`semantic_units.parse_semantic_units`).
+#[derive(Default)]
+pub(super) struct Written {
+    /// Each unit of the page with the relations in its rows.
+    pub units: Vec<(Unit, Vec<Named>)>,
+    pub notes: Vec<Note>,
+}
+
+/// `known` says of a kind whether the registry has it, as a key or as another spelling.
+pub(super) fn written(
+    corpus: &Corpus, search: &search::State, page: &Page, known: impl Fn(&str) -> bool,
+) -> Result<Written, Reason> {
     let stored: Option<String> = corpus
         .reader
         .conn
@@ -190,18 +202,35 @@ fn observed(corpus: &Corpus, config: &Config, search: &search::State, page: &Pag
     let Some((read, text)) = read else {
         // A relation names a page in brackets, or stands in a row with that name.
         let folded = fold::label_key(&page.body).ok_or(Reason::PageUnported)?;
-        return if page.body.contains("[[") || folded.contains("relation") { Err(Reason::PageUnported) } else { Ok(Vec::new()) };
+        let none = !page.body.contains("[[") && !folded.contains("relation");
+        return if none { Ok(Written::default()) } else { Err(Reason::PageUnported) };
     };
     let Stored { structure } = serde_json::from_str(text).map_err(|_| Reason::PageUnported)?;
     let mut sections: HashMap<String, Vec<Named>> =
         structure.rich.into_iter().map(|section| (section.key, section.relations)).collect();
+    let units = read.units.into_iter().map(|unit| {
+        let mut rows = sections.remove(&unit.key).unwrap_or_default();
+        rows.retain(|relation| relation.has_colon && !relation.target.is_empty());
+        (unit, rows)
+    });
+    let units = units.collect();
+    let mut notes = structure.notes;
+    // `markdown_relations.interpret_markdown_relations`.
+    notes.retain(|note| {
+        let formed = note.raw_kind.as_ref().is_some_and(|raw| !note.canonical || *raw == note.kind);
+        let kept = known(&note.kind) || note.canonical || note.has_colon;
+        formed && kept && note.target.as_ref().is_some_and(|target| !target.is_empty())
+    });
+    Ok(Written { units, notes })
+}
+
+/// The relations of a page in Python's order (`memory_schema._scan_relation_observations`).
+fn observed(corpus: &Corpus, config: &Config, search: &search::State, page: &Page) -> Result<Vec<Observed>, Reason> {
+    let written = written(corpus, search, page, |kind| config.labels.contains(kind))?;
     let mut found = Vec::new();
-    for unit in &read.units {
+    for (unit, relations) in written.units {
         let Some(kind) = &unit.kind else { continue };
-        for relation in sections.remove(&unit.key).unwrap_or_default() {
-            if !relation.has_colon || relation.target.is_empty() {
-                continue;
-            }
+        for relation in relations {
             let raw = relation.raw.split(':').next().unwrap_or_default();
             found.push(Observed {
                 anchor: unit.anchor.clone().unwrap_or_else(|| format!("line-{}", relation.line)),
@@ -210,17 +239,10 @@ fn observed(corpus: &Corpus, config: &Config, search: &search::State, page: &Pag
             });
         }
     }
-    for note in structure.notes {
-        // `markdown_relations.interpret_markdown_relations`.
-        let formed = note.raw_kind.as_ref().is_some_and(|raw| !note.canonical || *raw == note.kind);
-        let kept = config.labels.contains(&note.kind) || note.canonical || note.has_colon;
-        if formed && kept && note.target.is_some_and(|target| !target.is_empty()) {
-            found.push(Observed {
-                anchor: format!("line-{}", note.line),
-                raw: authored(&note.raw).unwrap_or(&note.kind).to_owned(),
-                source: config.page.clone(),
-            });
-        }
-    }
+    found.extend(written.notes.into_iter().map(|note| Observed {
+        anchor: format!("line-{}", note.line),
+        raw: authored(&note.raw).unwrap_or(&note.kind).to_owned(),
+        source: config.page.clone(),
+    }));
     Ok(found)
 }

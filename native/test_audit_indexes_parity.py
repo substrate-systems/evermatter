@@ -64,6 +64,7 @@ from evermatter import (  # noqa: E402
     read_engine_audit_links_state,
     read_engine_audit_outcomes_state,
     read_engine_audit_pages_state,
+    read_engine_audit_recurring_state,
     read_engine_audit_state,
     read_engine_client,
     vault_skills,
@@ -85,6 +86,8 @@ for _name, _held in vars(conftest).items():
 class Audited(Side):
     """One vault with the engine open on it, and the two answers to an audit."""
 
+    mode = "audit"
+
     def python(self, args: dict) -> str:
         return json.dumps(commands.op_audit(self.root, **args), ensure_ascii=False)
 
@@ -95,9 +98,7 @@ class Audited(Side):
         state = frame["state"]["audit"] = read_engine_audit_state.audit_frame_state(self.root, named)
         # The derived files that the state names are granted with the store's own.
         folder = Path(frame["store"]["root"])
-        indexes = state.get("indexes", {})
-        census = indexes.get("isolation", {})
-        for name in {*indexes.get("files", {}).values(), *(census.get(key) for key in ("vectors", "claims", "deferred", "images") if census)}:
+        for name in read_engine_audit_state.granted_files(state):
             if (folder / name).is_file():
                 frame["store"]["files"][name] = read_engine_client.file_identity(folder / name)
         return frame
@@ -165,12 +166,13 @@ def test_each_category_has_one_stage_in_the_order_of_python_and_the_state_of_its
     groups = (
         read_engine_audit_dates_state, read_engine_audit_indexes_state, read_engine_audit_contradictions_state,
         read_engine_audit_links_state, read_engine_audit_fields_state, read_engine_audit_outcomes_state,
-        read_engine_audit_pages_state,
+        read_engine_audit_pages_state, read_engine_audit_recurring_state,
     )
     assert sorted(served) == sorted(category for group in groups for category in group.CATEGORIES)
     named = {"uncompiled_episode": "review_state_module.EPISODE_BACKLOG"}
     named |= dict.fromkeys(audit.DUPLICATE_CATEGORIES, "duplicate_categories")
     named |= dict.fromkeys(("broken_wikilink", "forward_reference"), "link_categories")
+    named |= dict.fromkeys(("artifact_role_promotion", "transient_state_review"), "role_families")
     order = re.findall(r"with stage\((.+?)\) as run", inspect.getsource(audit.audit))
     # A stage names its category as a text or by a constant of the module.
     named |= {getattr(audit, name): name for name in order if isinstance(getattr(audit, name, None), str)}

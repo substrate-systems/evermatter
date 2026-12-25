@@ -16,7 +16,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any
 
@@ -164,7 +164,9 @@ class Asked:
         folder = Path(frame["store"]["root"])
         beside = {path.relative_to(folder).as_posix(): path for path in folder.rglob("*") if path.is_file()}
         for name in beside.keys() & set(texts(frame["state"])):
-            frame["store"]["files"][name] = read_engine_client.file_identity(beside[name])
+            # The log of a database goes when its last writer closes it, also after it was listed.
+            with suppress(FileNotFoundError):
+                frame["store"]["files"][name] = read_engine_client.file_identity(beside[name])
         return self.side.engine.request(self.kind.operation, args, **frame)
 
     async def compare(self, args: dict) -> tuple[str | None, str]:

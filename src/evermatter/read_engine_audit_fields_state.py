@@ -10,7 +10,7 @@ import datetime as dt
 import hashlib
 import json
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
@@ -19,13 +19,25 @@ import yaml
 from . import capabilities, vault
 from .vault import read_bytes_without_pinning
 
-#: The categories that these checks answer. ``owner_relation_missing``, ``relation_registry`` and
-#: ``relation_generic_share`` also read ``state.search``.
-CATEGORIES = frozenset({
-    "tag_inconsistency", "frontmatter_compliance", "entity_type_unregistered", "relationship_role_unmapped",
-    "unregistered_project_key", "project_binding", "owner_relation_missing", "relation_registry",
-    "relation_generic_share", "path_variants", "outside_name_advice",
-})
+#: The part that each check reads. ``owner_relation_missing``, ``relation_registry``, ``relation_generic_share`` and
+#: ``relation_debt`` also read ``state.search``.
+_PARTS: dict[str, tuple[str, ...]] = {
+    "tag_inconsistency": (),
+    "frontmatter_compliance": ("compliance", "projects"),
+    "entity_type_unregistered": ("entities",),
+    "relationship_role_unmapped": ("roles",),
+    "unregistered_project_key": ("projects",),
+    "project_binding": ("projects",),
+    "owner_relation_missing": ("owner",),
+    "relation_registry": ("relations",),
+    "relation_generic_share": ("share",),
+    "relation_debt": ("debt",),
+    "path_variants": (),
+    "outside_name_advice": (),
+}
+
+#: The categories that these checks answer.
+CATEGORIES = frozenset(_PARTS)
 
 
 class RegistryMoved(ValueError):
@@ -450,10 +462,46 @@ def _share(_root: Path) -> dict[str, Any] | None:
     }
 
 
-def fields_state(root: Path) -> dict[str, Any]:
-    """The frame's ``state.audit.fields``."""
-    return {
-        "projects": _projects(root), "compliance": _compliance(root), "entities": _entities(root),
-        "roles": _roles(root), "variants": _variants(), "advice": _advice(),
-        "owner": _owner(root), "relations": _relations(root), "share": _share(root),
+def _debt(root: Path) -> dict[str, Any] | None:
+    """Which pages owe a link or a relation, or None while a registry has a fault."""
+    from . import (
+        lifecycle_statuses,
+        note_types,
+        read_engine_audit_dates_state,
+        relation_registry,
+        structure_promotion,
+    )
+
+    paths = _overlays(root, note_types.SPEC, lifecycle_statuses.SPEC, relation_registry.SPEC)
+    if paths is None:
+        return None
+
+    def build() -> dict[str, Any] | None:
+        standing = read_engine_audit_dates_state.dates_state(root, ())
+        if standing["statuses"] is None:
+            return None
+        basis = note_types.Basis(root)
+        return {
+            "standing": standing,
+            "endpoints": sorted(
+                key for key in basis.keys(note_types.governed_endpoint)
+                if basis.selects(key, note_types.governed_endpoint)
+            ),
+            "suffixes": sorted(structure_promotion.BREADTH_SLUG_SUFFIXES),
+            "tags": sorted(structure_promotion.BREADTH_TAGS),
+        }
+
+    return _steady(root, paths, build)
+
+
+def fields_state(root: Path, categories: Collection[str] | None = None) -> dict[str, Any]:
+    """The frame's ``state.audit.fields`` for the categories of a call, or for every check without them. A part that no
+    named check reads is None."""
+    named = CATEGORIES if categories is None else CATEGORIES & set(categories)
+    read = {part for category in named for part in _PARTS[category]}
+    builders = {
+        "projects": _projects, "compliance": _compliance, "entities": _entities, "roles": _roles, "owner": _owner,
+        "relations": _relations, "share": _share, "debt": _debt,
     }
+    parts = {name: build(root) if name in read else None for name, build in builders.items()}
+    return {**parts, "variants": _variants(), "advice": _advice()}

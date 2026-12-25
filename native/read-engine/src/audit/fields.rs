@@ -5,7 +5,8 @@
 
 mod advice;
 mod compliance;
-mod entities;
+mod debt;
+pub(in crate::audit) mod entities;
 mod owner;
 pub(crate) mod projects;
 mod relations;
@@ -44,10 +45,11 @@ pub struct State {
     owner: Option<owner::Config>,
     relations: Option<relations::Config>,
     share: Option<share::Config>,
+    debt: Option<debt::Config>,
 }
 
 /// The categories whose checks read the rows that a search reads, for which the request carries `state.search`.
-const SEARCHED: [&str; 3] = [owner::CATEGORY, relations::CATEGORY, share::CATEGORY];
+const SEARCHED: [&str; 4] = [owner::CATEGORY, relations::CATEGORY, share::CATEGORY, debt::CATEGORY];
 
 pub fn searches(wanted: &BTreeSet<String>) -> bool {
     SEARCHED.iter().any(|category| wanted.contains(*category))
@@ -56,6 +58,11 @@ pub fn searches(wanted: &BTreeSet<String>) -> bool {
 /// The file of the context catalogue, for the check that asks it for the owner's page.
 pub fn catalogue<'s>(state: &'s State, wanted: &BTreeSet<String>) -> Option<&'s str> {
     state.owner.as_ref().filter(|_| wanted.contains(owner::CATEGORY)).map(|owner| owner.catalogue.as_str())
+}
+
+/// The access file, by which a check left out the pages that take no edit, still bars no write.
+pub fn inert(state: &State, wanted: &BTreeSet<String>) -> Result<(), Reason> {
+    state.debt.as_ref().filter(|_| wanted.contains(debt::CATEGORY)).map_or(Ok(()), debt::Config::inert)
 }
 
 /// A registry's file and the digest of the bytes that the worker read, or none when the vault has no such file.
@@ -67,7 +74,7 @@ pub struct Source {
 }
 
 /// The store still holds the bytes that the worker read. The paths are pages that decide a finding.
-pub(super) fn held(sources: &[Source], corpus: &Corpus) -> Result<Vec<String>, Reason> {
+pub(in crate::audit) fn held(sources: &[Source], corpus: &Corpus) -> Result<Vec<String>, Reason> {
     let mut paths = Vec::new();
     for source in sources {
         let held: Option<String> = corpus
@@ -89,7 +96,7 @@ pub(super) fn held(sources: &[Source], corpus: &Corpus) -> Result<Vec<String>, R
 }
 
 /// The categories in the order in which they are checked here.
-const NAMES: [&str; 11] = [
+const NAMES: [&str; 12] = [
     tags::CATEGORY,
     compliance::CATEGORY,
     entities::CATEGORY,
@@ -99,6 +106,7 @@ const NAMES: [&str; 11] = [
     owner::CATEGORY,
     relations::CATEGORY,
     share::CATEGORY,
+    debt::CATEGORY,
     variants::CATEGORY,
     advice::CATEGORY,
 ];
@@ -128,6 +136,7 @@ pub fn check(corpus: &Corpus, state: &super::State, wanted: &BTreeSet<String>) -
     add(owner::CATEGORY, &|| owner::check(corpus, state.owner.as_ref().ok_or(Reason::RegistrySkew)?))?;
     add(relations::CATEGORY, &|| relations::check(corpus, state.relations.as_ref().ok_or(Reason::RegistrySkew)?))?;
     add(share::CATEGORY, &|| share::check(corpus, state.share.as_ref().ok_or(Reason::RegistrySkew)?))?;
+    add(debt::CATEGORY, &|| debt::check(corpus, state.debt.as_ref().ok_or(Reason::RegistrySkew)?))?;
     add(variants::CATEGORY, &|| variants::check(corpus, common, &state.variants))?;
     add(advice::CATEGORY, &|| advice::check(corpus, &state.advice))?;
     Ok(found)

@@ -18,7 +18,7 @@ use super::recurring::{folded, Sets};
 use super::{digest, Listed, Shelf, State, RECORDS};
 
 /// The member of `claims` that says which pages belong to the collection. Each other one lists words.
-const MATCH: &str = "match";
+pub const MATCH: &str = "match";
 /// The facet of a page that holds its tags, and the field of a row that does.
 pub const TAGS: &str = "tags";
 
@@ -26,11 +26,11 @@ pub const TAGS: &str = "tags";
 #[serde(deny_unknown_fields)]
 pub struct Rules {
     /// The names of the lists of words, and how long a list and one of predicates may be.
-    lists: Vec<String>,
-    most_words: usize,
+    pub lists: Vec<String>,
+    pub most_words: usize,
     most_values: usize,
     /// The lifecycle of a collection that takes pages.
-    active: String,
+    pub active: String,
     /// The most different values of a text field whose repeated ones count as words of the collection.
     most_derived: usize,
     /// How a page and a declaration compare, without a collection (`save_state_notes.route`).
@@ -46,13 +46,13 @@ pub struct Target<'a> {
     pub declares: Sets,
     /// `audit._claims_signal`.
     pub signal: String,
-    words: Vec<String>,
+    pub words: Vec<String>,
 }
 
 type Lists<'y> = BTreeMap<&'y str, Vec<&'y str>>;
 
 /// The strings of one list of a declaration, which Python would not have taken in another shape.
-fn strings(value: &Y, most: usize) -> Result<Vec<&str>, Reason> {
+pub fn strings(value: &Y, most: usize) -> Result<Vec<&str>, Reason> {
     let Y::Seq(items) = value else { return Err(Reason::CollectionShape) };
     if items.len() > most {
         return Err(Reason::CollectionShape);

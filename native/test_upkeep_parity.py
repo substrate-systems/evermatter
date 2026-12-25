@@ -548,15 +548,19 @@ def test_a_row_with_odd_columns_is_served_as_python_serves_it(side):
                 ("upkeep_convention", {"kind": dreamer_families.CATEGORY_KIND, "measures_json": compact({"label": 7})}, "page_unported"),
                 ("upkeep_alias", {"kind": "no.such.kind"}, "not_ported"),
             ]
+            passed = []
             for family, columns, refusal in cases:
                 row = rows[family]
                 changed(side, row["id"], **columns)
                 if refusal:
                     await side.refused(ASKED, refusal)
                 else:
-                    await side.same({**ASKED, "limit": 50})
+                    await side.same({**ASKED, "limit": 50}, formed=False)
+                    passed += [columns] if side.passed else []
                 changed(side, row["id"], **{"state": "open"} | {name: row[name] for name in columns if name != "state"})
             assert await side.same(ASKED)
+            # The door knows no page that a text in the place of a list names, so it leaves this reply to the worker.
+            assert passed == [{"route_json": compact({"args": {"paths": "text"}})}], passed
             return Counter("served" if refusal is None else refusal for *_, refusal in cases)
 
     expected = asyncio.run(scenario())

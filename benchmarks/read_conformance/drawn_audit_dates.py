@@ -18,7 +18,8 @@ Files beside the store: `.deferred-index.sqlite` for every call. In the vault a 
 of corrected Sources.
 
 Who asks: the public tool `inspect_memory` with the operation `maintenance.audit` (`maintain_memory` with mode
-`audit`). No door serves it: `read_door_serve._OPERATIONS` has no audit, so Python answers every such call.
+`audit`). The door has no `maintain_memory`,
+so Python answers these calls. `review_memory` with mode `audit` asks the same, and the door serves it.
 """
 
 from __future__ import annotations

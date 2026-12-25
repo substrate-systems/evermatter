@@ -165,7 +165,7 @@ fn scan(checked: &Checked<Rules>) -> Result<Found, Reason> {
         }
     }
     found.sort_by(|a, b| (a.0, &a.1.path).cmp(&(b.0, &b.1.path)));
-    Ok(Found { findings: found.into_iter().map(|(_, finding)| finding).collect(), beside, coverage: Some(coverage.shown()) })
+    Ok(Found { findings: found.into_iter().map(|(_, finding)| finding).collect(), beside, coverage: Some(coverage.shown()), ..Found::default() })
 }
 
 /// `is_eligible_governed_page`.

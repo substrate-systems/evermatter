@@ -4,7 +4,7 @@
 //! worker's own constants in the frame's `state.audit`. Each group of checks has one file; this one joins their
 //! findings in the order in which `audit.audit` runs its stages.
 
-mod contradictions;
+pub(crate) mod contradictions;
 pub(crate) mod corpus;
 pub(crate) mod dates;
 pub(crate) mod dump;
@@ -15,6 +15,7 @@ mod indexes;
 pub(crate) mod links;
 mod outcomes;
 mod pages;
+mod recurring;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -57,6 +58,8 @@ pub struct State {
     outcomes: Option<outcomes::State>,
     #[serde(default)]
     pages: Option<pages::State>,
+    #[serde(default)]
+    recurring: Option<recurring::State>,
 }
 
 /// What every group of checks reads.
@@ -89,7 +92,8 @@ const fn stage(names: &'static [&'static str]) -> Stage {
 }
 
 /// The stages in the order in which `audit.audit` runs them.
-const STAGES: [Stage; 49] = [
+const STAGES: [Stage; 53] = [
+    stage(&["artifact_role_promotion", "transient_state_review"]),
     stage(&["broken_wikilink", "forward_reference"]),
     stage(&["orphan_entity"]),
     stage(&["uncompiled_episode"]),
@@ -118,7 +122,10 @@ const STAGES: [Stage; 49] = [
     stage(&["ownership_review"]),
     stage(&["name_drift"]),
     stage(&["owner_relation_missing"]),
+    stage(&["entity_recurrence"]),
+    stage(&["collection_candidate"]),
     stage(&["relation_registry"]),
+    stage(&["relation_debt"]),
     stage(&["relationship_orphan"]),
     stage(&["relation_generic_share"]),
     stage(&["missing_sources"]),
@@ -146,13 +153,14 @@ type Check = fn(&Corpus, &State, &BTreeSet<String>) -> Result<Vec<(&'static str,
 
 /// Each group of checks that reads no vector: whether it answers a category, and its answer to those of a
 /// call.
-const GROUPS: [(Serves, Check); 6] = [
+const GROUPS: [(Serves, Check); 7] = [
     (dates::serves, dates::check),
     (indexes::serves, indexes::check),
     (links::serves, links::check),
     (fields::serves, fields::check),
     (outcomes::serves, outcomes::check),
     (pages::serves, pages::check),
+    (recurring::serves, recurring::check),
 ];
 
 pub struct Admitted {
@@ -167,25 +175,16 @@ pub struct Admitted {
 
 /// The decisions that read no store: who asks, for which categories, and in which form.
 pub fn admit(request: &Request) -> Result<Admitted, Reason> {
-    let read = read::admit_owner(request, &DOORS)?;
-    let mut state = request.state.get("audit").and_then(|sent| State::deserialize(sent).ok()).ok_or(Reason::BadFrame)?;
-    admit_vault(&read)?;
+    let sent = sent(request)?;
     let args = request.args.as_object().ok_or(Reason::ArgsUnported)?;
     if args.keys().any(|key| !["categories", "detail", "legacy_sample_limit"].contains(&key.as_str())) {
         return Err(Reason::ArgsUnported);
     }
-    let served = |name: &str| {
-        let grouped = GROUPS.iter().any(|(serves, _)| serves(name)) || name == contradictions::CATEGORY;
-        grouped && STAGES.iter().any(|stage| stage.names.contains(&name))
-    };
     let wanted = args.get("categories").and_then(Value::as_array).ok_or(Reason::ArgsUnported)?.iter();
-    let wanted = wanted.map(|name| name.as_str().filter(|name| served(name)).map(str::to_owned));
-    let wanted: BTreeSet<String> = wanted.collect::<Option<_>>().ok_or(Reason::ArgsUnported)?;
+    let wanted: BTreeSet<String> =
+        wanted.map(|name| name.as_str().map(str::to_owned)).collect::<Option<_>>().ok_or(Reason::ArgsUnported)?;
     if wanted.is_empty() {
         return Err(Reason::ArgsUnported);
-    }
-    if pages::searches(&wanted) {
-        pages::admit(state.pages.as_mut(), &read.vault, request.state.get("search").is_some())?;
     }
     let full = match args.get("detail") {
         None => false,
@@ -194,28 +193,74 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
         Some(_) => return Err(Reason::ArgsUnported),
     };
     let samples = match args.get("legacy_sample_limit") {
-        None => state.common.samples,
+        None => sent.1.common.samples,
         Some(limit) => limit.as_i64().ok_or(Reason::ArgsUnported)?,
     };
-    if !(0..=state.common.most_samples).contains(&samples) {
+    if !(0..=sent.1.common.most_samples).contains(&samples) {
         return Err(Reason::ArgsUnported);
     }
-    if wanted.iter().any(|name| outcomes::serves(name)) {
-        outcomes::admit(request, &state, &wanted)?;
+    let admitted = Admitted { full, samples, ..Admitted::of(request, sent, wanted)? };
+    // The day turned while the worker made the frame, and the sweep counts the uses of a page to that day.
+    let turned = admitted.search.as_ref().is_some_and(|search| search.today != admitted.state.common.today);
+    if turned && admitted.wanted.contains(contradictions::CATEGORY) { Err(Reason::BadFrame) } else { Ok(admitted) }
+}
+
+/// Who asks, and what the worker sent for the checks.
+pub fn sent(request: &Request) -> Result<(read::State, State), Reason> {
+    let read = read::admit_owner(request, &DOORS)?;
+    let state = request.state.get("audit").and_then(|sent| State::deserialize(sent).ok()).ok_or(Reason::BadFrame)?;
+    admit_vault(&read)?;
+    Ok((read, state))
+}
+
+impl Admitted {
+    /// The decisions on the checks themselves, for the audit's own report and for a review of what they find.
+    pub fn of(request: &Request, (read, mut state): (read::State, State), wanted: BTreeSet<String>) -> Result<Admitted, Reason> {
+        let served = |name: &String| {
+            let grouped = GROUPS.iter().any(|(serves, _)| serves(name)) || name == contradictions::CATEGORY;
+            grouped && STAGES.iter().any(|stage| stage.names.contains(&name.as_str()))
+        };
+        if !wanted.iter().all(served) {
+            return Err(Reason::ArgsUnported);
+        }
+        if pages::searches(&wanted) {
+            pages::admit(state.pages.as_mut(), &read.vault, request.state.get("search").is_some())?;
+        }
+        if wanted.iter().any(|name| outcomes::serves(name) || recurring::rests_on_records(name)) {
+            outcomes::admit(request, &state, &wanted)?;
+        }
+        let swept = wanted.contains(contradictions::CATEGORY);
+        let search = match swept || fields::searches(&wanted) || pages::searches(&wanted) {
+            true => Some(search::open(request, &DOORS)?.1),
+            false => None,
+        };
+        if swept {
+            state.contradictions.as_ref().ok_or(Reason::BadFrame)?.admit()?;
+        }
+        let samples = state.common.samples;
+        Ok(Admitted { read, state, search, wanted, full: false, samples })
     }
-    let swept = wanted.contains(contradictions::CATEGORY);
-    let search = match swept || fields::searches(&wanted) || pages::searches(&wanted) {
-        true => Some(search::open(request, &DOORS)?.1),
-        false => None,
-    };
-    if let Some(search) = search.as_ref().filter(|_| swept) {
-        state.contradictions.as_ref().ok_or(Reason::BadFrame)?.admit(&state.common.today, search)?;
+
+    /// The day by which the checks count.
+    pub fn today(&self) -> &str {
+        &self.state.common.today
     }
-    Ok(Admitted { read, state, search, wanted, full, samples })
 }
 
 pub fn serve(
     request: &Request, admitted: &Admitted, window: &mut Window, resident: &Arc<Resident>,
+) -> Result<Reply, Reason> {
+    run(request, admitted, window, resident, |corpus, mut report| {
+        let records = records(corpus, &report.rests(corpus))?;
+        report.hear(corpus);
+        Ok((report.public(admitted)?, records))
+    })
+}
+
+/// Runs the checks in one window. `told` makes the answer of what they found while the store is still open.
+pub fn run(
+    request: &Request, admitted: &Admitted, window: &mut Window, resident: &Arc<Resident>,
+    told: impl FnOnce(&Corpus, Report) -> Result<(J, Vec<Record>), Reason>,
 ) -> Result<Reply, Reason> {
     let (read, state) = (&admitted.read, &admitted.state);
     let control = window.control();
@@ -244,7 +289,7 @@ pub fn serve(
     let reader = Reader { conn: window.opened(Path::new(STORE_FILE))?, control: &control, state: read };
     let loader = Loader::new(&reader, &control)?;
     let asks = Asks {
-        names: admitted.wanted.iter().any(|name| links::serves(name) || outcomes::links(name)),
+        names: admitted.wanted.iter().any(|name| links::serves(name) || outcomes::links(name) || recurring::links(name)),
         faults: admitted.wanted.iter().all(|name| fields::serves(name)),
     };
     let corpus = Corpus::new(&loader, &state.common, window, admitted.search.as_ref(), asks)?;
@@ -274,13 +319,14 @@ pub fn serve(
     if state.common.budgeted {
         report.budgeted(&admitted.wanted);
     }
-    let records = records(&corpus, &report.findings)?;
-    report.findings.retain_mut(|finding| speaks(finding, &loader.silence));
-    let reply = report.public(admitted)?;
+    let (reply, records) = told(&corpus, report)?;
     control.stop_reason().map_or(Ok(()), Err)?;
     // A rule that came while the checks read can hide one of their pages, or bar a write to it.
     if let Some(dates) = state.dates.as_ref().filter(|_| admitted.wanted.iter().any(|name| dates::serves(name))) {
         dates::inert(dates)?;
+    }
+    if let Some(fields) = state.fields.as_ref() {
+        fields::inert(fields, &admitted.wanted)?;
     }
     if let Some(pages) = state.pages.as_ref().filter(|_| admitted.wanted.iter().any(|name| pages::serves(name))) {
         pages::inert(pages, &admitted.wanted)?;
@@ -289,26 +335,20 @@ pub fn serve(
         rules.inert()?;
     }
     outcomes::stands(state)?;
+    recurring::inert(state)?;
     read::governance_inert(&read.vault)?;
     Ok(served(request, reply, records, window.commit_seq))
 }
 
-/// One record for each page that a finding names or was decided by. A file that is no stored page has no revision.
-fn records(corpus: &Corpus, findings: &[Finding]) -> Result<Vec<Record>, Reason> {
-    let named = findings.iter().flat_map(|finding| {
-        [&finding.path].into_iter().chain(&finding.paths).chain(&finding.decided_by)
-    });
-    // The receipts are named by their place on the machine: they are the owner's evidence, and no page.
-    let folder = |path: &&String| path.is_empty() || path.starts_with('/') || path.ends_with('/');
-    let counted = corpus.counted.borrow();
-    let named: BTreeSet<&String> = named.chain(counted.iter()).filter(|path| !folder(path)).collect();
+/// One record for each of these pages. A file that is no stored page has no revision.
+fn records(corpus: &Corpus, pages: &BTreeSet<String>) -> Result<Vec<Record>, Reason> {
     let mut revision = corpus
         .reader
         .conn
         .prepare_cached("SELECT revision FROM store_pages WHERE path = ?")
         .map_err(corpus.reader.fail(Reason::StoreError))?;
-    let mut records = Vec::with_capacity(named.len());
-    for path in named {
+    let mut records = Vec::with_capacity(pages.len());
+    for path in pages {
         let stored: Option<i64> =
             revision.query_row([path], |row| row.get(0)).optional().map_err(corpus.reader.fail(Reason::StoreError))?;
         records.push(page::record(path, stored.unwrap_or_default()));
@@ -318,13 +358,29 @@ fn records(corpus: &Corpus, findings: &[Finding]) -> Result<Vec<Record>, Reason>
 
 /// `AuditReport`, as the stages fill it.
 #[derive(Default)]
-struct Report {
-    findings: Vec<Finding>,
+pub struct Report {
+    pub findings: Vec<Finding>,
     metadata: Vec<(String, J)>,
     completed: Vec<&'static str>,
 }
 
 impl Report {
+    /// Every page that a finding names or was decided by, the replaced ones among them.
+    pub fn rests(&self, corpus: &Corpus) -> BTreeSet<String> {
+        let named = self.findings.iter().flat_map(|finding| {
+            [&finding.path].into_iter().chain(&finding.paths).chain(&finding.decided_by)
+        });
+        // The receipts are named by their place on the machine: they are the owner's evidence, and no page.
+        let folder = |path: &&String| path.is_empty() || path.starts_with('/') || path.ends_with('/');
+        let counted = corpus.counted.borrow();
+        named.chain(counted.iter()).filter(|path| !folder(path)).cloned().collect()
+    }
+
+    /// Leaves out what rests on a replaced Source (`_without_replaced_sources`).
+    pub fn hear(&mut self, corpus: &Corpus) {
+        self.findings.retain_mut(|finding| speaks(finding, &corpus.loader.silence));
+    }
+
     fn coverage(&mut self) -> &mut Vec<(String, J)> {
         let at = self.metadata.iter().position(|(name, _)| name == "coverage").unwrap_or_else(|| {
             self.metadata.push(("coverage".to_owned(), J::Obj(Vec::new())));

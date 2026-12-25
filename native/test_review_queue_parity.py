@@ -36,7 +36,9 @@ from test_search_parity import serving
 from evermatter import (
     access,
     audit,
+    contradiction_stance,
     init,
+    read_engine_audit_state,
     read_engine_client,
     read_engine_queue_state,
     review_pass,
@@ -54,9 +56,18 @@ for _name, _held in vars(reviews.conftest).items():
         globals().setdefault(_name, _held)
 
 BACKLOG, STALE, ACTIVATION = {"mode": "unprocessed-sources"}, {"mode": "stale"}, {"mode": "activation"}
+UNLINKED, PAIRS = {"mode": "relation-debt"}, {"mode": "contradiction"}
 DEBT = {**ACTIVATION, "categories": ["relation_debt"]}
 STATES = ("open", "all", "snoozed", "dismissed", "competing")
 IDS = [f"0f8fad5b-d9cb-469f-a165-7086772895{at:02x}" for at in range(64)]
+
+
+def sent(root: Path, mode: str) -> dict:
+    """The parts of the frame that such a review reads beside those of each review."""
+    parts = {"queue": read_engine_queue_state.queue_frame_state(root, mode)}
+    if named := read_engine_queue_state.AUDITED.get(mode):
+        parts["audit"] = read_engine_audit_state.audit_frame_state(root, named, read_engine_queue_state.queue_day())
+    return parts
 
 
 class Side(reviews.Side):
@@ -64,8 +75,7 @@ class Side(reviews.Side):
 
     def ask(self, args: dict, **frame) -> read_engine_client.EngineReply:
         def queued(state: dict) -> dict:
-            state = {**state, "queue": read_engine_queue_state.queue_frame_state(self.root, args["mode"])}
-            return change(state)
+            return change({**state, **sent(self.root, args["mode"])})
         change = frame.pop("state", lambda state: state)
         return super().ask(args, state=queued, **frame)
 
@@ -219,13 +229,14 @@ def test_generated_headers_have_the_same_version(side):
 # --- Decisions -------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("asked", [BACKLOG, STALE, DEBT], ids=["backlog", "stale", "activation"])
+@pytest.mark.parametrize("asked", [BACKLOG, STALE, DEBT, UNLINKED, PAIRS], ids=["backlog", "stale", "activation", "unlinked", "pairs"])
 def test_each_decision_and_disposition_changes_the_queue_alike(side, asked):
-    family = {"unprocessed-sources": "unprocessed_source", "stale": "stale_review", "activation": "relation_debt"}[asked["mode"]]
+    family = {"unprocessed-sources": "unprocessed_source", "stale": "stale_review", "contradiction": "corpus_contradictions"}.get(asked["mode"], "relation_debt")
     make = source if asked is BACKLOG else page
     folder = "Sources/Notes/" if asked is BACKLOG else "Shelf/"
 
     def written(body: str = "The kiln cools.\n") -> dict[str, str]:
+        body += "\n## Relations\n\n- contradicts [[Shelf/Whetstone]]\n" if asked is PAIRS else ""
         return {f"{folder}Slip {at}.md": make(f"Slip {at}", body, updated=days_ago(900 - at % 3), captured=days_ago(40 - at % 3)) for at in range(8)}
 
     async def every(**more) -> dict[str, dict]:
@@ -234,9 +245,9 @@ def test_each_decision_and_disposition_changes_the_queue_alike(side, asked):
     async def scenario():
         async with serving() as client:
             await side.opened(client)
-            await side.write(written())
+            await side.write(written() | ({"Shelf/Whetstone.md": page("Whetstone", "x")} if asked is PAIRS else {}))
             items = await side.items(asked)
-            assert len(items) == (9 if asked is DEBT else 8)
+            assert len(items) == (9 if asked in (DEBT, UNLINKED) else 8)
             more = len(items) - 8
             today = dt.datetime.now(dt.UTC).date()
             chosen = ({"action": "dismiss", "why": "handled: kept as it is"}, {"action": "competing"}, {"action": "snooze", "until": today.isoformat(), "why": "later"},
@@ -332,7 +343,7 @@ def test_each_mode_counts_days_by_its_own_clock(side, monkeypatch):
             async with serving() as client:
                 await side.opened(client)
                 await side.write({"Sources/Notes/Slip.md": source("Slip", captured=days_ago(40)), "Shelf/Slip.md": page("Slip", "x", updated=days_ago(400))})
-                for asked, clock in ((BACKLOG, today), (STALE, today), (DEBT, local)):
+                for asked, clock in ((BACKLOG, today), (STALE, today), (UNLINKED, today), (DEBT, local)):
                     items = await side.items(asked)
                     for item in items:
                         side.ledger.apply(item["item_id"], item["fingerprint"], action="snooze", until=min(local, today).isoformat())
@@ -343,7 +354,7 @@ def test_each_mode_counts_days_by_its_own_clock(side, monkeypatch):
     finally:
         monkeypatch.undo()
         time.tzset()
-    assert side.told["served"] == 6
+    assert side.told["served"] == 8
 
 
 def test_a_reply_names_each_page_that_it_counts(side):
@@ -353,14 +364,15 @@ def test_a_reply_names_each_page_that_it_counts(side):
             await side.write({"Shelf/Zinc.md": page("Zinc", "x", updated=days_ago(400)), "Shelf/Links.md": page("Links", "[[Shelf/Zinc]]", sources="[[Sources/Notes/Slip]]"),
                               "Shelf/Other.md": page("Other", "[[Shelf/Nowhere]]"), "Sources/Notes/Slip.md": source("Slip", ingested_into="[[Shelf/Other]]")})
             named = {}
-            for asked in (BACKLOG, STALE, ACTIVATION):
+            for asked in (BACKLOG, STALE, ACTIVATION, UNLINKED):
                 await side.same(asked)
                 records = (await asyncio.to_thread(side.ask, asked)).records
                 named[asked["mode"]] = {Path(record["path"]).stem for record in records}
             return named
 
     assert asyncio.run(scenario()) == {
-        "unprocessed-sources": {"Slip", "Other"}, "stale": {"Zinc", "Links"}, "activation": {"Anvil", "Zinc", "Links", "Other"}}
+        "unprocessed-sources": {"Slip", "Other"}, "stale": {"Zinc", "Links"}, "activation": {"Anvil", "Zinc", "Links", "Other"},
+        "relation-debt": {"Anvil", "Zinc"}}
 
 
 # --- Stale conclusions -----------------------------------------------------------------------
@@ -556,6 +568,71 @@ def test_activation_leaves_other_arguments_and_a_page_that_it_cannot_read_to_pyt
     assert side.told["served"] == 2
 
 
+# --- What the audit finds --------------------------------------------------------------------
+
+
+def opposing(*names: str) -> str:
+    return "It cools slowly.\n\n## Relations\n\n" + "".join(f"- contradicts [[Shelf/{name}]]\n" for name in names)
+
+
+def test_the_pages_that_lead_nowhere_are_the_same_queue(side):
+    async def scenario():
+        async with serving() as client:
+            assert (await side.same(UNLINKED))["total"] == 0
+            await side.opened(client)
+            await side.write(shelf_of_connections())
+            for limit in (None, 0, 1, 5, 1000):
+                await side.same({**UNLINKED, "limit": limit})
+            for state in STATES:
+                await side.same({**UNLINKED, "state": state, "limit": 4})
+            return await side.items(UNLINKED)
+
+    items = asyncio.run(scenario())
+    found = {Path(item["path"]).stem for item in items}
+    assert {"Zinc", "Alone", "Claims"} <= found and not {"Linked", "Typed", "Unit", "Draft"} & found, found
+    assert all([reason["category"] for reason in item["reasons"]] == ["relation_debt"] for item in items)
+    assert side.told["served"] == 12
+
+
+def test_a_stance_on_each_pair_of_an_item_settles_it(side):
+    """The item of a page asks about each pair that its path comes first in. The owner can let both sides of one pair stand."""
+    def stance(one: str, other: str, **decision) -> None:
+        review_id, fingerprint = contradiction_stance.pair_identity(side.root, *(side.path(f"Shelf/{name}.md") for name in (one, other)))
+        side.ledger.apply(review_id, fingerprint, **{"action": "competing", **decision})
+
+    async def states() -> dict[str, str]:
+        for state in STATES:
+            for limit in (1, 25):
+                await side.same({**PAIRS, "state": state, "limit": limit})
+        return {Path(item["path"]).stem: item["state"] for item in (await side.same({**PAIRS, "state": "all"}))["items"]}
+
+    async def scenario():
+        async with serving() as client:
+            await side.opened(client)
+            await side.write({"Shelf/Awl.md": page("Awl", opposing("Rasp", "Drill")), "Shelf/Brace.md": page("Brace", "x"), "Shelf/Rasp.md": page("Rasp", opposing("Brace")),
+                              "Shelf/Drill.md": page("Drill", "x"), "Shelf/File.md": page("File", opposing("Rasp", "File"), exomem_id=IDS[1])})
+            assert await states() == {"Awl": "open", "Brace": "open", "File": "open"}
+            stance("Awl", "Drill", why="both hold")
+            reply = await side.same(PAIRS)
+            told = next(item for item in reply["items"] if Path(item["path"]).stem == "Awl")
+            assert sorted("stance" in reason for reason in told["reasons"]) == [False, True] and all("pair_ref" in reason for reason in told["reasons"]), told
+            stance("Awl", "Rasp", why="for two woods")
+            stance("File", "Rasp")
+            # Only a stance says that both sides stand.
+            stance("Brace", "Rasp", action="dismiss", why="handled: one is right")
+            assert await states() == {"Awl": "competing", "Brace": "open", "File": "competing"}
+            told = next(item for item in (await side.same({**PAIRS, "state": "competing"}))["items"] if Path(item["path"]).stem == "Awl")
+            assert told["state_detail"]["why"] == "both hold", told
+            # A decision on the item comes first, and a change of either page opens the question again.
+            side.ledger.apply(told["item_id"], told["fingerprint"], action="dismiss", why="settled")
+            assert (await states())["Awl"] == "dismissed"
+            await side.write({"Shelf/Rasp.md": page("Rasp", opposing("Brace") + "\nIt is new.\n")})
+            assert await states() == {"Awl": "open", "Brace": "open", "File": "open"}
+
+    asyncio.run(scenario())
+    assert side.told["served"] == 46
+
+
 # --- What lies in the vault beside the store's pages -----------------------------------------
 
 
@@ -616,10 +693,10 @@ def test_headers_that_the_port_does_not_read_do_not_guess(side):
     assert side.told["served"] >= 1
 
 
-@pytest.mark.parametrize("asked", [BACKLOG, STALE, DEBT], ids=["backlog", "stale", "activation"])
+@pytest.mark.parametrize("asked", [BACKLOG, STALE, DEBT, UNLINKED, PAIRS], ids=["backlog", "stale", "activation", "unlinked", "pairs"])
 def test_a_page_that_names_the_registry_of_its_words_stays_with_python(side, asked):
     """Python reads the status of such a page in the registry that it names, and an activation its relations too. The frame
-    has the vault's own."""
+    has the vault's own, by which the audit judges each page that leads nowhere."""
     async def scenario():
         async with serving() as client:
             await side.opened(client)
@@ -633,13 +710,16 @@ def test_a_page_that_names_the_registry_of_its_words_stays_with_python(side, ask
             else:
                 await side.same(asked)
             await side.write({name: make("Slip", "The kiln cools slowly.", registry_scope="quay", status="laid-up", **days)})
-            await side.refused(asked, "page_unported")
+            if asked is UNLINKED:
+                assert name in [item["path"].removeprefix(side.managed) for item in await side.items(asked)]
+            else:
+                await side.refused(asked, "page_unported")
 
     asyncio.run(scenario())
-    assert side.told["served"] == (0 if asked is DEBT else 1)
+    assert side.told["served"] == (0 if asked is DEBT else 2 if asked is UNLINKED else 1)
 
 
-@pytest.mark.parametrize("asked", [BACKLOG, STALE, DEBT], ids=["backlog", "stale", "activation"])
+@pytest.mark.parametrize("asked", [BACKLOG, STALE, DEBT, UNLINKED, PAIRS], ids=["backlog", "stale", "activation", "unlinked", "pairs"])
 def test_a_saved_page_that_waits_for_its_index_stays_with_python(side, asked, monkeypatch):
     async def scenario():
         async with serving() as client:
@@ -676,7 +756,7 @@ def test_a_conclusion_that_only_its_file_holds_stays_with_python(side):
 
 
 @pytest.mark.parametrize("rule", ["access", "governance"])
-@pytest.mark.parametrize("asked", [BACKLOG, STALE, ACTIVATION], ids=["backlog", "stale", "activation"])
+@pytest.mark.parametrize("asked", [BACKLOG, STALE, ACTIVATION, UNLINKED, PAIRS], ids=["backlog", "stale", "activation", "unlinked", "pairs"])
 def test_a_rule_that_comes_during_the_walk_leaves_the_review_to_python(side, engine, rule, asked):  # noqa: F811
     """The engine stands still where it lists the receipts of the corrections, after it let the request in."""
     async def scenario():
@@ -693,7 +773,7 @@ def test_a_rule_that_comes_during_the_walk_leaves_the_review_to_python(side, eng
                 (receipts / "note 0.txt").rename(receipts / "note.txt")
                 (receipts / "note.txt").rename(receipts / "note 0.txt")
                 frame = await asyncio.to_thread(side.frame)
-                frame["state"]["queue"] = read_engine_queue_state.queue_frame_state(side.root, asked["mode"])
+                frame["state"] |= sent(side.root, asked["mode"])
                 with reviews.held_at(receipts, engine[0]) as reached:
                     asking = asyncio.create_task(asyncio.to_thread(side.engine.request, "review", asked, **frame))
                     during = await asyncio.to_thread(reached)
@@ -750,7 +830,7 @@ def test_a_folder_on_another_mount_stays_with_python(side, engine, runtime_dir, 
 # --- What the engine leaves to Python --------------------------------------------------------
 
 
-@pytest.mark.parametrize("asked", [BACKLOG, STALE], ids=["backlog", "stale"])
+@pytest.mark.parametrize("asked", [BACKLOG, STALE, UNLINKED, PAIRS], ids=["backlog", "stale", "unlinked", "pairs"])
 def test_every_other_caller_and_argument_stays_with_python(side, asked, monkeypatch):
     async def scenario():
         async with serving() as client:
@@ -767,7 +847,7 @@ def test_every_other_caller_and_argument_stays_with_python(side, asked, monkeypa
             await side.refused(asked, "governance", state=held(policy_empty=False))
             await side.refused(asked, "file_mode", state=held(store_mode=False))
             await side.refused(asked, "vault_layout", state=held(layout="unmanaged"))
-            for part in ("queue", "review", "search"):
+            for part in ("queue", "audit" if asked in (UNLINKED, PAIRS) else "review", "search"):
                 await side.refused(asked, "bad_frame", state=lambda state, part=part: {name: sent for name, sent in state.items() if name != part})
             await side.refused(asked, "deadline", budget_ms=lambda _budget: 1)
             # A read-only place changes which pages owe a review.

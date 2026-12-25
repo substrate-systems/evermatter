@@ -17,7 +17,7 @@ use crate::protocol::Reason;
 use crate::read::{self, Reader};
 use crate::review::decisions::{self, Ledger};
 use crate::review::page::Loader;
-use crate::review::queue::{ranked, Config, Finding, Named, Queue};
+use crate::review::queue::{ranked, ranking, Beside, Config, Finding, Named, Queue};
 use crate::store::Window;
 
 use super::stored::{Entries, Rules as Stored};
@@ -82,7 +82,7 @@ impl State {
             let standing = ledger.state(&name.id, &name.fingerprint, today)?;
             // Who names an item still sees one of a family that is quiet or off, and is told so.
             let dispositions = ledger.dispositions()?;
-            let mut shown = queue.shown(item, &name, standing, dispositions.get(&category), "")?;
+            let mut shown = queue.shown(item, &name, standing, dispositions.get(&category), "", &Beside::new())?;
             if let J::Obj(entries) = &mut shown {
                 // Only a list tells when it first showed an item.
                 entries.retain(|(key, _)| key != "first_surfaced_at");
@@ -145,16 +145,6 @@ impl State {
         };
         Ok(found.into_iter().map(ranking).collect())
     }
-}
-
-/// The finding as the queue takes it.
-fn ranking(found: audit::finding::Finding) -> (Finding, Vec<String>) {
-    let meta = match found.meta {
-        Some(J::Obj(meta)) => meta,
-        _ => Vec::new(),
-    };
-    let (category, severity) = (found.category.to_owned(), found.severity.to_owned());
-    (Finding { category, severity, path: found.path, paths: found.paths, detail: found.detail, meta }, found.decided_by)
 }
 
 /// `due_state.stored_identity`: the category and the page of the one stored entry with this reference.

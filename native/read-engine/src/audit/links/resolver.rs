@@ -44,7 +44,7 @@ pub struct Resolver<'a> {
 }
 
 impl<'a> Resolver<'a> {
-    fn new(corpus: &'a Corpus<'a>) -> Resolver<'a> {
+    pub(in crate::audit) fn new(corpus: &'a Corpus<'a>) -> Resolver<'a> {
         Resolver {
             corpus,
             keys: HashMap::new(),
@@ -86,12 +86,12 @@ impl<'a> Resolver<'a> {
         Ok(resolver)
     }
 
-    fn file(&mut self, path: &'a str) {
+    pub(in crate::audit) fn file(&mut self, path: &'a str) {
         self.keys.entry(key_of(path)).or_default().push(path);
         self.stems.entry(stem_of(path)).or_default().push(path);
     }
 
-    fn enter(&mut self, path: &'a str, title: &'a str) {
+    pub(in crate::audit) fn enter(&mut self, path: &'a str, title: &'a str) {
         self.file(path);
         match fold::title_key(title) {
             None => self.unsure.push((path, title)),

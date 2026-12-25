@@ -71,6 +71,7 @@ EXPERIMENTS = "unfinished_experiments"
 class Audit(Side):
     """One vault with the engine open on it, and the two answers to an audit."""
 
+    mode = "audit"
     #: The read budget of the call in seconds, or None for a call without one.
     seconds: float | None = None
 

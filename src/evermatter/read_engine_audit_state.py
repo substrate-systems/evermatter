@@ -15,10 +15,48 @@ from pathlib import Path
 from typing import Any
 
 
-def audit_frame_state(vault_root: Path | str, categories: Collection[Any] | None = None) -> dict[str, Any]:
+def served_categories() -> frozenset[str]:
+    """Every category that the engine answers, as each group's module names its own."""
+    from . import read_engine_audit_contradictions_state as contradictions
+    from . import read_engine_audit_dates_state as dates
+    from . import read_engine_audit_fields_state as fields
+    from . import read_engine_audit_indexes_state as indexes
+    from . import read_engine_audit_links_state as links
+    from . import read_engine_audit_outcomes_state as outcomes
+    from . import read_engine_audit_pages_state as pages
+    from . import read_engine_audit_recurring_state as recurring
+
+    groups = (contradictions, dates, fields, indexes, links, outcomes, pages, recurring)
+    return frozenset[str]().union(*(group.CATEGORIES for group in groups))
+
+
+def searches(categories: Collection[Any], state: dict[str, Any]) -> bool:
+    """Whether the engine reads ``state.search`` for these categories, whose ``audit_frame_state`` is ``state``."""
+    from . import audit
+
+    # `fields.rs` names the same four.
+    named = {  # nosemgrep: ep-word-set -- the audit's own category names
+        audit.OWNER_RELATION_MISSING, audit.RELATION_GENERIC_SHARE_CATEGORY, "relation_registry", "relation_debt"}
+    return "contradictions" in state or bool(state.get("pages", {}).get("names")) or not named.isdisjoint(categories)
+
+
+def granted_files(state: dict[str, Any]) -> list[str]:
+    """The files beside the store that this ``audit_frame_state`` names, which a frame grants where they are there. Those
+    of ``state.search`` are its own."""
+    indexes = state.get("indexes", {})
+    census = indexes.get("isolation", {})
+    owners = ((state.get(group, {}).get("owner") or {}).get(name) for group, name in (("links", "file"), ("fields", "catalogue")))
+    named = (*indexes.get("files", {}).values(), *(census.get(key) for key in ("vectors", "claims", "deferred", "images")), *owners)
+    return list(dict.fromkeys(name for name in named if name))
+
+
+def audit_frame_state(
+    vault_root: Path | str, categories: Collection[Any] | None = None, today: datetime.date | None = None,
+) -> dict[str, Any]:
     """The frame's ``state.audit`` for the categories of a call, or for every group without them.
 
     A save changes the registries and a switch of the process can change, so a caller builds it for each request.
+    ``today`` is the day of a caller that counts by another clock than the worker's.
     """
     from . import read_engine_audit_contradictions_state as contradictions
     from . import read_engine_audit_dates_state as dates
@@ -27,25 +65,32 @@ def audit_frame_state(vault_root: Path | str, categories: Collection[Any] | None
     from . import read_engine_audit_links_state as links
     from . import read_engine_audit_outcomes_state as outcomes
     from . import read_engine_audit_pages_state as pages
+    from . import read_engine_audit_recurring_state as recurring
 
     root = Path(vault_root)
     state = {"common": common_state()}
+    if today is not None:
+        state["common"]["today"] = today.isoformat()
     named = None if categories is None else {name for name in categories if isinstance(name, str)}
     if named is None or named & dates.CATEGORIES:
         state["dates"] = dates.dates_state(root, named)
     if named is None or named & indexes.CATEGORIES:
         state["indexes"] = indexes.indexes_state(root)
     if named is None or named & contradictions.CATEGORIES:
-        today = datetime.date.fromisoformat(state["common"]["today"])
-        state["contradictions"] = contradictions.contradictions_state(root, today)
+        day = datetime.date.fromisoformat(state["common"]["today"])
+        state["contradictions"] = contradictions.contradictions_state(root, day)
     if named is None or named & links.CATEGORIES:
         state["links"] = links.links_state(root)
     if named is None or named & fields.CATEGORIES:
-        state["fields"] = fields.fields_state(root)
-    if named is None or named & outcomes.CATEGORIES:
-        state["outcomes"] = outcomes.outcomes_state(root, named)
+        state["fields"] = fields.fields_state(root, named)
+    if named is None or named & (outcomes.CATEGORIES | recurring.OF_RECORDS):
+        # What a collection claims stands with the observations that it takes in.
+        observed = named is not None and named & recurring.OF_RECORDS
+        state["outcomes"] = outcomes.outcomes_state(root, named | outcomes.CATEGORIES if observed else named)
     if named is None or named & pages.CATEGORIES:
         state["pages"] = pages.pages_state(root, named)
+    if named is None or named & recurring.CATEGORIES:
+        state["recurring"] = recurring.recurring_state(root, named)
     return state
 
 

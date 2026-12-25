@@ -2,7 +2,8 @@
 
 One part for each mode of ``op_review_memory`` that ranks findings. Each value comes from the constant or function that
 the worker's own review uses, so the two cannot drift apart; ``native/read-engine/src/review/`` names what it does with
-each. Such a review also reads ``state.read``, ``state.search`` and ``state.review``.
+each. Such a review also reads ``state.read``, ``state.search`` and ``state.review``; one of the audit's own findings
+reads ``state.audit`` in the place of the last, by the day of its queue.
 """
 
 from __future__ import annotations
@@ -209,19 +210,33 @@ def _activation(root: Path) -> dict[str, Any]:
     }
 
 
+#: The modes that review what the audit finds, with the categories that each stands for.
+AUDITED: dict[str, tuple[str, ...]] = {
+    "relation-debt": ("relation_debt",),
+    "contradiction": ("corpus_contradictions",),
+}
+
+
+def queue_day() -> dt.date:
+    """The day by which `attention` judges its items and the audit's checks."""
+    return dt.datetime.now(dt.UTC).date()
+
+
 def queue_frame_state(vault_root: str | os.PathLike[str], mode: str) -> dict[str, Any]:
     """The frame's ``state.queue`` for one mode, with the part that the mode reads."""
     from . import activation, attention, layout, read_engine_suggest_state, review_pass
 
     root = Path(vault_root)
-    # `attention` counts days in UTC.
-    today = dt.datetime.now(dt.UTC).date()
+    today = queue_day()
+    rules: dict[str, Any] | None
     if mode == "unprocessed-sources":
         name, rules, named = "unprocessed", _backlog(root), ("unprocessed_source",)
     elif mode == "stale":
         name, rules, named = "stale", _stale(root, today), ("stale_review",)
     elif mode == "activation":
         name, rules, named = "activation", _activation(root), activation.ACTIVATION_CATEGORIES
+    elif mode in AUDITED:
+        name, rules, named = mode.replace("-", "_"), None, AUDITED[mode]
     else:
         raise ValueError(f"the read engine has no queue for the mode {mode!r}")
     order, fix, namespace, part = attention.ATTENTION_CATEGORIES, attention._PROPOSED_FIX, None, review_pass.AUDIT  # noqa: SLF001
@@ -230,7 +245,11 @@ def queue_frame_state(vault_root: str | os.PathLike[str], mode: str) -> dict[str
         # `effective_state` counts days by the local clock where its caller names no day.
         today = dt.date.today()
     # A page in the folder that a move left behind stands under two paths for the access file.
-    served = not _held(root, part) and not layout.former_folder() and rules.get("uses", True) is not None
+    served = not _held(root, part) and not layout.former_folder()
+    if rules is not None and "uses" in rules:
+        served = served and rules["uses"] is not None
+        # A part that is not served carries nothing that the engine reads, and still has its shape.
+        rules["uses"] = rules["uses"] or {"counts": None, "events": None}
     return {name: {
         "served": served,
         "today": today.isoformat(),
@@ -239,6 +258,5 @@ def queue_frame_state(vault_root: str | os.PathLike[str], mode: str) -> dict[str
         "queue": _queue(order, named, fix, namespace),
         "decisions": _decisions(root),
         "pages": _pages(root),
-        # A part that is not served carries nothing that the engine reads, and still has its shape.
-        "rules": {**rules, "uses": rules["uses"] or {"counts": None, "events": None}} if "uses" in rules else rules,
+        "rules": rules,
     }}

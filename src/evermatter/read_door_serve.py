@@ -481,9 +481,9 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
         waits_until = time.monotonic() + (attempt.remaining_ms() - reserved_ms - ENGINE_MS) / 1000
         args, state = _records_frame(root, given, waits_until)
     store = connection.store_path(root)
-    files = {path.name: read_engine_client.file_identity(path)
-             for path in (store, deferred_index.store_path(root), *(store.parent / name for name in more))
-             if path.exists()}
+    # A name can lie in a folder beside the store, and the engine opens each by the name that its part of the state says.
+    files = {name: read_engine_client.file_identity(store.parent / name)
+             for name in (store.name, deferred_index.store_path(root).name, *more) if (store.parent / name).exists()}
     budget = attempt.remaining_ms() - reserved_ms
     if budget <= 0:
         raise Pass("budget")

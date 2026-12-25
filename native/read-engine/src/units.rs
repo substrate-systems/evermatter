@@ -32,15 +32,15 @@ pub struct Vocabulary {
     /// Headings that open one only on pages of some projects or types.
     scoped: HashSet<String>,
     /// Headings up to this level never open a unit.
-    title_level: i64,
+    pub(crate) title_level: i64,
     /// The kind of an observation in one line.
-    compact_kind: String,
+    pub(crate) compact_kind: String,
     /// The category that each label of one names.
     categories: HashMap<String, String>,
     /// Labels that name one only on pages of some projects or types.
     scoped_categories: HashSet<String>,
-    max_categories: usize,
-    replaces: Replaces,
+    pub(crate) max_categories: usize,
+    pub(crate) replaces: Replaces,
     /// The relations that the vault knows, as the store keeps them.
     relations: HashSet<String>,
     precisions: HashMap<String, Precision>,
@@ -62,9 +62,9 @@ pub struct Vocabulary {
 /// The relations by which a unit replaces another.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Replaces {
+pub(crate) struct Replaces {
     /// As an author spells one.
-    labels: HashSet<String>,
+    pub(crate) labels: HashSet<String>,
     /// As the store keeps one.
     keys: Vec<String>,
 }
@@ -83,7 +83,7 @@ struct Precision {
 
 impl Vocabulary {
     /// The kind of the unit that a heading opens, if it opens one.
-    fn kind(&self, title: &str) -> Result<Option<&String>, Reason> {
+    pub(crate) fn kind(&self, title: &str) -> Result<Option<&String>, Reason> {
         let key = label(title)?;
         if self.scoped.contains(&key) {
             return Err(Reason::PageUnported);
@@ -99,7 +99,7 @@ impl Vocabulary {
         Ok(self.categories.get(key))
     }
 
-    fn has(&self, kind: &str, wanted: &str) -> bool {
+    pub(crate) fn has(&self, kind: &str, wanted: &str) -> bool {
         self.kinds.get(wanted).is_some_and(|kinds| kinds.contains(kind))
     }
 
@@ -194,7 +194,7 @@ struct Line {
 #[derive(Debug, Deserialize)]
 pub(crate) struct Relation {
     pub(crate) kind: String,
-    target: String,
+    pub(crate) target: String,
     raw: String,
     line: i64,
     has_colon: bool,
@@ -371,7 +371,7 @@ pub(crate) struct Shown<'a> {
     bytes: (usize, usize),
     pub(crate) content: String,
     pub(crate) tags: Vec<String>,
-    context: Option<String>,
+    pub(crate) context: Option<String>,
     /// The key of its heading or of its kind, which its signature binds.
     kind_key: String,
     /// Each category as written and with its key.

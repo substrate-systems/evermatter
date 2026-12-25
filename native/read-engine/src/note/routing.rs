@@ -47,13 +47,13 @@ pub struct Routing {
     /// How many of the shared words an answer names.
     max_shown: usize,
     /// The collections that declare which pages are theirs.
-    targets: Vec<Target>,
+    pub targets: Vec<Target>,
     /// The manifest that each collection of the store had when Python stated the targets.
     manifests: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
-struct Target {
+pub struct Target {
     id: String,
     path: String,
     title: String,
@@ -215,7 +215,7 @@ impl Routing {
     }
 
     /// `record_governance.effective_claims`, as `RoutingCorpus` compares them.
-    fn claims(&self, store: &Connection, target: &Target, basis: &mut Basis) -> Result<BTreeSet<String>, Refusal> {
+    pub fn claims(&self, store: &Connection, target: &Target, basis: &mut Basis) -> Result<BTreeSet<String>, Refusal> {
         let mut claims: BTreeSet<String> = target.claims.iter().cloned().collect();
         let stands = Point::of(store, &target.id, &self.manifests)?;
         basis.0.extend(stands.iter().map(|(at, _)| (target.id.clone(), at.clone())));

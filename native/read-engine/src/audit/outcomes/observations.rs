@@ -50,7 +50,7 @@ pub struct Rules {
     most_read: usize,
     named: usize,
     /// The folders of the pages that count, and the one of evidence, whose pages say in one section what they show.
-    areas: Vec<String>,
+    pub areas: Vec<String>,
     evidence: String,
     section: String,
     /// The fields that date a page, and those that name the file beside it.
@@ -58,9 +58,9 @@ pub struct Rules {
     companion: String,
     artifact: String,
     /// The lifecycle class of each spelling of a page's status. None while the vault's own have a fault.
-    statuses: Option<HashMap<String, String>>,
+    pub statuses: Option<HashMap<String, String>>,
     /// None while a registry of the vault has a fault.
-    units: Option<Vocabulary>,
+    pub units: Option<Vocabulary>,
     pub claims: claims::Rules,
     pub tracked: tracked::Rules,
 }
@@ -150,7 +150,7 @@ fn iso(at: i64) -> Result<String, Reason> {
 }
 
 /// `ParsedPage.tags`.
-fn tags(page: &Page) -> Result<Vec<String>, Reason> {
+pub fn tags(page: &Page) -> Result<Vec<String>, Reason> {
     let Some(Y::Seq(items)) = page.front.get(TAGS) else { return Ok(Vec::new()) };
     let tag = |item| written(item).and_then(|tag| fold::lower(&tag)).ok_or(Reason::PageUnported);
     items.iter().map(tag).collect()

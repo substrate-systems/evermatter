@@ -46,7 +46,8 @@ from test_read_page_parity import (  # noqa: E402
     runtime_dir,  # noqa: F401
     store_vault,
 )
-from test_review_parity import held_at  # noqa: E402
+from test_review_parity import held_at, passed  # noqa: E402
+from test_review_queue_parity import sent  # noqa: E402
 from test_search_parity import serving, settled  # noqa: E402
 from test_vector_search_parity import embedded  # noqa: E402
 
@@ -63,6 +64,7 @@ from evermatter import (  # noqa: E402
     readiness,
     recall_space,
     request_budget,
+    review_state,
     source_corrections,
     vault,
 )
@@ -164,6 +166,7 @@ class Side:
             if served.status == "served" and json.dumps(served.reply, ensure_ascii=False) == oracle:
                 self.told["served"] += 1
                 self.recorded(served, json.loads(oracle))
+                assert not passed({"mode": "audit", **args}, served), (args, oracle[:2000])
                 return json.loads(oracle)
             if served.status != "served" and served.reason in refusals:
                 self.told[served.reason] += 1
@@ -659,6 +662,50 @@ def test_a_page_of_many_pairs_keeps_their_order_in_both_forms(meaning, band):
 
     asyncio.run(scenario())
     assert side.told == {"served": 2}
+
+
+@roomy
+def test_the_review_of_the_pairs_tells_how_many_the_cap_left_out(meaning, band, monkeypatch):
+    side = meaning
+
+    def engine_s(args: dict) -> read_engine_client.EngineReply:
+        for _ in range(300):
+            request = side.frame()
+            request["state"] |= json.loads(json.dumps(sent(side.root, args["mode"])))
+            reply = side.engine.request("review", args, **request)
+            if reply.reason != "warming":
+                return reply
+            time.sleep(0.05)
+        raise AssertionError("the engine did not load what it keeps")
+
+    async def reviewed(**more) -> dict:
+        args = {"mode": "contradiction", **more}
+        # Python stamps what it shows for the first time, which the engine leaves to it.
+        for _ in range(2):
+            oracle = json.dumps(await asyncio.to_thread(lambda: commands.op_review_memory(side.root, **args)), ensure_ascii=False)
+        served = await asyncio.to_thread(engine_s, args)
+        assert (served.status, served.reason) == ("served", None), (args, served)
+        assert json.dumps(served.reply, ensure_ascii=False, indent=1) == json.dumps(json.loads(oracle), ensure_ascii=False, indent=1), args
+        assert {side.path(f"Shelf/{name}.md") for name in ("Awl", "Bit", "Cog", "Dibber")} <= {record["path"] for record in served.records}
+        return json.loads(oracle)
+
+    async def scenario():
+        async with serving():
+            await side.write({f"Shelf/{name}.md": near(name, f"v0x{parts}", **({"exomem_id": OLD_ID} if name == "Dibber" else {}))
+                              for name, parts in (("Awl", 4096), ("Bit", 3500), ("Cog", 3000), ("Dibber", 2900))})
+            whole = await reviewed()
+            assert (whole["total"], whole["upstream_truncated"], whole["note"]) == (3, 0, None) and all(reason["pair_ref"] for item in whole["items"] for reason in item["reasons"]), whole
+            monkeypatch.setenv("EVERMATTER_CONTRADICTION_TOP_N", "4")
+            for more, words in (({}, ("Showing all ", "(+2 ")), ({"limit": 1}, ("Showing top 1 of ", " (+2 ")), ({"state": "dismissed"}, ("Showing all 0 ", "(+2 "))):
+                cut = await reviewed(**more)
+                assert cut["upstream_truncated"] == 2 and all(word in cut["note"] for word in words), cut["note"]
+            ledger = review_state.ReviewStateStore(side.root)
+            for disposition, left_out in (("quiet", 2), ("off", 0)):
+                ledger.set_disposition("corpus_contradictions", disposition, why="deferred: not now")
+                assert (await reviewed())["upstream_truncated"] == left_out
+            assert (await reviewed(state="all"))["upstream_truncated"] == 2
+
+    asyncio.run(scenario())
 
 
 @roomy

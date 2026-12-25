@@ -28,7 +28,8 @@ logs `queries.jsonl` and `writes.jsonl` stand in the log folder, and in the vaul
 receipts, the records of installed packs and the originals of pages that share their bytes.
 
 Who asks: the public tool `inspect_memory` with the operation `maintenance.audit` (`maintain_memory` with mode
-`audit`). No door serves it: `read_door_serve._OPERATIONS` has no audit, so Python answers every such call.
+`audit`). The door has no `maintain_memory`,
+so Python answers these calls. `review_memory` with mode `audit` asks the same, and the door serves it.
 """
 
 from __future__ import annotations

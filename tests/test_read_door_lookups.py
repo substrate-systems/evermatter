@@ -7,6 +7,7 @@ The engine is the stand-in of ``test_read_door_serve``. ``native/test_read_door_
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import inspect
 import itertools
 import json
@@ -21,21 +22,28 @@ from test_read_door_serve import OTHER, PAGE, ask  # noqa: F401 - the fixture is
 from test_read_door_shadow import halves, mcp, shadow  # noqa: F401 - the fixtures are used by name
 
 from evermatter import (
+    audit,
+    command_surface,
     commands,
     read_door,
+    read_door_lookups,
     read_door_names,
     read_door_search,
     read_door_serve,
     read_door_shadow,
     read_engine_address_state,
+    read_engine_audit_fields_state,
+    read_engine_audit_state,
     read_engine_browse_state,
     read_engine_connect_state,
     read_engine_dataset_state,
     read_engine_graph_context_state,
     read_engine_lists_state,
     read_engine_map_state,
+    read_engine_queue_state,
     read_engine_registry_reads_state,
     read_engine_relation_suggest_state,
+    read_engine_review_item_state,
     read_engine_review_state,
     read_engine_search_state,
     read_engine_suggest_state,
@@ -75,6 +83,9 @@ def look(ask, vault, monkeypatch):  # noqa: F811
         read_engine_relation_suggest_state, "relation_suggest_frame_state", lambda _root: {"of": "relation_suggest"})
     monkeypatch.setattr(
         read_engine_registry_reads_state, "registry_reads_frame_state", lambda _root, subject: {"of": "registry_reads", "about": subject})
+    monkeypatch.setattr(read_engine_audit_state, "audit_frame_state", lambda _root, _categories: {"of": "audit"})
+    monkeypatch.setattr(
+        read_engine_review_item_state, "frame_state", lambda _root, mode, ref: ({mode: {"of": mode, "about": ref}}, ["worker.sqlite"]))
     monkeypatch.setattr(read_door_search, "frame_state", lambda _root: ({"of": "search"}, []))
     return ask
 
@@ -141,6 +152,34 @@ def proposed(*paths: str) -> dict:
         "permission": "ask"} for path in paths]
     return {"mode": "upkeep", "mutated": False, "setting": "on", "items": items, "families": {}, "evidence_complete": {},
             "integrity": {}, "truncated": False, "status": "available"}
+
+
+def finding(path: str, *paths: str, category: str = "index_drift", **meta) -> dict:
+    return {"category": category, "severity": "warn", "path": path, "detail": "Oak.", "proposed_fix": "Plane it.",
+            **({"paths": list(paths)} if paths else {}), **({"meta": meta} if meta else {})}
+
+
+def audited(*findings: dict, legacy: tuple[dict, ...] = (), **more) -> dict:
+    """The report of an audit."""
+    backlog = {"code": "relation_backlog", "severity": "info", "kind": "legacy_backlog", "observed_count": len(legacy), "samples": [
+        {**one, "raw_severity": "warn", "presentation": "legacy_backlog"} for one in legacy]}
+    return {"detail": "actionable", "findings": list(findings), "summary": {one["category"]: 1 for one in findings},
+            **({"legacy_backlog": backlog} if legacy else {}), "presentation": {"actionable_count": len(findings)}, **more}
+
+
+def reviewed(path: str, *related: str, **meta) -> dict:
+    """One item of a review, as a list shows it."""
+    named = {"item_id": "a1", "ref": "evermatter://review/a1", "target_ref": "evermatter://memory/a1", "related_refs": [],
+             "fingerprint": "f1", "state": "open"}
+    return {"path": path, "score": 1.5, "severity": "warn", "categories": ["unfinished_experiments"], "proposed_fix": "Plane it.", **named,
+            "reasons": [{"category": "unfinished_experiments", "rank": 1, "detail": "Oak.", "related_paths": list(related),
+                         "meta": {"signal_version": "v1", **meta}}]}
+
+
+def ranked(*items: dict) -> dict:
+    """A list of findings that wait for a review."""
+    return {"items": list(items), "summary": {"unfinished_experiments": len(items)}, "shown": len(items), "total": 3, "truncated": 1,
+            "upstream_truncated": 0, "note": "Showing 1 of 3.", "all_total": 3, "state_summary": {"open": 3}}
 
 
 def graph(*nodes: dict, edges: tuple[dict, ...] = (), **more) -> dict:
@@ -217,6 +256,10 @@ LINKS = {"operation": "suggest-links", "path": PAGE}
 NOTE = {"sources": [OTHER]}
 CHANGED, TAGS = {"mode": "evolution", "path": PAGE}, {"mode": "provenance", "key": "shop"}
 UPKEEP = {"mode": "upkeep", "limit": 3}
+PREPARED = {"mode": "compilation", "sources": [OTHER]}
+AUDIT = {"mode": "audit", "categories": ["index_drift", "unfinished_experiments"]}
+ITEM, SETTINGS = {"mode": "item", "ref": "evermatter://review/a1"}, {"mode": "dispositions"}
+LISTS = ("stale", "unprocessed-sources", "activation", "relation-debt", "contradiction")
 
 
 def test_the_public_read_tool_brings_a_lookup_by_its_operation(monkeypatch):
@@ -314,6 +357,200 @@ def test_the_upkeep_list_is_read_from_the_workers_own_file(look, vault, worked):
     assert set(frame["state"]) == {"read", "upkeep"} and ("worker.sqlite" in frame["store"]["files"]) is worked
 
 
+def every(**given) -> dict:
+    """The arguments of a review as the surface hands them over: with the tool's own default for each other one."""
+    return {**read_door_serve._defaults("review_memory"), **given}
+
+
+@pytest.mark.parametrize("more", [{}, {"suggested_title": "Oak"}], ids=["its Sources", "a title"])
+def test_a_note_to_prepare_is_one_question_whichever_tool_asks_it(look, more):
+    """Catches a review that is asked in a form of its own: the engine knows no mode where it prepares a note."""
+    reply = prepared([OTHER], [PAGE])
+    assert look("compile_source", {**NOTE, **more}, reply, [{"path": OTHER}, {"path": PAGE}])[0] == "served"
+    for asked in ({**PREPARED, **more}, every(**PREPARED, **more)):
+        assert look("review_memory", asked, reply, [{"path": OTHER}, {"path": PAGE}])[:2] == ("served", reply)
+        ours, theirs = look.frames[-1], look.frames[0]
+        assert [ours[part] for part in ("operation", "args")] == ["suggest", {**NOTE, **more}]
+        assert ours["state"] == theirs["state"] and ours["args"] == theirs["args"]
+
+
+@pytest.mark.parametrize("arguments", [
+    {"mode": "compilation"}, {"mode": "compilation", "sources": []}, {**PREPARED, "query": "oak"}, {**PREPARED, "path": PAGE},
+    {**PREPARED, "family": "oak"}, {**PREPARED, "window_days": 7}, {**PREPARED, "continuation": "a"}, {**PREPARED, "limit": 3},
+    {"mode": "audit"}, {"mode": "audit", "categories": []}, {"mode": "audit", "categories": "index_drift"},
+    {"mode": "audit", "categories": ["index_drift", 7]}, {"mode": "audit", "categories": ["index_drift", "a check to come"]},
+    {"mode": "audit", "categories": list(audit.DUPLICATE_CATEGORIES)}, {**AUDIT, "detail": "some"}, {**AUDIT, "legacy_sample_limit": -1},
+    {**AUDIT, "legacy_sample_limit": True}, {**AUDIT, "path": PAGE}, {**AUDIT, "family": "oak"}, {**AUDIT, "window_days": 7},
+    {**AUDIT, "continuation": "a"}, {**AUDIT, "state": "all"},
+    {"mode": "item"}, {"mode": "item", "ref": ""}, {**ITEM, "path": PAGE}, {**ITEM, "state": "all"}, {**ITEM, "window_days": 7},
+    {**SETTINGS, "path": PAGE}, {**SETTINGS, "family": "oak"}, {**SETTINGS, "ref": "evermatter://review/a1"},
+    {**SETTINGS, "window_days": 0}, {**SETTINGS, "window_days": "7"},
+], ids=["no Source", "an empty list", "a topic", "a page", "a family", "a window", "a place to go on", "a limit",
+        "every check", "no check", "a check without a list", "a number for a check", "an unknown check", "both checks of copies",
+        "an unknown detail", "fewer samples than none", "a switch for a number", "an audit of a page", "an audit of a family",
+        "an audit with a window", "an audit that goes on", "an audit with a state", "no item", "an empty reference", "an item with a page",
+        "an item with a state", "an item with a window", "the settings with a page", "the settings of a family",
+        "the settings with a reference", "a window of no day", "a window as a text"])
+def test_a_review_that_python_words_or_turns_away_never_reaches_the_engine(look, arguments):
+    """Catches an argument that Python refuses, or resolves to a page first, and that the door leaves out of the question."""
+    for asked in (arguments, every(**arguments)):
+        assert look("review_memory", asked, {})[0] == "args_unported"
+    assert look.frames == []
+
+
+@pytest.mark.parametrize(("asked", "sent"), [
+    (AUDIT, {"categories": AUDIT["categories"]}),
+    ({**AUDIT, "categories": ["index_drift", "index_drift"]}, {"categories": ["index_drift", "index_drift"]}),
+    ({**AUDIT, "detail": "full", "legacy_sample_limit": 3},
+     {"categories": AUDIT["categories"], "detail": "full", "legacy_sample_limit": 3}),
+    ({**AUDIT, "categories": [audit.DUPLICATE_CATEGORIES[0]]}, {"categories": [audit.DUPLICATE_CATEGORIES[0]]}),
+], ids=["two groups", "a check that is named twice", "the whole report", "one check of copies"])
+def test_an_audit_is_asked_for_with_its_three_arguments(look, asked, sent):
+    """Catches an audit that goes to the engine with the mode or a default of the tool, or as a review."""
+    for given in (asked, every(**asked)):
+        assert look("review_memory", given, audited(finding(PAGE)), [{"path": PAGE}])[:2] == ("served", audited(finding(PAGE)))
+        frame = look.frames[-1]
+        assert (frame["operation"], frame["args"]) == ("audit", sent)
+        assert set(frame["state"]) == {"read", "audit"}
+
+
+def test_every_category_of_each_group_is_one_that_the_door_asks_for(look):
+    """Catches a second list of the categories, which a later group would have to be entered in."""
+    served = read_engine_audit_state.served_categories()
+    assert {"index_drift", "unfinished_experiments", "relation_registry", "corpus_contradictions"} <= served
+    for category in sorted(served):
+        assert look("review_memory", {"mode": "audit", "categories": [category]}, audited())[0] == "served", category
+
+
+@pytest.mark.parametrize(("categories", "state", "files", "searches"), [
+    (["index_drift"], {"indexes": {"files": {"one": "copies.sqlite", "two": "originals/table.sqlite"}, "isolation": {
+        "vectors": "vectors.sqlite", "claims": "claims.sqlite", "deferred": None, "images": "images.sqlite", "budget": 9}}},
+     ["copies.sqlite", "originals/table.sqlite", "vectors.sqlite", "claims.sqlite", "images.sqlite"], False),
+    (["owner_identity"], {"links": {"owner": {"file": "catalogue.sqlite"}}}, ["catalogue.sqlite"], False),
+    (["relation_registry"], {"fields": {"owner": None}}, [], True),
+    (["relation_debt"], {"fields": {"owner": None}}, [], True),
+    (["owner_relation_missing"], {"fields": {"owner": {"catalogue": "catalogue.sqlite"}}}, ["catalogue.sqlite"], True),
+    (["corpus_contradictions"], {"contradictions": {}}, [], True),
+    (["name_drift"], {"pages": {"names": {"batch": 1}}}, [], True),
+    (["note_cohesion"], {"pages": {"names": None}}, [], False),
+], ids=["the indexes", "the owner's page", "the relations", "pages without one", "the owner's relations", "contradictions", "names", "one page alone"])
+def test_an_audit_gets_the_files_and_the_search_that_its_checks_read(  # noqa: PLR0913
+        look, vault, monkeypatch, categories, state, files, searches):
+    """Catches a check that the engine is asked for without a file that it opens, which it then refuses, or without what a
+    search reads."""
+    monkeypatch.setattr(read_engine_audit_state, "audit_frame_state", lambda _root, _categories: state)
+    monkeypatch.setattr(read_door_search, "frame_state", lambda _root: ({"of": "search"}, ["search.sqlite"]))
+    store = connection.store_path(vault)
+    store.parent.mkdir(parents=True, exist_ok=True)
+    known = {"copies.sqlite", "originals/table.sqlite", "vectors.sqlite", "claims.sqlite", "images.sqlite", "catalogue.sqlite", "search.sqlite"}
+    (store.parent / "originals").mkdir()
+    for name in known:
+        (store.parent / name).write_bytes(b"rows")
+    assert look("review_memory", {"mode": "audit", "categories": categories}, audited())[0] == "served"
+    frame = look.frames[-1]
+    assert known & set(frame["store"]["files"]) == {*files, *(["search.sqlite"] if searches else [])}
+    assert set(frame["state"]) == {"read", "audit", *(["search"] if searches else [])}
+
+
+def test_a_registry_that_moves_under_an_audit_passes_by_its_name(look, monkeypatch):
+    """Catches an audit that ends as a fault of the door while a registry is saved."""
+    def moved(_root, _categories):
+        raise read_engine_audit_fields_state.RegistryMoved("it changed")
+    monkeypatch.setattr(read_engine_audit_state, "audit_frame_state", moved)
+    assert look("review_memory", AUDIT, {})[0] == "vocabulary_moved" and look.frames == []
+
+
+def test_an_audit_is_told_of_the_budget_that_its_request_has(vault):
+    """Catches a report without the coverage of its checks: Python adds it where the request has a budget, as each public
+    call has and a call of the command line has not."""
+    asked = "audit", {"categories": ["unfinished_experiments"]}, vault
+    assert read_door_lookups.frame_state(*asked)[0]["audit"]["common"]["budgeted"] is False
+    with command_surface.mcp_request_context("a1", tool="review_memory", arguments=AUDIT):
+        assert read_door_lookups.frame_state(*asked)[0]["audit"]["common"]["budgeted"] is True
+
+
+@pytest.mark.parametrize(("asked", "sent"), [
+    (SETTINGS, SETTINGS), ({**SETTINGS, "window_days": 7}, {**SETTINGS, "window_days": 7}), (ITEM, ITEM)],
+    ids=["the settings", "a shorter window", "an item"])
+def test_the_settings_and_an_item_are_reviews_with_the_state_of_their_own(look, vault, asked, sent):
+    """Catches a review that the engine is asked for without its mode, its state or the worker's own file."""
+    store = connection.store_path(vault)
+    store.parent.mkdir(parents=True, exist_ok=True)
+    (store.parent / "worker.sqlite").write_bytes(b"rows")
+    reply, records = (reviewed(PAGE), [{"path": PAGE}]) if asked is ITEM else ({"note": "Oak."}, [])
+    for given in (asked, every(**asked)):
+        assert look("review_memory", given, reply, records)[0] == "served"
+        frame = look.frames[-1]
+        assert (frame["operation"], frame["args"]) == ("review", sent)
+        assert frame["state"][asked["mode"]] == {"of": asked["mode"], "about": asked.get("ref")}
+        assert set(frame["state"]) == {"read", asked["mode"]} and "worker.sqlite" in frame["store"]["files"]
+
+
+@pytest.mark.parametrize("mode", LISTS)
+def test_a_list_of_what_waits_for_a_review_is_the_workers_while_its_pass_is_unknown(look, vault, monkeypatch, mode):
+    """Catches a list that the door makes anew, where the worker shows the findings of its last pass and says when that was.
+    The state for the engine is there for the day on which the door can know it."""
+    for more in ({}, {"limit": 3}, {"state": "all"}, {"categories": ["disconnected"]}, {"family": "oak"}, {"path": PAGE}):
+        assert look("review_memory", {"mode": mode, **more}, ranked())[0] == "args_unported"
+    assert look.frames == []
+    monkeypatch.setattr(read_engine_queue_state, "queue_frame_state", lambda _root, asked: {"of": asked})
+    monkeypatch.setattr(
+        read_engine_audit_state, "audit_frame_state", lambda _root, categories, day: {"of": categories, "by": day})
+    monkeypatch.setattr(read_door_search, "frame_state", lambda _root: ({"of": "search"}, ["search.sqlite"]))
+    checks = {"relation-debt": ("relation_debt",), "contradiction": ("corpus_contradictions",)}.get(mode)
+    audit_part = {"audit": {"of": checks, "by": dt.datetime.now(dt.UTC).date()}} if checks else {}
+    assert read_door_lookups.frame_state("review", {"mode": mode}, vault) == (
+        {"review": {"of": "review"}, "queue": {"of": mode}, "search": {"of": "search"}, **audit_part}, ["search.sqlite"])
+
+
+REVIEWS = {
+    "a finding": (AUDIT, lambda path: audited(finding(PAGE), finding(path))),
+    "what a finding is about besides": (AUDIT, lambda path: audited(finding(PAGE, PAGE, path))),
+    "a legacy sample": (AUDIT, lambda path: audited(legacy=(finding(PAGE), finding(path)))),
+    "a page in what a check tells": (AUDIT, lambda path: audited(finding(PAGE, heads=[PAGE, path]))),
+    "one of the copies": (AUDIT, lambda path: audited(finding(PAGE, members=[{"path": PAGE}, {"path": path, "lane": "Sources"}]))),
+    "a member of a chain": (AUDIT, lambda path: audited(finding(PAGE, members=[PAGE, path]))),
+    "a file that a skill links to": (AUDIT, lambda path: audited(finding(PAGE, **{"class": "broken_link", "target": path}))),
+    "a page that tells of a name": (AUDIT, lambda path: audited(finding(PAGE, contexts=[{"path": path, "excerpt": "Oak."}]))),
+    "an entity that a name could be": (AUDIT, lambda path: audited(finding(PAGE, resolution_candidates=[{"path": path, "title": "Oak"}]))),
+    "an entity beside a name": (AUDIT, lambda path: audited(finding(PAGE, co_occurring_resolved_entities=[path]))),
+    "a page that refers to a part": (AUDIT, lambda path: audited(finding(PAGE, referring_pages={"paths": [path], "total": 1}))),
+    "a skill that is off": (AUDIT, lambda path: audited(metadata={"switched_off_skills": {"paths": [path]}})),
+    "a collection without a plan": (AUDIT, lambda path: audited(metadata={"recurring_outcomes": {"unlinked": [{"collection": path}]}})),
+    **{f"an item of {mode}": ({"mode": mode}, lambda path: ranked(reviewed(PAGE), reviewed(path))) for mode in LISTS},
+    "what an item relates": ({"mode": "stale"}, lambda path: ranked(reviewed(PAGE, PAGE, path))),
+    "what was made of a Source": (
+        {"mode": "unprocessed-sources"}, lambda path: ranked(reviewed(PAGE, derivatives=[{"reference": "Oak", "path": path}]))),
+    "what to do next": (
+        {"mode": "activation"}, lambda path: ranked(reviewed(PAGE, next_actions=[{"tool": "read_memory", "args": {"path": path}}]))),
+    "one item": (ITEM, lambda path: reviewed(path)),
+    "what one item relates": (ITEM, lambda path: reviewed(PAGE, PAGE, path)),
+}
+
+
+@pytest.mark.parametrize("kind", REVIEWS)
+def test_a_page_that_a_review_names_without_a_record_never_leaves(kind):
+    """Catches a page in a report, a list or an item whose release nobody decided, and a field that a form lacks."""
+    asked, reply = REVIEWS[kind]
+    assert not read_door_names.unrecorded("review_memory", asked, reply(PAGE), [{"path": PAGE}]), "control"
+    assert read_door_names.unrecorded("review_memory", asked, reply(OTHER), [{"path": PAGE}])
+
+
+@pytest.mark.parametrize("place", ["", "Knowledge Base/", "/state/receipts/a1.json"], ids=["nothing", "a folder", "a receipt"])
+def test_only_an_audit_may_name_a_place_that_is_no_page(place):
+    """Catches a finding about the whole vault that never leaves, and the same freedom in the reply of another review."""
+    assert not read_door_names.unrecorded("review_memory", AUDIT, audited(finding(place, place)), [])
+    for asked, reply in ((ITEM, reviewed(place)), ({"mode": "stale"}, ranked(reviewed(place)))):
+        # Nobody has to decide on an empty text.
+        assert read_door_names.unrecorded("review_memory", asked, reply, []) is bool(place)
+
+
+def test_the_word_that_a_broken_chain_has_is_its_pages_own():
+    """Catches a finding that never leaves because the page wrote a name which leads nowhere."""
+    told = audited(finding(PAGE, defect="dangling_pointer", pointer="supersedes", target="Old oak"))
+    assert not read_door_names.unrecorded("review_memory", AUDIT, told, [{"path": PAGE}])
+
+
 def test_links_are_what_the_connections_are_asked_for_without_an_operation(look):
     """Catches a call whose operation is the tool's own default, which the door leaves out of the frame: the engine would
     prepare a note. Also a default of this tool that is not the default of the function which answers."""
@@ -334,6 +571,7 @@ def test_what_a_lookup_cannot_be_served_for_is_known_before_the_engine_works(loo
     assert look("schema_memory", {"operation": "inspect", "name": "plan"}, {})[0] == "args_unported", "a contract"
     assert look("schema_memory", {"operation": "infer", "subject": "relations"}, {})[0] == "args_unported"
     assert look("review_memory", {"mode": "stale"}, {})[0] == "args_unported"
+    assert look("review_memory", {"mode": "contradiction"}, {})[0] == "args_unported"
     assert look("review_memory", {}, {})[0] == "args_unported", "without a mode it lists what needs attention"
     assert look.frames == []
 
@@ -373,9 +611,12 @@ def test_what_a_lookup_cannot_be_served_for_is_known_before_the_engine_works(loo
     ("schema_memory", REGISTRY, registry(), []),
     ("schema_memory", VERSIONS, versions(), []),
     ("viewer_map", MAP, drawn(), []),
+    ("review_memory", AUDIT, audited(finding("Knowledge Base/")), []),
+    ("review_memory", SETTINGS, {"dispositions": [], "effect": {"families": {}}, "note": "Oak."}, []),
 ], ids=["a folder", "a file that no process could open", "an overview", "no link", "no page", "no Source", "no link to suggest",
         "no history", "no tag", "no proposal", "a link to nothing", "a field that an author gave a block", "a draft", "a folder of files",
-        "an empty trash", "a folder in the trash", "a file from nowhere", "no held file", "a registry", "no version", "an empty map"])
+        "an empty trash", "a folder in the trash", "a file from nowhere", "no held file", "a registry", "no version", "an empty map",
+        "a finding about the vault", "the settings of the review"])
 def test_what_is_of_no_single_page_leaves_while_the_governance_stands(look, vault, command, arguments, reply, records):
     """Catches a folder, a count or "there is none" that the door hands back because no record stands for it, and one that
     it lets go under a policy which changed after the frame was built."""
@@ -398,9 +639,11 @@ def test_what_is_of_no_single_page_leaves_while_the_governance_stands(look, vaul
     ("connect_memory", {"operation": "graph-context", "path": OTHER}, graph(node(OTHER)), ()),
     ("schema_memory", REGISTRY, registry(), ()),
     ("viewer_map", MAP, drawn(OTHER), ()),
+    ("review_memory", AUDIT, audited(finding(OTHER)), ()),
+    ("review_memory", ITEM, reviewed(OTHER), ()),
 ], ids=["a count beside the listed rows", "a place in a ranking", "another page of the name", "a file after the cut",
         "a better link", "a longer history", "a page that a note leaves out", "a graph that was cut", "a relation that is counted",
-        "a page that is not drawn"])
+        "a page that is not drawn", "a page without a finding", "a page that an item was checked against"])
 def test_a_page_that_only_decided_a_reply_holds_it_back_once_it_is_withheld(
         look, vault, monkeypatch, command, arguments, reply, intents):
     """Catches a reply that a page decided which it does not show. No record names that page. The page that the reply shows
@@ -443,6 +686,7 @@ def test_a_page_that_only_decided_a_reply_holds_it_back_once_it_is_withheld(
     ("compile_source", NOTE, prepared([PAGE], [], semantic_compilation={"preparation_route": {"args": {"sources": [OTHER]}}}),
      [{"path": PAGE}]),
     ("compile_source", NOTE, prepared([PAGE], [OTHER]), [{"path": PAGE}]),
+    ("review_memory", PREPARED, prepared([PAGE], [OTHER]), [{"path": PAGE}]),
     ("compile_source", NOTE, prepared([PAGE], [], suggested_sources=[OTHER.removesuffix(".md")]), [{"path": PAGE}]),
     ("compile_source", NOTE, prepared([OTHER], [PAGE], suggested_sources=[]), [{"path": PAGE}]),
     ("connect_memory", CONTEXT, {"available": True, "documents": [{"path": PAGE}], "neighborhood": [{"path": OTHER}]}, [{"path": PAGE}]),
@@ -475,7 +719,7 @@ def test_a_page_that_only_decided_a_reply_holds_it_back_once_it_is_withheld(
         "a mention", "an entity", "an example", "a Source", "the same bytes", "a link to suggest", "an earlier version",
         "the page of a history", "a page without a history", "the head of a chain", "the page that a topic was found by", "a tag", "a proposal",
         "the page that is linked to", "where to go on", "the page of a relation", "a Source to read whole",
-        "a Source to prepare again", "a page to cite", "a Source of a note", "an excerpt", "a neighbour", "a place in a graph",
+        "a Source to prepare again", "a page to cite", "a page to cite in a review", "a Source of a note", "an excerpt", "a neighbour", "a place in a graph",
         "what states an edge", "a relation", "the start of a relation", "a shared Source", "a held file", "a listed file",
         "where a file was", "the note of a trashed file", "a trashed file", "a note alone", "a file alone", "a version",
         "a page of the map", "what states an edge of the map", "the end of an edge of the map", "the end of an edge",
@@ -503,6 +747,7 @@ REPLIES = {
     "a history": ("review_memory", CHANGED, history(PAGE), [{"path": PAGE}]),
     "tags": ("review_memory", TAGS, {"findings": tagged(PAGE)["findings"]}, [{"path": PAGE}]),
     "a note to prepare": ("compile_source", NOTE, prepared([PAGE], [PAGE]), [{"path": PAGE}]),
+    "a note to prepare, as a review": ("review_memory", PREPARED, prepared([PAGE], [PAGE]), [{"path": PAGE}]),
     "what stands around a page": ("connect_memory", CONTEXT, graph(
         node(PAGE, origin="file"), edges=({**edge(PAGE, PAGE), "metadata": {"line": "- holds [[Oak]]"}},),
         documents=[{"path": PAGE, "title": "Oak", "body": "Oak."}], claims={PAGE: {"title": "Oak", "sections": ["Use"]}},
@@ -519,10 +764,18 @@ REPLIES = {
     "its versions": ("schema_memory", VERSIONS, versions(PAGE), [{"path": PAGE}]),
     "the map": ("viewer_map", MAP, {**drawn(PAGE, edges=({**edge(PAGE, PAGE), "relation_identity": {"instance": "core"}},)),
                                     "vocabulary": [{"family": "link"}], "truncation": [{"stage": "nodes", "limit": 9}]}, [{"path": PAGE}]),
+    "an audit": ("review_memory", AUDIT, audited(
+        finding(PAGE, PAGE, heads=[PAGE], members=[{"path": PAGE, "lane": "Sources"}]), legacy=(finding(PAGE),),
+        metadata={"switched_off_skills": {"paths": [PAGE]}, "duplicates": {"content": {"spanning": {"verified": "re-hashed"}}}}),
+        [{"path": PAGE}]),
+    "an item": ("review_memory", ITEM, {**reviewed(PAGE, PAGE), "state_detail": {"action": "snooze"}}, [{"path": PAGE}]),
+    "an item of the worker": ("review_memory", ITEM, {"mode": "item", "mutated": False, "item": proposed(PAGE)["items"][0]},
+                              [{"path": PAGE}]),
 }
 #: The parts of a reply whose fields are the owner's own, or came from the worker with the request.
 OPEN = {"tags": {"findings.tags"}, "what stands around a page": {"semantic_blocks.*.metadata"},
-        "a registry": {"entries", "findings", "save"}, "the map": {"snapshot"}}
+        "a registry": {"entries", "findings", "save"}, "the map": {"snapshot"},
+        "an item of the worker": {"item.route.args.operation", "item.context_route", "item.dispose"}}
 #: The parts of a context whose keys are pages.
 BY_PAGE = {"claims", "semantic_blocks", "history"}
 
@@ -565,7 +818,9 @@ def test_a_page_withheld_while_the_engine_looked_does_not_leave(look, vault):
     """Catches a listing whose files are decided by the state that the engine was sent."""
     deny = lambda: _deny_unrelated_folder_to_owner(vault)  # noqa: E731
     asked = (("browse_memory", BROWSE, listing((PAGE, "file"))), ("connect_memory", LINKS, suggested(PAGE)),
-             ("review_memory", CHANGED, history(PAGE)), ("compile_source", NOTE, prepared([PAGE], [])))
+             ("review_memory", CHANGED, history(PAGE)), ("compile_source", NOTE, prepared([PAGE], [])),
+             ("review_memory", PREPARED, prepared([PAGE], [])), ("review_memory", AUDIT, audited(finding(PAGE))),
+             ("review_memory", ITEM, reviewed(PAGE)))
     assert [look(*shown, [{"path": PAGE}])[0] for shown in asked] == ["served"] * len(asked)
     assert look(*asked[0], [{"path": PAGE}], meanwhile=deny)[::2] == ("withheld", [])
     assert [look(*shown, [{"path": PAGE}])[::2] for shown in asked] == [("withheld", [])] * len(asked)
@@ -879,7 +1134,11 @@ def test_the_names_of_a_lookups_fields_are_known_and_the_owners_are_not():
 
     replies = [overview(), listing((PAGE, "file")), suggested(PAGE), history(PAGE), prepared([PAGE], [PAGE]), tagged(PAGE), proposed(PAGE),
                graph(node(PAGE, placeholder=True), edges=({"edge_key": "a", "source_path": PAGE},)), trash(thrown()),
-               related(PAGE, shared_source=OTHER), waiting(PAGE), registry(), versions(PAGE), drawn(PAGE)]
+               related(PAGE, shared_source=OTHER), waiting(PAGE), registry(), versions(PAGE), drawn(PAGE),
+               audited(finding(PAGE, PAGE), legacy=(finding(PAGE),)), ranked(reviewed(PAGE, PAGE)),
+               # What a check tells, and what it counts, by the names that its form has.
+               *(read_door_names._signal(read_door_names._FILE)(None), read_door_names.FORMS["audit"]["metadata"]),
+               {"coverage": dict.fromkeys(read_engine_audit_state.served_categories())}]
     # What stands beside a result in every reply, and what a name with many meanings leaves out.
     replies.append(dict.fromkeys((
         "category", "entity_family", "entity_type", "key", "max_comments", "omitted_candidate_count", "reporting_detail",

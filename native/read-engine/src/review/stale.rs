@@ -71,7 +71,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     queue::serve(request, admitted, window, |checked| {
         let Checked { loader, corpus, page_rules, rules, today, .. } = *checked;
         let (findings, beside) = Stale { loader, corpus, page_rules, rules, today }.findings()?;
-        Ok(queue::Found { findings, beside, coverage: None })
+        Ok(queue::Found { findings, beside, ..queue::Found::default() })
     })
 }
 

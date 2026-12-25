@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::audit;
 use crate::calendar::{self, Day};
 use crate::json::J;
 use crate::links;
@@ -46,28 +47,59 @@ struct Part<R> {
     rules: R,
 }
 
+/// What the worker sends for the queue of one mode, and what the caller asks of it.
+pub struct Called<R> {
+    part: Part<R>,
+    today: Day,
+    asked: Asked,
+}
+
+impl<R: DeserializeOwned> Called<R> {
+    /// `name` is the mode's part of `state.queue`.
+    pub fn of(request: &Request, args: &Args, name: &str) -> Result<Called<R>, Reason> {
+        let sent = request.state.get("queue").and_then(|queue| queue.get(name)).ok_or(Reason::BadFrame)?;
+        let part = Part::<R>::deserialize(sent).map_err(|_| Reason::BadFrame)?;
+        if !part.served {
+            return Err(Reason::UpkeepDue);
+        }
+        part.access.inert()?;
+        let asked = Asked::of(request, args, &part.queue, part.named.as_deref())?;
+        let today = calendar::iso_date(&part.today).ok_or(Reason::BadFrame)?;
+        Ok(Called { part, today, asked })
+    }
+}
+
+impl<R> Called<R> {
+    /// The categories that the mode stands for, and the day that its items are judged on.
+    pub fn stands_for(&self) -> (&[String], &str) {
+        (self.part.named.as_deref().unwrap_or_default(), &self.part.today)
+    }
+
+    /// The queue's reply over these findings, and a record for each page that it rests on.
+    pub fn answer(&self, reader: &Reader, found: Found) -> Result<(J, Vec<Record>), Reason> {
+        let Called { part, today, asked } = self;
+        let queue = Queue { reader, control: reader.control, config: &part.queue, decisions: &part.decisions, today: *today };
+        let Listed { reply, mut pages } = queue.list(asked, &found)?;
+        pages.extend(found.beside);
+        let records = records(reader, &pages)?;
+        // A rule that came while the pages were read can hide one of them.
+        part.access.inert()?;
+        Ok((reply, records))
+    }
+}
+
 pub struct Admitted<R> {
     read: read::State,
     search: search::State,
     review: State,
-    part: Part<R>,
-    today: Day,
-    asked: Asked,
+    called: Called<R>,
 }
 
 /// The decisions that a mode takes before its window opens. `name` is its part of `state.queue`.
 pub fn admit<R: DeserializeOwned>(request: &Request, args: &Args, name: &str) -> Result<Admitted<R>, Reason> {
     let (read, search) = search::open(request, &DOORS)?;
     let review = State::of(request)?;
-    let sent = request.state.get("queue").and_then(|queue| queue.get(name)).ok_or(Reason::BadFrame)?;
-    let part = Part::<R>::deserialize(sent).map_err(|_| Reason::BadFrame)?;
-    if !part.served {
-        return Err(Reason::UpkeepDue);
-    }
-    part.access.inert()?;
-    let asked = Asked::of(request, args, &part.queue, part.named.as_deref())?;
-    let today = calendar::iso_date(&part.today).ok_or(Reason::BadFrame)?;
-    Ok(Admitted { read, search, review, part, today, asked })
+    Ok(Admitted { read, search, review, called: Called::of(request, args, name)? })
 }
 
 /// What a check reads the vault by.
@@ -83,12 +115,23 @@ pub struct Checked<'a, R> {
 }
 
 /// What a check found.
+#[derive(Default)]
 pub struct Found {
     /// In the order in which Python's check emits them.
     pub findings: Vec<Finding>,
     /// The pages beside those of the findings that decided a text or a number.
     pub beside: BTreeSet<String>,
     pub coverage: Option<J>,
+    /// How many findings a category has whose own check left them out.
+    pub cut: HashMap<String, i64>,
+    pub pairs: Option<Pairs>,
+}
+
+/// The category whose findings each ask about two pages, on which the owner can decide apart from the item
+/// (`contradiction_stance`), and the version of each of these pages.
+pub struct Pairs {
+    pub category: &'static str,
+    pub versions: HashMap<String, String>,
 }
 
 /// Serve the admitted mode, whose findings `check` makes.
@@ -98,7 +141,8 @@ pub fn serve<R>(
     window: &mut Window,
     check: impl FnOnce(&Checked<R>) -> Result<Found, Reason>,
 ) -> Result<Reply, Reason> {
-    let Admitted { read: state, search, review, part, today, asked } = admitted;
+    let Admitted { read: state, search, review, called } = admitted;
+    let Called { part, today, asked } = called;
     let control = window.control();
     read::custody_known(window, state, &control)?;
     window.read(Path::new(STORE_FILE))?;
@@ -111,15 +155,10 @@ pub fn serve<R>(
     let pages = search.pages(&reader);
     let (loader, page_rules, rules) = (&loader, &part.pages, &part.rules);
     let found = check(&Checked { loader, pages: &pages, search, corpus: &corpus, page_rules, rules, today: *today, asked })?;
-    let queue = Queue { reader: &reader, control: &control, config: &part.queue, decisions: &part.decisions, today: *today };
-    let mut listed = queue.list(asked, &found.findings, found.coverage)?;
-    listed.pages.extend(found.beside);
-    let records = records(&reader, &listed.pages)?;
+    let (reply, records) = called.answer(&reader, found)?;
     control.stop_reason().map_or(Ok(()), Err)?;
-    // A rule that came while the pages were read can hide one of them.
     read::governance_inert(&state.vault)?;
-    part.access.inert()?;
-    Ok(served(request, listed.reply, records, revision))
+    Ok(served(request, reply, records, revision))
 }
 
 #[derive(Debug, Deserialize)]
@@ -150,6 +189,16 @@ pub struct Finding {
     pub paths: Vec<String>,
     pub detail: String,
     pub meta: Vec<(String, J)>,
+}
+
+/// The audit's finding as the queue takes it, and the further pages that decided it.
+pub fn ranking(found: audit::finding::Finding) -> (Finding, Vec<String>) {
+    let meta = match found.meta {
+        Some(J::Obj(meta)) => meta,
+        _ => Vec::new(),
+    };
+    let (category, severity) = (found.category.to_owned(), found.severity.to_owned());
+    (Finding { category, severity, path: found.path, paths: found.paths, detail: found.detail, meta }, found.decided_by)
 }
 
 impl Finding {
@@ -217,10 +266,13 @@ pub struct Item<'f> {
 }
 
 /// The queue's whole answer, and every page that its text or its numbers rest on.
-pub struct Listed {
-    pub reply: J,
-    pub pages: BTreeSet<String>,
+struct Listed {
+    reply: J,
+    pages: BTreeSet<String>,
 }
+
+/// What a reason says beside its finding, in the order of an item's reasons. Empty for an item whose reasons say no more.
+pub type Beside = Vec<Vec<(&'static str, J)>>;
 
 pub struct Queue<'a> {
     pub reader: &'a Reader<'a>,
@@ -232,7 +284,7 @@ pub struct Queue<'a> {
 
 impl Queue<'_> {
     /// `findings` come in the order in which their checks emit them, which ranks them within their category.
-    pub fn list(&self, asked: &Asked, findings: &[Finding], coverage: Option<J>) -> Result<Listed, Reason> {
+    fn list(&self, asked: &Asked, found: &Found) -> Result<Listed, Reason> {
         let ledger = Ledger::read(self.decisions)?;
         let mut quieted: HashMap<String, String> = HashMap::new();
         let mut dropped: HashSet<String> = HashSet::new();
@@ -245,8 +297,9 @@ impl Queue<'_> {
                 dropped.insert(family);
             }
         }
-        let kept: Vec<&Finding> =
-            findings.iter().filter(|finding| asked.selects(&finding.category) && !dropped.contains(&finding.category)).collect();
+        let takes = |category: &String| asked.selects(category) && !dropped.contains(category);
+        let kept: Vec<&Finding> = found.findings.iter().filter(|finding| takes(&finding.category)).collect();
+        let cut: i64 = found.cut.iter().filter(|(category, _)| takes(category)).map(|(_, count)| count).sum();
         if kept.iter().any(|finding| self.config.foreign.contains(&finding.category)) {
             return Err(Reason::ArgsUnported);
         }
@@ -266,7 +319,15 @@ impl Queue<'_> {
         for item in &items {
             self.control.stop_reason().map_or(Ok(()), Err)?;
             let named = Named::of(self, item, &targets)?;
-            let (state, decision) = ledger.state(&named.id, &named.fingerprint, self.today)?;
+            let (mut state, mut decision) = ledger.state(&named.id, &named.fingerprint, self.today)?;
+            let mut beside = Beside::new();
+            if let Some(pairs) = found.pairs.as_ref().filter(|_| state == STATES[0]) {
+                let stance;
+                (beside, stance) = self.stances(pairs, item, &targets, &ledger)?;
+                if stance.is_some() {
+                    (state, decision) = (STATES[3], stance);
+                }
+            }
             counts[STATES.iter().position(|known| *known == state).ok_or(Reason::BadFrame)?] += 1;
             if asked.state != ALL && asked.state != state {
                 continue;
@@ -281,7 +342,7 @@ impl Queue<'_> {
                     }
                 }
                 let disposition = named.categories.iter().find_map(|category| quieted.get(category));
-                shown.push(self.shown(item, &named, (state, decision), disposition, stamp)?);
+                shown.push(self.shown(item, &named, (state, decision), disposition, stamp, &beside)?);
             }
         }
         for family in families {
@@ -291,27 +352,49 @@ impl Queue<'_> {
         }
         let count = |number: usize| J::Int(number as i64);
         let left = eligible - shown.len();
-        let note = match left {
-            0 => J::Null,
-            _ => J::Str(format!(
-                "Showing top {} of {eligible} review items ({left} more not shown; raise `limit`).",
-                shown.len()
-            )),
-        };
+        let note = note(shown.len(), eligible, cut);
         let mut reply = vec![
             ("shown", count(shown.len())),
             ("total", count(eligible)),
             ("truncated", count(left)),
-            // No category that this queue takes has pairs that its own check left out.
-            ("upstream_truncated", J::Int(0)),
+            ("upstream_truncated", J::Int(cut)),
             ("note", note),
             ("all_total", count(items.len())),
             ("state_summary", J::obj(STATES.into_iter().zip(counts.map(count)))),
         ];
         reply.splice(0..0, [("items", J::Arr(shown)), ("summary", J::Obj(summary))]);
-        reply.extend(coverage.map(|coverage| ("coverage", coverage)));
+        reply.extend(found.coverage.clone().map(|coverage| ("coverage", coverage)));
         let pages = kept.iter().flat_map(|finding| std::iter::once(&finding.path).chain(&finding.paths)).cloned().collect();
         Ok(Listed { reply: J::obj(reply), pages })
+    }
+
+    /// `contradiction_stance.annotate_reasons`: how to name the pair of each reason, and whether the owner lets both sides
+    /// stand. The decision is the one on the first pair by path, where every pair has one.
+    fn stances(
+        &self, pairs: &Pairs, item: &Item, targets: &HashMap<&str, String>, ledger: &Ledger,
+    ) -> Result<(Beside, Option<Decision>), Reason> {
+        let mut decided: BTreeMap<(&str, &str), Option<Decision>> = BTreeMap::new();
+        let mut beside = Beside::new();
+        for (_, _, finding) in &item.reasons {
+            let mut told = Vec::new();
+            let related: BTreeSet<&str> = finding.paths.iter().map(String::as_str).collect();
+            let related: Vec<&str> = related.into_iter().collect();
+            if let ([left, right], true) = (related.as_slice(), finding.category == pairs.category) {
+                let side = |path: &str| {
+                    let known = targets.get(path).zip(pairs.versions.get(path)).ok_or(Reason::BadFrame)?;
+                    Ok::<_, Reason>((known.0.as_str(), known.1.as_str()))
+                };
+                let (id, version) = decisions::pair(side(left)?, side(right)?);
+                let (state, decision) = ledger.state(&id, &version, self.today)?;
+                let decision = decision.filter(|_| state == STATES[3]);
+                told.push(("pair_ref", J::Str(self.decisions.review_ref(&id))));
+                told.extend(decision.as_ref().map(|decision| ("stance", J::str(&decision.action))));
+                decided.insert((*left, *right), decision);
+            }
+            beside.push(told);
+        }
+        let every = decided.values().all(Option::is_some);
+        Ok((beside, decided.into_values().next().flatten().filter(|_| every)))
     }
 
     pub fn shown(
@@ -321,12 +404,13 @@ impl Queue<'_> {
         (state, decision): (&str, Option<Decision>),
         disposition: Option<&String>,
         stamp: &str,
+        beside: &Beside,
     ) -> Result<J, Reason> {
         let action = decision.as_ref().map_or(J::Null, |decision| J::str(&decision.action));
         let texts = |texts: &[String]| J::Arr(texts.iter().map(J::str).collect());
         let mut worst = 0;
         let mut reasons = Vec::new();
-        for (rank, _, finding) in &item.reasons {
+        for (at, (rank, _, finding)) in item.reasons.iter().enumerate() {
             let severity = self.config.severities.iter().position(|severity| *severity == finding.severity);
             worst = worst.max(severity.ok_or(Reason::BadFrame)?);
             let mut reason =
@@ -337,6 +421,7 @@ impl Queue<'_> {
             if !finding.meta.is_empty() {
                 reason.push(("meta", J::Obj(finding.meta.clone())));
             }
+            reason.extend(beside.get(at).into_iter().flatten().cloned());
             reason.push(("decision", action.clone()));
             reasons.push(J::obj(reason));
         }
@@ -366,6 +451,22 @@ impl Queue<'_> {
         shown.push(("id", J::Str(id)));
         Ok(J::obj(shown))
     }
+}
+
+/// `_build_note`: what the list leaves out, and what a check left out before it.
+fn note(shown: usize, eligible: usize, cut: i64) -> J {
+    let left = eligible - shown;
+    let mut told = match (left, cut) {
+        (0, ..=0) => return J::Null,
+        (0, _) => format!("Showing all {eligible} review item(s)."),
+        _ => format!("Showing top {shown} of {eligible} review items ({left} more not shown; raise `limit`)."),
+    };
+    if cut > 0 {
+        told.push_str(&format!(
+            " (+{cut} contradiction pair(s) capped upstream by EVERMATTER_CONTRADICTION_TOP_N; raise it to surface more.)"
+        ));
+    }
+    J::Str(told)
 }
 
 /// The items, best first, and how many findings each category has.

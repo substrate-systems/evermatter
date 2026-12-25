@@ -29,7 +29,7 @@ for entry in (REPOSITORY, REPOSITORY / "native", REPOSITORY / "tests", REPOSITOR
 import conftest  # noqa: E402
 import test_review_parity as reviews  # noqa: E402
 import test_upkeep_parity as listing  # noqa: E402
-from read_conformance import drawn_reviews  # noqa: E402
+from read_conformance import drawn_review_queue, drawn_reviews  # noqa: E402
 from test_read_page_parity import (  # noqa: E402
     built_engine,  # noqa: F401
     coordinator_url,  # noqa: F401
@@ -62,8 +62,9 @@ for _name, _held in vars(conftest).items():
         globals().setdefault(_name, _held)
 
 QUEUE, UPKEEP = "review_queue", "review_upkeep"
-# With this seed the drawn requests ask each mode for each state.
+# With these seeds the drawn requests ask each mode for each state.
 SEED, COUNT = 9, 30
+QUEUED = 847, 50
 
 
 class Side(listing.Side):
@@ -91,8 +92,8 @@ class Side(listing.Side):
         path = review_state.state_path(self.root)
         return path.read_bytes() if path.exists() else None
 
-    def requests(self) -> list[dict]:
-        return first(self.kind, SEED, COUNT, self.root, connection.store_path(self.root))
+    def requests(self, seed: int = SEED, count: int = COUNT) -> list[dict]:
+        return first(self.kind, seed, count, self.root, connection.store_path(self.root))
 
     def compared(self, args: dict) -> tuple[dict, dict]:
         """The reply that Python gives before the comparison, and the one that both sides give then."""
@@ -155,7 +156,7 @@ def test_a_seed_gives_the_same_requests_and_enough_of_them(name, tmp_path):
     highest = 128 if name == QUEUE else upkeep.MAX_REVIEW_LIMIT
     assert {None, 1, highest} <= limits and max(filter(None, limits)) == highest and min(filter(None, limits)) == 1
     views = review_state.VALID_VIEWS if name == QUEUE else upkeep._REVIEW_STATES
-    for mode in ("unprocessed-sources", "stale", "activation") if name == QUEUE else ("upkeep",):
+    for mode in drawn_review_queue.MODES if name == QUEUE else ("upkeep",):
         asked = [args for args in many if args["mode"] == mode]
         assert {args.get("state") for args in asked} == {None, *views}, mode
         known = {"upkeep": upkeep.FAMILY_ORDER, "activation": ACTIVATION_CATEGORIES}.get(mode, ())
@@ -188,6 +189,8 @@ def shelf() -> dict[str, str]:
         "Shelf/Orchard.md": page("Orchard", "## Relations\n\n- supports [[Shelf/Harbour walk]]\n"),
         "Shelf/Old mill.md": page("Old mill", "## Relations\n\n- zigzags_to [[Shelf/Orchard]]\n"),
         "Shelf/Oak table.md": page("Oak table", "## Claim\n\nOak lasts.\n"),
+        **{f"Shelf/{name}.md": page(name, "## Relations\n\n- contradicts [[Shelf/Whetstone]]\n") for name in ("Awl", "Brace", "Chisel", "Drill")},
+        "Shelf/Whetstone.md": page("Whetstone", "See [[Shelf/Adze]].\n"),
     }
 
 
@@ -195,7 +198,8 @@ def decide(side: Side) -> None:
     """For each mode one item in each state, and in one family enough dismissals for the offer to quiet it."""
     ledger = review_state.ReviewStateStore(side.root)
     actions = [{"action": "snooze", "until": "2999-01-01"}, {"action": "competing"}, *[{"action": "dismiss"}] * review_state.QUIET_OFFER_DISMISSALS]
-    for args, count in (({"mode": "unprocessed-sources"}, 5), ({"mode": "stale"}, 3), ({"mode": "activation"}, 3)):
+    for args, count in (({"mode": "unprocessed-sources"}, 5), ({"mode": "stale"}, 3), ({"mode": "activation"}, 3),
+                        ({"mode": "relation-debt"}, 3), ({"mode": "contradiction"}, 3)):
         items = json.loads(side.python(args))["items"]
         for item, decision in zip(items, actions[:count], strict=False):
             ledger.apply(item["item_id"], item["fingerprint"], family=item["categories"][0], **decision)
@@ -208,8 +212,8 @@ def test_the_drawn_queue_requests_are_answered_as_python_answers_them(side):
         async with serving() as client:
             await side.opened(client)
             await side.write(shelf())
-            requests = side.requests()
-            assert requests == side.requests()
+            requests = side.requests(*QUEUED)
+            assert requests == side.requests(*QUEUED)
             # Before Python showed an item, the engine leaves each request that shows one to Python.
             early = Counter()
             for args in requests:
@@ -231,9 +235,9 @@ def test_the_drawn_queue_requests_are_answered_as_python_answers_them(side):
     early, seen, offered = asyncio.run(scenario())
     assert set(early) == {"upkeep_due", "served"} and early["upkeep_due"] > 5, early
     assert offered == 1, "the offer is made once"
-    assert all(set(seen[mode]) == set(review_state.VALID_STATES) for mode in ("unprocessed-sources", "stale", "activation")), seen
+    assert all(set(seen[mode]) == set(review_state.VALID_STATES) for mode in drawn_review_queue.MODES), seen
     assert set(seen["cut"]) == {True, False}, seen
-    assert side.told == {"served": COUNT}
+    assert side.told == {"served": QUEUED[1]}
 
 
 def test_the_drawn_upkeep_requests_are_answered_as_python_answers_them(side):
@@ -277,14 +281,14 @@ def test_a_page_that_the_engine_cannot_read_refuses_its_mode_alone(side):
             await side.opened(client)
             await side.write({**shelf(), "Shelf/Pear crate.md": page("Pear crate", "It is empty.\n", registry_scope="quay")})
             told = Counter()
-            for args in side.requests():
+            for args in side.requests(*QUEUED):
                 await asyncio.to_thread(side.python, args)
                 served = await asyncio.to_thread(side.ask, args)
                 told[args["mode"] == "activation", served.reason or served.status] += 1
             return told
 
     told = asyncio.run(scenario())
-    assert set(told) == {(True, "page_unported"), (False, "served")} and told.total() == COUNT, told
+    assert set(told) == {(True, "page_unported"), (False, "served")} and told.total() == QUEUED[1], told
 
 
 def test_a_list_without_its_sidecar_is_refused_and_a_duplicate_that_nothing_supports_is_not_shown(side):

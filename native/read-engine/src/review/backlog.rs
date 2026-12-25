@@ -295,7 +295,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     queue::serve(request, admitted, window, |checked| {
         let Checked { loader, pages, corpus, page_rules, rules, today, asked, .. } = *checked;
         let (findings, beside) = Backlog { loader, pages, corpus, page_rules, rules, today }.findings(|category| asked.selects(category))?;
-        Ok(queue::Found { findings, beside, coverage: None })
+        Ok(queue::Found { findings, beside, ..queue::Found::default() })
     })
 }
 

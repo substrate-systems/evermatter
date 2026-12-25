@@ -79,8 +79,17 @@ LAYOUTS = {"nested": "Knowledge Base/", "root": ""}
 OLD_ID = "0f8fad5b-d9cb-469f-a165-70867728950e"
 
 
+def passed(asked: dict, served: read_engine_client.EngineReply) -> bool:
+    """Whether the door would leave this reply to the worker: a text in it names a file without a record, or no form knows
+    the field that holds it."""
+    return read_door_names.unrecorded("review_memory", asked, served.reply, served.records)
+
+
 class Side:
     """One vault with the engine open on it, and the two answers to a review."""
+
+    #: The mode of ``review_memory`` that asks what this side asks by another command, whose arguments name no mode.
+    mode: str | None = None
 
     def __init__(self, root: Path, engine_client, managed: str) -> None:
         self.root, self.engine, self.managed = root, engine_client, managed
@@ -133,9 +142,10 @@ class Side:
         assert (served.status, served.reason) == (status, reason), (args, served)
         self.told[reason] += 1
 
-    async def same(self, args: dict, refusals: tuple[str, ...] = ()) -> dict | None:
+    async def same(self, args: dict, refusals: tuple[str, ...] = (), formed: bool = True) -> dict | None:
         """Python's reply, which the engine gives too, or None where it refuses by one of ``refusals``. ``recorded`` holds
-        the files that the engine sent a record for."""
+        the files that the engine sent a record for. ``passed`` says whether the door would leave the reply to the worker,
+        which only a reply that is not ``formed`` may meet."""
         for attempt in range(3):
             oracle = await asyncio.to_thread(self.python, args)
             served = await asyncio.to_thread(self.ask, args)
@@ -144,8 +154,9 @@ class Side:
                 self.told["served"] += 1
                 self.recorded = {record["path"] for record in served.records}
                 # The door passes each other mode before the engine works, so nobody declares what the fields of its reply name.
-                if args.get("mode") in read_door_lookups._REVIEWS:
-                    assert not read_door_names.unrecorded("review_memory", args, served.reply, served.records), (args, self.recorded, oracle[:2000])
+                asked = {"mode": self.mode, **args}
+                self.passed = asked["mode"] in (*read_door_lookups._REVIEWS, "audit") and passed(asked, served)
+                assert not (formed and self.passed), (args, self.recorded, oracle[:2000])
                 return json.loads(oracle)
             if served.status != "served" and served.reason in refusals:
                 self.told[served.reason] += 1

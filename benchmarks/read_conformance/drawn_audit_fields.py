@@ -24,6 +24,7 @@ CATEGORIES = (
     audit.OWNER_RELATION_MISSING,
     "unregistered_project_key",
     "relation_registry",
+    "relation_debt",
     "relationship_role_unmapped",
 )
 

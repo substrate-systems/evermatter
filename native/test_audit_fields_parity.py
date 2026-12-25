@@ -136,6 +136,7 @@ class Side(review.Side):
                 for finding in reply["findings"]:
                     pages = {path for path in (finding["path"], *finding.get("paths", ())) if path.endswith(".md")}
                     assert pages <= set(self.records), "each page that the reply names has a record"
+                assert not any(review.passed({"mode": "audit", **args}, served) for _, served in pairs), (args, pairs[0][0][:2000])
                 return reply
             if pairs[0][1].status != "served" and pairs[0][1].reason in refusals:
                 self.told[pairs[0][1].reason] += 1
@@ -700,6 +701,84 @@ def test_the_share_of_generic_relations_is_counted_as_python_counts_it(side, mon
 
     asyncio.run(scenario())
     assert side.told["served"] == 12
+
+
+def test_the_pages_that_lead_nowhere_are_those_that_python_finds(side):
+    debt = "relation_debt"
+    note = lambda title, body="It cools slowly.\n", **front: page(title, body, **front)  # noqa: E731
+    owing = {
+        "Shelf/Zinc.md": note("Zinc"), "Shelf/Loud.md": note("Loud", type="  INSIGHT "), "Entities/Concepts/Moss.md": entity("Moss", kind="concept"),
+        "Shelf/In code.md": note("In code", "`[[Shelf/Zinc]]`\n\n```\n[[Shelf/Zinc]]\n```\n\n[A page](Zinc.md)\n"),
+        "Shelf/No target.md": note("No target", "## Relations\n\n- supports\n- supports:\n"), "Shelf/Sources.md": note("Sources", sources=["[[Shelf/Zinc]]"]),
+        # A status that no registry has, or that is no text, leaves a page live, also where the page names a registry of its own.
+        "Shelf/Hatching.md": note("Hatching", status="hatching"), "Shelf/Seven.md": note("Seven", status=7), "Shelf/Scoped.md": note("Scoped", status="hatching", registry_scope="quay"),
+        # A tag counts as it is written, and only in a list. The names of the listings do too.
+        "Shelf/Tag text.md": note("Tag text", tags="hub"), "Shelf/Marked.md": note("Marked", tags=["#hub", " hub", 7, None, "hubs"]), "Shelf/Deep/INDEX.md": note("Listing"),
+        "Shelf/Hub page.md": note("Hub page"), "Shelf/A.md.md": note("Twice named"), "Shelf/Empty.md": note("Empty", ""),
+    }
+    resting = {
+        "Shelf/Linked.md": note("Linked", "See [[Shelf/Zinc|it]].\n"), "Shelf/Broken.md": note("Broken", "See [[No such page]].\n"),
+        "Shelf/Typed.md": note("Typed", "## Relations\n\n- supports [[Shelf/Zinc]]\n"), "Shelf/Row.md": note("Row", "## Claim\n- relations: supports: Zinc\n\nOak lasts.\n"),
+        "Shelf/Own.md": note("Own", "- shares bed with [[Shelf/Zinc]]\n"),
+        "Shelf/Archived.md": note("Archived", status="archived"), "Shelf/Draft.md": note("Draft", status="draft"), "Shelf/Shelf-Architecture.md": note("Shelf architecture"),
+        "Shelf/Tagged.md": note("Tagged", tags=["oak", "HUB"]), "Shelf/index.md": note("Listing"), "Shelf/log.md": note("Log"), "Shelf/Typeless.md": "---\ntitle: Typeless\n---\nx\n",
+        "Sources/Notes/Raw.md": note("Raw", type="source"), "_archive/Old.md": note("Old"),
+    }
+
+    # A link that a code span over some lines holds is none, and a row of a relation around it can still be one.
+    spanned = {f"Shelf/Spanned {at}.md": note(f"Spanned {at}", body) for at, body in enumerate((
+        "`one\n- supports: [[Shelf/Zinc]]\ntwo`\n", "## Relations\n\n`one\n- supports [[Shelf/Zinc]]\ntwo`\n",
+        "## Relations\n\n`one\n- zigzags_to [[Shelf/Zinc]]\ntwo`\n", "## Claim\n- relations: `supports: [[Shelf/Zinc]]`\n\nOak lasts.\n", "x `[[Shelf/Zinc]] y\n"))}
+
+    async def scenario():
+        async with serving() as client:
+            await side.opened(client)
+            await side.write(spanned)
+            await side.both(debt)
+            await side.write(dict.fromkeys(spanned, note("Gone", status="archived")))
+            await side.write(owing | resting)
+            found = await side.both(debt)
+            assert {finding["path"] for finding in found} - {side.path(name) for name in owing} <= {finding["path"] for finding in found if "Anvil" in finding["path"]}, found
+            missed = {side.path(name) for name in owing} - {finding["path"] for finding in found}
+            assert not missed, missed
+            assert all(finding["meta"]["signal_version"] and set(finding["meta"].values()) >= {0} for finding in found), found
+            # A word of the vault's own registry is a relation, by each of its spellings.
+            await side.write({"_Schema/relation-registry.yaml": OWN_RELATIONS, "Shelf/Zinc.md": note("Zinc", "## Relations\n\n`one\n- garden.grows_near [[Shelf/Linked]]\ntwo`\n")})
+            assert len(await side.both(debt)) == len(found) - 1
+            assert side.path("_Schema/relation-registry.yaml") in side.records
+            await side.same({"categories": [debt, TAGS, RELATIONS]})
+            # A page that a corrected Source replaced has no finding.
+            await side.write({"Shelf/Loud.md": note("Loud", exomem_id=OLD_ID)})
+            receipts = source_corrections.receipt_root(side.root)
+            receipts.mkdir(parents=True, exist_ok=True)
+            (receipts / f"{OLD_ID}.json").write_text("{}")
+            assert len(await side.both(debt)) == len(found) - 2
+            rules = access.access_config_path(side.root)
+            rules.parent.mkdir(parents=True, exist_ok=True)
+            rules.write_text("readonly:\n  - Shelf/\n")
+            await side.refused({"categories": [debt]}, "governance")
+            rules.unlink()
+            await side.refused({"categories": [debt]}, "bad_frame", state=lambda state: {name: sent for name, sent in state.items() if name != "search"})
+            blind = lambda state: {**state, "audit": {**state["audit"], "fields": {**state["audit"]["fields"], "debt": None}}}  # noqa: E731
+            await side.refused({"categories": [debt]}, "registry_skew", state=blind)
+
+    asyncio.run(scenario())
+    assert side.told["served"] == 9
+
+
+def test_the_frame_carries_the_parts_that_the_named_checks_read(side):
+    """Each check is served by the frame that is made for it alone."""
+    async def scenario():
+        async with serving() as client:
+            await side.opened(client)
+            await side.write({"Shelf/Zinc.md": page("Zinc", "- shines_on [[Brass]]\n", tags=["Oak", "oak"], project="quay"), "Entities/People/Elm.md": entity("Elm", "relationship: friend\n")})
+            await folded(side)
+            for category in sorted(read_engine_audit_fields_state.CATEGORIES - {SHARE}):
+                side.asked = {category}
+                await side.same({"categories": [category]})
+
+    asyncio.run(scenario())
+    assert side.told["served"] == len(read_engine_audit_fields_state.CATEGORIES) - 1
 
 
 # --- The corpus ------------------------------------------------------------------------------

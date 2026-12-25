@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Any
 
-from . import held_operation
+from . import held_operation, read_engine_queue_state
 
 
 @dataclass(frozen=True)
@@ -26,6 +26,9 @@ class _Names:
 
 #: A file by its path, and a page as a link spells it.
 _FILE, _LINKED = _Names("file"), _Names("link")
+#: What a finding of an audit is about: a file by its path, or no page. The engine sends no record for an empty path, for a
+#: folder, which ends in ``/``, and for the place of a receipt on the machine, which starts with it.
+_AUDITED = _Names("audited")
 #: A file by its place below the folder of an overview.
 BELOW = _Names("below")
 #: The page that the caller asked for, by the caller's own word or by its path.
@@ -171,6 +174,78 @@ _CONTEXT = {
 }
 
 
+def _evidence(page: _Names) -> dict[str, Any]:
+    """What tells of a name that no page has: where it stands, which entities it could be, and what else the pages say. Each
+    text is a hash, a word of Evermatter, or of a page that is named beside it. An origin is that page by its own path or by
+    a word of its header, or a hash."""
+    entity = {"path": page, **_plain("title entity_type entity_family matched_by")}
+    frame = {"resolved_entity_ref": page, **_plain("facet_hash frame_type predicate_id cue clause_skeleton")}
+    cues = _plain("type_cues active_type_cues family_cues entity_families")
+    versions = _plain("grammar_version predicate_table_digest registry_fingerprint")
+    context = {"path": page, **frame, **cues, **versions, **_plain("identity display origin context_hash excerpt")}
+    return {
+        **cues, **versions,
+        **_plain("identity candidate candidate_state origins role_or_membership_language batch_fingerprint evidence_fingerprint"),
+        "contexts": [context], "disconnected_contexts": [context], "material_facets": [frame],
+        "near_matches": [{"path": page, **_plain("title shared_tokens")}],
+        "resolution_candidates": [entity], "resolved_entity": entity, "co_occurring_resolved_entities": [page],
+        "incompatible_components": [{
+            "pages": [page], "resolved_entity_refs": [page], **cues, **_plain("origins facet_hashes component_fingerprint")}],
+    }
+
+
+def _signal(page: _Names) -> Callable[[Any], dict[str, Any]]:
+    """What a check tells beside its finding (``meta``), where a path is what ``page`` says. All other texts are hashes, days
+    and words of Evermatter, or the words of a page that the finding names: of the one in its ``path``, or of the collection
+    in the field beside it."""
+
+    def member(told: Any) -> Any:
+        """One of several pages: its path, or what a check of copies tells of it. The header of that page wrote the last two."""
+        if not isinstance(told, Mapping):
+            return page
+        return {"path": page, "mappings": _WHOLE, "families": _WHOLE, **_plain("ref lane captured")}
+
+    def told(meta: Any) -> dict[str, Any]:
+        # The pointer of a chain that leads nowhere has the word that the page wrote. A link in a skill leads to a file.
+        written = isinstance(meta, Mapping) and "pointer" in meta
+        return {
+            **dict.fromkeys(("path", "original_path", "candidate_path", "recorded_path", "suggested_canonical",
+                             "shared_ancestor", "proposal_carrier", "group_path", "records_collection", "plan_collection",
+                             "collection"), page),
+            **dict.fromkeys(("cycle", "via_sources", "heads", "claimants", "examples", "pages"), [page]),
+            "target": _PLAIN if written else _LINKED,
+            "members": [member],
+            # The cursor repeats the last path of the list.
+            "referring_pages": {"paths": [page], "items": [{"path": page, **_plain("occurrence line")}],
+                                **_plain("total continuation")},
+            "route": [{"path": page, **_plain("source object version refused note")}],
+            # A part of a registry to save, the fields of a collection, and a count over the log of the writes.
+            **dict.fromkeys(("proposal", "proposed_entry", "proposed", "binding", "measurement"), _WHOLE),
+            **_plain(
+                "signal_version review_partition due_since code reason kind state class cause limit name field problem defect"
+                " pointer reasons truncated_reasons component provenance relation relation_type span severity detail"
+                " unit_ref unit_id unit_fragment anchor check_by authored captured started status episode live_ref page_ref"
+                " source_ref referrer_kind block_name value term advice_kind suggested_spelling project home_folder"
+                " unresolved_sources finding_id declared_dois claimed_dois printed_dois expected_hash expected_sha256"
+                " payload_sha256 lane canonical_because no_fold canonical_url pack part pack_version base_version note"
+                " blocking collection_id held_id observation_ref refs matched_terms matched_predicates plan_item plan_title"
+                " joined_records group group_title first_open last_open open_rows latest_open_rows latest_settled"
+                " scanned_at review_ref call"
+                # Of a subject without a collection, and of a trial whose method or result has no home.
+                " domain_terms evidence_units strength role evidence_refs action_hints"),
+            **_evidence(page),
+            # Of a Source that waits, and of a page that links too little.
+            "semantic_compilation": _GUIDANCE,
+            "derivatives": [{"path": page, **_plain("reference reason")}],
+            **_plain("title excerpt excerpt_scope source_kind domain import_collection collection_folder age_bucket"
+                     " access_observations"),
+            "unregistered": [_plain("label anchor")],
+            "next_actions": [{"tool": _PLAIN, "args": {"path": page, "identifier": page, **_plain("operation subject")}}],
+        }
+
+    return told
+
+
 #: How to read Sources whole and how to go on (``source_coverage.compilation_guidance``).
 _GUIDANCE = {
     **_plain("state truncated"),
@@ -179,11 +254,38 @@ _GUIDANCE = {
 }
 #: How much of a long list is shown.
 _EXTENT = _plain("total returned omitted truncated continuation")
+#: A finding of an audit.
+_FINDING = {"path": _AUDITED, "paths": [_AUDITED], "meta": _signal(_AUDITED),
+            **_plain("category severity detail proposed_fix raw_severity presentation")}
+#: An item of a review, in a list or alone. The words of its reasons are those of the pages that it names.
+_ITEM = {
+    "path": _FILE,
+    **_plain("severity categories proposed_fix disposition first_surfaced_at item_id ref target_ref related_refs fingerprint"
+             " state id"),
+    "reasons": [{"related_paths": [_FILE], "meta": _signal(_FILE), **_plain("category detail decision")}],
+    "state_detail": _plain("action until why updated_at"),
+}
+#: An item that the background worker proposes. Its text names pages by their titles and references.
+_PROPOSED = {
+    **_plain("ref id family fingerprint kind label evidence_count why permission"),
+    "subject": _plain("ref title"), "evidence": [_plain("ref title spelling")],
+    "disposition": _plain("state delivered_before family"),
+    # The relations to choose from are the registry's, and the two other calls name the item alone.
+    "route": {"tool": _PLAIN, "args": _arguments, "choose": _WHOLE},
+    "context_route": _WHOLE, "dispose": _WHOLE}
 #: The commands whose replies differ by their operation, with the operation of a call that names none.
 _OPERATIONS = {  # nosemgrep: ep-word-dict -- the tools' own names and defaults
     "connect_memory": "suggest-links", "manage_memory_file": "list", "schema_memory": None}
 #: The mode of ``review_memory`` that lists what the background worker proposes.
 _UPKEEP = "upkeep"
+#: The name that ``_MODES`` gives to the form of each list of findings that wait for a review.
+_RANKED = "ranked"
+#: The modes of ``review_memory`` whose reply has a form of its own, and which one.
+_MODES = {  # nosemgrep: ep-word-dict -- this tool's own mode names
+    held_operation.LIST_MODE: held_operation.LIST_MODE, _UPKEEP: _UPKEEP, "compilation": "compile_source",
+    "audit": "audit", "stale": _RANKED, "unprocessed-sources": _RANKED, "activation": _RANKED,
+    **dict.fromkeys(read_engine_queue_state.AUDITED, _RANKED),
+    "dispositions": "dispositions", "item": "item"}
 #: The fields of each reply, by its command, or by the operation or the mode of the call (``_form``), with what each can name. A
 #: field in brackets holds a list of such. A field that is missing here passes only without a text (``named``), so a new
 #: field of the engine's goes to the worker until it is added.
@@ -277,18 +379,34 @@ FORMS: dict[str, Any] = {  # nosemgrep: ep-word-set, ep-word-dict -- the replies
             "file": _plain("exists sha256 size"), "store": _plain("revision sha256"),
             "diagnostics": _plain("held_store_revision held_sha256")}],
     },
-    # What the background worker proposes. Its text names pages by their titles and references.
     _UPKEEP: {
         **_plain("mode mutated setting status reason truncated families evidence_complete integrity"),
         "waiting": _plain("reason since source recorded_at"),
-        "items": [{
-            **_plain("ref id family fingerprint kind label evidence_count why permission"),
-            "subject": _plain("ref title"), "evidence": [_plain("ref title spelling")],
-            "disposition": _plain("state delivered_before family"),
-            # The relations to choose from are the registry's, and the two other calls name the item alone.
-            "route": {"tool": _PLAIN, "args": _arguments, "choose": _WHOLE},
-            "context_route": _WHOLE, "dispose": _WHOLE}],
+        "items": [_PROPOSED],
     },
+    "audit": {
+        **_plain("detail"),
+        "findings": [_FINDING],
+        "legacy_backlog": {"samples": [_FINDING], **_plain("code severity kind")},
+        # How far each check came, by the names of the checks.
+        "meta": {"coverage": _WHOLE},
+        "metadata": {
+            "coverage": _WHOLE,
+            "duplicates": {"index": _PLAIN, "content": {"spanning": _plain("verified")}, "source_url": _plain("verified")},
+            "entities_with_only_name_mentions": _plain("status"),
+            "skill_scan_estimate": _PLAIN,
+            "switched_off_skills": {"paths": [_AUDITED], "detail": _PLAIN},
+            # The fields and values that a collection's own page gives, and references to its rows.
+            **dict.fromkeys(("recurring_outcomes", "unreflected_outcomes"), {
+                "unevaluated": [{"collection": _AUDITED, "value": _WHOLE, **_plain("field fields reference reason")}],
+                "unlinked": [{"collection": _AUDITED, **_plain("latest")}]}),
+        },
+    },
+    _RANKED: {"items": [_ITEM], **_plain("note")},
+    # A finding on a page, or what the background worker proposes.
+    "item": {**_ITEM, "item": _PROPOSED, **_plain("mode mutated upkeep_ref")},
+    # What the owner decided of each family of findings, and counts by family. No field of it names a page.
+    "dispositions": dict.fromkeys(("dispositions", "effect", "registered_families", "reason_codes", "note", "envelope"), _WHOLE),
     "inspect": {
         **_plain("subject content_hash effective_digest total returned counts continuation count_source reason"),
         # The entries of a registry have the fields that their vocabulary gives them.
@@ -318,8 +436,8 @@ FORMS: dict[str, Any] = {  # nosemgrep: ep-word-set, ep-word-dict -- the replies
 
 def _form(command: str, arguments: Mapping[str, Any]) -> Any:
     """What the fields of the reply to this call name, or None for a reply that nobody declared yet."""
-    if command == "review_memory" and arguments.get("mode") in (held_operation.LIST_MODE, _UPKEEP):
-        return FORMS[arguments["mode"]]
+    if command == "review_memory" and arguments.get("mode") in _MODES:
+        return FORMS[_MODES[arguments["mode"]]]
     return FORMS.get(arguments.get("operation", _OPERATIONS[command]) if command in _OPERATIONS else command)
 
 
@@ -337,6 +455,7 @@ def unrecorded(command: str, arguments: Mapping[str, Any], reply: Any, records: 
     decided: dict[str, Callable[[str], bool]] = {
         _FILE.what: lambda name: name in held,
         _LINKED.what: lambda name: _linked(name) in linked,
+        _AUDITED.what: lambda name: name in held or name.startswith("/") or name.endswith("/"),
         BELOW.what: lambda name: name in below(),
         _ASKED.what: lambda name: name in said or _linked(name) in linked,
         _PLACE.what: lambda key: not key.startswith(_PAGE) or key.removeprefix(_PAGE) in held or key in absent(),

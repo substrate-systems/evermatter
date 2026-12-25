@@ -98,16 +98,9 @@ pub fn check(corpus: &Corpus, state: &State, lanes: &Lanes) -> Result<Outcome, R
 }
 
 impl State {
-    /// The decisions that read no store. `today` is the day of the audit, by which the use of a page is counted.
-    pub fn admit(&self, today: &str, search: &search::State) -> Result<(), Reason> {
-        if self.sensing {
-            return Err(Reason::Surface);
-        }
-        // The day turned while the worker made the frame.
-        if today != search.today {
-            return Err(Reason::BadFrame);
-        }
-        self.inert()
+    /// The decisions that read no store.
+    pub fn admit(&self) -> Result<(), Reason> {
+        if self.sensing { Err(Reason::Surface) } else { self.inert() }
     }
 
     /// The access file still bars no write.

@@ -4,8 +4,8 @@
 //! They read the collections of the store. A collection that lies in files, or one whose manifest or schema this port
 //! does not read, leaves the call to Python.
 
-mod claims;
-mod observations;
+pub(super) mod claims;
+pub(super) mod observations;
 mod plans;
 mod recurring;
 mod tracked;
@@ -33,7 +33,7 @@ use super::corpus::Corpus;
 use super::finding::Outcome;
 
 /// The types of a collection, as the store names them.
-const RECORDS: &str = "records";
+pub(super) const RECORDS: &str = "records";
 const PLANNING: &str = "planning";
 
 /// The `outcomes` part of `state.audit` (`read_engine_audit_outcomes_state.outcomes_state`).
@@ -55,9 +55,9 @@ pub struct State {
     recurring: recurring::Rules,
     /// The predicates of `claims.match`, in Python's order (`collection_claims.MATCH_KEYS`).
     facets: Vec<Facet>,
-    words: Folding,
+    pub(super) words: Folding,
     /// None in a frame that does not ask for them.
-    observations: Option<observations::Rules>,
+    pub(super) observations: Option<observations::Rules>,
     /// What the worker's file said before the store opened.
     #[serde(skip)]
     tracked: OnceLock<tracked::Tracked>,
@@ -76,7 +76,7 @@ struct Facet {
 /// How two words compare.
 #[derive(Deserialize)]
 #[serde(from = "Folded")]
-struct Folding(Words);
+pub(super) struct Folding(Words);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -167,9 +167,9 @@ pub fn check(
 }
 
 /// One collection as the store lists it.
-struct Listed {
-    id: String,
-    path: String,
+pub(super) struct Listed {
+    pub(super) id: String,
+    pub(super) path: String,
     type_name: String,
     manifest: String,
 }
@@ -183,8 +183,8 @@ struct Row {
 }
 
 /// The collections of the store, by the path of their manifest.
-struct Shelf<'a> {
-    corpus: &'a Corpus<'a>,
+pub(super) struct Shelf<'a> {
+    pub(super) corpus: &'a Corpus<'a>,
     state: &'a State,
     records: &'a records::State,
     today: Day,
@@ -194,7 +194,7 @@ struct Shelf<'a> {
 }
 
 impl<'a> Shelf<'a> {
-    fn open(corpus: &'a Corpus<'a>, state: &'a State) -> Result<Shelf<'a>, Reason> {
+    pub(super) fn open(corpus: &'a Corpus<'a>, state: &'a State) -> Result<Shelf<'a>, Reason> {
         let records = state.records.as_ref().ok_or(Reason::StoreClosed)?;
         let today = calendar::iso_date(&records.day.today).ok_or(Reason::BadFrame)?;
         let mut shelf = Shelf { corpus, state, records, today, listed: Vec::new(), read: RefCell::default() };
@@ -246,16 +246,16 @@ impl<'a> Shelf<'a> {
         }
     }
 
-    fn of(&self, type_name: &'static str) -> impl Iterator<Item = &Listed> {
+    pub(super) fn of(&self, type_name: &'static str) -> impl Iterator<Item = &Listed> {
         self.listed.iter().filter(move |found| found.type_name == type_name)
     }
 
     /// The value of one key of a manifest's header, None where the header lacks it.
-    fn declared(&self, found: &Listed, name: &str) -> Result<Option<Y>, Reason> {
+    pub(super) fn declared(&self, found: &Listed, name: &str) -> Result<Option<Y>, Reason> {
         header_value(&found.manifest, name, self.corpus.control).ok_or_else(|| self.unread())
     }
 
-    fn title(&self, found: &Listed) -> Result<String, Reason> {
+    pub(super) fn title(&self, found: &Listed) -> Result<String, Reason> {
         header_text(&found.manifest, "title", self.corpus.control).ok_or_else(|| self.unread())
     }
 
@@ -263,7 +263,7 @@ impl<'a> Shelf<'a> {
         self.corpus.control.refusal(Reason::CollectionShape)
     }
 
-    fn collection(&self, found: &Listed, type_name: &'static str) -> Result<Collection, Reason> {
+    pub(super) fn collection(&self, found: &Listed, type_name: &'static str) -> Result<Collection, Reason> {
         self.corpus.live()?;
         self.rests_on(&found.path);
         let query = self.query(type_name);
@@ -272,14 +272,14 @@ impl<'a> Shelf<'a> {
     }
 
     /// Give the page a record, for the reply says something by it.
-    fn rests_on(&self, path: &str) {
+    pub(super) fn rests_on(&self, path: &str) {
         if self.read.borrow_mut().insert(path.to_owned()) {
             self.corpus.counted.borrow_mut().push(path.to_owned());
         }
     }
 
     /// Python reads no part of a collection with more rows, and says so.
-    fn bounded(&self, collection: &Collection) -> Result<(), Reason> {
+    pub(super) fn bounded(&self, collection: &Collection) -> Result<(), Reason> {
         let reader = self.corpus.reader;
         let count: i64 = reader
             .conn
@@ -356,7 +356,7 @@ fn word(value: Option<&J>, fallback: &str) -> Result<String, Reason> {
 }
 
 /// The first 16 digits of the digest of `json.dumps(value, separators=(",", ":"))`.
-fn signal(value: &J) -> String {
+pub(super) fn signal(value: &J) -> String {
     let mut text = String::new();
     value.write_compact(&mut text, false);
     digest(&crate::page::ascii(&text))

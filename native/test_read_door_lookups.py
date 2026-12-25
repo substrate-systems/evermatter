@@ -7,6 +7,7 @@ Run it as the page-read parity test: ``PYTHONPATH=tests pytest -p conftest nativ
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -14,10 +15,13 @@ import sqlite3
 import time
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import test_read_door_service as pages
 from read_door_service import result_of
+from test_audit_indexes_parity import side  # noqa: F401 - the fixture is used by name
 from test_read_door_service import (
     answered,
     compared,
@@ -25,9 +29,36 @@ from test_read_door_service import (
     same_from_both,
     store_mode_service,
 )
-from test_read_page_parity import built_engine  # noqa: F401 - the fixture is used by name
+from test_read_page_parity import (  # noqa: F401 - the fixtures are used by name
+    built_engine,
+    coordinator_url,
+    engine,
+    release,
+    runtime_dir,
+)
+from test_review_parity import page
+from test_search_parity import serving
 
-from evermatter import access, dreamer_store, kbdir, read_door, reply_judge
+from evermatter import (
+    access,
+    audit,
+    command_surface,
+    commands,
+    dreamer_store,
+    due_state,
+    kbdir,
+    original_fixity,
+    read_door,
+    read_door_serve,
+    read_engine_client,
+    read_engine_review_item_state,
+    read_gate,
+    reply_judge,
+    runtime_state,
+    writer_lease,
+)
+from evermatter.governance import principal
+from evermatter.read_door_process import DOOR
 
 pytestmark = pytest.mark.timeout(1500, method="signal")
 
@@ -35,6 +66,19 @@ SETTINGS = [f"EVERMATTER_READ_DOOR_{command.upper()}" for command in read_door.L
 SHADOW, ON = dict.fromkeys(SETTINGS, "shadow"), dict.fromkeys(SETTINGS, "on")
 MAKER = "Elm Street Toolmakers"
 URL = "https://tools.example/gauges?page=2"
+
+
+#: What ``maintain_memory`` does for the file of the due entries, which a service has from its first repair on, and how many
+#: dated claims the file then has.
+RECONCILE = """
+import json, os
+from pathlib import Path
+from evermatter import due_state
+from evermatter.governance.principal import library_scope
+with library_scope():
+    held = due_state.reconcile(Path(os.environ["EVERMATTER_VAULT_PATH"]))
+print(json.dumps(len(held["categories"]["prediction_window"])))
+"""
 
 
 @pytest.fixture(scope="module")
@@ -49,6 +93,8 @@ def service(tmp_path_factory, built_engine):  # noqa: F811
         found.page = pages.created(found, "Retry policy", "Keep retries bounded #reliability")
         found.linked = pages.created(found, "Backoff policy", "Cap the wait as in [[Retry policy]] #reliability\n\nAgreed. <!-- team:quay -->")
         worn = pages.created(found, "Worn policy", "Retry at once #reliability")
+        # A date that came, so that the review has an item which one page settles.
+        dated = pages.created(found, "Weir policy", "Read it at noon\n\n## Prediction\n\n- id: rim\n- check_by: 2026-01-09\n\nThe weir holds.")
         found.mcp("manage_memory", {
             "operation": "files.delete", "arguments": {"path": worn["path"], "confirm": True}}, found.owner)
         found.table = uploaded(found, "levels.csv", "station,level,read_on\nHeron gauge,4.2,2026-01-04\nGrebe gauge,3.1,2026-02-11\n")
@@ -62,6 +108,10 @@ def service(tmp_path_factory, built_engine):  # noqa: F811
         address = lookup(found, "sources.by_url", url=URL)
         found.until(lambda: said(address())["state"] == "found", 120)
         found.source = said(address())["sources"][0]["path"]
+        due = lambda: said(found.post_mcp("list_review_items", {"categories": ["prediction_window"]}, found.owner))["items"]  # noqa: E731
+        found.until(lambda: [one["path"] for one in due()] == [dated["path"]], 120)
+        found.item, found.dated = due()[0]["ref"], dated["path"]
+        assert found.run(RECONCILE) >= 1
         yield found
 
 
@@ -149,8 +199,18 @@ def lookups(service) -> dict:
         "no such tag": ("review_memory", "served", lookup(service, "review.provenance", key="harbor")),
         "a history": ("review_memory", "served", lookup(service, "review.evolution", path=service.page["path"])),
         "a history by its words": ("review_memory", "served", lookup(service, "review.evolution", query="retry policy")),
-        "a list for review": ("review_memory", "args_unported", lambda: service.post_mcp(
-            "list_review_items", {"queue": "stale"}, service.owner)),
+        # The worker answers these from its last pass over the vault, which the door cannot know.
+        **{f"the queue {queue}{' and its arguments' * bool(more)}": (
+            "review_memory", "args_unported",
+            lambda queue=queue, more=more: service.post_mcp("list_review_items", {"queue": queue, **more}, service.owner))
+           for queue in ("stale", "unprocessed_sources", "activation", "unlinked", "contradiction") for more in ({}, {"limit": 1})},
+        "the settings of a review without a worker": ("review_memory", "index_missing", lookup(service, "review.dispositions")),
+        "the settings of a review for a window that there is not": (
+            "review_memory", "args_unported", lookup(service, "review.dispositions", window_days=0)),
+        "an item of a review": ("review_memory", "served", lookup(service, "review.item", ref=service.item)),
+        "no such item": (
+            "review_memory", "due_state_behind", lookup(service, "review.item", ref="evermatter://review/deadbeefdeadbeefdeadbeef")),
+        "a reference that is none": ("review_memory", "not_ported", lookup(service, "review.item", ref="Weir policy")),
         "an upkeep list without a worker": ("review_memory", "index_missing", lambda: service.post_mcp(
             "list_review_items", {"queue": "upkeep"}, service.owner)),
         "a note to prepare": ("compile_source", "served", lookup(service, "sources.compile", sources=[service.source])),
@@ -232,10 +292,24 @@ def test_the_status_can_name_every_field_of_a_lookup(service):
     assert replies and not (found := {name: some for name, some in unnamed.items() if some}), json.dumps(found)
 
 
+def compared_all(service) -> None:
+    """Wait until the copies of the calls before are compared: a fault that is planted now would count as theirs."""
+    counts: list = []
+
+    def rests() -> bool:
+        found = [service.shadow(command) for command in read_door.LOOKUPS]
+        counts.append([(one["answered"], one["compared"], one["this_release"]) for one in found])
+        time.sleep(2)  # the manager asks the door for its counts once a second
+        return len(counts) > 2 and counts[-1] == counts[-2] == counts[-3]
+
+    service.until(rests, 120)
+
+
 def test_a_lookup_that_the_engine_gives_wrongly_twice_is_a_difference_with_a_name(service):
     """Catches a wrong count that passes for a file which came between two reads, and a folder that the engine alone names
     and that nobody hears of, since no record can stand for either."""
     service.running(**SHADOW)
+    compared_all(service)
     notes = folder_of(service.page["path"])
     for fault, operation, classes in (
         ({"totals": {"files": 41}}, "files.overview", {"$.reply.totals.files:value"}),
@@ -282,6 +356,7 @@ def test_a_lookup_through_the_door_is_the_workers_reply(service):
         call()
         left[name] = pages.receipt_count(service) - receipts
     told = same_from_both(service, ways(service), ON, ready=lambda: answers(service))
+    assert service.dated in told["an item of a review"][2]
     assert "Heron gauge" in told["a dataset"][2] and "Grebe gauge" not in told["rows of a dataset"][2]
     assert "Plover marker" in told["a dataset under raw protection"][2]
     assert service.linked["path"] in told["what links a page"][2] and MAKER in told["an entity"][2]
@@ -298,7 +373,7 @@ def test_a_lookup_through_the_door_is_the_workers_reply(service):
     # The test before puts in differences on purpose, and the counts of a release outlive a start.
     wrong = {command: service.shadow(command)["this_release"]["differs"]["count"] for command in read_door.LOOKUPS}
     for name in ("a folder of files", "a dataset", "what links a page", "an address", "links for a draft", "tags",
-                 "a note to prepare", "the context of a page", "files", "a registry", "the map"):
+                 "a note to prepare", "the context of a page", "files", "a registry", "the map", "an item of a review"):
         command, _, call = lookups(service)[name]
         found = compared(service, command, call, "same", "differs")["this_release"]
         assert found["sampled"] >= 1 and found["differs"]["count"] == wrong[command], (
@@ -320,10 +395,12 @@ def test_what_the_owner_closes_leaves_every_lookup_at_once(service):
         "the context of a page": service.linked["path"],
         "files": service.page["path"],
         "the map": service.linked["path"],
+        "an item of a review": service.dated,
     }
     # What the rows of links decide. Of the links to a page and of an address, the last two tests ask what the worker says.
+    # The worker finds an item in its file of due entries, and its own reply still names the page once it is closed.
     linked = ("what links a page", "the context of a page", "the map")
-    own = ("what links a page", "an address")
+    own = ("what links a page", "an address", "an item of a review")
     before = {}
     for name, word in shown.items():
         found, way = pages.in_time(service, ways(service)[name][1])
@@ -474,3 +551,188 @@ def test_what_the_worker_proposes_through_the_door_is_the_workers_reply(service)
     service.running(**ON)
     reply, way = pages.in_time(service, call)
     assert way == "served" and said(reply)["items"] == listed["items"]
+    # The settings count the worker's own file too, and an item of that file is an item of the review.
+    settings = {f"the settings{' of a week' * bool(more)}": ("served", lookup(service, "review.dispositions", **more))
+                for more in ({}, {"window_days": 7})}
+    item = {"an item of the worker": ("served", lookup(service, "review.item", ref=listed["items"][0]["ref"]))}
+    told = same_from_both(service, {**settings, **item}, ON)
+    assert "registered_families" in told["the settings"][2] and listed["items"][0]["ref"] in told["an item of the worker"][2]
+    service.running(**SHADOW)
+    for name, (_, asked) in {**settings, **item}.items():
+        found = compared(service, "review_memory", asked, "same", "differs")
+        assert found["differs"]["count"] == 0, (name, found)
+        assert [key for key in keys(said(asked())) if reply_judge.name(key) == "*"] == [], name
+
+
+def test_the_public_tools_ask_for_no_audit_and_no_note_as_a_review(service):
+    """Catches the day on which a public tool brings these two modes, which the tests of the flow alone cover until then."""
+    service.running(**ON)
+    for operation in ("review.audit", "review.compilation"):
+        found, way = pages.in_time(service, lookup(service, operation))
+        assert way != "served" and "INVALID_OPERATION" in found.text, (operation, way)
+
+
+# --- An audit, a note to prepare as a review, and an item, which no public tool of the service asks by these names ------
+
+
+class Flow:
+    """The door's own flow over one vault with the real engine, and the worker's reply to the same call."""
+
+    def __init__(self, vault, monkeypatch) -> None:
+        self.root = vault.root
+        monkeypatch.setenv("EVERMATTER_READ_DOOR_REVIEW_MEMORY", "on")
+        monkeypatch.setattr(read_door_serve, "RECEIPT_SECONDS", 60)
+        self.command = next(one for one in commands.product_commands_for("mcp") if one.name == "review_memory")
+        self.asked: list[dict] = []
+        self.meanwhile = lambda: None
+
+        def request(operation, args, **frame):
+            self.asked.append({"operation": operation, "args": args, **frame})
+            reply = vault.engine.request(operation, args, **frame)
+            self.meanwhile()
+            return reply
+
+        monkeypatch.setattr(read_engine_client, "client", lambda: SimpleNamespace(
+            hard_bound_ms=vault.engine.hard_bound_ms, request=request))
+        self.link = lambda lease: monkeypatch.setattr(DOOR, "link", SimpleNamespace(lease=lease))
+
+    @contextmanager
+    def caller(self, arguments: dict, budget: bool) -> Iterator[None]:
+        """The owner's call of the surface: with a budget, as each call of the public tools has, or without one."""
+        with principal.request_scope(principal.owner_principal(surface="mcp")):
+            if budget:
+                with command_surface.mcp_request_context("a1", tool="review_memory", arguments=arguments):
+                    yield
+            else:
+                yield
+
+    def door(self, arguments: dict, *, budget: bool = True) -> tuple[str, str]:
+        state = read_gate.read_state(Path(read_gate.frame_paths(self.root, runtime_state.worker_directory())["state"]))
+        self.link(read_gate.Lease(2, read_gate.boot_clock() + 60, state.fencing_token))
+        attempt = read_door.Attempt(started=time.monotonic() + 60, shadow=False, sampled=False, repeat=False)
+        token = read_door.ATTEMPT.set(attempt)
+        try:
+            with self.caller(arguments, budget):
+                return "served", json.dumps(read_door_serve.dispatch(self.command, self.root, **self.every(arguments)), ensure_ascii=False)
+        except read_door_serve.Pass as passed:
+            return passed.reason, ""
+        finally:
+            read_door.ATTEMPT.reset(token)
+
+    def worker(self, arguments: dict, *, budget: bool = True) -> str:
+        with self.caller(arguments, budget):
+            return json.dumps(writer_lease.invoke_command(self.command, self.root, **self.every(arguments)), ensure_ascii=False)
+
+    def every(self, arguments: dict) -> dict:
+        return {**read_door_serve._defaults("review_memory"), **arguments}
+
+    def both(self, arguments: dict, expected: str = "served", *, budget: bool = True) -> dict | None:
+        """The reply that the door serves and the worker gives too, or None where the call goes the ``expected`` way."""
+        for attempt in range(5):
+            way, reply = self.door(arguments, budget=budget)
+            # Work of the service between two calls can change the vault, or close the gate for a moment.
+            if way == expected and (way != "served" or reply == self.worker(arguments, budget=budget)):
+                return json.loads(reply) if reply else None
+            time.sleep(0.3 * (attempt + 1))
+        assert way == expected, (arguments, way)
+        assert json.dumps(json.loads(reply), indent=1) == json.dumps(json.loads(self.worker(arguments, budget=budget)), indent=1)
+        raise AssertionError(arguments)
+
+
+GAUGES = {
+    "Sources/Notes/Gauge manual.md": page("Gauge manual", "Read the gauge at the lower edge.\n", type="source", source_type="article",
+                                          captured="2026-01-02"),
+    "Notes/Gauge trial.md": page("Gauge trial", "One gauge at the weir.\n", type="experiment", started="2026-01-02", duration="9 days"),
+    "Notes/Weir.md": page("Weir", "The [[Notes/No such page]] is far.\n\n## Prediction\n\n- id: rim\n- check_by: 2026-01-09\n\n"
+                          "The weir holds until then.\n", status="active", created="2026-01-01"),
+}
+
+
+def audit_of(*categories, **more) -> dict:
+    return {"mode": "audit", "categories": list(categories), **more}
+
+
+def flowing(side, monkeypatch, scenario) -> None:  # noqa: F811
+    """Run ``scenario`` with the flow over a vault that holds ``GAUGES``."""
+    async def run() -> None:
+        async with serving() as client:
+            await side.opened(client)
+            await side.write(GAUGES)
+            await asyncio.to_thread(due_state.reconcile, side.root)
+            for _ in range(200):
+                if read_engine_review_item_state._stored(side.root)["written"]:
+                    break
+                await asyncio.sleep(0.1)
+            await asyncio.to_thread(scenario, Flow(side, monkeypatch))
+
+    asyncio.run(run())
+
+
+def test_an_audit_through_the_doors_flow_is_the_workers_reply(side, monkeypatch):  # noqa: F811
+    """Catches a report that lacks the coverage which the worker adds under a budget, a check without its files, one of
+    them in a folder beside the store, a page that no form knows, and a call that waits for the engine although it cannot
+    answer it."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_ORIGINAL_FIXITY", raising=False)
+    kept, lost = (side.path(f"Sources/Notes/Gauge {name}") for name in ("manual.md", "drawing.pdf"))
+
+    def scenario(flow: Flow) -> None:
+        flow.both(audit_of("original_fixity"), "index_missing")
+        with closing(original_fixity._connect(side.root)) as originals, originals:
+            original_fixity._set_meta(originals, pass_at=time.time(), walk_at=time.time())
+            originals.execute("INSERT INTO originals(path, sha256, kind, binding, state) VALUES (?, ?, 'file', ?, 'missing')",
+                              (lost, "a" * 64, kept))
+        assert [one["path"] for one in flow.both(audit_of("original_fixity"))["findings"]] == [kept]
+        dated = flow.both(audit_of("unfinished_experiments"))
+        assert [Path(one["path"]).name for one in dated["findings"]] == ["Gauge trial.md"]
+        assert dated["metadata"]["coverage"]["requested_categories"] == ["unfinished_experiments"], "the budget of the call"
+        assert flow.asked[-1]["state"]["audit"]["common"]["budgeted"] is True
+        assert "metadata" not in flow.both(audit_of("unfinished_experiments"), budget=False), "control"
+        two = flow.both(audit_of("prediction_window", "forward_reference"))
+        assert {one["category"] for one in two["findings"]} == {"prediction_window", "forward_reference"}
+        assert flow.both(audit_of("prediction_window", "forward_reference", detail="full"))["detail"] == "full"
+        assert flow.both(audit_of("prediction_window", "prediction_window", legacy_sample_limit=1))["findings"]
+        assert flow.both(audit_of("index_drift", "relation_registry"))["findings"] is not None
+        assert "search" in flow.asked[-1]["state"]
+        one, other = audit.DUPLICATE_CATEGORIES
+        flow.both(audit_of(one))
+        asked = len(flow.asked)
+        for call in (audit_of(one, other), audit_of("a check to come"), audit_of(), {"mode": "audit"},
+                     audit_of("prediction_window", detail="some"), audit_of("prediction_window", state="all")):
+            flow.both(call, "args_unported")
+        assert len(flow.asked) == asked, "each of them is known before the engine works"
+
+    flowing(side, monkeypatch, scenario)
+
+
+def test_a_note_to_prepare_and_an_item_through_the_doors_flow_are_the_workers_reply(side, monkeypatch):  # noqa: F811
+    """Catches a note that differs from the one of ``compile_source``, and an item whose page no record names."""
+    def scenario(flow: Flow) -> None:
+        source = side.path("Sources/Notes/Gauge manual.md")
+        note = flow.both({"mode": "compilation", "sources": [source]})
+        assert note["suggested_sources"] == [source.removesuffix(".md")]
+        assert flow.both({"mode": "compilation", "sources": [source], "suggested_title": "Weirs"})["suggested_title"] == "Weirs"
+        asked = len(flow.asked)
+        flow.both({"mode": "compilation"}, "args_unported")
+        assert len(flow.asked) == asked
+        entries = due_state.load(side.root)["categories"]["prediction_window"]
+        refs = [entry["ref"] for bucket in entries.values() for entry in due_state._unbucket(bucket)]
+        assert refs and flow.both({"mode": "item", "ref": refs[0]})["path"] == side.path("Notes/Weir.md")
+
+    flowing(side, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("call", [audit_of("unfinished_experiments"), {"mode": "compilation", "sources": ["Gauge manual"]}],
+                         ids=["an audit", "a note to prepare"])
+def test_a_page_withheld_while_the_real_engine_reads_never_leaves(side, monkeypatch, call):  # noqa: F811
+    """Catches a reply that was read before the owner closed a folder, and that leaves after it."""
+    def scenario(flow: Flow) -> None:
+        rules = kbdir.managed_root(side.root) / access.ACCESS_FILENAME
+        flow.both(call)
+        flow.meanwhile = lambda: rules.write_text('excluded: ["Notes", "Sources"]\n', encoding="utf-8")
+        way, reply = flow.door(call)
+        assert (way, reply) == ("governance_moved", "") or way == "withheld", way
+        flow.meanwhile = lambda: None
+        assert flow.door(call)[0] != "served", "nor by the next call"
+        rules.unlink()
+
+    flowing(side, monkeypatch, scenario)

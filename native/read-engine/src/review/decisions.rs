@@ -308,6 +308,16 @@ fn ascii(text: &str) -> String {
     out
 }
 
+/// `contradiction_stance.pair_identity`: the id and the version of an open question between two pages. Each side is its
+/// page's reference and version, in the order of the paths.
+pub fn pair(left: (&str, &str), right: (&str, &str)) -> (String, String) {
+    let space = STATES[3];
+    let item = short(&format!("{space}:{}|{}", links::stored(left.0), links::stored(right.0)), 24);
+    let version = short(&format!("{space}\n{}\n{}", left.1, right.1), 16);
+    let signal = Signal { category: space.to_owned(), version, related: Vec::new() };
+    (item, fingerprint(left.0, &[space.to_owned()], vec![signal], &[right.0.to_owned()]))
+}
+
 /// The front matter of a page as Python parses it. A page without one has an empty one.
 pub fn front_of(front: Option<&str>) -> Result<Y, Reason> {
     match front {

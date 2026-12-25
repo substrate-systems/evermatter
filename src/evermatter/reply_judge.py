@@ -134,6 +134,59 @@ _LOOKUP_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own close
     "action", "actions", "choose", "context_route", "delivered_before", "dispose", "disposition", "evidence_complete",
     "evidence_count", "families", "fingerprint", "integrity", "item_id", "items", "kind", "mode", "paths", "permission",
     "review_item", "route", "setting", "spelling",
+    # A report of an audit, a list of findings that wait for a review, one item of it and the settings.
+    "access_count", "access_observations", "acted", "actionable_count", "admitted_endpoint_edges", "advice_kind",
+    "age_bucket", "age_days", "all_total", "assertion_blocks", "base_version", "batch_pages", "binding", "block_name",
+    "blocking", "body_wikilinks", "bytes_freed", "call", "candidate_path", "canonical_because", "canonical_url",
+    "cause", "ceiling", "chars", "claimants", "claimed_dois", "classes", "classified_edges", "cleared", "clock",
+    "cohort_edges", "collection", "competing", "complete", "completed_categories", "component", "confirm_required",
+    "connected_pages", "copies", "corpus_complete", "cycle", "days", "decided", "declared_dois", "defect",
+    "definitions_unavailable_pages", "denominator", "derivative_count", "derivatives", "detail", "disclosure",
+    "disconnected_pages", "dismissed", "dispositions", "dormancy", "dreamer_sidecar", "drifted", "due_since",
+    "duplicates", "duration_days", "effect", "elapsed_days", "eligible_pages", "entities_with_only_name_mentions",
+    "envelope", "episode", "expected_hash", "expected_sha256", "files_read", "files_unreadable", "finding_id",
+    "first_open", "first_surfaced_at", "founder_gate", "frontmatter_links", "gap", "generic_only_pages", "group",
+    "group_path", "group_title", "grouped_legacy_backlog", "groups", "heads", "held_id", "home_folder",
+    "hygiene_writes", "identifier", "identity_limitation", "identity_unavailable_facts", "immutable", "inbound_count",
+    "index", "item", "joined_records", "joined_total", "lane", "last_open", "latest_open_rows", "latest_settled",
+    "legacy_backlog", "legacy_backlog_complete", "limitation", "link_acceptance", "live_log_present", "live_ref",
+    "manual_dismissals", "mappings", "matched_predicates", "matched_terms", "measurement", "meta", "new_queries",
+    "next_actions", "next_step_units", "no_fold", "note", "numerator", "observation_complete", "observation_ref", "observed_count",
+    "occurrence", "open", "open_count", "open_rows", "open_total", "overdue_days", "pack_version", "page_count",
+    "page_ref", "pages", "pairs_in_window", "part", "payload_sha256", "plan_collection", "plan_item", "plan_title",
+    "pointer", "presentation", "printed_dois", "problem", "project", "proposal", "proposal_carrier", "proposed",
+    "proposed_entry", "proposed_fix", "protected", "protocol", "provenance_candidate_pages",
+    "provenance_linked_pages", "provenance_relations", "rank", "raw_severity", "reason_codes", "recorded_edges",
+    "recorded_path", "records_collection", "reference", "referrer_kind", "referring_links", "referring_pages", "refs",
+    "refused", "refused_codes", "registered_families", "regressed", "related_paths", "related_refs",
+    "remaining_at_least", "requested_categories", "restructure_execution", "review_partition", "review_ref",
+    "same_family", "samples", "scanned_at", "score", "settled_count", "severity", "share", "shared_ancestor", "shown",
+    "signal_version", "since", "skill_scan_estimate", "snoozed", "source_ref", "source_url", "spanning",
+    "stale_index_groups", "started", "state_detail", "state_summary", "step_units", "steps", "structural_suggestions",
+    "suggested_canonical", "suggested_spelling", "surfaced", "switched_off_skills", "target_ref", "term",
+    "threshold_days", "through", "truncated_reasons", "typed_relation_pages", "typed_relations", "unattributed",
+    "unevaluated", "uninstrumented_entries", "unit", "unit_fragment", "unit_id", "unknown_reason",
+    "unknown_server_time_entries", "unlinked", "unlogged_operations", "unregistered_relation_observations",
+    "unresolved_source_count", "unresolved_sources", "unresolved_sources_truncated", "until", "unverifiable_groups",
+    "updated_at", "upkeep_ref", "upstream_findings_complete", "upstream_omitted_count", "upstream_truncated",
+    "verified", "via_sources", "window", "window_complete",
+    # A name that no page has, a subject without a collection and a trial with a method or a result to move.
+    "action_hints", "active_type_cue_count", "active_type_cues", "batch_fingerprint", "candidate", "candidate_state",
+    "clause_skeleton", "co_occurring_resolved_entities", "component_fingerprint", "context_count", "context_hash",
+    "contexts", "contexts_truncated", "cue", "disconnected_context_count", "disconnected_contexts", "display",
+    "domain_terms", "entity_families", "entity_family_count", "evidence_fingerprint", "evidence_refs", "evidence_units",
+    "facet_count", "facet_hash", "facet_hashes", "facets_truncated", "family_cue_count", "family_cues",
+    "family_cues_truncated", "frame_type", "grammar_version", "incompatible_component_count", "incompatible_components",
+    "incompatible_components_truncated", "material_facets", "near_match_count", "near_matches",
+    "near_matches_truncated", "omitted_active_type_cue_count", "omitted_entity_family_count",
+    "omitted_family_cue_count", "omitted_resolution_candidate_count", "omitted_type_cue_count", "origin_count",
+    "origins", "origins_truncated", "pages_truncated", "predicate_id", "predicate_table_digest", "registry_fingerprint",
+    "remaining_disconnected_count", "resolution_candidates", "resolved_entity", "resolved_entity_ref",
+    "resolved_entity_ref_count", "resolved_entity_refs", "resolved_entity_refs_truncated",
+    "returned_active_type_cue_count", "returned_entity_family_count", "returned_facet_count",
+    "returned_family_cue_count", "returned_incompatible_component_count", "returned_origin_count",
+    "returned_page_count", "returned_resolved_entity_ref_count", "returned_type_cue_count", "role",
+    "role_or_membership_language", "shared_tokens", "strength", "type_cue_count", "type_cues", "unresolved_type_cues",
 })
 
 
@@ -142,14 +195,17 @@ def _names() -> frozenset[str]:
     """The names of a reply's fields, from the types that make one. A name that is missing here costs a path its last
     part, and never shows a key of the owner's."""
     from . import (
+        activation,
         commands,
         find_types,
         list_directory,
         query_data,
+        read_engine_audit_state,
         recall_summary,
         record_formats,
         record_page,
         retrieval_models,
+        review_state,
         traversal_profiles,
     )
     from .vocabulary import registry_specs
@@ -161,7 +217,9 @@ def _names() -> frozenset[str]:
     made = (record_formats.RecordQueryResult, record_page.PageInfo, find_types.Hit, list_directory.ListDirectoryResult,
             list_directory.DirectoryEntry, list_directory.SkippedEntry, query_data.QueryDataResult,
             query_data.ColumnProfile, traversal_profiles.TraversalProfile)
-    return (TRUTH_FIELDS | _FIELDS | _LOOKUP_FIELDS).union(
+    # A report of an audit has a field for each of its checks, and a review one for each family of findings.
+    own = read_engine_audit_state.served_categories() | review_state.registered_families() | set(activation.ACTIVATION_CATEGORIES)
+    return (TRUTH_FIELDS | _FIELDS | _LOOKUP_FIELDS | own).union(
         *packet,
         # What a registry can say of its entries, as each registry declares it.
         *(spec.attributes for spec in registry_specs().values()),
