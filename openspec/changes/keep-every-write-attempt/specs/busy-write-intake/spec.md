@@ -170,7 +170,7 @@ While the synchronous answer is on, a covered save in the serving process SHALL 
 
 - **WHEN** the intake wait is longer than W and a covered save meets a busy store
 - **THEN** the absorb ends no later than W
-- **AND** the save is answered within W of entry plus the kept-write bound, plus the store's creation on the vault's first refused save, applied, refused or busy
+- **AND** the save is answered within W of entry plus the kept-write bound of its answer, plus the store's creation on the vault's first refused save, applied, refused or busy
 
 #### Scenario: Stdio and the CLI absorb up to W while the switch is on
 
@@ -1352,13 +1352,19 @@ While a caller's scope or its cell is at a kept cap, the caller's `save_notice` 
 
 ### Requirement: Keeping an input fails open within a bound
 
-The kept write SHALL have its own wait bound within the write budget. A write that misses it SHALL reply `kept: unavailable` with "Evermatter could not keep your input this time", and the service SHALL count the miss and alert the operator. Under the measured load, misses SHALL stay under 0.1% of refused covered saves. A vault's first refused save SHALL first create its intake store before that bound starts, waiting for a lock no longer than that bound.
+The kept write SHALL have its own bound within the write budget. A refusal other than busy that a caller awaits SHALL have a bound of 5 s instead. A miss SHALL reply `kept: unavailable` with "Evermatter could not keep your input this time", and the service SHALL count the miss and alert. Under load, misses SHALL stay under 0.1% of refused covered saves. A vault's first refused save SHALL create its intake store before that bound, waiting for a lock no longer than a busy answer's bound.
 
 #### Scenario: A kept write that misses its bound says so
 
 - **WHEN** the intake cannot take the kept write within its bound
 - **THEN** the reply carries `kept: unavailable` and the refusal
 - **AND** the service counts the miss
+
+#### Scenario: A refused save outlasts a short hold of the intake
+
+- **WHEN** a save is refused for its content while another writer holds the intake for longer than the bound of a busy answer
+- **AND** the intake is free again within 5 s
+- **THEN** the whole input is kept, once, and the reply carries its reference
 
 #### Scenario: A vault's first refused save creates the store before the bound starts
 

@@ -1697,7 +1697,7 @@ def test_reconciliation_honors_access_policy_and_allows_normal_evidence(
         assert not binary.with_name(binary.name + ".md").exists()
         with pytest.raises(media_processing.MediaProcessingError) as exc:
             media_processing.reconcile_media(vault, binary, explicit=True)
-        assert exc.value.code == "MEDIA_PATH_ACCESS_DENIED"
+        assert exc.value.code == ("MEDIA_NOT_FOUND" if binary == excluded else "MEDIA_PATH_ACCESS_DENIED")
 
     evidence = _drop_media(vault, "allowed.m4a")
     result = media_processing.reconcile_media(vault, evidence, explicit=False)
@@ -2783,7 +2783,7 @@ def test_targeted_retry_rechecks_access_policy_inside_guard(
     with pytest.raises(media_processing.MediaProcessingError) as exc:
         media_processing.retry_media(vault, binary, commit_guard=_policy_drift)
 
-    assert exc.value.code == "MEDIA_PATH_ACCESS_DENIED"
+    assert exc.value.code == ("MEDIA_NOT_FOUND" if tier == "excluded" else "MEDIA_PATH_ACCESS_DENIED")
     assert sidecar.read_bytes() == before
     _assert_retained_workspace_unchanged(workspace, workspace_before)
     durable = store.get(reconciled.job_id)

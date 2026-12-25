@@ -297,6 +297,29 @@ class StoreRecord:
             )
         ]
 
+    def outdated_pages(
+        self, parser_version: int, after: str, records: int
+    ) -> tuple[list[tuple[str, str]], str | None]:
+        """The proven pages whose rows another parser version cut, among the next coverage records.
+
+        Reads `records` records past `after`, in path order. Returns `(path, stamped basis)` for each
+        such page, and the last path read, or None at the end of the records. An unreadable record
+        counts as another version; a page that is owed or not stamped is the drain's other work.
+        """
+        if self._conn is None or not self._stamped:
+            return [], None
+        skip = len(COVERAGE_PREFIX) + 1
+        rows = self._conn.execute(
+            "SELECT substr(span.key, ?), s.sha256, span.version IS NOT ? FROM ("
+            "SELECT key, CASE WHEN json_valid(value) THEN json_extract(value, '$.parser_version') END "
+            "AS version FROM meta WHERE key > ? AND key < ? ORDER BY key LIMIT ?) span "
+            "LEFT JOIN store_page_vectors s ON s.file_path = substr(span.key, ?) AND s.owed = 0 "
+            "ORDER BY span.key",
+            (skip, parser_version, COVERAGE_PREFIX + after, _COVERAGE_END, records, skip),
+        ).fetchall()
+        found = [(path, basis) for path, basis, outdated in rows if outdated and basis is not None]
+        return found, rows[-1][0] if len(rows) == records else None
+
     def row_paths(self) -> set[str]:
         if self._conn is None:
             return set()
@@ -1766,7 +1789,9 @@ class EmbeddingIndex:
 
         ``store_stamps`` names, per replaced parent, the store bytes its rows were computed from.
         They commit with the rows, after them, so a reader never meets rows and a stamp that
-        disagree. ``picture_terms`` names, per replaced picture page, the picture-terms version
+        disagree. A stamped parent with unit rows only keeps its chunk rows, so the stamp that it holds
+        must still prove them for the same bytes, or nothing is published. The chunk generation then
+        does not move. ``picture_terms`` names, per replaced picture page, the picture-terms version
         its chunks were cut with; every other replaced page's record is dropped.
         """
         unit_replacements = unit_replacements or []
@@ -1788,6 +1813,11 @@ class EmbeddingIndex:
             try:
                 if validate is not None and not validate():
                     raise ValueError("embedding input drifted before publication")
+                kept = (store_stamps or {}).keys() - {path for path, *_rest in replacements}
+                held = StoreRecord(conn).stamps(kept) if kept else {}
+                for path in kept:
+                    if path not in held or held[path].owed or held[path].sha256 != store_stamps[path].sha256:
+                        raise ValueError(f"the stored chunk rows of {path} are not proven for these bytes")
                 stored = recall_space.read_identity(conn, tables=_VECTOR_TABLES)
                 if any(chunks for _path, chunks, _vectors, _mtime in replacements) or any(
                     rows for _state, rows in unit_rows
@@ -1846,7 +1876,10 @@ class EmbeddingIndex:
         # Write-request threads reach here too (`index_sync.upsert_after_write`),
         # so the splice never runs on this thread: it is handed to the
         # background loader, and the next read finds the matrix current.
-        self._hand_off_matrix_advance()
+        if replacements:
+            self._hand_off_matrix_advance()
+        if unit_replacements and store_stamps is not None:  # the store drain only
+            self._hand_off_unit_advance()
         return own_token
 
     def parent_publication_current(
@@ -4203,30 +4236,48 @@ class EmbeddingIndex:
         False when none may run or be waited for: the caller then loads on its own thread.
         Raises what the load raised.
         """
-        from . import managed_stop
-
         if self._lock._is_owned():
             return False  # see the lock order
-        with self._matrix_load_lock:
-            load = self._unit_load
-            if load is None or load.done():
-                load = Future()
-                if managed_stop.start_work_thread(
-                    functools.partial(self._load_unit_matrix, load, call_spans.MCP_CALL_TOKEN.get()),
-                    name="exomem-unit-matrix-load",
-                ) is None:
-                    return False
-                self._unit_load = load
+        load = self._start_unit_load()
+        if load is None:
+            return False
         while not wait_for_futures([load], timeout=_seconds_left()).done:
             request_budget.stop_at_deadline(UNIT_LANE)
         load.result()
         return True
 
-    def _load_unit_matrix(self, load: Future[None], call: str | None) -> None:
+    def _start_unit_load(self, *, full: bool = True) -> Future[None] | None:
+        """The background work on the unit matrix, started when none runs; None when none may start."""
+        from . import managed_stop
+
+        with self._matrix_load_lock:
+            load = self._unit_load
+            if load is None or load.done():
+                load = Future()
+                if managed_stop.start_work_thread(
+                    functools.partial(self._load_unit_matrix, load, call_spans.MCP_CALL_TOKEN.get(), full),
+                    name="exomem-unit-matrix-load",
+                ) is None:
+                    return None
+                self._unit_load = load
+            return load
+
+    def _hand_off_unit_advance(self) -> None:
+        """After a batch commits, catch a resident unit matrix up in the background.
+
+        The counterpart of `_hand_off_matrix_advance`: without it, a drain that publishes more
+        parents than a search may catch up costs each search a full load. It never starts a full
+        load, so a cold matrix stays cold. A search that comes meanwhile waits for this work only.
+        """
+        if self._unit_cache is not None:
+            self._start_unit_load(full=False)
+
+    def _load_unit_matrix(self, load: Future[None], call: str | None, full: bool) -> None:
         """Bring the unit matrix to the sidecar's state for every search that waits on `load`.
 
         A save that commits meanwhile is caught up before the load ends, but never by a second
-        full read. `call` is the call that asked first: its phase timings hold the load.
+        full read; without `full`, by no full read at all. `call` is the call that asked first: its
+        phase timings hold the load.
         """
         call_spans.MCP_CALL_TOKEN.set(call)
         try:
@@ -4236,7 +4287,7 @@ class EmbeddingIndex:
                     for attempt in range(CATCHUP_MAX_ROUNDS):
                         token, _identity, width = self._unit_snapshot(conn)
                         try:
-                            if not self._refresh_unit_matrix(conn, token, width, full=attempt == 0):
+                            if not self._refresh_unit_matrix(conn, token, width, full=full and attempt == 0):
                                 break
                         finally:
                             conn.rollback()
@@ -4245,8 +4296,11 @@ class EmbeddingIndex:
         except BaseException as error:  # noqa: BLE001 - deliver the failure to the waiting searches
             # Every search that waited may have ended at its deadline, so the failure is said here too.
             log.warning("semantic-unit matrix load failed", exc_info=True)
-            # Its frames can hold the whole matrix for as long as the index keeps this load.
-            load.set_exception(error.with_traceback(None))
+            if full:
+                # Its frames can hold the whole matrix for as long as the index keeps this load.
+                load.set_exception(error.with_traceback(None))
+            else:
+                load.set_result(None)  # no search asked for this one: a search that waits starts its own load
         else:
             load.set_result(None)
 
@@ -4271,6 +4325,8 @@ class EmbeddingIndex:
                 except ValueError as error:
                     # Not provably the full load's matrix: take the full load.
                     log.warning("semantic-unit matrix catch-up refused: %s", error)
+            if not full and self._unit_cache is not cached:
+                return False  # unloaded meanwhile: a catch-up must not bring it back
             if patched is not None:
                 log.info(
                     "semantic-unit matrix catch-up: paths=%d rows=%d gen=%d epoch=%d "
@@ -4481,14 +4537,16 @@ class EmbeddingIndex:
         return [str(text) for _idx, text, _mtime in rows], max(mtimes)
 
     def stored_text_vectors(
-        self, rel_path: str, *, max_bytes: int | None = None
+        self, rel_path: str, *, max_bytes: int | None = None, units_only: bool = False
     ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
         """One page's published chunk and unit vectors keyed by exact text."""
-        chunks, units, _space = self.stored_text_vectors_with_space(rel_path, max_bytes=max_bytes)
+        chunks, units, _space = self.stored_text_vectors_with_space(
+            rel_path, max_bytes=max_bytes, units_only=units_only
+        )
         return chunks, units
 
     def stored_text_vectors_with_space(
-        self, rel_path: str, *, max_bytes: int | None = None
+        self, rel_path: str, *, max_bytes: int | None = None, units_only: bool = False
     ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], recall_space.SpaceIdentity | None]:
         """One page's published vectors keyed by the exact text each was encoded
         from, and their space identity, all from one read transaction.
@@ -4499,7 +4557,8 @@ class EmbeddingIndex:
         out, so the caller encodes that text. Reuse assumes what every search
         over this sidecar already assumes -- one encoder wrote all of it, which
         the sidecar's vector-space record enforces. Two primary-key range reads
-        on one connection; never creates the sidecar.
+        on one connection; never creates the sidecar. With `units_only`, chunk rows are neither
+        read nor counted against `max_bytes`.
         """
         if not self.path.exists():
             return {}, {}, None
@@ -4511,7 +4570,7 @@ class EmbeddingIndex:
                 # Blob + copied array, decoded strings and per-row containers.
                 # Check both projections in the same snapshot before fetchall;
                 # a formerly huge parent can now be a tiny replacement.
-                reuse_bytes = conn.execute(
+                reuse_bytes = 0 if units_only else conn.execute(
                     "SELECT COALESCE(SUM(2 * length(vector) + "
                     "4 * length(CAST(chunk_text AS BLOB)) + 512), 0) "
                     "FROM chunks WHERE file_path = ?",
@@ -4525,7 +4584,7 @@ class EmbeddingIndex:
                 ).fetchone()[0]
                 if reuse_bytes > max_bytes:
                     return {}, {}, space
-            chunk_rows = conn.execute(
+            chunk_rows = [] if units_only else conn.execute(
                 "SELECT chunk_text, vector FROM chunks WHERE file_path = ?",
                 (rel_path,),
             ).fetchall()
@@ -5070,3 +5129,11 @@ class EmbeddingIndex:
         """
         path = index_paths.sidecar_path(vault_root)
         return sidecar_store.sidecar_cache_token(path)
+
+    @staticmethod
+    def unit_cache_token(vault_root: Path) -> tuple[int, int, int]:
+        """`cache_token` with the statement rows' own generation, which moves without the chunks'."""
+        path = index_paths.sidecar_path(vault_root)
+        return sidecar_store.peek_sidecar_token(
+            path, generation_key=SEMANTIC_UNIT_GENERATION
+        ) or (0, 0, 0)

@@ -3842,6 +3842,17 @@ def _views_and_units_text(entry: dict) -> str:
     return text
 
 
+def _rows_heading(entry: dict, shown: int) -> str:
+    """What the shown rows have in common. Rows that hold words of the message come before the newest ones."""
+    matched = entry.get("matched") if isinstance(entry.get("matched"), dict) else {}
+    first = matched.get("rows")
+    if type(first) is not int or first < 1:
+        return "Rows, newest first"
+    if shown <= first:
+        return "Rows that hold words of this message"
+    return f"Rows, first {first} that {'holds' if first == 1 else 'hold'} words of this message, then the newest"
+
+
 def _records_lines(block: object) -> tuple[list[str], int]:
     """The packet's current rows, one whole line per collection, and the collections no line names.
 
@@ -3861,9 +3872,12 @@ def _records_lines(block: object) -> tuple[list[str], int]:
         rows = [row for row in entry.get("rows") or () if isinstance(row, dict)]
         text = str(entry.get("summary") or "")
         if rows:
-            text += " Rows, newest first: " + " | ".join(_record_row_text(row) for row in rows) + "."
+            text += f" {_rows_heading(entry, len(rows))}: " + " | ".join(_record_row_text(row) for row in rows) + "."
         left = entry.get("left_out") if isinstance(entry.get("left_out"), dict) else {}
-        if left:
+        if entry.get("reached_by") == "words":
+            # Nobody counted this list: its summary says how many rows hold the words, and that any others were not read.
+            text += f" Not shown here: {left['fields']} fields." if left.get("fields") else ""
+        elif left:
             text += f" Not shown here: {left.get('rows', 0)} rows, {left.get('fields', 0)} fields."
         text += _views_and_units_text(entry)
         state = str(entry.get("state") or "")

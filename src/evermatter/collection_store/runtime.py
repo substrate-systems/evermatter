@@ -143,6 +143,15 @@ class _LeaseLockWaits:
 
 # Producer-bound runtimes by vault: the export flush and the in-service owner route find them.
 _SERVING = weakref.WeakValueDictionary()
+#: What a service derives from its store in the background: each is called with the vault root when this process admits
+#: the store and after a commit, and must not wait.
+_FOLLOWERS: list[Callable[[Path], object]] = []
+
+
+def follow_commits(follower: Callable[[Path], object]) -> None:
+    """Call `follower` from now on when this process admits a store and after each commit."""
+    if follower not in _FOLLOWERS:
+        _FOLLOWERS.append(follower)
 
 
 class _Publisher:
@@ -351,6 +360,13 @@ def reader_pool(root, path):
     """
     runtime = _SERVING.get(root) or _SERVING.get(Path(root).resolve())
     return None if runtime is None else runtime.reader_pool(path)
+
+
+def admitted(root) -> bool:
+    """Whether this process holds the writer lease of the store at ``root`` and admitted the store for this tenure."""
+    runtime = _SERVING.get(root) or _SERVING.get(Path(root).resolve())
+    token = None if runtime is None else runtime.manager._fencing_token
+    return token is not None and bool(runtime.reporting_ready(token))
 
 
 def flush_for_export(vault_root, *, timeout=30.0):
@@ -644,6 +660,7 @@ class CollectionStoreRuntime:
         if self._publisher is None:
             self._publisher = _Publisher(self)
         read_gate.publish(self.root, self.door_state())
+        self._tell_followers()
 
     def door_state(self):
         """``(store_id, instance_id, fencing_token)`` that a read door may serve under, or None while it may not."""
@@ -657,6 +674,19 @@ class CollectionStoreRuntime:
     def door_transition(self):
         """This runtime's transition on the read door's gate: every step that waits on release pins takes one."""
         return read_gate.transition(self.root, self.door_state)
+
+    def _note_commit(self):
+        """Start what follows a commit of this store in the background: the replica copy and each follower."""
+        if self._publisher is not None:
+            self._publisher.note_commit()
+        self._tell_followers()
+
+    def _tell_followers(self):
+        for follow in _FOLLOWERS:
+            try:
+                follow(self.root)
+            except Exception:  # noqa: BLE001 - the commit stands whatever a derived index does with it
+                logger.warning("a follower of the collection store could not start", exc_info=True)
 
     def publication_held(self, reason):
         """An admission whose publication kept entries hold: the replica stays pending and the publisher retries."""
@@ -1001,9 +1031,8 @@ class CollectionStoreRuntime:
         try:
             yield CollectionWriter(self.root, handle)
         finally:
-            if (not handle._closed and handle.connection.total_changes != before
-                    and self._publisher is not None):
-                self._publisher.note_commit()
+            if not handle._closed and handle.connection.total_changes != before:
+                self._note_commit()
 
     @contextmanager
     def checkout(self):
@@ -1081,8 +1110,8 @@ class CollectionStoreRuntime:
                         # this borrower lent the store to its producer (``StoreServer.lent``).
                         changed = not handle._closed and handle.connection.total_changes != before
             finally:
-                if changed and self._publisher is not None:
-                    self._publisher.note_commit()
+                if changed:
+                    self._note_commit()
 
     @contextmanager
     def _publication_writer(self, token, *, borrow_cached=False):
@@ -3171,12 +3200,8 @@ class StoreServer:
                 fields["refused"] = 1
                 from ..governance import store as governance_store
 
-                if isinstance(error, governance_store.LineageUnsettled):
-                    raise connection.readers_busy(
-                        "the store is still deciding which items inherit a sensitivity class "
-                        f"({error.reason}); send the same read again in a moment") from None
                 if isinstance(error, governance_store.GovernanceStoreBusy):
-                    raise connection.governance_store_busy() from None
+                    raise connection.stopped_read(error) from None
                 if sql_profile:
                     from ..query_engine import route, sql_copy
 
