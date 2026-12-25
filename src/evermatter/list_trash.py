@@ -30,7 +30,7 @@ class TrashEntry:
     kind: str             # "file" | "directory"
     file_count: int | None
     inbound_link_count_at_trash: int | None
-    force_orphan_used: bool
+    force_orphan_used: bool | None
     force_superseded_used: bool
     allow_curated_used: bool
 
@@ -202,7 +202,8 @@ def list_trash(
                 inbound_link_count_at_trash=None if keep is not None else int(
                     meta.get("inbound_link_count_at_trash", 0) or 0
                 ),
-                force_orphan_used=bool(meta.get("force_orphan_used", False)),
+                # So does the flag: it is set only when such links were left.
+                force_orphan_used=None if keep is not None else bool(meta.get("force_orphan_used", False)),
                 force_superseded_used=bool(meta.get("force_superseded_used", False)),
                 allow_curated_used=bool(meta.get("allow_curated_used", False)),
             ))
