@@ -365,3 +365,27 @@ def test_a_label_in_a_scope_is_kept_apart_by_project_and_page_type() -> None:
 @pytest.mark.parametrize("name", ["Hub.md", "HUB.md", "topic-hub.md", "a.b-hub.md", ".hidden.md", "no-suffix", "index.md"])
 def test_the_name_rules_read_a_path_text_as_a_path(name: str) -> None:
     assert (name, posixpath.splitext(name)[0]) == (PurePosixPath("Notes/" + name).name, PurePosixPath("Notes/" + name).stem)
+
+
+@pytest.mark.parametrize("rel", [
+    "Knowledge Base/Notes/Tide.md", "Tide.md", " Tide.md", "a/b", "a//b", "a/./b", "./a", "a/../b", "/a/b", "a/", "", ".",
+    "a\\b", "a\x00b", "~/a", "a/\nb",
+])
+def test_a_canonical_text_path_is_the_path_that_the_general_rule_returns(rel: str) -> None:
+    from evermatter import recall_policy
+
+    for root in (Path("/vault"), Path("/"), Path("vault")):
+        assert recall_policy._vault_relative(root, rel) == _general_relative(root, rel)
+    assert recall_policy._vault_relative(Path("/vault"), "/vault/a/b") == "a/b"
+
+
+def _general_relative(root: Path, rel: str) -> str | None:
+    """The rule by whole path parts, from the text as it is spelled."""
+    if "\\" in rel or "\x00" in rel:
+        return None
+    path = Path(rel) if Path(rel).is_absolute() else root / rel
+    try:
+        kept = path.relative_to(root).as_posix()
+    except ValueError:
+        return None
+    return None if {"", ".", ".."} & set(kept.split("/")) else kept

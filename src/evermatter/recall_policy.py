@@ -479,6 +479,8 @@ def recall_publication_policy_identity(vault_root: Path) -> tuple[str, str] | No
 
 
 def _vault_relative(root: Path, path: Path | str) -> str | None:
+    if os.sep == "/" and type(path) is str and _canonical_relative(path):
+        return path  # joined to any root and taken from it again, this spelling is unchanged
     raw = str(path)
     if ("\\" in raw and os.name != "nt") or "\x00" in raw:
         return None
