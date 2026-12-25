@@ -1974,8 +1974,9 @@ SIDECAR_LOW_CONFIDENCE_SENTINEL = "<!-- exomem:sidecar-low-confidence-ocr -->"
 OCR_CONFIDENCE_FIELD = "ocr_confidence"
 SIDECAR_ARTIFACT_SENTINEL = "<!-- exomem:sidecar-artifact -->"
 SIDECAR_PRESERVED_NOTES_SENTINEL = "<!-- exomem:sidecar-preserved-notes -->"
+_LEGACY_ARTIFACT_HEADING = "## Artifact"
 _LEGACY_ARTIFACT_BLOCK_RE = re.compile(
-    r"(?m)^## Artifact\n\n- Original filename: `[^`\n]+`\n"
+    rf"(?m)^{_LEGACY_ARTIFACT_HEADING}\n\n- Original filename: `[^`\n]+`\n"
     r"- SHA-256: `[0-9a-f]{64}`(?:\n- Bytes: \d+)?\n?\Z"
 )
 _LOWERED_ARTIFACT_BLOCK_RE = re.compile(_LEGACY_ARTIFACT_BLOCK_RE.pattern, re.IGNORECASE)

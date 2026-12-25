@@ -249,7 +249,8 @@ def _serve(root: Path, offer: _Offer, skills: list[_Skill]) -> dict[str, _Served
     skill past the limits is not offered.
 
     The offer keeps each answer, so a list, a get and the reads after them walk a folder once per offer. The skills an
-    offer has not served yet are walked together and released in one egress pass (`_manifests`).
+    offer has not served yet are walked together and released in one egress pass (`_manifests`). A skill that this pass
+    leaves out is asked for again by the next call.
     """
     with _LOCK:
         known = {skill.name: offer.served[skill.name] for skill in skills if skill.name in offer.served}
@@ -261,7 +262,7 @@ def _serve(root: Path, offer: _Offer, skills: list[_Skill]) -> dict[str, _Served
         with _LOCK:
             offer.served.update(built)
         known.update(built)
-    return known
+    return {skill.name: known.get(skill.name) for skill in skills}
 
 
 def _manifests(root: Path, offer: _Offer, skills: list[_Skill]) -> dict[str, _Served | None]:
@@ -270,6 +271,10 @@ def _manifests(root: Path, offer: _Offer, skills: list[_Skill]) -> dict[str, _Se
     A folder whose walk is unchanged under the same governance keeps the files it was released with, so a new offer
     after a page edit or `RELIST_SECONDS` runs no egress pass for it. A skill whose files, page signature and offered set
     are all unchanged keeps its built bytes and digests.
+
+    A folder that is there and could not be listed now has files that nobody knows. Its skill keeps the ones that it was
+    last released with under the same governance, and is left out when there are none: a manifest without them would tell
+    the client that the skill has no such file. When one of those files changes while it is read, the manifest served before stands.
     """
     walks = skill_files.walk_folders(root, [skill.path for skill in skills])
     # The policy, the tombstones, the rules of `_access.yaml` and whether the view filters: what decides a file's release besides the walk.
@@ -279,7 +284,7 @@ def _manifests(root: Path, offer: _Offer, skills: list[_Skill]) -> dict[str, _Se
     stamps = {skill.name: (governance, walks[skill.path]) for skill in skills}
     moved = {
         skill.path: walks[skill.path] for skill in skills
-        if held[skill.name] is None or held[skill.name].walk != stamps[skill.name]
+        if walks[skill.path].listed and (held[skill.name] is None or held[skill.name].walk != stamps[skill.name])
     }
     # One download consult serves the folder pass and the SKILL.md check; it reads the policy and the
     # tombstones once for the whole pass (`egress.release_download_filter`).
@@ -288,6 +293,11 @@ def _manifests(root: Path, offer: _Offer, skills: list[_Skill]) -> dict[str, _Se
     built: dict[str, _Served | None] = {}
     for skill in skills:
         prior = held[skill.name]
+        lasts = prior is not None and prior.walk[0] == governance
+        if not walks[skill.path].listed:
+            if not lasts:
+                continue
+            stamps[skill.name] = prior.walk
         files = released[skill.path] if skill.path in moved else prior.files
         served = None
         if files is not None:
@@ -300,12 +310,17 @@ def _manifests(root: Path, offer: _Offer, skills: list[_Skill]) -> dict[str, _Se
                 except reserved_paths.ReservedPathLeafError:
                     # The file changed during the read. Refresh this skill's walk and release once.
                     refreshed = skill_files.walk_folders(root, [skill.path])
-                    stamps[skill.name] = (governance, refreshed[skill.path])
-                    files = skill_files.release_folders(root, refreshed, downloadable=downloadable)[skill.path]
-                    try:
-                        served = _build(root, offer, skill, files) if files is not None else None
-                    except reserved_paths.ReservedPathLeafError:
-                        served = None
+                    if refreshed[skill.path].listed:
+                        stamps[skill.name] = (governance, refreshed[skill.path])
+                        files = skill_files.release_folders(root, refreshed, downloadable=downloadable)[skill.path]
+                        try:
+                            served = _build(root, offer, skill, files) if files is not None else None
+                        except reserved_paths.ReservedPathLeafError:
+                            served = None
+                    elif lasts and prior.served is not None:
+                        stamps[skill.name], files, served = prior.walk, prior.files, prior.served
+                    else:
+                        continue
             if served is not None:
                 # The manifest must not promise a page the read refuses; the listing consult leaves no receipt.
                 if not downloadable(skill.path, snapshot=served.skill_md):

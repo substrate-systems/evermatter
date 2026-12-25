@@ -91,6 +91,8 @@ _RECORD_RECEIPT_MARKER = "exomem.records-mutation"
 _RECORD_RECEIPT_VERSION = 1
 _LIFECYCLE_RECEIPT_VERSION = 2
 _PLAN_RECEIPT_MARKER = "exomem.planning-mutation"
+#: A new collection names the most: its manifest, its rows' source and the `summary.MAX_PAGES` (16) generated pages.
+_RECEIPT_MAX_PATHS = 18
 _EPISODE_RECEIPT_FIELDS = (
     "operation",
     "episode",
@@ -3635,7 +3637,7 @@ def valid_record_receipt(value: Any) -> bool:
         or value.get("receipt_version") != _RECORD_RECEIPT_VERSION
         or not _normalized_uuid(value.get("collection_id"))
         or not isinstance(value.get("affected_paths"), list)
-        or len(value["affected_paths"]) > 16
+        or len(value["affected_paths"]) > _RECEIPT_MAX_PATHS
         or not all(
             isinstance(path, str) and 0 < len(path) <= 1024 for path in value["affected_paths"]
         )
@@ -3847,7 +3849,7 @@ def valid_planning_receipt(value: Any) -> bool:
         or operation not in {"create", "add", "update", "triage"}
         or not _normalized_uuid(value.get("collection_id"))
         or not isinstance(value.get("affected_paths"), list)
-        or len(value["affected_paths"]) > 16
+        or len(value["affected_paths"]) > _RECEIPT_MAX_PATHS
         or not all(
             isinstance(path, str) and 0 < len(path) <= 1024 for path in value["affected_paths"]
         )
