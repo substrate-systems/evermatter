@@ -135,6 +135,11 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 - **WHEN** the unrestricted owner reads a page that links an excluded page
 - **THEN** the answer is the one that the owner had before this change
 
+#### Scenario: A visible file beside a hidden page of its name
+
+- **WHEN** a file or folder that a restricted caller may see stands beside a withheld page whose name is that name with `.md`
+- **THEN** each answer names the file or folder as in a vault without that page
+
 #### Scenario: What may differ
 
 - **WHEN** a restricted caller's answer is compared with the one from a vault without the withheld pages
