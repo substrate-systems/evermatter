@@ -9,7 +9,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, Row, Statement};
 use serde::de::IgnoredAny;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::calendar::{self, Day};
 use crate::cells::{Fault, Memo};
@@ -410,6 +410,7 @@ struct Collection {
     fields: Vec<(String, Spec)>,
     /// The fields that a browse leaves out, in the manifest's order.
     long_text: Vec<String>,
+    tables: Vec<Table>,
     stored: Stored,
 }
 
@@ -434,6 +435,35 @@ impl Collection {
             .iter()
             .filter(|(_, spec)| spec.kind == Kind::Date && spec.references.is_none())
             .map(|(name, _)| name.as_str())
+    }
+}
+
+/// A child table (`record_presentation.tables`): the rows inside a field, of which a reply shows the declared columns.
+struct Table {
+    field: String,
+    /// The field needs a value, so Python refuses a row whose table is empty.
+    required: bool,
+    columns: Vec<(String, Spec)>,
+}
+
+impl Table {
+    /// `record_formats._safe_presentation_values`: each row with the declared columns alone, in their order, and null
+    /// for one that it lacks. None where Python shows no row of the collection.
+    fn rows(&self, value: Option<J>, links: &Links) -> Option<J> {
+        let rows = match value {
+            None if !self.required => Vec::new(),
+            Some(J::Arr(rows)) => rows,
+            _ => return None,
+        };
+        let shown = |row: J| {
+            let cell = |(name, spec): &(String, Spec)| {
+                let value = row.get(name).cloned().unwrap_or(J::Null);
+                spec.admits(&value).then(|| (name.clone(), spec.project(value, links, true)))
+            };
+            let cells = self.columns.iter().map(cell).collect::<Option<_>>();
+            matches!(row, J::Obj(_)).then_some(J::Obj(cells?))
+        };
+        Some(J::Arr(rows.into_iter().map(shown).collect::<Option<_>>()?))
     }
 }
 
@@ -489,6 +519,29 @@ fn text_of(value: &Y) -> Option<String> {
 /// columns to name. None where this reading cannot be sure of it.
 pub(crate) fn child_tables(manifest: &str, control: &Control) -> Option<bool> {
     Some(header_value(manifest, "record_presentation", control)?.is_some_and(|recipe| recipe.get("tables").is_some()))
+}
+
+/// The child tables of a manifest. `required` tells it of a field that can hold one. None where this reading cannot be
+/// sure of them.
+fn tables(manifest: &str, control: &Control, required: impl Fn(&str) -> Option<bool>) -> Option<Vec<Table>> {
+    let declared = header_value(manifest, "record_presentation", control)?;
+    let Some(tables) = declared.as_ref().and_then(|recipe| recipe.get("tables")) else {
+        return Some(Vec::new());
+    };
+    let column = |column: &Y| {
+        let spec: Spec = serde_json::from_value(json!({"type": text_of(column.get("type")?)?})).ok()?;
+        let scalar = !matches!(spec.kind, Kind::Array | Kind::Object | Kind::Enum);
+        Some((text_of(column.get("field")?)?, spec)).filter(|_| scalar)
+    };
+    let table = |table: &Y| {
+        let field = text_of(table.get("field")?)?;
+        let Y::Seq(columns) = table.get("columns")? else { return None };
+        Some(Table { required: required(&field)?, field, columns: columns.iter().map(column).collect::<Option<_>>()? })
+    };
+    match tables {
+        Y::Seq(tables) => tables.iter().map(table).collect(),
+        _ => None,
+    }
 }
 
 /// The columns that `item_presentation` declares as long text.
@@ -726,10 +779,6 @@ impl Query<'_> {
         }
         let Schema { fields: mut specs, natural_key } =
             serde_json::from_str(&schema).map_err(|_| Reason::CollectionShape)?;
-        // A child table declares the links of its rows and more columns that a query may name.
-        if child_tables(&manifest, self.control).ok_or_else(|| self.control.refusal(Reason::CollectionShape))? {
-            return Err(Reason::CollectionShape);
-        }
         let order = field_order(&manifest).ok_or(Reason::CollectionShape)?;
         let fields = order
             .into_iter()
@@ -740,6 +789,12 @@ impl Query<'_> {
         if fields.iter().any(|(name, _)| name.contains('.') || SYSTEM.contains(&name.as_str())) {
             return Err(Reason::CollectionShape);
         }
+        let required = |name: &str| {
+            let (_, spec) = fields.iter().find(|(field, _)| field == name)?;
+            (spec.kind == Kind::Array).then_some(spec.required)
+        };
+        let tables = tables(&manifest, self.control, required)
+            .ok_or_else(|| self.control.refusal(Reason::CollectionShape))?;
         let kept = match (layout.as_str(), view_mode.as_str()) {
             ("markdown-items", "summary") => Some(Kept::Summary),
             ("markdown-items", "items") => Some(Kept::Files),
@@ -772,8 +827,14 @@ impl Query<'_> {
             natural_key,
             fields,
             long_text,
+            tables,
             stored,
         })
+    }
+
+    /// The collection that a title is looked up in. One with a child table goes back to Python.
+    fn without_tables(&self, name: &Name) -> Result<Collection, Reason> {
+        Some(self.collection(name)?).filter(|found| found.tables.is_empty()).ok_or(Reason::CollectionShape)
     }
 
     /// `governance.visible_snapshot` of rows with files under a policy that releases them all: a digest over the
@@ -995,6 +1056,41 @@ impl Query<'_> {
         Ok(held)
     }
 
+    /// Python projects every row of a collection with child tables before it selects any. One row that it cannot show
+    /// refuses each reply, and its note knows the links in the fields of them all.
+    fn every_row(&self, collection: &Collection) -> Result<(), Reason> {
+        if collection.tables.is_empty() {
+            return Ok(());
+        }
+        for name in collection.linked() {
+            self.scan(collection, &[], Some(name), |_, _, value| {
+                visible(value.unwrap_or(J::Null), collection.field(name), &self.links);
+                Ok(())
+            })?;
+        }
+        for table in &collection.tables {
+            self.scan(collection, &[], Some(&table.field), |_, _, value| {
+                let value = visible(value.unwrap_or(J::Null), collection.field(&table.field), &self.links);
+                // A link in a column earns no note, so the ones of a row that no page shows are not kept.
+                table.rows(value, &Links::default()).map(drop).ok_or(Reason::PageUnported)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// What a row shows of a declared field, or none where the projection leaves the field out.
+    fn shown(&self, collection: &Collection, name: &str, stored: &J) -> Result<Option<J>, Reason> {
+        let spec = collection.field(name).ok_or(Reason::PageUnported)?;
+        let value = stored.get(name).and_then(|value| visible(value.clone(), Some(spec), &self.links));
+        if !value.iter().all(|value| spec.admits(value)) {
+            return Err(Reason::PageUnported);
+        }
+        match collection.tables.iter().find(|table| table.field == name) {
+            Some(table) => table.rows(value, &self.links).map(Some).ok_or(Reason::PageUnported),
+            None => Ok(value),
+        }
+    }
+
     /// Refuse a page that shows a text of a link which names nothing for sure: Python can add a note on it.
     fn proved(&self, parts: &[Shown]) -> Result<(), Reason> {
         let targets = Targets {
@@ -1062,8 +1158,6 @@ impl Query<'_> {
         let system =
             [J::str(collection.id.as_str()), J::Str(key), J::Bool(false), J::Bool(false), J::Str(version.clone())];
         let mut beside: Vec<(String, J)> = BESIDE.map(str::to_owned).into_iter().zip(system).collect();
-        // A named column shows null where the projection leaves the value out.
-        let value = |name: &str| visible(stored.get(name)?.clone(), collection.field(name), &self.links);
         let mut shown: Vec<(String, J)> = Vec::new();
         match columns {
             Some(columns) => {
@@ -1074,22 +1168,25 @@ impl Query<'_> {
                     // One that stands beside every row stands where the caller names it.
                     let entry = match beside.iter().position(|(known, _)| known == name) {
                         Some(at) => beside.remove(at),
-                        None => (name.clone(), value(name).unwrap_or(J::Null)),
+                        // A named column shows null where the projection leaves the value out.
+                        None => (name.clone(), self.shown(collection, name, &stored)?.unwrap_or(J::Null)),
                     };
                     shown.push(entry);
                 }
             }
             None => {
-                let held = collection.fields.iter().filter_map(|(name, _)| Some((name.clone(), value(name)?)));
-                shown.extend(held);
+                for (name, _) in &collection.fields {
+                    shown.extend(self.shown(collection, name, &stored)?.map(|value| (name.clone(), value)));
+                }
+                // Python adds a table without rows behind the fields that the row holds.
+                let empty = |(name, value): &(String, J)| match value {
+                    J::Arr(rows) if rows.is_empty() => {
+                        collection.tables.iter().position(|table| table.field == *name).map(|at| at + 1)
+                    }
+                    _ => None,
+                };
+                shown.sort_by_key(empty);
             }
-        }
-        let admitted = |(name, value): &(String, J)| match collection.field(name) {
-            Some(spec) => spec.admits(value),
-            None => BESIDE.contains(&name.as_str()),
-        };
-        if !shown.iter().all(admitted) {
-            return Err(Reason::PageUnported);
         }
         let source = match collection.kept {
             Kept::Summary => collection.path.clone(),
@@ -1480,6 +1577,7 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
         let bound = Filter::new(column.to_owned(), op, &J::str(bound.as_str()), as_string);
         filters.push(bound.map_err(|_| Reason::ArgsUnported)?);
     }
+    query.every_row(&collection)?;
 
     let descending = args.descending.unwrap_or(false);
     let dated = [&args.date_from, &args.date_to, &args.date_column].iter().any(|given| given.is_some());
@@ -1606,7 +1704,7 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
             Kept::Files => {
                 let mut files: Vec<_> = parts[..count].iter().map(|part| &part.source).collect();
                 // Where Python reads the whole collection, it names the files in the order of that read.
-                if by_key {
+                if by_key || !collection.tables.is_empty() {
                     files.sort_unstable();
                 }
                 files.into_iter().map(|(path, version)| source(path, version)).collect()
