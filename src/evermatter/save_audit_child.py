@@ -47,6 +47,7 @@ from . import (
     media_brakes,
     runtime_resources,
     save_audit_kept,
+    save_audit_places,
     save_audit_saves,
     save_audit_scopes,
     stored_rows,
@@ -216,7 +217,11 @@ class Again:
         try:
             owed = set(self._owed())
             unjudged = [column for path in pages for column in self._store(path)]
-            delta = derive.rederive_pages(self._conn, self._root, pages, before=self._before, catalogue=names)
+            older = {path: places for path in pages if (places := save_audit_places.older(self._conn, path))}
+            delta = derive.rederive_pages(
+                self._conn, self._root, pages, before=self._before, catalogue=names, include_lineage=not older)
+            for path, places in older.items():
+                save_audit_places.derive_claims(self._conn, self._root, path, places)
             # The links of a page are written anew, so each file that it links owes its classes again. After a save the
             # store thread settles that. What was owed before is owed in the stored rows too, and stays.
             sensitivity_lineage._derive_binaries(self._conn, [path for path in self._owed() if path not in owed])

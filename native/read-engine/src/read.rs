@@ -422,7 +422,7 @@ impl State {
         self.store.parser_version
     }
 
-    fn loose_rule(&self) -> loose::Rule<'_> {
+    pub(crate) fn loose_rule(&self) -> loose::Rule<'_> {
         loose::Rule {
             root: Path::new(&self.vault.root),
             managed: self.vault.managed_prefix.trim_end_matches('/'),
@@ -2411,6 +2411,9 @@ mod tests {
             "evermatter://memory/181AED12-961A-4507-A291-5121428BC89E",
             "evermatter://memory/181aed12-961a-4507-a291-5121428bc89e#unit-1",
             "exomem://memory/181aed12-961a-4507-a291-5121428bc89e",
+            // Catches a skill's file named by its address and looked up as a path: Python reads the address.
+            "skill://harbour-lists/references/tides.md",
+            "skill://harbour-lists",
         ] {
             assert_eq!(name_of(refused, &state), Err(Reason::NameUnresolved), "{refused}");
         }

@@ -42,21 +42,25 @@ const ENDING: &str = ".md";
 impl Naming {
     /// The first name for `title` that no page holds, as its file name in `folder` or as its title. In a vault where a
     /// name is one page's, neither as its file name elsewhere, and then only the pages count that `holds_name` admits.
+    /// It starts with `prefix`, such as `2026-03-`, which counts to the length of the name and not to `Named::slug`.
     pub fn free(
         &self,
         store: &Connection,
         names: &Names,
         folder: &str,
+        prefix: &str,
         title: &str,
         holds_name: impl Fn(&str) -> Result<bool, Refusal>,
     ) -> Result<Named, Refusal> {
         // A title that nobody can read as it stands gives the call back, and Python names it by a slug.
         repr(title)?;
         let name = self.corrected(title);
-        let (planned, _) = self.fitted(&name, 1).ok_or_else(|| back(ArgsUnported))?;
+        require(!name.is_empty(), ArgsUnported)?;
+        let whole = format!("{prefix}{name}");
+        let (planned, is_cut) = self.fitted(&whole, 1).ok_or_else(|| back(ArgsUnported))?;
         let beside = beside(store, folder)?;
         for number in 1.. {
-            let (stem, _) = self.fitted(&name, number).ok_or_else(|| back(ArgsUnported))?;
+            let (stem, _) = self.fitted(&whole, number).ok_or_else(|| back(ArgsUnported))?;
             let mut is_held = beside.contains(&casefold(&nfkc(&format!("{stem}{ENDING}"))));
             let titled = names.titled(&stem)?;
             if self.is_vault_wide {
@@ -68,8 +72,8 @@ impl Naming {
             }
             if !is_held {
                 require(self.is_plain(&stem), ArgsUnported)?;
-                let warning = self.warning(title, &name, &planned, &stem)?;
-                return Ok(Named { stem, slug: planned, warning });
+                let warning = self.warning(title, prefix, &name, (&planned, is_cut), &stem)?;
+                return Ok(Named { stem, slug: planned[prefix.len()..].to_owned(), warning });
             }
         }
         unreachable!("the numbers have no end")
@@ -127,14 +131,21 @@ impl Naming {
         (!shown.is_empty()).then(|| (format!("{shown}{tail}"), shown != name))
     }
 
-    /// `filename_adjusted_warning`.
-    fn warning(&self, title: &str, name: &str, planned: &str, stem: &str) -> Result<Option<String>, Refusal> {
+    /// `filename_adjusted_warning`, with the planned name and whether the bytes that a name may take cut it.
+    fn warning(
+        &self,
+        title: &str,
+        prefix: &str,
+        name: &str,
+        (planned, is_cut): (&str, bool),
+        stem: &str,
+    ) -> Result<Option<String>, Refusal> {
         let given = nfc(title);
         let given = strip(&given);
-        if stem == given {
+        if stem.strip_prefix(prefix) == Some(given) {
             return Ok(None);
         }
-        let is_cut = self.fitted(name, 1).is_some_and(|(_, is_cut)| is_cut)
+        let is_cut = is_cut
             || self.sanitized(title, self.max_chars) != self.sanitized(title, usize::MAX);
         let mut reasons = Vec::new();
         if name != given {

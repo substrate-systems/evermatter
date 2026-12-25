@@ -5,8 +5,8 @@ This table assigns each public command to the piece that moves it. The latency c
 | Piece | Commands |
 |---|---|
 | Reads 1 | `read_memory`, `read_guarded_note`, `record_memory` (reads) |
-| Reads 2 | `recall_context`, with the hook's session fetch |
-| Reads 3 | `search_memory` |
+| Reads 2 | `search_memory` |
+| Reads 3 | `recall_context`, with the hook's session fetch |
 | Reads 4 | `bootstrap`, `browse_memory`, `review_memory`, `review_item_context`, `read_agenda`, `coordination_status`, `served_context`, `inspect_captured_sources`, `inspect_capture_erasure_policy`, `inspect_source_url`, `inspect_name_drift`, `query_dataset`, `prepare_note` |
 | Writes 1 | `create_note`, `edit_note`, `observe_memory`, `supersede_note`, `create_guarded_note`, `supersede_guarded_note`, `set_guarded_note_status` |
 | Writes 2 | `record_memory` (writes), `plan_memory`, `episode_memory`, `capture_source`, `reserve_source_capture`, `settle_source_capture`, `preserve_evidence`, `preserve_artifacts`, `triage_memory`, `dismiss_saves`, `memory_settings`, `configure_memory`, `connect_memory`, `schema_memory` |

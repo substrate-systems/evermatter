@@ -1558,6 +1558,9 @@ def _decode_in_child(
     """
     from . import artifact_recovery, media_brakes, media_engines
 
+    # Asked here: the child's environment does not say that it serves a Cloud cell.
+    if (withheld := image_codecs.withheld_decoder(suffix)) is not None:
+        raise _refusal(path, {"error": "IMAGE_DEPS_MISSING", "reason": withheld}, request, vault_root)
     clock = time.monotonic if clock is None else clock
     start_process = subprocess.Popen if start_process is None else start_process
     config = media_brakes.settings()
@@ -1593,7 +1596,7 @@ def _decode_in_child(
                 # and the unlinked file dies with the last open descriptor.
                 child = start_process(
                     [
-                        sys.executable, "-m", "evermatter.media_preview_child",
+                        sys.executable, "-P", "-m", "evermatter.media_preview_child",
                         "view" if download_deadline is None else "box",
                         suffix, request.to_json(), str(memory_limit),
                         str(deadline + CHILD_ALARM_GRACE_SECONDS),

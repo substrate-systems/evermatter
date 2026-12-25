@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO
 import yaml
 
 from . import (
+    access,
     capture_dates,
     capture_metadata,
     document_identity,
@@ -64,7 +65,7 @@ from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, AsrFacts
 from .capture_metadata import CaptureFacts
 from .held_fs import vault_name_key
 from .kbdir import managed_join, managed_relative
-from .ocr_facts import OcrFacts, engine_with_ocr_text
+from .ocr_facts import OcrFacts, engine_with_ocr_text, incomplete_reason, ocr_text_incomplete
 from .source_inspection import Inspection, inspect_source, is_dataset_name
 from .vault import (
     MISSING_CONTENT_HASH,
@@ -492,6 +493,8 @@ def stored_artifact(
     artifact, protected = evidence_artifact(
         vault_root, scope=scope, category=category, filename=filename, raw_protection=raw_protection
     )
+    if access.refuse_if_excluded(vault_root, artifact.relative_to(vault_root).as_posix()):
+        return None
     sidecar = _sidecar_path(artifact, protected=protected)
     digest = hashlib.sha256()
     try:
@@ -536,8 +539,9 @@ def admit_destination(
 
     Every upload door calls this first: `preserve`, the duplicate index, archive
     members and upload-session creation. `target` is the artifact, or with
-    `directory` its folder. A refusal is `WRITE_REFUSED` and says nothing of what
-    the destination holds.
+    `directory` its folder. A refusal is `WRITE_REFUSED`, or `READONLY_PROTECTED`
+    for a place that `_access.yaml` protects, and says nothing of what the
+    destination holds.
 
     `members` is an archive kept as its members. Its blobs are written outside
     the vault's write path, so a capture namespace could not classify them and
@@ -551,6 +555,8 @@ def admit_destination(
         connector_boundary.require_create(root, relative.as_posix(), directory=directory)
     except ValueError:
         _raise("WRITE_REFUSED", [], _UNAVAILABLE)
+    if (protected := access.writable_reason(root, relative.as_posix())) is not None:
+        _raise("READONLY_PROTECTED", [], protected)
     if members and connector_boundary.capture_namespace(root, relative.as_posix()):
         _raise("WRITE_REFUSED", [], _MEMBERS_IN_CAPTURE)
     # The vault's path guard refuses a linked ancestor; archive blobs and the
@@ -622,8 +628,11 @@ def taken_name_refusal(vault_root: Path, artifact_path: Path) -> PreserveError |
     """The `ARTIFACT_EXISTS` refusal of a preservation whose name the vault already holds, or None.
 
     Evidence is append-only, so the caller needs a new filename. `preserve` raises it, and the busy intake
-    asks it at the call (`commands.declared_refusal_before_queueing`).
+    asks it at the call (`commands.declared_refusal_before_queueing`). A place that `_access.yaml` protects answers
+    `READONLY_PROTECTED` whether or not the name is taken.
     """
+    if (protected := access.writable_reason(vault_root, artifact_path.relative_to(vault_root).as_posix())) is not None:
+        return PreserveError("READONLY_PROTECTED", [], protected)
     # A pooled filing has no file at its logical name, which stays taken while its companion binds it.
     try:
         taken = artifact_path.exists() or originals.pooled(vault_root, artifact_path) is not None
@@ -1969,6 +1978,7 @@ _LEGACY_ARTIFACT_BLOCK_RE = re.compile(
     rf"(?m)^{_LEGACY_ARTIFACT_HEADING}\n\n- Original filename: `[^`\n]+`\n"
     r"- SHA-256: `[0-9a-f]{64}`(?:\n- Bytes: \d+)?\n?\Z"
 )
+_LOWERED_ARTIFACT_BLOCK_RE = re.compile(_LEGACY_ARTIFACT_BLOCK_RE.pattern, re.IGNORECASE)
 
 
 #: What ends the extracted text. The sentinels and the legacy artifact block are machine-owned;
@@ -1980,10 +1990,11 @@ _END_LEGACY_NOTES = "legacy-notes"
 _END_OF_FILE = "end-of-file"
 
 
-def _extraction_end(content: str, start: int) -> tuple[int, str]:
+def _extraction_end(content: str, start: int, *, lowered: bool = False) -> tuple[int, str]:
     """Where the extracted text that starts at `start` ends, and what ends it.
 
-    The offset is that of the newline before the boundary, or the end of the content.
+    The offset is that of the newline before the boundary, or the end of the content. `lowered` reads content
+    in lower case; the sentinels are in lower case already.
     """
     boundaries = (
         content.rfind(f"\n{SIDECAR_PRESERVED_NOTES_SENTINEL}\n", start),
@@ -1992,10 +2003,11 @@ def _extraction_end(content: str, start: int) -> tuple[int, str]:
     after = max(boundaries)
     if after != -1:
         return after, _END_NOTES_SENTINEL if after == boundaries[0] else _END_ARTIFACT_SENTINEL
-    legacy_artifact = _LEGACY_ARTIFACT_BLOCK_RE.search(content, start)
+    legacy_artifact = (_LOWERED_ARTIFACT_BLOCK_RE if lowered else _LEGACY_ARTIFACT_BLOCK_RE).search(content, start)
     if legacy_artifact is not None:
         return legacy_artifact.start() - 1, _END_LEGACY_ARTIFACT
-    notes = content.find("\n## Preserved notes\n", start)
+    title = "\n## Preserved notes\n"
+    notes = content.find(title.lower() if lowered else title, start)
     if notes != -1:
         return notes, _END_LEGACY_NOTES
     return len(content), _END_OF_FILE
@@ -2012,23 +2024,24 @@ def _low_confidence_start(content: str, start: int, end: int) -> int | None:
     return None if found == -1 else found + 1
 
 
-def extracted_text(content: str) -> str:
+def extracted_text(content: str, *, lowered: bool = False) -> str:
     """The text under `## Extracted text`, up to the sidecar's machine-owned boundary.
 
     The low-confidence OCR section is not part of it: it is the words the extraction withheld.
+    `lowered` reads content in lower case, as a stored ranking row holds it.
     """
     content = with_newline(content, "\n")
-    bounds = extracted_text_bounds(content)
+    bounds = extracted_text_bounds(content, lowered=lowered)
     return "" if bounds is None else content[bounds[0] : bounds[1]]
 
 
-def extracted_text_bounds(content: str) -> tuple[int, int] | None:
+def extracted_text_bounds(content: str, *, lowered: bool = False) -> tuple[int, int] | None:
     """Where `extracted_text` stands in `content`, which holds LF line endings; None when it has no such section."""
-    heading = content.find(_EXTRACTED_HEADING)
+    heading = content.find(_EXTRACTED_HEADING.lower() if lowered else _EXTRACTED_HEADING)
     if heading == -1:
         return None
     start = heading + len(_EXTRACTED_HEADING)
-    end = _extraction_end(content, start)[0]
+    end = _extraction_end(content, start, lowered=lowered)[0]
     section = _low_confidence_start(content, start, end)
     stop = end if section is None else section
     raw = content[start:stop]
@@ -2460,11 +2473,14 @@ def render_sidecar_extraction(
     content = set_speech_tracks_pin(content, speech_tracks)
     if diarize is False or (diarize is None and diarize_pin(before) is False):
         speaker_verification = "not-requested"
-    content = _set_frontmatter_field(content, "extracted_by", engine_with_ocr_text(engine, ocr))
+    label = engine_with_ocr_text(engine, ocr)
+    # The text there is counts as completed. What reads the rest again is the next step.
+    reason = incomplete_reason(text) if ocr_text_incomplete(label) else None
+    content = _set_frontmatter_field(content, "extracted_by", label)
     content = _set_frontmatter_field(content, "processing_state", "completed")
     content = _set_frontmatter_field(content, "processing_error", "null")
     content = _set_frontmatter_field(content, "processing_retryable", "false")
-    content = _set_frontmatter_field(content, "processing_next_action", "null")
+    content = _set_frontmatter_field(content, "processing_next_action", "null" if reason is None else yaml_scalar(reason))
     if attempts is not None:
         content = _set_frontmatter_field(content, "processing_attempts", str(attempts))
     current_verification = re.search(r"(?m)^speaker_verification:\s*(\S+)\s*$", content)

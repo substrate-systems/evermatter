@@ -263,9 +263,10 @@ class _Vault:
         return [page for page in self.current() if page.made is not None]
 
     def is_connected(self, page: _Page) -> bool:
-        """Whether one of the pages that it names still stands. When none does, Python wants a reason with the next save, for
-        which an append has no place."""
-        return not page.named or any(each in self.pages and each.file == file for each, file in page.named)
+        """Whether one of the pages that it names still stands, and no other page has its title. When none does, Python wants a
+        reason with the next save, for which an append has no place."""
+        return not page.named or any(
+            each in self.pages and each.file == file and self.twins(each.title) == 1 for each, file in page.named)
 
     def replace(self, page: _Page) -> None:
         page.replaced, page.before = True, None

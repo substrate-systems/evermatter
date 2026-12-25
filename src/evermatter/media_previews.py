@@ -259,7 +259,7 @@ def _decode(source: BinaryIO, kind: str, suffix: str, inline_bytes: int, deadlin
     latest = min(deadline, time.monotonic() + DECODE_SECONDS)
     if latest <= time.monotonic() or inline_bytes < 4:
         raise ValueError("preview codec budget exhausted")
-    command = [sys.executable, "-m", "evermatter.media_preview_child", kind, suffix,
+    command = [sys.executable, "-P", "-m", "evermatter.media_preview_child", kind, suffix,
                str(inline_bytes), str(memory_limit), str(latest)]
     with tempfile.TemporaryFile() as output:
         subprocess.run(

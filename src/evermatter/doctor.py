@@ -634,6 +634,13 @@ def _check_registry() -> DoctorCheck:
 
 
 def _check_repo_env() -> DoctorCheck:
+    from . import folder_settings
+
+    if (left_out := folder_settings.current_notice()) is not None:
+        return _check(
+            "env.file", "warn", left_out,
+            "An HTTP server started in this folder still uses the file. If it is another project's, ignore this.",
+        )
     candidates = [Path.cwd() / ".env", _REPO_ROOT / ".env"]
     if any(p.exists() for p in candidates):
         return _check("env.file", "pass", "A .env file is visible.")
@@ -2603,6 +2610,12 @@ def _check_media_runtime(vault_root: Path | None) -> DoctorCheck | None:
             if compute_blocked
             else "Install the missing media engine or fix the failed input, then restart the service to retry blocked work."
         )
+        # A refused model name carries its own remedy, and no engine is missing for it.
+        errors = [job.get("error") or "" for job in status.get("jobs", ())]
+        refused = [error for error in errors if error.startswith("ModelNameRefused: ")]
+        if refused and not compute_blocked:
+            remedy = refused[0].removeprefix("ModelNameRefused: ") + "."
+            remediation = remedy if len(refused) >= blocked + failed else f"{remedy} {remediation}"
         return _check(
             "media.runtime",
             "warn",
@@ -2680,6 +2693,40 @@ def _check_media_blocking_companions(vault_root: Path | None) -> DoctorCheck | N
         f"{', and more' if more else ''}.",
         "Repair each named note's front matter (its original path, hash and size), or move it out of the vault.",
         details={"pages": [{"path": path, "reason": reason} for path, reason in flagged], "more": more},
+    )
+
+
+#: How many incomplete pictures and documents the doctor names.
+_INCOMPLETE_SHOWN = 20
+
+
+def _check_incomplete_readings(vault_root: Path | None) -> DoctorCheck | None:
+    """The pictures and documents whose text is incomplete because their reading was stopped, from the store's index."""
+    if vault_root is None:
+        return None
+    from . import ocr_facts
+    from .vault_store import mode as store_mode
+    from .vault_store import read
+
+    try:
+        if not store_mode.store_mode_for_reads(vault_root):
+            return None  # without the store's index only a read of every page can tell
+        with read.snapshot(vault_root) as view:
+            # Only the current page of an original names it; the page of an earlier extraction does not.
+            marked = view.pages_with_text("extracted_by", ocr_facts.INCOMPLETE_MARK, beside="evidence_file")
+    except (OSError, sqlite3.Error, OpError):
+        return None
+    paths = [path for path, engine in marked if ocr_facts.ocr_text_incomplete(engine)]
+    if not paths:
+        return _check("media.incomplete", "pass", "No picture or document has an incomplete text from a stopped reading.")
+    shown = paths[:_INCOMPLETE_SHOWN]
+    more = len(paths) - len(shown)
+    return _check(
+        "media.incomplete", "pass",
+        f"{len(paths)} picture(s) or document(s) have an incomplete text, because their reading was stopped: "
+        f"{'; '.join(shown)}{f', and {more} more' if more else ''}.",
+        "The notice in each page says what can read the rest.",
+        details={"count": len(paths), "pages": shown},
     )
 
 
@@ -5020,7 +5067,9 @@ def _doctor_report(
     media_child = _check_media_child(vault_root)
     if media_child is not None:
         checks.append(media_child)
-    for disk_check in (_check_disk_usage(vault_root), _check_media_blocking_companions(vault_root)):
+    for disk_check in (
+        _check_disk_usage(vault_root), _check_media_blocking_companions(vault_root), _check_incomplete_readings(vault_root)
+    ):
         if disk_check is not None:
             checks.append(disk_check)
     media_gpu = _check_media_gpu(vault_root)

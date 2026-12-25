@@ -37,8 +37,8 @@ def _taken(tokens: tuple[str, ...], types: entity_types.EntityTypeRegistry) -> d
 def ends(
     relations: relation_registry.RelationRegistry, types: entity_types.EntityTypeRegistry,
 ) -> dict[str, dict[str, dict[str, list[str]]]]:
-    """What each shipped relation with declared endpoints takes at its two ends."""
-    declared = {key: relations.endpoints_of(key) for key in relations.core}
+    """What each relation with declared endpoints takes at its two ends."""
+    declared = {key: relations.endpoints_of(key) for key in relations.keys}
     return {key: {side: _taken(endpoints.side(side), types) for side in relation_endpoints.SIDES}
             for key, endpoints in declared.items() if endpoints is not None}
 

@@ -743,6 +743,21 @@ def _seal_metadata_projection(value, evidence):
     return _CanonicalMetadataProjection(value, evidence)
 
 
+def with_unproven_changed(value, change):
+    """A sealed answer after `change(value, proven)`, a pass that may replace text and never moves a part.
+
+    `proven` holds the places that the seal vouches for, which the pass must leave alone. The seal is checked before the
+    change, so an answer that anything else altered is refused here as it is at its release.
+    """
+    evidence = _metadata_evidence(value)
+    if evidence is None:
+        return change(value, frozenset())
+    if evidence.payload_hash != hashlib.sha256(_json(value).encode()).hexdigest():
+        OperationAuthorization.refuse()
+    changed = change(value, frozenset(location for location, _path in evidence.references))
+    return value if changed is value else _seal_metadata_projection(changed, evidence)
+
+
 def subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, identity=None,
              view_path=None, include_sensitivity=False) -> tuple[CanonicalSubject, ...]:
     return tuple(iter_subjects(conn, cid, logical_vault_id, identity=identity, view_path=view_path,

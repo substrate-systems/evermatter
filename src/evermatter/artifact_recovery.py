@@ -61,6 +61,10 @@ _CAPABILITY = re.compile(r"v4\.[0-9]{1,12}\.[0-9a-f]{1,32768}\.[0-9a-f]{64}")
 _SHORT_GRANT = re.compile(r"grant=" + download_links.ID_PATTERN.pattern + r"(?![A-Za-z0-9_-])")
 
 
+#: The code of a download that only the links in the file refuse.
+LINK_UNAVAILABLE = "LINK_UNAVAILABLE"
+
+
 class RecoveryUnavailable(ValueError):
     """Missing, changed and withheld originals share one content-free refusal."""
 
@@ -76,6 +80,14 @@ class RecoveryDeferred(RecoveryUnavailable):
     def __init__(self, notice: Callable[[], media_store.RestoreReadOnly | None]):
         super().__init__()
         self.notice = notice
+
+
+class RecoveryLinked(RecoveryUnavailable):
+    """The caller may have the file, but its text holds a link that the caller cannot open. `reason` says so."""
+
+    def __init__(self, reason: str):
+        ValueError.__init__(self, f"{LINK_UNAVAILABLE}: {reason}")
+        self.reason = reason
 
 
 class RecoveryBusy(RecoveryUnavailable):
@@ -159,6 +171,8 @@ def _companion(root: Path, path: str) -> tuple[str, dict]:
     if found is None:
         raise reserved_paths.ReservedPathLeafError("MISSING")
     companion, frontmatter, _data = found
+    if access.refuse_if_excluded(root, companion):  # The rules may name the page alone; its file then has no record.
+        raise reserved_paths.ReservedPathLeafError("MISSING")
     return companion, frontmatter
 
 
@@ -287,6 +301,9 @@ def _release(root: Path, copied: reserved_paths.GenericFileCopy, who, *, byte_pr
                 allowed = egress.release_allows_download(
                     root, current.relative_path, principal=who, artifact_copy=current
                 )
+                if not allowed and (reason := egress.download_refusal(
+                        root, current.relative_path, principal=who, artifact_copy=current)) is not None:
+                    raise RecoveryLinked(reason)
                 if allowed and additional_release is not None:
                     allowed = additional_release(current)
                 if allowed and selected is not None:

@@ -23,6 +23,7 @@ import uuid
 from collections import Counter
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, closing
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -453,10 +454,19 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
         steps: list[dict[str, Any]] = []
         missed, unasked, left, ended, cut = [], [], None, None, False
         from evermatter import capture_sweep, save_door
+        from evermatter.vault_store import projector
 
         paused = 0
         capture_sweep._clock = lambda: float(paused * capture_sweep.QUIET_SECONDS)
         save_door.NAMES_SECONDS = OPENING_SECONDS  # a busy machine must not leave names out of a reply that is compared
+        projection_of = projector.projection_of
+
+        def without_age(vault_root: Path, rels: list[str]) -> Any:
+            """Where the files stand. A wait keeps no age, for SQLite counts it by a clock that nobody holds still."""
+            found = projection_of(vault_root, rels)
+            return found if found is None or found.age_seconds is None else replace(found, age_seconds=0)
+
+        projector.projection_of = without_age
 
         async def turn(case: Case, number: int, step: Step, replies: list[Any]) -> bool:
             """Serve one step and record what it stored. False when an earlier reply lacks what it asks for."""

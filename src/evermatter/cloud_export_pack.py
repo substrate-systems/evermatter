@@ -201,7 +201,8 @@ def run_protected_pack(vault: Path, staging: Path, *, export_id: str, grant: str
             stack.enter_context(parent)
             stack.enter_context(child)
             writer = stack.enter_context(subprocess.Popen(
-                (sys.executable, "-m", __name__, str(vault), str(export_dir), export_id, cell_id, str(max_bytes)),
+                (sys.executable, "-P", "-m", __name__, str(vault), str(export_dir), export_id, cell_id,
+                 str(max_bytes)),
                 stdout=subprocess.PIPE, start_new_session=True,
             ))
             stack.callback(_stop_archive_writer, writer)

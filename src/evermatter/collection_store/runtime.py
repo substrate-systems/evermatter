@@ -145,6 +145,15 @@ class _LeaseLockWaits:
 
 # Producer-bound runtimes by vault: the export flush and the in-service owner route find them.
 _SERVING = weakref.WeakValueDictionary()
+#: What a service derives from its store in the background: each is called with the vault root when this process admits
+#: the store and after a commit, and must not wait.
+_FOLLOWERS: list[Callable[[Path], object]] = []
+
+
+def follow_commits(follower: Callable[[Path], object]) -> None:
+    """Call `follower` from now on when this process admits a store and after each commit."""
+    if follower not in _FOLLOWERS:
+        _FOLLOWERS.append(follower)
 
 
 class _Publisher:
@@ -345,14 +354,51 @@ class _Publisher:
                 self.retry = None
 
 
+#: The readers of the read that runs now, in a process that serves no runtime (``one_reads_pool``).
+_ONE_READS_POOL: ContextVar[connection.ReaderPool | None] = ContextVar("collection_store_one_reads_pool", default=None)
+
+
+@contextmanager
+def one_reads_pool(root) -> Iterator[None]:
+    """Lend the steps of one read each other's readers of the store, in a process that has no writer to lend them.
+
+    They close as the block ends. A reader that outlived it would keep the last commits in the WAL, and would stop the
+    writer from replacing the file (``connection.ReaderPool``).
+    """
+    pool = connection.ReaderPool(connection.store_path(root))
+    token = _ONE_READS_POOL.set(pool)
+    try:
+        yield
+    finally:
+        _ONE_READS_POOL.reset(token)
+        pool.close()
+
+
 def reader_pool(root, path):
-    """The reader pool of the serving runtime's cached writer for the store at ``path``, else None.
+    """The reader pool of the serving runtime's cached writer for the store at ``path``, else the one of the read that
+    runs now (``one_reads_pool``), else None.
 
     None means open a fresh reader, as every read did before the pool: no runtime serves ``root``
     here, it holds no live writer, or that writer is not on this store file (R2).
     """
     runtime = _SERVING.get(root) or _SERVING.get(Path(root).resolve())
-    return None if runtime is None else runtime.reader_pool(path)
+    if runtime is not None:
+        return runtime.reader_pool(path)
+    pool = _ONE_READS_POOL.get()
+    return pool if pool is not None and Path(path) == pool.path else None
+
+
+def ahead_pool(root, path):
+    """The pool of the readers that read a search's rows ahead, under the terms of ``reader_pool``, else None."""
+    runtime = _SERVING.get(root) or _SERVING.get(Path(root).resolve())
+    return None if runtime is None else runtime.reader_pool(path, ahead=True)
+
+
+def admitted(root) -> bool:
+    """Whether this process holds the writer lease of the store at ``root`` and admitted the store for this tenure."""
+    runtime = _SERVING.get(root) or _SERVING.get(Path(root).resolve())
+    token = None if runtime is None else runtime.manager._fencing_token
+    return token is not None and bool(runtime.reporting_ready(token))
 
 
 def flush_for_export(vault_root, *, timeout=30.0):
@@ -646,6 +692,7 @@ class CollectionStoreRuntime:
         if self._publisher is None:
             self._publisher = _Publisher(self)
         read_gate.publish(self.root, self.door_state())
+        self._tell_followers()
 
     def door_state(self):
         """``(store_id, instance_id, fencing_token)`` that a read door may serve under, or None while it may not."""
@@ -660,19 +707,32 @@ class CollectionStoreRuntime:
         """This runtime's transition on the read door's gate: every step that waits on release pins takes one."""
         return read_gate.transition(self.root, self.door_state)
 
+    def _note_commit(self):
+        """Start what follows a commit of this store in the background: the replica copy and each follower."""
+        if self._publisher is not None:
+            self._publisher.note_commit()
+        self._tell_followers()
+
+    def _tell_followers(self):
+        for follow in _FOLLOWERS:
+            try:
+                follow(self.root)
+            except Exception:  # noqa: BLE001 - the commit stands whatever a derived index does with it
+                logger.warning("a follower of the collection store could not start", exc_info=True)
+
     def publication_held(self, reason):
         """An admission whose publication kept entries hold: the replica stays pending and the publisher retries."""
         self._publisher.report_held(reason)
         self._publisher.note_commit()
 
-    def reader_pool(self, path=None):
+    def reader_pool(self, path=None, *, ahead=False):
         """The cached writer's reader pool when it is open on ``path`` (this runtime's store by default), else None."""
         handle = self._handle
         if handle is None or handle._closed or handle.path != self.path:
             return None
         if path is not None and Path(path) != self.path and Path(path).resolve() != self.path:
             return None
-        return handle.readers
+        return handle.ahead if ahead else handle.readers
 
     def _meta(self, *keys):
         with connection.store_reader(self.path, self.reader_pool()) as reader:
@@ -1003,9 +1063,8 @@ class CollectionStoreRuntime:
         try:
             yield CollectionWriter(self.root, handle)
         finally:
-            if (not handle._closed and handle.connection.total_changes != before
-                    and self._publisher is not None):
-                self._publisher.note_commit()
+            if not handle._closed and handle.connection.total_changes != before:
+                self._note_commit()
 
     @contextmanager
     def checkout(self):
@@ -1083,8 +1142,8 @@ class CollectionStoreRuntime:
                         # this borrower lent the store to its producer (``StoreServer.lent``).
                         changed = not handle._closed and handle.connection.total_changes != before
             finally:
-                if changed and self._publisher is not None:
-                    self._publisher.note_commit()
+                if changed:
+                    self._note_commit()
 
     @contextmanager
     def _publication_writer(self, token, *, borrow_cached=False):
@@ -2534,8 +2593,9 @@ class StoreServer:
         # When each maintenance tick is next due; between two requests the most overdue one runs.
         self._ticks = {
             "create": 0.0, "import": 0.0, "backfill": 0.0, "views": 0.0, "derived": 0.0,
-            "registry": 0.0, "anchors": 0.0, "scopes": 0.0, "lineage": 0.0,
+            "registry": 0.0, "anchors": 0.0, "scopes": 0.0, "lineage": 0.0, "merge": 0.0,
         }
+        self._merging = None  # the full-text index that the merge tick works on, made at its first tick
         self._scope_retry = None  # when the scope-set pass next tries its unresolved rows, made at its first tick
         self._served_at = 0.0  # when the store thread last finished a request
         self._slice_ended = 0.0  # when the store thread last finished a slice of derivation
@@ -3974,7 +4034,7 @@ class StoreServer:
                 candidates = record_governance.require_current_title_candidates(
                     root, paths, selector=selector, profile=profile,
                 )
-                egress.postfilter_error(command, error, root, request_kwargs=arguments)
+                egress.postfilter_error(command, error, root, request_kwargs=arguments, released=paths)
             if tuple(error.details.get("candidates", ())) != paths:
                 raise proof_changed()
 
@@ -5479,6 +5539,41 @@ class StoreServer:
         # Rows that stayed unresolved wait for their own delay, which may fall due before the next look at the epoch.
         retry = self._scope_retry
         return min(SCOPES_IDLE_SECONDS, retry.wait(time.monotonic())) if retry.due else SCOPES_IDLE_SECONDS
+
+    def _merge_tick(self):
+        """Merge a full-text index that holds many old entries, one short step per tick.
+
+        The job is ``vault_store.text_merge``. It waits for the queue of pages to derive, because each derived page adds
+        entries, and it rests after each step. A plain read decides first, so a tick with nothing to do opens no writer.
+        """
+        from ..governance import policy, principal
+        from ..vault_store import derivation, rederive, text_merge
+        from ..vault_store import mode as store_mode
+        from .preview import preview_store
+
+        if self.runtime is None or self._idle_released():
+            return text_merge.LOOK_SECONDS
+        if self._merging is None:
+            self._merging = text_merge.Merging()
+        try:
+            if not store_mode.store_mode_for_reads(self.root):
+                return text_merge.LOOK_SECONDS
+            with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
+                if derivation.due(reader):
+                    return DERIVED_RETRY_SECONDS
+                if not self._merging.look(reader, time.monotonic()):
+                    return text_merge.LOOK_SECONDS
+            began = time.monotonic()
+            # Index segments only, so the step holds no vault boundary, as a drain does.
+            with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
+                  state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot(),
+                  derivation.scope(self.root)):
+                outcome = text_merge.step(writer, self._merging)
+        except Exception:  # noqa: BLE001 - an index that is not merged still answers, and a later tick retries
+            logger.warning("a full-text index of the vault store could not be merged; retrying later", exc_info=True)
+            self._merging = None
+            return text_merge.LOOK_SECONDS
+        return (time.monotonic() - began) * text_merge.REST_SHARE if outcome == rederive.ADVANCED else 0.0
 
     def _lineage_tick(self):
         """Derive the sensitivity lineage that commits left owed: page debt, Records rows and rechecks.

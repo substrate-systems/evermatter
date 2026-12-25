@@ -79,6 +79,7 @@ from .vault import (
     admit_write_target,
     content_hash,
     escape_wikilinks_for_log,
+    excluded_path,
     in_append_only_tree,
     is_casing_only_rewrite,
     kb_root,
@@ -203,6 +204,7 @@ def edit(
     read_dependency_guards: tuple[PathGuard | DirectoryCensusGuard, ...] = (),
     retire_units: tuple[str, ...] = (),
     accepted_relation: tuple[str, str] | None = None,
+    stored_old_string: bool = False,
 ) -> EditResult | EditValidation:
     """Edit an existing page in place. Frontmatter pages bump `updated:`.
 
@@ -346,6 +348,7 @@ def edit(
                 old_string,  # type: ignore[arg-type]
                 vault_root,
                 snapshot,
+                stored=stored_old_string,
             )
             match_count = found.count
             matches = (
@@ -353,6 +356,9 @@ def edit(
                 if found.shown_ranges is None
                 else _lines_of(found.shown, found.shown_ranges)
             )
+            from .governance import egress
+
+            matches = egress.page_lines_by_view(vault_root, rel_path, matches)
             refusal = match_refusal(found, replace_all, rel_path=rel_path)  # type: ignore[arg-type]
             if refusal is not None:
                 return EditValidation(
@@ -371,6 +377,7 @@ def edit(
             vault_root,
             rel_path=rel_path,
             resolver=snapshot(),
+            stored_old_string=stored_old_string,
         )
         body_changed = True
     elif heading_mode:
@@ -597,7 +604,8 @@ def _existing_page_outside_kb(vault_root: Path, given: str) -> str | None:
         inside_vault = real.is_relative_to(vault)
         under_root = real.is_relative_to(kb_root(vault_root).resolve())
         # `real` is the link target, so a symlink is judged by what it points at.
-        return page if inside_vault and not under_root and real.is_file() else None
+        found = inside_vault and not under_root and real.is_file() and not excluded_path(vault_root, page)
+        return page if found else None
     except (ValueError, OSError):
         return None
 
@@ -674,6 +682,7 @@ def _resolve(vault_root: Path, path: str) -> tuple[Path, str, bool]:
             )
         raise EditError(code=refusal[0], missing=["path"], reason=refusal[1])
     found_on_disk = physical is not None
+    named = rel  # A refusal names this one: the spelling on disk would tell that the page exists.
     if physical is not None:
         candidate, rel = Path(vault_root) / physical, physical
     try:
@@ -689,11 +698,11 @@ def _resolve(vault_root: Path, path: str) -> tuple[Path, str, bool]:
         ) from None
     # A page the caller may not see is answered exactly as a missing one, and
     # never loaded (see `egress.write_target_withheld`).
-    if not candidate.exists() or _write_target_withheld(vault_root, rel):
+    if not candidate.exists() or excluded_path(vault_root, rel) or _write_target_withheld(vault_root, rel):
         # Re-rooting the caller's path can miss a page that really exists elsewhere
         # in the vault (#599). `_missing_page_error` picks the refusal; nothing is
         # ever written outside the managed root.
-        raise _missing_page_error(vault_root, path, rel)
+        raise _missing_page_error(vault_root, path, named)
     # Return the rel-form re-spelled to the real on-disk casing, reusing the
     # `resolved` already computed for the escape check above (no extra
     # syscalls). On a case-insensitive filesystem a caller addressing
@@ -945,11 +954,33 @@ class OldStringMatch:
     shown_ranges: tuple[tuple[int, int], ...] | None = None
 
 
+def _readable_body(body: str, old_string: str, vault_root: Path) -> tuple[str, str]:
+    """`body` as a restricted caller may search it, and the character that fills each passage it may not read.
+
+    Every offset stays the stored one. The character is not in `old_string`, so no part of a hidden name can be
+    found, and a count tells the caller nothing about it. It is "" for a caller that reads the stored text.
+    """
+    from .governance import egress
+
+    hidden_in = egress.hidden_spans_by_view(vault_root)
+    hidden = hidden_in(body) if hidden_in is not None else ()
+    if not hidden:
+        return body, ""
+    fill = next(char for char in map(chr, range(0xE000, 0xF900)) if char not in old_string and char not in body)
+    pieces, at = [], 0
+    for start, end in hidden:
+        pieces += [body[at:start], fill * (end - start)]
+        at = end
+    return "".join([*pieces, body[at:]]), fill
+
+
 def match_old_string(
     body: str,
     old_string: str,
     vault_root: Path,
     resolver: Callable[[], WikilinkResolver],
+    *,
+    stored: bool = False,
 ) -> OldStringMatch:
     """Count `old_string` as its caller reads the page.
 
@@ -958,8 +989,40 @@ def match_old_string(
     the stored text, and each occurrence maps back to the stored bytes it stands for. Failing that, a
     snippet in the stored form is counted in the stored bytes, minus any occurrence that only part
     covers a link the agent cannot see. Any other caller counts the stored bytes only. `resolver` is
-    called only when a link may be shown by title.
+    called only when a link may be shown by title. A restricted caller matches only the text that it can read.
+    `stored` says that the server took `old_string` from the page, so it is no guess of the caller's.
     """
+    body, fill = (body, "") if stored else _readable_body(body, old_string, vault_root)
+    if not fill:
+        return _match_readable(body, old_string, vault_root, resolver)
+    found = _match_readable(body, old_string, vault_root, resolver)
+    if found.ranges is None:
+        # The edit replaces these ranges alone: the stored text may hold more matches inside a hidden name.
+        ranges = tuple((match.start(), match.end()) for match in re.finditer(re.escape(old_string), body))
+        found = OldStringMatch(len(ranges), ranges, ((),) * len(ranges), 0, body, ranges)
+    from .governance import egress
+
+    shown, moved, at = [], [], 0
+    for piece in re.finditer(f"{fill}+", found.shown):
+        shown += [found.shown[at:piece.start()], egress.UNAVAILABLE_REFERENCE]
+        moved.append((piece.end(), len(egress.UNAVAILABLE_REFERENCE) - len(piece.group())))
+        at = piece.end()
+
+    def place(offset: int) -> int:
+        return offset + sum(change for end, change in moved if end <= offset)
+
+    return replace(
+        found, shown="".join([*shown, found.shown[at:]]),
+        shown_ranges=tuple((place(start), place(end)) for start, end in found.shown_ranges or ()),
+    )
+
+
+def _match_readable(
+    body: str,
+    old_string: str,
+    vault_root: Path,
+    resolver: Callable[[], WikilinkResolver],
+) -> OldStringMatch:
     stored = OldStringMatch(body.count(old_string))
     if not old_string or not capabilities.shows_links_by_title() or "[[" not in body:
         return stored
@@ -1154,6 +1217,7 @@ def apply_surgical_replace(
     rel_path: str = "",
     resolver: WikilinkResolver | None = None,
     pair_index: int | None = None,
+    stored_old_string: bool = False,
 ) -> tuple[str, list[str]]:
     """Count, validate, and apply one surgical replace → (new_body, warnings).
 
@@ -1168,7 +1232,7 @@ def apply_surgical_replace(
     resolver_of = functools.cache(
         lambda: resolver if resolver is not None else find_module.shared_resolver(vault_root)
     )
-    found = match_old_string(body, old_string, vault_root, resolver_of)
+    found = match_old_string(body, old_string, vault_root, resolver_of, stored=stored_old_string)
     if (refusal := match_refusal(found, replace_all, rel_path=rel_path, pair_index=pair_index)) is not None:
         raise refusal
     # Normalize wikilinks only in the inserted snippet — the rest of the body
@@ -1219,10 +1283,16 @@ def apply_section_edit(
     want = markdown_relations.heading_key(want_title)
     lines = body.split("\n")
     headings = list(markdown_relations.iter_headings(lines))
+    from .governance import egress
+
+    # A restricted caller names a heading as it reads it, so no answer here confirms a hidden name.
+    by_view = egress.stored_values_by_view(vault_root)
+    titles = [title for _, _, title in headings]
+    readable = titles if by_view is None else by_view(titles)
 
     h_idx = -1
     h_level = 0
-    for i, level, title in headings:
+    for (i, level, _), title in zip(headings, readable, strict=True):
         if markdown_relations.heading_key(title) == want:
             h_idx = i
             h_level = level

@@ -13,17 +13,25 @@ from collections.abc import Iterator
 
 def of_a_search() -> Iterator[tuple[str, bool]]:
     """Each setting that decides what a search ranks by, and whether the engine ranks so too."""
-    from . import lexstore, vecstore
+    from . import lexstore, picture_words, vecstore
 
     # The engine ranks words by the store's own rows, never by an index in memory.
     yield "EVERMATTER_LEXICAL_BACKEND", lexstore.backend() != "python"
     # It scores every stored vector, as numpy does.
     yield "EVERMATTER_VEC_BACKEND", vecstore.backend() == "numpy"
+    # Python then ranks pictures by the words on them as well. The engine does not look for those.
+    yield "EVERMATTER_SEARCH_PICTURE_WORDS", not picture_words.enabled()
 
 
 def of_a_recall() -> Iterator[tuple[str, bool]]:
     """Each setting that decides what a recall says, and whether the engine says so too."""
-    from . import domain_profiles, vault_skills, working_set_index, working_set_runtime
+    from . import (
+        domain_profiles,
+        record_word_recall,
+        vault_skills,
+        working_set_index,
+        working_set_runtime,
+    )
 
     yield from of_a_search()
     yield working_set_index.DISABLE_ENV, not working_set_index.disabled()
@@ -31,6 +39,8 @@ def of_a_recall() -> Iterator[tuple[str, bool]]:
     yield "EVERMATTER_ACTIVATION_TURN_SLICE", working_set_runtime.activation_turn_slice()
     yield "EVERMATTER_ACTIVATION_PROFILES", domain_profiles.enabled()
     yield "EVERMATTER_ACTIVATION_SKILLS", vault_skills.enabled()
+    # It finds a collection by its name and its links, never by the words inside its rows.
+    yield "EVERMATTER_RECALL_RECORD_WORDS", not record_word_recall.enabled()
 
 
 def leaves_search() -> str | None:

@@ -12,6 +12,8 @@ import datetime as dt
 import hashlib
 import os
 import sqlite3
+import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -35,18 +37,24 @@ from evermatter import (
     move_file,
     preserve,
     recover_from_trash,
+    save_state_notes,
+    save_state_typed,
+    source_taxonomy,
+    vocabulary_resolution,
 )
 from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection, schema
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.create_file import CreateFileError
+from evermatter.governance.principal import RequestPrincipal, request_scope
 from evermatter.vault_portability import PortabilityError, case_twins, check_path_collisions
 from evermatter.vault_store import (
     case_check,
     held,
     importer,
     mode,
+    name_advice,
     path_keys,
     projector,
     read,
@@ -401,22 +409,19 @@ def test_a_create_that_is_steered_into_an_existing_spelling_is_accepted(served, 
     assert rows(served, "SELECT COUNT(*) FROM store_pages WHERE lower(path) LIKE ?", f"{NOTES.lower()}/garden/%") == [(3,)]
 
 
-def test_an_explicit_path_create_in_a_folder_that_differs_by_case_is_refused_at_validation(served, writer):  # noqa: F811
-    """A folder that only a binary holds, whose file the projection has not written: no sibling listing shows it."""
+def test_an_explicit_path_create_lands_in_the_spelling_of_a_folder_that_only_a_stored_binary_holds(served, writer):  # noqa: F811
+    """The projection has not written the binary's file, so the disk shows no such folder; the store does."""
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "test", binaries=(write.BinaryRecord(f"{NOTES}/Media/x.png", sha(b"x"), 1),)
     ))
-    before = revision(served)
-    path = f"{NOTES}/media/n.md"
 
     for validate_only in (True, False):
-        with pytest.raises(CreateFileError) as error:
-            create_file.create_file(served, path=path, content=BODY.decode(), validate_only=validate_only)
-        assert error.value.code == case_check.COLLISION
-        assert f"Use `{NOTES}/Media/`" in error.value.reason
+        created = create_file.create_file(
+            served, path=f"{NOTES}/media/n.md", content=BODY.decode(), validate_only=validate_only
+        )
+        assert (created.destination if validate_only else created.path) == f"{NOTES}/Media/n.md"
 
-    assert revision(served) == before
-    assert not (served / path).exists()
+    assert rows(served, "SELECT path FROM store_pages WHERE lower(path) LIKE '%/n.md'") == [(f"{NOTES}/Media/n.md",)]
 
 
 def test_an_explicit_path_create_beside_a_page_of_the_other_spelling_of_a_split_folder_is_refused_at_validation(
@@ -722,3 +727,190 @@ def test_the_check_takes_the_same_steps_on_a_larger_store_and_seeks_the_key_inde
     for statement in {s for s in statements if s.lstrip().upper().startswith("SELECT")}:
         plan = [detail for *_, detail in small.execute("EXPLAIN QUERY PLAN " + statement)]
         assert plan and not any(detail.startswith("SCAN") for detail in plan), (statement, plan)
+
+
+@pytest.mark.parametrize("left_over", ["empty", "with a stray file"])
+def test_a_folder_that_only_the_disk_has_is_no_split(served, writer, left_over):  # noqa: F811
+    """A merge can leave the emptied half of a split on disk. No page is there, so nothing is left to merge."""
+    write.commit(writer, put("Knowledge Base/Notes/Sea Trials/First.md", b"# First\n"))
+    emptied = served / "Knowledge Base/Notes/sea-trials"
+    emptied.mkdir(parents=True)
+    if left_over != "empty":
+        (emptied / "stray.txt").write_text("not a page")
+    asked = served / "Knowledge Base/Notes/Sea Trials"
+    assert vault_module.folder_split_warnings(served, asked) == []
+    write.commit(writer, put("Knowledge Base/Notes/sea-trials/Second.md", b"# Second\n"))
+    assert "'sea-trials'" in " ".join(vault_module.folder_split_warnings(served, asked))
+
+
+@pytest.mark.parametrize("kind", ["store", "files"])
+def test_a_split_is_named_to_the_owner_alone_and_costs_a_restricted_caller_no_read(
+    served, writer, tmp_path, monkeypatch, kind,  # noqa: F811
+):
+    """Defect: the advice named a withheld folder, and then its time told of one."""
+    root = served if kind == "store" else tmp_path / "files"
+    for folder in ("Sea Trials", "sea-trials"):
+        if kind == "store":
+            write.commit(writer, put(f"Knowledge Base/Notes/{folder}/First.md", b"# First\n"))
+        else:
+            (root / f"Knowledge Base/Notes/{folder}").mkdir(parents=True)
+    asked = root / "Knowledge Base/Notes/Sea Trials"
+    assert "'sea-trials'" in " ".join(vault_module.folder_split_warnings(root, asked))
+    monkeypatch.setattr(read, "snapshot", lambda *_a, **_k: pytest.fail("the store was read"))
+    with request_scope(RequestPrincipal(audience_id="external", resolved=True, surface="hosted")):
+        assert vault_module.folder_split_warnings(root, asked) == []
+
+
+def _twin_on_disk(root, twin):
+    """What the disk shows beside the stored folder `garden`; the store holds none of it."""
+    folder = root / NOTES / "Experiments" / "Garden"
+    folder.mkdir(parents=True, exist_ok=True)
+    if twin == "with subfolders":
+        for name in ("a", "b", "c", "d"):
+            (folder / name).mkdir()
+    elif twin == "with stray files":
+        for number in range(4):
+            (folder / f"stray-{number}.txt").write_text("stray", encoding="utf-8")
+
+
+@pytest.mark.parametrize("registered", [False, True], ids=["", "named by the project registry"])
+@pytest.mark.parametrize("twin", ["empty", "with subfolders", "with stray files"])
+def test_the_stored_folder_of_a_domain_takes_its_next_note_whatever_the_disk_shows(
+    served, writer, monkeypatch, twin, registered  # noqa: F811
+):
+    """Defect (25 Dec 2026): an empty folder on disk beside the domain's stored one refused every note of the domain."""
+    experiments = f"{NOTES}/Experiments"
+    write.commit(writer, put(f"{experiments}/garden/first.md", BODY))
+    _twin_on_disk(served, twin)
+    if registered:
+        spellings = vault_module._exact_spellings(served)
+        monkeypatch.setattr(vault_module, "_exact_spellings", lambda _root: (spellings[0], frozenset({"Garden"})))
+
+    assert vocabulary_resolution.resolve_notes_domain(served, "garden").destination == "garden"
+    for number, asked in enumerate(("garden", "Garden", "GARDEN")):
+        lands = vault_module.respell_new_path(served, f"{experiments}/{asked}/next-{number}.md")
+        assert lands == f"{experiments}/garden/next-{number}.md"
+        write.commit(writer, put(lands, BODY))
+
+
+def test_a_file_that_only_the_disk_holds_keeps_the_path_it_was_asked_by(served, writer):  # noqa: F811
+    write.commit(writer, put(f"{NOTES}/garden/first.md", BODY))
+    folder = served / NOTES / "Garden"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "drafted.md").write_text("drafted", encoding="utf-8")
+
+    assert vault_module.respell_new_path(served, f"{NOTES}/Garden/drafted.md") == f"{NOTES}/Garden/drafted.md"
+    assert vault_module.respell_new_path(served, f"{NOTES}/Garden/new.md") == f"{NOTES}/garden/new.md"
+
+
+def test_a_move_follows_the_store_unless_it_only_respells_its_own_folder(served, writer):  # noqa: F811
+    for path in ("garden/first.md", "Attic/old.md"):
+        write.commit(writer, put(f"{NOTES}/{path}", BODY))
+    folder = served / NOTES / "Garden"
+    folder.mkdir(parents=True)
+    for number in range(3):
+        (folder / f"stray-{number}.txt").write_text("stray", encoding="utf-8")
+
+    moved = vault_module.respell_new_path(served, f"{NOTES}/Garden/old.md", replacing=f"{NOTES}/Attic/old.md")
+    respelled = vault_module.respell_new_path(
+        served, f"{NOTES}/Garden/first.md", replacing=f"{NOTES}/garden/first.md"
+    )
+
+    assert moved == f"{NOTES}/garden/old.md"
+    assert respelled == f"{NOTES}/Garden/first.md"
+
+
+@pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
+@pytest.mark.parametrize("below", ["sub", "Sub-one"], ids=["other case", "look-alike"])
+def test_a_move_into_the_folder_on_disk_takes_the_spelling_below_it_too(served, writer, below):  # noqa: F811
+    """A merge left `Garden/Sub/` in the store beside `Garden/sub/` on disk, and the page got no file."""
+    stored_below = {"sub": "Sub", "Sub-one": "Sub one"}[below]
+    write.commit(writer, put(f"{NOTES}/garden/{stored_below}/p.md", BODY))
+    (served / NOTES / "Garden" / below).mkdir(parents=True)
+    for number in range(3):
+        (served / NOTES / "Garden" / f"stray-{number}.txt").write_text("stray", encoding="utf-8")
+
+    lands = vault_module.respell_new_path(
+        served, f"{NOTES}/Garden/{stored_below}/p.md", replacing=f"{NOTES}/garden/{stored_below}/p.md"
+    )
+
+    assert lands == f"{NOTES}/Garden/{below}/p.md"
+
+
+def test_files_that_a_person_adds_to_a_fuller_folder_on_disk_get_no_advice_to_leave_it(served, writer):  # noqa: F811
+    write.commit(writer, put(f"{NOTES}/garden/first.md", BODY))
+    folder = served / NOTES / "Garden"
+    folder.mkdir(parents=True)
+    for number in range(3):
+        (folder / f"added-{number}.md").write_text("added", encoding="utf-8")
+
+    assert name_advice.folder_advice(served, f"{NOTES}/Garden/added-0.md") == ()
+
+
+def test_a_domain_folder_that_holds_only_stored_binaries_takes_the_next_note(served, writer):  # noqa: F811
+    experiments = f"{NOTES}/Experiments"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        binaries=tuple(write.BinaryRecord(f"{experiments}/{name}/plan.png", sha(b"x"), 1) for name in ("garden", "equipment")),
+    ))
+
+    assert vocabulary_resolution.resolve_notes_domain(served, "garden").destination == "garden"
+    assert vault_module.respell_new_path(served, f"{experiments}/Garden/next.md") == f"{experiments}/garden/next.md"
+    # The state from which the engine saves says the same of a domain that a registry has, and marks the folder.
+    assert vocabulary_resolution.resolve_notes_domain(served, "equipment").destination == "equipment"
+    assert save_state_typed.domains(served)["places"]["equipment"] == "equipment"
+    with read.snapshot(served) as view:
+        assert "equipment" in save_state_notes.names_in(served, view, experiments)
+
+
+def _bays(root: Path, count: int) -> write.PagePut:
+    named = "".join(f"  bay{number}: {{label: Bay {number}, path_label: Bay No {number}}}\n" for number in range(count))
+    path = source_taxonomy.KIND_SPEC.overlay(root).relative_to(root).as_posix()
+    return write.PagePut(path, f"version: 1\ndomains:\n{named}".encode())
+
+
+def test_a_domain_is_filed_by_a_registry_that_the_disk_does_not_have_yet(served, writer):  # noqa: F811
+    """Defect (25 Dec 2026): between the commit of the first registry and its file, a note by its domain was refused."""
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(_bays(served, 1),)))
+    source_taxonomy.KIND_SPEC.overlay(served).unlink()  # a new vault brings a registry, so its file is there before
+
+    assert vocabulary_resolution.resolve_notes_domain(served, "bay0").destination == "Bay No 0"
+    assert save_state_typed.domains(served)["places"]["bay0"] == "Bay No 0"
+    assert "bay0" in save_state_typed.topics(served)
+
+
+def test_the_folders_of_all_domains_are_read_at_once(served, writer, monkeypatch):  # noqa: F811
+    """Catches a state that asks the store once for each domain or folder: a new topic brings a vault a domain."""
+    asked = Counter()
+
+    def count(owner: object, name: str) -> None:
+        inner = getattr(owner, name)
+
+        def counted(*given, **named):
+            asked[name] += 1
+            return inner(*given, **named)
+
+        monkeypatch.setattr(owner, name, counted)
+
+    count(read, "snapshot")
+    count(vault_module, "stored_names")
+
+    def stated(domains: int, folders: range) -> tuple[dict[str, str], dict[str, int]]:
+        pages = (write.PagePut(f"{NOTES}/Experiments/bay{number}/first.md", BODY) for number in folders)
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(_bays(served, domains), *pages)))
+        save_state_typed.domains(served)  # each registry is now read, so the counts below hold no load of one
+        asked.clear()
+        return save_state_typed.domains(served)["places"], dict(asked)
+
+    few, first = stated(1, range(1))
+    many, then = stated(300, range(240, 300))
+
+    assert few["bay0"] == "bay0"
+    assert [many[key] for key in ("bay0", "bay100", "bay299")] == ["bay0", "Bay No 100", "bay299"]
+    assert first["snapshot"] and then == first
+
+
+def test_a_domain_that_the_store_does_not_know_reuses_the_folder_on_disk(served):  # noqa: F811
+    (served / NOTES / "Experiments" / "gARDEN").mkdir(parents=True)
+
+    assert vocabulary_resolution.resolve_notes_domain(served, "garden").destination == "gARDEN"

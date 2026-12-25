@@ -21,11 +21,8 @@ def stated(vault_root: Path) -> dict[str, Any] | None:
     The core gives such a vault's Entities back, as it does a page that names a vocabulary of its own.
     """
     with owner_local_producer(vault_root, "entity_name_mentions"):
-        try:
-            if instances.configuration(vault_root) is not None:
-                return None
-        except instances.AssignmentRequired:
-            pass  # `instances.page_scope` places every page of such a vault in the public vocabulary.
+        if not instances.is_every_page_public(vault_root):
+            return None
         try:
             registry = instances.DefinitionsSelection(vault_root, ("entity-types",)).snapshot("entity-types", None).typed
         except RegistryError:

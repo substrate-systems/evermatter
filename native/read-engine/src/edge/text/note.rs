@@ -31,6 +31,8 @@ pub struct New<'a> {
     pub classes: Classes<'a>,
     /// The one project of a type that has one.
     pub project: Option<&'a str>,
+    /// The field with the domain of a type that files its pages by one, and the value.
+    pub filed: Option<(&'a str, &'a str)>,
     pub status: &'a str,
     /// The time to the second, such as `2026-03-10T09:00:21Z`.
     pub made: &'a str,
@@ -60,6 +62,7 @@ impl New<'_> {
         lines.extend_from_slice(self.top);
         lines.extend(self.classes.line()?);
         lines.extend(self.project.map(|project| format!("project: {project}")));
+        lines.extend(self.filed.map(|(field, value)| format!("{field}: {value}")));
         lines.push(format!("status: {}", self.status));
         lines.push(format!("created: {}", self.made));
         lines.push(format!("updated: {}", self.made));

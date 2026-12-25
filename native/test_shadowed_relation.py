@@ -1,8 +1,8 @@
 """Saves of notes in a vault whose own relation takes the name of a shipped one, with the engine and without it.
 
 Python warns of such a relation at each save and saves. The engine has to make these saves too, with the same warning in
-its answer, and leaves to Python each save that says anything with the hidden relation. An error in the registry sends
-every save back, and Python refuses it.
+its answer. Where a text says the hidden name, both read the vault's own relation there. A link that a call gives under
+that name is Python's. An error in the registry sends every save back, and Python refuses it.
 
 Each save is served twice from copies of one small vault, by Python and by Python's door with the engine behind it
 (`write_conformance`, candidate `served`), in both layouts.
@@ -148,11 +148,12 @@ def test_the_engine_saves_beside_a_warning_as_python_does(twins) -> None:
     assert [[found["code"] for found in contract["warnings"]] for contract in contracts] == [["core_shadowed"]] * 2
 
 
-def test_a_save_that_uses_the_hidden_relation_is_the_one_that_python_makes(twins) -> None:
-    """The name in the text then means the vault's own relation. Catches an engine that reads the shipped one there."""
+def test_a_save_that_uses_the_hidden_relation_reads_the_vaults_own(twins) -> None:
+    """The name then means the vault's own relation. Catches an engine that reads the shipped one there."""
     assert of(twins, "used", "says", "python")[:2] == ["saved"] * 2
     assert of(twins, "used", "says") == of(twins, "used", "says", "python")
-    assert None not in of(twins, "used", "python_made")[::2]  # the save between them says nothing with it
+    *in_text, in_call = of(twins, "used", "python_made")
+    assert in_text == [None] * 2 and in_call is not None
     assert differences(twins, "used") == {}
 
 

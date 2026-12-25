@@ -103,18 +103,12 @@ def _relations() -> dict[str, object]:
     origins = {origin for relation in registry.core.values() for origin in relation.origins}
     origins |= {"frontmatter", "wikilink", "semantic_relation", "semantic_block", "semantic_unit", "name_mention"}
 
-    def meaning(spelling: str, origin: str) -> dict[str, object]:
-        found = registry.resolve(spelling, origin=origin)
-        return {
-            "canonical": found.canonical, "parent": found.parent, "status": found.status,
-            "replacement": found.replacement, "findings": list(found.findings),
-        }
-
     return {
         "core_version": registry.core_version,
         "extension_hash": registry.extension_hash,
         "meanings": {
-            origin: {spelling: meaning(spelling, origin) for spelling in {*registry.core, *registry.aliases, *explicit}}
+            origin: {spelling: save_state_notes.relation_meaning(registry, spelling, origin)
+                     for spelling in {*registry.core, *registry.aliases, *explicit}}
             for origin in origins
         },
         "labels": sorted({*registry.core, *registry.aliases}),

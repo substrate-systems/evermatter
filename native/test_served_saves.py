@@ -40,7 +40,8 @@ CORE = {"manage_memory_file": "manage_memory_file/append_archived"}
                          "Python: create_note page_unported", "Python: edit_note page_unported",
                          "Python: save_episode derivation_behind", "Python: save_source args_unported"}),
     # So does a page that states a relation to the note which no registry holds, whoever wrote it.
-    ("create_note", {"args_unported", "derivation_behind", "page_unported", "vault_layout",
+    # And one that would take a class by a relation of the vault, and one whose line makes the log too long.
+    ("create_note", {"args_unported", "class_scope", "derivation_behind", "log_rotation", "page_unported", "vault_layout",
                      "Python: add_observation page_unported", "Python: add_observation registry_skew",
                      # A title or a tag with a tab in it.
                      "Python: edit_note args_unported", "Python: supersede_note args_unported",

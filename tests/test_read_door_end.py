@@ -19,7 +19,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from evermatter import __version__, read_door, read_door_control, read_door_process
+from evermatter import (
+    __version__,
+    read_door,
+    read_door_control,
+    read_door_process,
+    read_door_serve,
+    read_engine_client,
+)
 from evermatter.governance import receipts, store
 from evermatter.read_door_process import FINISH_SECONDS, LEAVE_SECONDS, LOCK_SECONDS, Door
 from evermatter.read_door_supervisor import ReadDoorSupervisor
@@ -191,6 +198,45 @@ def test_the_worker_checks_the_receipts_unless_the_door_said_goodbye(vault: Path
     assert checked == [vault] * checks
 
 
+@pytest.mark.parametrize(("slow", "said"), [
+    (None, []),
+    ("door_lease", ["event=read_door_lease_slow door_lease=1.50s last_lease=0.00s report=0.00s open_store=0.00s"]),
+    ("end", ["event=read_door_lease_slow door_lease=0.00s last_lease=1.50s report=0.00s open_store=0.00s"]),
+    ("report", ["event=read_door_lease_slow door_lease=0.00s last_lease=0.00s report=1.50s open_store=0.00s"]),
+    ("open_store", ["event=read_door_lease_slow door_lease=0.00s last_lease=0.00s report=0.00s open_store=1.50s"]),
+])
+def test_a_slow_renewal_says_which_step_took_the_time(vault: Path, monkeypatch, caplog, slow, said) -> None:
+    """Catches a worker that keeps its door waiting and leaves nothing that tells what held it."""
+    clock, renewals = [0.0], []
+
+    def step(name):
+        # The second renewal alone is slow: the first one has no earlier lease to end.
+        if name == slow and len(renewals) == 2:
+            clock[0] += 1.5
+
+    def door_lease(_slots):
+        renewals.append(1)
+        step("door_lease")
+        return SimpleNamespace(lease=None, end=lambda: step("end"), report=lambda _oldest: step("report"))
+
+    monkeypatch.setattr(read_door_control, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(read_engine_client, "open_store", lambda: step("open_store"))
+    monkeypatch.setattr(receipts, "close_exit_gap", lambda _root: None)
+    door, worker = socket.socketpair()
+    with caplog.at_level("INFO", logger=read_door_control.log.name):
+        serving = threading.Thread(
+            target=read_door_control._serve, args=(worker, SimpleNamespace(door_lease=door_lease), lambda: vault))
+        serving.start()
+        with door, door.makefile("rb") as lines:
+            read_door_control._send(door, {"link": "lease", "release": __version__})
+            for _ in range(2):
+                read_door_control._send(door, {"oldest_window": 7.0})
+            read_door_control._send(door, {"goodbye": True})
+            assert len(lines.readlines()) == 3
+        serving.join(timeout=60)
+    assert [record.getMessage() for record in caplog.records if record.name == read_door_control.log.name] == said
+
+
 def test_a_door_that_ends_takes_no_new_request_and_waits_for_the_one_that_runs() -> None:
     door = Door()
     door.routes = SimpleNamespace(command=lambda _scope, _body: "read_memory")
@@ -324,7 +370,7 @@ class _Worker:
 def test_a_door_tells_a_busy_worker_from_one_that_is_gone(tmp_path, monkeypatch, renewals, status) -> None:
     """Catches a status that hides a machine too busy for the door behind the ordinary end of a worker."""
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(read_door_control, "REPLY_SECONDS", 0.5)
+    monkeypatch.setattr(read_door_control, "RENEWAL_SECONDS", 0.5)
     ended: list[int] = []
     done = threading.Event()
     with closing(_Worker(renewals)) as worker:
@@ -332,6 +378,53 @@ def test_a_door_tells_a_busy_worker_from_one_that_is_gone(tmp_path, monkeypatch,
         link.start(lambda found: (ended.append(found), done.set()))
         assert done.wait(30)
     assert ended[0] == status and link.lease is None
+
+
+def test_a_door_that_nobody_asks_stays_warm(monkeypatch) -> None:
+    """Catches a door whose memory the machine put away while nobody asked, so that the next read comes too late, and one
+    that rehearses beside its callers or stops after a rehearsal that failed."""
+    monkeypatch.setattr(read_door_process, "IDLE_SECONDS", 2.0)
+    monkeypatch.setattr(read_door_process, "WAIT_SECONDS", 0.01)
+    door, rehearsed = Door(), []
+
+    def again() -> None:
+        rehearsed.append(time.monotonic())
+        raise RuntimeError("no engine")
+
+    monkeypatch.setattr(read_door_serve, "rehearse_again", again)
+    warm = threading.Thread(target=door.stay_warm, daemon=True)
+    warm.start()
+    until = time.monotonic() + 3
+    while time.monotonic() < until:
+        door.window_opened(1.0)
+        door.window_closed(1.0)
+        time.sleep(0.05)
+    assert rehearsed == []
+    until = time.monotonic() + 60
+    while len(rehearsed) < 2 and time.monotonic() < until:
+        time.sleep(0.05)
+    door.close()
+    warm.join(60)
+    assert len(rehearsed) >= 2 and not warm.is_alive()
+
+
+def test_a_late_renewal_ends_what_a_recall_is_served_from_and_not_the_door(tmp_path, monkeypatch) -> None:
+    """Catches a door that ends, and starts for a long time, because its worker stood still for seconds, and a recall
+    that is served meanwhile from what the worker said long ago."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(read_door_control, "RENEW_SECONDS", 0.1)
+    monkeypatch.setattr(read_door_control, "REPLY_SECONDS", 0.9)
+    ended: list[int] = []
+    with closing(_Worker([{"lease": [2, time.monotonic() + 60, 7], "state": 4}, None])) as worker:
+        link = read_door_control.Link(worker.path, oldest_window=lambda: None)
+        assert link.state is None
+        link.start(ended.append)
+        for wanted in (4, None):
+            until = time.monotonic() + 30
+            while link.state != wanted and time.monotonic() < until:
+                time.sleep(0.01)
+            assert link.state == wanted
+        assert link.lease is not None and ended == []
 
 
 def test_one_slow_answer_does_not_cost_the_next_reads_their_marks(tmp_path, monkeypatch) -> None:

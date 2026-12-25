@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import logging
 import os
 import re
 import shutil
@@ -586,6 +587,24 @@ def _fresh_settings_conflict_record(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_declared_folder(monkeypatch):
+    """A command or server that a test starts in this process says what it is; the next test begins as neither."""
+    from evermatter import folder_settings
+
+    monkeypatch.setattr(folder_settings, "_http_server", False)
+    monkeypatch.setattr(folder_settings, "_named_vault", None)
+
+
+@pytest.fixture(autouse=True)
+def _no_installed_service_env(monkeypatch, tmp_path_factory):
+    """No test reads the `service.env` of a service installed on this machine; one that needs a file names its own."""
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(tmp_path_factory.getbasetemp() / "no-installed-service.env"))
+    # A command run in this process sets this for its own lifetime; here the lifetime is the test's.
+    monkeypatch.setenv("FASTMCP_ENV_FILE", "")
+    monkeypatch.delenv("FASTMCP_ENV_FILE")
+
+
+@pytest.fixture(autouse=True)
 def _shipped_query_deadline(request, monkeypatch, _query_deadline_off_the_runner_clock):
     """A test marked `query_deadline` checks the shipped interactive and records profiles.
 
@@ -637,6 +656,26 @@ def _unbind_managed_root():
     kbdir.unbind()
     yield
     kbdir.unbind()
+
+
+def _served_vault_and_log_level():
+    """Give back the vault that the process serves and the level of its log.
+
+    A test that starts a service binds that vault for the refusals of the process, and turns the log to INFO. Later tests on
+    the same worker then read a foreign vault id, or lines that they do not expect.
+    """
+    from evermatter import serving_vault
+
+    served, root = list(serving_vault._BOUND), logging.getLogger()
+    level = root.level
+    yield
+    serving_vault._BOUND[:] = served
+    root.setLevel(level)
+
+
+# Once for each test, and once around a module, whose own service its tests share.
+_state_of_a_test = pytest.fixture(autouse=True)(_served_vault_and_log_level)
+_state_of_a_module = pytest.fixture(scope="module", autouse=True)(_served_vault_and_log_level)
 
 
 @pytest.fixture(autouse=True)
@@ -1366,6 +1405,8 @@ def _disable_embeddings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
         # An operator's exported dreamer setting would start a background
         # worker in every runtime fixture; dreamer tests set it themselves.
         "EVERMATTER_DREAMER",
+        # A session that runs the tests says here how it was started; a headless one switches the Stop hook off.
+        "CLAUDE_CODE_ENTRYPOINT",
     ):
         monkeypatch.delenv(_var, raising=False)
     monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")

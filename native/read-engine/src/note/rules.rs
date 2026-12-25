@@ -11,6 +11,7 @@ use super::naming::Naming;
 use super::page::stored;
 use super::routing::Routing;
 use super::require;
+use crate::derive::inputs::Meaning;
 use crate::derive::unicode::{casefold, strip};
 use crate::protocol::Reason::{DerivationBehind, VaultLayout};
 use crate::save::secrets::Secrets;
@@ -36,11 +37,12 @@ pub struct Rules {
     pub replacement: Replacement,
     /// Each known spelling of a category, with the category it names and how.
     categories: BTreeMap<String, (String, Known)>,
-    /// The spellings that the vault adds, whose reach the engine does not know.
+    /// The spellings that the vault adds and Python alone judges (`save_state_notes._own_categories`).
     own_categories: BTreeSet<String>,
     pub relations: BTreeMap<String, Relation>,
-    /// The spellings of relations to which the vault gives a meaning of its own.
-    pub own_relations: BTreeSet<String>,
+    /// The spellings of relations to which the vault gives a meaning of its own, each with this meaning by the origin of
+    /// the relation. One without any is Python's alone (`save_state_notes._own_relations`).
+    pub own_relations: BTreeMap<String, BTreeMap<String, Meaning>>,
     /// The folders of the pages that a note may cite.
     pub citable: Vec<String>,
     /// The types of Entity that each relation takes. None where Python cannot read the types of the vault.
@@ -104,8 +106,12 @@ pub struct New {
 #[derive(Deserialize)]
 pub struct NewType {
     folder: String,
-    /// The folder of each project, in a vault that files the pages of the type by project.
-    by_project: Option<BTreeMap<String, String>>,
+    /// What files the pages of the type below its folder.
+    pub partition: Partition,
+    /// The folder of each project or domain, in a vault that files the pages by it.
+    by_part: Option<BTreeMap<String, String>>,
+    /// The domains that a page of the type may have. None for a type that asks for none.
+    pub domains: Option<Domains>,
     /// How the index pages name the type (`Listing`).
     pub row: String,
     /// The status of a new page, and whether the log and the index name it.
@@ -113,7 +119,6 @@ pub struct NewType {
     pub shows_status: bool,
     /// How the page names its projects, or None for a type without any.
     pub projects: Option<Projects>,
-    pub needs_project: bool,
     /// Whether an answer says that sources are missing.
     pub needs_sources: bool,
     /// The values that a call may give in `fields`. None where it may give none.
@@ -121,12 +126,51 @@ pub struct NewType {
 }
 
 impl NewType {
-    /// The folder of a new page of these projects, and the name that an index gives it below the folder of its type.
-    /// None for a project whose folder Python would spell after another one.
-    pub fn folder(&self, projects: &[String]) -> Option<(&str, Option<&str>)> {
-        let Some(by_project) = &self.by_project else { return Some((&self.folder, None)) };
-        let folder = by_project.get(projects.first()?)?;
+    /// The folder of a new page of these projects and of the domain `filed`, and the name that an index gives it below the
+    /// folder of its type. None where Python would spell the folder after another one.
+    pub fn folder(&self, projects: &[String], filed: Option<&str>) -> Option<(&str, Option<&str>)> {
+        let Some(by_part) = &self.by_part else { return Some((&self.folder, None)) };
+        let folder = match self.partition {
+            Partition::None => None,
+            Partition::Project => by_part.get(projects.first()?),
+            Partition::Domain => by_part.get(filed?),
+        }?;
         Some((folder, folder.rsplit('/').next()))
+    }
+}
+
+/// `note_types.PARTITIONS`, without the medium: such a page starts with a status that waits, and Python saves it.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Partition {
+    None,
+    Project,
+    Domain,
+}
+
+/// The domains by which a page is filed (`vocabulary_resolution.resolve_notes_domain`).
+#[derive(Deserialize)]
+pub struct Domains {
+    /// The mark of the registry that they come from.
+    snapshot: String,
+    /// The folder of each one. A call that names a domain in another way gives the call back.
+    places: BTreeMap<String, String>,
+}
+
+/// The fields of `vocabulary_resolution.DomainBinding`, in Python's order.
+pub type Bound<'a> = [(&'static str, &'a str); 6];
+
+impl Domains {
+    pub fn bound(&self, key: &str) -> Option<Bound<'_>> {
+        let (key, folder) = self.places.get_key_value(key)?;
+        Some([
+            ("family", "domain"),
+            ("requested", key),
+            ("canonical", key),
+            ("destination", folder),
+            ("match_kind", "exact"),
+            ("snapshot", &self.snapshot),
+        ])
     }
 }
 
@@ -198,6 +242,8 @@ impl Finding {
 pub enum Known {
     Core,
     Alias,
+    /// The vault adds it, for every page and under this one name.
+    Extension,
     /// No registry holds it. It names itself, and a review may take it up.
     Open,
 }
@@ -207,6 +253,7 @@ impl Known {
         match self {
             Known::Core => "core",
             Known::Alias => "alias",
+            Known::Extension => "extension",
             Known::Open => "open",
         }
     }
@@ -215,6 +262,8 @@ impl Known {
 #[derive(Deserialize)]
 pub struct Relation {
     pub family: String,
+    /// The registry that holds it, as an answer names it: the shipped one, or the public one of the vault.
+    pub instance: String,
     /// Why such a relation connects no note, whatever its ends are: when a unit states it, and when a field of the
     /// header does.
     pub unfit: Vec<String>,
@@ -272,7 +321,7 @@ pub enum Class {
 }
 
 impl Rules {
-    /// The category that a normalized spelling names, and how. None where a vocabulary of the vault decides.
+    /// The category that a normalized spelling names, and how. None where only Python can say.
     pub fn category<'a>(&'a self, key: &'a str) -> Option<(&'a str, Known)> {
         match self.categories.get(key) {
             _ if self.own_categories.contains(key) => None,

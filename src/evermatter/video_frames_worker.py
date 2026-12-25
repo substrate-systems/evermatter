@@ -189,7 +189,7 @@ def _launch_child(vault: Path):
     # Serialized native work must not reserve one BLAS arena per host CPU.
     env["OPENBLAS_NUM_THREADS"] = "1"
     return subprocess.Popen(
-        [sys.executable, "-m", "evermatter.video_frames_worker", str(vault)],
+        [sys.executable, "-P", "-m", "evermatter.video_frames_worker", str(vault)],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         start_new_session=True, env=env,
     )

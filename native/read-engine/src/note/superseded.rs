@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::args::{self, NewCall};
 use super::create::{activity, ADVICE_SKIPPED};
-use super::created::{unsourced, Ground};
+use super::created::{resolution, unsourced, Ground};
 use super::draft::{draft, named_page, Draft, Older};
 use super::links::shown_as;
 use super::logged::Record;
@@ -264,7 +264,8 @@ impl Save<'_> {
             kind: FILE,
             label,
             canonical: &meaning.canonical,
-            family: &relation.family,
+            status: CORE,
+            relation,
             origin: FRONTMATTER,
             source: (&note.path, Some(note.reference(None))),
             target: (&older.path, Some(older.reference(None))),
@@ -298,16 +299,17 @@ struct Saved<'a> {
 impl Saved<'_> {
     fn terminal(&self, route: &Route) -> Result<J, Refusal> {
         let (note, older) = (self.note.side, self.older);
-        let leaf = object(vec![
+        let mut leaf = vec![
             ("old_path", J::str(&older.path)),
             ("new_path", J::str(&note.path)),
             ("warnings", texts(&self.warnings)),
             ("old_ref", J::Str(older.reference(None))),
             ("new_ref", J::Str(note.reference(None))),
             ("creation", self.creation(route)?),
-        ]);
+        ];
+        leaf.extend(resolution(&self.draft.call.bound));
         let paths = ("paths", J::Arr(vec![J::str(&older.path), J::str(&note.path)]));
-        Ok(committed(self.given, paths, self.warnings.len(), leaf, &[route.mark()]))
+        Ok(committed(self.given, paths, self.warnings.len(), object(leaf), &[route.mark()]))
     }
 
     fn creation(&self, route: &Route) -> Result<J, Refusal> {
@@ -335,7 +337,9 @@ impl Saved<'_> {
         if let Route::Known(Some(route)) = *route {
             creation.push(("records_routing", route.clone()));
         }
-        creation.extend([("_relation_advisory_context", self.note.registry()), ("after_hash", J::str(&draft.after))]);
+        creation.push(("_relation_advisory_context", self.note.registry()));
+        creation.extend(resolution(&draft.call.bound));
+        creation.push(("after_hash", J::str(&draft.after)));
         Ok(object(creation))
     }
 

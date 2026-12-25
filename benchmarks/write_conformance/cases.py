@@ -890,6 +890,9 @@ from .cases_leftovers import CASES as _LEFTOVERS  # noqa: E402
 from .cases_links import CASES as _LINKED  # noqa: E402
 from .cases_named_pages import CASES as _NAMED_PAGES  # noqa: E402
 from .cases_note_fields import CASES as _NOTE_FIELDS  # noqa: E402
+from .cases_own_categories import CASES as _OWN_CATEGORIES  # noqa: E402
+from .cases_own_relations import CASES as _OWN_RELATIONS  # noqa: E402
+from .cases_own_relations import CLASSED as _CLASSED_RELATIONS  # noqa: E402
 from .cases_revert import CASES as _REVERT  # noqa: E402
 from .cases_sensitivity import CASES as _SENSITIVITY  # noqa: E402
 from .cases_small_edits import CASES as _SMALL_EDITS  # noqa: E402
@@ -897,10 +900,11 @@ from .cases_spellings import CASES as _SPELLINGS  # noqa: E402
 from .cases_supersede import CASES as _SUPERSEDE  # noqa: E402
 from .cases_totals import CASES as _TOTALS  # noqa: E402
 from .cases_typed_notes import CASES as _TYPED_NOTES  # noqa: E402
+from .cases_typed_notes import OF_OWN_TYPES as _OWN_TYPES  # noqa: E402
 
 CASES = (_FIRST, _FIRST_APPENDED, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_LINKED, *_TOTALS, *_CHILD_TABLES, *_SUPERSEDE, *_NOTE_FIELDS, *_SMALL_EDITS,
          *_TYPED_NOTES, *_ENTITY_LINKS, *_SENSITIVITY, *_REVERT, *_NAMED_PAGES, *_SPELLINGS, *_LEFTOVERS,
-         *_APPENDED)
+         *_APPENDED, *_OWN_CATEGORIES, *_OWN_RELATIONS, *_CLASSED_RELATIONS)
 
 from .cases_sources import CASES as _SOURCES  # noqa: E402 - it takes the forms of a step from here
 
@@ -917,4 +921,5 @@ CASES += _SOURCE_FILES
 from .cases_evidence_files import CASES as _EVIDENCE_FILES  # noqa: E402 - as above
 
 CASES += _EVIDENCE_FILES
+CASES += _OWN_TYPES
 BY_ID = {case.id: case for case in CASES}

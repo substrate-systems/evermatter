@@ -21,11 +21,12 @@ import base64
 import difflib
 import time
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from . import (
+    access,
     call_spans,
     capabilities,
     context_refs,
@@ -88,7 +89,12 @@ def read_identity(root: Path, rel_path: str) -> PageIdentity | None:
         raw = (Path(root) / rel_path).read_bytes()
     except OSError:
         return None
-    return identity_from_bytes(root, rel_path, raw)
+    identity = identity_from_bytes(root, rel_path, raw)
+    # A reply gets these names after the release has judged it, so a title that names a page is judged here.
+    if identity is not None and (by_view := egress.stored_values_by_view(root)) is not None:
+        title, skill_name = by_view([identity.title, identity.skill_name])
+        identity = replace(identity, title=title, skill_name=skill_name)
+    return identity
 
 
 def identity_from_bytes(root: Path, rel_path: str, raw: bytes) -> PageIdentity | None:
@@ -239,6 +245,11 @@ def path_spellings(raw: str) -> tuple[str, ...]:
     return tuple(candidate for _, candidate in _spellings_by_root(raw))
 
 
+def _nameable(root: Path) -> Callable[[str], bool] | None:
+    """Whether a name may mean a page for this caller, None when every page counts."""
+    return access.outside_excluded(root, egress.visible_page_filter(root))
+
+
 def _named_file(root: Path, raw: str, visible: Callable[[str], bool] | None) -> str | None:
     """The vault-relative path of the file the caller may see that `raw` names as a vault- or KB-relative
     path, else None.
@@ -267,7 +278,7 @@ def names_file(root: Path, value: str) -> bool:
     """Whether `value` names a file the caller may see by its path, which `resolve_page` answers before any id or
     title lookup, so a save that adds a page cannot make `value` name another page."""
     raw = str(value or "").strip()
-    return bool(raw) and _named_file(root, raw, egress.visible_page_filter(root)) is not None
+    return bool(raw) and _named_file(root, raw, _nameable(root)) is not None
 
 
 def _identity_owners(root: Path, serve_stale: bool) -> Iterable[str]:
@@ -401,7 +412,7 @@ def _paths_for_head(
         resolver = resolver_for() if resolver_for is not None else _default_resolver(root)
         if resolver is None:
             return []
-        visible = egress.visible_page_filter(root)
+        visible = _nameable(root)
         return sorted(
             candidate.path
             for candidates in resolver.candidates_by_key.values()
@@ -537,7 +548,7 @@ def resolve_page(
     """
     root = Path(root)
     raw = str(value or "").strip()
-    visible = egress.visible_page_filter(root)
+    visible = _nameable(root)
     if not raw or memory_refs.names_reference(raw):
         return resolve_reference(root, value, serve_stale=serve_stale)
     if (named := _named_file(root, raw, visible)) is not None:
@@ -683,10 +694,13 @@ def near_titles(
 
     A title that contains the value comes before a title that only resembles it. The pages are the ones
     `resolve_page` could have named: a withheld page is dropped as the list is walked, so it never takes a slot
-    from a page the caller may see. The resemblance scan stops after `budget_s`; the second value says whether it
+    from a page the caller may see. A title that names a page which a restricted caller may not open is dropped the
+    same way: the ranking reads stored titles, so naming one would confirm the letters in `raw`. The resemblance scan
+    stops after `budget_s`; the second value says whether it
     reached every title, so a caller never reports a partial scan as the whole vault.
     """
-    visible = egress.visible_page_filter(root)
+    visible = _nameable(root)
+    by_view = egress.stored_values_by_view(root)
     near: list[tuple[str, str]] = []
     with egress.decide_without_receipt(root):
         # The value is ranked against titles that the vault holds, so a spelling the vault lacks never decides anything.
@@ -699,6 +713,7 @@ def near_titles(
                     candidate.display_title
                     and prefer_editable(candidate.path)
                     and not reserved_paths.classify_logical(candidate.path).blocked
+                    and (by_view is None or by_view([candidate.display_title]) == [candidate.display_title])
                 ):
                     near.append((candidate.display_title, candidate.path))
             if len(near) >= MAX_NEAR_TITLES:
@@ -709,13 +724,17 @@ def near_titles(
 def resolve_ref(root: Path, value: str, *, field: str = "ref") -> str:
     """The stable memory ref of the page `value` names, for a parameter that takes only a ref.
 
-    A value that is a ref, or names no page that holds an id, is returned unchanged, so the
-    operation refuses it as before.
+    A value that is a ref, or names no page that holds an id and that the caller may see, is
+    returned unchanged, so the operation refuses it as before.
     """
     raw = str(value or "").strip()
     if memory_refs.names_reference(raw):
         return value
     path = resolve_page(Path(root), raw, field=field)
+    visible = _nameable(Path(root))
+    with egress.decide_without_receipt(Path(root)):
+        if visible is not None and not visible(path):
+            return value
     owner = memory_refs.read_reference_owner(Path(root), Path(root) / path)
     return memory_refs.memory_ref(owner) if owner else value
 
@@ -761,7 +780,7 @@ def stale_edit(
     """
     root = Path(root)
     rel_path = kb_page_target(root, path)[1]
-    visible = egress.visible_page_filter(root)
+    visible = _nameable(root)
     if visible is not None and not visible(rel_path):
         return None
     current = read_identity(root, rel_path)
@@ -817,7 +836,13 @@ def _title_link_renderer(root: Path) -> Callable[[str], str] | None:
     resolver = find.borrow_query_resolver(root, visible, schedule_rebuild=False)
     if resolver is None:
         return None
-    return lambda text: vault.render_title_links(text, root, resolver=resolver, visible=visible).text
+    by_view = egress.stored_values_by_view(root)
+
+    def render(text: str) -> str:
+        shown = vault.render_title_links(text, root, resolver=resolver, visible=visible).text
+        return shown if by_view is None else by_view([shown])[0]
+
+    return render
 
 
 def _without_cut_link(text: str) -> str:

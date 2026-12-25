@@ -7,10 +7,11 @@ the same identity record on either writer.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,8 @@ from .text_scripts import comparison_words
 PUBLIC_FAMILIES = frozenset({"domain", "entity_type"})
 
 MAX_PREPARATION_CANDIDATES = 8
+# How much a folder may hold beside the folder of a domain, since each entry is a mark of the binding.
+MAX_PARENT_ENTRIES = 256
 MAX_PREPARATION_LABEL_CHARS = 256
 MAX_PREPARATION_DESCRIPTION_CHARS = 1_024
 
@@ -149,9 +152,9 @@ def resolve_notes_domain(
 
     parent = _experiments_parent(root)
     parent_guard = vault.DirectoryCensusGuard.capture(
-        root, parent.relative_to(root).as_posix(), max_entries=256
+        root, parent.relative_to(root).as_posix(), max_entries=MAX_PARENT_ENTRIES
     )
-    folder = _projection_folder(taxonomy, canonical, parent)
+    folder = _projection_folder(root, taxonomy, canonical, parent)
     parent_guard.recheck(root)
     return DomainBinding(
         requested=requested_text,
@@ -382,8 +385,8 @@ def _resolve_bound_notes_domain(
         else:
             raise VocabularyResolutionError("STALE_VOCABULARY_BINDING", "domain decision requires fresh validation")
     parent = _experiments_parent(root)
-    parent_guard = vault.DirectoryCensusGuard.capture(root, parent.relative_to(root).as_posix(), max_entries=256)
-    folder = _projection_folder(taxonomy, canonical, parent)
+    parent_guard = vault.DirectoryCensusGuard.capture(root, parent.relative_to(root).as_posix(), max_entries=MAX_PARENT_ENTRIES)
+    folder = _projection_folder(root, taxonomy, canonical, parent)
     parent_guard.recheck(root)
     return DomainBinding(requested, canonical, folder, match_kind, current_snapshot, registry_guard, parent_guard)
 
@@ -446,7 +449,7 @@ def resolve_source_domain(vault_root: Path, *, kind: object, domain: object) -> 
         taxonomy=taxonomy,
         kind=kind_resolution,
         domain=resolved,
-        destination_folder=_projection_folder(taxonomy, resolved.key, parent),
+        destination_folder=_projection_folder(root, taxonomy, resolved.key, parent),
         match_kind=_match_kind(domain, resolved),
         snapshot=snapshot,
         registry_guard=registry_guard,
@@ -476,12 +479,15 @@ def registry_refusal_reason(vault_root: Path, error: VocabularyResolutionError) 
     return f"{error.reason} ({registry})"
 
 
-def _projection_folder(taxonomy: source_taxonomy.SourceTaxonomy, canonical: str, parent: Path) -> str:
-    """The registry path label, or the one existing equivalent spelling under `parent`."""
+def _projection_folder(
+    root: Path, taxonomy: source_taxonomy.SourceTaxonomy, canonical: str, parent: Path
+) -> str:
+    """The registry path label, or the existing equivalent folder under `parent` that a write belongs in."""
     definition = taxonomy.domains.get(canonical)
     folder = definition.path_label if definition is not None else source_taxonomy.derive_path_label(canonical)
     _require_bounded_destination(folder)
     existing = _existing_projection_spelling(
+        root,
         parent,
         canonical=canonical,
         path_label=folder,
@@ -491,6 +497,7 @@ def _projection_folder(taxonomy: source_taxonomy.SourceTaxonomy, canonical: str,
 
 
 def _strict_taxonomy(root: Path) -> tuple[source_taxonomy.SourceTaxonomy, vault.PathGuard, str]:
+    from .vault_store import read
     from .vocabulary import instances
 
     spec = instances.select(root, source_taxonomy.KIND_SPEC)
@@ -500,11 +507,13 @@ def _strict_taxonomy(root: Path) -> tuple[source_taxonomy.SourceTaxonomy, vault.
     try:
         path.lstat()
     except FileNotFoundError:
-        return (
-            replace(source_taxonomy.core_taxonomy(), selected_spec=spec),
-            vault.PathGuard.capture(root, relative, leaf_policy="absent"),
-            _snapshot({"registry": "missing"}),
-        )
+        # The store has a page before its file is written.
+        if not read.serves(root, relative) or vault.PathGuard.capture_store(root, relative).expects_absence:
+            return (
+                replace(source_taxonomy.core_taxonomy(), selected_spec=spec),
+                vault.PathGuard.capture(root, relative, leaf_policy="absent"),
+                _snapshot({"registry": "missing"}),
+            )
     except OSError as error:
         raise VocabularyResolutionError(
             "INVALID_DOMAIN_TAXONOMY", "domain taxonomy is unreadable"
@@ -594,32 +603,72 @@ def _reject_duplicate_domain_owners(data: object) -> None:
 
 
 def _existing_projection_spelling(
-    parent: Path, *, canonical: str, path_label: str, aliases: tuple[str, ...]
+    root: Path, parent: Path, *, canonical: str, path_label: str, aliases: tuple[str, ...]
 ) -> str | None:
+    """The folder under `parent` that a write to this domain lands in, or None when none exists.
+
+    Several equivalent folders never refuse the write. Where the store holds the pages, the folders that hold a
+    stored file decide, and the disk only lends its spelling to a domain that the store does not know. In file mode
+    the disk decides, and a folder without a file counts only where no other has one. Then the registry's own label
+    wins, then the folder with the most entries. Where that folder is one side of a split, the split's canonical
+    spelling stands, as for every other write (`vault.respell_new_path`).
+    """
+    def of_the_domain(names: Iterable[str]) -> list[str]:
+        return [name for name in names if _names_domain(name, canonical, path_label, aliases)]
+
+    prefix = parent.relative_to(root).as_posix()
+    entries = _stored_folders(root, prefix, of_the_domain)
+    if not entries:
+        on_disk = of_the_domain(_disk_folders(parent))
+        if len(on_disk) < 2:
+            return on_disk[0] if on_disk else None
+        filled = [name for name in on_disk if _holds_a_file(parent / name)] or on_disk
+        entries = {name: len(vault._listed(parent / name)) for name in filled}  # noqa: SLF001
+    chosen = min(entries, key=lambda name: (name != path_label, -entries[name], name))
+    return vault.respell_new_path(root, f"{prefix}/{chosen}", leaf_is_folder=True).rpartition("/")[2]
+
+
+def _names_domain(name: str, canonical: str, path_label: str, aliases: tuple[str, ...]) -> bool:
+    return not folder_marks(name).isdisjoint(domain_marks(canonical, path_label, aliases))
+
+
+def folder_marks(name: str) -> set[tuple[str, str]]:
+    """What a folder's name says of its domain. The folder is the one of a domain that has any of these marks."""
+    marks = {("label", _fold(name))}
+    with contextlib.suppress(source_taxonomy.TaxonomyError):
+        marks.add(("key", source_taxonomy.normalize(name, axis="domain path")))
+    return marks
+
+
+def domain_marks(canonical: str, path_label: str, aliases: tuple[str, ...]) -> set[tuple[str, str]]:
+    return {("label", _fold(path_label)), *(("key", key) for key in (canonical, *aliases))}
+
+
+def _stored_folders(root: Path, prefix: str, chosen: Callable[[Iterable[str]], list[str]]) -> dict[str, int]:
+    """The chosen folders below `prefix` that hold a stored file, with their entries; empty outside store mode."""
+    from .vault_store import mode, ownership, read
+
+    if not (ownership.owns_folder(prefix) and mode.store_mode_for_reads(root)):
+        return {}
+    with read.snapshot(root) as view:
+        # A Sources kind folder can hold thousands of pages; a page is no folder, so its name needs no check.
+        pages = {child.name for child in view.children(prefix) if not child.is_dir}
+        folders = chosen(vault.stored_names(view, prefix) - pages)
+        held = {name: len(vault.stored_names(view, f"{prefix}/{name}")) for name in folders}
+        return {name: count for name, count in held.items() if count}  # a file has no entries
+
+
+def _disk_folders(parent: Path) -> list[str]:
     if not parent.exists():
-        return None
-    equivalents: list[str] = []
+        return []
     # A Sources kind folder can hold thousands of captures beside its domain
     # folders; directory entries answer `is_dir` without a stat per file.
-    with os.scandir(parent) as entries:
-        for child in entries:
-            if not child.is_dir():
-                continue
-            try:
-                normalized = source_taxonomy.normalize(child.name, axis="domain path")
-            except source_taxonomy.TaxonomyError:
-                normalized = ""
-            if (
-                normalized == canonical
-                or normalized in aliases
-                or _fold(child.name) == _fold(path_label)
-            ):
-                equivalents.append(child.name)
-    if len(equivalents) > 1:
-        raise VocabularyResolutionError(
-            "AMBIGUOUS_DOMAIN_DESTINATION", "multiple equivalent domain folders exist; reconcile them first"
-        )
-    return equivalents[0] if equivalents else None
+    with os.scandir(parent) as found:
+        return [child.name for child in found if child.is_dir()]
+
+
+def _holds_a_file(folder: Path) -> bool:
+    return any(files for _directory, _folders, files in os.walk(folder))
 
 
 def _match_kind(requested: str, resolution: source_taxonomy.Resolution) -> str:

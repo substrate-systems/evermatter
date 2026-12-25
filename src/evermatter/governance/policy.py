@@ -657,6 +657,8 @@ def mirror_authoring_workspace(
         publications = reserved_paths._reachable_owner_publications(
             root, "governance-tree"
         )
+        for relative, *_effect in effects:
+            reserved_paths._note_owner_folders(root, "governance-tree", Path(base, relative))
         with acquired.require() as filesystem:
             root_result = filesystem.parent(
                 base,
@@ -718,25 +720,21 @@ def mirror_authoring_workspace(
                                 return _workspace_mirror_failure(flushed.error)
                             publications.pop(f"{base}/{relative}", None)
                         else:
-                            published = held_fs.publish_bytes(
-                                filesystem,
-                                parent,
-                                path.name,
-                                target_bytes,
-                                expected_identity=(
-                                    None
-                                    if current_identity is None
-                                    else current_identity.identity
+                            replaced = None if current_identity is None else current_identity.identity
+                            published = unregistered.attempt(
+                                functools.partial(
+                                    held_fs.publish_bytes,
+                                    filesystem,
+                                    parent,
+                                    path.name,
+                                    target_bytes,
+                                    expected_identity=replaced,
+                                    expected_sha256=None if current_identity is None else current_identity.sha256,
                                 ),
-                                expected_sha256=(
-                                    None
-                                    if current_identity is None
-                                    else current_identity.sha256
-                                ),
+                                functools.partial(reserved_paths._name_holds, filesystem, parent, path.name, replaced),
                             )
                             if not published.ok:
                                 return _workspace_mirror_failure(published.error)
-                            unregistered.done = True
                             flushed = filesystem.flush_directory(parent)
                             if not flushed.ok:
                                 return _workspace_mirror_failure(flushed.error)

@@ -502,6 +502,19 @@ class StoreSnapshot:
             (name, f"$.{name}", value),
         ))
 
+    def pages_with_text(self, field: str, part: str, *, beside: str) -> list[tuple[str, str]]:
+        """Path and value of each page whose text in the frontmatter ``field`` holds ``part``, by path, from the metadata index.
+
+        Only pages that have the field ``beside`` as well.
+        """
+        name, other = (json.dumps(key, ensure_ascii=False) for key in (field, beside))
+        return self.connection.execute(
+            f"SELECT path, json_extract(frontmatter_json, ?) FROM {self._trusted('store_pages_meta')} "
+            "WHERE instr(frontmatter_json, ?) AND instr(json_extract(frontmatter_json, ?), ?) "
+            "AND json_extract(frontmatter_json, ?) IS NOT NULL ORDER BY path",
+            (f"$.{name}", part, f"$.{name}", part, f"$.{other}"),
+        ).fetchall()
+
     def projection_paths(self) -> Iterator[tuple[str | None, str | None]]:
         """Each queued page name and vacated disk name, either of which can be absent."""
         after = ""
@@ -1290,6 +1303,36 @@ def _triple(conn: Connection, statement: str, revision: int) -> tuple[int, int, 
 
 def _stamped_triple(count: int, revision: int, rows: str | None) -> tuple[int, int, str]:
     return (count, revision, f"store:{revision}:{rows}:parser:{semantic_index.PARSER_VERSION}")
+
+
+def recorded_revision(key: str) -> int | None:
+    """The store revision that a recorded freshness key names (`_stamped_triple`). None for a key of a vault in files."""
+    revision = key.partition("'store:")[2].partition(":")[0]
+    return int(revision) if revision.isdecimal() else None
+
+
+#: One entry of the store's change log as a text. The read engine makes the same one (`recall/trail.rs`).
+_LOG_ENTRY = "seq || ' ' || at || ' ' || operation || ' ' || COALESCE(sha256, '') || ' ' || COALESCE(path, '')"
+
+
+def log_entry_at(vault_root: Path, key: str | None) -> str:
+    """The newest entry of the change log at the revision that a freshness key names; "" for a vault in files.
+
+    A revision is a count. A store that was put back from a copy counts on from that copy, so one number can name two
+    states. The entry tells them apart: a build records it beside its key, and a store that went another way has
+    another entry there.
+    """
+    revision = recorded_revision(key or "")
+    if revision is None:
+        return ""
+    try:
+        with snapshot(vault_root) as view:
+            row = view.connection.execute(
+                f"SELECT {_LOG_ENTRY} FROM store_audit WHERE revision <= ? ORDER BY seq DESC LIMIT 1", (revision,)
+            ).fetchone()
+    except (connection.CollectionStoreError, sqlite3.Error):
+        return ""  # the rows are served to a reader that compares pages, and to none that trusts the log alone
+    return row[0] if row is not None else ""
 
 
 #: The page rows of each scope, counted through the scope's own index (``pages_kb``,

@@ -64,6 +64,10 @@ task-control silence still apply. Working-set transport failure
 requests the same native activation. Explicit `--client`, `--hook-home` and
 `--activation-mode` arguments override ambient inference for installed profiles.
 
+Two `SessionStart` entries run this script in native activation. `--session-start` fetches that session context
+once, with a longer budget. `--session-profile` asks `/api/session_profile` for the whole profile of the session's
+product and prints it on its own, so neither a late packet nor the client's text cap can cost the agent the profile.
+
 Hybrid, not keyword: keyword mode is an all-tokens-present gate over the raw
 whitespace-split query, so a real prompt — a pasted ticket, a sentence with a
 colon or a comma, a harness notification — never passes it, and the stub block
@@ -139,10 +143,13 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterable, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, NamedTuple
+
+if os.name == "nt":  # program lookup leaves out the working directory
+    os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
 
 REMINDER = (
     "[Evermatter retrieval check] If this prompt may touch prior knowledge and recent context "
@@ -232,6 +239,10 @@ MCP_ACTIVATION_RULE = " ".join(
         _MCP_REPO_TASK + _MCP_CAPTURE,
     )
 )
+# Where that rule stands before every model call, a hook adds only the level, once it is known and when it changes.
+LEVEL_LINE = (
+    "[Evermatter activation] The user's level is {level}. Follow it as you would the level that read_instructions returns."
+)
 _STUB_MODE = "stub"
 _OFF_MODE = "off"
 #: Session context is standing material for the whole conversation. Its header must not claim this turn was
@@ -258,8 +269,9 @@ _WORKING_SET_MAX_CHARS = 6000
 HOOK_CONTEXT_MAX_CHARS = 10_000
 # Room kept for the lines `main` appends after the prompt's context (the deferred capture reminder, the stale-hooks line).
 _HOOK_CONTEXT_EXTRAS_CHARS = 800
-# The order in which session-context parts give way to the client's cap, after the skills (`_format_session_context`).
-_SHED_ORDER = ("agenda", "stance", "map", "upkeep", "registers", "profiles")  # nosemgrep: ep-word-set -- the hook's own render parts, a closed set of `_format_session_context`.
+# The order in which session-context parts give way to the client's cap, after the skills' descriptions
+# (`_format_session_context`). "skills" is what stays of them then: their names.
+_SHED_ORDER = ("agenda", "stance", "map", "upkeep", "skills", "registers", "profiles")  # nosemgrep: ep-word-set -- the hook's own render parts, a closed set of `_format_session_context`.
 _CONTEXT_CUT_LINE = "- more session context was left out to fit this context; recall_context serves it all."
 # The server sends at most 700 characters of new vocabulary; the rendered block never exceeds this.
 _VOCABULARY_DELTA_MAX_CHARS = 900
@@ -390,6 +402,11 @@ ACTIVATION_DOOR_BUDGET_SECONDS = 6.0
 SESSION_START_BUDGET_SECONDS = ACTIVATION_DOOR_BUDGET_SECONDS + 1.0
 # No back-off: the service's door bounds its answer near its own budget, so this budget caps a slow service, and a
 # shorter budget after a timeout would miss nearly every later fetch and keep the delivery off.
+
+#: What `--session-profile` prints when the service serves no profile. Neither line gives a reason: the service does not
+#: say whether something is hidden from this caller, and the hook must not guess.
+_NO_PROFILE_LINE = "- profiles: No profile was found for this folder's work."
+_UNREAD_PROFILE_LINE = "- profiles: The profile for this folder's work could not be read."
 
 # Local mirror of extract.py::_env_flag's truthy-parse convention. This script
 # deliberately never imports evermatter (see module docstring), so the helper is
@@ -1199,6 +1216,21 @@ def _log(prompt: str, lane: str = "off", hits: int = 0, session: str = "", *, ev
         row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {event} | lane={lane} hits={max(0, int(hits))}{outcome}\n"
         _state_core().write_nudge_file(logp, row.encode("utf-8"), append=True)
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
+        pass
+
+
+def _log_session_profile(outcome: str, counts: dict, ready_ms: int | None) -> None:
+    """One `session profile` row: how the entry ended and what it showed of the first product. Metadata only, as `_log`.
+
+    A count that was not read is `null`, never 0: a reader of the log must not take an unread profile for an empty one.
+    """
+    try:
+        fields = {**{name: counts.get(name) for name in ("shown", "live", "unreadable")}, "ready_ms": ready_ms}  # nosemgrep: ep-word-set -- the row's closed count fields.
+        # A malformed count reads as unread: it must not cost the row.
+        written = " ".join(f"{name}={value if type(value) is int else 'null'}" for name, value in fields.items())
+        row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} session profile | outcome={outcome} {written}\n"
+        _state_core().write_nudge_file(_hook_home() / "evermatter-retrieve-nudge.log", row.encode("utf-8"), append=True)
+    except Exception:  # noqa: BLE001 - hook must never break a session start
         pass
 
 
@@ -2631,6 +2663,61 @@ def _session_timeouts_path(session_id: str) -> Path | None:
         return None
 
 
+def _printed_profiles_path(session_id: str) -> Path:
+    """Where `--session-profile` records the domains it printed, for the `--session-start` entry of the same start.
+
+    A record is read only by its time, so an old one does no harm. The checkpoint hook removes it when
+    the client reports the end of the session, which Codex does not.
+    """
+    return activation_token_path(_hook_home(), _hook_client(), session_id).with_suffix(".printed-profiles")
+
+
+def _record_printed_profiles(session_id: str, domains: list[str]) -> None:
+    if session_id and domains:
+        _write_activation_value(
+            _printed_profiles_path(session_id), json.dumps({"at": time.time(), "domains": domains}),
+        )
+
+
+def _printed_profiles(session_id: str, since: float) -> frozenset[str]:
+    """The domains whose profile the other entry printed after `since`; empty when that cannot be told."""
+    try:
+        record = json.loads(_read_activation_value(_printed_profiles_path(session_id)))
+        # A time ahead of the clock says nothing about this start: the clock was set back since.
+        if since <= float(record["at"]) <= time.time():
+            return frozenset(str(domain) for domain in record["domains"])
+    except Exception:  # noqa: BLE001 - an unreadable record only shows the profile twice
+        pass
+    return frozenset()
+
+
+def _without_profiles(block: object, domains: frozenset[str]) -> object:
+    """The packet's profiles block without `domains`, and without the definitions that only their lines used."""
+    if not domains or not isinstance(block, dict):
+        return block
+    kept = {
+        name: [entry for entry in block.get(name) or () if not isinstance(entry, dict) or entry.get("domain") not in domains]
+        for name in ("profiles", "omitted")
+    }
+    lines = [
+        line for entry in kept["profiles"] if isinstance(entry, dict)
+        for line in entry.get("lines") or () if isinstance(line, dict)
+    ]
+    used = {str(key) for line in lines for key in line.get("categories") or ()}
+    refs = {str(line.get("ref") or "") for line in lines}
+    definitions = []
+    for item in block.get("category_definitions") or ():
+        if not isinstance(item, dict) or str(item.get("category")) not in used:
+            continue
+        if item.get("refs"):
+            item = {**item, "refs": [ref for ref in item["refs"] if ref in refs]}
+            if not item["refs"]:
+                continue
+        definitions.append(item)
+    dropped = block.get("definitions_omitted") if used else 0
+    return {**block, **kept, "category_definitions": definitions, "definitions_omitted": dropped}
+
+
 def _read_session_timeouts(path: Path | None) -> tuple[int, float]:
     """The run of session-context timeouts as (count, epoch second of the last), or (0, 0.0) with none recorded."""
     if path is None:
@@ -3758,6 +3845,17 @@ def _views_and_units_text(entry: dict) -> str:
     return text
 
 
+def _rows_heading(entry: dict, shown: int) -> str:
+    """What the shown rows have in common. Rows that hold words of the message come before the newest ones."""
+    matched = entry.get("matched") if isinstance(entry.get("matched"), dict) else {}
+    first = matched.get("rows")
+    if type(first) is not int or first < 1:
+        return "Rows, newest first"
+    if shown <= first:
+        return "Rows that hold words of this message"
+    return f"Rows, first {first} that {'holds' if first == 1 else 'hold'} words of this message, then the newest"
+
+
 def _records_lines(block: object) -> tuple[list[str], int]:
     """The packet's current rows, one whole line per collection, and the collections no line names.
 
@@ -3777,9 +3875,12 @@ def _records_lines(block: object) -> tuple[list[str], int]:
         rows = [row for row in entry.get("rows") or () if isinstance(row, dict)]
         text = str(entry.get("summary") or "")
         if rows:
-            text += " Rows, newest first: " + " | ".join(_record_row_text(row) for row in rows) + "."
+            text += f" {_rows_heading(entry, len(rows))}: " + " | ".join(_record_row_text(row) for row in rows) + "."
         left = entry.get("left_out") if isinstance(entry.get("left_out"), dict) else {}
-        if left:
+        if entry.get("reached_by") == "words":
+            # Nobody counted this list: its summary says how many rows hold the words, and that any others were not read.
+            text += f" Not shown here: {left['fields']} fields." if left.get("fields") else ""
+        elif left:
             text += f" Not shown here: {left.get('rows', 0)} rows, {left.get('fields', 0)} fields."
         text += _views_and_units_text(entry)
         state = str(entry.get("state") or "")
@@ -4065,6 +4166,33 @@ def _skill_names_line(block: dict) -> str:
     return f"- {advice} {text}"
 
 
+#: The most that the skills' names take from a session context that is over the client's limit.
+_SKILLS_NAMES_FLOOR = 600
+
+
+def _skill_names_only(block: object) -> str:
+    """The skills of a listing by name alone, for a context with no room for their lines; `""` when it lists none.
+
+    Collections stay out: there are many, and recall finds one by its subject.
+    """
+    if not isinstance(block, dict) or block.get("state") not in ("ready", "behind"):
+        return ""
+    named = block.get("names")
+    listed = [item.get("name") for item in block.get("items") or () if isinstance(item, dict) and item.get("kind") != "collection"]
+    names = [" ".join(str(name).split()) for name in (*listed, *((named.get("skill") or ()) if isinstance(named, dict) else ())) if name]
+    kept, used = [], 0
+    for name in names:
+        used += _client_size(name) + 2
+        if used > _SKILLS_NAMES_FLOOR:
+            break
+        kept.append(name)
+    if not kept:
+        return ""
+    rest = f"; and {len(names) - len(kept)} more" if len(kept) < len(names) else ""
+    advice = " ".join(str(block.get("advice") or "").split()) or _SKILLS_FALLBACK_ADVICE
+    return f"{_SKILLS_FRAME}{advice}\n- skills, by name: {'; '.join(kept)}{rest}. A name works in place of a ref."
+
+
 def _format_skills_block(block: object) -> str:
     """The skills and collections the service lists, whole lines under one framing line, then the turn's unlisted items.
 
@@ -4109,21 +4237,36 @@ def _whole_lines(lines: list[str], max_chars: int) -> list[str]:
     return kept
 
 
-def _format_domain_profiles_block(block: object) -> str:
+def _profile_gap_line(entry: dict) -> str:
+    """How many lines of a profile the recall packet left out, with the pages that hold them; `""` when none is missing."""
+    missing = entry.get("omitted")
+    if type(missing) is not int or missing <= 0:
+        return ""
+    shown = [line for line in entry.get("lines") or () if isinstance(line, dict)]
+    pages = dict.fromkeys(str(line.get("ref") or "").partition("#")[0] for line in shown)
+    label = str(entry.get("label") or entry.get("domain") or "")
+    text = f"{len(shown)} of {len(shown) + missing} lines are shown here; read_page has the other {missing}"
+    return " ".join([_packet_line(f"profile {label}", text, ""), *(f"[{page}]" for page in pages if page)])
+
+
+def _format_domain_profiles_block(block: object, *, count_gaps: bool = False) -> str:
     """The profiles the service sends this turn, whole lines under the block's own framing, then those it left out.
 
     The framing is the block's `about`, as the positions block's is; an older service sends none, and the label
     stands bare. A profile the caller holds (`unchanged`) renders nothing. A profile that did not fit is named with its read
     route so the agent can pull it on demand. The block has its own bound beside the working set's, so it takes
-    nothing from the map's room.
+    nothing from the map's room. `count_gaps` leads each profile that lost lines with how many are missing and where
+    they are: the session start asks for it, because nothing else there says that a profile is not whole.
     """
     if not isinstance(block, dict) or block.get("state") != "ready":
         return ""
-    lines, left_out = [], []
+    lines, left_out, gaps = [], [], []
     for entry in block.get("profiles") or ():
         if not isinstance(entry, dict) or entry.get("state") != "ready":
             continue
         label = str(entry.get("label") or entry.get("domain") or "")
+        if count_gaps and (gap := _profile_gap_line(entry)):
+            gaps.append(gap)
         for item in entry.get("lines") or ():
             lines.append(item_line(label, item))
     pieces = [
@@ -4147,7 +4290,7 @@ def _format_domain_profiles_block(block: object) -> str:
         if isinstance(entry, dict) and entry.get("ref"):
             label = str(entry.get("label") or entry.get("domain") or "")
             left_out.append(_packet_line(f"profile {label}", "not shown; read it with read_page", str(entry["ref"])))
-    body = [*_whole_lines(lines, _PROFILES_MAX_CHARS), *_whole_lines(left_out, _PROFILES_MAX_CHARS)]
+    body = [*gaps, *_whole_lines(lines, _PROFILES_MAX_CHARS), *_whole_lines(left_out, _PROFILES_MAX_CHARS)]
     about = " ".join(str(block.get("about") or "").split())
     return "\n".join([f"- profiles: {about}" if about else "- profiles:", *body]) if body else ""
 
@@ -4466,6 +4609,7 @@ def _map_is_held(block: dict, last_generation: str) -> bool:
 
 def _format_session_context(
     packet: dict, max_chars: int, last_generation: str, last_stance: str = "", *, client_max_chars: int | None = None,
+    count_profile_gaps: bool = False,
 ) -> tuple[str, bool, bool, bool]:
     """The blocks of an empty-turn packet that the caller does not already hold, under the session-context header.
 
@@ -4492,12 +4636,13 @@ def _format_session_context(
     stance_text, stance_complete = ("", True) if _stance_is_held(stance, last_stance) else _format_stance_block(stance, last_stance)
     held = _map_is_held(block, last_generation)
     map_text, complete = ("", True) if held else _format_map_block(block, room - 1, last_generation, turn_activated=False)
-    profiles_text = _format_domain_profiles_block(packet.get("domain_profiles"))
+    profiles_text = _format_domain_profiles_block(packet.get("domain_profiles"), count_gaps=count_profile_gaps)
     registers_text = _format_domain_registers_block(packet.get("domain_registers"))
     # The goals lead and the skills close: the client shows only a short preview of a context over its limit, so
     # what the agent must see comes first. Over the limit the parts give way in a fixed order (`_SHED_ORDER`): the
-    # skills, the longest and the one recall also lists; the agenda, which renders again each turn; the stance; the
-    # map, down to its floor, which still counts as seen; the upkeep; and last the registers and the goals. Each step
+    # skills' descriptions, the longest part; the agenda, which renders again each turn; the stance; the map, down
+    # to its floor, which still counts as seen; the upkeep; the skills' names, without which an agent cannot know
+    # that a skill exists; and last the registers and the goals. Each step
     # re-measures every part still shown, and a context that lost any part closes with one line.
     parts = {
         "profiles": profiles_text, "registers": registers_text, "stance": stance_text, "agenda": agenda_text,
@@ -4511,7 +4656,7 @@ def _format_session_context(
             return sum(_client_size(text) + 1 for name, text in (("", _SESSION_CONTEXT_HEADER), *parts.items()) if text and name != without)
 
         if shown() > client_max_chars:
-            parts["skills"] = ""
+            parts["skills"] = _skill_names_only(packet.get("skills"))
             for name in _SHED_ORDER:
                 if shown() <= budget:
                     break
@@ -4524,7 +4669,12 @@ def _format_session_context(
                     parts[name] = _without_lone_move(parts[name])
                 if name == "stance" and parts["stance"] != whole["stance"]:
                     stance_complete = False
-            parts["skills"] = _fit_lines(whole["skills"], budget - shown() - 1)
+            if parts["skills"]:
+                # The descriptions come back as far as they fit, below the names.
+                items = "\n".join(_skill_lines(packet["skills"].get("items")))
+                parts["skills"] = "\n".join(filter(None, (parts["skills"], _fit_lines(items, budget - shown() - 1))))
+            else:
+                parts["skills"] = _fit_lines(whole["skills"], budget - shown() - 1)
     body = [text for text in parts.values() if text]  # `parts` is built in render order
     if parts != whole:
         body.append(_CONTEXT_CUT_LINE)
@@ -5834,7 +5984,7 @@ def _bounded_session_fetch(
     return gathered
 
 
-def _refresh_saved_cadence(session_id: str, data: dict) -> None:
+def _refresh_saved_cadence(session_id: str, data: dict, *, always: bool = False) -> None:
     """Under `off`, still ask the service for the saved level, so a person who turns involvement back up is heard.
 
     Only when `off` came from a stored saved level (no operator environment says it) and the hook runs native
@@ -5842,13 +5992,17 @@ def _refresh_saved_cadence(session_id: str, data: dict) -> None:
     the agent never saw: the packet is read for its `hook_cadence` and discarded. At most once per
     `_OFF_REFRESH_SECONDS` for the hook home, and it shares the session fetch's own backoff, so an unreachable
     service costs no more than it does at any other level. Never raises.
+
+    `always` asks at any other level too, and with no stored level: Antigravity's prompts bring no other request.
     """
     try:
-        if _canonical_level(os.environ.get("EVERMATTER_PROMINENCE")) or _stored_cadence() is None:
+        stored = _stored_cadence()
+        if _canonical_level(os.environ.get("EVERMATTER_PROMINENCE")) or (stored is None and not always):
             return
         # Under Off only, even a failed attempt starts the next quiet window.
         # A file time in the future (a clock set back) ends the window, or off would never ask again until then.
-        if 0 <= time.time() - _state_core().hook_cadence_path(_hook_home()).stat().st_mtime < _OFF_REFRESH_SECONDS:
+        path = _state_core().hook_cadence_path(_hook_home())
+        if stored and stored["level"] == "off" and 0 <= time.time() - path.stat().st_mtime < _OFF_REFRESH_SECONDS:
             return
         if not _prompt(data).strip() or _is_task_control_event(data) or _inject_mode() != _MCP_MODE:
             return
@@ -5907,7 +6061,7 @@ def _fetch_context(
     `kind` names a session fetch for the service (`hook_cadence_carrier.FETCHES`). Its end says whether the agent has
     the context: this call rendered it, or the session holds it already.
     """
-    started = time.monotonic()
+    started, started_at = time.monotonic(), time.time()
     policy_text, has_context = "", False
     told = _SessionFetch(kind if start_budget is None else "start")
     try:
@@ -5982,11 +6136,17 @@ def _fetch_context(
             if session_only:
                 # The whole hook context stays within the client's cap: the policy text, this block, the vocabulary
                 # delta appended below, and on a prompt the activation text and the lines `main` appends.
+                if start_budget is not None:
+                    # Read last, so that a profile the other entry printed while this fetch ran is not shown twice.
+                    packet["domain_profiles"] = _without_profiles(
+                        packet.get("domain_profiles"), _printed_profiles(session_id, started_at),
+                    )
                 tail = 0 if start_budget is not None else _client_size(_mcp_activation_context()) + 2 + _HOOK_CONTEXT_EXTRAS_CHARS
                 block, complete, stance_complete, map_shown = _format_session_context(
                     packet, render_cap, last_generation, last_stance,
                     client_max_chars=HOOK_CONTEXT_MAX_CHARS - tail
                     - sum(_client_size(text) + 1 for text in (policy_text, delta_text) if text),
+                    count_profile_gaps=start_budget is not None,
                 )
             else:
                 block, complete, stance_complete, map_shown = _format_map_with_slice(
@@ -6056,7 +6216,8 @@ def _fetch_context(
 
 def main(argv: list[str] | None = None) -> int:
     global _account_level
-    deadline = time.monotonic() + INJECT_BUDGET_SECONDS  # the hook's own budget, under its registered timeout
+    started = time.monotonic()
+    deadline = started + INJECT_BUDGET_SECONDS  # the hook's own budget, under its registered timeout
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--client", choices=_CLIENTS)
     home = parser.add_mutually_exclusive_group()
@@ -6068,6 +6229,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--session-id")
     parser.add_argument("--actor-id")
     parser.add_argument("--session-start", action="store_true")
+    parser.add_argument("--session-profile", action="store_true")
     parser.add_argument("--repository-switch", action="store_true")
     parser.add_argument(
         "--refresh-event",
@@ -6161,6 +6323,11 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
         return 0
 
+    if args.session_profile:
+        # Its own entry too, so the profile has the client's whole text cap and waits for no other block.
+        _print_session_profile(data if isinstance(data, dict) else {}, started)
+        return 0
+
     if args.repository_switch:
         context = _repository_switch_context(data) if isinstance(data, dict) else ""
         if context:
@@ -6216,6 +6383,155 @@ def _session_start_context(data: dict) -> str:
         # First, as on a prompt: the agent reads its authority before its context.
         context = f"{fetched.policy_text}\n{context}" if context else fetched.policy_text
     return context
+
+
+def _fetch_session_profile(data: dict, deadline: float, held: dict) -> tuple[int, dict | None, float]:
+    """The profile request, from credential discovery to the answer: `(status, reply, when it was held)`.
+
+    One POST to the first credentialed lane, as the session fetch makes. It writes nothing. `held["lane"]` is set once
+    a lane exists, so that a caller that stops waiting knows whether a service was asked.
+    """
+    lane = next(iter(_credentialed_lanes()), None)
+    if lane is None:
+        return 0, None, time.monotonic()
+    held["lane"] = True
+    cwd, transcript_path = str(data.get("cwd") or ""), str(data.get("transcript_path") or data.get("transcriptPath") or "")
+    touched = _touched_repository_keys(cwd, _transcript_directories(transcript_path)) if transcript_path else ()
+    named = attribution("", cwd, touched)
+    # Only what names the session's work: the route refuses the client and the session.
+    body = {name: named[name] for name in ("repositories", "repository", "workspace") if name in named}  # nosemgrep: ep-word-set, ep-word-search -- the route's closed request fields.
+    origin = lane.origin
+    if not origin:
+        port = _rest_port()
+        if port is None:
+            return 0, None, time.monotonic()
+        origin = f"http://{_rest_host()}:{port}"
+    status, raw = lane.post(
+        f"{origin}/api/session_profile", json.dumps(body).encode("utf-8"), max(0.001, deadline - time.monotonic()),
+    )
+    payload = json.loads(raw.decode("utf-8")) if status == 200 else {}
+    reply = payload.get("data") if isinstance(payload, dict) and payload.get("success") is True else None
+    return status, reply if isinstance(reply, dict) else None, time.monotonic()
+
+
+def _print_session_profile(data: dict, started: float, deliver: Callable[[str], bool] | None = None) -> None:
+    """The `--session-profile` entry: print the whole profile of the session's product as soon as it is held.
+
+    It runs beside the `--session-start` entry and waits for nothing of it. It stores no continuity token and touches
+    no back-off record: only the printed domains, after the print, so that the other entry leaves them out. Each run
+    that had a lane leaves one log row, also when it printed nothing. Never raises. `deliver` takes the text of a client
+    that reads another reply, and says whether it reached the client.
+    """
+    try:
+        if os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE") or _inject_mode() != _MCP_MODE:
+            return
+        if _PROMINENCE_PRESETS.get(_prominence()) is None:  # prominence=off: explicit invocation only
+            return
+        deadline = started + SESSION_START_BUDGET_SECONDS
+        held: dict = {}
+
+        def ask() -> tuple[str, int, dict | None, float]:
+            try:
+                return ("answered", *_fetch_session_profile(data, deadline, held))
+            except Exception as error:  # noqa: BLE001 - the row names it
+                late = isinstance(getattr(error, "reason", error), TimeoutError)
+                return "timeout" if late else "failed", 0, None, 0.0
+
+        fetched = _bounded(ask, deadline - time.monotonic())
+        if not held.get("lane"):
+            return
+        ended, status, reply, answered = fetched if fetched is not None else ("timeout", 0, None, 0.0)
+        ready_ms = round((answered - started) * 1000) if ended == "answered" and status else None
+        text, outcome, counts, domains = "", ended, {}, []
+        if ended == "answered":
+            outcome = "no_path" if status == 404 else "failed"
+            if reply is not None:
+                if reply.get("state") == "off":
+                    return
+                try:
+                    text, outcome, counts, domains = _format_session_profile(reply, HOOK_CONTEXT_MAX_CHARS)
+                except Exception:  # noqa: BLE001 - a malformed reply prints nothing
+                    pass
+        if text and not (deliver(text) if deliver else _print_context("SessionStart", text)):
+            text, outcome, counts = "", "failed", {**counts, "shown": 0}
+        if text:
+            _record_printed_profiles(str(data.get("session_id") or data.get("sessionId") or ""), domains)
+        _log_session_profile(outcome, counts, ready_ms)
+    except Exception:  # noqa: BLE001 - hook must never break a session start
+        pass
+
+
+def _print_context(event: str, text: str) -> bool:
+    """Print `text` as the event's context and flush it; False when the client no longer reads."""
+    try:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}), flush=True)
+        return True
+    except (OSError, ValueError):
+        sys.stdout = None  # the interpreter would flush the broken pipe again at exit and end with an error code
+        return False
+
+
+def _session_profile_pages(entry: dict, text: str) -> str:
+    """The one line of a profile that names its pages."""
+    label = str(entry.get("label") or entry.get("domain") or "")
+    pages = [f"[{' '.join(str(page).split())}]" for page in entry.get("pages") or () if page]
+    return " ".join([_packet_line(f"profile {label}", text, ""), *pages])
+
+
+def _format_session_profile(reply: dict, max_chars: int) -> tuple[str, str, dict, list[str]]:
+    """The session profile as the agent reads it: `(text, outcome, the first product's counts, printed domains)`.
+
+    No line carries a reference; one line per profile names its pages and counts what is missing. Over the client's
+    cap the definitions go first, then a further profile is only named, last one first, and at last the first
+    profile loses its closing lines, which that line then counts.
+    """
+    state = reply.get("state")
+    if state == "none":
+        return _NO_PROFILE_LINE, "none", {}, []
+    if state == "unavailable":
+        return _UNREAD_PROFILE_LINE, "unavailable", {}, []
+    if state != "ready" or not reply.get("profiles"):
+        raise ValueError("not a session profile")
+    entries = [dict(entry) for entry in reply["profiles"]]
+    printed = [
+        [item_line(str(entry.get("label") or entry["domain"]), {**line, "ref": ""}) for line in entry["lines"]]
+        for entry in entries
+    ]
+    pieces = [definition_text({**item, "refs": ()}) for item in reply.get("category_definitions") or ()]
+    about = " ".join(str(reply.get("about") or "").split())
+
+    def closing(entry: dict, shown: int) -> str:
+        if entry["live"] is None or (entry["live"] and not shown):
+            return _session_profile_pages(entry, "no line is shown; read it with read_page")
+        broken = entry.get("unreadable") or 0
+        if shown == entry["live"] and not broken:
+            return _session_profile_pages(entry, "its page is")
+        parts = [f"{shown} of {entry['live']} lines are shown"]
+        if broken:
+            parts.append(f"{broken} could not be read in full")
+        return _session_profile_pages(entry, ", ".join(parts) + "; read the page with read_page")
+
+    def render() -> str:
+        lines = [f"- profiles: {about}" if about else "- profiles:"]
+        for entry, shown in zip(entries, printed, strict=True):
+            lines += [*shown, closing(entry, len(shown))]
+        if pieces:
+            lines.append(DEFINITIONS_FRAME + DEFINITIONS_SEPARATOR.join(pieces))
+        return "\n".join(lines)
+
+    if _client_size(render()) > max_chars:
+        pieces = []
+    for shown in reversed(printed[1:]):
+        if _client_size(render()) <= max_chars:
+            break
+        shown.clear()
+    while printed[0] and _client_size(render()) > max_chars:
+        printed[0].pop()
+    first = entries[0]
+    counts = {"shown": len(printed[0]), "live": first["live"], "unreadable": first["unreadable"]}
+    whole = counts["shown"] == counts["live"] and not counts["unreadable"]
+    domains = [str(entry["domain"]) for entry, shown in zip(entries, printed, strict=True) if shown]
+    return _fit_lines(render(), max_chars + 1), "complete" if whole else "cut", counts, domains
 
 
 def _is_typed_prompt(data: dict) -> bool:

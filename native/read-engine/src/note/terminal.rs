@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use super::page::{fingerprint, kind, reference, Side};
+use super::page::{categories, fingerprint, kind, reference, Side};
 use super::relations::Relations;
 use super::review::Standing;
 use super::rules::{Finding, Known, Rules};
@@ -125,14 +125,14 @@ impl Note<'_> {
 
     /// The first part of `ContractResult.as_dict`, for a note whose findings are all warnings.
     pub fn contract(&self, operation: &'static str, findings: J, warnings: J) -> Result<Vec<Field>, Refusal> {
-        let (mut kinds, mut categories) = (BTreeMap::new(), BTreeMap::new());
+        let (mut kinds, mut named) = (BTreeMap::new(), BTreeMap::new());
         for unit in self.units {
             *kinds.entry(self.kind(unit)?).or_insert(0) += 1;
-            for (_, key) in &unit.categories {
-                *categories.entry(self.category(key)?.0).or_insert(0) += 1;
+            for category in categories(unit, self.inputs, self.rules)? {
+                *named.entry(category).or_insert(0) += 1;
             }
         }
-        require(kinds.len() <= MAX_COUNTS && categories.len() <= MAX_COUNTS, PageUnported)?;
+        require(kinds.len() <= MAX_COUNTS && named.len() <= MAX_COUNTS, PageUnported)?;
         let counts = |counts: BTreeMap<&str, i64>| {
             J::Obj(counts.into_iter().map(|(name, count)| (name.to_owned(), J::Int(count))).collect())
         };
@@ -149,7 +149,7 @@ impl Note<'_> {
             ("compact_unit_count", of(Form::Compact)),
             ("rich_unit_count", of(Form::Rich)),
             ("kind_counts", counts(kinds)),
-            ("category_counts", counts(categories)),
+            ("category_counts", counts(named)),
         ])
     }
 
@@ -161,7 +161,8 @@ impl Note<'_> {
         self.rules.category(key).ok_or_else(|| back(PageUnported))
     }
 
-    /// The spellings of categories that no registry holds, or that name another one, for the caller to see.
+    /// The spellings of categories that no registry holds, or that name another one, for the caller to see
+    /// (`semantic_contract._CATEGORY_FEEDBACK_STATUSES`).
     pub fn feedback(&self) -> Result<[Field; 2], Refusal> {
         let mut units: Vec<&Unit> = self.units.to_vec();
         units.sort_by_key(|unit| (unit.span.start, unit.form));
@@ -173,7 +174,7 @@ impl Note<'_> {
             }
             for (raw, key) in &unit.categories {
                 let (canonical, known) = self.category(key)?;
-                if known == Known::Core {
+                if matches!(known, Known::Core | Known::Extension) {
                     continue;
                 }
                 rows.push(J::obj([
@@ -245,10 +246,7 @@ impl Note<'_> {
     fn unit(&self, unit: &Unit, body: &str, own_ref: String) -> Result<J, Refusal> {
         let kind = self.kind(unit)?;
         let raw = unit.title.as_deref().unwrap_or(kind);
-        let mut resolved = Vec::new();
-        for (_, key) in &unit.categories {
-            resolved.push(self.category(key)?.0.to_owned());
-        }
+        let resolved: Vec<String> = categories(unit, self.inputs, self.rules)?.into_iter().map(str::to_owned).collect();
         let own = &unit.metadata;
         let [(raw_category, key), others @ ..] = unit.categories.as_slice() else { return Err(back(PageUnported)) };
         let mut entries = vec![

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import threading
 import time
+import uuid
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -20,7 +22,7 @@ from test_collection_store_view_paths import store as store
 from test_collection_store_view_paths import vault as governed  # noqa: F401 - a fixture
 from test_collection_store_writer import OTHER, manifest_path, manifest_text
 from test_context_catalogue import INSIGHTS, _built
-from test_topic_carrier_considerations import _world
+from test_topic_carrier_considerations import TAG, _world
 from test_topic_carrier_considerations import world as world
 from test_write_intake import (
     _command,
@@ -35,7 +37,7 @@ from test_write_intake import managers as managers
 from evermatter import mutation_lock, request_budget, vocabulary_delivery
 from evermatter import topic_carrier_considerations as tcc
 from evermatter.governance import egress
-from evermatter.governance.principal import library_scope, owner_principal
+from evermatter.governance.principal import library_scope, owner_principal, request_scope
 
 _WAIT_SECONDS = 30.0
 #: The limit that a save's guard must keep, in seconds.
@@ -177,6 +179,158 @@ def test_explicit_review_asks_the_guard_without_a_limit(world: Path, monkeypatch
     assert given == [None]
 
 
+# -- a stopped guard is not asked again for a while ----------------------------------------------
+
+
+class _Asked:
+    """A guard that the test answers, with the times it was asked and the times an offer was counted."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.clock = _Clock(monkeypatch)
+        self.answer = self.stop
+        self.asked = self.counted = 0
+        counts = tcc._cached_counts  # noqa: SLF001
+
+        def guard(*_arguments: object, checkpoint: Any = None, **_options: object) -> Any:
+            self.asked += 1
+            return self.answer(checkpoint)
+
+        def counting(*arguments: Any) -> Any:
+            self.counted += 1
+            return counts(*arguments)
+
+        _guard(monkeypatch, guard)
+        monkeypatch.setattr(tcc, "_cached_counts", counting)
+
+    def stop(self, checkpoint: Any) -> None:
+        """A guard that is still busy when its limit ends."""
+        self.clock.added += _LIMIT * 2
+        checkpoint()
+
+    def offer(self, vault: Path, **caller: Any) -> Any:
+        with request_scope(replace(owner_principal(surface="library"), **caller)):
+            return tcc.after_write(vault, WRITTEN)
+
+
+@pytest.fixture
+def guard(world: Path, monkeypatch: pytest.MonkeyPatch) -> _Asked:
+    return _Asked(monkeypatch)
+
+
+def test_a_save_after_a_stopped_guard_neither_asks_it_nor_counts_for_it(world: Path, guard: _Asked) -> None:
+    """Defect: a guard that never ends inside its limit cost every save the whole limit and gave none an offer."""
+    assert guard.offer(world) is None
+    assert (guard.asked, guard.counted) == (1, 1)
+    guard.answer = lambda _check: None
+    for _save in range(3):
+        assert guard.offer(world) is None
+    assert (guard.asked, guard.counted) == (1, 1)
+
+
+def _refuse(_check: Any) -> dict[str, Any]:
+    return {"available": False, "reason": "audience_restricted"}
+
+
+def _fail(_check: Any) -> None:
+    raise OSError("the guard could not read a view")
+
+
+@pytest.mark.parametrize("answer", [_refuse, _fail])
+def test_a_guard_that_was_not_stopped_is_asked_by_the_next_save(world: Path, guard: _Asked, answer: Any) -> None:
+    guard.answer = answer
+    assert guard.offer(world) is None
+    guard.answer = lambda _check: None
+    assert guard.offer(world).family == tcc.FAMILY
+    guard.answer = _refuse
+    assert guard.offer(world) is None
+    assert guard.asked == 3
+
+
+def test_a_stop_by_the_calls_own_deadline_is_not_the_guards(world: Path, guard: _Asked) -> None:
+    def nearly_over(checkpoint: Any) -> None:
+        guard.clock.added += _LIMIT / 5
+        checkpoint()
+
+    guard.answer = nearly_over
+    token = request_budget.set_current(request_budget.RequestBudget(seconds=_LIMIT / 10))
+    try:
+        assert guard.offer(world) is None
+    finally:
+        request_budget.reset_current(token)
+    guard.answer = lambda _check: None
+    assert guard.offer(world).family == tcc.FAMILY
+
+
+def test_a_stop_is_forgotten_with_the_counts(world: Path, guard: _Asked, monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(tcc, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    guard.offer(world)
+    guard.answer = lambda _check: None
+    now[0] += tcc.COUNT_TTL_SECONDS - 1
+    assert guard.offer(world) is None
+    now[0] += 1
+    assert guard.offer(world).family == tcc.FAMILY
+
+
+def test_a_stop_holds_for_every_login_of_one_caller_and_for_no_other_caller(world: Path, guard: _Asked) -> None:
+    """The guard reads a caller's purpose, never the login that the caller came by."""
+    guard.offer(world, session_id="first")
+    guard.answer = lambda _check: None
+    assert guard.offer(world, session_id="second") is None
+    assert guard.asked == 1
+    assert guard.offer(world, session_id="second", purpose="survey").family == tcc.FAMILY
+
+
+def _new_policy(vault: Path) -> None:
+    scopes = vault / "Knowledge Base/_Governance/scopes"
+    scopes.mkdir(parents=True)
+    (scopes / "quays.yaml").write_text(
+        f"schema_version: 1\ngoverned_kind: scope\nid: {uuid.uuid4()}\nname: quays\n"
+        "paths:\n  - Notes/Quays\n",
+        encoding="utf-8",
+    )
+
+
+def _new_access(vault: Path) -> None:
+    (vault / "Knowledge Base/_access.yaml").write_text("readonly:\n  - Sealed\n", encoding="utf-8")
+
+
+def _new_registry(vault: Path) -> None:
+    taxonomy = vault / "Knowledge Base/_Schema/source-taxonomy.yaml"
+    taxonomy.write_text(taxonomy.read_text(encoding="utf-8") + "  tides: {label: Tides, path_label: Tides}\n",
+                        encoding="utf-8")
+
+
+@pytest.mark.parametrize("change", [_new_policy, _new_access, _new_registry])
+def test_a_changed_policy_or_registry_asks_the_guard_again(world: Path, guard: _Asked, change: Any) -> None:
+    guard.offer(world)
+    change(world)
+    guard.offer(world)
+    assert guard.asked == 2
+    guard.offer(world)
+    assert guard.asked == 2
+
+
+def test_the_remembered_stops_are_bounded(world: Path, guard: _Asked, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tcc, "COUNT_LIMIT", 3)
+    for number in range(6):
+        guard.offer(world, purpose=f"survey-{number}")
+    assert guard.asked == 6
+    assert len(tcc._STOPS) == 3  # noqa: SLF001
+    guard.offer(world, purpose="survey-5")
+    assert guard.asked == 6
+
+
+def test_explicit_review_asks_the_guard_after_a_stop_and_without_a_limit(world: Path, guard: _Asked) -> None:
+    guard.offer(world)
+    given = []
+    guard.answer = given.append
+    with library_scope():
+        assert tcc.rank(world)
+        assert tcc.current(world, f"tag:{TAG}")
+    assert given == [None, None]
+
+
 # -- a stopped guard leaves nothing behind -----------------------------------------------------
 
 
@@ -228,6 +382,7 @@ def test_a_stopped_guard_that_runs_again_in_full_gives_the_right_answer(
         cache.clear()
         tick = _LIMIT / stop
         assert offer() is None
+        tcc._STOPS.clear()  # noqa: SLF001 - the next question is the guard's, not the memory of its stop
         assert clock.asked < asked
         assert not governed.connection.in_transaction
         assert all(window.through_txn == last for window in cache.history_windows.values())
