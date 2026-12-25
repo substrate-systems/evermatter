@@ -126,6 +126,9 @@ _LIMIT_AGENDA_COUNTS = "The agenda shows only counts for <names>."
 _LIMIT_AGENDA_DAY = "The agenda shows only items of <names> for today or overdue, and counts for the rest."
 #: The same where some of the later rows came back.
 _LIMIT_AGENDA_SOME = "The agenda shows only some items of <names>, and counts for the rest."
+#: What both leave out where the agreed follow-ups left, because the count of these leaves too. No sentence names them
+#: without their rule: an agent took a count alone as leave to mention the items in a crisis.
+_AGENDA_REST = ", and counts for the rest"
 _SHORT_LEADS = "Memory found <n>."
 _SHORT_LIMIT = "More may still be in memory."
 #: The same after a recall that was incomplete, where the fit itself cut no rows.
@@ -544,6 +547,9 @@ class _Cutting:
             if "agenda" in cut:
                 shows = (_LIMIT_AGENDA_COUNTS if form == _COUNTS else _LIMIT_AGENDA_SOME if _later_rows(trimmed["agenda"])
                          else _LIMIT_AGENDA_DAY)
+                counted = (block["agenda"].get("counts") or {} for block in (self.packet, trimmed))
+                if len({bool(counts.get(agenda.AGREED_UNDATED)) for counts in counted}) > 1:
+                    shows = shows.replace(_AGENDA_REST, "")
             limits += [_agenda_said(sentence, shows) if shows else sentence
                        for sentence in trimmed.get("limits") or () if not sentence.startswith(said)]
         trimmed["user_summary"] = f"{summary} {suffix}"

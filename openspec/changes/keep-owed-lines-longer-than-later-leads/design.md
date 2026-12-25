@@ -114,7 +114,7 @@ If the first reply gave up a profile entry too, the room of that entry can bring
 
 ### 4. The agenda and the forms of the status
 
-The person may ask nothing but "What do I have on today?". Then the leads are noise and the day's rows are the answer. So the rows for `today` and `overdue` are part of the status: they outlive the owed lines and the second and third lead. The other rows, for awaited items, the next days and the agreed follow-ups, are step 21. They come back row by row while the room lasts (decision 2), and the counts cover the rest. So "What is on this week?" can get a number where it gets rows today, in a reply that must be cut. The scenario "An untopical question gets the agenda" says so from now on.
+The person may ask nothing but "What do I have on today?". Then the leads are noise and the day's rows are the answer. So the rows for `today` and `overdue` are part of the status: they outlive the owed lines and the second and third lead. The other rows, for awaited items, the next days and the agreed follow-ups, are step 21. They come back row by row while the room lasts (decision 2), and the counts cover the rest, except the agreed follow-ups: their count leaves with them (decision 11). So "What is on this week?" can get a number where it gets rows today, in a reply that must be cut. The scenario "An untopical question gets the agenda" says so from now on.
 
 The status has three forms, as today:
 
@@ -124,7 +124,7 @@ The status has three forms, as today:
 
 The fit takes the longest form with which the reply holds the most of three things: something that the turn reached, the first lead, a rule in force. No owed line joins that comparison, because step 21 already gives owed lines the room of the other rows. One thing leaves it: today one of the turn's own skills can also cost the agenda its rows. That would let a skill, which goes at step 15, take the day's items, so it no longer counts here.
 
-The sentence that says which of a plan's items the agenda shows gets a third wording for an agenda that holds only the day's rows: "The agenda shows only items of <names> for today or overdue, and counts for the rest." With some of the other rows back it says: "The agenda shows only some items of <names>, and counts for the rest."
+The sentence that says which of a plan's items the agenda shows gets a third wording for an agenda that holds only the day's rows: "The agenda shows only items of <names> for today or overdue, and counts for the rest." With some of the other rows back it says: "The agenda shows only some items of <names>, and counts for the rest." Where the agreed follow-ups left, both end before ", and counts for the rest", because the reply holds no count of them. The sentence does not name them either: the open change `surface-agreed-follow-ups-in-recall` saw that a model took a count of them without their rule as leave to mention the items in a crisis.
 
 An owed line is not something that the turn reached. A reply that holds the stance and nothing of what the recall found stays the refusal `RECALL_NEEDS_ROOM`.
 
@@ -274,11 +274,11 @@ A lead carries `ref`, the page's own reference, and `read_ref`, its path. For mo
 | `next_action` for an unread task | it says "ref" where it says "read ref" when the leads carry `ref` alone. When a lead keeps both, it says to open the read ref of a lead that has one and the ref of every other |
 | the owner's approaches (`task_context.methods`) | none: they keep their `read_ref` |
 
-### 11. Long rows of later days become counts, also where no line is owed
+### 11. Long rows of the agenda leave the reply, also where no line is owed
 
-Proof 5 allows the agenda's other rows to become counts only where an owed line needed the room. With long rows the build misses that. Most of the other rows are then counts also where no line is owed, because the first three leads and the status fill the size (decision 4 puts the third lead before these rows). For a part of the row lengths tried, the old cut kept every row there, by holding fewer leads.
+Proof 5 allows the agenda's other rows to become counts only where an owed line needed the room. With long rows the build misses that. Most of the other rows then leave also where no line is owed, because the first three leads and the status fill the size (decision 4 puts the third lead before these rows). The awaited items, the next days and what ended stay as counts. The agreed follow-ups are last in the order, so they are the first of these rows to be missing. When all of them leave, their count leaves too, because they are never shown without their rule. In the proof that happened in every case with long rows, and with rows of an ordinary length beside a full stance and a profile. The trace is `agenda` in `omitted`. A second call with more room gives them, and so does the session's own context, where the client has the hook. For a part of the row lengths tried, the old cut kept every row there, by holding fewer leads.
 
-The miss is accepted, for the merge, the release and the archive. The alternative is the old trade: fewer leads on the subject that was asked for, in exchange for rows of later days. The rows stay counted, and every row for `today` and `overdue` stays whole. The limit of proof 5 keeps its wording, and task 5.5 records the miss.
+The miss is accepted, for the merge, the release and the archive. The alternative is the old trade: fewer leads on the subject that was asked for, in exchange for these rows. Every row for `today` and `overdue` stays whole. The agent raises the follow-ups once per conversation and never in a crisis turn, so a cut reply to one look-up is the place where their loss costs least. The limit of proof 5 keeps its wording, and task 5.5 records the miss.
 
 ## Rejected alternatives
 

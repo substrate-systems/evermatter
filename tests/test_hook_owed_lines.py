@@ -266,7 +266,8 @@ def test_a_token_that_the_hook_cannot_read_leaves_the_one_before(
     _prompt(monkeypatch, capsys)
     items = [{"ref": f"stance.md#r{n}", "text": f"Standing line {n}. " + "It holds in every chat. " * 20} for n in range(8)]
     packet.update(stance={"state": "ready", "generation": "stance-2", "items": items}, continuity="token-2")
-    monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 4000)
+    # Room for some of the eight lines beside the skills' names, which stay longer than the stance.
+    monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 5000)
 
     shown = _prompt(monkeypatch, capsys)
     _prompt(monkeypatch, capsys)

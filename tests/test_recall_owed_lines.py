@@ -564,6 +564,7 @@ def test_the_rows_for_the_day_outlive_the_leads_and_the_owed_lines() -> None:
     plans = recall_summary._LIMIT_PLANNING_AGENDA.replace("<names>", "Kitchen plan")
     packet["limits"] = [plans]
     others = _later_rows(packet["agenda"])
+    one_line = next(reply["stance"] for _, reply in _cuts(packet) if len(_stance_of(reply)) == 1)
     seen, came = set(), set()
     for size, reply in _cuts(packet):
         block, lines, leads = reply["agenda"], len(_stance_of(reply)), _leads_of(reply)
@@ -576,7 +577,13 @@ def test_the_rows_for_the_day_outlive_the_leads_and_the_owed_lines() -> None:
         rest = _later_rows(block)
         assert rest == others[:len(rest)], size
         came.add(len(rest))
-        if rest:
+        if rest and not lines:
+            # A row can fill room that is too small for the first owed line.
+            instead = {**reply, "agenda": recall_fit._agenda_less(block, recall_fit._AGENDA_DAY), "stance": one_line, "limits": [
+                limit.replace("only some items of Kitchen plan", "only items of Kitchen plan for today or overdue")
+                for limit in reply["limits"]]}
+            assert recall_fit.text_chars(instead) > size, size
+        elif rest:
             assert lines == 20 and leads >= 3, size
         if rest == others:
             assert block == packet["agenda"] and "agenda" not in _omitted(reply), size
@@ -592,7 +599,7 @@ def test_the_rows_for_the_day_outlive_the_leads_and_the_owed_lines() -> None:
             assert follow_ups["read"] == {"plans": {"Garden plan": 1, "Kitchen plan": 1}} and "move" in follow_ups, size
         if day:
             said = "some items of Kitchen plan" if rest else "items of Kitchen plan for today or overdue"
-            assert f"The agenda shows only {said}, and counts for the rest." in reply["limits"], size
+            assert f"The agenda shows only {said}{', and counts for the rest' * bool(follow_ups)}." in reply["limits"], size
             assert block["plans"] == ["Kitchen plan"]
         seen.add((day, bool(lines)))
     assert {(True, True), (False, False)} <= seen, seen
@@ -648,7 +655,38 @@ def test_the_sentence_on_the_rows_for_the_day_reads_right_with_one_plan_and_with
     packet["limits"] = [recall_summary._LIMIT_PLANNING_AGENDA.replace("<names>", names)]
     said = {limit for _, reply in _cuts(packet) if "today" in reply["agenda"] and "next_days" not in reply["agenda"]
             for limit in reply["limits"] if "agenda" in limit}
-    assert said == {f"The agenda shows only items of {names} for today or overdue, and counts for the rest."}
+    assert said == {f"The agenda shows only items of {names} for today or overdue."}
+
+
+def _said_of_the_agenda(block: dict[str, Any]) -> dict[tuple[str, bool], set[int]]:
+    """Each sentence on a part of the agenda's rows, whether the reply counts the agreed follow-ups, and how many it shows."""
+    packet = _packet(agenda=block, limits=None)
+    packet["limits"] = [recall_summary._LIMIT_PLANNING_AGENDA.replace("<names>", "Kitchen plan")]
+    said: dict[tuple[str, bool], set[int]] = {}
+    for _, reply in _cuts(packet):
+        if "today" in reply["agenda"] and "agenda" in _omitted(reply):
+            sentence, = (limit for limit in reply["limits"] if "agenda" in limit)
+            follow_ups = reply["agenda"].get(agenda.AGREED_UNDATED, {}).get("rows", ())
+            said.setdefault((sentence, agenda.AGREED_UNDATED in reply["agenda"]["counts"]), set()).add(len(follow_ups))
+    return said
+
+
+def test_the_agendas_sentence_claims_no_count_of_follow_ups_that_left() -> None:
+    """Their count leaves with their rule, so "counts for the rest" was not true. A sentence that names them without that
+    rule could read as leave to raise them, so the reply only stops claiming the count."""
+    said = _said_of_the_agenda(_agenda(today=2, waiting=2, overdue=1, next_days=3))
+    assert said == {
+        ("The agenda shows only items of Kitchen plan for today or overdue.", False): {0},
+        ("The agenda shows only some items of Kitchen plan.", False): {0},
+        ("The agenda shows only some items of Kitchen plan, and counts for the rest.", True): {1}}
+
+
+def test_the_agendas_sentence_still_names_the_counts_where_no_follow_up_left() -> None:
+    block = _agenda(today=2, waiting=2, overdue=1, next_days=3)
+    del block[agenda.AGREED_UNDATED], block["counts"][agenda.AGREED_UNDATED]
+    assert {sentence for sentence, _ in _said_of_the_agenda(block)} == {
+        "The agenda shows only items of Kitchen plan for today or overdue, and counts for the rest.",
+        "The agenda shows only some items of Kitchen plan, and counts for the rest."}
 
 
 def test_a_skill_of_the_turn_costs_the_agenda_no_row() -> None:
