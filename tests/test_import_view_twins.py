@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 import test_adoption_series as series
+from _vault_backend import backend_writer
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
 from test_app_export_import import _private_journal_folder as _private_journal_folder
@@ -25,7 +26,9 @@ from test_derived_identifier_egress import granted_writer as granted_writer
 from test_takeout_sidecars import ALBUM, photo, sidecar, stage_takeout
 
 from evermatter import adoption_run, export_expansion, import_stage, request_budget
+from evermatter.collection_store import preview
 from evermatter.governance.principal import library_scope
+from evermatter.vault_store import mode, projector
 
 pytestmark = pytest.mark.timeout(900)
 IMPORT_ID = "3f0e7c1a-6f0b-4f0e-9a57-0c7a51c0de01"
@@ -94,7 +97,12 @@ def _stage(tmp_path: Path, way: str, hidden: str, *, absent: bool = False) -> Pa
 
 
 def _studio(vault: Path, who: object, action: str, **arguments: object) -> dict:
-    return _call(vault, who, "adoption_studio", action=action, response_detail="full", **arguments)
+    """One call. The pages that it committed to a store are then files before the next call, as the service's projector makes them."""
+    reply = _call(vault, who, "adoption_studio", action=action, response_detail="full", **arguments)
+    if mode.store_mode_for_reads(vault):
+        with library_scope(), backend_writer(vault):
+            assert not (unsettled := projector.drain(vault, preview.bound_writer(vault))), unsettled
+    return reply
 
 
 def _file(vault: Path, who: object, *, calls: int = 60, more: str | None = None) -> list[dict]:
