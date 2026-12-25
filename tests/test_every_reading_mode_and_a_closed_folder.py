@@ -61,6 +61,7 @@ TABLE = f"{KB}/Evidence/Shut/rows.csv"
 THROWN = f"{KB}/_trash/2026-01-01/thrown.md"
 MOVED = {"path": f"{KB}/Sources/Papers/left.md", "kind": "paper", "domain": None}
 LEDGER, PLANS = (PLACES[kind].format("quay").replace("Closed", "Shut") for kind in ("records", "plans"))
+REPOSITORY = "github.com/acme/pier"
 RULES = "excluded:\n" + "".join(f"  - {place}\n" for place in (
     "Notes/Shut", "Sources/Articles/Shut", "Entities/Organizations/Shut", "Entities/Concepts", "Evidence/Shut", "Skills/shutskill",
     "Records/Shut", "Planning/Shut", "Loose/Shut"))
@@ -127,6 +128,8 @@ def _beside() -> dict[str, str]:
         f"{KB}/_Schema/contracts/quays.yaml": json.dumps({
             "schema_version": 1, "name": "quays", "scope": {}, "sample_size": 0, "blocks": {}, "relations": {},
             "fields": {"harbourmaster": {"required": True}}}),
+        # The product of a repository, whose profile is the closed page about health.
+        f"{KB}/_Schema/project-keys.yaml": f"projects:\n  pier:\n    path: Projects/Pier\n    domain: health\n    repositories:\n      - {REPOSITORY}\n",
         f"{KB}/Planning/open.md": _page("Open Planning", "Open planning words.", type="insight"),
         f"{KB}/_trash/2026-01-01/aside.md": _page("Aside", "Open thrown words.", type="insight"),
     }
@@ -162,6 +165,7 @@ QUESTIONS: dict[str, list[dict[str, Any]]] = {
                     {"path": OPEN, "follow_corrections": True, "expand_embeds": True, "units": True}],
     "browse_memory": [*_each("path", PLACES_TO_LIST), {"path": "", "include_hidden": True, "samples": 5, "max_depth": 6},
                       {"path": KB, "mode": "list", "recursive": True}],
+    "session_profile": [{"repositories": [REPOSITORY]}],
     "read_guarded_note": _each("path", (SHUT,)),
     "query_dataset": _each("path", (TABLE,)),
     "compile_source": _each("sources", ([SOURCE], [OPEN])),
