@@ -482,7 +482,8 @@ def test_the_words_of_a_video_question_reach_no_log_ledger_row_or_error(saves, m
     assert "vexillology" not in json.dumps(reply) and "vexillology" not in caplog.text
     row = (logs / "ledger.jsonl").read_text(encoding="utf-8")
     kept = [path for path in tmp_path.rglob("*") if path.is_file()]
-    held = {b"vexillology", hashlib.sha256(b"vexillology").hexdigest().encode()}
+    # The ledger hashes an argument in its own envelope.
+    held = {b"vexillology", hashlib.sha256(call_ledger.canonical_json({"v": "vexillology"})).hexdigest().encode()}
     assert '"find_videos"' in row and not [path for path in kept for words in held if words in path.read_bytes()]
 
 

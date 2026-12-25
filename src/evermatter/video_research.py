@@ -8,6 +8,7 @@ error. Everything a listing or a caption holds is a stranger's text.
 
 from __future__ import annotations
 
+import calendar
 import contextlib
 import datetime as dt
 import hashlib
@@ -28,12 +29,14 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from . import (
+    bm25,
     link_providers,
     link_resolver_child,
     link_values,
     media_text,
     private_state,
     semantic_segments,
+    text_scripts,
 )
 
 STATE = "video-captions"
@@ -73,8 +76,6 @@ UNREAD_KEPT_SECONDS = 3600
 MAX_STATE_BYTES = 200 * 1024 * 1024
 #: From this many videos read on, a word that more than this share of the passages hold does not make a passage count.
 COMMON_FROM_VIDEOS, COMMON_SHARE = 4, 2 / 3
-#: Two words match when they share a beginning at least this long that is most of the longer one ("price", "prices").
-_STEM_CHARS, _STEM_SHARE = 4, 0.56
 
 READ, NO_CAPTIONS, WITHHELD, CLOSED = "read", "no_captions", "withheld", "closed"
 #: The resolver's own words for a video that the site gives to some people only.
@@ -95,7 +96,7 @@ _NEXT = {
     "server_error": "try again later, or ask the person for a link",
     "no_network": "the server is offline for this site, so a link fails too; try again when it is back",
     "timeout": "try again in a moment",
-    "extractor": "the search is broken until the video reader updates; a link that the person gives may still work",
+    "extractor": "this is broken until the video reader updates; a link that the person gives may still work",
     "not_installed": "the owner installs the `link` extra of Evermatter, which brings yt-dlp",
     "malformed": "try again; if it fails again, ask the person for a link",
     "stopped": "try again when the service is back",
@@ -163,7 +164,7 @@ class Video:
             "length": unknown if self.seconds is None else media_text.clock(self.seconds),
             "views": unknown if self.views is None else self.views,
             "date": unknown if self.listed_on is None else {
-                "about": self.listed_on.isoformat(), "age": _age(self.listed_on), "basis": "the site's relative age"},
+                "age": _age(self.listed_on), "basis": "approximate, from the site's relative age"},
             "live": self.live, **({"watching_now": self.watching} if self.watching is not None else {}),
         }
 
@@ -193,13 +194,20 @@ def _listed_date(value: object) -> dt.date | None:
         return None
 
 
-def _age(day: dt.date) -> str:
-    days = max((dt.datetime.now(dt.UTC).date() - day).days, 0)
-    for size, unit in ((365, "year"), (30, "month"), (7, "week"), (1, "day")):
-        if days >= size:
-            count = days // size
-            return f"about {count} {unit}{'s' if count > 1 else ''} ago"
-    return "about today"
+def _age(day: dt.date, now: dt.datetime | None = None) -> str:
+    """The age that the site stated, from the day that the resolver made of it: it counts back from the nearest midnight."""
+    today = ((now or dt.datetime.now(dt.UTC)) + dt.timedelta(hours=12)).date()
+    days, months = max((today - day).days, 0), (today.year - day.year) * 12 + today.month - day.month
+    # A month back keeps the day of the month, or takes the last one of a shorter month.
+    whole = months > 0 and day.day == min(today.day, calendar.monthrange(day.year, day.month)[1])
+    if whole or days >= 60:
+        months = max(months if whole else round(days / 30.44), 1)
+        count, unit = (months // 12, "year") if months >= 12 else (months, "month")
+    elif days >= 7:
+        count, unit = days // 7, "week"
+    else:
+        count, unit = days, "day"
+    return f"about {count} {unit}{'s' if count > 1 else ''} ago" if count else "about today"
 
 
 def videos_in(row: link_providers.ProviderRow, entries: Iterable[Mapping[str, Any]], channel: str | None = None) -> list[Video]:
@@ -329,11 +337,17 @@ def words(text: str) -> list[str]:
 
 
 def _same_word(asked: str, said: str) -> bool:
-    if asked == said or (min(len(asked), len(said)) >= 3 and (said + "s" == asked or asked + "s" == said)):
+    """Whether the two are one word in another form. A word that holds a digit, such as a model's name, has no other form
+    than its plural, and a word of a script without spaces is looked for inside what was said."""
+    if asked == said:
         return True
-    longest = max(len(asked), len(said))
-    shared = len(os.path.commonprefix((asked, said)))
-    return shared >= _STEM_CHARS and shared / longest >= _STEM_SHARE
+    if text_scripts.contains_scriptio_continua(asked):
+        return asked in said
+    if min(len(asked), len(said)) < 3:
+        return False
+    if said + "s" == asked or asked + "s" == said:
+        return True
+    return not any(c.isdigit() for c in asked + said) and bm25.stem_word(asked) == bm25.stem_word(said)
 
 
 @dataclass(frozen=True, slots=True)
@@ -357,10 +371,12 @@ def cut(video: str, lines: str, asked: Sequence[str]) -> list[Passage]:
     """The speech of one video in half-overlapping windows, each with the asked words that it holds."""
     timed = semantic_segments.parse_timed_lines(lines)
     counted = [Counter(words(line.text)) for line in timed]
-    # Every rule of `_same_word` needs the same beginning, so most words are settled by one look-up.
+    # Two forms of a word begin alike, so most words are settled by one look-up.
     near: dict[str, list[str]] = {}
+    inside = [ask for ask in asked if text_scripts.contains_scriptio_continua(ask)]
     for ask in asked:
-        near.setdefault(ask[:3], []).append(ask)
+        if ask not in inside:
+            near.setdefault(ask[:2], []).append(ask)
     same: dict[str, list[str]] = {}
     found, first = [], 0
     while first < len(timed):
@@ -373,7 +389,7 @@ def cut(video: str, lines: str, asked: Sequence[str]) -> list[Passage]:
             said.update(line)
         for word in said:
             if word not in same:
-                same[word] = [ask for ask in near.get(word[:3], ()) if _same_word(ask, word)]
+                same[word] = [ask for ask in (*near.get(word[:2], ()), *inside) if _same_word(ask, word)]
         held: Counter[str] = Counter()
         for word, times in said.items():
             for ask in same[word]:
@@ -383,6 +399,17 @@ def cut(video: str, lines: str, asked: Sequence[str]) -> list[Passage]:
             break
         first = max(first + 1, (first + end) // 2)
     return found
+
+
+def _excerpt(passage: Passage) -> str:
+    """The passage within its bound, from a little before the first asked word when that stands further on."""
+    text = passage.text
+    if len(text) <= MAX_PASSAGE_CHARS:
+        return text
+    first = next((found.start() for found in re.finditer(r"\w+", text)
+                  if any(_same_word(ask, found.group().casefold()) for ask in passage.held)), 0)
+    start = 0 if first < MAX_PASSAGE_CHARS - 100 else first - 200
+    return ("… " if start else "") + text[start:start + MAX_PASSAGE_CHARS] + (" …" if start + MAX_PASSAGE_CHARS < len(text) else "")
 
 
 def by_title(videos: Sequence[Video], topic: str) -> list[Video]:
@@ -423,7 +450,9 @@ def rank(texts: Mapping[str, str], topic: str, until: float = math.inf) -> Ranki
             if len(chosen) < MAX_PASSAGES and len(beside) < allowed and all(
                     abs(other.start - passage.start) >= PASSAGE_SECONDS for other in beside):
                 chosen.append(passage)
-    return Ranking(chosen, [word for word in asked if not holding[word]], common, left)
+    # Where a script has no spaces, a word can be there in a form that this search does not see, so the reply claims nothing.
+    unsaid = [word for word in asked if not holding[word] and not text_scripts.contains_scriptio_continua(word)]
+    return Ranking(chosen, unsaid, common, left)
 
 
 # --- the call ---------------------------------------------------------------------------------------------------------
@@ -439,6 +468,9 @@ class _Reading:
     run: int = 0
     #: How many withheld videos in a row end the asking.
     enough: int = WITHHELD_RUN
+    #: The videos that were withheld in the last hour too, and how many others are in the run now.
+    before: frozenset[str] = frozenset()
+    fresh: int = 0
     ended: bool = False
     working: int = 0
     changed: threading.Condition = field(default_factory=threading.Condition)
@@ -602,13 +634,19 @@ class _Call:
                             reading.kept[video.id] = value
                             if value.state == WITHHELD:
                                 reading.run += 1
+                                reading.fresh += video.id not in reading.before
                             elif value.state != CLOSED:  # that one says nothing about how the site treats this server
-                                reading.run, reading.enough, self.lanes.refused_at = 0, WITHHELD_RUN, None
+                                reading.run, reading.fresh, reading.enough, self.lanes.refused_at = 0, 0, WITHHELD_RUN, None
                         else:
                             assert failure is not None
                             reading.failed[video.id] = failure
-                        if reading.run >= reading.enough or (failure is not None and failure.cause == "rate_limited"):
-                            reading.ended, self.lanes.refused_at = True, time.monotonic()
+                        limited = failure is not None and failure.cause == "rate_limited"
+                        if limited or reading.run >= reading.enough:
+                            reading.ended = True
+                            # A private or removed video is withheld as well. Neither the same ones again nor one alone show
+                            # that the site refuses this server.
+                            if limited or (reading.fresh and reading.enough == WITHHELD_RUN):
+                                self.lanes.refused_at = time.monotonic()
                         reading.changed.notify_all()
         finally:
             with reading.changed:
@@ -625,7 +663,8 @@ class _Call:
         new = [video for video in videos if video.id not in known]
         again = [video for video in videos if video.id in known and video.id not in done]
         refused = self.lanes.refused_at is not None and time.monotonic() - self.lanes.refused_at < REFUSED_FOR_SECONDS
-        reading = _Reading(waiting=deque(new + again), kept=dict(done), enough=1 if refused else WITHHELD_RUN)
+        reading = _Reading(waiting=deque(new + again), kept=dict(done), enough=1 if refused else WITHHELD_RUN,
+                           before=frozenset(video.id for video in again))
         workers = [threading.Thread(target=self._worker, args=(reading,), name="exomem-video-reader", daemon=True)
                    for _ in range(min(READS_AT_ONCE, len(reading.waiting)))]
         for worker in workers[:1] if refused else workers:
@@ -640,7 +679,7 @@ class _Call:
                     for worker in workers[1:]:
                         worker.start()
                 reading.changed.wait(min(left, 0.5))
-            return _Reading(deque(reading.waiting), dict(reading.kept), dict(reading.failed), reading.run, reading.enough, reading.ended)
+            return _Reading(deque(reading.waiting), dict(reading.kept), dict(reading.failed), ended=reading.ended)
 
 
 def _bare(name: str) -> str:
@@ -654,7 +693,7 @@ def _identifier(row: link_providers.ProviderRow, given: str) -> tuple[str | None
         if not row.search.handle_shape.fullmatch(given):
             raise ValueError("INVALID_MAKER: give the maker's name, or a handle such as @name")
         return given, None
-    if "/" not in given:
+    if "/" not in given or ("://" not in given and "." not in given.split("/")[0]):  # a name may hold a slash
         return None, None
     address = given if "://" in given else f"https://{given}"
     if not link_resolver_child.on_hosts(address, list(row.hosts)):
@@ -836,7 +875,7 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
     reply: dict[str, Any] = {
         "outcome": "read" if count else "not_read", "user_summary": summary,
         "passages": [{**_named(row, passage.video, reading.kept[passage.video]), "at": media_text.clock(int(passage.start)),
-                      "link": _moment(row, passage.video, passage.start), "text": passage.text[:MAX_PASSAGE_CHARS]}
+                      "link": _moment(row, passage.video, passage.start), "text": _excerpt(passage)}
                      for passage in ranking.passages],
         "videos_read": count, "order": "a word match, rarer words first; it does not know what a passage means"}
     if part := [reading.kept[item].title or "unknown" for item in texts if reading.kept[item].cut]:
@@ -850,10 +889,18 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
     if ranking.too_common:
         reply["words_too_common"] = ranking.too_common
     if reading.ended:
-        reply["next_step"] = "the site gives this server no captions now: " + (
-            "answer from what was read, and " if count else "") + "try again in about ten minutes"
+        reply["next_step"] = (
+            "answer from what was read; the site does not give the others now, so try those in ten minutes at the earliest"
+            if count else "the site gives this server no captions now: try again in ten minutes at the earliest")
     elif any("time of this call" in entry["reason"] for entry in unread):
         reply["next_step"] = "call again with the same arguments to read the rest"
+    elif not count:
+        causes = Counter(failure.cause for failure in reading.failed.values())
+        withheld = any(value.state == WITHHELD for value in reading.kept.values())
+        reply["next_step"] = (
+            _NEXT[causes.most_common(1)[0][0]] if causes else
+            "try again later, or search with other words for other videos" if withheld else
+            "search with other words for other videos")
     elif not ranking.passages:
         reply["next_step"] = "try another word that the maker would say for it"
     if ranking.passages:

@@ -158,6 +158,8 @@ Today the child sets `ignore_no_formats_error`, and yt-dlp then turns the site's
 - **At most three calls read at once.** One more is refused as busy, because a waiting call holds a thread that other tools need. The words of a kept video stay available.
 - **The owner's override counts.** A route or a host that `EVERMATTER_LINK_ACQUISITION` turns off or to link-only turns the search off as well, and the tool is not listed.
 - When the site ended the asking, `next_step` advises to answer from what was read and to try again in about ten minutes, not to call again at once.
+- A video that was withheld in the last hour too says nothing new: a run of such videos ends the asking of its call, and does not mark the site as refusing. One withheld video in the ten minutes below does not make them longer.
+- When no video could be read, `next_step` follows the cause that the child reported, and never asks for another word.
 - For ten minutes after such an end, a call asks for one video first, and for the others only when the site gives that one. A site that refuses an address refuses it for a while, and more requests can keep the refusal going.
 
 Every reply with `read=true` states how many videos were read, the dates that they span, and each video that was not read with its reason. When no passage holds a word of the topic, the reply says "no passage in the N videos read", never that nothing was said.

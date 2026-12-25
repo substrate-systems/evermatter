@@ -425,7 +425,9 @@ def _search_step(request: Mapping[str, Any]) -> dict[str, Any]:
         "extractor_args": {"youtubetab": {"approximate_date": [""]}},
     }
     page, entries = resolver.listing(request["address"], request["extractor"], options, request["limit"])
-    return {"ok": True, "step": "search", "page": _plain(page), "entries": [_plain(e) for e in entries if isinstance(e, Mapping)]}
+    # A search page names itself by the query, which stays off the disk; the maker's statements are all that is asked of it.
+    statements = {key: value for key, value in _plain(page).items() if key not in ("id", "title")}
+    return {"ok": True, "step": "search", "page": statements, "entries": [_plain(e) for e in entries if isinstance(e, Mapping)]}
 
 
 def _comments_step(request: Mapping[str, Any]) -> dict[str, Any]:

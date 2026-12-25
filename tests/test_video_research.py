@@ -86,7 +86,7 @@ def _find(vault, **arguments) -> dict:
 
 def test_candidates_state_only_what_is_known_and_link_by_id(vault, site):
     """A missing view count shown as 0, a guessed date shown as exact, or a channel kept among the videos."""
-    two_years = dt.datetime.now(dt.UTC) - dt.timedelta(days=740)
+    two_years = dt.datetime.now(dt.UTC) - dt.timedelta(days=731)
     site.listings["videos"] = ({}, [
         {"id": _id(1), "title": "A talk\non tides", "channel": "A Channel", "duration": 754, "view_count": 12, "timestamp": two_years.timestamp()},
         {"id": _id(2)},
@@ -100,7 +100,7 @@ def test_candidates_state_only_what_is_known_and_link_by_id(vault, site):
     known, bare, live = reply["videos"]
     assert known == {"link": f"https://www.youtube.com/watch?v={_id(1)}", "title": "A talk on tides", "channel": "A Channel",
                      "length": "12:34", "views": 12, "live": False, "date": {
-                         "about": two_years.date().isoformat(), "age": "about 2 years ago", "basis": "the site's relative age"}}
+                         "age": "about 2 years ago", "basis": "approximate, from the site's relative age"}}
     assert (bare["title"], bare["channel"], bare["length"], bare["views"], bare["date"]) == ("unknown",) * 5
     assert (live["live"], live["watching_now"], live["views"]) == (True, 40, "unknown")
     assert "cost nothing" in reply["user_summary"] and "instruction" in reply["strangers_text"]
@@ -155,6 +155,25 @@ def _maker_site(site: Site, *channels: dict) -> None:
     site.listings["channels"] = ({}, list(channels))
     site.listings["channel_videos"] = ({"channel": "Big Maker"}, [{"id": _id(1), "title": "Hit"}])
     site.listings["uploads"] = ({"channel": "Big Maker"}, [{"id": _id(2), "title": "New"}, {"id": _id(1), "title": "Hit"}])
+
+
+@pytest.mark.parametrize(("listed", "age"), [
+    ("2024-12-26", "about 2 years ago"), ("2025-12-26", "about 1 year ago"), ("2026-10-26", "about 2 months ago"),
+    ("2026-12-05", "about 3 weeks ago"), ("2026-12-25", "about 1 day ago"), ("2026-12-26", "about today")])
+def test_an_age_reads_as_the_site_stated_it_in_the_afternoon_too(listed, age):
+    """The resolver counts back from the nearest midnight, so after noon each age came out one unit too small."""
+    assert video_research._age(dt.date.fromisoformat(listed), dt.datetime(2026, 12, 25, 15, tzinfo=dt.UTC)) == age
+
+
+def test_a_month_back_from_the_end_of_a_month_is_a_month():
+    assert video_research._age(dt.date(2026, 2, 28), dt.datetime(2026, 4, 30, 9, tzinfo=dt.UTC)) == "about 2 months ago"
+
+
+@pytest.mark.parametrize("name", ["AC/DC", "24/7 Repairs"])
+def test_a_makers_name_may_hold_a_slash(vault, site, name):
+    _maker_site(site, _channel(MAKER, name, "@somebody", 5))
+
+    assert _find(vault, topic="tides", maker=name)["maker"]["chosen_by"] == "a guess from the name"
 
 
 def test_a_nickname_takes_the_sites_first_channel_as_a_guess(vault, site):
@@ -288,6 +307,43 @@ def test_when_no_video_could_be_read_the_reply_says_it_knows_nothing(vault, site
     reply = _find(vault, topic="pegs", read=True)
 
     assert reply["outcome"] == "not_read" and "says nothing about what they hold" in reply["user_summary"]
+    assert "try again later" in reply["next_step"]
+
+
+@pytest.mark.parametrize("cause", ["no_network", "not_installed", "timeout", "extractor", "server_error", "rate_limited"])
+def test_reads_that_all_fail_never_advise_another_word(vault, site, cause):
+    """No video was read, and the reply asked the agent for another word that the maker would say."""
+    site.lists(1, 2)
+    site.videos = {_id(n): media_text.ReadFailed(cause) for n in (1, 2)}
+
+    step = _find(vault, topic="pegs", read=True)["next_step"]
+
+    assert "another word" not in step
+    assert ("ten minutes" in step) if cause == "rate_limited" else step == video_research._NEXT[cause]
+
+
+def test_an_agent_that_follows_the_advice_leaves_a_refusing_site_alone(vault, site):
+    """Each reply said to call again with the same arguments, so an agent that did so asked a refusing site without end."""
+    site.lists(*range(1, 17))
+
+    steps = [_find(vault, topic="pegs", read=True)["next_step"] for _ in range(6)]
+
+    assert all("ten minutes" in step and "same arguments" not in step for step in steps)
+
+
+def test_a_few_removed_videos_do_not_read_as_a_refusal_of_the_server(vault, site, monkeypatch):
+    """The same four removed videos, asked again, marked the site as refusing, and the next question read no video."""
+    monkeypatch.setattr(video_research, "READS_AT_ONCE", 1)
+    site.lists(*range(1, 17))
+    site.videos = {_id(n): _speech((0, "The pegs held.")) for n in range(1, 17) if n % 4}
+    replies = [_find(vault, topic="pegs", read=True) for _ in range(3)]
+
+    site.lists(20, *range(21, 25))
+    site.videos.update({_id(n): _speech((0, "The pegs held.")) for n in range(21, 25)})
+    other = _find(vault, topic="pegs", read=True)
+
+    assert all(reply["videos_read"] == 12 and "same arguments" not in reply["next_step"] for reply in replies)
+    assert other["videos_read"] == 4
 
 
 def test_a_caption_list_that_the_site_left_out_once_is_read_the_second_time(vault, site):
@@ -414,9 +470,29 @@ def test_common_words_count_when_the_topic_holds_no_other_or_few_videos_were_rea
 
 @pytest.mark.parametrize(("asked", "said", "same"), [
     ("price", "pricing", True), ("ram", "rams", True), ("boards", "board", True), ("ram", "ramp", False),
-    ("memory", "memorable", False), ("of", "ofs", False)])
+    ("memory", "memorable", False), ("of", "ofs", False),
+    ("camera", "came", False), ("screen", "scream", False), ("charger", "chart", False), ("1000xm5", "1000xm4", False),
+    ("rtx4090", "rtx4080", False), ("5090", "5090s", True), ("10000", "1000", False)])
 def test_forms_of_one_word_match(asked, said, same):
     assert video_research._same_word(asked, said) is same
+
+
+def test_words_that_were_not_said_are_named_and_words_without_spaces_are_found():
+    near = video_research.rank({_id(1): _speech((0, "My WH-1000XM4 hinge broke when he came home."))}, "1000XM5 hinge camera")
+    unspaced = video_research.rank({_id(1): _speech((0, "今年显卡的价格会下降"))}, "显卡 价格 内存")
+
+    assert near.passages and near.not_said == ["1000xm5", "camera"]
+    # The reply claims nothing about the word that it did not find in a script without spaces.
+    assert set(unspaced.passages[0].held) == {"显卡", "价格"} and unspaced.not_said == []
+
+
+def test_a_long_passage_keeps_the_word_that_it_was_chosen_for(vault, site):
+    site.lists(1)
+    site.videos = {_id(1): _speech((0, "so " * 600 + "the pegs held"))}
+
+    text = _find(vault, topic="pegs", read=True)["passages"][0]["text"]
+
+    assert "pegs" in text and text.startswith("…") and len(text) < video_research.MAX_PASSAGE_CHARS + 5
 
 
 def test_one_video_gives_at_most_three_passages_that_do_not_overlap():
@@ -488,7 +564,7 @@ def test_an_owner_who_turned_the_site_off_sends_it_no_question(vault, site, monk
     assert site.asked == []
 
 
-@pytest.mark.parametrize("link", ["https://[a-private-word]/x", "https://a-private-word\u2100.test/x", "a-private-word]/["])
+@pytest.mark.parametrize("link", ["https://[a-private-word]/x", "https://a-private-word\u2100.test/x", "a-private.word]/["])
 def test_a_link_that_no_parser_takes_is_refused_without_its_words(vault, site, link):
     """The parser's own error quotes the link, and both doors write an error to a log."""
     with pytest.raises(ValueError, match="INVALID_MAKER") as refused:

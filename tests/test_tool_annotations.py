@@ -69,7 +69,8 @@ def test_open_world_hint_matches_external_download_capability(
     open_world = {n for n, a in ann.items() if a and a.get("openWorldHint") is True}
     # upload_files fetches attached file handles for Evidence with a destination, so it is open-world too.
     # The write door serves records.refresh_source and records.deliver_list, which call a provider's API.
-    assert open_world == {"save_source", "save_evidence", "upload_files", "manage_memory"}
+    # find_videos searches a public site.
+    assert open_world == {"save_source", "save_evidence", "upload_files", "manage_memory", "find_videos"}
 
 
 def test_read_only_hint_matches_the_effect_each_public_tool_declares(
