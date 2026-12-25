@@ -21,10 +21,9 @@ on:
 # `release` environment. Restricting that environment to `main`, holding the App
 # key there and a `v*` tag ruleset are operator settings; source alone
 # establishes no live protection.
-permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+#
+# Each job states the rights that it needs, so a new job starts with none.
+permissions: {}
 
 # Only a run on a release tag publishes, one run per tag at a time. GitHub
 # replaces an older pending run with a newer one, which checks again.
@@ -61,11 +60,11 @@ jobs:
       images: ${{ steps.plan.outputs.images }}
       publish_images: ${{ steps.plan.outputs.publish_images }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Install distribution filename parser
         run: python3 -m pip install packaging
@@ -369,12 +368,12 @@ jobs:
     outputs:
       producer_attempt: ${{ steps.producer.outputs.attempt }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: refs/tags/${{ needs.plan.outputs.tag }}
 
       - name: Check out publication tools from the workflow revision
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           path: .release-tools
@@ -514,7 +513,7 @@ jobs:
       DRY_RUN: ${{ needs.plan.outputs.notes_publish != 'true' }}
     steps:
       - name: Check out the notes tools from the workflow revision
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           sparse-checkout: |
@@ -551,7 +550,7 @@ jobs:
       # from the tags (scripts/user_notes.py generate). Only a run with something to publish pays for it.
       - name: Check out the full history and version tags
         if: ${{ steps.scan.outputs.tags != '' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           path: .notes-history
@@ -594,12 +593,12 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: refs/tags/${{ needs.plan.outputs.tag }}
 
       - name: Check out publication tools from the workflow revision
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           path: .release-tools
@@ -622,7 +621,7 @@ jobs:
 
       - name: Publish to PyPI
         if: steps.missing.outputs.publish == 'true'
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist/missing
 
@@ -638,11 +637,11 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: refs/tags/${{ needs.plan.outputs.tag }}
       - name: Check out qualification tools from the workflow revision
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           path: .release-tools
@@ -689,7 +688,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: refs/tags/${{ needs.plan.outputs.tag }}
 
@@ -745,7 +744,7 @@ jobs:
     # Each target builds on its own architecture, so the job can run the executable it built.
     runs-on: ${{ startsWith(matrix.target, 'aarch64-') && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: refs/tags/${{ needs.plan.outputs.tag }}
           persist-credentials: false
@@ -812,13 +811,13 @@ jobs:
     outputs:
       publish: ${{ steps.missing.outputs.publish }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: refs/tags/${{ needs.plan.outputs.tag }}
           persist-credentials: false
 
       - name: Check out publication tools from the workflow revision
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           path: .release-tools
@@ -901,7 +900,7 @@ jobs:
     steps:
       # The full history and the version tags, without file contents: the user notes of each release
       # are found from the tags (scripts/user_notes.py generate).
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: refs/tags/${{ needs.plan.outputs.tag }}
           fetch-depth: 0
@@ -909,7 +908,7 @@ jobs:
           filter: blob:none
 
       - name: Check out publication tools from the workflow revision
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           path: .release-tools
@@ -924,8 +923,8 @@ jobs:
       - name: Install distribution filename parser
         run: python3 -m pip install packaging
 
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         if: ${{ env.DRY_RUN != 'true' }}
         with:
           registry: ghcr.io
@@ -1014,7 +1013,7 @@ jobs:
         id: av-lgpl-build
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).cloud.publish }}
         continue-on-error: true
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           target: av-lgpl
@@ -1042,7 +1041,7 @@ jobs:
       - name: Build and push native cloud image
         id: cloud-build
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).cloud.publish }}
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           target: cloud
@@ -1062,7 +1061,7 @@ jobs:
       - name: Build and push native cellctl image
         id: cellctl-build
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).cellctl.publish }}
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: infra/cellctl
           file: infra/cellctl/Dockerfile
@@ -1081,7 +1080,7 @@ jobs:
       - name: Build and push native key custodian image
         id: key-custodian-build
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).key-custodian.publish }}
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: infra/key-custodian
           file: infra/key-custodian/Dockerfile
@@ -1102,7 +1101,7 @@ jobs:
       - name: Build and push native protected executor image
         id: protected-executor-build
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).protected-executor.publish }}
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           target: protected-executor
@@ -1120,7 +1119,7 @@ jobs:
       - name: Build and push native release verifier image
         id: release-verifier-build
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).release-verifier.publish }}
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: infra/release-verifier
           file: infra/release-verifier/Dockerfile
@@ -1246,12 +1245,12 @@ jobs:
       IMAGES: ${{ needs.plan.outputs.images }}
       DRY_RUN: ${{ needs.plan.outputs.dry_run }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: refs/tags/${{ needs.plan.outputs.tag }}
 
       - name: Check out publication tools from the workflow revision
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           path: .release-tools
@@ -1262,9 +1261,9 @@ jobs:
       - name: Install distribution filename parser
         run: python3 -m pip install packaging
 
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         if: ${{ env.DRY_RUN != 'true' }}
         with:
           registry: ghcr.io
@@ -1305,7 +1304,7 @@ jobs:
       - name: Build and push standard image
         id: build
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES)[matrix.image].publish }}
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           target: ${{ matrix.image }}
@@ -1374,12 +1373,12 @@ jobs:
       IMAGES: ${{ needs.plan.outputs.images }}
       DRY_RUN: ${{ needs.plan.outputs.dry_run }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: refs/tags/${{ needs.plan.outputs.tag }}
 
       - name: Check out publication tools from the workflow revision
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           path: .release-tools
@@ -1390,8 +1389,8 @@ jobs:
       - name: Install distribution filename parser
         run: python3 -m pip install packaging
 
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         if: ${{ env.DRY_RUN != 'true' }}
         with:
           registry: ghcr.io
@@ -1426,7 +1425,7 @@ jobs:
 
       - name: Download this run's native image digests
         if: ${{ !cancelled() && env.DRY_RUN != 'true' && (fromJSON(env.IMAGES).cloud.publish || fromJSON(env.IMAGES).cellctl.publish || fromJSON(env.IMAGES).key-custodian.publish || fromJSON(env.IMAGES).protected-executor.publish || fromJSON(env.IMAGES).release-verifier.publish) }}
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: release-native-image-digests-*-${{ github.run_id }}
           path: native-image-digests
@@ -1434,7 +1433,7 @@ jobs:
 
       - name: Download this run's standard image digests
         if: ${{ !cancelled() && env.DRY_RUN != 'true' && (fromJSON(env.IMAGES).lean.publish || fromJSON(env.IMAGES).ml.publish || fromJSON(env.IMAGES).cuda.publish) }}
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: release-standard-image-digests-*-${{ github.run_id }}
           path: standard-image-digests

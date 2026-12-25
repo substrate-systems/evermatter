@@ -1498,6 +1498,18 @@ def test_the_read_engine_cannot_hold_up_or_fail_a_release() -> None:
     assert fetch["with"]["pattern"] == "engine-wheel-*" and "'dry-run-engine-wheel'" in built["with"]["name"]
 
 
+def test_the_release_workflow_names_each_action_by_its_commit_and_each_job_its_rights() -> None:
+    """Catches an action named by a tag, which its maker can move, and a job that takes rights by default."""
+    text = (ROOT / ".github/workflows/release-please.yml").read_text(encoding="utf-8")
+    used = re.findall(r"(?m)^\s*(?:- )?uses: (.+)$", text)
+    workflow = yaml.safe_load(text)
+    steps = [step["uses"] for job in workflow["jobs"].values() for step in job.get("steps", ()) if "uses" in step]
+    assert len(used) == len(steps) > 0
+    assert [use for use in used if not re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40} # v[\d.]+", use)] == []
+    assert workflow["permissions"] == {}
+    assert [name for name, job in workflow["jobs"].items() if "permissions" not in job] == []
+
+
 def test_the_job_with_the_engine_s_pypi_identity_runs_only_code_named_by_its_hash() -> None:
     """Catches a moved tag or a new release of a tool that would run with the right to publish."""
     jobs = yaml.safe_load((ROOT / ".github/workflows/release-please.yml").read_text())["jobs"]
