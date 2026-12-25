@@ -79,5 +79,5 @@
 
 ## 2. Verify the released package
 
-- [ ] 2.1 With the released wheel and a disposable vault that withholds one page from a scoped audience, read and search a page that links it as that audience. Check that both answers carry `[unavailable]`, that a link to an absent page reads the same, that writing the read back is refused, and that the owner's read carries the link.
-- [ ] 2.2 On the same vault, time a restricted `read_memory`, `find`, SQL query, record filter, download of a text file and window of a long source before and after the upgrade, and keep the numbers as private evidence.
+- [x] 2.1 With the released wheel and a disposable vault that withholds one page from a scoped audience, read and search a page that links it as that audience. Check that both answers carry `[unavailable]`, that a link to an absent page reads the same, that writing the read back is refused, and that the owner's read carries the link.
+- [x] 2.2 On the same vault, time a restricted `read_memory`, `find`, SQL query, record filter, download of a text file and window of a long source before and after the upgrade, and keep the numbers as private evidence.
