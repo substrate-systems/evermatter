@@ -1,8 +1,5 @@
 //! The near categories of a short category search, the list of the categories in use (`category_counts.py`) and the
 //! categories that ties add to the asked ones (`category_ties.py`). Pure functions: the caller reads the store.
-//!
-//! No search calls this yet, so outside the tests the code is dead.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

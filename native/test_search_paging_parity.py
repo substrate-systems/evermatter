@@ -77,12 +77,13 @@ REFUSED = {
     "search-unit-list-continuation-not-minted": TOKEN,
     "search-unit-list-empty": "a filter of the pages is not ported for a list of units",
     **dict.fromkeys((
-        "search-near-categories", "search-near-categories-tie-first", "search-near-categories-not-counted",
-        "search-unit-list-whole",
-        "search-list-categories", "search-list-categories-named", "search-list-categories-invalid-category",
-        "search-list-categories-with-query", "search-list-categories-with-more", "search-list-categories-not-countable",
-        "search-list-categories-none-in-use", "search-list-categories-no-category-name", "search-list-categories-too-many",
-    ), "the count of the categories is not ported"),
+        "search-near-categories-tie-first", "search-near-categories-not-counted", "search-list-categories-not-countable",
+        "search-list-categories-none-in-use",
+    ), "a count under a filter, with words or of pages is not ported"),
+    **dict.fromkeys((
+        "search-list-categories-invalid-category", "search-list-categories-with-query", "search-list-categories-with-more",
+        "search-list-categories-no-category-name", "search-list-categories-too-many",
+    ), "Python words the error of a list of categories"),
     **dict.fromkeys((
         "search-widened-tiers", "search-widen-with-list-categories", "search-widened-first-page-cut",
         "search-widened-related-page", "search-widened-ranked-by-text", "search-widened-page-search",
@@ -90,10 +91,6 @@ REFUSED = {
         "search-widen-passage", "search-widened-relation-check", "search-widened-dimension-check",
         "search-widened-no-complete-list"), "a search widened by category ties is not ported"),
 }
-
-#: Why the engine leaves a short list of categories to Python, which names the near ones beside it.
-NEAR = "not_ported"
-SHORT = {"search-near-categories", "search-unit-list-whole"}
 
 FOLDER = "Knowledge Base/Notes/Insights"
 SCHEMA = "Knowledge Base/_Schema"
@@ -112,6 +109,43 @@ GOVERNED = {
     "rules": 'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\n'
              "audience: owner\nceiling: 1\n",
 }
+#: Ties of each kind and state, one through an alias of the vault's own category. `gale` is tied and in no page. Each is its
+#: kind, its ends and how it is saved after it was proposed.
+TIES = {
+    "tern": ("kind_of", "tern", "bird", {"attributes": {"review": "accepted"}}),
+    "sandwich": ("kind_of", "sandwich_tern", "tern", {"attributes": {"review": "accepted"}}),
+    "gale": ("kind_of", "gale", "bird", {"attributes": {"review": "accepted"}}),
+    "rule": ("kind_of", "quay_rule", "bird", {"attributes": {"review": "accepted"}}),
+    "omen": ("related", "omen", "bird", {"attributes": {"review": "accepted"}}),
+    "luck": ("related", "luck", "omen", {"attributes": {"review": "accepted"}}),
+    "claim": ("related", "bird", "claim", {}),
+    "signal": ("kind_of", "signal", "bird", {"status": "deprecated", "attributes": {"review": "accepted"}}),
+}
+
+
+async def tied_up(client, ties: dict) -> None:
+    """Save the ties as an owner does: each proposed first, then as it is to be."""
+    proposed = {key: {"attributes": {"tie_kind": kind, "from": narrow, "to": broad, "review": "proposed"}}
+                for key, (kind, narrow, broad, _) in ties.items()}
+    for entries in (proposed, {key: later for key, (*_, later) in ties.items() if later}):
+        held = await call(client, "inspect_memory", {"operation": "schema.inspect", "arguments": {"subject": "category-ties"}})
+        await call(client, "manage_memory", {"operation": "schema.save", "arguments": {
+            "subject": "category-ties", "expected_hash": held["content_hash"], "proposal": {"upsert": entries}, "why": "Invented ties."}})
+
+
+def counted_pages() -> dict[str, str]:
+    """Pages of categories to count: close and far spellings, ties, labels that are no category, and a replaced page."""
+    lines = {
+        "Birds": [*["- [tern] A tern"] * 2, "- [sandwich tern] A rare tern", *["- [omen, tern] A tern at dusk"] * 3, "- [luck] A feather"],
+        "Names": ["- [birds] Close by one letter", "- [bir] Close by one letter", "- [barge] Not close", "- [sea bird] Close by a part", "- [bard] Close by one letter",
+                  "- [caf\u00e9] A name with an accent", "- [stra\u00dfe] A name that folds", "- [\u043f\u0440\u0438\u0447\u0430\u043b] A quay",
+                  "- [\u6e2f\u53e3] A harbour", "- [level \u00b2] A small number", "- [facts, fact] Two labels", "- [quay-rule] An alias"],
+        "Headings": ["## 2025-01-02 what's new?", "", "A dated heading.", "", "## Gull \U0001f600 day", "", "A heading with a sign.", "",
+                     "## Finding", "", "A block that goes by its heading.", "", "## Decision", "", "- category: rare bird", "", "A choice.",
+                     "", "## \u0420\u0435\u0448\u0435\u043d\u0438\u0435", "", "A heading in another script."],
+    }
+    head = "---\nexomem_id: 00000000-0000-4000-8000-{:012d}\ntype: insight\nupdated: 2025-02-0{}\n---\n\n# {}\n\n{}\n"
+    return {f"{FOLDER}/{name}.md": head.format(200 + at, at, name, "\n".join(text)) for at, (name, text) in enumerate(lines.items(), 1)}
 
 
 def unit_pages() -> dict[str, str]:
@@ -193,6 +227,30 @@ def same_list(oracle: dict, served: read_engine_client.EngineReply, logged: dict
     assert served.intents == [{"kind": "query_log", **logged}], shape
 
 
+async def same_count(client, service, options: dict, **args) -> dict:
+    """Python's list of the categories in use, which the engine, asked first, gives with the same bytes. It shows no page, so
+    it has no record. The log names the one unit that the search beside it found, and has no row when nothing was searched."""
+    args = {**args, "options": {"list_categories": True, **options}}
+    served = await asyncio.to_thread(engine_search, service.engine, service.root, args)
+    before = len(logged_searches(service.log))
+    oracle = await python_search(client, args)
+    assert (served.status, served.reason) == ("served", None), (args, oracle)
+    assert json.dumps(served.reply, indent=1) == json.dumps(oracle, indent=1), args
+    assert served.records == [], args
+    assert served.intents == [{"kind": "query_log", **row} for row in logged_searches(service.log)[before:]], args
+    return oracle
+
+
+async def without_units(client, service) -> None:
+    """Make the first write of the service, and leave a vault in which no page has a unit."""
+    note = await call(client, "create_note", {
+        "title": "Quay watch", "type": "insight", "unlinked_reason": "standalone",
+        "content": "Quay watch.\n\n## Observations\n- [fact] A watch was kept"})
+    await settled(service.root, [note["path"]])
+    await asyncio.to_thread(save, service.root, note["path"], "# Quay watch\n\nNo unit.\n")
+    await settled(service.root, [note["path"]])
+
+
 async def refused(service, args: dict, reason: str = "args_unported", **search) -> None:
     served = await asyncio.to_thread(engine_search, service.engine, service.root, args, **search)
     assert (served.status, served.reason, served.reply) == ("not_served", reason, None), args
@@ -247,7 +305,9 @@ def test_the_paged_cases_have_pythons_bytes(service):
             for case in asked:
                 args = await continued(case.args)
                 if case.id in REFUSED:
-                    await refused(service, args, NEAR if case.id in SHORT else "args_unported")
+                    await refused(service, args)
+                elif args.get("options", {}).get("list_categories"):
+                    await same_count(client, service, args["options"])
                 else:
                     pages[case.id] = await same_page(client, service, args, case.id)
             shown = {name.removeprefix("search-ranked-"): page for name, page in pages.items()}
@@ -441,7 +501,7 @@ def test_every_page_of_a_list_of_units_has_pythons_bytes(service):
                 {**facts, "filters": {"unit.kind": "decision"}}, {**facts, "limit": 0}, {**facts, "limit": 2.0},
                 *({"options": {"categories": ["fact"], **options}} for options in (
                     {"mode": "keyword"}, {"mode": "hybrid"}, {"result_level": "unit"}, {"relations": ["supports"]},
-                    {"people": ["Ada"]}, {"widen_categories": True}, {"list_categories": True}, {"kinds": []},
+                    {"people": ["Ada"]}, {"widen_categories": True}, {"kinds": []},
                     {"scope": "yard"}, {"prefer_active": False}, {"file_types": ["image"]})),
                 *({"options": {"categories": categories}} for categories in (
                     [], ["fact"] * 65, ["fact", 1], ["1 fact"], [""], ["x" * 65], "fact", ["yard rule"],
@@ -458,9 +518,8 @@ def test_every_page_of_a_list_of_units_has_pythons_bytes(service):
             await refused(service, facts, release_gate=1000)
             # The store keeps no bytes of a page outside the managed folder, so no record can name its revision.
             await refused(service, {"options": {"categories": ["fact"], "scope": "vault"}}, "page_unported")
-            # Python names the categories near a list this short.
-            await refused(service, {"options": {"categories": ["harbour_rule"]}}, NEAR)
-            assert "error" not in await python_search(client, {"options": {"categories": ["harbour_rule"]}})
+            short = await same_page(client, service, {"options": {"categories": ["harbour_rule"]}})
+            assert short["hits"] and short["near_categories"], "control: Python names the categories near a list this short"
 
             # Python finds a unit again by its line counted by "\n" alone, so it drops each unit of a page that breaks a
             # line otherwise; two copies of a page under one id give their units one reference, of which it keeps one.
@@ -528,5 +587,136 @@ def test_every_page_of_a_list_of_units_has_pythons_bytes(service):
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text(text, encoding="utf-8")
             await refused(service, {"options": {"categories": ["signal"]}}, "governance")
+
+    asyncio.run(scenario())
+
+
+def test_the_categories_near_a_short_list_and_in_use_have_pythons_bytes(service):
+    """Catches a near category that Python does not name, one with another count, reason or place, a list that counts
+    another thing than a search would find, and a count that is served although Python says something else beside it."""
+
+    async def scenario():
+        async with serving() as client:
+            await asyncio.to_thread(save, service.root, f"{SCHEMA}/semantic-language-registry.yaml", OVERLAY)
+            await without_units(client, service)
+            await settled(service.root, [])
+            await current(service.root)
+            nothing = await same_count(client, service, {})
+            assert nothing["user_summary"] == "No categories are in use in this scope.", nothing
+
+            pages = {path: text for path, text in {**unit_pages(), **counted_pages()}.items() if path.startswith("Knowledge Base/")}
+            for path, text in pages.items():
+                await asyncio.to_thread(save, service.root, path, text)
+            await settled(service.root, list(pages))
+            await current(service.root)
+            untied = await same_page(client, service, {"options": {"categories": ["bird"]}})
+            assert "widen_categories" not in untied["user_summary"] and untied["next_action"]["state"] == "search_miss", untied
+            assert [entry["why"] for entry in untied["near_categories"][:2]] == ["spelled like bird"] * 2, untied
+
+            await tied_up(client, TIES)
+            await settled(service.root, [])
+            assert len(read_engine_search_state.search_frame_state(service.root)["near"]["ties"]) == 6
+            tied = await same_page(client, service, {"options": {"categories": ["bird"]}})
+            assert {entry["category"]: entry["why"] for entry in tied["near_categories"]} == {
+                "tern": "a kind of bird", "omen": "related to bird", "harbour_rule": "a kind of bird",
+                "sandwich_tern": "a kind of bird", "bard": "spelled like bird"}, tied
+            assert tied["user_summary"].endswith("search again with widen_categories."), tied
+            shapes = [
+                *({"options": {"categories": categories}} for categories in (
+                    ["omen"], ["Bir", "bird"], ["bird", "bir"], ["quay rule"], ["rare_bird"], ["caf\u00e9"], ["cafe"], ["STRASSE"],
+                    ["\u6e2f\u53e3"], ["level_2"], ["luck", "omen", "luck"], ["zzzzzzzzz"])),
+                {"options": {"categories": ["bird"], "scope": "vault"}}, {"options": {"categories": ["bird"], "kinds": ["decision"]}},
+                {"query": " ", "limit": 1, "options": {"categories": ["sandwich tern", "bard"]}},
+                {"options": {"categories": ["fact"], "kinds": ["claim"]}}, {"options": {"categories": ["bird"], "kinds": ["gannet"]}},
+            ]
+            walks = [await every_page(client, service, shape) for shape in shapes]
+            # Three matches are no short list, and no category has a unit of a kind that no unit has.
+            plain = [shape["options"] for shape, walk in zip(shapes, walks, strict=True) if "near_categories" not in walk[0]]
+            assert plain == [{"categories": ["omen"]}, {"categories": ["quay rule"]}, {"categories": ["luck", "omen", "luck"]},
+                             {"categories": ["fact"], "kinds": ["claim"]}, {"categories": ["bird"], "kinds": ["gannet"]}], plain
+            assert any(page.get("offset") and "near_categories" in page for walk in walks for page in walk), "control: a later page"
+            alone = await same_page(client, service, {"options": {"categories": ["bird"], "kinds": ["gannet"]}})
+            assert "near_categories" not in alone, "control: no category in use has a unit of that kind"
+            assert "near_categories" not in await same_page(client, service, {"options": {"kinds": ["gannet"]}})
+
+            whole = await same_count(client, service, {})
+            held = {entry["category"]: entry["count"] for entry in whole["categories_in_use"]}
+            assert held.keys() >= {"tern", "finding", "rare_bird", "strasse", "harbour_rule", "\u6e2f\u53e3", "level_2"}, held
+            assert not any(name in key for name in ("2025", "gull", "\u0440\u0435\u0448") for key in held), held
+            assert (held["tern"], whole["categories_beyond_pool"], whole["categories_not_counted"]) == (5, 0, 0), whole
+            for options in (
+                {"scope": "vault"}, {"scope": "kb", "rerank": False}, {"kinds": ["decision"]}, {"kinds": ["gannet"]},
+                {"categories": ["tern", "omen", "Tern"]}, {"categories": ["zzz"]}, {"categories": ["quay rule", "facts"], "kinds": ["observation"]},
+            ):
+                await same_count(client, service, options)
+            await same_count(client, service, {}, query=" \n", limit=7, detail="compact", filters={})
+            # One list of units whose options name the switch without setting it.
+            await same_page(client, service, {"options": {"categories": ["tern"], "list_categories": False}})
+
+            listed = {"options": {"list_categories": True}}
+            for args in (
+                {**listed, "query": "quay"}, {**listed, "more": "ul1.x"}, {**listed, "detail": "full"}, {**listed, "projects": ["yard"]},
+                {**listed, "types": ["insight"]}, {**listed, "filters": {"unit.kind": "decision"}},
+                *({"options": {"list_categories": True, **options}} for options in (
+                    {"result_level": "page"}, {"result_level": "unit"}, {"widen_categories": True}, {"relations": ["supports"]},
+                    {"people": ["Ada"]}, {"mode": "keyword"}, {"categories": []}, {"categories": ["7"]}, {"categories": ["yard rule"]})),
+                {"options": {"list_categories": "true"}}, {"options": {"categories": ["bird"], "widen_categories": True}},
+                {"projects": ["yard"], "options": {"categories": ["bird"]}}, {"query": "tern", "options": {"categories": ["bird"]}},
+            ):
+                await refused(service, args)
+
+            # What Python says of counts that its clock cut depends on that clock, and ties that it could not read are none.
+            near = read_engine_search_state.search_frame_state(service.root)["near"]
+            short = {"options": {"categories": ["bird"]}}
+            for args in (listed, short):
+                await refused(service, args, "deadline", near={**near, "count_seconds": 0.0})
+            await refused(service, short, "registry_skew", near={**near, "ties": None})
+
+            # More categories than one request counts, all used once: the last ones by name are left out.
+            many = f"{FOLDER}/Many.md"
+            await asyncio.to_thread(save, service.root, many, "---\nexomem_id: 00000000-0000-4000-8000-000000000300\n---\n\n# Many\n\n"
+                                    + "\n".join(f"- [zone {number:03d}] Zone {number}" for number in range(70)) + "\n")
+            await settled(service.root, [many])
+            cut = await same_count(client, service, {})
+            assert cut["categories_beyond_pool"] > 5 and "less used in the vault were not counted" in cut["user_summary"], cut
+            assert "zone_069" not in {entry["category"] for entry in cut["categories_in_use"]}
+            await same_count(client, service, {"categories": [f"zone {number:03d}" for number in range(6, 70)]})
+            await same_page(client, service, {"options": {"categories": ["zone_999"]}})
+
+            # A rule that shows the owner less of one folder changes every count of it.
+            before = await python_search(client, listed)
+            for folder, text in GOVERNED.items():
+                file = policy.governance_root(service.root) / folder / "owner.yaml"
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(text, encoding="utf-8")
+            for args in (listed, short):
+                await refused(service, args, "governance")
+            assert await python_search(client, listed) != before, "control: the rule changes what Python counts"
+
+    asyncio.run(scenario())
+
+
+def test_the_invented_vaults_of_the_near_categories_have_pythons_bytes(service):
+    """Catches a reply that is not the one that `tests/fixtures/near_categories` holds for another engine."""
+
+    async def scenario():
+        async with serving() as client:
+            await without_units(client, service)
+            held = json.loads((REPOSITORY / "tests" / "fixtures" / "near_categories" / "short_exact_reply.json").read_text("utf-8"))
+            pages = {}
+            for at, (name, (category, count, _project)) in enumerate(sorted(held["vault"].items()), 1):
+                lines = "\n".join(f"- [{category}] {name} statement {number} ^{name}{number}" for number in range(count))
+                pages[f"{FOLDER}/{name}.md"] = (
+                    f"---\nexomem_id: 00000000-0000-4000-8000-{at:012d}\ntype: insight\nupdated: 2026-11-0{at}\n---\n\n# {name}\n\n{lines}\n")
+            for path, text in pages.items():
+                await asyncio.to_thread(save, service.root, path, text)
+            await settled(service.root, list(pages))
+            await current(service.root)
+            reply = await same_page(client, service, {"options": {"categories": held["request"]["categories"]}})
+            pinned = {name: value for name, value in held["reply"].items() if name != "hit_count"}
+            assert {name: reply[name] for name in pinned} == pinned and len(reply["hits"]) == held["reply"]["hit_count"]
+            # `category_list_reply.json` filters by a project, which is Python's; the whole vault has a list of the same form.
+            listed = await same_count(client, service, {})
+            assert listed["user_summary"] == "Found 3 categories in use: aim (12), rule (4), shop_goal (3).", listed
 
     asyncio.run(scenario())

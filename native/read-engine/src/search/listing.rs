@@ -4,20 +4,21 @@
 //! A list is what a search without words gives for exact categories or kinds. Any other search of units refuses.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rusqlite::types::Value as Sql;
 use serde::Deserialize;
 use serde_json::Value;
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 
+use crate::fold;
 use crate::json::J;
 use crate::protocol::Reason;
 use crate::read::Reader;
 
 use super::paging::{count, request_digest, short_digest, spell, text, unspell, Refusal, DIGEST_CHARS, VERSION};
 use super::query::space;
-use super::{units, Paging};
+use super::{categories, units, Paging};
 
 const PREFIX: &str = "ul1.";
 
@@ -30,7 +31,7 @@ const MOST_CHARS: usize = 64;
 const MOST_POSITION: i64 = 1 << 53;
 /// The names that a list reads, and so the only ones that may be sent as null: Python refuses a null under any other.
 const ARGUMENTS: [&str; 6] = ["query", "limit", "detail", "filters", "more", "options"];
-const OPTIONS: [&str; 4] = ["categories", "kinds", "rerank", "scope"];
+const OPTIONS: [&str; 5] = ["categories", "kinds", "list_categories", "rerank", "scope"];
 
 /// `read_engine_search_state._listing`: how a list is cut, and what its categories and kinds mean. A label that no map
 /// names stands for itself.
@@ -78,6 +79,10 @@ pub(super) struct Asked {
     pub categories: Option<BTreeSet<String>>,
     pub kinds: Option<BTreeSet<String>>,
     pub labels: Labels,
+    /// The asked categories in the order of the request, each once.
+    pub named: Vec<String>,
+    /// The request counts categories instead of listing their units (`list_categories`).
+    pub counted: bool,
 }
 
 /// A label as `semantic_units.canonicalize_category` takes it. The class of a rare sign can differ in the worker, so only
@@ -100,12 +105,13 @@ fn label(written: &str) -> Option<String> {
 }
 
 impl Vocabulary {
-    /// The list that `args` asks for, or None when they name neither a category nor a kind. Every argument that this list
+    /// The list that `args` asks for, or None when they name neither a category nor a kind and count none. Every argument that this list
     /// does not read refuses.
     pub fn asked(&self, args: &Value, default_limit: i64, paging: &Paging) -> Result<Option<Asked>, Reason> {
         let options = args.get("options").and_then(Value::as_object);
         let named = |name: &str| options.and_then(|options| options.get(name)).filter(|value| !value.is_null());
-        if named("categories").is_none() && named("kinds").is_none() {
+        let counted = named("list_categories").is_some_and(|value| *value == Value::Bool(true));
+        if named("categories").is_none() && named("kinds").is_none() && !counted {
             return Ok(None);
         }
         let (mut query, mut limit, mut never_rerank, mut vault) = ("", default_limit, false, false);
@@ -116,6 +122,8 @@ impl Vocabulary {
                 ("limit", value) => limit = value.as_i64().filter(|limit| *limit > 0).ok_or(Reason::ArgsUnported)?,
                 ("detail", Value::String(detail)) if detail == "compact" => {}
                 ("filters", Value::Object(filters)) if filters.is_empty() => {}
+                // Python words the error of a list of categories that a value continues.
+                ("more", Value::String(_)) if counted => return Err(Reason::ArgsUnported),
                 ("more", Value::String(_)) | ("options", Value::Object(_)) => {}
                 _ => return Err(Reason::ArgsUnported),
             }
@@ -123,7 +131,7 @@ impl Vocabulary {
         for (option, value) in options.into_iter().flatten() {
             match (option.as_str(), value) {
                 (option, Value::Null) if OPTIONS.contains(&option) => {}
-                ("categories" | "kinds", _) => {}
+                ("categories" | "kinds", _) | ("list_categories", Value::Bool(_)) => {}
                 ("rerank", Value::Bool(false)) => never_rerank = true,
                 ("scope", Value::String(scope)) if scope == "vault" => vault = true,
                 ("scope", Value::String(scope)) if scope == "kb" => {}
@@ -133,25 +141,29 @@ impl Vocabulary {
         if self.invalid {
             return Err(Reason::ArgsUnported);
         }
-        let values = |name: &str, known: &HashMap<String, String>| -> Result<Option<BTreeSet<String>>, Reason> {
+        if counted {
+            // `op_ask_memory` searches the categories that it counts for one unit.
+            limit = 1;
+        }
+        let values = |name: &str, known: &HashMap<String, String>| -> Result<Option<Vec<String>>, Reason> {
             let Some(value) = named(name) else { return Ok(None) };
             let values = value.as_array().filter(|values| (1..=MOST_VALUES).contains(&values.len()));
-            let mut found = BTreeSet::new();
+            let mut found = Vec::new();
             for value in values.ok_or(Reason::ArgsUnported)? {
                 let label = value.as_str().and_then(label).filter(|label| name != "categories" || !self.scoped.contains(label));
                 let label = label.ok_or(Reason::ArgsUnported)?;
-                found.insert(known.get(&label).cloned().unwrap_or(label));
+                let key = known.get(&label).cloned().unwrap_or(label);
+                if !found.contains(&key) {
+                    found.push(key);
+                }
             }
             Ok(Some(found))
         };
         let (categories, kinds) = (values("categories", &self.categories)?, values("kinds", &self.kinds)?);
-        // `UnitQueryPlan`: a block without a category that the registry knows goes by its kind.
-        let labels = Labels {
-            categories: categories.as_ref().map(|asked| {
-                (spelled(asked, &self.category_labels), spelled(asked, &self.heading_labels))
-            }),
-            kinds: kinds.as_ref().map(|asked| spelled(asked, &self.heading_labels)),
-        };
+        let named = categories.clone().unwrap_or_default();
+        let set = |keys: Option<Vec<String>>| keys.map(|keys| keys.into_iter().collect::<BTreeSet<_>>());
+        let (categories, kinds) = (set(categories), set(kinds));
+        let labels = self.labels(categories.as_ref(), kinds.as_ref());
         let mut fields = paging.fields(args, limit)?;
         fields.retain(|name, _| !RANKING.contains(&name.as_str()));
         let request = request_digest(&fields.iter().map(|(name, value)| (name.as_str(), value.clone())).collect::<Vec<_>>());
@@ -162,7 +174,90 @@ impl Vocabulary {
         }
         let size = usize::try_from(limit.clamp(1, self.page_cap)).map_err(|_| Reason::BadFrame)?;
         let query = query.to_owned();
-        Ok(Some(Asked { request, query, limit, never_rerank, vault, size, cursor, categories, kinds, labels }))
+        Ok(Some(Asked {
+            request, query, limit, never_rerank, vault, size, cursor, categories, kinds, labels, named, counted,
+        }))
+    }
+
+    fn labels(&self, categories: Option<&BTreeSet<String>>, kinds: Option<&BTreeSet<String>>) -> Labels {
+        // `UnitQueryPlan`: a block without a category that the registry knows goes by its kind.
+        Labels {
+            categories: categories.map(|asked| (spelled(asked, &self.category_labels), spelled(asked, &self.heading_labels))),
+            kinds: kinds.map(|asked| spelled(asked, &self.heading_labels)),
+        }
+    }
+
+    /// The first page of the same request with these resolved categories in place of its own (`find._store_counts`).
+    pub fn over(&self, asked: &Asked, keys: &[String]) -> Asked {
+        let categories = Some(keys.iter().cloned().collect());
+        Asked {
+            request: asked.request.clone(),
+            query: asked.query.clone(),
+            labels: self.labels(categories.as_ref(), asked.kinds.as_ref()),
+            categories,
+            kinds: asked.kinds.clone(),
+            named: keys.to_vec(),
+            cursor: None,
+            ..*asked
+        }
+    }
+
+    /// `usage.categories_in_use`: how many units of `scope` each category has. The store may hold units of a page that
+    /// recall leaves out, and Python counts those here too.
+    pub fn in_use(&self, reader: &Reader, rules: &categories::Rules, scope: &str) -> Result<BTreeMap<String, i64>, Reason> {
+        let lost = |error| reader.fail(Reason::StoreError)(error);
+        // `lexstore.unit_category_labels`
+        let sql = format!(
+            "WITH extra AS (SELECT parent_path, occurrence_key, json_group_array(category_key) AS labels \
+             FROM unit_categories GROUP BY parent_path, occurrence_key) \
+             SELECT u.category, u.form = 'rich' AND u.category = u.kind, e.labels, COUNT(*) FROM semantic_units u \
+             LEFT JOIN extra e ON e.parent_path = u.parent_path AND e.occurrence_key = u.unit_ref \
+             WHERE u.{scope} = 1 GROUP BY 1, 2, 3"
+        );
+        let mut statement = reader.conn.prepare(&sql).map_err(lost)?;
+        let mut rows = statement.query([]).map_err(lost)?;
+        let mut counts = BTreeMap::new();
+        while let Some(row) = rows.next().map_err(lost)? {
+            type Columns = (String, Option<bool>, Option<String>, i64);
+            let read = || -> rusqlite::Result<Columns> { Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)) };
+            let (primary, titled, others, units) = read().map_err(lost)?;
+            let mut keys = BTreeSet::new();
+            // A block that names no category goes by its heading, which is one only when the registry has it.
+            keys.extend(self.key(rules, &primary, titled == Some(true))?);
+            let others: Vec<String> = others.map_or(Ok(Vec::new()), |text| serde_json::from_str(&text)).map_err(|_| Reason::StoreError)?;
+            for label in others {
+                keys.extend(self.key(rules, &label, false)?);
+            }
+            for key in keys {
+                *counts.entry(key).or_insert(0) += units;
+            }
+        }
+        Ok(counts)
+    }
+
+    /// The category that a stored label counts under: one that the registry has, or, unless it is only a heading, one that
+    /// `semantic_units.canonicalize_category` takes as it is. Refuses a label that Pythons may read differently.
+    fn key(&self, rules: &categories::Rules, stored: &str, heading: bool) -> Result<Option<String>, Reason> {
+        // `semantic_language_registry.normalize_label`
+        let label = fold::label_key(stored.trim_matches(space).trim_end_matches(':').trim_matches(space)).ok_or(Reason::PageUnported)?;
+        let parts = label.split(|c: char| space(c) || c == '_' || c == '-').filter(|part| !part.is_empty());
+        let label = parts.collect::<Vec<_>>().join("_");
+        let key = self.categories.get(&label).cloned().unwrap_or(label);
+        if rules.registered.contains(&key) {
+            return Ok(Some(key));
+        }
+        let letter = |c: char| c.general_category_group() == GeneralCategoryGroup::Letter;
+        let number = |c: char| matches!(c.general_category(), GeneralCategory::DecimalNumber | GeneralCategory::OtherNumber);
+        let named = key.starts_with(letter) && key.chars().all(|c| letter(c) || number(c) || c == '_') && key.chars().count() <= MOST_CHARS;
+        if heading || !named {
+            return Ok(None);
+        }
+        // Python takes some of the other numbers for digits, and a key that folds again is none.
+        let other = |c: char| c.general_category() == GeneralCategory::OtherNumber;
+        if key.contains(other) || fold::label_key(&key).as_ref() != Some(&key) {
+            return Err(Reason::PageUnported);
+        }
+        Ok(Some(key))
     }
 
     /// Whether Python would say more of this list: the categories near those of a short one.
@@ -724,6 +819,36 @@ mod tests {
         assert_eq!(names(None, &keys[..1]), ["total", "total_exact"]);
         let then = cursor(4, "then", key(None, 0, "2026-04-01", "a.md", 0), false);
         assert_eq!(names(Some(&then), &keys), ["total", "total_exact", "offset", "continuation", "list_changed"]);
+    }
+
+    /// Catches a heading or a dated line that counts as a category, a unit that counts twice under one, an alias that keeps a
+    /// count of its own, and a label read on although its category is not sure.
+    #[test]
+    fn a_stored_label_counts_under_the_category_that_python_names() {
+        let labels: HashMap<String, Vec<String>> = HashMap::new();
+        let vocabulary = Vocabulary {
+            page_cap: 100, undated: String::new(), short_total: 3, limit_pass: String::new(), excerpt: 320,
+            compact_kind: String::new(), invalid: false, scoped: HashSet::new(), kinds: HashMap::new(),
+            categories: [("fact", "fact"), ("facts", "fact")].map(|(label, key)| (label.to_owned(), key.to_owned())).into(),
+            category_labels: labels.clone(), heading_labels: labels, verdicts: HashMap::new(),
+        };
+        let rules: categories::Rules = serde_json::from_value(serde_json::json!({
+            "max_near": 5, "most_used": 16, "pool_cap": 64, "count_seconds": 1.5, "shared_part_chars": 3, "one_edit_chars": 5,
+            "max_categories": 64, "registered": ["fact"], "tie_kinds": {}, "ties": [],
+        }))
+        .unwrap();
+        let long = "x".repeat(65);
+        for (stored, heading, key) in [
+            ("facts", false, Some("fact")), ("Facts:", true, Some("fact")), ("quay  rule", false, Some("quay_rule")),
+            ("quay_rule", true, None), ("2025_01_02", false, None), ("what's_next", false, None), ("\u{1f600}_day", false, None),
+            ("stra\u{df}e", false, Some("strasse")), ("\u{43f}\u{440}\u{438}\u{447}\u{430}\u{43b}", false, Some("\u{43f}\u{440}\u{438}\u{447}\u{430}\u{43b}")),
+            ("level_\u{b2}", false, Some("level_2")), (&long[..], false, None), (&long[1..], false, Some(&long[1..])), ("", false, None),
+        ] {
+            assert_eq!(vocabulary.key(&rules, stored, heading), Ok(key.map(str::to_owned)), "{stored}");
+        }
+        for unsure in ["level_\u{2776}", "\u{13a0}"] {
+            assert_eq!(vocabulary.key(&rules, unsure, false), Err(Reason::PageUnported), "{unsure}");
+        }
     }
 
     /// Catches a seek that skips or repeats a unit at the edge of a page or of a day, a unit that only its second category

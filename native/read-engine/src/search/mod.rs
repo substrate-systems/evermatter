@@ -42,6 +42,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
@@ -129,7 +130,6 @@ pub struct State {
     instances: bool,
     paging: Paging,
     listing: listing::Vocabulary,
-    #[allow(dead_code)]
     near: categories::Rules,
 }
 
@@ -683,6 +683,26 @@ fn list(request: &Request, listed: &Listed, window: &mut Window) -> Result<Reply
         return Err(Reason::DerivationBehind);
     }
     let scope = if asked.vault { "in_vault" } else { "in_kb" };
+    let of = |asked| Counting { reader: &reader, pages: &pages, search, asked, scope, started: Instant::now() };
+    let counted = if asked.counted { Some(of(asked).list()?) } else { None };
+    if let Some(Counted { keys, reply }) = &counted {
+        if keys.is_empty() {
+            // Python searches nothing then, and logs no search.
+            return Ok(Reply {
+                id: Some(request.id.clone()),
+                status: Status::Served,
+                reason: None,
+                reply: reply.clone(),
+                records: Vec::new(),
+                intents: Vec::new(),
+                revision,
+                timings: Timings::default(),
+            });
+        }
+    }
+    // The search beside the counts, whose units the log counts, asks for the counted categories.
+    let over = counted.as_ref().map(|counted| search.listing.over(asked, &counted.keys));
+    let asked = over.as_ref().unwrap_or(asked);
     let units = unit_hit::Units::new(&reader, &pages, &search.units, &search.listing, asked);
     let memory = listing::memory(&reader, scope)?;
     let after = asked.cursor.as_ref().map(|cursor| &cursor.after);
@@ -690,9 +710,7 @@ fn list(request: &Request, listed: &Listed, window: &mut Window) -> Result<Reply
     let keys: Vec<listing::Key> = found.iter().map(|unit| unit.key.clone()).collect();
     let page = listing::Listing { size: asked.size, cursor: asked.cursor.as_ref(), revision: memory };
     let placed = page.place(&keys, count, exhausted);
-    if search.listing.short(asked, placed.total) {
-        return Err(Reason::NotPorted);
-    }
+    let near = if counted.is_none() && search.listing.short(asked, placed.total) { of(asked).near()? } else { None };
     let shown = found[placed.first..][..placed.shown].iter().map(|unit| units.hit(unit));
     let (hits, records): (Vec<J>, Vec<Record>) = shown.collect::<Result<Vec<_>, _>>()?.into_iter().unzip();
     let top = hits.iter().map(|_| J::obj([("path", J::Null), ("type", J::Null), ("signals", J::Obj(Vec::new()))])).collect();
@@ -702,6 +720,10 @@ fn list(request: &Request, listed: &Listed, window: &mut Window) -> Result<Reply
     };
     let mut reply = vec![("user_summary".to_owned(), J::Str(placed.summary())), ("hits".to_owned(), J::Arr(hits))];
     reply.extend(placed.fields(&asked.request));
+    if let Some((line, near)) = near {
+        reply[0].1 = J::Str(format!("{} {line}", placed.summary()));
+        reply.push(("near_categories".to_owned(), near));
+    }
     reply.extend(step.map(|step| ("next_action".to_owned(), step)));
     let logged = logged_search(
         Searched {
@@ -714,16 +736,101 @@ fn list(request: &Request, listed: &Listed, window: &mut Window) -> Result<Reply
         placed.shown,
         top,
     );
+    // A list of categories shows no unit.
+    let (reply, records) = counted.map_or((J::Obj(reply), records), |counted| (counted.reply, Vec::new()));
     Ok(Reply {
         id: Some(request.id.clone()),
         status: Status::Served,
         reason: None,
-        reply: J::Obj(reply),
+        reply,
         records,
         intents: vec![logged],
         revision,
         timings: Timings::default(),
     })
+}
+
+/// The counts beside a list of units, one of the store for each category (`commands._count_categories`).
+struct Counting<'a> {
+    reader: &'a Reader<'a>,
+    pages: &'a Pages<'a>,
+    search: &'a State,
+    asked: &'a listing::Asked,
+    scope: &'a str,
+    started: Instant,
+}
+
+/// The categories that a list of them counted, and its reply.
+struct Counted {
+    keys: Vec<String>,
+    reply: J,
+}
+
+impl Counting<'_> {
+    /// Refuses once Python's own clock may have cut the counts: what it says then depends on that clock.
+    fn in_time(&self) -> Result<(), Reason> {
+        self.reader.control.stop_reason().map_or(Ok(()), Err)?;
+        if self.started.elapsed().as_secs_f64() > self.search.near.count_seconds { Err(Reason::Deadline) } else { Ok(()) }
+    }
+
+    fn in_use(&self) -> Result<BTreeMap<String, i64>, Reason> {
+        let in_use = self.search.listing.in_use(self.reader, &self.search.near, self.scope)?;
+        self.in_time().map(|()| in_use)
+    }
+
+    /// How many units the request would have with each of `keys` as its category.
+    fn counts<'k>(&self, keys: impl IntoIterator<Item = &'k String>) -> Result<BTreeMap<String, i64>, Reason> {
+        let Counting { reader, pages, search, asked, scope, .. } = *self;
+        let mut counts = BTreeMap::new();
+        for key in keys {
+            let one = search.listing.over(asked, std::slice::from_ref(key));
+            let count = unit_hit::Units::new(reader, pages, &search.units, &search.listing, &one).count(scope)?;
+            counts.insert(key.clone(), count);
+            self.in_time()?;
+        }
+        Ok(counts)
+    }
+
+    /// The clause that names the categories near the asked ones, and these with their counts. None when there are none.
+    fn near(&self) -> Result<Option<(String, J)>, Reason> {
+        let (rules, asked) = (&self.search.near, &self.asked.named);
+        let in_use = self.in_use()?;
+        let ties = categories::expand(rules, asked).ok_or(Reason::RegistrySkew)?;
+        let pool = categories::candidates(rules, asked, &in_use, &ties);
+        let entries = categories::near(rules, &pool, &self.counts(pool.iter().map(|candidate| &candidate.key))?);
+        if entries.is_empty() {
+            return Ok(None);
+        }
+        let tied = entries.iter().any(|entry| ties.iter().any(|(key, _)| *key == entry.category));
+        let line = categories::near_line(asked, &entries, tied);
+        let near = entries.into_iter().map(|categories::Near { category, count, why }| {
+            J::obj([("category", J::Str(category)), ("count", count.map_or(J::Null, J::Int)), ("why", J::Str(why))])
+        });
+        Ok(Some((line, J::Arr(near.collect()))))
+    }
+
+    /// The categories of a `list_categories` request (`commands._category_list_pool`, `_category_list_counted`): the named
+    /// ones, else the most used.
+    fn list(&self) -> Result<Counted, Reason> {
+        let rules = &self.search.near;
+        let (keys, beyond) = match &self.asked.named[..] {
+            [] => categories::list_pool(rules, &self.in_use()?),
+            named => (named.to_vec(), 0),
+        };
+        if keys.len() > rules.pool_cap {
+            return Err(Reason::ArgsUnported);
+        }
+        let entries = categories::list_entries(&self.counts(&keys)?);
+        let line = categories::list_line(rules, &entries, beyond, 0);
+        let listed = entries.into_iter().map(|(key, count)| J::obj([("category", J::Str(key)), ("count", J::Int(count))]));
+        let reply = J::obj([
+            ("user_summary", J::Str(line)),
+            ("categories_in_use", J::Arr(listed.collect())),
+            ("categories_beyond_pool", J::Int(beyond as i64)),
+            ("categories_not_counted", J::Int(0)),
+        ]);
+        Ok(Counted { keys, reply })
+    }
 }
 
 /// The pictures that the worker ranks by what they show, or none when it holds none (`_prepare_clip_query`).
