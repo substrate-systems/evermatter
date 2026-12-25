@@ -664,6 +664,8 @@ class SemanticUnitVectorHit(NamedTuple):
     parent_source_hash: str
     parser_version: int
     cosine: float
+    #: The authored state that the vector stands for, by `semantic_units.fingerprint_semantic_unit`.
+    fingerprint: str | None = None
 
 
 class SemanticUnitVectorRow(NamedTuple):
@@ -837,7 +839,10 @@ def _best_with_ties(scores: np.ndarray, window: int) -> np.ndarray:
     return np.flatnonzero(negated <= cut)
 
 
-def _unit_rank(candidate: tuple[float, int, tuple[str, str, str, str, int]]) -> tuple:
+_UnitRow = tuple[str, str, str, str, int, str | None]
+
+
+def _unit_rank(candidate: tuple[float, int, _UnitRow]) -> tuple:
     """Best score first, then `unit_ref`: the order the unit lane publishes.
 
     NaN ranks last. The row's position in the scan breaks a tie on both, which
@@ -889,13 +894,13 @@ def _unit_top(
     raw_window: int,
     parents: semantic_index.AdmittedParents,
     refs: frozenset[str] | None,
-) -> tuple[list[tuple[float, tuple[str, str, str, str, int]]], float, bool]:
+) -> tuple[list[tuple[float, _UnitRow]], float, bool]:
     """Bounded selected winners and a score bound on omitted transport rows.
 
     Every cutoff tie is proposed before selected mapping. Mapping can suppress
     or merge occurrences, so the caller widens until this bound proves its prefix.
     """
-    best: dict[str, tuple[float, int, tuple[str, str, str, str, int]]] = {}
+    best: dict[str, tuple[float, int, _UnitRow]] = {}
     omitted_bound = -np.inf
     complete = True
     offset = 0
@@ -925,7 +930,7 @@ def _unit_top(
                     or (refs is not None and unit.unit_ref not in refs)
                 ):
                     continue
-                row = (unit.unit_ref, path, generation, source_hash, version)
+                row = (unit.unit_ref, path, generation, source_hash, version, unit.fingerprint)
                 candidate = (float(scores[n]), start + int(n), row)
                 previous = best.get(unit.unit_ref)
                 if previous is None or _unit_rank(candidate) < _unit_rank(previous):
@@ -4107,7 +4112,7 @@ class EmbeddingIndex:
                     raw_window *= 4
                     continue
                 for score, row in ordered[walked:]:
-                    unit_ref, parent_path, generation, source_hash, parser_version = row
+                    unit_ref, parent_path, generation, source_hash, parser_version, fingerprint = row
                     if validate:
                         stamp = (parent_path, generation, source_hash, parser_version)
                         accepted = freshness_by_stamp.get(stamp)
@@ -4124,7 +4129,8 @@ class EmbeddingIndex:
                             continue
                     ranked.append(
                         SemanticUnitVectorHit(
-                            unit_ref, parent_path, generation, source_hash, parser_version, score
+                            unit_ref, parent_path, generation, source_hash, parser_version, score,
+                            fingerprint,
                         )
                     )
                     if len(ranked) == k:

@@ -149,6 +149,9 @@ PARTIAL_DIMENSION_SCAN = "dimension_scan_bound"
 # result, so a match past the stop ranks after every active hit: it matters only when the released
 # result holds fewer active units than the caller's limit (`settle_partial_coverage`).
 KEYWORD_SCAN_BOUND = "keyword_scan_bound"
+# An exact filter admitted statements that have no current vector, such as one saved a moment ago. They
+# were matched by their words alone, so one that says the same in other words may be missing.
+STATEMENTS_WITHOUT_VECTOR = "statements_without_vector"
 # A unit search whose candidate window could not be proved complete: one name for the degraded lane, the
 # counter and the optional-read stage a deadline cut there reports.
 _CANDIDATE_WINDOW_LANE = "semantic_units_candidate_window"
@@ -1853,7 +1856,8 @@ def find(
     appends `PARTIAL_DIMENSION_SCAN` here. No lane failed, so the result is
     cached with the marker and a cache hit reports it again. A stopped keyword
     scan appends `KEYWORD_SCAN_BOUND` instead, which the caller settles on its
-    released hits with `settle_partial_coverage`.
+    released hits with `settle_partial_coverage`. `STATEMENTS_WITHOUT_VECTOR`
+    says that the filter admitted statements that only their words could match.
 
     `dimension_groups_out`: optional caller-owned list. When the filter asks for
     dimension groups (`structured_filters.requested_groups`) and the search
@@ -3746,10 +3750,13 @@ def _select_indexed_unit_records(
     scope: str, freshness_key: tuple | None, stale_out: list[str] | None = None,
     parent_reads: UnitParentReads | None = None, recall_checkpoint: Any | None = None,
     type_basis: note_types.Basis | None = None, stage: str = "search", raise_deadline: bool = False,
+    keep_unchanged: bool = False,
 ) -> dict[str, tuple[Any, Any, int]]:
     """The current records of `indexed`, from their stored metadata or, unmanaged, from their pages.
 
     With `raise_deadline` the caller decides what a read that the deadline stopped falls back to.
+    With `keep_unchanged` a hit read from an older image of its page is still current when the page
+    holds the statement as it was, by the fingerprint of its authored state.
     """
     if not indexed:
         return {}
@@ -3780,6 +3787,9 @@ def _select_indexed_unit_records(
             continue
         if (hit.parent_generation, hit.parent_source_hash, hit.parser_version) != (
             candidate.parent_generation, candidate.parent_source_hash, candidate.parser_version,
+        ) and not (
+            keep_unchanged and hit.fingerprint and hit.fingerprint == candidate.fingerprint
+            and hit.parser_version == candidate.parser_version
         ):
             if stale_out is not None:
                 stale_out.append(hit.unit_ref)
@@ -4476,8 +4486,9 @@ def _find_semantic_units(
     def finish(hits):
         # An exact scan stopped at its bound: no lane failed, but the result may lack matches past it.
         marker = PARTIAL_DIMENSION_SCAN if partial else KEYWORD_SCAN_BOUND if keyword_stopped else None
-        if marker is not None and partial_coverage_out is not None and marker not in partial_coverage_out:
-            partial_coverage_out.append(marker)
+        for reached in (marker, STATEMENTS_WITHOUT_VECTOR if unscored else None):
+            if reached is not None and partial_coverage_out is not None and reached not in partial_coverage_out:
+                partial_coverage_out.append(reached)
         if _candidate_window is not None:
             _candidate_window.exhausted = candidate_window_exhausted
         return hits if _defer_hydration else _finish_unit_candidates(
@@ -4486,12 +4497,15 @@ def _find_semantic_units(
 
     # Set once the deadline ended a read that this search answers without: it then reads no wider.
     cut = False
+    # The statements of an exact filter that the vector lane ranked the others without.
+    unscored: set[str] = set()
 
-    def metadata_records(indexed, *, stale_out=None):
+    def metadata_records(indexed, *, stale_out=None, keep_unchanged=False):
         return _select_indexed_unit_records(
             vault_root, indexed, plan=plan, scope=scope, freshness_key=snapshot.for_scope(scope),
             stale_out=stale_out, parent_reads=parent_reads, recall_checkpoint=recall_checkpoint,
             type_basis=type_basis, stage="semantic_units", raise_deadline=True,
+            keep_unchanged=keep_unchanged,
         )
 
     def select(indexed):
@@ -4512,7 +4526,9 @@ def _find_semantic_units(
     def select_vector(hits, stale_out):
         if request_budget.cut_at_deadline("vector"):
             raise _VectorLaneCut
-        return metadata_records(hits, stale_out=stale_out)
+        # Only an exact filter knows which statements lack a vector, so only it can keep the rest of an edited
+        # page and say what is missing.
+        return metadata_records(hits, stale_out=stale_out, keep_unchanged=exact_eligibility)
 
     def dimension_rows(
         text: str, *, k: int, rank_query: bool = False, literal_all: bool = False, whole_pages: bool = False,
@@ -4845,6 +4861,8 @@ def _find_semantic_units(
     vector_records: dict[str, tuple[Any, Any, int]] = {}
     vector_selected: set[str] = set()
     vector_stale: list[str] = []
+    # Whether an exact filter admits statements that have no vector, such as one saved a moment ago.
+    vectors_missing = False
     vector_profile: dict[str, Any] = {
         "status": "non_applicable",
         "reason": "requested_mode_keyword",
@@ -4933,14 +4951,13 @@ def _find_semantic_units(
                         vector_hits = [*vector_hits[:window], *(hit for hit in crowded if hit.unit_ref not in seen)]
                         # The lane ranked only the members among the newest proposed rows.
                         partial = partial or members_capped
-                if (
+                vectors_missing = (
                     vector_allowed_refs is not None
                     and {hit.unit_ref for hit in vector_hits} != vector_allowed_refs
-                ):
-                    # A partial embedding window cannot prove an exact filtered miss:
-                    # an omitted exact ref may be the first one to survive canonical
-                    # page/unit post-filters. Fall back to the complete catalog seed.
-                    vector_hits = []
+                )
+                # The catalogue holds each admitted statement, so none is lost while one has a vector: this lane
+                # ranks those that have one, and the others keep the rank of their words (`borrowed`).
+                if vectors_missing and not vector_hits:
                     vector_profile = {
                         "status": "failed",
                         "reason": "incomplete_exact_candidates",
@@ -4957,7 +4974,11 @@ def _find_semantic_units(
                     vector_records.update(select_vector(
                         [hit for hit in vector_hits if hit.unit_ref not in vector_selected], stale_vector_refs,
                     ))
-                    if stale_vector_refs:
+                    if stale_vector_refs and vector_allowed_refs is not None:
+                        # An older image of the page gave these vectors, so their statements count as without one.
+                        vectors_missing = True
+                        vector_hits = [hit for hit in vector_hits if hit.unit_ref in vector_records]
+                    if stale_vector_refs and (vector_allowed_refs is None or not vector_hits):
                         vector_hits = []
                         vector_profile = {
                             "status": "failed",
@@ -4982,11 +5003,15 @@ def _find_semantic_units(
     # Pure vector mode keeps lexical rows cold unless the vector lane could not
     # produce a trustworthy ranking. This avoids reparsing the same candidate
     # parents twice while preserving the deterministic lexical fallback.
-    if mode == "vector" and not vector_hits:
-        # The lexical rows stand in for the vector lane, with their scan's bound.
+    if mode == "vector" and (vectors_missing or not vector_hits):
+        # The lexical rows stand in for the vector lane, or for the vectors that it lacks, with their scan's bound.
         partial = partial or lexical_capped
         if indexed:
             records.update(select(indexed))
+    if vectors_missing and vector_hits:
+        unscored = records.keys() - {hit.unit_ref for hit in vector_hits}
+    if unscored:
+        vector_profile = {**vector_profile, "coverage": "incomplete"}
 
     if not records:
         if candidate_window_exhausted and pushed_dimensions and limit is not None and not cut:
@@ -5074,11 +5099,24 @@ def _find_semantic_units(
     vector_ranking = _raw_ranking(vector_scores)
     vector_rank = {unit_ref: rank for rank, unit_ref in enumerate(vector_ranking, 1)}
     raw_fused_score_by_ref: dict[str, float] = {}
+    # A missing measurement is not a zero: a statement without a vector takes the rank of its words for the
+    # vector lane too. A common word counts as well: it can be the topic that all these statements share.
+    borrowed = {ref: rank for ref, rank in lexical_rank.items() if ref in unscored}
+    # Each statement's place and word place where the two orders are merged without a common score.
+    place_by_ref: dict[str, tuple[int, int]] = {}
 
     if not vector_ranking:
         final_ranking = _preferred_ranking(scores)
     elif mode == "vector" or not lexical_ranking:
         final_ranking = _preferred_ranking(vector_scores)
+        if borrowed:
+            # On one place the better word match goes first.
+            word_place = {ref: place for place, ref in enumerate(_preferred_ranking(scores), 1)}
+            place_by_ref = {
+                ref: (place, word_place.get(ref, len(records) + 1)) for place, ref in enumerate(final_ranking, 1)
+            }
+            place_by_ref.update((ref, (word_place[ref], word_place[ref])) for ref in borrowed)
+            final_ranking = sorted(place_by_ref, key=place_by_ref.__getitem__)
     else:
         from . import fusion
 
@@ -5089,10 +5127,12 @@ def _find_semantic_units(
             k=config.rrf_k,
         )
         raw_fused_score_by_ref = dict(fused)
+        for ref, rank in borrowed.items():
+            raw_fused_score_by_ref[ref] += weights[0] / (config.rrf_k + rank)
         final_ranking = [
             unit_ref
             for unit_ref, _fused_score in sorted(
-                fused,
+                raw_fused_score_by_ref.items(),
                 key=lambda item: (
                     -_unit_rank_score(
                         item[1],
@@ -5127,6 +5167,8 @@ def _find_semantic_units(
             failed_out.append(_CANDIDATE_WINDOW_LANE)
         _record_degradation(_CANDIDATE_WINDOW_LANE)
     vector_succeeded = bool(vector_ranking)
+    # Vector mode reads the words where they stand in for the vectors, for all statements or for some.
+    lexical_used = mode != "vector" or not vector_succeeded or bool(unscored)
     if retrieval_trace is not None:
         intent_weights = config.intent_weights(find_policy.classify_intent(query))
         retrieval_trace.record_unit_ranked(
@@ -5139,22 +5181,22 @@ def _find_semantic_units(
             vector_profile=vector_profile,
             final_ranking=final_ranking,
             raw_fused_score_by_ref=raw_fused_score_by_ref,
+            borrowed_rank=borrowed,
+            place_by_ref=place_by_ref,
             weights=(intent_weights[0], intent_weights[1]),
             rrf_k=config.rrf_k,
             prefer_active=prefer_active,
             status_basis=status_basis,
             superseded_penalty=config.superseded_penalty,
-            lexical_used=(mode != "vector" or not vector_succeeded),
+            lexical_used=lexical_used,
             vector_used=vector_succeeded,
         )
     return finish([
         _semantic_unit_hit(
             records[unit_ref][0],
             records[unit_ref][1],
-            bm25_rank=(
-                lexical_rank.get(unit_ref) if mode != "vector" or not vector_succeeded else None
-            ),
-            bm25_score=(scores.get(unit_ref) if mode != "vector" or not vector_succeeded else None),
+            bm25_rank=lexical_rank.get(unit_ref) if lexical_used else None,
+            bm25_score=scores.get(unit_ref) if lexical_used else None,
             vector_rank=vector_rank.get(unit_ref),
             vector_score=vector_scores.get(unit_ref),
         )
