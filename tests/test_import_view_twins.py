@@ -289,17 +289,21 @@ def test_a_sidecar_that_a_restricted_caller_could_not_apply_stays_unfiled_for_go
 
 
 def test_a_restricted_caller_applies_the_page_of_an_owner_without_the_files_that_are_hidden(tmp_path: Path) -> None:
-    """Catches a failure for a hidden file, a hidden file that the guest files, and a hidden file that no later call files."""
+    """Catches a failure for a hidden file, a hidden file or a hidden caption that the guest files, and one that no later call files."""
     vault = _stage(tmp_path, "rule", "some")
+    with library_scope():
+        while export_expansion.expand(vault, IMPORT_ID):
+            pass  # the owner reads the sidecars, so the page plans the photo with a caption that the guest may not see
     started = _studio(vault, OWNER, "start", path=STAGE)
     run_id = started["run_id"]
-    box = [f"{STAGE}/box/{name}" for name in ("open.md", "plan.md", "shut.md")]
-    _studio(vault, OWNER, "select", run_id=run_id, include=box)
+    chosen = [f"{STAGE}/{name}" for name in ("box/open.md", "box/plan.md", "box/shut.md", f"{ALBUM}/IMG_1.jpg")]
+    _studio(vault, OWNER, "select", run_id=run_id, include=chosen)
     planned = _studio(vault, OWNER, "plan", run_id=run_id)
     assert "__error__" not in planned, planned
     with library_scope():
         plan = adoption_run.AdoptionRunStore(vault).load(run_id)["plan"]
-    assert sorted(item["original_path"] for item in plan["items"]) == sorted(box)
+    assert sorted(item["original_path"] for item in plan["items"]) == sorted(chosen)
+    assert "Marmalade 1" in json.dumps(plan)
 
     seen = _studio(vault, GUEST, "status", run_id=run_id)
     _names_nothing_hidden([seen], "some")
@@ -311,7 +315,8 @@ def test_a_restricted_caller_applies_the_page_of_an_owner_without_the_files_that
     assert set(_pages(vault)) == {"box/open.md", "box/plan.md"}
 
     _to_the_end(vault, OWNER)
-    assert "Marmalade" in _pages(vault)["box/shut.md"]
+    pages = _pages(vault)
+    assert "Marmalade" in pages["box/shut.md"] and "Marmalade 1" in pages[f"{ALBUM}/IMG_1.jpg"]
 
 
 def test_a_run_of_a_hidden_folder_reads_as_a_run_that_does_not_exist(tmp_path: Path) -> None:
