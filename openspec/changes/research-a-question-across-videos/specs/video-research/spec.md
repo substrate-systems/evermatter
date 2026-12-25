@@ -154,9 +154,27 @@ A passage that holds any word of the topic SHALL count, and rarer words SHALL we
 - **WHEN** the topic holds "of", and nearly every passage of the videos read holds it too
 - **THEN** a passage that holds only "of" does not count
 
+### Requirement: The Owner's Override Turns The Search Off
+
+When the owner turns the row's route or a host that the search opens off or to link-only, the server SHALL NOT list `find_videos` and SHALL refuse a call to it before any request.
+
+#### Scenario: The site is turned off
+
+- **WHEN** the owner's setting turns the site's host off and an agent calls `find_videos`
+- **THEN** the call is refused and the site receives no request
+
+### Requirement: Strangers' Captions Cost A Bounded Amount
+
+The server SHALL bound the captions that it keeps of one video, the words of one reply and the time that it looks for passages, whatever the captions hold. A reply SHALL name what a bound left out. Hidden characters SHALL NOT reach the reply. The server SHALL bound how many calls read at once, and SHALL refuse one more as busy at once.
+
+#### Scenario: Very long captions
+
+- **WHEN** a video's captions hold megabytes of text in one minute and the agent reads around that minute
+- **THEN** the reply holds a bounded part of them and says that there is more
+
 ### Requirement: An Unread Video Is Never Silence
 
-A reply that read captions SHALL state how many videos were read, the dates they span, and each unread video with its reason. It SHALL NOT say that nothing was said. A withheld video SHALL NOT read as missing captions. A video without captions SHALL be read a second time in the call. After a bounded run of withheld videos, the server SHALL stop asking, SHALL name the rest as not asked, and SHALL ask those first in the next call. It SHALL NOT use a login or cookie.
+A reply that read captions SHALL state how many videos were read, the dates they span, and each unread video with its reason. It SHALL NOT say that nothing was said. A withheld video SHALL NOT read as missing captions. A video without captions SHALL be read a second time in the call. After a bounded run of withheld videos, the server SHALL stop asking, SHALL name the rest as not asked, and SHALL ask those first in the next call. For a bounded time after that stop, a call SHALL ask for one video before the others. A video that the site gives only to some people, by its own mark, SHALL count neither for nor against that run. A read without words SHALL NOT replace kept words. It SHALL NOT use a login or cookie.
 
 #### Scenario: The site gives only some videos
 
@@ -172,6 +190,12 @@ A reply that read captions SHALL state how many videos were read, the dates they
 
 - **WHEN** a call stopped after a run of withheld videos and the agent calls again
 - **THEN** the videos that were not asked come before the withheld ones
+- **AND** only one video is asked until the site gives one
+
+#### Scenario: Videos for members only
+
+- **WHEN** the site marks the first candidates as given to members only
+- **THEN** the reply names each with that reason, and the asking goes on with the others
 
 ### Requirement: A Search Failure Names What To Do
 

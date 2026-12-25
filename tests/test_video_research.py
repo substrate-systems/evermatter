@@ -53,9 +53,10 @@ class Site:
             answer = answer.pop(0) if len(answer) > 1 else answer[0]
         if isinstance(answer, Exception):
             raise answer
-        details = media_text.Details(title=f"Talk {item[-2:]}", uploader="A Channel", published="2026-11-04")
-        if answer in ("withheld", "none"):
-            return media_text.TextRead(details, None, withheld=answer == "withheld")
+        members = "subscriber_only" if answer == "members" else None
+        details = media_text.Details(title=f"Talk {item[-2:]}", uploader="A Channel", published="2026-11-04", availability=members)
+        if answer in ("withheld", "none", "members"):
+            return media_text.TextRead(details, None, withheld=answer != "none")
         return media_text.TextRead(details, media_text.Captions("automatic", "en", "video-language", answer))
 
     def lists(self, *numbers: int, kind: str = "videos") -> None:
@@ -90,7 +91,8 @@ def test_candidates_state_only_what_is_known_and_link_by_id(vault, site):
         {"id": _id(1), "title": "A talk\non tides", "channel": "A Channel", "duration": 754, "view_count": 12, "timestamp": two_years.timestamp()},
         {"id": _id(2)},
         {"id": _id(3), "live_status": "is_live", "view_count": 5, "concurrent_view_count": 40},
-        {"id": MAKER, "title": "A Channel"}, {"id": _id(1), "title": "again"}])
+        {"id": MAKER, "title": "A Channel"}, {"id": _id(1), "title": "again"},
+        {"id": _id(4), "title": "Not shown yet", "live_status": "is_upcoming"}])
     pages = sorted(vault.rglob("*.md"))
 
     reply = _find(vault, topic="tides")
@@ -335,6 +337,27 @@ def test_after_a_refused_run_the_next_call_tries_one_video_before_it_asks_for_mo
     assert _find(vault, topic="pegs", read=True)["videos_read"] == 6
 
 
+def test_videos_for_members_do_not_read_as_a_refusal_of_the_server(vault, site, monkeypatch):
+    """Three members' videos in a row ended the asking, and the readable one after them was never read."""
+    monkeypatch.setattr(video_research, "READS_AT_ONCE", 1)
+    site.lists(1, 2, 3, 4)
+    site.videos = {**{_id(n): "members" for n in (1, 2, 3)}, _id(4): _speech((0, "The pegs held."))}
+
+    reply = _find(vault, topic="pegs", read=True)
+
+    assert reply["videos_read"] == 1 and len(site.read) == 4
+    assert all("members" in entry["reason"] for entry in reply["not_read"])
+
+
+def test_a_refused_read_never_replaces_kept_words(vault, row):
+    """A read that the site refused ended after another call had kept the words, and erased them."""
+    words = video_research.Kept(video_research.READ, lines="[0:00] The pegs held.")
+    video_research._keep(vault, row, _id(1), words)
+
+    assert video_research._keep(vault, row, _id(1), video_research.Kept(video_research.WITHHELD)) == words
+    assert video_research.kept(vault, row, _id(1)) == words
+
+
 def test_the_first_rate_limit_ends_the_asking(vault, site, monkeypatch):
     monkeypatch.setattr(video_research, "READS_AT_ONCE", 1)
     site.lists(1, 2)
@@ -450,6 +473,96 @@ def test_only_a_deployment_whose_row_is_on_lists_the_tool(monkeypatch):
     assert listed() and not listed(cloud=True)
     monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps({"column": "business"}))
     assert not listed()
+
+
+@pytest.mark.parametrize("override", [
+    {"routes": {"media-text": "off"}}, {"routes": {"media-text": "link-only"}}, {"hosts": {"youtube.com": "off"}},
+    {"hosts": {"www.youtube.com": "off"}}])
+def test_an_owner_who_turned_the_site_off_sends_it_no_question(vault, site, monkeypatch, override):
+    """The search read the deployment's column alone, so a site that the owner had turned off was still searched."""
+    monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps({"column": "personal", **override}))
+
+    assert not video_research.available()
+    with pytest.raises(ValueError, match="VIDEO_SEARCH_UNAVAILABLE"):
+        _find(vault, topic="tides")
+    assert site.asked == []
+
+
+@pytest.mark.parametrize("link", ["https://[a-private-word]/x", "https://a-private-word\u2100.test/x", "a-private-word]/["])
+def test_a_link_that_no_parser_takes_is_refused_without_its_words(vault, site, link):
+    """The parser's own error quotes the link, and both doors write an error to a log."""
+    with pytest.raises(ValueError, match="INVALID_MAKER") as refused:
+        _find(vault, topic="tides", maker=link)
+
+    assert "private" not in str(refused.value) and refused.value.__context__ is None
+
+
+def test_a_channel_link_with_a_hidden_line_end_names_no_channel(vault, site):
+    with pytest.raises(ValueError, match="INVALID_MAKER"):
+        _find(vault, topic="tides", maker=f"https://www.youtube.com/channel/{MAKER}%0A")
+
+
+def test_captions_of_any_length_give_a_bounded_reply(vault, site):
+    """One caption track with megabytes in a single minute filled the agent's context."""
+    site.lists(1)
+    site.videos = {_id(1): "\n".join(f"[0:{n % 60:02}] pegs {'x' * 200} {n}" for n in range(9000))}
+
+    found = _find(vault, topic="pegs", read=True)
+    around = _find(vault, video=_id(1), at="0:30")
+
+    assert sum(map(len, around["words"])) <= video_research.MAX_AROUND_CHARS and "more" in around["note"]
+    assert len(json.dumps(found)) < 20_000 and found["read_in_part"] == ["Talk 01"]
+
+
+def test_passages_are_looked_for_within_a_time_whatever_the_captions_hold(vault, site, monkeypatch):
+    """The words of strangers decided how long the server worked after the reads."""
+    monkeypatch.setattr(video_research, "READS_AT_ONCE", 1)
+    monkeypatch.setattr(video_research, "RANK_SECONDS", 0.0)
+    monkeypatch.setattr(video_research, "CALL_SECONDS", 1.0)
+    looked, cut = [], video_research.cut
+    monkeypatch.setattr(video_research, "cut", lambda video, *rest: (looked.append(video), time.sleep(1.1), cut(video, *rest))[2])
+    site.lists(1, 2)
+    site.videos = {_id(n): _speech((0, "The pegs held.")) for n in (1, 2)}
+
+    reply = _find(vault, topic="pegs", read=True)
+
+    assert looked == [_id(1)] and reply["videos_read"] == 1 and len(reply["passages"]) == 1
+    assert "too long" in reply["not_read"][0]["reason"]
+
+
+def test_hidden_characters_in_captions_reach_no_agent(vault, site):
+    """Text that the person cannot see can speak to the agent alone."""
+    site.lists(1)
+    site.videos = {_id(1): _speech((0, "The pegs\U000e0041\u202e\x1b held."))}
+
+    text = _find(vault, topic="pegs", read=True)["passages"][0]["text"]
+
+    assert "pegs" in text and all(c.isprintable() for c in text)
+
+
+def test_calls_that_read_above_the_bound_are_refused_at_once_and_kept_words_are_not(vault, site, row):
+    """Every waiting call holds a thread that the other tools need."""
+    site.lists(1)
+    site.videos = {_id(1): _speech((0, "The pegs held."))}
+    _find(vault, video=_id(1), at="0:00")
+    lanes = video_research._lanes(vault)
+    for _ in range(video_research.CALLS_READING):
+        assert lanes.calls.acquire(blocking=False)
+
+    assert _find(vault, video=_id(2), at="0:00")["outcome"] == "not_searched"
+    assert _find(vault, topic="pegs", read=True)["outcome"] == "not_searched" and site.asked == []
+    assert _find(vault, video=_id(1), at="0:00")["outcome"] == "read"
+
+
+def test_kept_captions_leave_by_age_when_nobody_searches_again(vault, row):
+    video_research._keep(vault, row, _id(1), video_research.Kept(video_research.READ, lines="[0:00] Pegs."))
+    path = video_research._state_file(vault, row, _id(1))
+    old = time.time() - video_research.CAPTIONS_KEPT_SECONDS - 1
+    os.utime(path, (old, old))
+
+    link_acquisition._sweep_records(vault)
+
+    assert not path.exists()
 
 
 def test_the_ledger_records_a_video_question_by_length_only():

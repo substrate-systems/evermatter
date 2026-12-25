@@ -352,6 +352,13 @@ def searchable(column: str) -> tuple[ProviderRow, ...]:
     return tuple(row for row in rows() if row.search is not None and dict(row.search.deployments)[column] == "on")
 
 
+def searched_hosts(row: ProviderRow) -> tuple[str, ...]:
+    """The hosts that a search and a read of this row open."""
+    addresses = [page.address for _, page in row.search.pages] if row.search is not None else []
+    opened = {urlsplit(address).hostname or "" for address in (*addresses, row.canonical_url or "")}
+    return tuple(sorted({*opened, row.hosts[0]} - {""}))
+
+
 def _canonical(
     entry: registry.Entry, hosts: tuple[str, ...],
 ) -> tuple[str | None, tuple[IdFrom, ...] | None, re.Pattern[str] | None]:

@@ -191,6 +191,12 @@ def verdict(row: link_providers.ProviderRow, host: str, setting: Setting) -> Ver
     return Verdict(state, reason or (None if state == "on" else "this service keeps only the link for this kind of address"))
 
 
+def searchable(setting: Setting) -> tuple[link_providers.ProviderRow, ...]:
+    """The rows whose videos this deployment can search: on in its column, and turned down by no override of the owner."""
+    return tuple(row for row in link_providers.searchable(setting.column)
+                 if all(verdict(row, host, setting).state == "on" for host in link_providers.searched_hosts(row)))
+
+
 def any_route_on(setting: Setting, host: str) -> bool:
     """Whether some row could fetch a link on `host`: a host row that is on, or a content-type row that is on."""
     row = host_row(host)

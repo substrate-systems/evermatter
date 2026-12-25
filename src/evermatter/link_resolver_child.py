@@ -187,7 +187,10 @@ def choose_captions(info: Mapping[str, Any]) -> Choice | None:
 
 def on_hosts(address: str, hosts: list[str]) -> bool:
     """True when `address` is an https address on one of `hosts` or their subdomains."""
-    parts = urlsplit(address)
+    try:
+        parts = urlsplit(address)
+    except ValueError:  # its message quotes the address, which can hold a person's words
+        return False
     host = (parts.hostname or "").lower()
     return parts.scheme == "https" and "\\" not in address and any(host == h or host.endswith("." + h) for h in hosts)
 
@@ -251,7 +254,7 @@ def _parse_search(request: Mapping[str, Any], hosts: list[str], extractor: str, 
             raise ChildError("malformed", "the query is empty or over its length")
         values["query"] = quote_plus(query)
     if "channel" in slots:
-        if not isinstance(channel, str) or not _CHANNEL_FORM.match(channel):
+        if not isinstance(channel, str) or not _CHANNEL_FORM.fullmatch(channel):
             raise ChildError("malformed", "the channel id has the wrong form")
         values["channel"] = channel
     address = template
