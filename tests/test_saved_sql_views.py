@@ -371,6 +371,24 @@ def test_a_revise_sent_from_a_partial_writers_page_read_keeps_the_view_it_cannot
     assert written in text
 
 
+def test_a_partial_writers_revise_keeps_a_view_whose_description_links_a_page_it_cannot_see(
+    bakery, tmp_path, monkeypatch
+):
+    """The page read puts the marker over that link, so the revise must take the marked description as the view read."""
+    author = partial_writer(bakery, tmp_path, monkeypatch)
+    page = bakery.root / "Knowledge Base/Records/Sites/quiet-field.md"
+    page.write_text("---\ntype: note\n---\nWithheld.\n", encoding="utf-8")
+    stored = vault.parse_frontmatter(bakery.manifest_text(BATCHES)[1])[0]["views"]["fed"]
+    plant(bakery, fed={**stored, "description": "fed from [[quiet-field]]"})
+    bakery.reconcile_views()
+    assert on_page(bakery, author, "get")["frontmatter"]["views"]["fed"] == {"description": "fed from [unavailable]"}
+
+    released_revise(bakery, author, lambda front: front["item_schema"]["fields"].update(colour={"type": "string"}))
+
+    manifest, text = bakery.manifest_text(BATCHES)
+    assert "colour" in manifest.schema.fields and "fed from [[quiet-field]]" in text
+
+
 def test_a_partial_writer_learns_only_that_a_view_it_cannot_read_needs_a_removed_field(bakery, tmp_path, monkeypatch):
     """`fed` alone reads `site`. Removing it must be refused, but a reply naming `fed` or `site` tells the writer
     which withheld statement reads which field."""

@@ -55,6 +55,8 @@ def assemble_context(
     # they are assembled, so nothing counted, ranked or packed rests on a
     # withheld page. The owner's assembly is unchanged (`keep` is None).
     keep = egress.restricted_release_filter(vault_root)
+    # Whether the graph is current for this caller; `keep` filters what is read from it.
+    reader = egress.visible_page_filter(vault_root)
     graph: dict[str, Any] | None = None
     if unit_controls:
         if path:
@@ -82,6 +84,7 @@ def assemble_context(
                 traversal_profile=traversal_profile,
                 keep=keep,
                 seed_keep=seed_keep,
+                reader=reader,
                 governed=governed,
                 refuse_deadline=governed,
             )
@@ -122,7 +125,8 @@ def assemble_context(
     from . import media_readings
 
     for page in pages:
-        prose = egress.prose_for_caller(vault_root, page.body, owner_path=page.rel_path)
+        prose = egress.text_by_view(
+            vault_root, egress.prose_for_caller(vault_root, page.body, owner_path=page.rel_path))
         served = media_readings.served_body(prose, page.frontmatter)
         body, truncated = _bounded(prose if served is None else served, max_body_chars)
         document: dict[str, Any] = {
@@ -172,6 +176,7 @@ def assemble_context(
             max_edges=max_edges,
             traversal_profile=traversal_profile,
             keep=keep,
+            reader=reader,
         )
         if keep is not None:
             graph = egress.guard_graph_context(vault_root, graph)
@@ -317,6 +322,7 @@ def _merge_graph_contexts(
     max_edges: int,
     traversal_profile: str | None = None,
     keep: Any = None,
+    reader: Any = None,
     entity_type_families: list[str] | None = None,
 ) -> dict[str, Any]:
     nodes: dict[str, dict[str, Any]] = {}
@@ -344,6 +350,7 @@ def _merge_graph_contexts(
                 max_edges=max_edges,
                 traversal_profile=traversal_profile,
                 keep=keep,
+                reader=reader,
                 governed=governed,
                 refuse_deadline=governed,
             )

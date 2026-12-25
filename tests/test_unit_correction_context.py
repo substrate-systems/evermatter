@@ -488,8 +488,9 @@ def test_public_deep_pack_projects_optional_references_before_spending_its_cap(
     emitted = json.dumps({"unit": group, "legacy": pack["semantic_blocks"][SOURCE]})
     assert "[[withheld-proof" not in emitted and "[[Withheld record" not in emitted
     assert "Knowledge Base/Notes/Patterns/withheld-proof" not in emitted
-    assert not group["parent"]["sources"] and not group["parent"]["evidence"]
-    assert not group["parent"]["supersedes"]
+    # An entry that the caller may not follow keeps its place, under the marker.
+    for field in ("sources", "evidence", "supersedes"):
+        assert group["parent"][field] == (["[unavailable]"] if optional == "parent" else []), field
 
 
 def _public_deep(root: Path) -> dict:
@@ -550,7 +551,7 @@ def test_public_deep_pack_propagates_unavailable_reference_admission(
         _public_deep(root)
 
 
-def test_public_deep_pack_keeps_notice_level_body_admission(tmp_path: Path) -> None:
+def test_public_deep_pack_marks_a_link_to_a_page_at_notice_level(tmp_path: Path) -> None:
     from test_governance_egress import write_rule
     from test_working_set_currency_security import _govern
     from test_working_set_egress import _reset_governance_state
@@ -570,9 +571,11 @@ def test_public_deep_pack_keeps_notice_level_body_admission(tmp_path: Path) -> N
     wire = _public_deep(root)
     assert "withheld-proof" not in str(wire)
     unit, = wire["pack"]["semantic_units"][SOURCE]["units"]
-    assert unit["unit_ref"].endswith("#correction") and "excerpt" not in unit
+    # The sentence reads as it does in the page itself: the link to the page at notice level is the marker.
+    marked = "The interval depends on [unavailable]."
+    assert unit["unit_ref"].endswith("#correction") and unit["excerpt"] == marked
     block, = wire["pack"]["semantic_blocks"][SOURCE]
-    assert "body" not in block
+    assert block["body"] == marked
 
 
 @pytest.mark.parametrize("meaning", ["alias", "deprecated"])

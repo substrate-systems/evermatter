@@ -644,7 +644,8 @@ def context(
                 page = get_page_module.get_page(vault_root, path=path)
             except Exception:  # noqa: BLE001 - a vanished page is reported, not fatal
                 return {"missing": True}
-            prose = egress.prose_for_caller(vault_root, page.body, owner_path=page.path)
+            prose = egress.text_by_view(
+                vault_root, egress.prose_for_caller(vault_root, page.body, owner_path=page.path))
             text, truncated = _bounded(prose, limit)
             return {
                 "title": getattr(page, "title", None),
@@ -1071,6 +1072,25 @@ def _attach(
         after_release.append(finish)
 
 
+def _seen(key: tuple[str, ...], now: float) -> _SessionActivity:
+    # The caller holds _DELIVERY_LOCK.
+    activity = _LAST_SEEN.get(key)
+    if activity is None or _session_start(activity, now):
+        activity = _SessionActivity(now, activity.token if activity is not None else None)
+        _LAST_SEEN[key] = activity
+    activity.seen = max(activity.seen, now)
+    _LAST_SEEN.move_to_end(key)
+    while len(_LAST_SEEN) > LEDGER_CAP:
+        _LAST_SEEN.popitem(last=False)
+    return activity
+
+
+def saw(key: tuple[str, ...], at: float) -> None:
+    """Note a recall whose reply carried no item: the read door answers no recall that may carry one."""
+    with _DELIVERY_LOCK:
+        _seen(key, at)
+
+
 def _finish_packet(
     packet: dict[str, Any], key: tuple[str, ...], vault: str, opened_from: object | None,
     row: dict[str, Any] | None, charge: int,
@@ -1080,15 +1100,7 @@ def _finish_packet(
     now, wall = _monotonic(), _wall()
     block = packet.get("upkeep")
     with _DELIVERY_LOCK:
-        activity = _LAST_SEEN.get(key)
-        if _session_start(activity, now):
-            activity = _SessionActivity(now, activity.token if activity is not None else None)
-            _LAST_SEEN[key] = activity
-        assert activity is not None
-        activity.seen = max(activity.seen, now)
-        _LAST_SEEN.move_to_end(key)
-        while len(_LAST_SEEN) > LEDGER_CAP:
-            _LAST_SEEN.popitem(last=False)
+        activity = _seen(key, now)
         # Replies prepared for the same opening may finish in either order.
         if block and (activity.opened_from is not opened_from or activity.notice_sent):
             packet.pop("upkeep", None)

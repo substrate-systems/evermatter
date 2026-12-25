@@ -13,11 +13,14 @@ from __future__ import annotations
 
 import functools
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import freshness
+
+if TYPE_CHECKING:
+    from .working_set_index import WorkingSetIndex
 
 log = logging.getLogger(__name__)
 
@@ -252,6 +255,57 @@ def pending_only_withheld(
         return True
     except Exception as error:  # noqa: BLE001 - a lag that cannot be decided is reported, as in `withheld_lag`
         _report_fault("pending_only_withheld", error)
+        return False
+
+
+def plans_only_withheld(
+    vault_root: Path, index: WorkingSetIndex, behind: Iterable[str], visible: Callable[[str], bool]
+) -> bool:
+    """Whether `index` has all that this caller may read of the Planning collections `behind` as the store has it now.
+
+    So the answer is the same without the items that the caller may not read, whatever they are and however many.
+
+    An item with a page of its own counts when `visible` admits that page, as the index has it or as it is now. A page
+    that the vault does not hold does not count: `visible` keeps a path that is no page, and the commit that writes or
+    takes a page moves the freshness key, so the pages' own lag tells of it. An item without a page counts when the
+    store releases it to the caller. Of the plan itself the index has nothing: its page tells of a change there.
+    """
+    from . import plan_row_release, record_governance, working_set_index
+    from .vault_store import read as store_read
+
+    try:
+        rows = getattr(visible, "plan_rows", None) or plan_row_release.PlanRowRelease(vault_root)
+        # Without a record nothing says what the index has read, so each item that a plan holds is compared.
+        read = index.plan_heads() or {}
+        anchors = {row.anchor_id: row for row in index.anchors() if row.kind == working_set_index.PLAN_ANCHOR_KIND}
+        for path in sorted(behind):
+            changes = record_governance.stored_plan_changes(vault_root, path, read.get(path)) if visible(path) else None
+            if changes is None:
+                continue  # hidden from the caller, or gone from the store with all its items
+            collection_id, items = changes
+            had = {key: anchors.get(working_set_index.plan_anchor_id(path, key)) for key in items}
+            readable: set[str] = set()
+            unpaged: set[str] = set()
+            for key, page in items.items():
+                row = had[key]
+                own = {one for one in (page, row.ref if row is not None and not row.row_ref else None) if one}
+                if not own:
+                    unpaged.add(key)
+                elif any(store_read.holds_file(vault_root, one) and visible(one) for one in own):
+                    readable.add(key)
+            if unpaged:
+                readable |= rows.readable(collection_id, frozenset(unpaged))
+            versions = {key: row.source_signature.rpartition(":")[2] if row is not None else ""
+                        for key, row in had.items() if key in readable}
+            now = record_governance.stored_plan_items(vault_root, path, versions) if versions else {}
+            for key, (_version, values) in now.items():
+                # An item without values stands as the index has it, and an index holds no archived one.
+                # nosemgrep: ep-word-literal -- lifecycle is Planning's fixed set, not a vocabulary
+                if values is not None and (had[key] is not None or values.get("lifecycle") == "active"):
+                    return False
+        return True
+    except Exception as error:  # noqa: BLE001 - a lag that cannot be decided is reported, as in `withheld_lag`
+        _report_fault("plans_only_withheld", error)
         return False
 
 

@@ -757,6 +757,43 @@ def test_interruption_after_intent_remains_retryable(store, monkeypatch, failure
     assert _publish(root, writer).status == "published"
 
 
+def test_every_name_that_a_publication_makes_is_in_the_change_log_before_the_file_is(store, monkeypatch):
+    """Catches a private file that a walk crossed by a publication does not list, because the publication ended between
+    the new name and its registration."""
+    root, writer = store
+    filesystem_type = _filesystem_type(root)
+    rename, parent = filesystem_type.rename, filesystem_type.parent
+    folder, made = replica.replica_path(root).parent, []
+
+    def logged(name):
+        return any((replica._DESCRIPTOR, name) in scope.changes.names
+                   for scope in reserved_paths._ACTIVE_IDENTITY_COORDINATION.get() if scope.changes is not None)
+
+    def renamed(filesystem, source, into, leaf, **how):
+        place = next(path for path in (folder, *folder.glob(".*")) if path.is_dir() and path.stat().st_ino == into.identity.inode)
+        made.append((leaf, logged((place / leaf).relative_to(root).as_posix())))
+        return rename(filesystem, source, into, leaf, **how)
+
+    def opened(filesystem, relative, *arguments, **how):
+        if how.get("create") and not (root / relative).exists():
+            made.append((Path(relative).name, logged(relative)))
+        return parent(filesystem, relative, *arguments, **how)
+
+    monkeypatch.setattr(filesystem_type, "rename", renamed)
+    monkeypatch.setattr(filesystem_type, "parent", opened)
+    target = replica.replica_path(root)
+    assert _publish(root, writer).status == "published"
+    _commit(writer)
+    assert _publish(root, writer).status == "published"
+    _commit(writer)
+    target.write_bytes(b"foreign replica")
+    assert _publish(root, writer).status == "diverged"
+    names = [name for name, _logged in made]
+    assert names[0] == folder.name and names.count(target.name) == 2
+    assert any("replica-aside" in name for name in names) and any(name.startswith(".foreign-") for name in names)
+    assert [name for name, was_logged in made if not was_logged] == []
+
+
 def _clock(injection):
     """Move the monotonic clock forward; the snapshot and the publisher both read it."""
     monotonic, offset = time.monotonic, [0.0]

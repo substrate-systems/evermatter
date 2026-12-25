@@ -3549,6 +3549,13 @@ class EmbeddingIndex:
                 incomplete_out.append(".")
             return []
         cut = self._cut(floor)
+
+        def admitted(path: str) -> bool:
+            return (allowed_paths is None or path in allowed_paths) and (cut is None or cut.keeps(path))
+
+        if incomplete_out is not None and (gap := next(filter(admitted, withheld.paths), None)) is not None:
+            # A page whose rows the store does not vouch for is a gap in this lane, not a miss.
+            incomplete_out.append(gap)
         if self.chunk_scoring_mode == "disk":
             # SQLite row fetches release the GIL; cooperative bulk graph work
             # must yield during this read-only scan, which never waits on it.
@@ -3557,11 +3564,7 @@ class EmbeddingIndex:
                 return self._disk_score(
                     [query_vec],
                     k,
-                    admits=lambda path: (
-                        path not in withheld
-                        and (allowed_paths is None or path in allowed_paths)
-                        and (cut is None or cut.keeps(path))
-                    ),
+                    admits=lambda path: path not in withheld and admitted(path),
                     encoded_for=encoded_for,
                     hydrate=True,
                     defer_text=defer_text,

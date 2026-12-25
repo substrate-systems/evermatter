@@ -960,7 +960,7 @@ wheels = [
 
 [[package]]
 name = "evermatter"
-version = "0.260.0" # x-release-please-version
+version = "0.261.0" # x-release-please-version
 source = { editable = "." }
 dependencies = [
     { name = "aiofile" },
@@ -1174,7 +1174,7 @@ requires-dist = [
     { name = "sentence-transformers", marker = "extra == 'nli'", specifier = ">=3.0" },
     { name = "sentence-transformers", extras = ["onnx"], marker = "extra == 'reranker-onnx'", specifier = ">=5.5.1" },
     { name = "snowballstemmer", specifier = ">=2.2" },
-    { name = "speechbrain", marker = "extra == 'diarization'", specifier = ">=1.0" },
+    { name = "speechbrain", marker = "extra == 'diarization'", specifier = ">=1.1" },
     { name = "sqlalchemy", specifier = ">=2.1.4,<3" },
     { name = "sqlite-vec", marker = "extra == 'embeddings'", specifier = ">=0.1.6" },
     { name = "sqlite-vec", marker = "extra == 'embeddings-onnx'", specifier = ">=0.1.6" },

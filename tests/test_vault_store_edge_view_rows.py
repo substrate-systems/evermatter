@@ -9,6 +9,7 @@ Each verdict must be the one that the per-page chain gives, which never reads th
 # ruff: noqa: F811
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -347,6 +348,38 @@ def test_a_page_that_the_view_overrides_is_left_to_the_chain(stored, writer, mon
     assert not agreed(stored, "tombstone")["external"][0][OPEN]
 
 
+def exclude(root, *paths):
+    """The access file, which excludes `paths` for every caller."""
+    access_file = root / "Knowledge Base" / "_access.yaml"
+    entries = "".join(f"  - {path.removeprefix('Knowledge Base/')}\n" for path in paths)
+    access_file.write_text(f"excluded:\n{entries}", encoding="utf-8")
+    return access_file
+
+
+def test_a_page_that_the_access_file_excludes_is_withheld_though_its_row_places_it(stored, writer):
+    """Defect: a page that the file excludes, shown by the scopes of its row. No row holds the exclusion.
+
+    An excluded video lends its frame no scopes either. The owner keeps both pages, and the file's removal counts
+    with the next request.
+    """
+    arrange(stored, writer)
+    before = agreed(stored, "before")
+    assert all(before["external"][0][path] for path in (OPEN, VIDEO, FRAME))
+
+    access_file = exclude(stored, OPEN, VIDEO)
+    excluded = agreed(stored, "excluded")
+    for caller in ("external", "partner"):
+        verdicts, placed = excluded[caller]
+        assert {OPEN, VIDEO} <= placed, "the rows still place the pages"
+        withheld = {path for path, verdict in verdicts.items() if not verdict}
+        assert withheld == {OPEN, VIDEO, FRAME} | {
+            path for path, verdict in before[caller][0].items() if not verdict}
+    assert excluded["owner"] == before["owner"]
+
+    access_file.unlink()
+    assert agreed(stored, "exclusion removed") == before
+
+
 def test_a_path_that_the_store_does_not_own_as_a_page_is_left_to_the_chain(stored, writer, monkeypatch):
     """A collection file keeps its own rule, and a store without the class tables proves no class."""
     arrange(stored, writer)
@@ -407,10 +440,15 @@ def test_only_a_graph_reads_own_set_decision_takes_the_rows(stored, writer, monk
         assert asked
 
 
+@pytest.mark.parametrize("excluded", [False, True])
 @pytest.mark.parametrize("classes", [False, True])
-def test_a_graph_read_records_the_outcomes_that_it_records_without_the_rows(stored, writer, classes):
-    """A receipt names the hash and the size of the bytes that were decided, which the row's page supplies."""
+def test_a_graph_read_records_the_outcomes_that_it_records_without_the_rows(stored, writer, classes, excluded):
+    """A receipt names the hash and the size of the bytes that were decided, which the row's page supplies.
+
+    A page that the access file excludes is refused before its scopes decide, so it gets no outcome."""
     arrange(stored, writer, classes=classes)
+    if excluded:
+        exclude(stored, OPEN)
     paths = all_paths(stored)
 
     def recorded(route):
@@ -421,7 +459,29 @@ def test_a_graph_read_records_the_outcomes_that_it_records_without_the_rows(stor
 
     verdicts, outcomes, placed = recorded("rows")
     assert {OPEN, SECRET} <= placed and outcomes
+    recorded_open = any(hashlib.sha256(PAGES[OPEN]).hexdigest() in outcome for outcome in outcomes)
+    assert (verdicts[OPEN], recorded_open) == (not excluded, not excluded)
     assert (verdicts, outcomes, set()) == recorded("facts")
+
+
+def test_the_release_decision_alone_refuses_an_excluded_page_and_records_no_outcome_for_it(stored, writer):
+    """The content decision refuses such a page first, so the release decision must hold without it."""
+    arrange(stored, writer)
+    exclude(stored, OPEN)
+    with (
+        request_scope(EXTERNAL), egress.disclosure_boundary(stored, "find"), read.request_snapshot(stored),
+        governed_reads(stored),
+    ):
+        release = published_admission.admission_of(egress.visible_page_filter(stored))
+        token = egress._SCOPES_FROM_ROWS.set(True)
+        try:
+            decided = release.decide_many([OPEN, SECRET, VISIT])
+        finally:
+            egress._SCOPES_FROM_ROWS.reset(token)
+        recorded = {found.value.get("content_hash") for found in egress._collector().outcomes}
+    assert {path: verdict for path, (verdict, _local) in decided.items()} == {OPEN: False, SECRET: False, VISIT: True}
+    hashes = {path: hashlib.sha256(PAGES[path]).hexdigest() for path in (OPEN, SECRET)}
+    assert hashes[SECRET] in recorded and hashes[OPEN] not in recorded
 
 
 def test_callers_that_read_at_once_each_get_their_own_verdicts(stored, writer):

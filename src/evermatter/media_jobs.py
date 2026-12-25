@@ -4260,15 +4260,15 @@ MACHINE_STATUS_FIELDS = (
 )
 
 
-def tool_status(vault_root: Path | None, *, path: str | None = None) -> dict[str, Any]:
+def tool_status(vault_root: Path | None, *, path: str | None = None, unheld: bool = False) -> dict[str, Any]:
     """The `process_media status` view of `status`, without operator detail.
 
     An original in an `excluded` folder of `_access.yaml` answers as a name that nothing holds: every part is asked
-    for such a name, and the answer carries the name that the caller gave.
+    for such a name, and the answer carries the name that the caller gave. `unheld` asks for the same answer.
     """
-    if vault_root is not None and path is not None and excluded_path(vault_root, path):
-        unheld = PurePosixPath(path).with_stem(uuid.uuid4().hex).as_posix()
-        return _renamed(_tool_status(vault_root, unheld), unheld, path)
+    if vault_root is not None and path is not None and (unheld or excluded_path(vault_root, path)):
+        free = PurePosixPath(path).with_stem(uuid.uuid4().hex).as_posix()
+        return _renamed(_tool_status(vault_root, free), free, path)
     return _tool_status(vault_root, path)
 
 
@@ -4451,7 +4451,11 @@ def _status_job(row: Any) -> dict[str, Any]:
             row["blocked_context"], media_type=str(row["media_type"]), reprocess=False
         )
     elif reason == ENGINE_UNAVAILABLE:
-        actions[BLOCKED] = media_engines.unavailable_next_action(row["blocked_context"])
+        actions[BLOCKED] = (
+            media_engines.model_name_next_action()
+            if (error or "").startswith("ModelNameRefused:")
+            else media_engines.unavailable_next_action(row["blocked_context"])
+        )
     # A stopped reprocess leaves the completed transcript as it was, and a retry would
     # find that transcript complete, so only a new request runs it again.
     reprocess_stopped = (

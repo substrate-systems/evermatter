@@ -7,6 +7,7 @@ before the file follows. So each case is asked in a vault of files, and in a sto
 
 from __future__ import annotations
 
+import time
 import uuid
 from contextlib import closing
 
@@ -25,7 +26,7 @@ from test_working_set_withheld_twins import _withhold
 
 from evermatter import context_catalogue, context_views, working_set_index
 from evermatter.collection_store import capability, runtime, views
-from evermatter.governance import principal
+from evermatter.governance import egress, principal
 from evermatter.vault_store import derivation, projector
 
 pytestmark = pytest.mark.timeout(300)  # a store with its whole service starts slowly on a busy machine
@@ -61,8 +62,22 @@ class Collections(Served):
     def run(self, name: str, **arguments):
         result = self.invoke(name, **arguments)
         if self.live:
-            projector.store_thread_runner(self.root)(lambda writer: derivation.drain(self.root, writer))
+            self.on_store(lambda writer: derivation.drain(self.root, writer))
         return result
+
+    def on_store(self, work) -> None:
+        """Run `work` with the store's writer, as soon as the service's own work leaves it the vault.
+
+        The runner never waits for that itself: it refuses before anything of `work` ran, and its callers ask again.
+        """
+        run = projector.store_thread_runner(self.root)
+        for left in reversed(range(600)):
+            try:
+                return run(work)
+            except projector.BoundaryBusy:
+                if not left:
+                    raise
+                time.sleep(0.05)
 
     def states_of_files(self):
         """Each state of the collections' files that a recall can meet after a change."""
@@ -73,7 +88,7 @@ class Collections(Served):
 
     def write_files(self) -> None:
         if self.live:
-            projector.store_thread_runner(self.root)(views.drain_pending)
+            self.on_store(views.drain_pending)
 
     def manifest(self, *said, **changed) -> str:
         return _manifest("sqlite" if self.live else "markdown-items", *said, **changed)
@@ -263,3 +278,18 @@ def test_a_store_tells_a_changed_collection_from_the_others_before_its_file_foll
     kept.revise(CRANE, kept.manifest(HOIST_TITLE, HOISTS, name=CRANE_TITLE))
     for files in kept.states_of_files():
         assert changed() == ({CRANE: True}, {CRANE}), files
+
+
+def test_the_reference_of_a_collection_is_shown_to_a_caller_who_may_see_it_and_to_no_other(kept):
+    """A store has no page row for a collection that was created in it, so its reference looked like that of a gone page."""
+    _withhold(kept.root, ROPE, ceiling=0)
+    _reset_caches()
+    crane, rope, gone = (f"evermatter://memory/{_ident(title)}" for title in (CRANE_TITLE, ROPE_TITLE, "No collection"))
+
+    def shown(text: str, caller) -> str:
+        with principal.request_scope(caller):
+            return egress.redact_withheld_references(kept.root, text, by_view=True)
+
+    assert shown(f"See {crane} first.", _external()) == f"See {crane} first."
+    assert shown(f"See {rope} first.", _external()) == shown(f"See {gone} first.", _external()) == "See [unavailable] first."
+    assert shown(f"See {rope} first.", OWNER) == f"See {rope} first."

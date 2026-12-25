@@ -3949,8 +3949,10 @@ class EpistemicGraphIndex:
 
         return store_mode.store_mode_for_reads(self.vault_root) or self.path.exists()
 
-    def available(self) -> bool:
-        conn = self._open_read_snapshot()
+    def available(self, *, reader: Callable[[str], bool] | None = None) -> bool:
+        """Whether the graph can answer; `reader` is a restricted caller's view
+        (`_open_read_snapshot`)."""
+        conn = self._open_read_snapshot(reader=reader)
         if conn is None:
             return False
         conn.close()
@@ -11263,6 +11265,7 @@ class EpistemicGraphIndex:
         truncated: set[str] | None = None,
         admits: Callable[[str], bool] | None = None,
         governed: bool = False,
+        reader: Callable[[str], bool] | None = None,
     ) -> list[GraphNeighbor]:
         """Typed edges touching `seeds` in both directions, batched over SQL.
 
@@ -11313,6 +11316,11 @@ class EpistemicGraphIndex:
         pages wrote, so they keep the default; a reader that serves each edge
         with its origin asks for as many as it can serve.
 
+        `reader` is a restricted caller's release decision (`egress.visible_page_filter`), None
+        for the owner. It decides only whether the graph may be read (`_open_read_snapshot`): a
+        lag of pages it withholds is none. It filters no row: `keep` re-resolves the links, and the
+        caller drops a neighbour outside its view, as it does for a current graph.
+
         `governed` is for a restricted store caller (`graph_released.governed_reads`): every
         statement
         then takes only the rows that caller is released, so a withheld page's rows spend none of
@@ -11348,7 +11356,7 @@ class EpistemicGraphIndex:
             if rel not in seed_order:
                 seed_order[rel] = i
         seed_paths = list(seed_order)
-        conn = self._open_read_snapshot()
+        conn = self._open_read_snapshot(reader=reader)
         if conn is None:
             if refuse_unavailable:
                 raise GraphSnapshotUnavailable("the graph read snapshot is unavailable")
@@ -14030,6 +14038,7 @@ def graph_context(
     include_lag: bool = True,
     refuse_deadline: bool = False,
     governed: bool = False,
+    reader: Callable[[str], bool] | None = None,
 ) -> dict[str, Any]:
     """Return a bounded, read-only graph neighborhood for a path or query.
 
@@ -14047,10 +14056,15 @@ def graph_context(
     `governed` reads owned rows through the caller's bound store views, so a page the caller is not
     released
     spends no limit or count (`graph_released.governed_reads` binds them and says when to).
+    `reader` is a restricted caller's release decision (`egress.visible_page_filter`), `None` for
+    the owner: a graph that trails only by pages it withholds is current for that caller
+    (`EpistemicGraphIndex._open_read_snapshot`). It filters no row; `keep` does.
 
     A replaced Source is left out in the same way for every caller, and leaves the owner the owner.
     """
     replaced = source_corrections.silence(vault_root)
+
+    from .governance import egress
 
     def _allowed(rel_path: str) -> bool:
         return (
@@ -14067,7 +14081,7 @@ def graph_context(
 
     check_deadline()
     idx = EpistemicGraphIndex(vault_root)
-    conn = idx._open_read_snapshot()
+    conn = idx._open_read_snapshot(reader=reader)
     if conn is None:
         check_deadline()
         unavailable: dict[str, Any] = {
@@ -14111,6 +14125,14 @@ def graph_context(
             check=check_deadline if budget is not None else None,
             governed=governed,
             replaced=replaced,
+        )
+        # A restricted caller's edges end on pages that it may see. A link to a withheld page and
+        # one to an absent page are both left out before any cap or count.
+        held_ends = (
+            (lambda edge: _edge_recall_allowed(
+                conn, vault_root, edge, keep=keep, placeholders=False, replaced=replaced
+            ))
+            if keep is not None and egress.caller_restricted(vault_root) else None
         )
         query_instance, query_definitions = _query_meaning(
             view, registry_scope=registry_scope, path=path, unit_ref=unit_ref
@@ -14362,6 +14384,7 @@ def graph_context(
             rows, inspection_overflow = view.neighbor_edges(
                 frontier,
                 limit=max(0, edge_inspection_budget - inspected_edges),
+                accept=held_ends,
             )
             if parent_records is not None and rows:
                 # These two fields are the graph edge protocol's fixed endpoint keys.
@@ -14389,7 +14412,9 @@ def graph_context(
             for edge in rows:
                 if not _current_record(
                     edge, parent_path=str(edge.get("source_path") or "")
-                ) or not _edge_recall_allowed(conn, vault_root, edge, keep=keep, replaced=replaced):
+                ) or held_ends is None and not _edge_recall_allowed(
+                    conn, vault_root, edge, keep=keep, replaced=replaced
+                ):
                     continue
                 status = edge.get("registry_status")
                 if status == "unregistered":
@@ -19857,14 +19882,17 @@ def _edge_recall_allowed(
     edge: dict[str, Any],
     *,
     keep: Callable[[str], bool] | None = None,
+    placeholders: bool = True,
     replaced: source_corrections.Silence = source_corrections.NOTHING_REPLACED,
 ) -> bool:
     """Reject an edge before it can reconstruct a suppressed endpoint.
 
     `keep` is the caller's release decision: an edge a withheld page authored,
     or one that ends on a withheld page, is rejected like an excluded one, and so
-    is one with a `replaced` Source at an end.
+    is one with a `replaced` Source at an end. Without `placeholders`, so is one
+    that ends on a page that does not exist.
     """
+    from .vault_store import read as store_read
 
     def _allowed(rel_path: str) -> bool:
         return (
@@ -19883,7 +19911,13 @@ def _edge_recall_allowed(
                 return False
         else:
             path = _path_for_node_key(conn, key)
-            if path is not None and not _placeholder_path_allowed(vault_root, path):
+            if path is None:
+                continue
+            if not _placeholder_path_allowed(vault_root, path):
+                return False
+            if not placeholders and not (
+                store_read.holds_file(vault_root, path) and _allowed(path)
+            ):
                 return False
     return True
 

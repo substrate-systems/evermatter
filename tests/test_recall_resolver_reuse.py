@@ -157,6 +157,35 @@ def test_a_registry_batch_keeps_the_maps_and_a_renamed_page_does_not(stored, wri
     assert maps(renamed) == maps(resolver_in_a_request(stored)) != maps(first)
 
 
+def test_an_exclusion_takes_a_name_out_of_the_maps_and_its_removal_brings_the_name_back(stored, writer, builds):
+    """The entries leave out what the access file excludes, for every caller, so the kept maps hold no build of them.
+
+    A registry batch lands with each edit of the file, as a pass can run while the owner edits it."""
+    first = resolver_after_a_commit(stored, writer, builds)
+    name = CLAIM.removesuffix(".md")
+
+    def candidates(resolver):
+        return {found.path for group in resolver.candidates_by_key.values() for found in group}
+
+    assert name in first.full_paths and CLAIM in candidates(first)
+    access_file = stored / "Knowledge Base" / "_access.yaml"
+
+    access_file.write_text(f"excluded:\n  - {CLAIM.removeprefix('Knowledge Base/')}\n", encoding="utf-8")
+    registry_batch(stored, writer)
+    excluded, built = read_and_count(stored, builds)
+    assert built == 1
+    assert set(excluded.full_paths) == set(first.full_paths) - {name}
+    assert candidates(excluded) == candidates(first) - {CLAIM}
+    registry_batch(stored, writer)
+    kept, built = read_and_count(stored, builds)
+    assert not built and maps(kept) == maps(excluded)
+
+    access_file.unlink()
+    registry_batch(stored, writer)
+    back, built = read_and_count(stored, builds)
+    assert built == 1 and maps(back) == maps(first)
+
+
 def test_a_resolver_replaced_during_the_comparison_is_not_the_one_that_serves_on(stored, writer, builds, monkeypatch):
     """Defect: a save patches the resident maps while a reader compares them, and the reader publishes them as current."""
     first = resolver_after_a_commit(stored, writer, builds)

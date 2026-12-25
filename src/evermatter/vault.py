@@ -8249,7 +8249,8 @@ def folder_variants(names: Iterable[str], name: str) -> list[str]:
 
 
 def respell_new_path(
-    vault_root: Path, rel: str, *, replacing: str | None = None, leaf_is_folder: bool = False
+    vault_root: Path, rel: str, *, replacing: str | None = None, leaf_is_folder: bool = False,
+    holds_outside_files: bool = False,
 ) -> str:
     """The spelling under which a path that a writer is about to create joins the vault.
 
@@ -8273,9 +8274,12 @@ def respell_new_path(
     renames it. Each component costs one `lstat`, and each folder on the way
     one listing; the destination's own folder is not listed when the leaf is an
     existing file. Fails open to `rel` when a component cannot be read.
+
+    Where the store holds a folder, a spelling that only the disk shows does not count. It counts for a folder that
+    holds files a person put there (`holds_outside_files`, the advice for an outside edit).
     """
     parts = [part for part in str(rel).replace("\\", "/").split("/") if part]
-    stored = _respell_in_store(Path(vault_root), parts, replacing, leaf_is_folder)
+    stored = _respell_in_store(Path(vault_root), parts, replacing, leaf_is_folder, holds_outside_files)
     if stored is not None:
         return stored
     root = Path(vault_root)
@@ -8465,15 +8469,32 @@ def _steered_folder(
     return targets[0] if len(targets) == 1 else canonical_variant(vault_root, prefix, targets, entries)
 
 
+def _respells_folder(replacing: str | None, prefix: str, part: str) -> bool:
+    """Whether the move out of `replacing` has changed only the spelling of a folder by `part` below `prefix`.
+
+    It stays true below that folder: the rest of the path then lies in the spelling that the move chose.
+    """
+    if replacing is None:
+        return False
+    asked = [*filter(None, prefix.split("/")), part]
+    for depth, (left, new) in enumerate(zip(replacing.split("/")[:-1], asked, strict=False)):
+        if left != new:
+            return vault_name_key(left) == vault_name_key(new) or (
+                separator_rule_applies("/".join(asked[:depth]))
+                and folder_lookalike_key(left) == folder_lookalike_key(new)
+            )
+    return False
+
+
 def _respell_in_store(
-    vault_root: Path, parts: list[str], replacing: str | None, leaf_is_folder: bool
+    vault_root: Path, parts: list[str], replacing: str | None, leaf_is_folder: bool, holds_outside_files: bool = False
 ) -> str | None:
-    """``respell_new_path`` for a stored page, reading folders from the store and the disk.
+    """``respell_new_path`` for a stored page, reading folders from the store, and the disk where the store has none.
 
     It returns None for a path that the store does not serve: a page that it owns, or with
     `leaf_is_folder` a folder whose pages it owns. A stored page may have no file yet,
-    so a folder that only the store knows would read as new. A folder that holds no page (one with
-    only binaries) is not in the store, so the disk adds its names.
+    so a folder that only the store knows would read as new. The disk adds the names of folders that hold nothing
+    stored.
     """
     from .vault_store import mode, ownership, read
 
@@ -8488,16 +8509,28 @@ def _respell_in_store(
     spelled: list[str] = []
     with read.snapshot(vault_root) as view:
 
-        def names_in(prefix: str) -> set[str]:
-            names = {child.name for child in view.children(prefix)}
-            names.update(_listed(vault_root / prefix if prefix else vault_root))
-            return names
+        def names_in(prefix: str, part: str, rest: list[str]) -> set[str]:
+            folder = (bool(rest) or leaf_is_folder) and not (
+                holds_outside_files or _respells_folder(replacing, prefix, part)
+            )
+            names = stored_names(view, prefix) if folder else {child.name for child in view.children(prefix)}
+            held = part in names or held_fs.name_variants(names, part) or (
+                separator_rule_applies(prefix) and folder_variants(names, part)
+            )
+            # The store decides between the spellings of a folder that it holds: a folder that only the disk shows
+            # would take the write into a spelling that the commit refuses. A file that exists as asked keeps its path,
+            # and a move out of the stored spelling (the merge of a split) may choose the one on disk.
+            if held and folder and not (
+                rest and _stored_or_on_disk(vault_root, view, "/".join(filter(None, (prefix, part, *rest))))
+            ):
+                return names
+            return names | set(_listed(vault_root / prefix if prefix else vault_root))
 
         for index, part in enumerate(parts):
             prefix = "/".join(spelled)
-            names = names_in(prefix)
+            rest = parts[index + 1 :]
+            names = names_in(prefix, part, rest)
             if part in names:
-                rest = parts[index + 1 :]
                 part = _split_spelling(
                     vault_root, names, part, prefix, replacing,
                     exists=lambda name, prefix=prefix, rest=rest: _stored_or_on_disk(
@@ -8522,6 +8555,14 @@ def _respell_in_store(
                 break
             spelled.append(variant)
     return "/".join(spelled)
+
+
+def stored_names(view: Any, prefix: str) -> set[str]:
+    """The names that the store holds in a folder: its pages, its binaries and the folders that hold either."""
+    names = {child.name for child in view.children(prefix)}
+    keys = {vault_name_key(name) for name in names}
+    # `child_names` adds the binaries, but gives one spelling for each key; the pages' own spellings stand.
+    return names | {name for name in view.child_names(prefix) if vault_name_key(name) not in keys}
 
 
 def folder_entries(vault_root: Path, view: Any, rel: str) -> set[str] | None:
@@ -8652,6 +8693,16 @@ def _write_target_withheld(vault_root: Path, resolved: Path, vault_resolved: Pat
     except ValueError:
         return False
     return egress.write_target_withheld(vault_root, rel)
+
+
+def not_a_file(vault_root: Path, rel: str) -> VaultPathError:
+    """The refusal of a folder where a file is needed. A folder can exist only to hold pages withheld from a restricted
+    caller, so that caller is told that the path is absent."""
+    from .governance import egress
+
+    if egress.caller_restricted(vault_root):
+        return VaultPathError(code="NOT_FOUND", reason=missing_path_reason(rel))
+    return VaultPathError(code="NOT_A_FILE", reason=f"path is not a regular file: {rel}")
 
 
 def excluded_path(vault_root: Path, path: str) -> bool:
@@ -8853,10 +8904,7 @@ def resolve_under_vault(
     if must_be_file and (exists if stored else _path_exists(candidate)) and not (
         is_file if stored else candidate.is_file()
     ):
-        raise VaultPathError(
-            code="NOT_A_FILE",
-            reason=f"path is not a regular file: {rel}",
-        )
+        raise not_a_file(vault_root, rel)
     if must_be_dir and (exists if stored else _path_exists(candidate)) and not (
         is_dir if stored else candidate.is_dir()
     ):

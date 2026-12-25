@@ -148,6 +148,7 @@ pub(super) fn serve(
         unit: collection.id.clone(),
         revision: collection.revision,
         fragment: String::new(),
+        whole: false,
     };
     Ok((reply, vec![record]))
 }

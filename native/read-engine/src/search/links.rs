@@ -1,0 +1,396 @@
+//! An excerpt's wikilinks shown by title (`page_names._name_hit`, `vault.render_title_links`).
+//!
+//! A link keeps its stored text unless its target names one page whose title, written back as a link, names
+//! that same page. The lookups read the catalogue's `wikilink_keys`, the rows the worker's resolver holds.
+
+use std::cell::OnceCell;
+use std::collections::{BTreeSet, HashMap};
+
+use rusqlite::OptionalExtension;
+
+use crate::fold;
+use crate::protocol::Reason;
+use crate::read::Reader;
+use crate::shown::without_suffix;
+use crate::silence::Silence;
+
+use super::behind::Behind;
+use super::passage::Passages;
+use super::query::space;
+use super::words;
+
+/// `vault._LINK_TITLE_REFUSED`: `obsidian_links.PAGE_TEXT_DELIMITERS` and `/`.
+const TITLE_REFUSED: [char; 8] = ['#', '|', '[', ']', '`', '\r', '\n', '/'];
+
+pub struct Links<'a> {
+    pub reader: &'a Reader<'a>,
+    pub silence: &'a Silence,
+    behind: &'a Behind,
+    passages: &'a Passages,
+    shown: HashMap<String, Option<String>>,
+    /// The pages whose title a link shows. The reply names them, so the door decides their release too.
+    pub named: BTreeSet<String>,
+    wide: OnceCell<Vec<(String, Option<String>)>>,
+}
+
+pub struct Page {
+    pub path: String,
+    pub title: Option<String>,
+}
+
+/// What the page part of a link names.
+pub enum Found {
+    One(Page),
+    Nothing,
+    /// Python may name one of these pages, by a step that is not ported.
+    Unsure(Vec<String>),
+}
+
+impl<'a> Links<'a> {
+    pub fn new(
+        reader: &'a Reader<'a>,
+        silence: &'a Silence,
+        behind: &'a Behind,
+        passages: &'a Passages,
+    ) -> Links<'a> {
+        let (shown, named, wide) = (HashMap::new(), BTreeSet::new(), OnceCell::new());
+        Links { reader, silence, behind, passages, shown, named, wide }
+    }
+
+    pub fn render(&mut self, excerpt: &str) -> Result<String, Reason> {
+        if !excerpt.contains("[[") {
+            return Ok(excerpt.to_owned());
+        }
+        let text = without_cut_link(excerpt);
+        // A code span, a fence and a comment that says where a text came from blank their links: not ported.
+        if text.contains('`') || text.contains("~~~") || self.passages.attributed(&text) {
+            return Err(Reason::PageUnported);
+        }
+        let mut out = String::new();
+        let mut rest = text.as_str();
+        while let Some(open) = rest.find("[[") {
+            let Some((target, tail, length)) = link(&rest[open..]) else {
+                out.push_str(&rest[..=open]);
+                rest = &rest[open + 1..];
+                continue;
+            };
+            out.push_str(&rest[..open]);
+            match self.title(target.trim_matches(space))? {
+                Some(title) => out.push_str(&format!("[[{title}{tail}]]")),
+                None => out.push_str(&rest[open..open + length]),
+            }
+            rest = &rest[open + length..];
+        }
+        out.push_str(rest);
+        Ok(out)
+    }
+
+    /// The text a link to `target` shows, or None when the link stays as stored.
+    fn title(&mut self, target: &str) -> Result<Option<String>, Reason> {
+        if let Some(known) = self.shown.get(target) {
+            return Ok(known.clone());
+        }
+        let (page, anchor) = match target.split_once('#') {
+            Some((page, anchor)) => (page, format!("#{anchor}")),
+            None => (target, String::new()),
+        };
+        let mut shown = None;
+        if let Some(Page { path, title: Some(title) }) = self.page(page)? {
+            let title = title.trim_matches(space).to_owned();
+            if title.contains("<!--") {
+                return Err(Reason::PageUnported);
+            }
+            // The title of a replaced Source can hold what its successor leaves out.
+            if !title.is_empty() && !title.contains(TITLE_REFUSED) && !self.silence.covers(&path) {
+                let back = self.page(&title)?;
+                shown = back.filter(|back| back.path == path).map(|_| format!("{title}{anchor}"));
+                if shown.is_some() {
+                    self.named.insert(path);
+                }
+            }
+        }
+        self.shown.insert(target.to_owned(), shown.clone());
+        Ok(shown)
+    }
+
+    fn page(&self, page: &str) -> Result<Option<Page>, Reason> {
+        match self.resolve(page)? {
+            Found::One(page) => Ok(Some(page)),
+            Found::Nothing => Ok(None),
+            Found::Unsure(_) => Err(Reason::PageUnported),
+        }
+    }
+
+    /// The path of the page that a link names. A link that Python may read in another way refuses only when a
+    /// page that it may name `matters`.
+    pub fn target(
+        &self,
+        page: &str,
+        matters: impl Fn(&str) -> Result<bool, Reason>,
+    ) -> Result<Option<String>, Reason> {
+        match self.resolve(page)? {
+            Found::One(page) => Ok(Some(page.path)),
+            Found::Nothing => Ok(None),
+            Found::Unsure(pages) => {
+                for page in pages {
+                    if matters(&page)? {
+                        return Err(Reason::PageUnported);
+                    }
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    /// `vault._normalize_wikilink`: the one page that a link's page part names, by path, stem, then title.
+    pub fn resolve(&self, page: &str) -> Result<Found, Reason> {
+        let page = page.trim_end_matches(space);
+        let key = page.strip_suffix(".md").unwrap_or(page).trim_matches(space).trim_matches('/');
+        if key.is_empty() {
+            return Ok(Found::Nothing);
+        }
+        if !words::portable(key) || key.starts_with("[[") {
+            return Err(Reason::PageUnported);
+        }
+        if self.behind.named(self.reader, key)? {
+            return Err(Reason::DerivationBehind);
+        }
+        let prefix = &self.reader.state.vault.managed_prefix;
+        let joined = format!("{prefix}{key}");
+        let slashed = key.contains('/');
+        // A page that was moved keeps its former path and stem as claims, which come in between these steps.
+        let mut claimed = self.left(key, &joined)?;
+        let moved = !claimed.is_empty();
+        let mut stages = vec![("path_key", key.to_owned())];
+        if !prefix.is_empty() {
+            stages.push(("path_key", joined));
+        }
+        if !slashed {
+            stages.push(("stem_key", key.to_owned()));
+        }
+        stages.push(("title_key", fold::title_key(key).ok_or(Reason::PageUnported)?));
+        for (column, key) in stages {
+            let mut found = self.pages(column, &key)?;
+            if moved {
+                claimed.extend(found.into_iter().map(|page| page.path));
+                continue;
+            }
+            if found.len() > 1 {
+                return Ok(Found::Nothing);
+            }
+            if let Some(page) = found.pop() {
+                // Python asks before the title whether a collection had this path.
+                let sure = !slashed || column != "title_key";
+                return Ok(if sure { Found::One(page) } else { Found::Unsure(vec![page.path]) });
+            }
+        }
+        if moved {
+            return Ok(Found::Unsure(claimed));
+        }
+        // Obsidian's own rule comes last, however the case of a name is written. It takes one more `.md` for the ending.
+        let name = without_suffix(key.trim_matches(space));
+        let near = self.alike(name.rsplit('/').next().unwrap_or(name))?;
+        if near.is_empty() {
+            return Ok(if slashed { Found::Unsure(near) } else { Found::Nothing });
+        }
+        // Python asks before this rule whether a row of a collection had this path.
+        if slashed && self.retired(key)? {
+            return Ok(Found::Unsure(near));
+        }
+        Ok(match ending(&near, name) {
+            None => Found::Unsure(near),
+            Some(named) => match named.as_slice() {
+                [path] => Found::One(self.titled((*path).clone())?),
+                _ => Found::Nothing,
+            },
+        })
+    }
+
+    /// Whether a row of a collection left this path, by which a link still names it (`aliases.retired_spellings`).
+    fn retired(&self, key: &str) -> Result<bool, Reason> {
+        let joined = format!("{}{key}", self.reader.state.vault.managed_prefix);
+        self.reader
+            .conn
+            .prepare_cached("SELECT 1 FROM items WHERE view_path IN (?1, ?2, ?1 || '.md', ?2 || '.md') LIMIT 1")
+            .and_then(|mut statement| statement.exists([key, &joined]))
+            .map_err(self.reader.fail(Reason::StoreError))
+    }
+
+    /// The pages whose name is `leaf` but for its case (`held_fs.vault_name_key`), and those whose name this build cannot
+    /// fold, which only a leaf that is not ASCII may name. The key of a file that ends in `.MD` still holds its ending.
+    fn alike(&self, leaf: &str) -> Result<Vec<String>, Reason> {
+        let leaf = fold::name_key(leaf).ok_or(Reason::PageUnported)?;
+        let mut near = match leaf.is_ascii() {
+            true => self.paths(
+                "SELECT k.path FROM wikilink_keys k JOIN pages p ON p.path = k.path \
+                 WHERE lower(k.stem_key) IN (?1, ?1 || '.md') AND p.in_vault = 1",
+                &[&leaf],
+            )?,
+            false => Vec::new(),
+        };
+        near.retain(|path| name_of(path).as_ref() == Some(&leaf));
+        let named = |name: &Option<String>| name.as_ref().map_or(!leaf.is_ascii(), |name| *name == leaf);
+        near.extend(self.wide()?.iter().filter(|(_, name)| named(name)).map(|(path, _)| path.clone()));
+        Ok(near)
+    }
+
+    /// The pages whose name is not ASCII, each with its folded name. SQLite folds ASCII only, and `Stra\u{df}e` folds to it.
+    fn wide(&self) -> Result<&[(String, Option<String>)], Reason> {
+        if let Some(held) = self.wide.get() {
+            return Ok(held);
+        }
+        let read = |row: &rusqlite::Row| {
+            let path: String = row.get(0)?;
+            let name = name_of(&path);
+            Ok((path, name))
+        };
+        let held = self
+            .reader
+            .conn
+            .prepare_cached(
+                "SELECT k.path FROM wikilink_keys k JOIN pages p ON p.path = k.path \
+                 WHERE k.stem_key GLOB '*[^' || char(1) || '-' || char(127) || ']*' AND p.in_vault = 1",
+            )
+            .and_then(|mut statement| statement.query_map([], read)?.collect())
+            .map_err(self.reader.fail(Reason::StoreError))?;
+        Ok(self.wide.get_or_init(|| held))
+    }
+
+    /// The pages that once had this path or stem.
+    fn left(&self, key: &str, joined: &str) -> Result<Vec<String>, Reason> {
+        self.paths(
+            "SELECT path FROM prior_paths WHERE prior_stem = ?1 \
+             OR prior_path IN (?1, ?2, ?1 || '.md', ?2 || '.md')",
+            &[key, joined],
+        )
+    }
+
+    fn paths(&self, sql: &str, values: &[&str]) -> Result<Vec<String>, Reason> {
+        self.reader
+            .conn
+            .prepare_cached(sql)
+            .and_then(|mut statement| {
+                statement.query_map(rusqlite::params_from_iter(values), |row| row.get(0))?.collect()
+            })
+            .map_err(self.reader.fail(Reason::StoreError))
+    }
+
+    fn pages(&self, column: &str, key: &str) -> Result<Vec<Page>, Reason> {
+        let paths =
+            self.paths(&format!("SELECT path FROM wikilink_keys WHERE {column} = ? ORDER BY path LIMIT 2"), &[key])?;
+        paths.into_iter().map(|path| self.titled(path)).collect()
+    }
+
+    fn titled(&self, path: String) -> Result<Page, Reason> {
+        let title = self
+            .reader
+            .conn
+            .prepare_cached("SELECT title FROM pages WHERE path = ?")
+            .and_then(|mut statement| statement.query_row([&path], |row| row.get(0)).optional())
+            .map_err(self.reader.fail(Reason::StoreError))?;
+        Ok(Page { path, title: title.flatten() })
+    }
+}
+
+/// The folded name of the file at `path` without its ending (`obsidian_links.basename_key`).
+pub fn name_of(path: &str) -> Option<String> {
+    let whole = without_suffix(path);
+    fold::name_key(whole.rsplit('/').next().unwrap_or(whole))
+}
+
+/// The file at the path `key`, or else each file whose path ends with it (`obsidian_links.IndexResolver.resolve`). None
+/// where this build may fold a name otherwise, and for a file that ends in `.MD`, whose path Python writes in two ways.
+fn ending<'p>(near: &'p [String], key: &str) -> Option<Vec<&'p String>> {
+    let wanted = fold::name_key(key).filter(|wanted| !wanted.ends_with(".md"))?;
+    let (mut whole, mut tails) = (Vec::new(), Vec::new());
+    // Obsidian lists no file below a folder whose name starts with a dot.
+    for path in near.iter().filter(|path| !path.split('/').any(|part| part.starts_with('.'))) {
+        let place = fold::name_key(path.strip_suffix(".md")?)?;
+        match place.strip_suffix(wanted.as_str()) {
+            Some("") => whole.push(path),
+            Some(above) if above.ends_with('/') => tails.push(path),
+            _ => {}
+        }
+    }
+    Some(if whole.is_empty() { tails } else { whole })
+}
+
+/// `_WIKILINK_PATTERN` at the start of `text`: the target, the alias with its bar, and the whole length.
+pub fn link(text: &str) -> Option<(&str, &str, usize)> {
+    let inner = text.strip_prefix("[[")?;
+    let end = inner.find([']', '|', '\n'])?;
+    if end == 0 {
+        return None;
+    }
+    let after = &inner[end..];
+    let alias = if after.starts_with('|') { after.find([']', '\n'])? } else { 0 };
+    after[alias..].starts_with("]]").then(|| (&inner[..end], &after[..alias], 2 + end + alias + 2))
+}
+
+/// The page part of a front matter value that names a page, as a link or as the bare name.
+pub fn page_part(value: &str) -> &str {
+    let target = link(value.trim_matches(space)).map_or(value, |(target, ..)| target);
+    target.split('#').next().unwrap_or(target)
+}
+
+/// `page_names._without_cut_link`: no link that the excerpt ended inside.
+fn without_cut_link(text: &str) -> String {
+    match text.rfind("[[") {
+        Some(start) if !text[start..].contains("]]") => {
+            format!("{}\u{2026}", text[..start].trim_end_matches(space))
+        }
+        _ => text.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A link that ends the path of one file names it. Two such files, or a part of a folder's name, name none.
+    #[test]
+    fn a_link_names_the_file_whose_path_ends_with_it() {
+        let files = ["Base/Records/Rope Stock/_collection.md", "Base/Records/Tide Log/_collection.md", "Rope/_Collection.md"];
+        let files = files.map(str::to_owned);
+        let named = |key: &str| ending(&files, key).map(|paths| paths.into_iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(named("rope stock/_collection"), Some(vec![files[0].as_str()]));
+        assert_eq!(named("Rope/_collection"), Some(vec![files[2].as_str()]));
+        assert_eq!(named("Stock/_collection"), Some(vec![]));
+        assert_eq!(named("_collection").map(|paths| paths.len()), Some(3));
+        assert_eq!(named("Stock/a.md"), None);
+        assert_eq!(ending(&["Base/.trash/Rope/_collection.md".to_owned()], "Rope/_collection"), Some(vec![]));
+    }
+
+    /// A name loses one ending, in whatever letters it is written, and no second one.
+    #[test]
+    fn a_file_is_named_without_its_ending() {
+        let named = |path: &str| name_of(path).unwrap();
+        assert_eq!(["Rope/Kettle.md", "Kettle.MD", "Rope/Kettle.md.Md", "Kettle"].map(named), ["kettle", "kettle", "kettle.md", "kettle"]);
+        assert_eq!(ending(&["Rope/Kettle.MD".to_owned()], "rope/kettle"), None);
+    }
+
+    /// A leaf or a folder in another case, or decomposed, names its file as in the worker.
+    #[test]
+    fn a_link_names_a_file_whose_name_folds_to_it() {
+        let files = ["Base/Stra\u{df}e/Ge\u{cc}bu\u{308}hr.md".to_owned(), "Base/\u{130}sk/Geb\u{dc}hr.md".to_owned()];
+        let named = |key: &str| ending(&files, key).map(|paths| paths.into_iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(named("STRASSE/GE\u{ec}BU\u{308}HR"), Some(vec![files[0].as_str()]));
+        assert_eq!(named("i\u{307}sk/geb\u{fc}hr"), Some(vec![files[1].as_str()]));
+        assert_eq!(named("isk/geb\u{fc}hr"), Some(vec![]));
+        assert_eq!(named("\u{13a0}/geb\u{fc}hr"), None);
+    }
+
+    /// A link grammar that differs from the worker's shows half a stored path, or rewrites plain text.
+    #[test]
+    fn a_link_is_read_as_the_worker_reads_it() {
+        assert_eq!(link("[[A b#c|d]] e"), Some(("A b#c", "|d", 11)));
+        assert_eq!(link("[[A]] e"), Some(("A", "", 5)));
+        assert_eq!(link("[[A|]]"), Some(("A", "|", 6)));
+        assert_eq!(link("[[]]"), None);
+        assert_eq!(link("[[A]"), None);
+        assert_eq!(link("[[A\nb]]"), None);
+        assert_eq!([" [[A b#c|d]]", "[[A]]", "A b"].map(page_part), ["A b", "A", "A b"]);
+        assert_eq!(without_cut_link("see [[Insights/Har"), "see\u{2026}");
+        assert_eq!(without_cut_link("see [[A]]"), "see [[A]]");
+    }
+}

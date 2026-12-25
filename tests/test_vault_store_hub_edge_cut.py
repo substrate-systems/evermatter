@@ -146,3 +146,40 @@ def test_a_hubs_edges_follow_a_saved_page_and_the_next_policy(stored, writer, mo
     cut, views, _taken = hub_edges(stored, EXTERNAL, monkeypatch)
     assert cut == views
     assert citing_names(cut) == set(CITING) - {"failed"}
+
+
+def test_a_hubs_edges_leave_out_a_page_that_the_access_file_excludes(stored, writer, monkeypatch):
+    """An excluded page is absent for a restricted caller, as an author, as either end of an edge and as the hub.
+
+    No row of the store holds the exclusion, and the page cut of the request before it is kept, so the file must
+    count with the next request in both directions. The owner's anchors take no cut and keep the edges.
+    """
+    arrange(stored, writer)
+    shut = CITING["released"]
+    commit(writer, {HUB: (
+        "---\ntitle: Harbour Hub\ntype: insight\n---\n# Harbour Hub\n\nA hub.\n\n## Relations\n\n"
+        f"- supports [[{shut[:-3]}]]\n"
+    ).encode()})
+    run_owed_work(stored, writer)
+    access_file = stored / "Knowledge Base" / "_access.yaml"
+
+    def exclude(path):
+        access_file.write_text(f"excluded:\n  - {path.removeprefix('Knowledge Base/')}\n", encoding="utf-8")
+
+    before, _views, _taken = hub_edges(stored, EXTERNAL, monkeypatch)
+    owners, _views, _taken = hub_edges(stored, OWNER, monkeypatch)
+    assert {(HUB, shut), (shut, HUB)} <= {(source, target) for source, target, _place, _edge in before}
+
+    exclude(shut)
+    cut, views, taken = hub_edges(stored, EXTERNAL, monkeypatch)
+    assert taken and cut == views
+    assert cut and cut == [edge for edge in before if shut not in edge[:2]]
+    assert hub_edges(stored, OWNER, monkeypatch)[0] == owners
+
+    exclude(HUB)
+    with request_scope(EXTERNAL), read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        conn = snapshot.governed()
+        assert epistemic_graph._anchor_candidates(conn, HUB, Released.of(conn)) == []
+
+    access_file.unlink()
+    assert hub_edges(stored, EXTERNAL, monkeypatch)[0] == before

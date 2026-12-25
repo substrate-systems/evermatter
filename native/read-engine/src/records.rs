@@ -363,7 +363,7 @@ const RECORD_ID: &str = "record_id";
 const INFERRED: &str = "inferred";
 const AMBIGUOUS: &str = "ambiguous";
 const ITEM_VERSION: &str = "item_version";
-const SYSTEM: [&str; 8] = [
+pub(crate) const SYSTEM: [&str; 8] = [
     COLLECTION_ID, RECORD_ID, INFERRED, AMBIGUOUS, ITEM_VERSION, "parent_record_id", "child_field", "child_index",
 ];
 
@@ -434,7 +434,7 @@ pub(crate) const PENDING_CREATE: &str = "SELECT 1 FROM store_meta WHERE key='pen
 
 /// The value of one top-level key of a manifest's header: `Some(None)` where the header lacks it, and none where this
 /// reading of its lines cannot be sure of it or has no time left (`Control::refusal`).
-fn header_value(manifest: &str, wanted: &str, control: &Control) -> Option<Option<Y>> {
+pub(crate) fn header_value(manifest: &str, wanted: &str, control: &Control) -> Option<Option<Y>> {
     let (header, _) = read::split_frontmatter(manifest)?;
     let (mut before, mut lines) = (Vec::new(), Vec::new());
     let mut within = false;
@@ -477,6 +477,12 @@ fn text_of(value: &Y) -> Option<String> {
     }
 }
 
+/// Whether a manifest declares child tables, which say what links the rows inside a field hold and give a query more
+/// columns to name. None where this reading cannot be sure of it.
+pub(crate) fn child_tables(manifest: &str, control: &Control) -> Option<bool> {
+    Some(header_value(manifest, "record_presentation", control)?.is_some_and(|recipe| recipe.get("tables").is_some()))
+}
+
 /// The columns that `item_presentation` declares as long text.
 fn long_text(manifest: &str, control: &Control) -> Option<Vec<String>> {
     let declared = header_value(manifest, "item_presentation", control)?;
@@ -499,7 +505,7 @@ fn log(manifest: &str, control: &Control, declared: impl Fn(&str) -> bool) -> Op
 
 /// The declared fields of a manifest in their written order, read from the lines of its header. The stored schema
 /// holds the types, with its keys sorted. None for a header that this reading cannot be sure of.
-fn field_order(manifest: &str) -> Option<Vec<String>> {
+pub(crate) fn field_order(manifest: &str) -> Option<Vec<String>> {
     let (header, _) = read::split_frontmatter(manifest)?;
     let mut order = Vec::new();
     let mut top = String::new();
@@ -713,9 +719,7 @@ impl Query<'_> {
         let Schema { fields: mut specs, natural_key } =
             serde_json::from_str(&schema).map_err(|_| Reason::CollectionShape)?;
         // A child table declares the links of its rows and more columns that a query may name.
-        let recipe = header_value(&manifest, "record_presentation", self.control)
-            .ok_or_else(|| self.control.refusal(Reason::CollectionShape))?;
-        if recipe.is_some_and(|recipe| recipe.get("tables").is_some()) {
+        if child_tables(&manifest, self.control).ok_or_else(|| self.control.refusal(Reason::CollectionShape))? {
             return Err(Reason::CollectionShape);
         }
         let order = field_order(&manifest).ok_or(Reason::CollectionShape)?;
@@ -1619,6 +1623,7 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
         unit: collection.id.clone(),
         revision: collection.revision,
         fragment: String::new(),
+        whole: false,
     }];
     for (part, mut row) in parts.iter().zip(marked).take(fitting) {
         query.mark(&collection, part, &mut row)?;
@@ -1629,6 +1634,7 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
                 unit: key.clone(),
                 revision: part.row_version,
                 fragment: String::new(),
+                whole: false,
             });
         }
         rows.push(J::Obj(row));
@@ -1649,9 +1655,9 @@ mod tests {
         let asked = |control: &Control, key| {
             header_text(manifest, key, control).ok_or_else(|| control.refusal(Reason::CollectionShape))
         };
-        let late = Control::new(Instant::now(), None);
+        let late = Control::until(Instant::now());
         assert_eq!(asked(&late, "title"), Err(Reason::Deadline));
-        let live = Control::new(Instant::now() + Duration::from_secs(60), None);
+        let live = Control::until(Instant::now() + Duration::from_secs(60));
         assert_eq!(asked(&live, "title"), Ok("Tides".into()));
         assert_eq!(asked(&live, "storage"), Err(Reason::CollectionShape));
     }

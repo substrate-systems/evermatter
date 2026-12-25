@@ -17,7 +17,9 @@ import json
 import os
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
@@ -862,6 +864,7 @@ def _path_only_outcome(
                 return MembershipOutcome("classified", frozenset(matched))  # a directory never takes the residual scope
         try:
             companion = proposed_companion if proposed_companion is not None else companions.classify(vault_root, rel_path, artifact_copy=artifact_copy)
+            _require_open_companion(companion, rel_path)
         except companions.CompanionClassificationError as error:
             # A portable assignment supplies registry metadata only when no
             # companion exists; malformed or conflicting companion data still refuses.
@@ -898,9 +901,59 @@ def _read_parent_path(root: Path, path: str) -> ParsedPage:
     return page
 
 
+#: Whether `_access.yaml` withholds a parent from the caller that the scopes are read for. Unset, no parent is:
+#: a derived scope set is the same for every caller and does not move with the file.
+_PARENT_WITHHELD: ContextVar[Callable[[str], bool] | None] = ContextVar("parent_withheld", default=None)
+
+
+@contextmanager
+def parents_withheld_by(withheld: Callable[[str], bool]) -> Iterator[None]:
+    """Read scopes for one caller, from whom `withheld` keeps a parent: such a parent counts as a missing one."""
+    token = _PARENT_WITHHELD.set(withheld)
+    try:
+        yield
+    finally:
+        _PARENT_WITHHELD.reset(token)
+
+
+def excluded_parents_absent(root: Path) -> AbstractContextManager[None]:
+    """Read scopes for a decision that outlives the request or holds for another reader than the caller.
+
+    A parent that `_access.yaml` excludes counts as a missing one, whoever asks. A decision for the caller
+    alone asks `egress.excluded_parents`.
+    """
+    from .. import access
+
+    indexable = access.request_indexable_filter(root)[1]
+    return nullcontext() if indexable is None else parents_withheld_by(lambda parent: not indexable(parent))
+
+
+def _require_open_parent(parent: str) -> None:
+    """Refuse a parent that is withheld from the caller, as a missing one: it lends no scope that would release its child."""
+    withheld = _PARENT_WITHHELD.get()
+    if withheld is not None and withheld(parent):
+        raise MembershipUnresolved("parent page is unavailable")
+
+
+def _require_open_companion(companion: companions.BoundCompanion, rel_path: str) -> None:
+    """Refuse a file whose own page or video is withheld from the caller, as when it is missing.
+
+    A picture of a scene also needs the page of its video, as the page of that scene does.
+    """
+    withheld = _PARENT_WITHHELD.get()
+    if withheld is None:
+        return
+    for proof in (*companion.identities, *companion.stored_originals):
+        if proof.role == "parent" and (withheld(proof.path) or withheld(f"{proof.path}.md")):
+            raise companions.CompanionClassificationError("artifact_unsafe")
+        if proof.path != rel_path and withheld(proof.path):
+            raise companions.CompanionClassificationError("descriptor_missing")
+
+
 def _current_parent_scopes(
     root: Path, path: str, policy: Policy, unproven: frozenset[str] | None = None,
 ) -> frozenset[str]:
+    _require_open_parent(path)
     page = _read_parent_path(root, path)
     return _page_membership(page, policy, _registry_assignment(root, path, policy), unproven=unproven)
 
@@ -1011,6 +1064,7 @@ class ParentSubjects:
     ) -> frozenset[str]:
         from ..vault import generation_can_bind_bytes
 
+        _require_open_parent(parent)
         path = root / parent
         stored = find_corpus.stored_relative(path, root) is not None
         if held_only and (os.name == "nt" or stored):

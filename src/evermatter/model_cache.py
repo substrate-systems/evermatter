@@ -17,14 +17,20 @@ when that attempt fails for any reason at all, we fall back to the ordinary
 networked load. A first-run user with an empty cache still downloads, a partial
 snapshot still repairs itself, and a runtime that does not accept the keyword
 still loads — the fallback covers all three without needing to tell them apart.
+
+A model name means the hub model or its cached snapshot. The libraries read a name as
+a local path when that path exists in the working directory, so every load asks
+`require_hub_name` first. The diarizer worker loads this file by its path into another
+interpreter: keep it to the standard library.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TypeVar
 
 log = logging.getLogger(__name__)
@@ -46,6 +52,87 @@ HF_OFFLINE_ENV = "HF_HUB_OFFLINE"
 #: hub cache records the *resolved* id. `clip-ViT-B-32` therefore lands in
 #: `models--sentence-transformers--clip-ViT-B-32`.
 _IMPLICIT_ORG = "sentence-transformers"
+
+
+class ModelFilesUnavailable(RuntimeError):
+    """A model file the load needs is neither resident nor fetchable."""
+
+
+#: The second remedy of a refused name, in a lane that also loads folders.
+OWN_FOLDER_REMEDY = (
+    "Only if that folder is your own, because its files can run code: "
+    "give the model setting its full path"
+)
+
+
+class ModelNameShadowed(ModelFilesUnavailable):
+    """The working directory holds an entry with the model's name."""
+
+
+def is_path(model_name: str, *, windows: bool = os.name == "nt") -> bool:
+    """Whether the operator wrote a path: an absolute one, or one that starts as a relative path."""
+    if model_name.startswith(("./", "../", "~")):
+        return True
+    if windows:
+        # A drive without a root (`C:model`) is relative to that drive's working directory.
+        return model_name.startswith((".\\", "..\\")) or bool(PureWindowsPath(model_name).root)
+    return model_name.startswith("/")
+
+
+def require_hub_name(model_name: str, *, folder_loads: bool = True) -> str:
+    """Return `model_name`, or refuse a hub name that also exists in the working directory.
+
+    Call this before any library gets a model name. Nothing inside the entry is read, and
+    the answer is never kept: a process in another folder loads the hub model.
+    `folder_loads` is False for a model that only the hub serves, so no path is offered.
+    """
+    if is_path(model_name):
+        return model_name
+    # sentence-transformers looks a bare name up a second time under its own org.
+    names = [model_name] if "/" in model_name else [model_name, f"{_IMPLICIT_ORG}/{model_name}"]
+    for name in names:
+        if os.path.exists(name):
+            own = f". {OWN_FOLDER_REMEDY}" if folder_loads else ""
+            raise ModelNameShadowed(
+                f"the model {model_name!r} is not loaded: the folder this process runs in holds "
+                f"an entry with the model's name ({name}); start the process from another folder"
+                f"{own}"
+            )
+    return model_name
+
+
+def resolved_name(model_name: str) -> str:
+    """`require_hub_name`, with a path made absolute for a load that runs in another folder."""
+    require_hub_name(model_name)
+    if is_path(model_name):
+        return os.path.abspath(os.path.expanduser(model_name))
+    return model_name
+
+
+def require_library_classes(snapshot: Path) -> Path:
+    """Return `snapshot`, or refuse one whose files name module classes of its own.
+
+    A cached snapshot handed over as a path is still a hub model, so it keeps the hub
+    model's trust: only the library's own module classes.
+    """
+    references: list[str] = []
+    try:
+        modules = snapshot / "modules.json"
+        if not modules.is_file():
+            return snapshot  # the library then builds its own modules, and no router
+        references += [entry["type"] for entry in json.loads(modules.read_text("utf-8"))]
+        # A router module names the classes of its routes in a file of its own, or in the older one.
+        for name in ("router_config.json", "config.json"):
+            for config in snapshot.rglob(name):
+                references += json.loads(config.read_text("utf-8")).get("types", {}).values()
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+        raise ModelFilesUnavailable(f"the snapshot's module list is unreadable: {error}") from error
+    for reference in references:
+        if not str(reference).startswith("sentence_transformers."):
+            raise ModelFilesUnavailable(
+                f"the snapshot names the module class {reference!r}, which is not the library's"
+            )
+    return snapshot
 
 
 def _truthy(value: str | None) -> bool:
@@ -107,6 +194,17 @@ def snapshot_path(model_name: str, hub: Path | None = None) -> Path | None:
         return None
     candidate = snapshots / revision
     return candidate if candidate.is_dir() else None
+
+
+def absolute_cache() -> dict[str, str]:
+    """The hub's relative cache settings made absolute, for a load that runs in another folder."""
+    found = {}
+    for name in ("HF_HOME", "HF_HUB_CACHE"):
+        # The hub client expands a value itself, so `$HOME/hf` is absolute.
+        value = os.path.expandvars(os.path.expanduser(os.environ.get(name) or ""))
+        if value and not os.path.isabs(value):
+            found[name] = os.path.abspath(value)
+    return found
 
 
 def offline_enabled() -> bool:

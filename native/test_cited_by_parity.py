@@ -130,9 +130,13 @@ def test_a_cited_page_shows_the_rows_and_plan_items_that_python_shows(vault_root
             await call(client, "plan_memory", {
                 "action": "add", "collection": PLANNING_ID, "why": "Plan a row",
                 "item": {"title": "Dredge the spit", "status": "candidate", "commitment": "uncommitted", "berth": ref(SPIT)}})
+            await call(client, "plan_memory", {
+                "action": "add", "collection": PLANNING_ID, "why": "Plan another row",
+                "item": {"title": "Paint the quay", "status": "candidate", "commitment": "uncommitted", "berth": ref(QUAY)}})
             quay, records = await compare("Quay")
-            assert quay["count"] == 13 and len(quay["items"]) == 10 and quay["more"], quay
-            assert len(records) == 1 + 1 + 10, "the page, the collection and each shown row"
+            assert quay["count"] == 14 and len(quay["items"]) == 10 and quay["more"], quay
+            assert PLAN in {record["path"] for record in records}, "a plan that is only counted is decided too"
+            assert len(records) == 1 + 1 + 10 + 1, "the page, the collection, each shown row and the plan"
             # Python needs its published index only to find the cited page. The citations come from the store on both sides.
             freshness.clear()
             semantic_contract.reset_corpus_context_cache()

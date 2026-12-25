@@ -347,6 +347,32 @@ def test_the_curation_door_cannot_seal_a_records_plan_but_runs_one_the_episode_s
     assert curation.compensation_kind(kind) == "unavailable"
 
 
+@pytest.mark.parametrize("folder", ["Withheld Readings", "Vat Readings"])
+@pytest.mark.parametrize("kind", ["append-record", "update-record"])
+def test_a_stored_record_step_shows_its_row_only_to_the_owner(
+    vault: Path, folder: str, kind: str
+) -> None:
+    """A row's fields and classes have release rules that a stored step does not carry, also in a visible collection."""
+    collection = f"Knowledge Base/Records/{folder}/_collection.md"
+    with request_scope(owner_principal(surface="mcp")):
+        _collection(vault, collection)
+        added = {"collection": collection, "item": dict(READING), "why": "The episode logged a vat reading.",
+                 "expected_container_hash": _container(vault, collection)}
+        if kind == "update-record":
+            commands.op_record_memory(vault, action="append", **added)
+        args = added if kind == "append-record" else _correction(vault, 14, collection=collection)["args"]
+        run = curation.propose(vault, _plan(kind, args), allow_records=True)["run_id"]
+    _withhold_records_from(vault, "client-a")
+
+    with request_scope(RequestPrincipal(audience_id="client-a", surface="mcp")):
+        shown = curation.preview(vault, run_id=run)
+    (step,), (bound,) = shown["actions"], shown["binding_manifest"]
+    assert step == {"step_id": "s", "kind": kind, "args": egress.UNAVAILABLE_REFERENCE}
+    assert bound == {"step_id": "s", "kind": kind, "ordinal": 0, "path": egress.UNAVAILABLE_REFERENCE}
+    with request_scope(owner_principal(surface="mcp")):
+        assert curation.preview(vault, run_id=run)["actions"][0]["args"] == args
+
+
 def test_every_other_kind_stays_out_of_the_records_tree(vault: Path, owner) -> None:
     item = "Knowledge Base/Records/Vat Readings/Entries/reading.md"
     for kind, args in (

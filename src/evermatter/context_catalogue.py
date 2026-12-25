@@ -657,6 +657,14 @@ class ContextCatalogue:
         conn = self._connect()
         return [] if conn is None else [row[0] for row in conn.execute("SELECT entry_id FROM entries WHERE profile = 1")]
 
+    def paths_without_entry(self, paths: Iterable[str]) -> set[str]:
+        """Those of `paths` that no fold has stored yet, so nothing here knows their type or topics."""
+        wanted = set(paths)
+        conn = self._connect()
+        if conn is None or not wanted:
+            return wanted
+        return wanted - {str(row[0]) for row in _selected(conn, "SELECT path FROM entries", "path", sorted(wanted))}
+
     def paths_declaring(self, accepts: Callable[[str], bool]) -> set[str] | None:
         """The paths of the entries whose own `topics` declare a value that `accepts` takes; None when unreadable.
 
@@ -1695,6 +1703,17 @@ class _Fold:
 FOLD_BASIS = 1
 
 
+def _same_page(held: str, now: str) -> bool:
+    """Whether two signatures that the catalogue keeps of a page stand for one state of it.
+
+    The store writes a page's file after the commit, and then gives the page the time of that file. So where the store
+    has the page, its revision and size decide, and the time does not.
+    """
+    if held == now:
+        return True
+    return held.startswith("store:") and now.startswith("store:") and held.split(":")[2:] == now.split(":")[2:]
+
+
 def pages_behind(vault_root: Path, held: Mapping[str, str]) -> dict[str, bool]:
     """The pages that the vault has moved past since they were read: True for a changed one, False for one that is gone.
 
@@ -1711,7 +1730,7 @@ def pages_behind(vault_root: Path, held: Mapping[str, str]) -> dict[str, bool]:
         if path in stored:
             if stored[path] != manifest:
                 behind[path] = True
-        elif page != now[path]:
+        elif not _same_page(page, now[path]):
             behind[path] = bool(now[path])
     return behind
 

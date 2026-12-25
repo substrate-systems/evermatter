@@ -92,6 +92,7 @@ def admit(
     root: Path, caller: Any, paths: Iterable[str], accepts: Callable[[Any], bool],
     units: Callable[[Any], bool] | None = None,
     *, release_groups: Mapping[str, str] | None = None, keep_unproven: bool = False, with_pairs: bool = False,
+    text_of: Callable[[semantic_units.SemanticUnit], str] = lambda unit: unit.content,
 ) -> tuple[tuple[working_set.LaneItem, ...], lifecycle_statuses.Basis] | Admitted:
     """The units that pass unit admission, from the pages `accepts` takes and, when given, the units `units` takes.
 
@@ -104,6 +105,8 @@ def admit(
     Either choice returns an `Admitted`. Replacement is a fact between two units of any kind, and `units` decides
     only what is returned in `items`. A unit it leaves out therefore still takes part in currency when it replaced a
     unit that `units` takes and, for `with_pairs`, when such a unit replaced it; its pair then carries it.
+
+    `text_of` is the text an item carries. Release is decided on that text, so what a caller adds is decided too.
     """
     candidates: dict[str, list[working_set.LaneItem]] = {}
     guards = {}
@@ -164,7 +167,7 @@ def admit(
             group = release_groups[path] if release_groups is not None else ""
             candidates.setdefault(group, []).append(working_set.LaneItem(
                 role="", level="unit", ref=unit.unit_ref, path=path, title=page.title,
-                text=working_set.bounded_text(unit.content), lifecycle=page.status or "",
+                text=working_set.bounded_text(text_of(unit)), lifecycle=page.status or "",
                 # The unit's own authored date, read as the working set's unit lane reads it.
                 updated=unit.as_of or working_set_currency.own_time(unit.context), anchor=path,
                 provenance=provenance,
@@ -214,6 +217,19 @@ def admit(
     ), REPLACEMENTS_CHECKED)
 
 
+def authored_text(unit: semantic_units.SemanticUnit) -> str:
+    """A unit's sentence with the tags and the `(context)` that the parser takes off its end.
+
+    A rule's exception often stands there: without it, `Never ship on a Friday (except a security fix)` reads as a
+    rule without an exception. A rich unit's tags stand in its metadata and not in its sentence.
+    """
+    text = unit.content
+    if not text:
+        return text  # a unit without a sentence is counted as unreadable, whatever its suffixes say
+    tags = unit.tags if unit.form == "compact" else ()
+    return " ".join((text, *(f"#{tag}" for tag in tags), *((f"({unit.context})",) if unit.context else ())))
+
+
 def served_categories(unit: semantic_units.SemanticUnit) -> tuple[str, ...]:
     """A unit's categories as a line names them, primary first: each resolved key, else the key as written."""
     return tuple(
@@ -247,6 +263,16 @@ def current(admitted: Iterable[working_set.LaneItem], basis: lifecycle_statuses.
     return now
 
 
+def line_of(item: working_set.LaneItem, review_due: str | None) -> dict[str, Any]:
+    """One admitted unit as a served line."""
+    line: dict[str, Any] = {"ref": item.ref, "text": item.text}
+    if item.categories:
+        line["categories"] = list(item.categories)
+    if review_due:
+        line["review_due"] = review_due
+    return line
+
+
 def serve(
     admitted: Iterable[working_set.LaneItem], basis: lifecycle_statuses.Basis, *,
     cost: Callable[[dict[str, Any]], int], limit: int, today: date,
@@ -256,11 +282,7 @@ def serve(
     served = Served(expired=now.expired, boundaries=now.boundaries)
     used = 0
     for item, review_due in now.items:
-        line: dict[str, Any] = {"ref": item.ref, "text": item.text}
-        if item.categories:
-            line["categories"] = list(item.categories)
-        if review_due:
-            line["review_due"] = review_due
+        line = line_of(item, review_due)
         line_cost = cost(line) + 1
         if not item.text or used + line_cost > limit:
             served.omitted += 1

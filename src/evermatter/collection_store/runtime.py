@@ -27,9 +27,10 @@ from contextlib import (
     nullcontext,
     suppress,
 )
+from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from .. import (
     call_spans,
@@ -352,14 +353,38 @@ class _Publisher:
                 self.retry = None
 
 
+#: The readers of the read that runs now, in a process that serves no runtime (``one_reads_pool``).
+_ONE_READS_POOL: ContextVar[connection.ReaderPool | None] = ContextVar("collection_store_one_reads_pool", default=None)
+
+
+@contextmanager
+def one_reads_pool(root) -> Iterator[None]:
+    """Lend the steps of one read each other's readers of the store, in a process that has no writer to lend them.
+
+    They close as the block ends. A reader that outlived it would keep the last commits in the WAL, and would stop the
+    writer from replacing the file (``connection.ReaderPool``).
+    """
+    pool = connection.ReaderPool(connection.store_path(root))
+    token = _ONE_READS_POOL.set(pool)
+    try:
+        yield
+    finally:
+        _ONE_READS_POOL.reset(token)
+        pool.close()
+
+
 def reader_pool(root, path):
-    """The reader pool of the serving runtime's cached writer for the store at ``path``, else None.
+    """The reader pool of the serving runtime's cached writer for the store at ``path``, else the one of the read that
+    runs now (``one_reads_pool``), else None.
 
     None means open a fresh reader, as every read did before the pool: no runtime serves ``root``
     here, it holds no live writer, or that writer is not on this store file (R2).
     """
     runtime = _SERVING.get(root) or _SERVING.get(Path(root).resolve())
-    return None if runtime is None else runtime.reader_pool(path)
+    if runtime is not None:
+        return runtime.reader_pool(path)
+    pool = _ONE_READS_POOL.get()
+    return pool if pool is not None and Path(path) == pool.path else None
 
 
 def ahead_pool(root, path):
@@ -1911,6 +1936,11 @@ def _pack_route(root):
     return Routed(server, proof)
 
 
+#: What decides an owned page in a process that serves no store: the read door's own reader of the store's last commit,
+#: with ``read_beside`` and ``missed_read`` of a ``StoreServer`` (``read_door_serve._owned_pages``).
+READER_BESIDE: ContextVar[Any] = ContextVar("reader_beside", default=None)
+
+
 def projection_route(vault_root, path):
     """Route only canonically owned paths; a view never substitutes for an unavailable store."""
     import os
@@ -1937,7 +1967,7 @@ def projection_route(vault_root, path):
     entry = ownership.owned(root, path)
     if entry is None:
         return None
-    server = _server(root)
+    server = _server(root) or READER_BESIDE.get()
     if server is None:
         raise OpError("COLLECTION_STORE_UNAVAILABLE", "canonical projections require the serving collection store")
     return server
@@ -2200,6 +2230,13 @@ def on_store_thread(vault_root) -> bool:
     before it takes a request, one slice at a time (``StoreServer._derive_owed``). A plain dict read."""
     server = _SERVERS.get(Path(vault_root).resolve())
     return server is not None and server.thread is threading.current_thread()
+
+
+def between_turns(vault_root) -> bool:
+    """Whether the store thread of ``vault_root`` runs no request and no tick now, so that each commit that a reader
+    could see before this call has ended its turn, with what the turn does after its commit. A plain dict read."""
+    server = _SERVERS.get(Path(vault_root).resolve())
+    return server is not None and (server._occupant is None or server._occupant is _IDLE)
 
 
 #: The process's arm of the S1 switch, pinned by its first read (``worker_writes_enabled``).
@@ -3967,7 +4004,7 @@ class StoreServer:
                 candidates = record_governance.require_current_title_candidates(
                     root, paths, selector=selector, profile=profile,
                 )
-                egress.postfilter_error(command, error, root, request_kwargs=arguments)
+                egress.postfilter_error(command, error, root, request_kwargs=arguments, released=paths)
             if tuple(error.details.get("candidates", ())) != paths:
                 raise proof_changed()
 

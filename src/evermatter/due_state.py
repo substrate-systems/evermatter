@@ -169,7 +169,8 @@ OWNER_RELATION_MISSING = owner_relation_review.CATEGORY
 
 #: The families served to the owner only, because each count or row moves with a page that a restricted
 #: caller may not see. Such a caller gets the item from its own audit, which reads the page as absent.
-OWNER_QUEUES: tuple[str, ...] = (EPISODE_BACKLOG, NAME_DRIFT, OWNER_RELATION_MISSING)
+#: A broken `supersedes` chain has no such item: the audit resolves it over every page.
+OWNER_QUEUES: tuple[str, ...] = (EPISODE_BACKLOG, NAME_DRIFT, OWNER_RELATION_MISSING, "supersession_integrity")
 
 #: The four due-state categories, in the tiebreak preference the attention surface
 #: already uses. `prediction_window` leads because it fires on a date a human wrote
@@ -4181,18 +4182,19 @@ def recurrence_advisory(
 
 
 def recurrence_view(
-    vault_root: Path, sees: Any = None
+    vault_root: Path, sees: Any = None, *, payload: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Every recurrence group's served summary, for the recall packet.
 
-    Reads the projection only. `sees(path)` filters rows and group pages under
+    Reads the projection only, this process's own unless `payload` gives one. `sees(path)` filters rows and group pages under
     the caller's disclosure exactly as `_survivors_only` does: a withheld row
     contributes nothing, and a recomposed group below its threshold is absent.
     """
     from . import audit as audit_module
 
     keep = sees or (lambda _path: True)
-    payload = _load_shared(vault_root)
+    if payload is None:
+        payload = _load_shared(vault_root)
     if payload is None:
         return []
     out: list[dict[str, Any]] = []

@@ -2193,7 +2193,7 @@ def test_optional_prompt_keeps_material_when_pending_identity_is_unprovable(
     text = json.dumps([getattr(message.content, "text", "") for message in rendered.messages])
     assert "Retain this material" in text
     assert all(ref not in text for ref in refs)
-    assert egress.WITHHELD_REFERENCE in text
+    assert egress.UNAVAILABLE_REFERENCE in text
     with pytest.raises(find_module.RetrievalIndexWarming, match="warming"):
         memory_refs.paths_for_ids_read_only(tmp_path, (visible,))
 
@@ -2231,7 +2231,7 @@ def test_hidden_pending_withdrawal_preserves_redaction_with_equal_canonical_byte
 
     assert egress.redact_withheld_references(pending, text, principal=who) == (
         egress.redact_withheld_references(settled, text, principal=who)
-    ) == f"Read {egress.WITHHELD_REFERENCE} absent {absent_ref}."
+    ) == f"Read {egress.UNAVAILABLE_REFERENCE} absent {absent_ref}."
     assert memory_refs.paths_for_ids_read_only(
         pending, (identity,),
         admit_pending_paths=lambda paths: egress.pending_identity_candidates(
@@ -2391,7 +2391,7 @@ def test_optional_reference_uses_the_proven_destination_of_a_pending_move(
     who = RequestPrincipal("external", surface="mcp")
 
     assert egress.redact_withheld_references(tmp_path, f"Read {ref}", principal=who) == (
-        f"Read {egress.WITHHELD_REFERENCE}"
+        f"Read {egress.UNAVAILABLE_REFERENCE}"
     )
 
 

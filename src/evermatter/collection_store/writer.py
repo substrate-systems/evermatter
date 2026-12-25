@@ -391,6 +391,21 @@ class CollectionWriter:
             self._publication = None
             if batch is not None:
                 batch.close()
+                if batch.committed and batch.plans_moved:
+                    self._follow_plans()
+
+    def _follow_plans(self):
+        """Have the request that made a Planning commit ask for the pass that brings recall's index to it.
+
+        The request asks once its answer is durable, on this thread, as the derivation of a saved page does: that
+        only enters the pass in the background slot. A commit without such a request, as from an import, asks for
+        nothing, and the next recall finds it (`plans_behind`) and asks.
+        No other collection's commits do this: they come in bursts, and recall has no anchor for a record.
+        """
+        from .. import working_set_runtime, writer_lease
+
+        writer_lease.defer_housekeeping_until_terminal_persisted(
+            lambda: working_set_runtime.schedule_after_write(self.root))
 
     def _preflight_views(self, paths):
         for path in paths:
@@ -865,6 +880,7 @@ class CollectionWriter:
         row, manifest, declared = self._collection(
             collection, facade_profile=facade_profile or self._facade_profile, action="inspect"
         )
+        from ..governance import egress
         from . import history
 
         history.verify(self.connection, manifest.collection_id, proofs=self.handle.release_cache.history)
@@ -902,6 +918,7 @@ class CollectionWriter:
         allowed = selection.released
         basis = selection.inspection_basis
         release = self._operation.summary_release(manifest.collection_id)
+        by_view = egress.stored_values_by_view(self.root, policy=self._operation.policy, rows=True)
         cached = None
         if release is None and basis is not None:
             epoch, profile = basis
@@ -919,9 +936,11 @@ class CollectionWriter:
                 record_count=release.released, presentation=(), observed_values=None,
             )
         elif cached is None:
-            inspection = self._uncached_inspection(manifest)
+            inspection = self._uncached_inspection(manifest, by_view)
         else:
             contributions, observed, presentation = cached
+            if by_view is not None:  # The cached count is shared by every caller.
+                observed = record_formats.observed_field_values(manifest, contributions, by_view)
             per_row = _renders_rows(manifest)
             contributions = sorted(contributions, key=lambda contribution: (
                 contribution.source.path if per_row else contribution.identity.key
@@ -1105,7 +1124,7 @@ class CollectionWriter:
             json.loads(item["values_json"]), version, record_formats.SourceSpan(0, 0),
         )
 
-    def _uncached_inspection(self, manifest):
+    def _uncached_inspection(self, manifest, by_view=None):
         items, visible_snapshot, _ = self._operation.authorized_rows(manifest.collection_id)
         versions = [manifest.manifest_version]
         parsed = []
@@ -1122,7 +1141,7 @@ class CollectionWriter:
             records=tuple(parsed), snapshot=visible_snapshot, data_snapshot=visible_snapshot,
             source_versions=tuple(versions),
         )
-        return record_formats.inspect_collection(self.root, manifest, snapshot=snapshot)
+        return record_formats.inspect_collection(self.root, manifest, snapshot=snapshot, by_view=by_view)
 
     def _version(self, row: Mapping[str, Any]) -> str:
         return tokens.item_version(
@@ -1225,6 +1244,8 @@ class CollectionWriter:
         A ``requested`` view move is filename maintenance its caller asked for, so the caller is its actor.
         """
         self._publication.business_started = True
+        if manifest.semantic_profile == "planning":
+            self._publication.plans_moved = True
         seq, previous = chain.recorded_head(self.connection)
         txn_id = self.connection.execute(schema.NEXT_TXN_ID_SQL).fetchone()[0]
         generation = 0 if row is None else row["generation"]
@@ -3967,7 +3988,11 @@ class CollectionWriter:
         from ..query_engine import sql_views
 
         withheld = sql_views.withheld_views(self.root, self._operation, current)
-        manifest_text = sql_views.kept_text(withheld, current, manifest_text)
+        manifest_text = sql_views.kept_text(self.root, withheld, current, manifest_text)
+        (stored,) = self.connection.execute(
+            "SELECT m.manifest_text FROM collection_manifests m JOIN collections c ON c.collection_id=m.collection_id "
+            "AND c.manifest_version=m.manifest_version WHERE c.collection_id=?", (current.collection_id,)).fetchone()
+        records.require_manifest_references_kept(self.root, stored, manifest_text)
         proposed = collections.parse_manifest_bytes(
             self.root, current.path, manifest_text.encode()
         )
@@ -4334,6 +4359,8 @@ class CollectionWriter:
 
     def _filename_plan(self, row, manifest):
         """This collection's filename plan, read inside the caller's snapshot or mutation."""
+        from ..governance import egress
+
         if not _renders_rows(manifest):
             raise collections.CollectionError(
                 "UNSUPPORTED_STORAGE", "structured-file migration requires a collection with one view per item")
@@ -4373,6 +4400,7 @@ class CollectionWriter:
             referrers=lambda paths: {path: [hit.path for hit in hits] for path, hits in
                                      vault.find_inbound_wikilinks_many(self.root, paths).items()},
             regenerated=history.__contains__, blockers=blockers,
+            hides_part_of=egress.title_hider(self.root, policy=self._operation.policy),
         )
         return plan, {item["item_key"]: item for item in items}
 

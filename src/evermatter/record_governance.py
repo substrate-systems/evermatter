@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 import re
+import sqlite3
 import stat
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
@@ -271,7 +273,7 @@ def _inspection_observed_values(value: Any) -> dict[str, dict[str, Any]] | None:
             # Distinctness is NOT asserted here: two distinct values sharing the
             # display window collapse to the same display string, and both are
             # flagged. The invariant lives at the producer instead --
-            # _observed_field_values keys its counter on the full stripped
+            # observed_field_values keys its counter on the full stripped
             # value, so one entry per distinct full value is structural.
             entries.append({"value": observed, "count": count, "value_truncated": cut})
         normalized[field] = {"values": entries, "truncated": summary["truncated"]}
@@ -1323,6 +1325,21 @@ class LinkText:
         return tuple(sorted(found))
 
 
+def marked_by_view(
+    project: Callable[[Mapping[str, Any]], dict[str, Any]] | None, by_view: Callable[[list[Any]], list[Any]],
+) -> Callable[[Mapping[str, Any]], dict[str, Any]]:
+    """`project`, then each value of the row as a restricted caller reads it (`egress.stored_values_by_view`).
+
+    Whatever the caller asks of the row is then a function of the marked text, never of the stored one.
+    """
+    def marked(values: Mapping[str, Any]) -> dict[str, Any]:
+        return by_view([values if project is None else project(values)])[0]
+
+    if project is not None:
+        marked.__wrapped__ = project  # `query_data.prime_rows` finds the projector's `prime` behind it.
+    return marked
+
+
 @dataclass(slots=True)
 class _LinkProjector:
     root: Path
@@ -2240,16 +2257,18 @@ def query_collection_and_links(
                     measure=lambda candidate: _released_page_bytes(manifest, annotated(candidate),
                                                                    stored=writer is not None),
                 )
+            # A restricted caller's filter, sort and aggregate read marked text, so each row is marked before them.
+            by_view = egress.stored_values_by_view(root, policy=policy, rows=True)
             try:
                 result = record_formats.query_collection(
                     root,
                     manifest,
                     readable=readable,
                     authorize_path=authorize_path if writer is not None else authorize_item,
-                    project_values=links,
+                    project_values=links if by_view is None else marked_by_view(links, by_view),
                     project_child_value=links.project_presentation_value,
-                    late_link_projection=late_link_projection,
-                    stage_store_projection=writer is not None and not late_link_projection,
+                    late_link_projection=late_link_projection and by_view is None,
+                    stage_store_projection=writer is not None and not late_link_projection and by_view is None,
                     reserve=reserve,
                     **kwargs,
                 )
@@ -2645,6 +2664,7 @@ def inspect_collection(
                 manifest,
                 authorize_path=authorize_path,
                 snapshot=shared,
+                by_view=egress.stored_values_by_view(root, rows=True),
             )
         except collections.CollectionError as error:
             inspection = record_formats.CollectionInspection(
@@ -2905,6 +2925,116 @@ def stored_manifest_hashes(vault_root: Path) -> Mapping[str, str]:
         return view.memo["manifest_hashes"]
 
 
+def stored_plan_heads(vault_root: Path) -> Mapping[str, str] | None:
+    """The last history entry of each Planning collection of the store, by the manifest's path; None in file mode.
+
+    A commit to a collection does not move the store revision that the freshness key is made of. At most, the watcher
+    moves it later, when it reads the files that the commit led to. This is what tells a reader of the plan anchors at
+    once that an item was added, changed or removed.
+    """
+    from .vault_store import read
+
+    root = Path(vault_root)
+    if not find_corpus.store_serves(root):
+        return None
+    with read.snapshot(root) as view:
+        if "plan_heads" not in view.memo:
+            view.memo["plan_heads"] = dict(view.connection.execute(
+                "SELECT manifest_path, COALESCE(audit_head, '') FROM collections WHERE type_name = 'planning'"
+            ).fetchall())
+        return view.memo["plan_heads"]
+
+
+#: How far back the history of a plan is read for what changed. All its items are looked at when more entries follow: that
+#: finds the same changes, for more work.
+_PLAN_ENTRIES_READ = 256
+
+
+def stored_plans_with_items(vault_root: Path) -> frozenset[str]:
+    """The manifests of the Planning collections of the store that hold any item."""
+    from .vault_store import read
+
+    with read.snapshot(Path(vault_root)) as view:
+        return frozenset(path for (path,) in view.connection.execute(
+            "SELECT c.manifest_path FROM collections c WHERE c.type_name = 'planning' "
+            "AND EXISTS (SELECT 1 FROM items i WHERE i.collection_id = c.collection_id)"
+        ))
+
+
+def stored_plan_changes(
+    vault_root: Path, path: str, since: str | None,
+) -> tuple[str, Mapping[str, str | None]] | None:
+    """The items of a stored Planning collection that can have changed after its history entry `since`: the collection's
+    id, and by each item's key the path of the page that it has for its own, or None. None when the store has no such
+    collection.
+
+    They are all the items that it holds when `since` is None or none of its last entries. An entry that names no item
+    changed none.
+    """
+    from .vault_store import read
+
+    with read.snapshot(Path(vault_root)) as view:
+        asked = ("plan_changes", path, since)
+        if asked not in view.memo:
+            view.memo[asked] = _plan_changes(view.connection, path, since)
+        return view.memo[asked]
+
+
+def _plan_changes(
+    conn: sqlite3.Connection, path: str, since: str | None,
+) -> tuple[str, Mapping[str, str | None]] | None:
+    held = conn.execute("SELECT collection_id FROM collections WHERE manifest_path = ?", (path,)).fetchone()
+    if held is None:
+        return None
+    entries = [] if since is None else conn.execute(
+        "SELECT txn_id, event_hash FROM txns WHERE collection_id = ? ORDER BY txn_id DESC LIMIT ?",
+        (*held, _PLAN_ENTRIES_READ),
+    ).fetchall()
+    later = [entry for entry, _head in itertools.takewhile(lambda entry: entry[1] != since, entries)]
+    if len(later) == len(entries):
+        return held[0], dict(conn.execute("SELECT item_key, view_path FROM items WHERE collection_id = ?", held).fetchall())
+    return held[0], dict(conn.execute(
+        "SELECT e.item_key, i.view_path FROM audit_effects e "
+        "LEFT JOIN items i ON i.collection_id = ? AND i.item_key = e.item_key "
+        "WHERE e.item_key IS NOT NULL AND e.txn_id IN (SELECT value FROM json_each(?))",
+        (*held, json.dumps(later)),
+    ).fetchall())
+
+
+def stored_plan_items(
+    vault_root: Path, path: str, held: Mapping[str, str],
+) -> dict[str, tuple[str, Mapping[str, Any] | None]]:
+    """The items of one stored Planning collection as they are now: `(item version, values)` by the name asked with.
+
+    `held` gives the version that the caller knows, by the item's key or by the path of its own page. The values are
+    None where that version still holds, so only a changed item is decoded. An item that is gone is absent.
+    """
+    from .collection_store import tokens, typed_storage
+    from .vault_store import read
+
+    names = json.dumps(list(held))
+    fields = ("row_id", "collection_id", "encoding", "values_json", "item_key", "view_path", "row_version", "payload_hash")
+    found: dict[str, tuple[str, Mapping[str, Any] | None]] = {}
+    with read.snapshot(Path(vault_root)) as view:
+        rows = [dict(zip(fields, row, strict=True)) for row in view.connection.execute(
+            f"SELECT {', '.join(f'i.{name}' for name in fields)} FROM collections c "
+            "JOIN items i ON i.collection_id = c.collection_id WHERE c.manifest_path = ? "
+            "AND (i.item_key IN (SELECT value FROM json_each(?)) OR i.view_path IN (SELECT value FROM json_each(?)))",
+            (path, names, names),
+        )]
+        changed = []
+        for row in rows:
+            name = row["item_key"] if row["item_key"] in held else row["view_path"]
+            version = tokens.item_version(
+                row["collection_id"], row["item_key"], row["row_version"], row["payload_hash"])
+            found[name] = (version, None)
+            if held[name] != version:
+                changed.append((name, version, row))
+        typed_storage.hydrate(view.connection, [row for _name, _version, row in changed])
+    found.update((name, (version, json.loads(row["values_json"]))) for name, version, row in changed)
+    return found
+
+
 def manifest_now(vault_root: Path, path: str) -> tuple[collections.CollectionManifest, str | None]:
     """One collection's manifest as it is now, and its text where the store holds it, whose file may be older."""
     from .collection_store import runtime
@@ -3110,14 +3240,18 @@ def _released_unfinished(root: Path, writer, path: str) -> collections.Collectio
         return None
     manifest = writer.released_unfinished(entry)
     if manifest is not None:
-        # The refusal's text filter records the paths that it can decide, and it cannot decide this one.
-        operation = writer._operation
-        egress._outcome_for_decision(
-            root, path, decision=operation.decision(operation.manifest_subject(entry["collection_id"])),
-            policy=operation.policy, audience=operation.who.audience_id, principal=operation.who, outcome="released",
-            purpose=operation.purpose, purpose_is_bound=True, content_hash=manifest.manifest_version.hash,
-        )
+        _record_candidate(root, writer, entry["collection_id"], manifest)
     return manifest
+
+
+def _record_candidate(root: Path, writer, cid: str, manifest: collections.CollectionManifest) -> None:
+    """Record that a refusal names this collection. The refusal's text filter takes its path as released."""
+    operation = writer._operation
+    egress._outcome_for_decision(
+        root, manifest.path, decision=operation.decision(operation.manifest_subject(cid)),
+        policy=operation.policy, audience=operation.who.audience_id, principal=operation.who, outcome="released",
+        purpose=operation.purpose, purpose_is_bound=True, content_hash=manifest.manifest_version.hash,
+    )
 
 
 @canonical_read
@@ -3141,11 +3275,15 @@ def require_current_title_candidates(
                         break
                 elif (writer := selected_writer(root, path)) is None:
                     manifest = collections.load_manifest(root, path)
+                    if bound is not None:
+                        # A bound store decides a file without a receipt row, and this refusal owes one for each name.
+                        egress.release_level_for_file(root, path, receipt_decision="released")
                 else:
                     cid = ownership.current(root).selected(root, path)["collection_id"]
                     if not writer._shown(cid, path, None):
                         break
                     manifest = writer._operation.field_manifest(cid)
+                    _record_candidate(root, writer, cid, manifest)
                 if manifest.path != path or manifest.semantic_profile != profile or vault.title_key(manifest.title) != key:
                     break
                 candidates.append((path, None if writer is None else manifest.collection_id,
