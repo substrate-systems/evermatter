@@ -74,6 +74,7 @@ from .vault import (
     dead_case_keys,
     find_inbound_wikilinks_many,
     folder_split_warnings,
+    folder_twin_on_disk,
     in_append_only_tree,
     in_curated_tree,
     kept_name_refusal,
@@ -1654,6 +1655,17 @@ def _move_file_local(
         for destination, vacated in ((new_rel, old_rel), *(() if paired_binary is None else (paired_binary[::-1],))):
             if (collision := store_read.case_refusal(vault_root, destination, vacated)) is not None:
                 raise MoveFileError(code=collision.code, reason=collision.message)
+            if (
+                not store_ownership.is_markdown(destination)
+                and not addressed_binary
+                and (twin := folder_twin_on_disk(vault_root, destination)) is not None
+            ):
+                # The commit would record the new path while the bytes could never follow.
+                raise MoveFileError(
+                    "PATH_VARIANT_EXISTS",
+                    f"{twin} stands on disk in place of the stored folder for {destination}; "
+                    "rename it to the stored spelling by hand",
+                )
     else:
         for start, end in page_moves:
             _refuse_taken_destination(vault_root, end, start)

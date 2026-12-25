@@ -177,8 +177,11 @@ def _splits(root: Path, view: Any, projection: _Projection) -> list[_Split]:
         entries = _entries_reader(root, view, parent)
         for spellings in sibling_groups(names, lambda name, entries=entries: entries(name) is not None, parent=parent):
             folders = [name for name in spellings if entries(name) is not None]
+            # The store decides between the spellings that it holds files under; one that only the disk shows folds
+            # into them.
+            held = [name for name in folders if view is not None and view.holds_below(f"{parent}/{name}" if parent else name)]
             canonical = (
-                vault.canonical_variant(root, parent, spellings, entries)
+                vault.canonical_variant(root, parent, held or spellings, entries)
                 if len(folders) == len(spellings)
                 else None
             )
@@ -188,7 +191,8 @@ def _splits(root: Path, view: Any, projection: _Projection) -> list[_Split]:
                 # Agents change nothing outside the managed knowledge base.
                 refusal = "it is outside the knowledge base; rename one by hand"
             elif canonical is None:
-                refusal = "no spelling is a declared top-level folder; rename one by hand"
+                stored = "stored " if held else ""
+                refusal = f"no {stored}spelling is a declared top-level folder; rename one by hand"
             else:
                 refusal = None
             found.append(_Split(parent, tuple(spellings), canonical, refusal))
@@ -296,6 +300,7 @@ def _destinations(
 ) -> Iterator[dict]:
     """Read the store's destinations in batches, then reserve both names of each pair in plan order."""
     from .move_file import _original_destination
+    from .vault_store import ownership
 
     units = []
     for rel, original in candidates.items():
@@ -312,6 +317,13 @@ def _destinations(
             if path in held or os.path.lexists(root / path) or vault.vault_name_key(path) in planned:
                 for source in _members(unit):
                     yield {"path": source["from"], "code": "DESTINATION_TAKEN", "reason": f"{path} already exists"}
+                break
+            # A page commits without its folder on disk; a binary's bytes need one.
+            on_disk = view is not None and not ownership.is_markdown(path) and os.path.lexists(root / member["from"])
+            if on_disk and (twin := vault.folder_twin_on_disk(root, path)):
+                reason = f"{twin} stands on disk in place of the stored folder; rename it to the stored spelling by hand"
+                for source in _members(unit):
+                    yield {"path": source["from"], "code": "PATH_VARIANT_EXISTS", "reason": reason}
                 break
         else:
             planned.update(vault.vault_name_key(f["to"]) for f in _members(unit))

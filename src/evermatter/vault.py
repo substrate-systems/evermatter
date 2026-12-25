@@ -6441,6 +6441,21 @@ def sibling_name_variants(parent: Path, name: str) -> list[str]:
         return []
 
 
+def folder_twin_on_disk(vault_root: Path, rel: str) -> str | None:
+    """The folder on disk that stops the creation of a folder on the way to `rel`, or None.
+
+    No creator makes a folder beside one with the same `vault_name_key`. So where the store holds `garden/` and only
+    `Garden/` stands on disk, a page still commits, but a binary's bytes have no folder to land in.
+    """
+    parent = Path(vault_root)
+    for part in rel.split("/")[:-1]:
+        if not os.path.lexists(parent / part):
+            variants = held_fs.name_variants(_listed(parent), part)
+            return relative_posix(parent / variants[0], Path(vault_root)) if variants else None
+        parent /= part
+    return None
+
+
 def folder_split_warnings(vault_root: Path, directory: Path) -> list[str]:
     """One warning per folder on the way to `directory` that already has a variant sibling.
 
@@ -8489,37 +8504,40 @@ def _respells_folder(replacing: str | None, prefix: str, part: str) -> bool:
 def _respell_in_store(
     vault_root: Path, parts: list[str], replacing: str | None, leaf_is_folder: bool, holds_outside_files: bool = False
 ) -> str | None:
-    """``respell_new_path`` for a stored page, reading folders from the store, and the disk where the store has none.
+    """``respell_new_path`` for a stored file, reading folders from the store, and the disk where the store has none.
 
-    It returns None for a path that the store does not serve: a page that it owns, or with
-    `leaf_is_folder` a folder whose pages it owns. A stored page may have no file yet,
+    It returns None for a path that the store does not own: a page or a binary, or with
+    `leaf_is_folder` a folder whose files it owns. A stored page may have no file yet,
     so a folder that only the store knows would read as new. The disk adds the names of folders that hold nothing
     stored.
     """
     from .vault_store import mode, ownership, read
 
     rel = "/".join(parts)
-    served = (
-        ownership.owns_folder(rel) and mode.store_mode_for_reads(vault_root)
+    owned = (
+        ownership.owns_folder(rel)
         if leaf_is_folder and parts
-        else read.serves(vault_root, rel)
+        else ownership.classify(rel) in (ownership.Ownership.PAGE, ownership.Ownership.BINARY)
     )
-    if not served:
+    if not (owned and mode.store_mode_for_reads(vault_root)):
         return None
     spelled: list[str] = []
     with read.snapshot(vault_root) as view:
 
         def names_in(prefix: str, part: str, rest: list[str]) -> set[str]:
+            # A move that only respells its own folder may choose the spelling on disk, but one into a spelling that the
+            # store holds (the merge of a split) stays in it.
             folder = (bool(rest) or leaf_is_folder) and not (
-                holds_outside_files or _respells_folder(replacing, prefix, part)
+                holds_outside_files
+                or _respells_folder(replacing, prefix, part)
+                and not view.holds_below(f"{prefix}/{part}" if prefix else part)
             )
-            names = stored_names(view, prefix) if folder else {child.name for child in view.children(prefix)}
+            names = stored_names(view, prefix) if folder else _held_names(view, prefix)
             held = part in names or held_fs.name_variants(names, part) or (
                 separator_rule_applies(prefix) and folder_variants(names, part)
             )
             # The store decides between the spellings of a folder that it holds: a folder that only the disk shows
-            # would take the write into a spelling that the commit refuses. A file that exists as asked keeps its path,
-            # and a move out of the stored spelling (the merge of a split) may choose the one on disk.
+            # would take the write into a spelling that the commit refuses. A file that exists as asked keeps its path.
             if held and folder and not (
                 rest and _stored_or_on_disk(vault_root, view, "/".join(filter(None, (prefix, part, *rest))))
             ):
@@ -8559,10 +8577,16 @@ def _respell_in_store(
 
 def stored_names(view: Any, prefix: str) -> set[str]:
     """The names that the store holds in a folder: its pages, its binaries and the folders that hold either."""
-    names = {child.name for child in view.children(prefix)}
+    names = _held_names(view, prefix)
     keys = {vault_name_key(name) for name in names}
-    # `child_names` adds the binaries, but gives one spelling for each key; the pages' own spellings stand.
+    # `child_names` adds what other spellings of the folder hold, but gives one spelling for each key; the folder's
+    # own spellings stand.
     return names | {name for name in view.child_names(prefix) if vault_name_key(name) not in keys}
+
+
+def _held_names(view: Any, prefix: str) -> set[str]:
+    """The names of the pages, the binaries and the folders that hold either, under this one spelling of a folder."""
+    return {child.name for children in (view.children, view.binary_children) for child in children(prefix)}
 
 
 def folder_entries(vault_root: Path, view: Any, rel: str) -> set[str] | None:
@@ -8570,7 +8594,7 @@ def folder_entries(vault_root: Path, view: Any, rel: str) -> set[str] | None:
 
     None when neither holds a folder there.
     """
-    stored = {child.name for child in view.children(rel)} if view is not None else set()
+    stored = _held_names(view, rel) if view is not None else set()
     on_disk = _disk_entries(vault_root / rel)
     if on_disk is None and not stored:
         return None
@@ -8578,8 +8602,8 @@ def folder_entries(vault_root: Path, view: Any, rel: str) -> set[str] | None:
 
 
 def _stored_or_on_disk(vault_root: Path, view: Any, rel: str) -> bool:
-    """Whether `rel` is a page the store holds or a file on disk."""
-    return bool(view.held_pages((rel,))) or _existing_file(vault_root / rel)
+    """Whether `rel` is a page or a binary the store holds, or a file on disk."""
+    return bool(view.held_pages((rel,))) or view.binary(rel) is not None or _existing_file(vault_root / rel)
 
 
 # Probing the filesystem costs a couple of syscalls; the answer is a property

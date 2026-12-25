@@ -856,3 +856,217 @@ def test_a_domain_that_the_store_does_not_know_reuses_the_folder_on_disk(served)
     (served / NOTES / "Experiments" / "gARDEN").mkdir(parents=True)
 
     assert vocabulary_resolution.resolve_notes_domain(served, "garden").destination == "gARDEN"
+
+
+# -- the merge and a binary follow the stored spelling ----------------------------------------------
+
+
+def _stray_files(root, folder, count=4):
+    """Files that are no pages, which only the disk shows under `folder`."""
+    (root / folder).mkdir(parents=True, exist_ok=True)
+    names = [f"stray-{number}.bin" for number in range(count)]
+    for name in names:
+        (root / folder / name).write_bytes(name.encode())
+    return names
+
+
+def _store_binary(root, store_writer, rel, body=b"plan"):
+    """A binary with its bytes on disk and its record in the store."""
+    (root / rel).parent.mkdir(parents=True, exist_ok=True)
+    (root / rel).write_bytes(body)
+    write.commit(store_writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "test", binaries=(write.BinaryRecord(rel, sha(body), len(body)),)
+    ))
+
+
+def _stored_below(root, *folders):
+    """Every page and binary path that the store holds below the folders."""
+    found = set()
+    for folder in folders:
+        for table in ("store_pages", "store_binaries"):
+            found.update(path for path, in rows(root, f"SELECT path FROM {table} WHERE path GLOB ?", f"{folder}/*"))
+    return found
+
+
+def _on_disk(root, *folders):
+    return {
+        path.relative_to(root).as_posix()
+        for folder in folders for path in (root / folder).rglob("*") if path.is_file()
+    }
+
+
+@pytest.mark.parametrize("held", ["page", "binary"])
+@pytest.mark.parametrize("twin", ["Garden", "gar-den"], ids=["other case", "look-alike"])
+def test_a_merge_folds_the_files_of_a_folder_on_disk_into_the_stored_spelling(served, writer, held, twin):  # noqa: F811
+    """Defect: the fuller folder on disk became canonical, and the stored page was blocked by its own path."""
+    needs_two_spellings(served)
+    stored_folder, other = f"{NOTES}/garden", f"{NOTES}/{twin}"
+    projecting = projector.Projector(served, run=lambda work: work(writer))
+    if held == "page":
+        kept = f"{stored_folder}/first.md"
+        write.commit(writer, put(kept, BODY))
+        projecting.run_pass()
+    else:
+        kept = f"{stored_folder}/plan.bin"
+        _store_binary(served, writer, kept)
+    strays = _stray_files(served, other)
+    before = (served / kept).read_bytes()
+
+    preview = path_variants.preview(served)
+    (split,) = preview["splits"]
+    assert (split["canonical"], preview["blocked"]) == ("garden", [])
+    assert [(move["from"], move["to"]) for move in preview["moves"]] == [
+        (f"{other}/{name}", f"{stored_folder}/{name}") for name in strays
+    ]
+    assert preview["folders"] == [other]
+
+    result = path_variants.apply(served, plan_id=preview["plan_id"], why="merge the garden split")
+    projecting.run_pass()
+
+    assert (result["outcome"], result["moved_count"], result["skipped"]) == ("committed", len(strays), [])
+    assert result["removed_folders"] == [other] and not (served / other).exists()
+    expected = {kept, *(f"{stored_folder}/{name}" for name in strays)}
+    assert _on_disk(served, stored_folder, other) == expected
+    assert _stored_below(served, stored_folder, other) == expected
+    assert (served / kept).read_bytes() == before
+    assert path_variants.preview(served)["split_count"] == 0
+
+
+def test_a_merge_of_two_stored_spellings_ignores_a_fuller_third_one_on_disk(served, writer):  # noqa: F811
+    needs_two_spellings(served)
+    split = (f"{NOTES}/Garden/a.md", f"{NOTES}/Garden/b.md", f"{NOTES}/garden/c.md")
+    (served / NOTES / "Garden").mkdir()
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "split", puts=tuple(write.PagePut(rel, BODY) for rel in split),
+    ))
+    strays = _stray_files(served, f"{NOTES}/GARDEN")
+
+    preview = path_variants.preview(served)
+
+    assert (preview["splits"][0]["canonical"], preview["blocked"]) == ("Garden", [])
+    assert {move["to"] for move in preview["moves"]} == {
+        f"{NOTES}/Garden/c.md", *(f"{NOTES}/Garden/{name}" for name in strays)
+    }
+
+
+def test_writes_and_the_merge_agree_where_one_stored_spelling_holds_only_binaries(served, writer):  # noqa: F811
+    needs_two_spellings(served)
+    write.commit(writer, put(f"{NOTES}/Garden/a.md", BODY))
+    for number in range(3):
+        _store_binary(served, writer, f"{NOTES}/garden/plan-{number}.png")
+
+    preview = path_variants.preview(served)
+
+    assert (preview["splits"][0]["canonical"], preview["blocked"]) == ("garden", [])
+    assert [(move["from"], move["to"]) for move in preview["moves"]] == [(f"{NOTES}/Garden/a.md", f"{NOTES}/garden/a.md")]
+    for leaf in ("next.md", "next.png"):
+        for asked in ("Garden", "garden"):
+            assert vault_module.respell_new_path(served, f"{NOTES}/{asked}/{leaf}") == f"{NOTES}/garden/{leaf}"
+
+
+@pytest.mark.parametrize("held", ["page", "binary"])
+def test_a_picture_moved_or_created_in_a_twin_on_disk_lands_in_the_stored_folder(served, writer, held):  # noqa: F811
+    """Defect: the walk of the disk chose the empty twin for a file that is no page."""
+    needs_two_spellings(served)
+    projecting = projector.Projector(served, run=lambda work: work(writer))
+    kept = f"{NOTES}/garden/" + ("first.md" if held == "page" else "plan.bin")
+    if held == "page":
+        write.commit(writer, put(kept, BODY))
+        projecting.run_pass()
+    else:
+        _store_binary(served, writer, kept)
+    strays = {f"{NOTES}/Garden/{name}" for name in _stray_files(served, f"{NOTES}/Garden")}
+    _store_binary(served, writer, f"{NOTES}/tulip.png", b"tulip")
+
+    moved = move_file.move_file(served, old_path=f"{NOTES}/tulip.png", new_path=f"{NOTES}/Garden/tulip.png")
+    created = create_file.create_file(served, path=f"{NOTES}/Garden/drawing.svg", content="<svg/>")
+
+    assert (moved.new_path, created.path) == (f"{NOTES}/garden/tulip.png", f"{NOTES}/garden/drawing.svg")
+    # A moved picture earns its card, which is a page beside it.
+    expected = {kept, moved.new_path, created.path, f"{moved.new_path}.md"}
+    projecting.run_pass()
+    assert _on_disk(served, f"{NOTES}/garden", f"{NOTES}/Garden") == expected | strays
+    assert _stored_below(served, f"{NOTES}/garden", f"{NOTES}/Garden") == expected
+
+
+def test_a_twin_on_disk_that_bars_the_stored_folder_is_named_and_no_file_is_half_moved(served, writer):  # noqa: F811
+    """The store holds `garden/`, which has no folder on disk yet, and none can be made beside `Garden/`: a merge or
+    a move would record the new paths while the bytes stay behind."""
+    needs_two_spellings(served)
+    strays = {f"{NOTES}/Garden/{name}" for name in _stray_files(served, f"{NOTES}/Garden")}
+    write.commit(writer, put(f"{NOTES}/garden/first.md", BODY))
+    before = revision(served)
+
+    preview = path_variants.preview(served)
+    with pytest.raises(move_file.MoveFileError) as error:
+        move_file.move_file(served, old_path=DIAGRAM, new_path=f"{NOTES}/Garden/diagram.bin")
+
+    assert (preview["splits"][0]["canonical"], preview["moves"]) == ("garden", [])
+    assert {row["path"] for row in preview["blocked"]} == strays
+    for reason in (error.value.reason, *(row["reason"] for row in preview["blocked"])):
+        assert f"{NOTES}/Garden stands on disk" in reason
+    assert error.value.code == "PATH_VARIANT_EXISTS"
+    assert revision(served) == before and (served / DIAGRAM).is_file()
+
+    # The person follows the advice, and nothing is split any more.
+    (served / NOTES / "Garden").rename(served / NOTES / "garden")
+    projector.Projector(served, run=lambda work: work(writer)).run_pass()
+    assert (served / NOTES / "garden" / "first.md").is_file()
+    assert path_variants.preview(served)["split_count"] == 0
+
+
+def test_a_picture_lands_in_the_look_alike_that_only_a_stored_binary_without_its_file_holds(served, writer):  # noqa: F811
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test", binaries=(write.BinaryRecord(f"{NOTES}/garden-plans/x.png", sha(b"x"), 1),)
+    ))
+
+    assert vault_module.respell_new_path(served, f"{NOTES}/gardenplans/y.png") == f"{NOTES}/garden-plans/y.png"
+
+
+def test_a_picture_that_exists_as_asked_keeps_its_path(served, writer):  # noqa: F811
+    needs_two_spellings(served)
+    write.commit(writer, put(f"{NOTES}/garden/first.md", BODY))
+    (name, *_rest) = _stray_files(served, f"{NOTES}/Garden")
+
+    assert vault_module.respell_new_path(served, f"{NOTES}/Garden/{name}") == f"{NOTES}/Garden/{name}"
+    assert vault_module.respell_new_path(served, f"{NOTES}/Garden/new.png") == f"{NOTES}/garden/new.png"
+
+
+@pytest.mark.parametrize("leaf", ["p.md", "p.png"])
+def test_a_move_that_only_respells_its_own_folder_may_choose_the_one_on_disk(served, writer, leaf):  # noqa: F811
+    needs_two_spellings(served)
+    source = f"{NOTES}/garden/Sub/{leaf}"
+    if leaf == "p.md":
+        write.commit(writer, put(source, BODY))
+    else:
+        _store_binary(served, writer, source)
+    (served / NOTES / "Garden" / "sub").mkdir(parents=True)
+    _stray_files(served, f"{NOTES}/Garden")
+
+    lands = vault_module.respell_new_path(served, f"{NOTES}/Garden/Sub/{leaf}", replacing=source)
+
+    assert lands == f"{NOTES}/Garden/sub/{leaf}"
+
+
+@pytest.mark.parametrize("below", ["", "Sub/"], ids=["flat", "nested"])
+def test_a_merge_of_a_stored_split_takes_its_binary_along(served, writer, below):  # noqa: F811
+    needs_two_spellings(served)
+    split = (f"{NOTES}/Garden/a.md", f"{NOTES}/Garden/c.md", f"{NOTES}/Garden/d.md", f"{NOTES}/garden/{below}b.md")
+    for rel in split:  # both folders stood on the disk before the vault moved into the store
+        (served / rel).parent.mkdir(parents=True, exist_ok=True)
+        (served / rel).write_bytes(BODY)
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "split", puts=tuple(write.PagePut(rel, BODY) for rel in split),
+    ))
+    _store_binary(served, writer, f"{NOTES}/garden/{below}plan.bin")
+    projecting = projector.Projector(served, run=lambda work: work(writer))
+    projecting.run_pass()
+
+    preview = path_variants.preview(served)
+    result = path_variants.apply(served, plan_id=preview["plan_id"], why="merge the garden split")
+    projecting.run_pass()
+
+    assert (preview["splits"][0]["canonical"], preview["blocked"], result["skipped"]) == ("Garden", [], [])
+    expected = {*split[:3], f"{NOTES}/Garden/{below}b.md", f"{NOTES}/Garden/{below}plan.bin"}
+    assert _on_disk(served, f"{NOTES}/garden", f"{NOTES}/Garden") == expected
+    assert _stored_below(served, f"{NOTES}/garden", f"{NOTES}/Garden") == expected
