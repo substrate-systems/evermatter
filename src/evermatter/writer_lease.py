@@ -4727,6 +4727,7 @@ class IdempotencyStore:
                 return _derived_acknowledgement_pending(result, acknowledgement_error)
 
         replace_unknown = False
+        unknown_attempt: str | None = None
         while True:
             with call_spans.span("mutation.idempotency_claim"):
                 disposition, stored = self._claim_or_inspect(
@@ -4739,25 +4740,13 @@ class IdempotencyStore:
                     existing_only=existing_only,
                     claim_input=claim_input,
                     replace_unknown=replace_unknown,
+                    unknown_attempt=unknown_attempt,
                 )
             if disposition == "owner":
                 break
-            if (disposition == "outcome_unknown" and unknown_hold is not None and not replace_unknown
-                    and not isinstance(stored, _HeadReportOwed)):
-                # Read for a hold outside the claim's transaction: the intake is never read under this write lock.
-                held = unknown_hold()
-                if isinstance(held, BaseException):
-                    raise held
-                if held is not None:
-                    return held
-                # One replacement: a terminal that a replacement meets again answers as unknown below.
-                from . import write_intake
-
-                write_intake.note_resend()  # the first send may have landed, so its rule may be in the reading
-                replace_unknown = True
-                continue
+            may_replace = not replace_unknown
             if disposition == "pending":
-                swept = stored is True
+                swept = stored
                 waited = self._wait_for_terminal(
                     key,
                     digest,
@@ -4772,10 +4761,23 @@ class IdempotencyStore:
                     # The waiter already acquired the new attempt under the SQLite transaction.
                     break
                 disposition, stored = waited
-                if disposition == "outcome_unknown" and swept and not replace_unknown:
-                    # A sweep ended the claim, and the intake may hold the call for it. Another send that ended
-                    # unknown may have saved, so its waiter answers unknown.
-                    continue
+                # Only the attempt that a sweep was ending may be replaced, for the intake may hold the call for it.
+                # Any other send that ended unknown may have saved during the wait, so its waiter answers unknown.
+                may_replace = may_replace and swept is not None and stored == swept
+            if (disposition == "outcome_unknown" and unknown_hold is not None and may_replace
+                    and not isinstance(stored, _HeadReportOwed)):
+                # Read for a hold outside the claim's transaction: the intake is never read under this write lock.
+                held = unknown_hold()
+                if isinstance(held, BaseException):
+                    raise held
+                if held is not None:
+                    return held
+                # One replacement: a terminal that a replacement meets again answers as unknown below.
+                from . import write_intake
+
+                write_intake.note_resend()  # the first send may have landed, so its rule may be in the reading
+                replace_unknown, unknown_attempt = True, stored
+                continue
             source_result = source_result_custody.current(self)
             if source_result is not None and disposition in {"completed", "canonical_resume"}:
                 stored = source_result.decode(stored)
@@ -5079,6 +5081,7 @@ class IdempotencyStore:
         existing_only: Callable[[], bool] | None = None,
         claim_input: tuple[str, str | None] | None = None,
         replace_unknown: bool = False,
+        unknown_attempt: str | None = None,
     ) -> tuple[str, Any]:
         from .write_intake import prepare_refusal_retry, replay_can_reclaim
 
@@ -5127,6 +5130,8 @@ class IdempotencyStore:
                         if (disposition[0] != "outcome_unknown" or isinstance(disposition[1], _HeadReportOwed)
                                 or not (reconcile_abandoned or replace_unknown)):
                             return disposition
+                        if replace_unknown and row[5] != unknown_attempt:
+                            return disposition  # another send took the key since the intake was read, and may have saved
                         if row[4] and _probe_owner_liveness(self.state_dir, row[4]):
                             return disposition
                         if replace_unknown:
@@ -5676,7 +5681,7 @@ class IdempotencyStore:
                     raise self._reconciliation_error("cached completed mutation state") from None
                 return "committed_failure", failure
             if completed == _OUTCOME_UNKNOWN_TERMINAL:
-                return "outcome_unknown", None
+                return "outcome_unknown", row[5]
             return "completed", completed
         if state == "committed_failure":
             try:
@@ -5703,7 +5708,7 @@ class IdempotencyStore:
         if state == "graph_pending":
             # A migration race must never turn an unvalidated legacy row into
             # permission to deserialize and resume derived work.
-            return "outcome_unknown", None
+            return "outcome_unknown", row[5]
         if state == "canonically_committed":
             if row[2] is not None:
                 try:
@@ -5721,10 +5726,11 @@ class IdempotencyStore:
             )
         if state in {"pending", "reserved", "executing"}:
             # A sweep that ends a dead claim owns it under its own id; the attempt's id stays.
-            return "pending", row[4] is not None and row[5] is not None and row[4] != row[5]
+            return "pending", row[5] if row[4] is not None and row[4] != row[5] else None
         if state in {"abandoned", "outcome_unknown"}:
             # An older release reads the state alone; this one also reads a `_HeadUnreported` commit's record.
-            return "outcome_unknown", _HeadReportOwed.from_json(row[2]) if state == "outcome_unknown" else None
+            owed = _HeadReportOwed.from_json(row[2]) if state == "outcome_unknown" else None
+            return "outcome_unknown", owed or row[5]
         raise self._reconciliation_error("cached mutation state")
 
     @staticmethod

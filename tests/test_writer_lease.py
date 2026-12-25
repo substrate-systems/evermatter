@@ -4293,6 +4293,75 @@ def test_a_send_that_waited_on_one_that_ended_unknown_does_not_save_again(tmp_pa
     assert saves[before:] == ["the saver"]
 
 
+def _saves_without_a_proof(store: IdempotencyStore, saves: list[str], name: str, **options: object) -> None:
+    """One send of the call whose content lands and whose commit nothing proves."""
+    def save() -> None:
+        saves.append(name)
+        raise writer_lease_module._PostCommitOutcomeUncertain()
+
+    with pytest.raises(OpError):
+        store.run("key", "digest", save, **options)
+
+
+def test_two_resends_that_wait_for_one_sweep_do_not_both_save(tmp_path: Path) -> None:
+    """Catches a second copy: both waited for the sweep that ended the dead claim. One then saved without a proof, and
+    the other went on because its wait had begun on the sweep."""
+    path = tmp_path / "state" / "idempotency.sqlite"
+    sweep, slower, faster = (IdempotencyStore(path) for _ in range(3))
+    saves: list[str] = []
+    _saves_without_a_proof(sweep, saves, "the send that died", claim_input=("input", "/root"))
+    ((key, row, _stored),) = sweep.dead_claims_with_input("/root", limit=9)
+    waits, ended = threading.Event(), threading.Event()
+    wait = slower._wait_for_terminal
+
+    def waits_until_the_other_has_saved(*arguments: object, **options: object) -> object:
+        waits.set()
+        assert ended.wait(30)
+        return wait(*arguments, **options)
+
+    slower._wait_for_terminal = waits_until_the_other_has_saved  # type: ignore[method-assign]
+    answers: list[str] = []
+
+    def resend() -> None:
+        with pytest.raises(OpError) as answered:
+            slower.run("key", "digest", lambda: saves.append("the slower resend"), unknown_hold=lambda: None)
+        answers.append(answered.value.code)
+
+    waiting = threading.Thread(target=resend, daemon=True)
+    with sweep.dead_claim(key, row) as holder:
+        waiting.start()
+        assert waits.wait(30)
+        assert sweep.settle_dead_claim(key, holder, None)
+    _saves_without_a_proof(faster, saves, "the faster resend", unknown_hold=lambda: None)
+    ended.set()
+    waiting.join(30)
+
+    assert saves == ["the send that died", "the faster resend"]
+    assert answers == ["MUTATION_OUTCOME_UNKNOWN"]
+
+
+def test_a_resend_replaces_only_the_unknown_send_that_it_read_the_intake_for(tmp_path: Path) -> None:
+    """Catches a second copy: while one resend reads the intake, another takes the key and saves without a proof. The
+    first then replaced that one as if it were the send it had seen."""
+    path = tmp_path / "state" / "idempotency.sqlite"
+    first, other = IdempotencyStore(path), IdempotencyStore(path)
+    saves: list[str] = []
+    _saves_without_a_proof(first, saves, "the first send")
+    looks: list[str] = []
+
+    def hold() -> None:
+        if not looks:
+            _saves_without_a_proof(other, saves, "the other resend", unknown_hold=lambda: None)
+        looks.append("read")
+
+    with pytest.raises(OpError) as answered:
+        first.run("key", "digest", lambda: saves.append("this resend"), unknown_hold=hold)
+
+    assert answered.value.code == "MUTATION_OUTCOME_UNKNOWN"
+    assert saves == ["the first send", "the other resend"]
+    assert looks == ["read"]
+
+
 def test_a_save_that_failed_drops_its_own_claim_and_not_the_one_that_replaced_it(tmp_path: Path) -> None:
     """Catches a second copy: an attempt that lost its claim fails late and deletes the claim of the retry, which is
     saving. The next send then finds no claim and saves again."""
