@@ -26,5 +26,6 @@ tests/test_subprocess_text_encoding.py
 tests/test_timing_assertion_hygiene.py
 tests/test_tool_schema_budget.py
 tests/test_uv_lock_policy.py
+tests/test_vault_store_search_requests.py
 tests/test_vault_store_sidecar_registry.py
 tests/test_vault_store_table_registry.py

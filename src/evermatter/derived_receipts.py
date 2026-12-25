@@ -13,13 +13,13 @@ import os
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Collection, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final, Literal
 
-from . import backoff, context_refs, deferred_index
+from . import backoff, context_refs, deferred_index, kbdir
 
 log = logging.getLogger(__name__)
 
@@ -376,6 +376,12 @@ class PendingVisibilityBatch:
             raise ValueError("pending visibility row is not bound to its receipt")
 
 
+class _CheckedPaths(frozenset[str]):
+    """Paths from rows that `snapshot_pending_visibility` has checked, so the snapshot checks none again."""
+
+    __slots__ = ()
+
+
 @dataclass(frozen=True, slots=True)
 class PendingVisibilitySnapshot:
     outcome: str
@@ -383,6 +389,10 @@ class PendingVisibilitySnapshot:
     batches: tuple[PendingVisibilityBatch, ...]
     failure_code: str | None = None
     paths: frozenset[str] = frozenset()
+    #: For each path, the after hash of its newest active save among the rows read, or None when that save
+    #: deletes the page. The store sequence (`derived_batches.rowid`) says which save is the newest: two
+    #: saves can carry the same creation time.
+    after_hashes: Mapping[str, str | None] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.outcome not in _PENDING_SNAPSHOT_OUTCOMES:
@@ -402,8 +412,11 @@ class PendingVisibilitySnapshot:
             object.__setattr__(self, "paths", self.paths | {
                 row.rel_path for batch in self.batches for row in batch.rows
             })
-        for path in self.paths:
-            _safe_rel_path(path, label="pending visibility rel_path")
+        if not self.after_hashes.keys() <= self.paths:
+            raise ValueError("a pending after hash names a path outside the footprint")
+        if not isinstance(self.paths, _CheckedPaths):
+            for path in self.paths:
+                _safe_rel_path(path, label="pending visibility rel_path")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1895,6 +1908,47 @@ def _pending_visibility_generation(connection: sqlite3.Connection) -> int:
     return generation
 
 
+#: The rows that the last whole snapshot of each store checked, with the managed root they were checked under.
+#: A search during a large import reads every waiting page, and each commit of the import calls for a new read.
+#: The checks depend on the row's own values and the managed root only, so an equal row passes them again. The
+#: rows are read from the store every time: this remembers no answer. It holds at most the pages that wait.
+_CHECKED_PENDING_ROWS: dict[str, tuple[tuple[str, tuple[str, ...]], frozenset[tuple[Any, ...]]]] = {}
+
+
+def _checked_pending_row(row: tuple[Any, ...], *, first_of_batch: bool) -> PendingVisibilityRow:
+    """The row's custody. Raises when its values, receipt or lineage are not exactly bound."""
+    (batch_id, rel_path, revision, canonical_generation, state, receipt_generation, receipt_path,
+     before_hash, after_hash, stable_ref, revision_exists, schema_version, attempt_digest, checkpoint,
+     batch_state, prepared_at, components, _sequence) = row
+    _bounded(batch_id, label="batch_id", maximum=_MAX_BATCH_ID)
+    if first_of_batch:
+        if schema_version != SCHEMA_VERSION or batch_state not in _BATCH_STATES or components != len(DerivedComponent) - len(_ADDED_COMPONENTS):
+            raise ValueError("pending visibility receipt is invalid")
+        _digest(attempt_digest, label="mutation_attempt_digest")
+        _bounded(checkpoint, label="checkpoint_id", maximum=_MAX_IDENTITY)
+        _timestamp(float(prepared_at))
+    checked = _pending_row(row)
+    if receipt_generation != canonical_generation or not revision_exists:
+        raise ValueError("pending visibility lineage is inconsistent")
+    if receipt_path != rel_path:
+        raise ValueError("pending visibility path is not bound to its receipt")
+    DerivedBatchPath(
+        rel_path=receipt_path, before_hash=before_hash, after_hash=after_hash,
+        stable_memory_ref=stable_ref,
+    )
+    return checked
+
+
+def _pending_row(row: tuple[Any, ...]) -> PendingVisibilityRow:
+    _batch_id, rel_path, revision, canonical_generation, state = row[:5]
+    return PendingVisibilityRow(
+        rel_path=str(rel_path),
+        component_revision=int(revision),
+        canonical_generation=str(canonical_generation),
+        state=str(state),
+    )
+
+
 def snapshot_pending_visibility(
     vault_root: Path,
     *,
@@ -1905,7 +1959,8 @@ def snapshot_pending_visibility(
 ) -> PendingVisibilitySnapshot:
     """Read validated custody paths and bounded receipts in one transaction.
 
-    Overflow limits receipt hydration, never path suppression. Targeted worker
+    Overflow limits receipt hydration, never path suppression, and never the
+    after hash of each path's newest save. Targeted worker
     reads include every active row of each selected batch for exact retirement.
     """
     if limit <= 0:
@@ -1942,7 +1997,7 @@ def snapshot_pending_visibility(
             "WHERE c.batch_id = r.batch_id AND c.revision = r.component_revision), "
             "b.schema_version, b.mutation_attempt_digest, b.checkpoint_id, b.state, b.created_at, "
             "(SELECT count(*) FROM derived_batch_components AS c WHERE c.batch_id = r.batch_id "
-            f"AND c.component NOT IN ({_ADDED_COMPONENTS_SQL})) "
+            f"AND c.component NOT IN ({_ADDED_COMPONENTS_SQL})), b.rowid "
             "FROM pending_recall_rows AS r "
             "LEFT JOIN derived_batches AS b ON b.batch_id = r.batch_id "
             "LEFT JOIN derived_batch_paths AS p "
@@ -1958,48 +2013,40 @@ def snapshot_pending_visibility(
             parameters = tuple(sorted(selected))
         order = "r.rel_path, r.batch_id" if selected is None else "r.batch_id, r.rel_path"
         rows = connection.execute(query + "ORDER BY " + order, parameters).fetchall()
+        # A targeted read is small and belongs to a worker: it checks every row and remembers none.
+        store = str(deferred_index.store_path(vault_root))
+        root_rule = kbdir.managed_state()
+        held_rule, known = _CHECKED_PENDING_ROWS.get(store, (root_rule, frozenset()))
+        if selected is not None or held_rule != root_rule:
+            known = frozenset()
+        overflow = len(rows) > limit
+        footprint_only = footprint_only or overflow
+        checked_batches: set[Any] = set()
         grouped: dict[str, list[PendingVisibilityRow]] = {}
-        for (batch_id_value, rel_path, revision, canonical_generation, state,
-             receipt_generation, receipt_path, before_hash, after_hash, stable_ref,
-             revision_exists, schema_version, attempt_digest, checkpoint, batch_state,
-             prepared_at, components) in rows:
-            batch_id = _bounded(
-                batch_id_value,
-                label="batch_id",
-                maximum=_MAX_BATCH_ID,
-            )
-            if batch_id not in grouped:
-                if schema_version != SCHEMA_VERSION or batch_state not in _BATCH_STATES or components != len(DerivedComponent) - len(_ADDED_COMPONENTS):
-                    raise ValueError("pending visibility receipt is invalid")
-                _digest(attempt_digest, label="mutation_attempt_digest")
-                _bounded(checkpoint, label="checkpoint_id", maximum=_MAX_IDENTITY)
-                _timestamp(float(prepared_at))
-            grouped.setdefault(batch_id, []).append(
-                PendingVisibilityRow(
-                    rel_path=str(rel_path),
-                    component_revision=int(revision),
-                    canonical_generation=str(canonical_generation),
-                    state=str(state),
-                )
-            )
-            if receipt_generation != canonical_generation or not revision_exists:
-                raise ValueError("pending visibility lineage is inconsistent")
-            if receipt_path != rel_path:
-                raise ValueError("pending visibility path is not bound to its receipt")
-            DerivedBatchPath(
-                rel_path=receipt_path, before_hash=before_hash, after_hash=after_hash,
-                stable_memory_ref=stable_ref,
-            )
-        paths = frozenset(row.rel_path for values in grouped.values() for row in values)
-        if len(rows) > limit or footprint_only:
+        newest: dict[str, tuple[int, str | None]] = {}
+        for row in rows:
+            batch_id, rel_path, after_hash, sequence = row[0], row[1], row[8], row[17]
+            checked = None
+            if row not in known:
+                checked = _checked_pending_row(row, first_of_batch=batch_id not in checked_batches)
+                checked_batches.add(batch_id)
+            if not footprint_only:
+                grouped.setdefault(batch_id, []).append(checked or _pending_row(row))
+            if rel_path not in newest or newest[rel_path][0] < sequence:
+                newest[rel_path] = (sequence, after_hash)
+        if selected is None:
+            _CHECKED_PENDING_ROWS[store] = (root_rule, frozenset(rows))
+        paths = _CheckedPaths(newest)
+        after_hashes = {path: after_hash for path, (_sequence, after_hash) in newest.items()}
+        if footprint_only:
             connection.commit()
-            overflow = len(rows) > limit
             return PendingVisibilitySnapshot(
                 outcome="overflow" if overflow else "complete",
                 snapshot_generation=generation,
                 batches=(),
                 failure_code="pending_visibility_overflow" if overflow else None,
                 paths=paths,
+                after_hashes=after_hashes,
             )
         batches: list[PendingVisibilityBatch] = []
         for batch_id in sorted(grouped):
@@ -2019,6 +2066,7 @@ def snapshot_pending_visibility(
             snapshot_generation=generation,
             batches=tuple(batches),
             paths=paths,
+            after_hashes=after_hashes,
         )
     except (KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
         if connection is not None:

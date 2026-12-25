@@ -31,6 +31,7 @@ from evermatter import (
     request_budget,
     server,
     vault,
+    viewer_map,
 )
 from evermatter.__main__ import main
 from evermatter.cli_ops import OpError
@@ -670,6 +671,39 @@ def test_stopped_inspection_never_claims_exact_totals(
     assert result["counts"]["drawn_edges"] == len(result["edges"])
 
 
+@pytest.mark.parametrize("spent", ["before the inspection", "in the inspection"])
+def test_time_is_kept_for_drawing_only_from_what_is_left_and_only_where_a_cut_map_may_be_given(
+    tmp_path: Path, vault_backend, monkeypatch: pytest.MonkeyPatch, spent: str,
+) -> None:
+    """Defect: a fixed share of the whole budget was kept back, so a late start left the owner no node, and a
+    restricted caller of a store, who may not get a cut map, was refused while there was time."""
+    root = tmp_path / "vault"
+    _small(root)
+    monkeypatch.setattr(viewer_map, "_SECONDS", 60)
+    made, budgets = request_budget.RequestBudget, []
+
+    def remember(*args, **kwargs):
+        budgets.append(made(*args, **kwargs))
+        if spent == "before the inspection":
+            budgets[-1].deadline = time.monotonic() + 12  # less than the drawing share of the whole budget
+        return budgets[-1]
+
+    preflight = epistemic_graph.GraphView.preflight
+
+    def slow(self, *args, **kwargs):
+        if spent == "in the inspection":
+            budgets[-1].deadline = time.monotonic() + 12
+        return preflight(self, *args, **kwargs)
+
+    monkeypatch.setattr(viewer_map.request_budget, "RequestBudget", remember)
+    monkeypatch.setattr(epistemic_graph.GraphView, "preflight", slow)
+    if spent == "before the inspection":
+        assert commands.op_viewer_map(root)["ranking_complete"] is True
+    if vault_backend == "store":
+        with request_scope(_external()):
+            assert commands.op_viewer_map(root)["truncation"] == []
+
+
 def test_restricted_viewer_deadline_refuses_the_store_reply(tmp_path: Path, vault_backend) -> None:
     """The governed deadline cannot turn a restricted map into a partial disclosure."""
     root = tmp_path / "vault"
@@ -779,3 +813,34 @@ def test_large_managed_vault_bounds_transport_without_a_source_walk(
     assert result["state"] in {"complete", "partial"}
     assert len(result["nodes"]) <= 200 and len(result["edges"]) <= 400
     assert sentinel.count == 0, sentinel.report()
+
+
+@pytest.mark.parametrize("cut", ["expired", "raised"])
+def test_a_map_whose_inspection_runs_out_of_time_still_has_its_nodes(
+    tmp_path: Path, vault_backend, monkeypatch: pytest.MonkeyPatch, cut: str,
+) -> None:
+    """Reading the page texts used the whole budget, and the owner got a map with no node at all."""
+    root = tmp_path / "vault"
+    _small(root)
+    preflight = epistemic_graph.GraphView.preflight
+
+    def slow(self, *args, **kwargs):
+        viewer_budgets[-1].deadline = time.monotonic() + viewer_map._DELIVERY_SECONDS + 0.4
+        if cut == "raised":
+            raise TimeoutError("viewer preparation deadline")
+        return preflight(self, *args, **kwargs)
+
+    viewer_budgets = []
+    made = request_budget.RequestBudget
+
+    def remember(*args, **kwargs):
+        viewer_budgets.append(made(*args, **kwargs))
+        return viewer_budgets[-1]
+
+    monkeypatch.setattr(viewer_map.request_budget, "RequestBudget", remember)
+    monkeypatch.setattr(epistemic_graph.GraphView, "preflight", slow)
+    drawn = commands.op_viewer_map(root)
+    assert drawn["state"] == "partial"
+    assert {"stage": "inspection_edges", "reason": "deadline", "limit": viewer_map._SECONDS} in drawn["truncation"]
+    assert drawn["nodes"] and drawn["counts"]["drawn_nodes"] == len(drawn["nodes"])
+    assert drawn["ranking_complete"] is False
