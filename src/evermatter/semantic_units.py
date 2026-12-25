@@ -16,8 +16,9 @@ import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, fields, replace
 from decimal import Decimal
+from operator import attrgetter
 from types import MappingProxyType
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, NamedTuple, TypeVar
 from urllib.parse import quote
 
 from markdown_it import MarkdownIt
@@ -271,6 +272,8 @@ class SemanticUnit:
 
 
 _UNIT_FIELDS = tuple(item.name for item in fields(SemanticUnit))
+_unit_values = attrgetter(*_UNIT_FIELDS)
+_UNIT_SETTERS = tuple(getattr(SemanticUnit, name).__set__ for name in _UNIT_FIELDS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -499,8 +502,7 @@ class SemanticUnitDocument:
         }
 
 
-@dataclass(frozen=True, slots=True)
-class _SourceLine:
+class _SourceLine(NamedTuple):
     number: int
     text: str
     start_offset: int
@@ -548,8 +550,9 @@ class StructuralOccurrence:
 def occurrence_key(form: str, span: SourceSpan, source_hash: str) -> str:
     """Bind an internal occurrence to parser-owned coordinates and exact source."""
     # This closed protocol distinguishes candidate identity from public unit refs.
-    payload = [STRUCTURAL_FORMAT, form, span.start_offset, span.end_offset, source_hash]
-    return "occurrence:" + hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
+    # The text is the compact JSON of a list. No value in it needs an escape: `form` is a word of the parser's.
+    payload = f'[{STRUCTURAL_FORMAT},"{form}",{span.start_offset},{span.end_offset},"{source_hash}"]'
+    return "occurrence:" + hashlib.sha256(payload.encode()).hexdigest()
 
 
 def _emits_a_unit(item: Any) -> bool:
@@ -1314,30 +1317,22 @@ def fingerprint_semantic_unit(
     unit: SemanticUnit,
     *,
     occurrence: int | None = None,
-    signature: dict[str, Any] | None = None,
+    signature: str | None = None,
 ) -> str:
     """Return the versioned authored-state fingerprint for one semantic unit.
 
-    A caller that already holds the unit's `_semantic_unit_signature` passes it on.
+    A caller that already holds the `_stable_json` of the unit's `_semantic_unit_signature` passes it on.
     """
     if signature is None:
-        signature = _semantic_unit_signature(unit)
-    payload: dict[str, Any] = {
-        "schema": _IDENTITY_SCHEMA,
-        "signature": signature,
-    }
+        signature = _stable_json(_semantic_unit_signature(unit))
     if unit.anchor:
-        payload.update({"binding": "anchor", "anchor": unit.anchor})
+        binding = f'"anchor":{_stable_json(unit.anchor)},"binding":"anchor"'
     else:
         if occurrence is None or occurrence < 1:
             raise ValueError("anonymous semantic-unit occurrence must be at least 1")
-        payload.update({"binding": "anonymous", "occurrence": occurrence})
-    encoded = json.dumps(
-        payload,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
+        binding = f'"binding":"anonymous","occurrence":{occurrence}'
+    # The `_stable_json` of the whole payload, whose keys are in this order, so the signature is encoded once.
+    encoded = f'{{{binding},"schema":"{_IDENTITY_SCHEMA}","signature":{signature}}}'
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
@@ -1368,8 +1363,10 @@ def parse_semantic_units(
         if parent_ref != structured_collections._profile_item_ref(profile, collection_id, key):  # noqa: SLF001
             raise ValueError("native row parent identity is invalid")
         effective_parent_ref = parent_ref
-    lines = _source_lines(source)
-    line_by_number = {line.number: line for line in lines}
+    line_by_number: dict[int, _SourceLine] = {}
+    if candidates is None or candidates.rich:  # Only a heading's block asks for a line by its number.
+        lines = _source_lines(source)
+        line_by_number = {line.number: line for line in lines}
     if candidates is None:
         candidates = _scan_semantic_units(
             source, lines, line_by_number, path=source_path,
@@ -1439,7 +1436,7 @@ def parse_semantic_units(
         candidates.note_relations,
         relation_types=(
             relation_registry.keys | frozenset(relation_registry.aliases)
-            if relation_registry is not None
+            if relation_registry is not None and candidates.note_relations.candidates
             else None
         ),
         retain_unknown=retain_unknown_relations,
@@ -1492,10 +1489,12 @@ def parse_semantic_units(
             extras = _extra_category_resolutions(
                 unit.categories, language=language_registry, project=project, page_type=page_type,
             )
-            resolved_units.append(replace(
-                unit, category=resolved_category,
-                extra_categories=_resolved_keys(extras, unit.categories),
-            ))
+            extra_categories = _resolved_keys(extras, unit.categories)
+            # Most categories resolve to themselves; the identity binding below copies every unit anyway.
+            resolved_units.append(
+                unit if (unit.category, unit.extra_categories) == (resolved_category, extra_categories)
+                else _with_plain_fields(unit, category=resolved_category, extra_categories=extra_categories)
+            )
             if not validate:
                 continue
             for each in (resolution, *extras):
@@ -1773,14 +1772,16 @@ def _bind_identities(
 
 
 def _with_plain_fields(unit: SemanticUnit, **changes: Any) -> SemanticUnit:
-    """`replace` for fields that `SemanticUnit.__post_init__` leaves as they are.
+    """`replace` for values that `SemanticUnit.__post_init__` leaves as they are.
 
     A build of the corpus binds every unit of the vault, and normalising the other fields a second time was a
     large part of its time.
     """
     bound = object.__new__(SemanticUnit)
-    for name in _UNIT_FIELDS:
-        object.__setattr__(bound, name, changes[name] if name in changes else getattr(unit, name))
+    for assign, value in zip(_UNIT_SETTERS, _unit_values(unit), strict=True):
+        assign(bound, value)
+    for name, value in changes.items():
+        object.__setattr__(bound, name, value)
     return bound
 
 
@@ -1795,12 +1796,12 @@ def _bind_unit_identities(
     for unit in units:
         if unit.anchor:
             anchor_groups.setdefault(unit.anchor, []).append(unit)
-    signatures = [_semantic_unit_signature(unit) for unit in units]
+    signatures = [_stable_json(_semantic_unit_signature(unit)) for unit in units]
     bindings = _bind_identities(
         [
             (
                 unit.anchor,
-                _stable_json(signature),
+                signature,
                 lambda occurrence, unit=unit, signature=signature: fingerprint_semantic_unit(
                     unit, occurrence=occurrence, signature=signature,
                 ),
@@ -1881,13 +1882,11 @@ def _normalize_authored_text(value: str) -> str:
     return str(value).replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
+_STABLE_JSON = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
 def _stable_json(value: Any) -> str:
-    return json.dumps(
-        value,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
+    return _STABLE_JSON.encode(value)
 
 
 def fingerprint_bound_parent(reference: str) -> str | None:

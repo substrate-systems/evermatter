@@ -9173,6 +9173,7 @@ _SKILL_FRONTMATTER_DEPTH = 64
 # PyYAML builds a list of pairs before it resolves overrides. Bound the total pairs copied by merges in one load.
 _YAML_MERGE_PAIRS = 64 * 1024
 _YAML_MERGE_TAG = "tag:yaml.org,2002:merge"
+_YAML_VALUE_TAG = "tag:yaml.org,2002:value"
 
 
 def _merge_pairs(root: yaml.MappingNode, limit: int) -> int:
@@ -9206,10 +9207,13 @@ class _BoundedMergeSafeLoader(_YAML_SAFE_LOADER):
         self._merge_pairs_left = _YAML_MERGE_PAIRS
 
     def flatten_mapping(self, node):
-        if any(key.tag == _YAML_MERGE_TAG for key, _value in node.value):
+        tags = {key.tag for key, _value in node.value}
+        if _YAML_MERGE_TAG in tags:
             self._merge_pairs_left -= _merge_pairs(node, self._merge_pairs_left)
             if self._merge_pairs_left < 0:
                 raise FrontmatterWorkLimit("frontmatter exceeds its YAML merge limit")
+        elif _YAML_VALUE_TAG not in tags:
+            return  # The base method changes nothing but a merge key and a value key.
         super().flatten_mapping(node)
 
 
@@ -9251,16 +9255,22 @@ class _UniqueKeySafeLoader(_BoundedMergeSafeLoader):
     pass
 
 
+def _construct_member(loader: _UniqueKeySafeLoader, node: yaml.Node, deep: bool) -> Any:
+    """`construct_object` for a key or a value of a mapping. A plain string is its node's own text."""
+    if type(node) is yaml.ScalarNode and node.tag == yaml.resolver.BaseResolver.DEFAULT_SCALAR_TAG:
+        return node.value
+    return loader.construct_object(node, deep=deep)
+
+
 def _construct_unique_mapping(
     loader: _UniqueKeySafeLoader, node: yaml.MappingNode, deep: bool = False
 ) -> dict[Any, Any]:
     loader.flatten_mapping(node)
     result: dict[Any, Any] = {}
-    seen: set[Any] = set()
     for key_node, value_node in node.value:
-        key = loader.construct_object(key_node, deep=deep)
+        key = _construct_member(loader, key_node, deep)
         try:
-            duplicate = key in seen
+            duplicate = key in result
         except TypeError as error:
             raise yaml.constructor.ConstructorError(
                 "while constructing a mapping",
@@ -9270,8 +9280,7 @@ def _construct_unique_mapping(
             ) from error
         if duplicate:
             raise _DuplicateYamlKey("duplicate mapping key", key_node.start_mark)
-        seen.add(key)
-        result[key] = loader.construct_object(value_node, deep=deep)
+        result[key] = _construct_member(loader, value_node, deep)
     return result
 
 
@@ -12603,6 +12612,9 @@ def _mask_code_spans(text: str, *, check: Callable[[], None] | None = None) -> s
     """
     if check is not None:
         check()
+    # Every region below opens with one of these, so a text without them is its own mask.
+    if "`" not in text and "~~~" not in text:
+        return text
     out = list(text)
     # Fenced code blocks (``` or ~~~), allowing up to 3 leading spaces per CommonMark.
     fence_open = re.compile(r"^( {0,3})(`{3,}|~{3,})[^\n]*$", re.MULTILINE)

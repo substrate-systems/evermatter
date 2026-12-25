@@ -446,8 +446,9 @@ def baseline_hash(raw: str, frontmatter: Mapping[str, Any] | None = None) -> str
             frontmatter = parse_frontmatter(raw)[0]
         # A stamp writes a valid id; an empty or malformed value is the owner's, so it stays in
         # the hash, as the manifests that recorded such a page with its line included expect.
-        if read_identity(frontmatter).id is not None:
-            block = _without_stamped_line(match.group(1), read_identity(frontmatter).id)
+        identity = read_identity(frontmatter).id
+        if identity is not None:
+            block = _without_stamped_line(match.group(1), identity)
             if block is None:
                 block = episode_capture.rewrite_fields(match.group(1), dict.fromkeys(IDENTITY_KEYS))
             if block is not None:
