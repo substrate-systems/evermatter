@@ -13616,6 +13616,11 @@ class LexicalStore:
         raw_clause, raw_params = _excluded_rows_clause(
             navigation=False, raw_material=exclude_raw_material
         )
+        # A store counts over the kept page rows: the join below reads a page's own row for each hit of
+        # each word, only to test its scope.
+        kept_rows = self._stored_page_rows(conn)
+        if pages_in_scope is None and raw_clause and kept_rows is not None:
+            pages_in_scope = len(self._pool_rowids(kept_rows, col, kept_rows, exclude_raw_material=True))
         if pages_in_scope is None:
             total = conn.execute(
                 # Only a scope count reads the scope's covering index; a raw-material cut reads `path`, so it keeps the rows.
@@ -13630,6 +13635,22 @@ class LexicalStore:
             statuses=exclude_statuses,
         )
         frequencies: dict[str, int] = {}
+        if kept_rows is not None:
+            pool = self._pool_rowids(
+                kept_rows, col, kept_rows,
+                exclude_navigation=exclude_navigation, exclude_raw_material=exclude_raw_material,
+            )
+            if exclude_statuses:
+                # The kept rows hold no status; the status index answers this without a page row.
+                for (rowid,) in conn.execute(
+                    f"SELECT p.rowid FROM json_each(?) AS excluded CROSS JOIN {lexical_source(conn, 'pages')} p "
+                    "ON p.status = excluded.value", (json.dumps(exclude_statuses, ensure_ascii=False),),
+                ):
+                    pool.pop(rowid, None)
+            for token in dict.fromkeys(tokens):
+                hits = conn.execute("SELECT fts.rowid FROM fts WHERE fts MATCH ?", (f'"{token}"',))
+                frequencies[token] = sum(rowid in pool for (rowid,) in hits)
+            return frequencies, pages_in_scope
         for token in dict.fromkeys(tokens):
             # Tokens are runs of letters, numbers and marks — no FTS5 syntax
             # can hide in them, but quote anyway, exactly as `_bm25_query` does.

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
@@ -71,6 +73,40 @@ def test_the_kept_rows_give_the_join_s_answer_without_reading_a_page_row(pages, 
         assert answer == joined, name
         assert statements and not any("pages" in sql for sql in statements), name
         assert any("pages" in sql for sql in joined_statements), name
+
+
+def counted(root, **options):
+    """How many pages hold each word and how many are in scope, with the statements that counted the hits."""
+    said = []
+    with read.request_snapshot(root), read.snapshot(root) as view:
+        conn = view.connection
+        conn.set_trace_callback(said.append)
+        try:
+            found = lexstore.get_store(root)._document_frequency_query(conn, ["sluic", "gate", "tide", "absent"], **options)
+        finally:
+            conn.set_trace_callback(None)
+    return found, [sql for sql in said if "MATCH" in sql]
+
+
+def test_the_kept_rows_count_a_word_s_pages_as_the_join_does(pages, writer, monkeypatch):  # noqa: F811
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "statuses", puts=tuple(
+        write.PagePut(f"{KB}/Notes/Insights/{status}.md", f"---\ntype: insight\nstatus: {status}\n---\n# S\n\nsluice\n".encode())
+        for status in ("archived", "active")
+    )))
+    flags = ("exclude_navigation", "exclude_raw_material")
+    variants = [
+        {"scope": scope, "exclude_statuses": statuses, **dict(zip(flags, chosen, strict=True))}
+        for scope in ("kb", "vault") for statuses in ((), ("archived", "superseded"))
+        for chosen in itertools.product((False, True), repeat=2)
+    ]
+    kept = [counted(pages, **options) for options in variants]
+    monkeypatch.setattr(lexstore.LexicalStore, "_stored_page_rows", lambda self, conn: None)
+    for options, (found, statements) in zip(variants, kept, strict=True):
+        joined, joined_statements = counted(pages, **options)
+        assert found == joined, options
+        assert len(statements) == 4 and not any("pages" in sql for sql in statements)
+        assert any("pages" in sql for sql in joined_statements)
+    assert len({str(found) for found, _statements in kept}) > 4, "the exclusions change nothing and prove nothing"
 
 
 def test_a_saved_and_a_deleted_page_show_in_the_next_search(pages, writer):  # noqa: F811
