@@ -11,10 +11,20 @@
 - **AND** the items name the note, the fact by its present words and its page, the file, and the row with its collection
 - **AND** the failed save stands in the count, and the next call names the queued-write review
 
-#### Scenario: A failed save that landed later
+#### Scenario: A failed save that was sent again
 
-- **WHEN** a save failed and a later save of the same target landed, or a save landed and only its follow-up failed
+- **WHEN** a save failed and the same call landed later, or a save landed and only its follow-up failed
 - **THEN** the reply does not count it as failed
+
+#### Scenario: A later save on the same page
+
+- **WHEN** the intake marked a failed or refused save as followed by a later save to the same target
+- **THEN** the reply counts it apart from the failed ones, says that a later save changed the same place, and does not say whether its content was kept
+
+#### Scenario: A failure without a mark
+
+- **WHEN** a queued fact failed and a different fact later landed on its page
+- **THEN** the reply counts it as failed
 
 #### Scenario: A page changed five times
 
@@ -35,6 +45,7 @@
 
 - **WHEN** an import brings 200 files, or a call adds 500 rows to one collection
 - **THEN** one item stands for them with their count
+- **AND** the item of an import says that its number counts the files as they were filed, also those closed or deleted since
 
 #### Scenario: A new person
 
@@ -74,6 +85,11 @@ One table beside the reader SHALL say whether an operation of the log counts as 
 - **WHEN** the log holds an entry with an unknown operation
 - **THEN** the reply counts one other change and does not list it as a save
 
+#### Scenario: A title that looks like a log entry
+
+- **WHEN** the title of a saved Source holds a line break and a line in the form of a log entry
+- **THEN** the reply lists the Source and no page for that line
+
 #### Scenario: A fact changed later
 
 - **WHEN** a saved fact was reworded on a later day
@@ -86,7 +102,7 @@ One table beside the reader SHALL say whether an operation of the log counts as 
 
 ### Requirement: The saves of a day respect access and removal
 
-Only an unrestricted owner login SHALL receive the reply; every other login SHALL be refused, and the refusal SHALL name the queued-write review. A page or collection in an excluded folder SHALL be neither named nor counted. A page or row that is gone SHALL never be named. A failed save SHALL be counted without its title or reason. The log SHALL hold the head of a fact's short id for its save, change and removal, and none of its words.
+Only an unrestricted owner login SHALL receive the reply; every other login SHALL be refused, and the refusal SHALL name the queued-write review. A page or collection in an excluded folder SHALL be neither named nor counted, except in the number of an import. A page or row that is gone SHALL never be named. A failed save SHALL be counted without its title or reason. The log SHALL hold the head of a fact's short id for its save, change and removal, and none of its words.
 
 #### Scenario: A page in a closed folder
 
