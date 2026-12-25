@@ -392,7 +392,7 @@ The `media-cpu` and `embeddings` extras share the pinned `pi-heif` decoder throu
 Its wheels bundle only the LGPL libheif and libde265 libraries and carry no encoder.
 The decoder registers only when a HEIC image opens, with one decoding thread.
 OCR still requires the selected OCR engine; image embeddings keep their existing switch.
-Distributed packages retain upstream notices and corresponding-source links under `exomem/_licenses/pi-heif-1.4.0/`.
+Distributed packages retain upstream notices and corresponding-source links under `evermatter/_licenses/pi-heif-1.4.0/`.
 Those software licence terms do not establish patent clearance.
 
 
@@ -404,7 +404,7 @@ Only a file whose TIFF directory declares a DNG version reaches LibRaw, which wo
 A raw is refused before it is demosaiced when its output, stretched by its pixel aspect ratio, or its unpacked sensor buffer exceeds the caller's pixel ceiling; a 12 MP phone raw decodes in about a second.
 LibRaw memory exhaustion is reported as memory exhaustion, so the media worker stops instead of failing the artifact.
 The Cloud image gate includes a synthetic portrait DNG with known text.
-Distributed packages retain the upstream notices under `exomem/_licenses/rawpy-0.28.0/`.
+Distributed packages retain the upstream notices under `evermatter/_licenses/rawpy-0.28.0/`.
 The capture time comes from LibRaw's reading of the raw file's EXIF.
 
 ## Notes for a new engine

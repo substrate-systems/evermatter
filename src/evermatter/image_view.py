@@ -972,6 +972,8 @@ def _scaled_part(opened, request: ViewRequest, facts: _Source, box: tuple[int, i
         image = image.convert("L")
     elif image.mode == "P":
         image = image.convert("RGBA" if "transparency" in image.info else "RGB")
+    elif image.mode.startswith("I;16"):
+        image = image.convert("I")  # Pillow cannot shrink 16-bit grey by a large factor.
     # Shrink before the remaining conversions, so they copy the small image.
     image.thumbnail((request.side, request.side), Image.Resampling.LANCZOS)
     shrunk = max(image.size) > request.inline_side

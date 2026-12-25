@@ -4210,6 +4210,8 @@ def _translate(error: Exception) -> Exception:
     code = getattr(error, "code", None)
     if isinstance(code, str) and re.fullmatch(r"[A-Z0-9_]+", code):
         return RelationReviewError(code, "semantic creation validation failed")
+    # The reply names no cause, so the log is the only place that keeps it.
+    logger.warning("a semantic creation failed without an error code", exc_info=error)
     return RelationReviewError("SEMANTIC_CREATION_FAILED", "semantic creation validation failed")
 
 
