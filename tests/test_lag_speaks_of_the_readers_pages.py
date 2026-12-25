@@ -24,6 +24,7 @@ from test_connections_leave_no_trace import (  # noqa: F401 - fixtures
     _settled,
 )
 from test_deleted_pages_leave_recall import (  # noqa: F401 - fixtures
+    KB,
     MILL,
     OWNER,
     WHEEL,
@@ -43,6 +44,7 @@ from test_governance_egress import _external
 from evermatter import (
     context_catalogue,
     context_views,
+    freshness,
     recall_summary,
     vault_skills,
     working_set_index,
@@ -52,6 +54,7 @@ from evermatter.vault_store import derivation, read
 
 pytestmark = pytest.mark.timeout(300)  # a vault with a store starts slowly on a busy machine
 
+LOG = f"{KB}/log.md"
 STORE = pytest.mark.parametrize("served", ["store"], indirect=True)
 #: A page deleted from a vault in files is withheld only while an earlier search proves it, so those cases are elsewhere.
 CHANGES = [("files", way) for way in WRITES] + [("store", way) for way in WAYS]
@@ -96,6 +99,25 @@ def test_no_reply_moves_when_a_page_changes_that_its_reader_may_not_see(served, 
     after = _replies(served, caller, monkeypatch)
     assert not (apart := _apart(before, after)), apart
     assert not [word for word in WITHHELD_WORDS if word in str(after)]
+
+
+@pytest.mark.parametrize("served", ["files"], indirect=True)
+@pytest.mark.parametrize("way", WRITES)
+def test_the_line_that_a_save_adds_to_the_log_page_is_no_lag_of_the_index_or_the_map(served, monkeypatch, way):  # noqa: F811
+    """The reader may see the log page, but no row of either is made of it. A store has the page in each case above."""
+    root, caller = served.root, _external()
+    (root / LOG).write_text("# Log\n", encoding="utf-8")
+    _settled(served, monkeypatch)
+    before = _replies(served, caller, monkeypatch)
+    assert "map" in before["maps"] and "index_stale" not in before["anchors"]["generation"], "control"
+
+    _change(served, way)
+    (root / LOG).write_text("# Log\n\nA line.\n", encoding="utf-8")
+    freshness.on_files_changed(root, changed=[root / LOG], deleted=[])
+
+    after = _replies(served, caller, monkeypatch)
+    assert after["maps"].get("map") == before["maps"]["map"]
+    assert "index_stale" not in after["anchors"]["generation"]
 
 
 @pytest.mark.parametrize("served", ["files"], indirect=True)
@@ -188,7 +210,7 @@ def test_the_log_answers_only_for_the_state_that_was_recorded(served, monkeypatc
 
     assert withheld(key, entry, hidden=()), "nothing changed yet"
     _change(served, "edit")
-    assert read.pages_changed_after(root, key, entry) == {QUARRY}
+    assert read.pages_changed_after(root, key, entry) == {QUARRY, LOG}, "each command writes its line to the log page"
     assert withheld(key, entry) and withheld(key, None), "a key that the request read itself needs no entry"
     assert not withheld(key, entry, hidden=()), "a reader who may see the page is told"
 

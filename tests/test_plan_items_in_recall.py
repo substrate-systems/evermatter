@@ -31,7 +31,15 @@ from test_vault_store_default_migration import (  # noqa: F401 - a vault that ca
 from test_vault_store_served import store_thread
 from test_working_set_withheld_twins import _withhold
 
-from evermatter import planning, record_governance, vault, working_set_index, working_set_runtime
+from evermatter import (
+    context_catalogue,
+    planning,
+    record_governance,
+    vault,
+    view_lag,
+    working_set_index,
+    working_set_runtime,
+)
 from evermatter.collection_store import capability, runtime
 from evermatter.governance.principal import request_scope
 from evermatter.init import init_vault
@@ -456,27 +464,32 @@ def test_a_restricted_reader_does_not_hear_of_a_plan_it_may_not_see(kept, monkey
 
 
 @pytest.mark.parametrize("layout", ["nested"], indirect=True)
-@pytest.mark.parametrize("may_see", [False, True])
-def test_a_map_behind_the_index_by_a_plan_is_told_to_those_who_may_see_the_plan(kept, monkeypatch, may_see):
+def test_a_map_behind_the_index_by_a_plan_is_told_to_those_who_may_see_the_plan(kept, monkeypatch):
     """The rows of the map mirror the plans from the index, so they trail an index that followed a plan already."""
-    if not may_see:
-        _withhold(kept.root, _path(kept, "sqlite"), ceiling=0)
-        _reset_caches()
+    hidden = _path(kept, "sqlite")
+    _withhold(kept.root, hidden, ceiling=0)
+    _reset_caches()
     kept.warm()
     before = _recall(kept.root, "", _external())
-    assert bool(_listed(before, kept, "sqlite")) is may_see, "control"
+    assert not _listed(before, kept, "sqlite"), "control"
     _freeze(monkeypatch)
 
     _change_all(kept, "sqlite")
     kept.write_files()
-    with closing(working_set_index.WorkingSetIndex(kept.root)) as index:
+    with (
+        closing(working_set_index.WorkingSetIndex(kept.root)) as index,
+        closing(context_catalogue.ContextCatalogue(kept.root)) as catalogue,
+    ):
         index.update(freshness_stamp=working_set_runtime._live_stamp(kept.root))
         assert not index.plans_behind(), "control: the index has the plan as it is now"
+
+        def withheld(visible) -> bool:
+            return view_lag.catalogue_only_withheld(kept.root, catalogue, index, visible, registry_visible=False)
+
+        assert withheld(lambda path: path != hidden)
+        assert not withheld(lambda path: True), "a reader who may see the plan is told"
     after = _recall(kept.root, "", _external())
-    if may_see:
-        assert after["abstention"]["reason"] == "index_warming"
-    else:
-        assert after["map"] == before["map"] and after.get("limits") == before.get("limits")
+    assert after["map"] == before["map"] and after.get("limits") == before.get("limits")
 
 
 @pytest.mark.parametrize("layout", ["nested"], indirect=True)

@@ -223,6 +223,21 @@ def test_a_renamed_and_an_archived_collection_read_as_they_are_now(kept, monkeyp
         assert (listed, status) == later, files
 
 
+def test_a_collection_that_a_reader_may_not_see_leaves_its_map_as_it_was(kept, monkeypatch):
+    _withhold(kept.root, ROPE, ceiling=0)
+    _reset_caches()
+    kept.warm()
+    before = _recall(kept.root, "", _external())
+    assert "map" in before and ROPE_TITLE not in str(before), "control"
+    _freeze(monkeypatch)
+
+    kept.revise(ROPE, kept.manifest(ROPE_TITLE, HOISTS))
+    kept.write_files()
+
+    after = _recall(kept.root, "", _external())
+    assert after.get("map") == before["map"], after.get("abstention")
+
+
 @pytest.mark.parametrize("caller", [OWNER, _external()], ids=["owner", "restricted"])
 @pytest.mark.parametrize("change", ["edited", "removed"])
 def test_a_state_is_not_said_again_once_its_row_changed(kept, monkeypatch, caller, change):
