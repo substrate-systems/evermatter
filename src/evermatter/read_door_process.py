@@ -234,12 +234,12 @@ class Door:
             self.routes, self.shadowed = read_door_serve.routes(held_over), read_door_serve.shadowed(held_over)
 
     def _prove(self) -> None:
-        """Serve a command that an earlier release gave back, once nothing in this release's own comparisons forbids that:
-        the same bar as for a switch, and its reads run in the shadow until then."""
+        """Serve a command that an earlier release gave back, once this release's own comparisons let it return. Its reads
+        run in the shadow until then."""
         with self._lock:
             held_over = _held_over(self.withdrawn)
         for command in held_over:
-            if not self.shadow.against(command):
+            if not self.shadow.against_return(command):
                 self.serve_again(command, because="its_own_comparisons")
 
     def _keep_withdrawn(self) -> None:
@@ -347,10 +347,13 @@ class Door:
         counted = {} if self.shadow is None else self.shadow.summary()
         handed_back = [] if self.shadow is None else self.shadow.handed_back()
         unproven = {} if self.shadow is None else _unproven(self.shadow)
+        returning = {} if self.shadow is None else {
+            command: self.shadow.against_return(command) for command in read_door.commands_in("on")}
         with self._lock:
             # The reasons of a command that runs in the shadow until they are gone stand beside what gave it back.
-            withdrawn = {command: {**gone, "blocks_a_switch": unproven.pop(command, [])} if "release" in gone else gone
+            withdrawn = {command: {**gone, "blocks_a_switch": returning.get(command, [])} if "release" in gone else gone
                          for command, gone in self.withdrawn.items()}
+            unproven = {command: why for command, why in unproven.items() if "release" not in self.withdrawn.get(command, ())}
             if not self._compares:
                 # Under the one name that an older launcher prints in the service's status, too.
                 unproven = {command: [REFRESH, *unproven.get(command, ())] for command in read_door.commands_in("on")}

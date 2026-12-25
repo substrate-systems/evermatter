@@ -914,12 +914,21 @@ class Shadow:
 
     def against(self, command: str) -> list[str]:
         """What forbids, by the reads of the running release, that the engine answers ``command``."""
+        return self._this_release(command)["blocks_a_switch"]
+
+    def against_return(self, command: str) -> list[str]:
+        """What forbids that a withdrawn command is served again with nobody looking: also a read that may have shown a
+        page too many and that no second read decided."""
+        found = self._this_release(command)
+        undecided = f"{reply_judge.GOVERNANCE} differences that no second read decided: {found['undecided']}"
+        return [*found["blocks_a_switch"], *([undecided] if found["undecided"] else [])]
+
+    def _this_release(self, command: str) -> dict[str, Any]:
         found = self.summary().get(command)
         if found is not None:
-            return found["this_release"]["blocks_a_switch"]
+            return found["this_release"]
         with self._lock:
-            found = self._of("the owner", "command = ? AND NOT canary AND release = ?", command, __version__)
-        return found["blocks_a_switch"]
+            return self._of("the owner", "command = ? AND NOT canary AND release = ?", command, __version__)
 
     def handed_back(self) -> list[dict[str, Any]]:
         """The owner's reads that the running release handed back in shadow, by command and reason, the most costly
@@ -1025,6 +1034,8 @@ class Shadow:
             # share of equal replies, too few comparisons or different requests to say, and too many reads that could not
             # be compared.
             "blocks_a_switch": [*kinds, *others, *more],
+            # The reads with a ``governance`` difference that no second read decided: a person looks at them.
+            "undecided": undecided,
             # From here on only the rows that are still kept: a dropped row can only lower the number of requests.
             "distinct_inputs": inputs,
             "ms": self._times(rows(

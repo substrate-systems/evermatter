@@ -14,9 +14,9 @@ covers those. The engine answers only an
 owner from whom nothing is withheld, or, for records, leaves out what the frame withholds. So the governance that the call
 began under is compared before the reply leaves (``_recheck``), and a caller with rules gets no reply of the engine's.
 
-Every other end is a ``Pass``: the worker answers, and nothing is recorded here. Nothing that decides a release is
-kept from one request to the next (``_forget``), but for the access rules while the access file has a fault: then every
-read is the worker's.
+Every other end is a ``Pass``: the worker answers, and nothing is recorded here. Three things that decide a release are
+kept from one request to the next (``_forget``, design D10): the access rules while the access file has a fault, when
+every read is the worker's, the names of the vault's files, and the list of its private files.
 """
 
 from __future__ import annotations

@@ -439,6 +439,7 @@ Each read command SHALL have its own bound on the wait for the core. The shadow'
 
 - **WHEN** the shadow has measured a command with the running release
 - **THEN** its bound fits only when the 95th percentile at that bound is under one second and not above Python's own
+- **AND** the median at that bound is not above Python's own
 - **AND** a command whose bound does not fit stays in shadow
 
 #### Scenario: A search that only Python can answer

@@ -178,10 +178,11 @@ async def out_of_time(_attempt=None):
     (["budget", "engine_timeout", None, "deadline", "late"], None),
     (["deadline", "args_unported", "deadline", "late"], None),
     (["deadline", "slots", "deadline", "door_unreachable", "late"], "deadlines"),
+    (["deadline", "full_list", "late", "saves_unknown", "gate_closed", "no_lease", "late"], "deadlines"),
     (["memory"], "memory"),
     (["deadline", "late", "deadline", None], "deadlines"),
 ], ids=["two", "three", "an answer between them", "a refusal between them", "no engine asked between them",
-        "memory", "an answer that began before the rest"])
+        "handed back before the engine between them", "memory", "an answer that began before the rest"])
 def test_three_deadlines_in_a_row_or_short_memory_begin_a_rest(ends, rests):
     """Catches a rest that one slow read begins, one that never begins because each second read asks no engine, and one
     that a reply from before it ends."""
@@ -1190,6 +1191,25 @@ def test_the_next_release_answers_a_withdrawn_command_in_the_shadow_until_its_ow
     with caplog.at_level(logging.WARNING, logger="evermatter.read_door_process"):
         given_back(then)
     assert "event=read_door_serves_again command=read_memory because=its_own_comparisons" in caplog.messages
+
+
+def test_a_page_too_many_that_nobody_decided_keeps_a_withdrawn_command_in_the_shadow(on, given_back, monkeypatch):
+    """Catches a command that comes back by itself although a read of this release may have shown what the caller may not
+    see. It forbids no switch that a person makes, and here no person looks."""
+    async def then(door):
+        monkeypatch.setattr(read_door_shadow, "NOT_COMPARED_IN_A_HUNDRED", 100)
+        door.shadow.keep([read_door_shadow.Read(
+            "read_memory", compared=read_door_shadow.Compared("store_moved", ("governance",)), moved=True)], [])
+        for _ in range(3):
+            assert await on.read() == ""
+            await on.compared()
+        found = door.status()
+        assert found["withdrawn"]["read_memory"]["blocks_a_switch"] == [
+            "governance differences that no second read decided: 1"]
+        assert found["shadow"]["read_memory"]["this_release"]["blocks_a_switch"] == [], "control: nothing else is left"
+        assert found["on_unproven"] == {}, "the status says it in one line"
+
+    given_back(then)
 
 
 def in_words(on, found):
