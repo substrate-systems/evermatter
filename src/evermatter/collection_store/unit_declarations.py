@@ -31,7 +31,7 @@ def with_unit_keys(root: Path, manifest_text: str) -> str:
         document = yaml.compose(front_text or "")
     except (yaml.YAMLError, ValueError, TypeError):
         return manifest_text
-    known = measurement_units.units(root)
+    known = measurement_units.held(root)
     spans: list[tuple[int, int, str]] = []
 
     def by_symbol(written: str) -> str | None:

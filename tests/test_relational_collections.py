@@ -707,6 +707,14 @@ def test_an_ambiguous_symbol_in_a_manifest_is_refused_with_the_units_it_could_me
     assert error["code"] == "UNKNOWN_MEASUREMENT_UNIT" and "kilogram or som" in error["message"]
 
 
+def test_a_field_in_a_deprecated_vault_unit_is_never_reread_as_a_shipped_symbol(tmp_path):
+    # `wk` was the vault's own key before the pack gave the symbol to `week`: a revise must keep the stored unit.
+    overlay(tmp_path, {"wk": vault_unit("work week", quantity="time", factor="144000", status="deprecated")})
+    manifest = manifest_text().replace("    count: {type: integer}\n", "    spent: {type: number, unit: wk}\n")
+
+    assert unit_declarations.with_unit_keys(tmp_path, manifest) == manifest
+
+
 def test_a_vault_that_named_its_units_before_the_pack_did_reads_writes_and_repairs_them(file_vault):
     """Defect: one entry on a symbol that a newer pack ships put every unit of the vault out of force."""
     # As an older pack accepted it: nothing shipped had these symbols or the key `euro`.
@@ -722,9 +730,9 @@ def test_a_vault_that_named_its_units_before_the_pack_did_reads_writes_and_repai
     def save(proposal):
         return schema("save", proposal=proposal, why=WHY, expected_hash=schema("inspect")["content_hash"])
 
-    def add(title, paid):
-        return record("append", collection="Supplies", why=WHY,
-                      item={"title": title, "paid": {"value": paid, "unit": "EUR"}, "packs": 2})
+    def add(title, paid, **more):
+        return record("append", collection="Supplies", why=WHY, new_fields=list(more) or None,
+                      item={"title": title, "paid": {"value": paid, "unit": "EUR"}, "packs": 2, **more})
 
     def read():
         answer = record("query", collection="Supplies")
@@ -753,7 +761,7 @@ def test_a_vault_that_named_its_units_before_the_pack_did_reads_writes_and_repai
     assert "the shipped euro stays" in str(repaired)
     assert schema("inspect")["findings"] == []
     assert measurement_units.resolve(file_vault, "EUR").key == "euro"
-    add("rice", 6)
+    add("rice", 6, shop="corner")
     assert read() == (shown, None, {"tea": 4, "rice": 6})
 
 
