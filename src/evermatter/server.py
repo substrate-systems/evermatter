@@ -42,6 +42,7 @@ from . import (
     guards,
     multi_edit,
     record_page,
+    runtime_heap,
     runtime_pauses,
     skills_extension,
 )
@@ -1948,6 +1949,7 @@ def run(
         process="door" if read_door.in_door() else "server", queued=transport != "stdio",
     )
     stop_watching = runtime_pauses.start()
+    stop_tending = runtime_heap.start()
 
     try:
         resolved_host = os.environ.get("EVERMATTER_HOST") or host or "127.0.0.1"
@@ -2025,6 +2027,7 @@ def run(
                 **worker_options,
             )
     finally:
+        stop_tending()
         stop_watching()
         if log_handler is not None:
             logging.getLogger().removeHandler(log_handler)

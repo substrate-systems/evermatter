@@ -158,6 +158,25 @@ def test_the_server_watches_for_stops_while_it_serves(fake_mcp: _FakeMcp, monkey
     assert (serving, watchers()) == ([1], 0)
 
 
+def test_what_outlives_a_full_collection_is_not_walked_by_the_next(
+    fake_mcp: _FakeMcp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a server whose rebuilt pages are walked by each later full collection, with every request held meanwhile."""
+    walked: list[bool] = []
+
+    def serve(**_kwargs: Any) -> None:
+        rebuilt = [[number] for number in range(1000)]
+        walked.append(any(kept is rebuilt for kept in gc.get_objects()))
+        gc.collect()
+        walked.append(any(kept is rebuilt for kept in gc.get_objects()))
+
+    monkeypatch.setattr(fake_mcp, "run", serve)
+
+    server.run(transport="stdio")
+
+    assert walked == [True, False]
+
+
 @pytest.mark.parametrize("transport", ["http", "streamable-http"])
 def test_remote_http_runs_stateless(
     fake_mcp: _FakeMcp,

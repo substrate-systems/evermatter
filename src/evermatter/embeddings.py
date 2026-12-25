@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import contextlib
 import functools
-import gc
 import hashlib
 import logging
 import math
@@ -45,6 +44,7 @@ from . import (
     model_cache,
     recall_policy,
     recall_space,
+    runtime_heap,
     runtime_resources,
     vecstore,
 )
@@ -211,7 +211,7 @@ def unload_model() -> bool:
         with contextlib.suppress(Exception):  # unload must never raise
             release()
     del m
-    gc.collect()
+    runtime_heap.collect_all()
     accel.empty_cache()
     return True
 
@@ -229,7 +229,7 @@ def unload_activation_model() -> bool:
         with contextlib.suppress(Exception):  # unload must never raise
             release()
     del m
-    gc.collect()
+    runtime_heap.collect_all()
     accel.empty_cache()
     return True
 
@@ -242,7 +242,7 @@ def unload_reranker() -> bool:
             return False
         m, _RERANKER = _RERANKER, None
     del m
-    gc.collect()
+    runtime_heap.collect_all()
     accel.empty_cache()
     return True
 
@@ -257,7 +257,7 @@ def unload_clip_model() -> bool:
         query, _CLIP_QUERY_MODEL = _CLIP_QUERY_MODEL, None
     had_image = image is not None
     del image, query
-    gc.collect()
+    runtime_heap.collect_all()
     if had_image:
         accel.empty_cache()
     else:
