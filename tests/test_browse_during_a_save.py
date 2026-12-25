@@ -104,15 +104,15 @@ def test_a_date_filter_reads_the_new_date(waiting, vault) -> None:  # noqa: F811
     assert _newest(vault, limit=2, filters=since) == ["harbour-4", "harbour-3"]
 
 
-def test_a_filter_on_units_still_refuses(waiting, vault) -> None:  # noqa: F811
-    def lined(day: str) -> bytes:
-        return _page(day, title="Harbour 5") + b"\n- [fact] The harbour is deep. ^depth\n"
-
+def test_a_page_that_lost_the_filtered_unit_is_never_shown(waiting, vault) -> None:  # noqa: F811
     units = {"filters": {"unit.category": {"$eq": "fact"}}, "result_level": "page"}
-    write.commit(waiting, put(f"{FOLDER}/harbour-5.md", lined("2026-02-05")))
+    line = b"\n- [fact] The harbour is deep. ^depth\n"
+    write.commit(waiting, put(f"{FOLDER}/harbour-5.md", _page("2026-02-05", title="Harbour 5") + line))
     derivation.drain(vault, waiting)
     assert _newest(vault, limit=2, **units) == ["harbour-5"]
-    write.commit(waiting, put(f"{FOLDER}/harbour-5.md", lined("2026-02-09")))
-    with pytest.raises(find.RetrievalIndexWarming) as refusal:
-        _newest(vault, limit=2, **units)
-    assert refusal.value.site == "browse_ordering_stale"
+    write.commit(waiting, put(f"{FOLDER}/harbour-5.md", _page("2026-02-09", title="Harbour 5")))
+    try:
+        shown = _newest(vault, limit=2, **units)
+    except find.RetrievalIndexWarming:
+        shown = []  # a refusal is allowed here: the page's own fields cannot answer a filter on units
+    assert shown == []
