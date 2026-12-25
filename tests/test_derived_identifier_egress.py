@@ -1833,6 +1833,7 @@ def _semantic_move_fixture() -> dict[str, str]:
     }
 
 
+@pytest.mark.timeout(900)
 @pytest.mark.usefixtures("granted_writer")
 @pytest.mark.parametrize("detail", [None, "full", "legacy"])
 @pytest.mark.parametrize("audience", ONE_AUDIENCE)
