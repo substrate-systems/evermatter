@@ -384,6 +384,11 @@ def stored_relative(path: Path, vault_root: Path) -> str | None:
 
 def _vault_relative(path: Path, vault_root: Path) -> str | None:
     """The vault-relative spelling of ``path``, or None when it lies outside the vault."""
+    # `relative_to` compares spellings part by part. An absolute root that starts the path as text gives the same
+    # answer at once, which a corpus build asks for once a page; any other spelling takes the full comparison.
+    root = str(vault_root)
+    if vault_root.is_absolute() and str(path).startswith(root + os.sep):
+        return path.as_posix()[len(root) + 1 :]
     try:
         return path.absolute().relative_to(vault_root.absolute()).as_posix()
     except ValueError:
