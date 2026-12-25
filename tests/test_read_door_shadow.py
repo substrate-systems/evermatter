@@ -1060,24 +1060,25 @@ def test_a_kept_request_holds_nothing_that_was_said_and_no_key(halves, vault):
 
 def test_a_store_of_an_earlier_release_forgets_its_requests(vault):
     """Catches a request that an earlier release kept as it came, and that stays in the file or in the log beside it."""
-    said = "The heron left the harbour at dusk"
+    said, digest = "The heron left the harbour at dusk", "0123456789abcdef"
     row = Read("read_memory", compared=Compared("differs", ("truth",)), request=f'["read_memory", {{"turn": "{said}"}}]',
-               input="0123456789abcdef")
+               input=digest)
+
+    def held(store) -> set[str]:
+        files = [file.read_bytes() for file in store.path.parent.glob(f"{store.path.name}*")]
+        return {text for text in (said, digest) for file in files if text.encode() in file}
+
     with closing(Shadow(vault)) as store:
         store.keep([row] * 200, [])
         store._connection.execute("PRAGMA user_version = 0")
-        assert said.encode() in b"".join(file.read_bytes() for file in store.path.parent.glob(f"{store.path.name}*")), "control"
+        assert held(store) == {said, digest}, "control"
     with closing(Shadow(vault)) as store:
         rows = store._connection.execute("SELECT verdict, request, input FROM reads").fetchall()
         assert rows == [("differs", None, None)] * 200, "the counts stay"
+        assert not held(store)
         store.keep([row], [])
     with closing(Shadow(vault)) as store:
-        (kept,), = store._connection.execute("SELECT count(request) FROM reads").fetchall()
-        assert kept == 1, "a store is cleaned once"
-        store._connection.execute("DELETE FROM reads")
-        store._connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        held = b"".join(file.read_bytes() for file in store.path.parent.glob(f"{store.path.name}*"))
-        assert said.encode() not in held and b"0123456789abcdef" not in held
+        assert store._connection.execute("SELECT count(request) FROM reads").fetchall() == [(1,)], "a store is cleaned once"
 
 
 @pytest.mark.parametrize(("setting", "digest"), [("EVERMATTER_DISABLE_QUERY_LOG", True), ("EVERMATTER_CLOUD_CELL", False)])
