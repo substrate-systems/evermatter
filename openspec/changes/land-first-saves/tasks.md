@@ -8,4 +8,9 @@
 - [x] 1.6 Record the reviewed-none decision that the first page carries.
 - [x] 1.7 Add the week, the month and the year, and compare a symbol as it is written when a refusal suggests units.
 - [x] 1.8 Take a line type that `supersede_observation` gets as its kind.
+- [x] 1.9 Keep a vault's units in force beside overlapping shipped ones, and let a save remove a row under a shipped key.
+- [x] 1.10 Refuse a symbol that is also another unit's name, and take `€` as the euro.
+- [x] 1.11 Read a label written as one string as a list of one.
+- [x] 1.12 Refuse an effective date that the row does not hold before `new_fields` declares anything.
+- [x] 1.13 Leave finished and cancelled items out of the inbox view of a new plan collection.
 - [ ] 2.1 Run the scoped tests and the strict specification gate.

@@ -29,3 +29,17 @@ A row that starts a collection with `new_collection` SHALL declare the `sensitiv
 
 - **WHEN** `add_record` carries `new_collection` and a class that the registry does not hold
 - **THEN** the write is refused with the registered classes and no collection exists afterwards
+
+### Requirement: A class written as one string is a list of one
+
+`add_record` and `edit_record` SHALL read a `sensitivity` value that is one string as a list of one class, in the call that declares the field and in a field that is an array of strings. A collection that declares its own `sensitivity` field as a string SHALL keep the text, which is no class.
+
+#### Scenario: The first row writes its class as one string
+
+- **WHEN** `add_record` carries `new_collection` and an `item` with `sensitivity: health`
+- **THEN** the created collection declares an array of strings and the row stores the class `health`
+
+#### Scenario: A column of the same name holds text
+
+- **WHEN** a collection declares `sensitivity` as a string and a row writes `ISO 400` in it
+- **THEN** the row stores the text and carries no class

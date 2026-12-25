@@ -2,7 +2,7 @@
 
 ## D1. The label declares its own field
 
-The `sensitivity` list is the only list that a row carries by contract, so its type is known without a guess. Every other list still needs a confirmed create. The field is left out of the automatic field bound, because a bound on content must not cost a row its label.
+The `sensitivity` list is the only list that a row carries by contract, so its type is known without a guess. Every other list still needs a confirmed create. A class written as one string means the same as a list of one, so it declares the same field; read as text, the class would be lost without a word. The field is left out of the automatic field bound, because a bound on content must not cost a row its label.
 
 ## D2. Completion needs no plan
 
@@ -14,4 +14,14 @@ A file collection keeps no past values. It accepts `effective_at` only when the 
 
 ## D4. A currency per quantity
 
-Units convert only within one quantity. With one quantity for each currency, the existing rule refuses a mixed write and no exchange rate can enter. Signs such as `$` are left out, since several currencies share them.
+Units convert only within one quantity. With one quantity for each currency, the existing rule refuses a mixed write and no exchange rate can enter. Signs such as `$` are left out, since several currencies share them; `€` is the sign of one currency.
+
+## D5. The vault's meaning of a text outlasts the pack
+
+The pack gains units over time, so a saved overlay can come to overlap it without an edit. The relation registry already answers this: both entries stay, and the vault's keeps the shared text. Units follow it, with the same finding code. The vault wins because its rows and its writers already use the text that way. A new overlap is still refused at a save, where the author can pick another name.
+
+A row under a shipped key cannot stand beside the shipped unit, so it is left out. Its removal goes through the registry's own `remove`, because the owner has no other route to it.
+
+## D6. A symbol that reads as a name is refused
+
+`KGS` is the code of the som and a common way to write kilograms, and `CUP` is the code of the Cuban peso. No order of matching is right for both readers, and a wrong guess stores a wrong value without a word. The refusal names both keys. The rule compares shipped units only, so a long label of a vault unit makes no shipped symbol ambiguous.

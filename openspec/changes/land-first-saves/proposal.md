@@ -9,7 +9,11 @@ A person who starts with an empty store meets refusals on ordinary first saves: 
 - The first row of a new collection keeps its `sensitivity` classes, and `new_fields` can add that field later.
 - A finished plan item takes any commitment and horizon, as a cancelled one already does.
 - A new row in a collection without value timelines may state the effective date that it holds in one of its fields.
-- Each active currency is a unit of its own quantity. Nothing converts between currencies. The week, the month and the year are units too, and a month or a year does not convert to days.
+- A label written as one word counts as a list of one.
+- The inbox view of a new plan collection leaves out finished and cancelled items.
+- Each active currency is a unit of its own quantity, and `€` names the euro. Nothing converts between currencies. The week, the month and the year are units too, and a month or a year does not convert to days.
+- A symbol that is also another unit's name, such as `KGS` or `CUP`, is refused with the names to write.
+- A vault's own unit stays in force when the pack ships a unit with the same symbol or name. The registry warns of the overlap, and one bad row no longer puts the other units out of force.
 - A replaced line takes the line type that the caller sent as its kind.
 - The first page of an empty store records the reason that it stands alone when the caller gives one, so later edits do not ask again.
 - The texts that led to a refusal say what is needed: the shipped plan statuses, a link that leads to no existing page, an unknown unit, and whose task it is to report a refused save.
@@ -19,11 +23,11 @@ A person who starts with an empty store meets refusals on ordinary first saves: 
 ### Modified Capabilities
 
 - `sensitivity-classification`: how a row declares its classes in a collection that lacks the field.
-- `planning`: the state a completed item needs.
-- `records`: an effective date that the row holds, currencies and calendar units, and the units that a refusal suggests.
+- `planning`: the state a completed item needs, and what a new inbox view shows.
+- `records`: an effective date that the row holds, currencies and calendar units, the units that a refusal names, and a vault's own units beside a growing pack.
 - `semantic-write-contract`: the first page records the reviewed-none decision that it carries, and a replacement line its type.
 
 ## Impact
 
-- `relation_review`, `automatic_collection`, `record_memory`, `planning`, the unit vocabulary pack, the tool descriptions and the notice of refused saves.
-- No stored row, collection or plan item changes. A vault overlay that already names a currency code as a symbol must rename it.
+- `relation_review`, `automatic_collection`, `record_memory`, `planning`, the unit vocabulary pack and its registry adapter, registry `remove`, the tool descriptions and the notice of refused saves.
+- No stored row, collection or plan item changes. A vault overlay needs no edit: a unit that shares a symbol or name with a new shipped one keeps working under a warning, and a row under a key that is shipped now is left out alone.

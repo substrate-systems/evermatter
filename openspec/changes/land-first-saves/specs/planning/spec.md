@@ -28,3 +28,14 @@ An area SHALL use lifecycle alone and MAY be archived directly. A candidate deli
 #### Scenario: A finished inbox item closes in one call
 - **WHEN** an uncommitted inbox item without a parent is updated with status `completed` and lifecycle `archived`
 - **THEN** the update commits and its commitment and horizon remain as authored
+
+## ADDED Requirements
+
+### Requirement: A new inbox view leaves out settled items
+
+The `inbox` view that a new Planning collection declares SHALL leave out items whose status is the shipped `completed` or `cancelled`. The other horizon views SHALL show every active-lifecycle item of their horizon. An existing collection SHALL keep the views that it declares.
+
+#### Scenario: An item is finished by its status alone
+
+- **WHEN** an inbox item is updated with status `completed` and nothing else
+- **THEN** the `inbox` view no longer returns it, and a query without a view still does
