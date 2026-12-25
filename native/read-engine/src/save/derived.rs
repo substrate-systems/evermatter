@@ -122,9 +122,11 @@ pub fn write(tx: &Connection, known: Known, revision: i64, moved: Option<Paths>)
     if let Some(moved) = moved {
         moved::rekey(tx, moved)?;
     }
+    let mut classed = BTreeSet::new();
     for (page, derived) in pages.iter().zip(&derived) {
-        lineage::write(tx, page.path(), &page.lineage(derived, &catalogue)?)?;
+        lineage::write(tx, page.path(), &page.lineage(derived, &catalogue)?, &mut classed)?;
     }
+    lineage::finish(tx, &classed)?;
     lineage::keep_naming(tx, naming)?;
     for page in &pages {
         tx.execute("DELETE FROM sensitivity_owed WHERE key = ?1", [page.path()])?;

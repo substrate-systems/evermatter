@@ -38,6 +38,7 @@ from . import (
     save_door,
     save_protocol,
     save_settle,
+    save_state_move,
 )
 from .cli_ops import OpError
 from .collection_store import connection
@@ -52,7 +53,7 @@ SETTING_PREFIX = "EVERMATTER_SAVE_CORE_"
 CONFIG_KEY = "save_core"
 #: What the core can save, and the parts of the state that it plans each one from: a public command, or `_OPERATIONS`'
 #: name for some operations of the write door. `Kept` keeps the parts of a page. Those of a row, ``record`` and
-#: ``plans``, are read for each save, for what its caller may see, and so is ``export``, for what its caller selects.
+#: ``plans``, are read for each save, for what its caller may see.
 _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the commands that the core ports
     "add_observation": ("inputs", "note"),
     "create_note": ("inputs", "note", "new_page"),
@@ -64,22 +65,23 @@ _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the command
     "add_plan_item": ("record", "plans"),
     "edit_plan_item": ("record", "plans"),
     "change_records": ("record",),
-    "manage_memory_file": ("inputs", "note", "classify"),
+    "manage_memory_file": ("inputs", "note", "classify", "move"),
     "connect_memory": ("inputs", "note", "new_page", "hub"),
     "schema_memory": ("inputs", "schema", "binding"),
-    "manage_packs": ("export",),
 }
 #: The operations of the write door that the core saves, and the command that each counts for. The rest of them stay here.
 _OPERATIONS: dict[str, str] = {  # nosemgrep: ep-word-set -- the operations that the core ports
     "records.retract": "change_records",
     "files.append": "manage_memory_file",
+    "files.move": "manage_memory_file",
     "connections.create_entity": "connect_memory",
     "files.classify": "manage_memory_file",
+    "files.delete": "manage_memory_file",
+    "files.recover": "manage_memory_file",
     "schema.save": "schema_memory",
     "schema.restore": "schema_memory",
     "schema.bind_project": "schema_memory",
     "schema.unbind_project": "schema_memory",
-    "pack.export": "manage_packs",
 }
 #: The ported commands whose saves may go to the core. Every other one stays off by name until a release adds it here.
 _OPEN: tuple[str, ...] = ("add_observation",)  # nosemgrep: ep-word-set -- the commands that this release may switch on
@@ -95,7 +97,6 @@ _CARRIED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the comman
     "manage_memory_file": ("manage_memory_file",),
     "schema_memory": ("schema_memory",),
     "connect_memory": ("connect_memory",),
-    "manage_packs": ("manage_packs",),
 }
 #: What the core may spend on a save. The client waits one second longer, and settling a silent core needs the rest of
 #: the five seconds within which this process has to save again.
@@ -112,6 +113,17 @@ _REST_SECONDS = 5.0
 #: `/metrics.json` serves both, so a label holds only names that the code gives.
 SAVES_METRIC = "evermatter_save_core_saves_total"
 TURN_METRIC = "evermatter_save_core_turn_ms"
+
+
+def _pointer_writes(root: Path) -> Path | None:
+    """The folder of the records that take a pointer write back, or None where this user has no private one. The core then
+    makes no such write, and every other save goes on."""
+    from . import pointer_write, private_state
+
+    try:
+        return private_state.store(root, pointer_write.STORE)
+    except OSError:
+        return None
 
 
 class _Passed(Exception):
@@ -234,6 +246,7 @@ class Route:
         }
         journal = path.with_name("save-core")
         journal.mkdir(mode=0o700, exist_ok=True)
+        pointer_writes = _pointer_writes(self.root)
         with self._turn:  # the saves that wait here for a silent core are the first to hear of it
             if self._silent >= _SILENCES:
                 raise _Passed("core_silent")
@@ -246,7 +259,7 @@ class Route:
             refused = self.client.grant(
                 store=store, fencing_token=fencing_token, follows=True, coordinated=manager.config.enabled,
                 expires_ns=int(expires * 1e9),
-                sqlite_version=sqlite3.sqlite_version, journal=journal,
+                sqlite_version=sqlite3.sqlite_version, journal=journal, pointer_writes=pointer_writes,
                 boundary=save_protocol.Boundary(
                     lock=coordinator.lock_path, waiters=mutation_lock._waiters_lock_path(coordinator.lock_path),
                     holder=coordinator.metadata_path,
@@ -332,12 +345,11 @@ def _state(
         from . import save_state_schema
 
         return {**route.state(owners, asked), "schema": save_state_schema.state(route.root, call or {})}
-    if "export" in owners:
-        from . import save_state_packs
-
-        return {"export": save_state_packs.export_state(route.root, call or {})}
     if "record" not in owners:
-        return route.state(owners, asked)
+        state = route.state(owners, asked)
+        # Only a move pays for the walk of the vault that its part takes.
+        is_move = "move" in owners and (call or {}).get("operation") == save_state_move.OPERATION
+        return {**state, "move": save_state_move.at(route.root)} if is_move else state
     from . import save_state_records
 
     return save_state_records.state(route.root, plans="plans" in owners, call=call)
@@ -396,23 +408,50 @@ def _save(
     confirm: Callable[[int], str | None] = partial(_confirm, manager, root)
     if stands is not None:
         confirm = partial(_unless_moved, confirm, stands)
+    from . import save_state_lifecycle
+
+    if not save_state_lifecycle.is_asked(wire):
+        reply = _settled(manager, route, public, wire, token, frame, confirm, key=key)
+    else:
+        with save_state_lifecycle.placed(root, wire, partial(_unplaced, manager, key)) as placed:
+            frame = {**frame, "state": {**frame["state"], "lifecycle": placed.state}}
+            reply = _settled(manager, route, public, wire, token, frame, confirm, key=key)
+        # Python warns in its reply of a file that did not get its name. The core's reply stood before the rename.
+        reply = placed.told(reply)
+    metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "core"})
+    if "turn_ms" in reply.timings:
+        metrics.observe_duration_ms(TURN_METRIC, reply.timings["turn_ms"], {"command": public})
+    return save_door.follow_saved(root, reply)
+
+
+def _unplaced(manager: LeaseManager, key: str | None, error: Exception) -> _Passed:
+    """Give the claim back for a save whose file could not be placed: the core was not asked, so it is served here."""
+    assert key is not None
+    manager.idempotency.core_refused(key)
+    logger.warning("a file could not be placed for the save core (%s)", type(error).__name__,
+                   exc_info=logger.isEnabledFor(logging.DEBUG))
+    return _Passed("unplaced_file")
+
+
+def _settled(
+    manager: LeaseManager, route: Route, public: str, wire: Mapping[str, Any], token: str, frame: dict[str, Any],
+    confirm: Callable[[int], str | None], *, key: str | None,
+) -> save_protocol.SaveReply:
+    """The reply of a save that the core committed. Raises `_Passed` once it is certain that it did not."""
     reply = _ask(route, public, dict(wire), token, frame, confirm)
     route.heard(reply.reason)
     if reply.skew is not None:
         logger.warning("the save core gave a save back, because the state does not fit: %s", reply.skew)
     if reply.status == save_protocol.UNSETTLED or (
-            reply.status != save_protocol.SAVED and save_settle.stands(root, token)):
-        settled = save_settle.settle(root, token)
+            reply.status != save_protocol.SAVED and save_settle.stands(route.root, token)):
+        settled = save_settle.settle(route.root, token)
         reply = save_protocol.SaveReply(save_protocol.SAVED, None, terminal=settled.result, intents=settled.intents) \
             if settled.saved else save_protocol.SaveReply(save_protocol.REFUSED, reply.reason)
     if reply.status != save_protocol.SAVED:
         assert key is not None
         manager.idempotency.core_refused(key)
         raise _Passed(reply.reason or reply.status)
-    metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "core"})
-    if "turn_ms" in reply.timings:
-        metrics.observe_duration_ms(TURN_METRIC, reply.timings["turn_ms"], {"command": public})
-    return save_door.follow_saved(root, reply)
+    return reply
 
 
 def _ask(
@@ -428,7 +467,10 @@ def _ask(
             break
         named.update(reply.unplaced)
         try:
-            frame = {**frame, "state": _state(route, public, reply.unplaced, wire)}
+            state = _state(route, public, reply.unplaced, wire)
+            if "lifecycle" in frame["state"]:  # the part of the one call stays: it names the file that was placed for it
+                state = {**state, "lifecycle": frame["state"]["lifecycle"]}
+            frame = {**frame, "state": state}
         except Exception as error:  # noqa: BLE001 - the token is free, so the save is served here
             logger.warning("the places of a save's pages could not be read (%s)", type(error).__name__,
                            exc_info=logger.isEnabledFor(logging.DEBUG))

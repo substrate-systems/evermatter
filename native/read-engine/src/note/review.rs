@@ -75,7 +75,7 @@ pub struct Reviews {
     /// The decision that the slot rests on.
     decided: Option<(PageRef, Base)>,
     /// The decision that says why the note, as it stands, needs no relation.
-    current: Option<PageRef>,
+    pub(crate) current: Option<PageRef>,
 }
 
 /// The note on one side of the save.
@@ -124,7 +124,7 @@ impl Reviews {
         PageRef::new(format!("{}/prepared.json", self.folder)).ok_or_else(|| back(PageUnported))
     }
 
-    fn decision_page(&self, fingerprint: &str) -> Result<PageRef, Refusal> {
+    pub(crate) fn decision_page(&self, fingerprint: &str) -> Result<PageRef, Refusal> {
         PageRef::new(format!("{}/{fingerprint}.json", self.folder)).ok_or_else(|| back(PageUnported))
     }
 

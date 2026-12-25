@@ -62,6 +62,51 @@ impl Relocated {
     }
 }
 
+/// What a move changes in the text of another page: each link to the moved page that names it otherwise from now on, and
+/// each place in prose that names its path (`rewrite_wikilinks_for_move`, `path_mentions.rewrite`). Every other byte stays.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Relinked {
+    pub links: Vec<SelfLink>,
+    pub mentions: Vec<Mention>,
+}
+
+/// The path of the moved page in prose, which starts at the byte `at` of the stored text. `name` stands there afterwards.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mention {
+    pub at: usize,
+    pub name: String,
+}
+
+impl Relinked {
+    /// The text of the page `stored` once the page at `from` stands at `to`. None where anything else would change, and
+    /// where nothing would.
+    pub fn text(&self, stored: &[u8], from: &PageRef, to: &PageRef) -> Option<Body> {
+        let text = std::str::from_utf8(stored).ok()?;
+        let links = self.links.iter().map(|link| Some((link.at, link.renamed(text, from.as_str(), to.as_str())?)));
+        let mentions = self.mentions.iter().map(|named| Some((named.at, named.renamed(text, from.as_str(), to.as_str())?)));
+        let mut changes = links.chain(mentions).collect::<Option<Vec<_>>>()?;
+        changes.sort_by_key(|(at, _)| *at);
+        let (mut made, mut cursor) = (String::with_capacity(text.len()), 0);
+        for (at, (end, name)) in changes {
+            made.push_str(text.get(cursor..at)?); // None for two changes of one place
+            made.push_str(&name);
+            cursor = end;
+        }
+        made.push_str(&text[cursor..]);
+        (made != text).then(|| Body(made.into_bytes()))
+    }
+}
+
+impl Mention {
+    /// Where the path ends, and the new one. The two begin with the same folder or leave out the same number of them.
+    fn renamed(&self, text: &str, from: &str, to: &str) -> Option<(usize, String)> {
+        let left_out = to.strip_suffix(self.name.as_str())?;
+        let old = from.strip_prefix(left_out)?;
+        let is_whole = left_out.is_empty() || left_out.ends_with('/');
+        (is_whole && text.get(self.at..)?.starts_with(old)).then(|| (self.at + old.len(), self.name.clone()))
+    }
+}
+
 impl SelfLink {
     /// Where the link ends, and what stands there with the new name.
     fn renamed(&self, text: &str, from: &str, to: &str) -> Option<(usize, String)> {
@@ -227,6 +272,33 @@ mod tests {
             assert_eq!(made(old, &[], Some(Some("op-1"))).as_deref(), Some(new), "{old}");
         }
         assert_eq!(made("---\na: 1\n---\n", &[], Some(None)).unwrap(), "---\na: 1\nmoved_from:\n- path: Notes/Rope store.md\n---\n");
+    }
+
+    fn relinked(stored: &str, links: &[(usize, &str)], mentions: &[(usize, &str)]) -> Option<String> {
+        let links = links.iter().map(|(at, name)| SelfLink { at: *at, name: (*name).to_owned() }).collect();
+        let mentions = mentions.iter().map(|(at, name)| Mention { at: *at, name: (*name).to_owned() }).collect();
+        let (from, to) = (PageRef::new(FROM).unwrap(), PageRef::new(TO).unwrap());
+        let body = Relinked { links, mentions }.text(stored.as_bytes(), &from, &to)?;
+        Some(String::from_utf8(body.bytes().to_vec()).unwrap())
+    }
+
+    /// The plan states only places, so a wrong one must not write over a text that no history keeps.
+    #[test]
+    fn another_page_changes_only_where_it_names_the_moved_one() {
+        let page = "At `Notes/Rope store.md` see [[Notes/Rope store|it]], not [[Oar shed]] or Rope store.md.\n";
+        let (path, link) = (page.find("Notes").unwrap(), page.find("[[").unwrap());
+        assert_eq!(
+            relinked(page, &[(link, "Notes/Gear/Rope loft")], &[(path, TO)]).unwrap(),
+            "At `Notes/Gear/Rope loft.md` see [[Notes/Gear/Rope loft|it]], not [[Oar shed]] or Rope store.md.\n",
+        );
+        let below = page.find("Rope store.md.").unwrap();
+        assert_eq!(relinked(page, &[], &[(below, "Gear/Rope loft.md")]).unwrap(), page.replace("or Rope store", "or Gear/Rope loft"));
+        for wrong in [(0, TO), (path, "Oar shed.md"), (path, "Gear/Rope loft.md"), (path, "loft.md"), (path, ""), (999, TO)] {
+            assert_eq!(relinked(page, &[], &[wrong]), None, "{wrong:?}");
+        }
+        assert_eq!(relinked(page, &[(page.find("[[Oar").unwrap(), "Rope loft")], &[]), None);
+        assert_eq!(relinked(page, &[], &[(path, TO), (path, TO)]), None, "one place twice");
+        assert_eq!(relinked(page, &[], &[]), None, "a page that stays as it is has no place in the save");
     }
 
     #[test]

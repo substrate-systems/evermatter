@@ -27,8 +27,11 @@ pytestmark = [
 ]
 
 
-#: What Python also keeps in a nested vault, where a page outside the knowledge folder has the title that a link names.
-NESTED = {"save_episode": {"Python: add_observation page_unported"}}
+#: What Python also keeps in one layout. In a nested vault, a page outside the knowledge folder has the title that a link
+#: names. In a root vault, a page that comes back takes a number where another page has its name, and a new entity is
+#: Python's after a page that the index pages do not count.
+ALSO = {("save_episode", "nested"): {"Python: add_observation page_unported"},
+        ("manage_memory_file", "root"): {"side_file", "Python: connect_memory vault_layout"}}
 #: A case of the command in which the engine makes each save. Another case has a reason that would hide one that goes back.
 CORE = {"manage_memory_file": "manage_memory_file/append_archived"}
 
@@ -55,9 +58,16 @@ CORE = {"manage_memory_file": "manage_memory_file/append_archived"}
     ("add_plan_item", {"args_unported", "registry_skew"}),
     ("edit_plan_item", set()),
     ("change_records", {"args_unported", "Python: add_record args_unported"}),
-    # A second append of as many bytes on one day, a page without a header, a source, the index, and an access policy.
-    ("manage_memory_file", {"args_unported", "governance", "name_unresolved", "not_owner", "page_unported",
-                            "Python: create_note vault_layout"}),
+    # A second append of as many bytes on one day, a page without a header, a source, the index, and an access policy. Of the
+    # bin: a delete that Python refuses, a link that came in between, an entity, and a compiled note that comes back. A page
+    # that moves onto another one, and one that a file beside the store links to. The page that another writer left in the
+    # middle of a save makes the next new note Python's. A classification that changes nothing is answered without a save. A
+    # new note that cites classed pages is Python's, and so is the registry of the classes.
+    pytest.param("manage_memory_file", {
+        "answered", "args_unported", "case_twin", "dependents", "governance", "name_unresolved", "not_owner", "page_unported",
+        "Python: create_note class_scope", "Python: create_note derivation_behind", "Python: create_note registry_skew",
+        "Python: create_note vault_layout", "Python: schema_memory args_unported",
+    }, marks=pytest.mark.timeout(6000)),  # an append, a delete, a recovery, a move and a classification each have their cases
 ])
 def test_a_save_of_the_engine_stores_and_answers_what_python_does(
     command: str, python_keeps: set[str], layout: str, tmp_path: Path, capsys: pytest.CaptureFixture[str],
@@ -68,9 +78,8 @@ def test_a_save_of_the_engine_stores_and_answers_what_python_does(
     board = json.loads((tmp_path / "conformance.json").read_text(encoding="utf-8"))
     assert (board["different"], board["broken"]) == (0, [])
     made = board["layouts"][layout]["commits"]
-    nested = NESTED.get(command, set()) if layout == "nested" else set()
     by_core = made.pop("core")
-    assert {name.removeprefix(f"Python: {command} ") for name in made} == python_keeps | nested
+    assert {name.removeprefix(f"Python: {command} ") for name in made} == python_keeps | ALSO.get((command, layout), set())
     if command in CORE:
         steps = [step for file in tmp_path.rglob("candidate.pickle") for step in pickle.loads(file.read_bytes())["steps"]]
         assert {step["python_made"] for step in steps if (step["at"][0], step["says"]) == (CORE[command], "saved")} == {None}

@@ -97,6 +97,23 @@ def _page(conn: sqlite3.Connection, path: str) -> tuple[list[str], str | None]:
     return classes, None
 
 
+def _file(conn: sqlite3.Connection, path: str) -> tuple[list[str], str | None]:
+    """How the record of the file at ``path`` differs from its newest history."""
+    newest = conn.execute(
+        f"SELECT revision, sha256, {BEGINS_A_LIFE} FROM store_audit "  # noqa: S608 - closed rules
+        f"WHERE path = ? AND ({BEGINS_A_LIFE} OR {ENDS_A_LIFE}) ORDER BY revision DESC, seq DESC LIMIT 1", (path,)).fetchone()
+    if newest is None:
+        return ["store_audit:missing"], None
+    revision, sha256, is_there = newest
+    held = conn.execute("SELECT revision, sha256 FROM store_binaries WHERE path = ?", (path,)).fetchone()
+    if not is_there:
+        return ["store_binaries:extra"] if held else [], None
+    if held is None:
+        return ["store_binaries:missing"], None
+    names = ("store_binaries.revision:value", "store_binaries.sha256:value")
+    return [name for name, one, other in zip(names, held, (revision, sha256), strict=True) if one != other], None
+
+
 def unnamed(conn: sqlite3.Connection, order: Order, saves: list[Save]) -> Iterator[dict[str, Any]]:
     """Each page that a save of the core changed and did not name. The service follows a save by the pages that it names.
 
@@ -105,9 +122,9 @@ def unnamed(conn: sqlite3.Connection, order: Order, saves: list[Save]) -> Iterat
     named: defaultdict[int, set[str]] = defaultdict(set)
     tokens: dict[int, Save] = {}
     for save in saves:
-        # A save of a row or of a file alone does not move the revision, so another commit has the one that it states.
-        if save.revision is not None and save.has_pages:
-            named[save.revision] |= save.wrote
+        # A save of a row alone does not move the revision, so another commit has the one that it states.
+        if save.revision is not None and not save.is_row:
+            named[save.revision] |= save.named
             tokens[save.revision] = save
     if not tokens:
         return
@@ -126,9 +143,9 @@ def again(
 ) -> Iterator[dict[str, Any]]:
     """Judge what each kept save names by its newest history, whoever wrote that. ``judged`` are the saves of rows that this
     audit judges anyway. The newest saves come first, after those that the last audit did not reach."""
-    newest: dict[str, str] = {path: save.token for save in saves for path in save.wrote}
-    items = [(save, path) for save in reversed(saves) for path in sorted(save.wrote) or [None]
-             if path is not None or save.is_row and save.token not in judged]
+    newest: dict[str, str] = {path: save.token for save in saves for path in save.named}
+    items = [(save, path) for save in reversed(saves) for path in sorted(save.named) or [None]
+             if path is not None or save.token not in judged]
     if order.kept_from:
         items.sort(key=lambda item: item[0].token > order.kept_from)
     (reset,) = conn.execute(
@@ -144,7 +161,8 @@ def again(
         if save.revision is not None and save.revision < reset:
             yield {**line, "unchecked": "migrated_since"}  # the vault was in file mode since, where the store kept no page
             continue
-        classes, reason = _page(conn, path) if newest[path] == save.token else ([], None)
+        judge = _file if path == save.beside else _page
+        classes, reason = judge(conn, path) if newest[path] == save.token else ([], None)
         if save.revision is not None and conn.execute(
                 "SELECT 1 FROM store_audit WHERE path = ? AND revision = ?", (path, save.revision)).fetchone() is None:
             classes = sorted({*classes, "store_audit:missing"})

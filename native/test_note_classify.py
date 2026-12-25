@@ -1,8 +1,10 @@
-"""The engine checks a classification of a page, answers one that saves nothing, and gives every other one back.
+"""The engine checks a classification of a page and answers it, and a save of one that dies leaves a record that is right.
 
 Three comparisons with Python. The pointer write: the page with another value of one field, and the spans that prove it,
 over headers in many forms. The answer to a call that changes nothing, and to a preview, from the engine's own process
 beside a vault in both layouts. And the calls that go back, each by the name of its reason, with no row and no file changed.
+Then an engine that dies at each point of its save, and the same request asked again.
+`write_conformance` compares what the saves store.
 
 Run it with ``PYTHONPATH=src:tests:benchmarks:native pytest -p conftest native/test_note_classify.py``. The first one
 needs the engine's test binary, and the others the engine that ``EVERMATTER_READ_ENGINE_BINARY`` names.
@@ -44,6 +46,7 @@ from evermatter import (
     init,
     kbdir,
     pointer_write,
+    private_state,
     read_engine_client,
     record_formats,
     save_protocol,
@@ -71,12 +74,15 @@ FORMS = (
     None, "@:\n", "@: \n", "@:   # so\n", "@: []\n", "@: [ ]  \n", "@: [tide]\n", "@: [tide, 'deck-log']   # so\n",
     '@:  ["a, ]", \'it\'\'s\', it\'s, a#b]\n', "@:\n- tide\n", "@:\n  - tide\n  - \"deck-log\"\n", "@:\n- tide\n\n- deck-log  \n",
     "@:\n    - tide\n    - deck-log # so\n", "@: \n- 'it''s' # so\n", "@:\n- a#b\n- c - d\n",
+    "@: [tide,\n  deck-log]\n", "@: [\n  tide\n]   # so\n", "@: [ 'a\n    b',\n\n  \"c, ]\"\n  ] \n", "'@': [tide]\n", '"@":\n- tide\n- deck-log\n',
+    "'@':\n",
 )
 #: The forms that Python can change and the engine gives back. Python refuses the others that go back.
 LEFT = {
-    "@: tide\n", "@: null\n", "@: ~\n", "@: {a: b}\n", "@: [tide,\n  deck-log]\n", "@: [[tide]]\n", "'@': [tide]\n", "@: |\n  tide\n",
+    "@: tide\n", "@: null\n", "@: ~\n", "@: {a: b}\n", "@: [tide, # so\n  deck-log]\n", "@: [[tide]]\n", "@: |\n  tide\n",
     "@: [1, tide]\n", "@: [2026-03-06]\n", "@:\n- tide\n  and more\n", "@:\n- [tide]\n", "@:\n- a: b\n", "@: !!seq [tide]\n",
     "@:\n- 1\n", "@:\n  # so\n  - tide\n", "@:\n- tide # so\n- deck-log\n", "@: &a [tide]\n", "@: [tide]\n@: [tide]\n",
+    "@: [tide]\n'@': [tide]\n",
 }
 VALUES: tuple[list[str], ...] = ([], ["deck-log"], ["yes", "a: b", "2026-03-06", "größe"])
 
@@ -151,6 +157,7 @@ WRITTEN = {
     "bare": "# Bare\n\nIt is wet.\n", "scalar": _written("Scalar", "sensitivity: health\n"),
     "mixed": _written("Mixed", "sensitivity: [health, 1]\n"), "broken": _written("Broken", "sensitivity: [health\n"),
     "folded": _written("Folded", "sensitivity: [health,\n  financial]\n"),
+    "noted": _written("Noted", "sensitivity:\n- health # so\n- financial\n"),
 }
 
 
@@ -197,6 +204,7 @@ async def _fill(root: Path) -> dict[str, str]:
         for name, text in WRITTEN.items():
             paths[name] = f"{folder}/{name.title()}.md"
             await asyncio.to_thread(save, root, paths[name], text)
+    paths["log"] = kbdir.managed_join("log.md")
     return paths
 
 
@@ -211,16 +219,21 @@ def harbor(request, tmp_path, monkeypatch, coordinator_url) -> Iterator[SimpleNa
 class _Asked:
     """The engine beside one vault, asked without the door."""
 
-    def __init__(self, at: SimpleNamespace):
+    def __init__(self, at: SimpleNamespace, engine: str | None = None):
         self.at = at
-        self.core = served.Core(at.store)
+        with patch.dict(os.environ, {served.BINARY: engine or os.environ[served.BINARY]}):
+            self.core = served.Core(at.store)
         self._kept = save_state.Kept(at.root)
         with closing(sqlite3.connect(f"{at.store.as_uri()}?mode=ro", uri=True)) as store:
             made = planned.frame(at.store, store, {}, {}, self.core.private, save={})
-        grant = {**made["grant"], "boundary": self.core._boundary, "journal": Path(made["grant"]["journal"])}  # noqa: SLF001
+        self.records = private_state.store(at.root, pointer_write.STORE)
+        grant = {**made["grant"], "pointer_writes": self.records, "boundary": self.core._boundary, "journal": Path(made["grant"]["journal"])}  # noqa: SLF001
         # A busy machine can make the first call to a new process wait too long.
         assert any(not self.core.client.grant(**grant) for _attempt in range(10))
         self.store = made["store"]
+
+    def close(self) -> None:
+        self.core.close()
 
     def state(self, places: list[str] | None = None) -> dict[str, Any]:
         def ask() -> dict[str, Any]:
@@ -243,7 +256,10 @@ class _Asked:
         }
         ask = functools.partial(self.core.client.save, COMMAND, wire, **frame)
         reply = ask(token=save_protocol.new_token(), state=state or self.state())
-        if state is None and reply.reason == save_protocol.UNPLACED:
+        # The route asks again too, each time with the places that the engine named (`save_route._ask`).
+        for _ in range(save_route._ASKS_AGAIN if state is None else 0):  # noqa: SLF001
+            if reply.reason != save_protocol.UNPLACED:
+                break
             reply = ask(token=save_protocol.new_token(), state=self.state(reply.unplaced))
         return reply
 
@@ -293,6 +309,7 @@ def _python(at: SimpleNamespace, arguments: dict[str, Any], at_ns: int, reply: A
     return json.loads(json.dumps(_patiently(ask), ensure_ascii=False, default=str))
 
 
+_SET = {"sensitivity": ["identity"]}
 #: The calls that Python answers without a save, by the page and the arguments. A class that the page has already changes
 #: nothing, in any spelling; each other one is a preview.
 SAME = {
@@ -312,7 +329,9 @@ PREVIEWS = {
     "Windows": ("windows", {"sensitivity": ["identity"]}), "Windows, cleared": ("windows", {"sensitivity": []}),
     "block": ("block", {"sensitivity": ["health", "identity"]}), "retired and more": ("retired", {"sensitivity": ["health", "legal-hold"]}),
     "no last line end": ("unended", {"sensitivity": ["financial"]}),
-    "derived": ("derived", {"sensitivity": ["health", "identity"]}),
+    "derived": ("derived", {"sensitivity": ["health", "identity"]}), "folded": ("folded", {"sensitivity": ["health"]}),
+    "source": ("letter", _SET), "source with one more": ("other_letter", {"sensitivity": ["identity", "health"]}),
+    "source, cleared": ("other_letter", {"sensitivity": []}),
 }
 
 
@@ -343,15 +362,13 @@ def test_a_call_that_saves_nothing_gets_the_answer_of_python(harbor, asked: _Ask
     assert _everything(harbor) == before
 
 
-_SET = {"sensitivity": ["identity"]}
 _FIRST = {**_SET, "validate_only": True}
 #: The calls that go back, by the page, the arguments and the name of the reason.
 BACK: dict[str, tuple[str, dict[str, Any], str]] = {
-    # The engine can write no record beside the store, so each call that saves is Python's.
-    "a save": ("plain", _SET, "args_unported"), "a save that clears": ("two", {"sensitivity": []}, "args_unported"),
-    "a save of a source": ("letter", _SET, "args_unported"), "a revert": ("one", {"revert_record": "0" * 32}, "args_unported"),
+    # A record that no writer left. Python words each of these errors.
+    "a revert": ("one", {"revert_record": "0" * 32}, "args_unported"),
+    "a revert by another name": ("one", {"revert_record": "../" + "0" * 29}, "args_unported"),
     "a revert, asked first": ("one", {"revert_record": "0" * 32, "validate_only": True}, "args_unported"),
-    # Python words each of these errors.
     "no reason": ("plain", {**_SET, "reason": " \n"}, "args_unported"), "neither": ("plain", {}, "args_unported"),
     "both": ("plain", {**_SET, "revert_record": "0" * 32}, "args_unported"),
     "a class of no registry": ("plain", {"sensitivity": ["low-tide"]}, "args_unported"),
@@ -363,8 +380,8 @@ BACK: dict[str, tuple[str, dict[str, Any], str]] = {
     # What the engine reads in another way than Python, or not at all.
     "no header": ("bare", _SET, "page_unported"), "a text for a list": ("scalar", _SET, "page_unported"),
     "a number for a class": ("mixed", _SET, "page_unported"), "a broken header": ("broken", _SET, "page_unported"),
-    "a list on two lines": ("folded", _FIRST, "page_unported"), "a source, asked first": ("letter", _FIRST, "page_unported"),
-    "a review that lapsed": ("plain", _FIRST, "page_unported"),
+    "a comment in the list": ("noted", _SET, "page_unported"), "a review that lapsed": ("plain", _SET, "page_unported"),
+    "a review that lapsed, asked first": ("plain", _FIRST, "page_unported"),
     "a page beside the store": ("beside", _SET, "name_unresolved"),
 }
 
@@ -419,3 +436,110 @@ def test_a_page_with_a_change_from_outside_is_given_back(harbor, asked: _Asked) 
         store.execute(f"INSERT INTO store_held ({names}) VALUES ({', '.join('?' * len(values))})", values)  # noqa: S608
     reply = asked(same, state=state)
     assert (reply.status, reply.reason) == ("refused", "path_held")
+
+
+# ---------------------------------------------------------------- a save that dies
+
+#: The points of `save/txn.rs` before its COMMIT and after it.
+BEFORE, AFTER = ("journal", "boundary", "before", "after", "pages", "whole"), ("committed", "advanced", "published")
+_DIES = "pointer::proof::serve_until_a_save_dies"
+
+
+def _page(at: SimpleNamespace, path: str) -> str:
+    with closing(sqlite3.connect(f"{at.store.as_uri()}?mode=ro", uri=True)) as store:
+        return store.execute("SELECT CAST(body AS TEXT) FROM store_pages WHERE path = ?", [path]).fetchone()[0]
+
+
+def _by_owner(at: SimpleNamespace, **arguments: Any) -> dict[str, Any]:
+    """Python's own save, from the service."""
+    async def ask() -> dict[str, Any]:
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            return await call(client, COMMAND, {"operation": "classify", **arguments})
+
+    made = _patiently(lambda: asyncio.run(ask()))
+    assert "pointer_write" in str(made), made
+    return made.get("result", made)
+
+
+def _dies(at: SimpleNamespace, binary: str, point: str, arguments: dict[str, Any]) -> tuple[str, Path]:  # noqa: F811
+    """Ask an engine that dies at ``point`` for a save. Gives the save's token, and the one record that it began."""
+    records = private_state.store(at.root, pointer_write.STORE)
+    before, token = set(records.iterdir()), save_protocol.new_token()
+    with patch.dict(os.environ, {"EVERMATTER_DIE_AT": point}):
+        asked = _Asked(at, _dying(at, binary))
+        try:
+            with patch.object(save_protocol, "new_token", lambda: token):
+                reply = asked(arguments)
+        except Exception:  # noqa: BLE001 - how the client names an engine that is gone is not this test's matter
+            reply = None
+        assert reply is None or reply.status != "saved", (point, reply)
+        asked.core._process.wait(30)  # noqa: SLF001
+        assert asked.core._process.returncode != 0, point  # noqa: SLF001
+        asked.core.close()
+    [left] = set(records.iterdir()) - before
+    return token, left
+
+
+def _dying(at: SimpleNamespace, binary: str) -> str:  # noqa: F811
+    """The engine's test binary behind a command line of the engine."""
+    script = at.root.parent / "dying-engine"
+    script.write_text(f'#!/bin/sh\nEVERMATTER_DIE_SOCKET="$2" exec "{binary}" --ignored --exact {_DIES}\n', encoding="utf-8")
+    script.chmod(0o700)
+    return str(script)
+
+
+@needs_engine
+def test_after_a_death_the_same_request_classifies_once_and_can_be_taken_back(harbor, binary: str) -> None:  # noqa: F811
+    """Catches a class that nobody can take back, one that is set twice, and a record of a write that never was."""
+    path, letter = harbor.paths["one"], harbor.paths["other_letter"]
+    values = itertools.cycle((["identity"], ["financial", "health"]))
+    for page, point in itertools.product((path, letter), (*BEFORE, *AFTER)):
+        arguments = {"path": page, "sensitivity": next(values), "reason": f"An invented reason before {point}"}
+        old, everything = _page(harbor, page), _everything(harbor)[0]
+        token, left = _dies(harbor, binary, point, arguments)
+        named = left.name.split(".")[0]
+        assert left.name == (f"{named}.json" if point == "published" else f"{named}.pending.json"), point
+        assert left.stat().st_mode & 0o777 == 0o600
+        if point in BEFORE:
+            assert _everything(harbor)[0] == everything, point
+            with pytest.raises(pointer_write.PointerWriteError, match="POINTER_RECORD_UNKNOWN"):
+                pointer_write.load_record(harbor.root, named)
+        with closing(_Asked(harbor)) as asked:
+            if point in BEFORE:
+                reply = asked(arguments)
+                assert reply.status == "saved", (point, reply)
+                named = json.loads(json.dumps(_leaf(harbor, token=None)))["pointer_write"]
+            else:
+                # The door answers the same request from the result that the commit left.
+                leaf = _leaf(harbor, token)
+                assert (leaf["pointer_write"], leaf["path"], leaf["changed"]) == (named, page, True)
+                again = asked(arguments)
+                assert (again.status, again.reply["changed"]) == ("answered", False), point
+            new = _page(harbor, page)
+            assert new != old
+            log = _page(harbor, str(harbor.paths["log"]))
+            assert log.count(f"An invented reason before {point} Field:") == (1 if page == path else 2), point
+            # The revert, by Python and by the engine in turn. The engine leaves a pending record to Python.
+            revert = {"path": page, "revert_record": named, "reason": "An invented second look"}
+            if point in ("committed", "boundary", "before", "pages"):
+                if point == "committed":
+                    refused = asked(revert)
+                    assert (refused.status, refused.reason) == ("refused", "args_unported")
+                back = _by_owner(harbor, **revert)["pointer_write"]
+            else:
+                pointer_write.load_record(harbor.root, named)
+                assert asked(revert).status == "saved", point
+                back = _leaf(harbor, token=None)["pointer_write"]
+            assert _page(harbor, page) == old, point
+            _by_owner(harbor, path=page, revert_record=back, reason="An invented third look")
+            assert _page(harbor, page) == new, point
+
+
+def _leaf(at: SimpleNamespace, token: str | None) -> dict[str, Any]:
+    """The answer that this save of the engine left in the store, or the newest one."""
+    with closing(sqlite3.connect(f"{at.store.as_uri()}?mode=ro", uri=True)) as store:
+        found = store.execute("SELECT CAST(value AS TEXT) FROM store_meta WHERE key GLOB ? ORDER BY key DESC LIMIT 1",
+                              [f"core.result.{token or '*'}"]).fetchone()
+    assert found, token
+    result = json.loads(found[0])
+    return result.get("terminal", result)["leaf_result"]

@@ -19,11 +19,11 @@ use crate::shown;
 use crate::store::Control;
 use crate::yaml::Y;
 
-pub(super) const FORMAT_VERSION: i64 = 1;
+const FORMAT_VERSION: i64 = 1;
 pub(super) const PACK_FILE: &str = "pack.yaml";
 const README: &str = "README.md";
 const MAX_TITLE: usize = 80;
-pub(super) const MAX_PARTS: usize = 64;
+const MAX_PARTS: usize = 64;
 const MAX_SKILL_PARTS: usize = 12;
 const MAX_SKILL_FRONTMATTER_BYTES: usize = 4 << 10;
 const MAX_VOCABULARY_TEXT_BYTES: usize = 128 << 10;
@@ -31,10 +31,10 @@ const MAX_VOCABULARY_TEXT_BYTES: usize = 128 << 10;
 // The keys and the kinds that pack format 1 fixes.
 const ROOT_KEYS: [&str; 7] = ["pack_format", "id", "version", "title", "description", "parts", "capabilities"];
 const PART_KEYS: [&str; 5] = ["id", "kind", "file", "path", "registry"];
-pub(super) const CAPABILITY_KEYS: [&str; 5] = ["id", "description", "optional", "used_by", "without_it"];
-pub(super) const COLLECTION: &str = "collection";
-pub(super) const SKILL: &str = "skill";
-pub(super) const VOCABULARY: &str = "vocabulary";
+const CAPABILITY_KEYS: [&str; 5] = ["id", "description", "optional", "used_by", "without_it"];
+const COLLECTION: &str = "collection";
+const SKILL: &str = "skill";
+const VOCABULARY: &str = "vocabulary";
 
 /// `state.packs.format` of the frame: what the format asks of the registries and of the vault's own names.
 #[derive(Debug, Deserialize)]
@@ -157,7 +157,7 @@ fn text<'a>(of: &'a Y, key: &str) -> Result<&'a str, Reason> {
 }
 
 /// `format.SEMVER.fullmatch`.
-pub(super) fn is_version(version: &str) -> bool {
+fn is_version(version: &str) -> bool {
     let words = |text: &str, word: &dyn Fn(&str) -> bool| text.split('.').all(word);
     let label = |word: &str| !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
     let number = |word: &str| {
@@ -204,7 +204,7 @@ fn part(raw: &Y, files: &BTreeMap<String, Vec<u8>>, rules: &Rules) -> Result<Par
 
 /// `format._managed_path`, for folders whose names each door of Python reads as they are written. Each reserved name but
 /// the first folders of `closed_heads` starts with a dot or an underscore, or has a dot in it.
-pub(super) fn managed_path(written: &str, rules: &Rules) -> Result<String, Reason> {
+fn managed_path(written: &str, rules: &Rules) -> Result<String, Reason> {
     let path = py_strip(written);
     for (at, name) in path.split('/').enumerate() {
         holds(read::plain_name(name) && !name.contains('.'))?;

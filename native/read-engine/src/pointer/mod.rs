@@ -8,17 +8,20 @@
 mod header;
 #[cfg(test)]
 mod proof;
+mod record;
 
 use std::collections::BTreeSet;
 use std::ops::Range;
 
 pub use self::header::spliced;
+pub use self::record::{Folder, Pending, Record};
 use self::header::{entry, Header};
 use crate::derive::value::V;
 use crate::edge::text::Body;
 use crate::note::require;
 use crate::protocol::Reason::{NotPorted, PageUnported};
 use crate::save::Refusal;
+use crate::sha256::hex_digest;
 
 /// The kind of a span that holds a field of the header (`FIELD_SPAN`).
 const FIELD: &str = "field";
@@ -37,7 +40,6 @@ pub struct Declared<'a> {
 /// One place where the page changes: where it stands before and after, in characters, and its text there. A field that
 /// is not there has the place -1 and no text.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))] // the record of a save keeps them, and no save writes one yet
 pub struct Span {
     pub kind: &'static str,
     pub key: String,
@@ -49,7 +51,6 @@ pub struct Span {
 
 /// A proven change to one page.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))] // as `Span`
 pub struct PointerWrite {
     pub path: String,
     pub reason: String,
@@ -76,6 +77,18 @@ impl PointerWrite {
     /// The page as the write leaves it.
     pub fn body(&self) -> Body {
         Body(self.after.clone().into_bytes())
+    }
+
+    /// What takes the write back, under the name `id`.
+    pub fn record(&self, id: &str) -> Record {
+        Record {
+            id: id.to_owned(),
+            page: self.path.clone(),
+            reason: self.reason.clone(),
+            before_sha256: hex_digest(self.before.as_bytes()),
+            after_sha256: hex_digest(self.after.as_bytes()),
+            spans: self.spans.clone(),
+        }
     }
 }
 

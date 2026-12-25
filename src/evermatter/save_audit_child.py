@@ -96,8 +96,8 @@ def _own_pages(conn: sqlite3.Connection, order: Order, saves: Iterable[Save]) ->
 
     A page at the revision of a core save is the core's, also when that save did not name it: it must not vouch for the core.
     """
-    pages = sorted({path for save in saves for path in save.wrote | save.replaced.keys()})
-    revisions = sorted({save.revision for save in saves if save.revision is not None and save.has_pages})
+    pages = sorted({path for save in saves for path in save.named | save.replaced.keys()})
+    revisions = sorted({save.revision for save in saves if save.revision is not None and not save.is_row})
     return [path for (path,) in conn.execute(
         "SELECT a.path FROM store_audit AS a JOIN store_pages AS p ON p.path = a.path AND p.revision = a.revision "
         "WHERE unixepoch(a.at) * 1000 BETWEEN ? AND ? AND a.path NOT IN (SELECT value FROM json_each(?)) "
@@ -139,9 +139,13 @@ def _text(
     """Whether each page of ``save`` holds what the save committed, which its audit rows and its reply both state."""
     audited = trail[revision] if revision in trail else dict(
         conn.execute("SELECT path, sha256 FROM store_audit WHERE revision = ?", (revision,)))
-    for path in sorted(save.wrote - audited.keys()):
+    for path in sorted(save.named - audited.keys()):
         yield {"page": path, "classes": [stored_rows.UNPROVED]}
+    came = {new: old for old, new in save.moved}
     for path, sha256 in sorted(audited.items()):
+        if path == save.beside or path in dict(save.moved):
+            yield _left(conn, save, revision, path, sha256)
+            continue
         said = save.said if path == save.path else ()
         classes = [stored_rows.UNPROVED] if any(each != sha256 for each in said) else []
         rows, columns = stored_rows.read(conn, STORE, {
@@ -150,7 +154,8 @@ def _text(
         })
         twin = Twin(columns, rows, dict.fromkeys(rows))
         entries = [twin.named(address, row) for address, row in rows.items() if address.table == "store_audit"]
-        if any((entry["operation"], entry["origin"]) != ("write", write.Origin.GOVERNED) for entry in entries):
+        right = ("move" if path in came else "write", write.Origin.GOVERNED, came.get(path))
+        if any((entry["operation"], entry["origin"], entry["from_path"]) != right for entry in entries):
             classes.append("store_audit.origin:value")
         page = Address(STORE, "store_pages", (path,))
         if twin.named(page, rows.get(page)).get("revision") == revision:
@@ -164,6 +169,23 @@ def _text(
         else:
             # The page is gone or shows another text, and no commit says that it did that.
             yield {"page": path, "classes": [*classes, stored_rows.UNPROVED]}
+
+
+def _left(conn: sqlite3.Connection, save: Save, revision: int, path: str, sha256: str) -> dict[str, Any]:
+    """Whether the path that a moved page left is free, and whether the file beside a page in the bin is recorded, or gone
+    with the page that came back."""
+    is_file = path == save.beside
+    comes = is_file and save.binned
+    trail = conn.execute("SELECT operation, origin FROM store_audit WHERE path = ? AND revision = ?", (path, revision)).fetchall()
+    right = ("delete" if is_file and not comes else "move", write.Origin.GOVERNED)
+    classes = ["store_audit.origin:value"] if any(entry != right for entry in trail) else []
+    if conn.execute("SELECT 1 FROM store_audit WHERE path = ? AND revision > ?", (path, revision)).fetchone():
+        return {"page": path, "classes": classes} if classes else {"page": path, "unchecked": "changed_since"}
+    held = [row for table in ("store_pages", "store_binaries")
+            for row in conn.execute(f"SELECT '{table}', revision, sha256 FROM {table} WHERE path = ?", (path,))]  # noqa: S608
+    if held != ([("store_binaries", revision, sha256)] if comes else []):
+        classes.append(stored_rows.UNPROVED)
+    return {"page": path, "classes": classes}
 
 
 # --- the rows ---------------------------------------------------------------------------------
@@ -394,8 +416,6 @@ def _save(
     """The lines on one save of the window: its text, or its row."""
     if save.is_row:
         yield _guarded({"rows": save.command, "token": save.token, "page": None}, lambda: {"classes": rows.save(save)})
-        return
-    if not save.has_pages and save.path is not None:
         return
     line = {"text": save.command, "token": save.token}
     if save.revision is None and save.command == NO_JOURNAL:

@@ -224,7 +224,8 @@ def saves(file: Path) -> list[Case]:
     """The cases of a private JSONL file, for a run on a copy of a real store.
 
     A line is `{"id": "<command>/<name>", "steps": [{"tool", "arguments", "expect", "external"}]}`, where an argument
-    `{"$reply": [<step>, "<field>", ...]}` stands for a field of an earlier reply.
+    `{"$reply": [<step>, "<field>", ...]}` stands for a field of an earlier reply, and `{"$entry": [<step>, "<name>"]}`
+    for the place of the newest page of this name in the list of the bin that this earlier step read.
     """
     cases = []
     for number, line in enumerate(file.read_text(encoding="utf-8").splitlines(), 1):
@@ -242,11 +243,21 @@ def saves(file: Path) -> list[Case]:
     return cases
 
 
+def entry(listed: Any, name: str, number: int = 0) -> str:
+    """Where the page of this name lies in the bin, as a list of the bin says. The list knows a page that the store alone
+    holds by its side file. ``number`` counts from the entry that came first."""
+    files = sorted({*listed["orphan_sidecars"], *(held["meta_path"] for held in listed["entries"])})
+    return [file for file in files if name in file][number].removesuffix(".meta.json")
+
+
 def _filled(value: Any, replies: Replies) -> Any:
     if isinstance(value, list):
         return [_filled(item, replies) for item in value]
     if not isinstance(value, dict):
         return value
+    if value.keys() == {"$entry"}:
+        step, name = value["$entry"]
+        return entry(replies[step], name, -1)
     if value.keys() == {"$reply"}:
         step, *path = value["$reply"]
         return reduce(getitem, path, replies[step])
@@ -869,15 +880,18 @@ from .cases_append import CASES as _APPENDED  # noqa: E402
 from .cases_append import FIRST as _FIRST_APPENDED  # noqa: E402
 from .cases_binding import CASES as _BINDING  # noqa: E402
 from .cases_changes import CASES as _CHANGES  # noqa: E402
+from .cases_classify import CASES as _CLASSIFIED  # noqa: E402
+from .cases_classify import LAST as _LAST_CLASSIFIED  # noqa: E402
 from .cases_create import CASES as _CREATES  # noqa: E402
 from .cases_entity import CASES as _ENTITIES  # noqa: E402
 from .cases_entity_links import CASES as _ENTITY_LINKS  # noqa: E402
 from .cases_fields import CASES as _FIELDS  # noqa: E402
 from .cases_fields import FIRST as _FIRST  # noqa: E402
+from .cases_lifecycle import CASES as _LIFECYCLE  # noqa: E402
 from .cases_links import CASES as _LINKED  # noqa: E402
+from .cases_move import CASES as _MOVES  # noqa: E402
 from .cases_named_pages import CASES as _NAMED_PAGES  # noqa: E402
 from .cases_note_fields import CASES as _NOTE_FIELDS  # noqa: E402
-from .cases_pack_export import CASES as _PACK_EXPORTS  # noqa: E402
 from .cases_revert import CASES as _REVERT  # noqa: E402
 from .cases_schema import CASES as _SCHEMA  # noqa: E402
 from .cases_sensitivity import CASES as _SENSITIVITY  # noqa: E402
@@ -887,6 +901,6 @@ from .cases_totals import CASES as _TOTALS  # noqa: E402
 from .cases_typed_notes import CASES as _TYPED_NOTES  # noqa: E402
 
 CASES = (_FIRST, _FIRST_APPENDED, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_LINKED, *_TOTALS, *_SUPERSEDE, *_NOTE_FIELDS, *_SMALL_EDITS,
-         *_TYPED_NOTES, *_ENTITY_LINKS, *_SENSITIVITY, *_REVERT, *_NAMED_PAGES, *_APPENDED, *_SCHEMA,
-         *_BINDING, *_ENTITIES, *_PACK_EXPORTS)
+         *_TYPED_NOTES, *_ENTITY_LINKS, *_SENSITIVITY, *_REVERT, *_NAMED_PAGES, *_MOVES, *_APPENDED, *_SCHEMA,
+         *_BINDING, *_ENTITIES, *_LIFECYCLE, *_CLASSIFIED, _LAST_CLASSIFIED)
 BY_ID = {case.id: case for case in CASES}

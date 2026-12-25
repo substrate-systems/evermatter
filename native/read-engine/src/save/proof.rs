@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 
 use super::bin::{Bin, SideFile, Way};
 use super::lease::{Grant, Leases};
-use super::plan::{Base, Plan, Write};
+use super::plan::{Base, PackRecord, Plan, Write};
 use super::token::Token;
 use super::txn::{self, Order, Point};
 use super::{Command, Refusal, Timings};
@@ -66,6 +66,8 @@ enum Written {
     Anchors { page: String, base: (i64, String), gains: Vec<(usize, String)> },
     Superseded { page: String, base: (i64, String), by: String, link: String, second: String },
     History(Kept),
+    /// The record of the pack `id`, in the folder that Python states.
+    Pack { folder: String, id: String, base: (i64, String), text: String },
     /// `lineage` is what the entry of the old path says besides it, and `links` names the page's links to itself, each at
     /// its byte.
     Moved {
@@ -152,6 +154,11 @@ struct Related {
 static POINT: OnceLock<String> = OnceLock::new();
 static ANSWERS: OnceLock<File> = OnceLock::new();
 
+/// Let the first save of this process that gets to `point` end the process there.
+pub fn die_at(point: String) {
+    POINT.set(point).expect("one point for a process");
+}
+
 /// Die here, or stop here, when the proof said so.
 pub fn reached(point: &'static str) {
     let Some(asked) = POINT.get() else { return };
@@ -216,7 +223,7 @@ fn relations(change: Related) -> RelationChange {
 fn beside(side: Beside) -> SideFile {
     let way = match side.way {
         On::Placed(temporary) => Way::Placed { temporary: page(temporary) },
-        On::Dropped(revision, sha256) => Way::Dropped { base: Base { revision, sha256 } },
+        On::Dropped(revision, sha256) => Way::Dropped { base: Base { revision, sha256 }, home: None },
     };
     let bin = Bin { folder: side.folder, suffix: side.suffix };
     SideFile { bin, page: page(side.page), text: side.text, claims: side.claims, way }
@@ -252,6 +259,9 @@ fn write(written: Written) -> Write {
         }
         Written::Superseded { page: path, base: read, by, link, second } => {
             Write::Superseded { page: page(path), base: base(read), by: page(by), link, second }
+        }
+        Written::Pack { folder, id, base: read, text } => {
+            Write::Pack(PackRecord::of(&folder, &id, base(read), text).expect("the record of this pack"))
         }
         Written::Moved { page: path, base: read, to, linked_from, links, lineage, side } => {
             let links = links.into_iter().map(|(at, name)| SelfLink { at, name }).collect();

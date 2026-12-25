@@ -56,7 +56,7 @@ def grant(client, store, tmp_path):  # noqa: F811
         frame = {
             "store": store[1](), "fencing_token": 1, "follows": True, "coordinated": False,
             "expires_ns": boot_ns() + 60_000_000_000, "sqlite_version": "3.51.3",
-            "boundary": boundary, "journal": tmp_path / "journal",
+            "boundary": boundary, "journal": tmp_path / "journal", "pointer_writes": tmp_path / "pointer-writes",
         }
         return client.grant(**{**frame, **changes})
 

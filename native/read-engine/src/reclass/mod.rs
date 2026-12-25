@@ -5,7 +5,7 @@
 //! (`read_engine_reclass_state.reclass_frame_state`): the registries as Python resolves them, never a verdict. The
 //! correction itself is Python's, and so is each error, for its words are Python's.
 
-mod inbound;
+pub(crate) mod inbound;
 mod report;
 mod taxonomy;
 

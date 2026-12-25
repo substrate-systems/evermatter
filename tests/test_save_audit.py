@@ -7,9 +7,11 @@ that the core leaves with them. The audit runs whole, with its copy of the store
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import json
+import shutil
 import sqlite3
 import threading
 import time
@@ -33,16 +35,20 @@ from evermatter import (
     save_audit_saves,
     save_protocol,
     save_settle,
+    save_state_lifecycle,
 )
 from evermatter.collection_store import connection, schema, typed_storage
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.init import init_vault
 from evermatter.kbdir import Layout
 from evermatter.vault_store import (
+    availability,
+    binaries,
     canonicity,
     default_migration,
     derivation,
     projector,
+    read,
     rederive,
     sensitivity_lineage,
     write,
@@ -98,20 +104,51 @@ def row_save(root: Path, writer, command: str, key: str, title: str, **values: o
 
 def leave(root: Path, writer, command: str, leaf: dict[str, object]) -> str:  # noqa: F811
     """Leave what the core leaves with a save of ``command`` whose result is ``leaf``."""
-    return keep(root, writer, command, {
-        "terminal": {"paths": leaf["affected_paths"], "leaf_result": leaf},
-        "intents": [{"wrote": [], "created": []}, {"row_saved": MOORINGS}], "revision": 1})
-
-
-def keep(root: Path, writer, command: str, reply: dict[str, object]) -> str:  # noqa: F811
-    """Leave ``reply`` as the core's result of a save of ``command`` that replaced no page."""
     token = save_protocol.new_token()
+    reply = {"terminal": {"paths": leaf["affected_paths"], "leaf_result": leaf},
+             "intents": [{"wrote": [], "created": []}, {"row_saved": MOORINGS}], "revision": 1}
     with writer.handle.transaction() as tx:
         tx.execute("INSERT INTO store_meta(key, value) VALUES (?, ?), (?, ?)", (
             save_settle.OUTCOME + token, save_settle.SAVED, save_settle.RESULT + token, json.dumps(reply)))
     folder = connection.store_path(root).with_name(save_audit.JOURNAL_DIRNAME)
     folder.mkdir(mode=0o700, exist_ok=True)
     (folder / f"{token}.jsonl").write_text(json.dumps({"token": token, "command": command, "args": {}}) + "\n", encoding="utf-8")
+    return token
+
+
+#: Where the page of the alpha log goes in the bin.
+BINNED = "Knowledge Base/_trash/2026-03-10/101112-Notes__Alpha.md"
+
+
+def moved_save(root: Path, writer, old: str, new: str) -> str:  # noqa: F811
+    """Move the page from ``old`` to ``new``, one of which is in the bin, and leave what the core leaves with it: its
+    outcome and its reply. The file beside the page in the bin comes with a delete and goes with a recovery."""
+    goes = "/_trash/" in new
+    beside = f"{new if goes else old}.meta.json"
+    side = json.dumps({"original_path": old if goes else new}).encode()
+    before = rows(root, "SELECT path, revision, sha256, CAST(body AS TEXT) FROM store_pages WHERE path = ?", old)
+    placements = (binaries.Placement(beside, side),) if goes else ()
+    with read.snapshot(root) as view:
+        planned = binaries.plan(view, (), placements)
+    with binaries.relocated(root, planned, writer) as placed:
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "manage_memory_file", moves=(write.PageMove(old, new),), binary_moves=placed.binary_moves,
+            binary_deletes=() if goes else (write.BinaryDelete(beside),)))
+    derivation.drain(root, writer)
+    exported(writer, new)
+    (revision,), = rows(root, "SELECT max(revision) FROM store_audit WHERE path = ?", new)
+    reply = {"terminal": {"path": old if goes else new, "leaf_result": {}}, "revision": revision, "intents": [
+        {"wrote": [] if goes else [new], "created": [], "moved": [[old, new]]},
+        {"binned": old, "beside": beside} if goes else {"unbinned": new, "beside": beside}]}
+    token = save_protocol.new_token()
+    with writer.handle.transaction() as tx:
+        tx.execute("INSERT INTO store_meta(key, value) VALUES (?, ?), (?, ?)", (
+            save_settle.OUTCOME + token, save_settle.SAVED, save_settle.RESULT + token, json.dumps(reply)))
+    folder = connection.store_path(root).with_name(save_audit.JOURNAL_DIRNAME)
+    folder.mkdir(mode=0o700, exist_ok=True)
+    images = [dict(zip(("path", "revision", "sha256", "body"), row, strict=True)) for row in before]
+    lines = [{"token": token, "command": "manage_memory_file", "args": {}}, *images]
+    (folder / f"{token}.jsonl").write_text("".join(f"{json.dumps(line)}\n" for line in lines), encoding="utf-8")
     return token
 
 
@@ -195,6 +232,34 @@ def test_an_audit_names_the_command_of_each_fault_and_changes_nothing(stored, wr
     assert made["python"]["rows"] == sound["python"]["rows"]
     assert held(stored) == before
     assert not list(connection.store_path(stored).with_name(save_audit.STORE_DIRNAME).glob("scratch-*"))
+
+
+def test_a_classified_page_is_judged_on_its_day_and_later_without_its_journal(stored, writer, monkeypatch):  # noqa: F811
+    """Catches an alarm over a right classification of a source, which has no history entry, and a captured source whose
+    bytes the core spoiled and nobody reports."""
+    def lined(title: str, classes: str) -> bytes:
+        return body(title, "The keeper logs the tide in [[Beta]].").replace(b"---\n#", f"sensitivity: [{classes}]\n---\n#".encode())
+
+    letter = "Knowledge Base/Sources/Letter from the keeper.md"
+    for path, title in ((letter, "Letter from the keeper"), (GAMMA, "Gamma log")):
+        commit(writer, "a capture", path, lined(title, ""))
+        core_save(stored, writer, "manage_memory_file", path, lined(title, "identity"))
+    # Each page that rests on the source got its class in the same save.
+    core_save(stored, writer, "manage_memory_file", letter, lined("Letter from the keeper", "identity, location"))
+    derivation.drain(stored, writer)
+    monkeypatch.setattr(save_audit, "time", SimpleNamespace(monotonic=time.monotonic, time=lambda: time.time() + 60.05))
+    day = save_audit.audit_now(stored, stop=threading.Event())
+    later = {"changed_since": 1}
+    assert day["commands"] == {"manage_memory_file": {"text": figures(3), "rows": figures(2, unchecked=later)}}, day
+    assert (day["state"], day["saves_unread"]) == (save_audit.EQUAL, {})
+    shutil.rmtree(connection.store_path(stored).with_name(save_audit.JOURNAL_DIRNAME))
+    time.sleep(1.1)  # the next audit begins where this one ended
+    night = save_audit.audit_now(stored, stop=threading.Event())
+    assert (night["state"], night["commands"]) == (save_audit.NO_SAVES, {}), night
+    assert (night["kept"]["checked"], night["kept"]["different"]) == (3, 0), night
+    spoil(writer, ("UPDATE store_pages SET body = CAST(replace(CAST(body AS TEXT), 'tide', 'wind') AS BLOB) WHERE path = ?", (letter,)))
+    time.sleep(1.1)
+    assert save_audit.audit_now(stored, stop=threading.Event())["kept"]["classes"] == {"store_pages.body:value": 1}
 
 
 @pytest.mark.parametrize("is_settled", [True, False], ids=["settled", "still owed"])
@@ -323,6 +388,85 @@ def test_a_save_that_the_trail_lays_to_somebody_else_is_found(stored, writer, mo
         save_audit.DIFFERENT, {"store_audit.origin:value": 1})
 
 
+def core_move(root: Path, writer, old: str, new: str, *also: str, said: tuple[str, ...] | None = None) -> str:  # noqa: F811
+    """Move a page as the core does, with new text for the pages ``also``, and leave its result, which names ``said``."""
+    token = save_protocol.new_token()
+    before = [dict(zip(("path", "revision", "sha256", "body"), row, strict=True)) for path in (old, *also) for row in rows(
+        root, "SELECT path, revision, sha256, CAST(body AS TEXT) FROM store_pages WHERE path = ?", path)]
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "governed write: manage_memory_file", moves=(write.PageMove(old, new),),
+        puts=tuple(write.PagePut(path, body(Path(path).stem, f"See [[{new[:-3]}]].")) for path in also)))
+    for path in (*also, new):
+        exported(writer, path)
+    (revision,), = rows(root, "SELECT max(revision) FROM store_audit WHERE path = ?", new)
+    reply = {"terminal": {"paths": [old, new], "leaf_result": {"old_path": old, "new_path": new}, "mutated": True},
+             "intents": [{"wrote": [*(also if said is None else said), new], "created": []}, {"moved": [[old, new]]}],
+             "revision": revision}
+    with writer.handle.transaction() as tx:
+        tx.execute("INSERT INTO store_meta(key, value) VALUES (?, ?), (?, ?)", (
+            save_settle.OUTCOME + token, save_settle.SAVED, save_settle.RESULT + token, json.dumps(reply)))
+    folder = connection.store_path(root).with_name(save_audit.JOURNAL_DIRNAME)
+    folder.mkdir(mode=0o700, exist_ok=True)
+    lines = [{"token": token, "command": "manage_memory_file", "args": {}}, *before]
+    (folder / f"{token}.jsonl").write_text("".join(f"{json.dumps(line)}\n" for line in lines), encoding="utf-8")
+    return token
+
+
+def _found(made: dict) -> dict[str, dict[str, int]]:
+    """The classes of the faults, for the day of the save and for every later day."""
+    return {name: seen["classes"] for name, seen in (*made["commands"]["manage_memory_file"].items(), ("kept", made["kept"]))}
+
+
+@pytest.mark.parametrize("is_later", [False, True], ids=["on the day", "once the journal is gone"])
+def test_a_right_move_is_judged_and_is_no_alarm(stored, writer, is_later):  # noqa: F811
+    """Catches an audit that calls each move of the core unproved, so that nobody reads its alarms any more."""
+    for path in (GAMMA, DELTA):
+        commit(writer, "create_note", path, body(Path(path).stem, "The tide table."))
+    token = core_move(stored, writer, GAMMA, SIGMA, DELTA)
+    derivation.drain(stored, writer)
+    if is_later:
+        connection.store_path(stored).with_name(save_audit.JOURNAL_DIRNAME).joinpath(f"{token}.jsonl").unlink()
+        now = int(time.time() * 1000) + 60_000
+        made = save_audit.run(stored, now, now + 1000, (0, None), stop=threading.Event())
+        assert (made["state"], made["kept"]["checked"], made["kept"]["different"]) == (save_audit.NO_SAVES, 3, 0)
+        return
+    made = audited(stored)
+    text = made["commands"]["manage_memory_file"]["text"]
+    assert (made["state"], text["checked"], text["classes"]) == (save_audit.EQUAL, 3, {}), made
+
+
+def test_a_move_that_wrote_a_page_which_it_does_not_name_is_found(stored, writer):  # noqa: F811
+    for path in (GAMMA, DELTA):
+        commit(writer, "create_note", path, body(Path(path).stem, "The tide table."))
+    core_move(stored, writer, GAMMA, SIGMA, DELTA, said=())
+    derivation.drain(stored, writer)
+    made = audited(stored)
+    assert made["state"] == save_audit.DIFFERENT
+    assert _found(made)["text"] == {"unnamed": 1}
+
+
+def test_a_move_that_names_a_page_which_it_did_not_write_is_found(stored, writer):  # noqa: F811
+    for path in (GAMMA, DELTA):
+        commit(writer, "create_note", path, body(Path(path).stem, "The tide table."))
+    core_move(stored, writer, GAMMA, SIGMA, said=(DELTA,))
+    derivation.drain(stored, writer)
+    made = audited(stored)
+    assert made["state"] == save_audit.DIFFERENT
+    assert _found(made)["text"] == {"unproved": 1} and _found(made)["kept"] == {"store_audit:missing": 1}
+
+
+def test_a_page_that_a_move_left_at_both_paths_is_found(stored, writer):  # noqa: F811
+    commit(writer, "create_note", GAMMA, body("Gamma log", "The tide table."))
+    core_move(stored, writer, GAMMA, SIGMA)
+    derivation.drain(stored, writer)
+    columns = [name for name, in rows(stored, "SELECT name FROM pragma_table_info('store_pages')") if name != "path"]
+    spoil(writer, (f"INSERT INTO store_pages(path, {', '.join(columns)}) SELECT ?, {', '.join(columns)} "  # noqa: S608
+                   "FROM store_pages WHERE path = ?", (GAMMA, SIGMA)))
+    made = audited(stored)
+    assert made["state"] == save_audit.DIFFERENT
+    assert _found(made)["text"] == {"unproved": 1} and _found(made)["kept"] == {"store_pages:extra": 1}
+
+
 @pytest.mark.parametrize("later_ns", [5_000_000, -5_000_000], ids=["a new file", "the file of the same bytes"])
 def test_the_time_of_a_page_is_counted_and_blamed_on_no_writer(stored, writer, later_ns):  # noqa: F811
     """Catches an audit that calls the core's pages different in a value that differs in a store which Python alone saved.
@@ -410,21 +554,6 @@ def test_a_row_taken_back_is_judged(stored, writer):  # noqa: F811
     assert judged() == figures(1, item_dates=1)
 
 
-def test_an_exported_pack_is_no_page_and_no_row_to_judge(stored, writer):  # noqa: F811
-    """Catches an audit that calls each export unproved, or that lays another commit's page to it: the zip stands beside
-    the store, and its result states the revision that the store had."""
-    commit(writer, "edit_note", ALPHA, body("Alpha", "The keeper logs the tide."))
-    exported(writer, ALPHA)
-    (revision,), = rows(stored, "SELECT max(revision) FROM store_audit")
-    path = "Knowledge Base/_Packs/exports/tide-tables-1.0.0.zip"
-    keep(stored, writer, "manage_packs", {
-        "terminal": {"path": path, "leaf_result": {"operation": "manage_packs", "status": "written", "path": path}},
-        "intents": [{"wrote": [], "created": []}], "revision": revision})
-    made = audited(stored)
-    assert (made["state"], made["saves"], made["commands"]) == (save_audit.NO_SAVES, {"manage_packs": 1}, {})
-    assert (made["kept"]["checked"], made["kept"]["different"], made["examples"]) == (0, 0, [])
-
-
 def test_a_vault_without_a_knowledge_folder_is_judged_by_its_own_layout(vault_root, monkeypatch):  # noqa: F811
     """Catches an audit whose process takes every vault for a nested one, and so finds each page of this one different."""
     init_vault(vault_root, vault_layout=Layout.ROOT)
@@ -459,6 +588,56 @@ def test_an_audit_that_must_end_says_why_and_counts_what_it_did_not_reach(stored
     assert made["state"] == save_audit.INCOMPLETE
     assert made["commands"]["edit_note"]["rows"] == {
         "checked": 1, "different": 0, "classes": {}, "unchecked": {"stopped_memory": 2}, "unjudged": {}}
+
+
+@pytest.mark.parametrize(("comes_back", "spoiled", "found"), [
+    (False, ("UPDATE store_pages SET body = CAST('Other' AS BLOB) WHERE path = ?", BINNED), "unproved"),
+    (False, ("DELETE FROM store_pages WHERE path = ?", BINNED), "unproved"),
+    (False, ("DELETE FROM store_binaries WHERE path = ?", f"{BINNED}.meta.json"), "unproved"),
+    (False, ("UPDATE store_meta SET value = replace(value, ?, 'Knowledge Base/Notes/Other.md') WHERE key LIKE 'core.result.%'", ALPHA),
+     "store_audit.origin:value"),
+    (True, ("UPDATE store_pages SET body = CAST('Other' AS BLOB) WHERE path = ?", ALPHA), "unproved"),
+    (True, ("INSERT INTO store_binaries(path, sha256, size, revision) SELECT ?, sha256, size, revision FROM store_pages LIMIT 1",
+            f"{BINNED}.meta.json"), "unproved"),
+], ids=["binned_text", "binned_page_gone", "side_file_gone", "from_elsewhere", "back_text", "side_file_stays"])
+def test_a_page_that_went_to_the_bin_or_came_back_is_judged_at_both_paths(stored, writer, comes_back, spoiled, found):  # noqa: F811
+    """Catches an audit that calls a right delete unproved or unnamed, and one that does not see that a page which left
+    its place is missing in the bin, or that somebody else's bytes came back."""
+    moved_save(stored, writer, ALPHA, BINNED)
+    if comes_back:
+        moved_save(stored, writer, BINNED, ALPHA)
+    sound = audited(stored)
+    print(json.dumps(sound, indent=1))
+    assert (sound["state"], sound["saves_unread"]) == (save_audit.EQUAL, {})
+    checks = sound["commands"]["manage_memory_file"]
+    assert (checks["text"]["different"], checks["rows"]["different"]) == (0, 0)
+    assert checks["text"]["checked"] >= 3 and checks["rows"]["checked"]
+    spoil(writer, (spoiled[0], (spoiled[1],)))
+    made = audited(stored)
+    print(json.dumps(made, indent=1))
+    assert made["state"] == save_audit.DIFFERENT
+    assert found in made["commands"]["manage_memory_file"]["text"]["classes"]
+
+
+@pytest.mark.parametrize("is_refused", [True, False])
+def test_the_side_file_of_a_save_has_its_name_only_when_the_save_stands(stored, writer, monkeypatch, is_refused):  # noqa: F811
+    """Catches a file that stays in the bin though its page never went there, and one that keeps its temporary name."""
+    monkeypatch.setattr(availability, "page_writer", lambda _root: writer)
+    placement = binaries.Placement(f"{BINNED}.meta.json", json.dumps({"original_path": ALPHA}).encode())
+
+    def files() -> list[str]:
+        return [path.relative_to(stored).as_posix() for path in stored.rglob("_trash/**/*") if path.is_file()]
+
+    with contextlib.suppress(LookupError), save_state_lifecycle.place_side_file(stored, placement) as waiting:
+        assert files() == [waiting.temporary]
+        assert (stored / waiting.temporary).read_bytes() == placement.data
+        if is_refused:
+            raise LookupError
+        move = write.BinaryMove(waiting.temporary, placement.dst, hashlib.sha256(placement.data).hexdigest(), len(placement.data))
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "manage_memory_file", moves=(write.PageMove(ALPHA, BINNED),), binary_moves=(move,)))
+    assert files() == ([] if is_refused else [placement.dst])
+    assert waiting.left == []
 
 
 def _kept(root: Path, at: float, *, stopped: str | None = None, classes: dict[str, int] | None = None) -> dict:

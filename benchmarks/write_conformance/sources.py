@@ -30,6 +30,8 @@ STEP = timedelta(seconds=1)
 _PRODUCT = "evermatter"
 #: The module that commits as another writer, and what a site says of a draw below it.
 _BETWEEN, ANOTHER = f"{__package__}.between", "another writer"
+#: The function that names the temporary of a file which a save places. Python's leaf calls it, and for the core the route.
+_PLACES = "vault_store.binaries.relocated"
 
 
 class Mint(NamedTuple):
@@ -43,7 +45,8 @@ class Mint(NamedTuple):
 def _site(frame: FrameType | None) -> str:
     """The product functions on the stack, innermost first; empty when the product is not on it.
 
-    Each twin calls the other writer (`between`) from elsewhere, so a draw of that writer names no function above it.
+    Each twin calls the other writer (`between`) from elsewhere, so a draw of that writer names no function above it. The
+    same holds for the function that places a file (`_PLACES`).
     """
     names = []
     while frame is not None:
@@ -53,6 +56,8 @@ def _site(frame: FrameType | None) -> str:
             break
         if module == _PRODUCT or module.startswith(f"{_PRODUCT}."):
             names.append(f"{module.removeprefix(f'{_PRODUCT}.')}.{frame.f_code.co_qualname}")
+            if names[-1] == _PLACES:
+                break
         frame = frame.f_back
     return "<".join(names)
 

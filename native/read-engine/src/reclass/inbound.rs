@@ -21,11 +21,11 @@ use crate::sha256;
 use crate::shown;
 
 /// The shortest needle that a trigram index can match.
-const TRIGRAM: usize = 3;
+pub(crate) const TRIGRAM: usize = 3;
 /// The file that a capture writes anew, also in a folder of captured pages.
 const INDEX: &str = "index.md";
 /// The characters that open a token, where an address on the web may start.
-const OPENERS: [char; 7] = [' ', '\t', '\n', '(', '<', '[', '"'];
+pub(crate) const OPENERS: [char; 7] = [' ', '\t', '\n', '(', '<', '[', '"'];
 
 /// What a move needs beside the store.
 #[derive(Deserialize)]
@@ -350,7 +350,7 @@ fn mentions(text: &str, paths: [&str; 2]) -> Result<bool, Reason> {
 }
 
 /// Where the body starts in a text of plain lines (`vault._FM_PATTERN`): behind a header that ends, else at the front.
-fn body_start(text: &str) -> usize {
+pub(crate) fn body_start(text: &str) -> usize {
     const OPEN: &str = "---\n";
     let Some(rest) = text.strip_prefix(OPEN) else { return 0 };
     let ends = |at: usize| rest[at..].is_empty() || rest[at..].starts_with('\n');
@@ -362,7 +362,7 @@ fn body_start(text: &str) -> usize {
 }
 
 /// Whether the start of a token is an address with a host (`urlsplit`). A host in brackets or of other letters refuses.
-fn is_address(token: &str) -> Result<bool, Reason> {
+pub(crate) fn is_address(token: &str) -> Result<bool, Reason> {
     let Some((scheme, rest)) = token.split_once(':') else { return Ok(false) };
     let is_scheme = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
         && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));

@@ -24,7 +24,7 @@ const MAX_NESTED: usize = 8;
 pub const MAX_FACTS: usize = 16;
 pub const MAX_ITEMS: usize = 32;
 const MAX_STRING_BYTES: usize = 256;
-const MAX_ANSWER_BYTES: usize = 120 * 1024;
+pub(crate) const MAX_ANSWER_BYTES: usize = 120 * 1024;
 /// The derivations that the save's own commit holds (`Plan::derived`), and how an answer says that they are done.
 const DERIVED: [&str; 3] = ["memory_refs", "lexstore", "epistemic_graph"];
 const DONE: &str = "store_derivation";
@@ -79,6 +79,14 @@ pub fn object(entries: Vec<(&str, J)>) -> J {
 
 pub fn texts(items: &[String]) -> J {
     J::Arr(items.iter().map(J::str).collect())
+}
+
+/// What an answer says of the derivations that the save's own commit holds.
+pub fn derived() -> J {
+    let derived = DERIVED.map(|component| {
+        J::obj([("component", J::str(component)), ("outcome", J::str("completed")), ("code", J::str(DONE))])
+    });
+    J::Arr(derived.into())
 }
 
 pub fn none() -> J {
@@ -312,9 +320,6 @@ fn span(unit: &Unit, body: &str) -> Result<J, Refusal> {
 impl Saved<'_> {
     pub fn semantic(&self, route: &Route) -> Result<J, Refusal> {
         let written = texts(&self.written);
-        let derived = DERIVED.map(|component| {
-            J::obj([("component", J::str(component)), ("outcome", J::str("completed")), ("code", J::str(DONE))])
-        });
         let mut semantic = vec![
             ("applicability", J::str(if self.standing.is_some() { "full" } else { "structural" })),
             ("operation", J::str(self.operation)),
@@ -331,7 +336,7 @@ impl Saved<'_> {
                 ("requested_paths", written.clone()),
                 ("eligible_paths", written),
                 ("paths_truncated", J::Bool(false)),
-                ("components", J::Arr(derived.into())),
+                ("components", derived()),
                 ("reconcile_required", J::Bool(false)),
                 ("reconcile_guidance", J::Null),
             ])),
@@ -345,7 +350,7 @@ impl Saved<'_> {
     }
 
     /// `semantic_writes._bounded_semantic_feedback` of a contract whose findings are all warnings.
-    fn contract(&self) -> Result<J, Refusal> {
+    pub(crate) fn contract(&self) -> Result<J, Refusal> {
         let mut cut = Cut::default();
         let standing = self.standing.map(|(standing, _)| standing);
         let rules = self.note.rules;

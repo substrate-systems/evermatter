@@ -35,8 +35,9 @@ use crate::save::terminal::dashed;
 use crate::save::{Given, Refusal};
 use crate::sha256::hex_digest;
 
-/// `creation_draft._TOKEN_VERSION`, and the version of the receipt.
+/// `semantic_writes._TOKEN_VERSION`.
 const TOKEN_VERSION: i64 = 3;
+/// The version of the receipt.
 const RECEIPT_VERSION: i64 = 2;
 /// The endings of the page beside an original file, of which a source may be either.
 const COMPANIONS: [&str; 2] = ["-notes.md", ".md.md"];

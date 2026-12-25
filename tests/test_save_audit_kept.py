@@ -20,6 +20,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_save_audit import (
     ALPHA,
     BETA,
+    BINNED,
     DELTA,
     GAMMA,
     MOORINGS,
@@ -31,6 +32,7 @@ from test_save_audit import (
     commit,
     core_save,
     held,
+    moved_save,
     row_save,
     spoil,
 )
@@ -462,3 +464,28 @@ def test_the_last_whole_audit_is_kept_however_many_fail_after_it():
     failed = [{"at": 2.0 + number, "is_whole": False} for number in range(save_audit.KEPT_AUDITS)]
     kept = save_audit._kept_audits([whole, *failed[:-1]], whole, failed[-1])
     assert len(kept) == save_audit.KEPT_AUDITS and kept[0] is whole and kept[-1] is failed[-1]
+
+
+# --- a page in the bin --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("comes_back", "statement", "path", "found"), [
+    (False, "DELETE FROM store_pages WHERE path = ?", BINNED, "store_pages:missing"),
+    (False, "DELETE FROM store_binaries WHERE path = ?", f"{BINNED}.meta.json", "store_binaries:missing"),
+    (True, "DELETE FROM store_pages WHERE path = ?", ALPHA, "store_pages:missing"),
+], ids=["binned_page", "side_file", "page_back"])
+def test_a_page_in_the_bin_is_judged_on_the_days_after_its_journal_has_gone(
+    stored, writer, clock, comes_back, statement, path, found,  # noqa: F811
+):
+    """Catches an audit that finds fault with each right delete from its second day on, and one that forgets the page."""
+    moved_save(stored, writer, ALPHA, BINNED)
+    if comes_back:
+        moved_save(stored, writer, BINNED, ALPHA)
+    assert night(stored)["state"] == save_audit.EQUAL
+    shutil.rmtree(journals(stored))
+    clock.ahead += DAY
+    later = night(stored)
+    assert later["kept"]["checked"] >= 3 and not later["kept"]["different"]
+    spoil(writer, (statement, (path,)))
+    clock.ahead += DAY
+    assert found in night(stored)["kept"]["classes"]

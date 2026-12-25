@@ -9312,13 +9312,14 @@ class LeaseManager:
         # (non-`.md` targets, Evidence appends, `kind="dir"`) acquire the
         # mutation boundary in the leaf itself (`create_file.py`,
         # `append_to_file.py`, `create_directory.py`).
-        # `move`/`delete`/`recover`/`list`/`trash-list` still rely entirely on
-        # this outer boundary (`commit_move`/`commit_recovery` are out of
-        # scope for this change), so only the file-write operations narrow —
-        # never the whole command.
+        # `delete` and `recover` take it in the leaf around their whole work
+        # (`commands._bin_boundary`), so the native save core meets it free.
+        # `move` narrows by a term of its own (`narrow_move`). `list` and
+        # `trash-list` still rely entirely on this outer boundary, so the
+        # command never narrows as a whole.
         narrow_tier2_file_commit = (
             command.name == "manage_memory_file"
-            and kwargs.get("operation", "list") in {"create", "append"}
+            and kwargs.get("operation", "list") in {"create", "append", "delete", "recover"}
             and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
         )
         # `capture_source` carries two lanes under one name. Its file lane
@@ -9353,11 +9354,16 @@ class LeaseManager:
             and kwargs.get("operation") == "create-entity"
             and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
         )
-        # The export of a pack (`domain_packs.operations._export_boundary`): the same, from the check of the caller to the
-        # zip's name. Every other pack action still relies on this outer boundary.
-        narrow_pack_export = (
-            command.name == "manage_packs"
-            and kwargs.get("action") == "export"
+        # A move (`commands._move_boundary`): the same, from the check of its two ends to its commit.
+        narrow_move = (
+            command.name == "manage_memory_file"
+            and kwargs.get("operation") == "move"
+            and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
+        )
+        # The classification of a page (`commands._classify_boundary`): the same, around the check of the page and the save.
+        narrow_classify = (
+            command.name == "manage_memory_file"
+            and kwargs.get("operation") == "classify"
             and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
         )
         # `maintain_memory(mode="tag-variants")` plans over the tag catalogue
@@ -9414,7 +9420,8 @@ class LeaseManager:
             or narrow_relation_registry_commit
             or narrow_registry_save
             or narrow_new_entity
-            or narrow_pack_export
+            or narrow_move
+            or narrow_classify
             or narrow_tag_variant_commit
             or narrow_maintenance_job_cancel
             or narrow_maintenance_job

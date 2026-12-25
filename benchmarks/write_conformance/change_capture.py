@@ -20,8 +20,9 @@ import os
 import shutil
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
@@ -30,10 +31,12 @@ from read_conformance.intents import Signature
 from evermatter.stored_rows import (
     REPORT,
     STORE,
+    SURROGATES,
     Address,
     Keys,
     Row,
     Rows,
+    key_columns,
     moves_by_itself,
     reader,
     reports,
@@ -161,6 +164,8 @@ class Captured:
             touched = self._watch.keys()
             for table, keys in self._keys_noted(now).items():
                 touched[table] = touched.get(table, frozenset()) | keys
+            for table, keys in _renamed(held, now, touched).items():
+                touched[table] = touched.get(table, frozenset()) | keys
             wanted: dict[str, Keys] = {**touched, **dict.fromkeys(whole - {change_journal()})}
             before = self._camera.read(held, STORE, wanted) | self._camera.journal()
             after = self._camera.read(now, STORE, {**wanted, change_journal(): None})
@@ -228,6 +233,35 @@ class Recorded:
         named = {address: (1,) for address in self._rows if address.table == change_journal()}
         rows = {address: row for address, row in {**self._opening, **self._rows, **named}.items() if row is not None}
         return [address for address in changed(rows, self._images.shoot()) if not moves_by_itself(address)]
+
+
+def _renamed(held: sqlite3.Connection, now: sqlite3.Connection, touched: Mapping[str, Collection[Row]]) -> dict[str, set[Row]]:
+    """The keys of the rows that refer to a row whose name the step changed, by table.
+
+    An address names such a row by that name (`stored_rows.SURROGATES`). So it moves although no statement touched the row, as
+    each name of a page does when the page goes to another place.
+    """
+    found: dict[str, set[Row]] = {}
+    kinds = tables(now)
+    for surrogate in SURROGATES:
+        if surrogate.table not in touched or surrogate.table not in tables(held):
+            continue
+        by = " AND ".join(f'"{name}" IS ?' for name in key_columns(now, surrogate.table)[1])
+        named = f'SELECT "{surrogate.column}", {", ".join(surrogate.natural)} FROM "{surrogate.table}" WHERE {by}'
+        rows = [(held.execute(named, key).fetchone(), now.execute(named, key).fetchone()) for key in touched[surrogate.table]]
+        moved = json.dumps([old[0] for old, new in rows if old and new and old != new])
+        if moved == "[]":
+            continue
+        for table in (name for name, kind in kinds.items() if kind == "table"):
+            columns, declared = key_columns(now, table)
+            key = ", ".join(f'"{name}"' for name in declared) or "rowid"
+            for column in columns:
+                if any(fnmatchcase(f"{table}.{column}", pattern) for pattern in surrogate.referrers):
+                    query = f'SELECT {key} FROM "{table}" WHERE "{column}" IN (SELECT value FROM json_each(?))'
+                    for conn in (held, now):
+                        if table in tables(conn):
+                            found.setdefault(table, set()).update(conn.execute(query, (moved,)))
+    return found
 
 
 def _definitions(conn: sqlite3.Connection) -> dict[str, str]:

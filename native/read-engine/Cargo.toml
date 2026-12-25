@@ -15,8 +15,8 @@ path = "src/main.rs"
 # The agenda draws its rows by a BLAKE2b-64 digest, and `name_mention_fts` stores the BLAKE2s-128 digest of a long word.
 blake2 = "=0.11.0"
 libc = "=0.2.192"
-# A kept pack is a deflated zip. Pure Rust without unsafe code or a build script, MIT OR Zlib OR Apache-2.0, and an export writes one. It brings adler2 (0BSD OR MIT OR Apache-2.0) alone.
-miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
+# A kept pack is a deflated zip. Pure Rust without unsafe code or a build script, MIT OR Zlib OR Apache-2.0, no feature on; it brings adler2 (0BSD OR MIT OR Apache-2.0) alone.
+miniz_oxide = { version = "=0.9.1", default-features = false }
 # The query encoder runs on the ONNX Runtime library that the worker's own wheel installed, loaded by path, so both
 # encode with the same kernels and the engine ships none.
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "api-17"] }

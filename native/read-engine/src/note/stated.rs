@@ -94,7 +94,7 @@ impl Row {
     }
 
     /// The relation that the shipped vocabulary makes of it. A vault's own words and a retired one give the call back.
-    fn meaning<'i>(&self, inputs: &'i Inputs, rules: &Rules) -> Result<&'i Meaning, Refusal> {
+    pub fn meaning<'i>(&self, inputs: &'i Inputs, rules: &Rules) -> Result<&'i Meaning, Refusal> {
         let label = normalized(&self.label);
         require(!rules.own_relations.contains(&label), PageUnported)?;
         let second = (self.origin == MARKDOWN_RELATION).then_some(SEMANTIC_RELATION);

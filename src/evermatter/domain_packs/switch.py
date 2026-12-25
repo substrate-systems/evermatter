@@ -74,12 +74,14 @@ def refresh_holds(root: Path, entry: record_mod.PackRecord, pack: Pack) -> list[
 
 
 def apply(root: Path, record: record_mod.Record, pack: Pack | None, *, why: str, enabled: bool | None = None,
-          pack_id: str | None = None, retained: set[str] | None = None) -> dict[str, Any]:
+          pack_id: str | None = None, retained: set[str] | None = None, done: list[str] | None = None) -> dict[str, Any]:
     """Apply the rule, committing each changed status with its pack provenance.
 
     Switching off needs no pack text: with ``pack`` None every created skill takes the off status and no collection is checked,
-    so a missing kept source never leaves a skill on.
+    so a missing kept source never leaves a skill on. ``done`` gains the id of each skill that has its status, so a caller
+    whose switch stops can say how far it came.
     """
+    done = [] if done is None else done
     root = Path(root)
     entry = record.installed()
     if pack is None and enabled is not False:
@@ -117,6 +119,7 @@ def apply(root: Path, record: record_mod.Record, pack: Pack | None, *, why: str,
             # A superseding switch may keep the pre-write bytes after only the earlier record landed.
             part_record.written_status = current
             part_record.switch_before_hash = None
+            done.append(part_record.id)
             continue
         if current == part_record.written_status or interrupted:
             pending.append((part_record, path, guard, wanted))
@@ -157,6 +160,7 @@ def apply(root: Path, record: record_mod.Record, pack: Pack | None, *, why: str,
         record_mod.rebind_written(root, record)
         part_record.switch_before_hash = None
         written.append({"part": part_record.id, "path": part_record.target, "status": wanted})
+        done.append(part_record.id)
     return {"on": on, "held": held, "written": written, "left_alone": left_alone, "name_check_complete": live.checked}
 
 

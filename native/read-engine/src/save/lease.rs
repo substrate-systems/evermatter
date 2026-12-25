@@ -48,13 +48,18 @@ pub struct Grant {
     pub boundary: Boundary,
     /// The private directory of the audit journal, outside the vault.
     pub journal: PathBuf,
+    /// The private directory of the records that take a pointer write back (`pointer_write.STORE`), outside the vault too.
+    /// Without it the core makes no such write.
+    #[serde(default)]
+    pub pointer_writes: Option<PathBuf>,
 }
 
 impl Grant {
     fn absolute(&self) -> bool {
         let boundary = &self.boundary;
         [&boundary.lock, &boundary.waiters, &boundary.holder, &boundary.generation, &self.journal]
-            .iter()
+            .into_iter()
+            .chain(&self.pointer_writes)
             .all(|path| path.is_absolute())
     }
 

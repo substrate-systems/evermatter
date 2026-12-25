@@ -89,7 +89,9 @@ fn write(write: &Write, store: &Connection, trim: &mut Option<String>) -> Result
             ("prepared", vec![("text", text(body.bytes()))])
         }
         Write::Registry(_) => unreachable!("a note changes no registry"),
-        Write::Moved { .. } => unreachable!("no command moves a page"),
+        Write::Pack(_) => unreachable!("no note writes the record of a pack"),
+        Write::Relinked { .. } | Write::Moved { .. } => unreachable!("a move of a page has a proof of its own"),
+        Write::Pointed { .. } => unreachable!("native/test_note_classify.py proves this one through the door"),
     };
     let page = J::str(write.page().as_str());
     let base = write.base().map_or(J::Null, base);

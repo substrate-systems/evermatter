@@ -11,7 +11,7 @@ import datetime as dt
 import logging
 import threading
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -261,8 +261,11 @@ def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
         # Python opens the page that it puts back to an earlier text, as a reader does.
         query_log.log_get_call(read_path=read)
         working_set_heat.note_selection(root, [read], "read")
-    working_set_heat.persist_commit(
-        working_set_heat.observe_commit(working_set_heat.begin_commit(root, [root / path for path in wrote])))
+    moved_to = [new for _old, new in said.get("moved", ()) if new in wrote]
+    # Of a move the person worked on its page. The pages whose links follow it are written by no person.
+    with working_set_heat.primary_paths(moved_to) if moved_to else nullcontext():
+        heat = working_set_heat.observe_commit(working_set_heat.begin_commit(root, [root / path for path in wrote]))
+    working_set_heat.persist_commit(heat)
     for kept in said.get("promoted", ()):
         promotions.record(root, kept["kind"], kept["subjects"])
     if (recorded := said.get("episode_recorded")) is not None:
@@ -276,8 +279,11 @@ def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
             root, terminal["leaf_result"], collection, is_advised="advice_skipped" in said)
     elif (registry := said.get("registry_saved")) is not None:
         _follow_registry(root, registry)
-    elif terminal.get("leaf_result", {}).get("operation") == "manage_packs":
-        pass  # an exported pack is a file beside the store: no page to advise on, and Python logs no write for it
+    elif "binned" in said or "unbinned" in said:
+        # Python gives no advice about a page that left the vault's knowledge or came back to it, and logs neither.
+        _follow_bin(root, terminal["leaf_result"], said)
+    elif moved_to:
+        pass  # Python neither logs a move as a write nor gives advice with it
     elif (trace := writer_lease.active_mutation_trace()) is not None:
         # Python logs a new page and an observation as a write, and an edit of a page's text or fields not.
         logged = said.get("logged") or ({"tool": trace[1], "cited_sources": []} if trace[1] == "observe_memory" else None)
@@ -289,6 +295,23 @@ def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
         # The rows of the pages are in the commit, and the report says so of each path that has them.
         writer_lease.defer_until_terminal_persisted(lambda: batch._derived_report(root, wrote))
     return terminal
+
+
+def _follow_bin(root: Path, leaf: Mapping[str, Any], said: Mapping[str, Any]) -> None:
+    """What `delete_file` does after its commit: judge the Sources that the page cited again, which only its text names.
+
+    What a recovery owes follows the store's commit, as for every page (`collection_store.runtime`)."""
+    from . import due_state, note_types, source_closure
+    from .vault_store import read
+
+    if (rel := said.get("binned")) is None:
+        return
+    if (body := read.owned_bytes(root, leaf["trash_path"])) is None:
+        return  # somebody took the page out again
+    prior = body.decode("utf-8")
+    # The store thread's own item is all that a page needs which cited nothing.
+    if source_closure.source_claims(prior, note_types.Basis(root)):
+        due_state.refresh_after_writes(root, [due_state.PageWrite(rel, prior_markdown=prior)])
 
 
 def _follow_registry(root: Path, saved: Mapping[str, Any]) -> None:

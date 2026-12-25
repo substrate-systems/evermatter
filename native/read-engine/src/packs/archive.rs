@@ -6,7 +6,6 @@
 
 use std::collections::BTreeMap;
 
-use miniz_oxide::deflate::compress_to_vec;
 use miniz_oxide::inflate::core::{decompress, inflate_flags, DecompressorOxide};
 use miniz_oxide::inflate::TINFLStatus;
 
@@ -184,38 +183,6 @@ fn path(entry: &Entry) -> Result<String, Reason> {
     holds(plain)?;
     Ok(name.to_owned())
 }
-
-/// `source.zip_bytes`: the files in the order of their names, each deflated, of one date and one mode. The compressed
-/// bytes are not zlib's; every other byte is `zipfile`'s, for names in ASCII alone.
-pub fn write(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, Reason> {
-    /// 1980-01-01, midnight.
-    const DATE: [u8; 4] = [0, 0, 0x21, 0];
-    /// The version that writes and the one that a reader needs, and a file that its owner writes and all read.
-    const VERSION: u8 = 20;
-    const UNIX: u8 = 3;
-    const MODE: u32 = 0o644 << 16;
-    let four = |size: usize| u32::try_from(size).map(u32::to_le_bytes).map_err(|_| UNPORTED);
-    let (mut out, mut directory) = (Vec::new(), Vec::new());
-    for (name, bytes) in files {
-        holds(name.is_ascii())?;
-        let packed = compress_to_vec(bytes, EFFORT_OF_ZLIB);
-        let (at, length) = (four(out.len())?, u16::try_from(name.len()).map_err(|_| UNPORTED)?.to_le_bytes());
-        let mut head = vec![VERSION, 0, 0, 0, DEFLATED as u8, 0];
-        head.extend(DATE);
-        head.extend([crc32(bytes).to_le_bytes(), four(packed.len())?, four(bytes.len())?].concat());
-        head.extend([length, [0, 0]].concat());
-        out.extend([LOCAL, &head, name.as_bytes(), &packed].concat());
-        let attributes = [&[0; 6][..], &MODE.to_le_bytes(), &at].concat();
-        directory.extend([CENTRAL, &[VERSION, UNIX], &head, &attributes, name.as_bytes()].concat());
-    }
-    let count = u16::try_from(files.len()).map_err(|_| UNPORTED)?.to_le_bytes();
-    let (size, start) = (four(directory.len())?, four(out.len())?);
-    out.extend([&directory, END, &[0; 4], &count, &count, &size, &start, &[0; 2]].concat());
-    Ok(out)
-}
-
-/// `zlib.Z_DEFAULT_COMPRESSION`.
-const EFFORT_OF_ZLIB: u8 = 6;
 
 /// The bytes of a member, which its size and its checksum prove.
 fn content(packed: &[u8], entry: &Entry) -> Result<Vec<u8>, Reason> {

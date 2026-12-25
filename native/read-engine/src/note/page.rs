@@ -23,9 +23,9 @@ use crate::save::plan::Base;
 use crate::save::Refusal;
 
 /// `access.TIER_READ_WRITE`.
-const READ_WRITE: &str = "read-write";
+pub const READ_WRITE: &str = "read-write";
 /// `NoteIdentity.status` of a page whose id a reference can hold.
-const VALID: &str = "valid";
+pub const VALID: &str = "valid";
 
 /// A page's bytes in the store, with what the commit checks them against.
 pub struct Stored {
@@ -280,6 +280,22 @@ pub fn check(page: &Page, rules: &Rules) -> Result<(), Refusal> {
     let (_, meaning) = note_type(page, rules)?;
     // Only a folder of notes holds notes, and it holds nothing else.
     require(is_note && place.routed == meaning.is_compiled && meaning.takes_units, PageUnported)?;
+    sound(page, rules)
+}
+
+/// The same of a captured page, for the one save that changes a field of its header and nothing else
+/// (`classify`). Any other save of such a page is refused by `check`.
+pub fn check_captured(page: &Page, rules: &Rules) -> Result<(), Refusal> {
+    let place = page.place;
+    let is_capture = place.tier != READ_WRITE && !place.structured && page.skill.is_none();
+    let (_, meaning) = note_type(page, rules)?;
+    // Python asks a compiled page and a profile for more than its units, wherever it stands.
+    require(is_capture && !place.routed && !meaning.is_compiled && !meaning.is_profile, PageUnported)?;
+    sound(page, rules)
+}
+
+/// Refuses a page whose text Python's contract finds a fault in.
+fn sound(page: &Page, rules: &Rules) -> Result<(), Refusal> {
     // A page that another one replaced is history, which Python refuses to change (`edit.load_editable`).
     require(class(page, rules)? != Class::Superseded, PageUnported)?;
     let reading = page.reading;
@@ -291,10 +307,7 @@ pub fn check(page: &Page, rules: &Rules) -> Result<(), Refusal> {
         !heading.substantive_body && heading.level > 1 && page.inputs.headings.opens_unit(&heading.title)
     };
     require(!found.headings.iter().any(is_empty), PageUnported)?;
-    let mut fence = Fence::default();
-    let body = lines(&reading.body);
-    let is_sound = body.iter().all(|line| fence.covers(line.body) || reads_whole(line.text(), page.inputs));
-    require(is_sound, PageUnported)?;
+    require(sound_lines(page), PageUnported)?;
     let mut names = BTreeSet::new();
     for unit in recognised(found, &page.inputs.headings) {
         // A unit with an id may also name its blocks, and one of these names may be the id.
@@ -305,6 +318,12 @@ pub fn check(page: &Page, rules: &Rules) -> Result<(), Refusal> {
         require(is_named_once && is_known && has_plain_rows(unit, page.inputs), PageUnported)?;
     }
     Ok(())
+}
+
+/// Whether Python reports no line of the page as an observation that it cannot read.
+pub(crate) fn sound_lines(page: &Page) -> bool {
+    let mut fence = Fence::default();
+    lines(&page.reading.body).iter().all(|line| fence.covers(line.body) || reads_whole(line.text(), page.inputs))
 }
 
 /// Whether Python takes the line for an observation or for no observation, and reports neither.

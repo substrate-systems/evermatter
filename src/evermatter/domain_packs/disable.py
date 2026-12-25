@@ -10,11 +10,15 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from .. import writer_lease
+from ..cli_ops import OpError
 from . import record as record_mod
 from . import switch
 from .errors import WAY_OUT, PackError, Pause
 
 DISABLE, ENABLE = record_mod.DISABLE_ACTION, record_mod.ENABLE_ACTION
+#: The detail of an error that stopped a switch after a commit: how far it came, and the call that ends it.
+UNFINISHED = "unfinished_switch"
 
 
 def disable(root: Path, pack_id: str) -> dict[str, Any]:
@@ -50,14 +54,22 @@ def _set_mark(root: Path, pack_id: str, action: str) -> dict[str, Any]:
         entry.taking.clear()
         record = record_mod.write(root, record)
         entry = record.installed()
-    try:
-        summary = switch.apply(root, record, pack, pack_id=pack_id, why=f"pack {pack_id} {entry.version}: {action}", enabled=action == ENABLE)
-    except Pause as pause:
-        return pause.result(action, entry)
-    entry.state = target
-    entry.switch_pending = None
-    record_mod.write(root, record)
     title = pack.title if pack else entry.title or entry.id
+    done: list[str] = []
+    try:
+        summary = switch.apply(root, record, pack, pack_id=pack_id, why=f"pack {pack_id} {entry.version}: {action}", enabled=action == ENABLE,
+                               done=done)
+        entry.state = target
+        entry.switch_pending = None
+        record_mod.write(root, record)
+    except Pause as pause:
+        result = pause.result(action, entry)
+        result["outcome"] = f"{_progress(title, done)} {result['outcome']}"
+        return result
+    except (PackError, OpError) as error:
+        if writer_lease.active_mutation_committed():
+            error.details[UNFINISHED] = (_progress(title, done), f"Run pack.{action} again for {entry.id} to finish.")
+        raise
     if incomplete:
         outcome = (f"{title} is marked disabled. The unfinished {incomplete} was dropped. The parts that landed stay as they are. "
                    "To complete the pack, fix its source, raise its version, run pack.upgrade, then pack.enable.")
@@ -66,6 +78,12 @@ def _set_mark(root: Path, pack_id: str, action: str) -> dict[str, Any]:
     if unfinished:
         result["outcome"] += " The unfinished switch was settled. You can run pack.enable again."
     return result
+
+
+def _progress(title: str, done: list[str]) -> str:
+    """How far a switch came that did not reach its end, in words that the caller can repeat."""
+    reached = f"Skills that are done: {', '.join(sorted(done))}." if done else "No skill is done yet."
+    return f"The switch of {title} is not finished. {reached}"
 
 
 def _installed(record: record_mod.Record, pack_id: str, action: str) -> record_mod.PackRecord:

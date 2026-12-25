@@ -52,16 +52,18 @@ pub fn entry(text: &str, header: &Header, field: &str) -> Result<Option<Range<us
             Some((start, line))
         })
     };
-    let value = |line| value_of(line, field);
-    let mut named = lines().enumerate().filter_map(|(number, (at, line))| Some((number, at, value(line)?)));
+    let mut named = lines().enumerate().filter_map(|(number, (at, line))| {
+        let (name, value) = named_in(line, field)?;
+        Some((number, at, name, value))
+    });
     let (found, second) = (named.next(), named.next());
     require(second.is_none(), PageUnported)?;
-    let (stated, (number, at, value)) = match (header.get(field), found) {
+    let (stated, (number, at, name, value)) = match (header.get(field), found) {
         (None, None) => return Ok(None),
         (Some(stated), Some(found)) => (stated, found),
         _ => return Err(back(PageUnported)),
     };
-    let start = at + field.len() + 1;
+    let start = at + name + 1;
     let inner = value.trim_start_matches(' ');
     let is_bare = inner.is_empty();
     let end = match stated {
@@ -69,19 +71,26 @@ pub fn entry(text: &str, header: &Header, field: &str) -> Result<Option<Range<us
         V::Seq(items) if is_bare => list_end(lines().skip(number + 1), items)?,
         V::Seq(items) if inner.starts_with('[') => {
             require(items.iter().all(|item| item.as_str().is_some()), PageUnported)?;
-            let length = flow_end(inner).ok_or_else(|| back(PageUnported))?;
-            require(is_rest(&inner[length..]), PageUnported)?;
-            start + value.len() - inner.len() + length
+            // The list may go on below this line, up to the end of the header.
+            let from = start + value.len() - inner.len();
+            let end = from + flow_end(&text[from..header.lines.end]).ok_or_else(|| back(PageUnported))?;
+            let rest = text[end..header.lines.end].split('\n').next().unwrap_or_default();
+            require(is_rest(rest.trim_end_matches('\r')), PageUnported)?;
+            end
         }
         _ => return Err(back(PageUnported)),
     };
     Ok(Some(at..end))
 }
 
-/// What stands on the line behind the name of `field`, without the line's end.
-fn value_of<'t>(line: &'t str, field: &str) -> Option<&'t str> {
-    let value = line.strip_prefix(field)?.strip_prefix(':')?.trim_end_matches(['\r', '\n']);
-    (value.is_empty() || value.starts_with(' ')).then_some(value)
+/// How long the name of `field` is on this line, in quotes or without, and what stands behind it without the line's end.
+fn named_in<'t>(line: &'t str, field: &str) -> Option<(usize, &'t str)> {
+    let mut spellings = ["", "\"", "'"].into_iter().map(|quote| (field.len() + 2 * quote.len(), quote));
+    spellings.find_map(|(length, quote)| {
+        let name = line.strip_prefix(quote)?.strip_prefix(field)?.strip_prefix(quote)?;
+        let value = name.strip_prefix(':')?.trim_end_matches(['\r', '\n']);
+        (value.is_empty() || value.starts_with(' ')).then_some((length, value))
+    })
 }
 
 /// Whether nothing follows but blanks and a comment.
@@ -128,7 +137,7 @@ fn scalar_end(item: &str) -> Option<usize> {
     }
 }
 
-/// The length of the quoted text at the start of `text`, which ends on this line.
+/// The length of the quoted text at the start of `text`.
 fn quoted_end(text: &str, quote: char) -> Option<usize> {
     let mut rest = text.char_indices().skip(1).peekable();
     while let Some((at, c)) = rest.next() {
@@ -144,8 +153,8 @@ fn quoted_end(text: &str, quote: char) -> Option<usize> {
     None
 }
 
-/// The length of the list in brackets at the start of `text`. None for one that goes on below this line, and for one with
-/// a list or a comment inside.
+/// The length of the list in brackets at the start of `text`, over as many lines as it has. None for one with a list or a
+/// comment inside.
 fn flow_end(text: &str) -> Option<usize> {
     let (mut at, mut is_start) = (1, true);
     loop {
@@ -154,10 +163,10 @@ fn flow_end(text: &str) -> Option<usize> {
             '"' | '\'' if is_start => at += quoted_end(&text[at..], c)?,
             ']' => return Some(at + 1),
             '[' | '{' | '}' => return None,
-            '#' if text[..at].ends_with(' ') => return None,
+            '#' if text[..at].ends_with([' ', '\n']) => return None,
             _ => at += c.len_utf8(),
         }
-        is_start = c == ',' || (is_start && c == ' ');
+        is_start = c == ',' || (is_start && matches!(c, ' ' | '\r' | '\n'));
     }
 }
 
@@ -207,6 +216,9 @@ mod tests {
             ("berth: # so\na: 1\n", "berth: [x, y] # so\na: 1\n"),
             ("berth: []\na: 1\n", "berth: [x, y]\na: 1\n"),
             ("berth:   ['q, ]', \"\\\"]\", it's]  # so\na: 1\n", "berth: [x, y]  # so\na: 1\n"),
+            ("berth: [q,\n  'r]',\n  \"s\n  t\"\n  ] # so\na: 1\n", "berth: [x, y] # so\na: 1\n"),
+            ("\"berth\": [q]\na: 1\n", "berth: [x, y]\na: 1\n"),
+            ("'berth':\n- q\na: 1\n", "berth: [x, y]\na: 1\n"),
             ("berth:\n- q\n- r\na: 1\n", "berth: [x, y]\na: 1\n"),
             ("berth:\n  - q\n\n  - 'r' \n\n# so\na: 1\n", "berth: [x, y]\n\n# so\na: 1\n"),
             ("berth:\n  - q\n  - r # so\na: 1\n", "berth: [x, y] # so\na: 1\n"),
@@ -219,7 +231,7 @@ mod tests {
     #[test]
     fn a_form_that_python_reads_and_this_engine_does_not_goes_back() {
         for header in [
-            "berth: q\n", "berth: [1]\n", "berth: [[q]]\n", "berth: [q,\n  r]\n", "berth: null\n", "\"berth\": [q]\n",
+            "berth: q\n", "berth: [1]\n", "berth: [[q]]\n", "berth: [q, # so\n  r]\n", "berth: [q,\n# so\n  r]\n", "berth: null\n", "\"berth: [q]\n",
             "berth:\n- q # so\n- r\n", "berth:\n# so\n- q\n", "berth:\n- q\n  r\n", "berth:\n- q: r\n", "berth: &a [q]\n",
             "berth:\n- - q\n", "berth: {q: r}\n", "a: 'b\n\nberth: [q]'\n", "a: 'b\n\nberth: [q]'\nberth: [q]\n",
             "berth: [q]\nberth: [r]\n", "1: a\n", "a: b\tc\n", "a: [\n", "",

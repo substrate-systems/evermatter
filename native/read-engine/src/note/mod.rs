@@ -14,29 +14,30 @@ mod draft;
 mod edit;
 pub mod edited;
 mod entity;
-mod existing;
+pub(crate) mod existing;
 mod fields;
 mod hub;
 #[cfg(test)]
 mod hostile;
 mod linked;
 pub(crate) mod links;
+mod lifecycle;
 mod logged;
 pub mod names;
 pub(crate) mod naming;
 pub mod page;
 #[cfg(test)]
 mod proof;
-mod relations;
+pub(crate) mod relations;
 mod reverted;
-mod review;
+pub(crate) mod review;
 mod routing;
-mod rules;
-mod stated;
+pub(crate) mod rules;
+pub(crate) mod stated;
 mod superseded;
 mod tags;
 mod take;
-mod terminal;
+pub(crate) mod terminal;
 mod typed;
 mod unlinked;
 mod words;
@@ -62,6 +63,7 @@ use crate::derive::temporal::DateTime;
 use crate::derive::units::{is_anchor, Form, Unit};
 use crate::edge::text::observation;
 use crate::json::J;
+use crate::moves;
 use crate::protocol::Reason::{self, ArgsUnported, Governance, NameUnresolved, PageUnported, VaultLayout};
 use crate::save::plan::Plan;
 use crate::save::{Decision, Given, Refusal, Request};
@@ -114,14 +116,14 @@ impl From<crate::derive::Refusal> for Refusal {
 }
 
 /// What the registries and the layout of the vault say, as Python states it.
-struct Vault {
-    inputs: Arc<Inputs>,
-    rules: Rules,
+pub(crate) struct Vault {
+    pub(crate) inputs: Arc<Inputs>,
+    pub(crate) rules: Rules,
 }
 
 impl Vault {
     /// Another caller than the owner sees only a part of the vault, and Python words its answer by that part.
-    fn of(request: &Request, store: &Connection) -> Result<Vault, Refusal> {
+    pub(crate) fn of(request: &Request, store: &Connection) -> Result<Vault, Refusal> {
         require(request.principal.unrestricted, Governance)?;
         let inputs = request.inputs()?;
         request.agrees(inputs.hold(store)?, "a page that the state was read from changed since")?;
@@ -152,8 +154,14 @@ pub fn supersede_note(request: &Request, store: &Connection) -> Result<Decision,
 }
 
 pub fn manage_memory_file(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
+    if moves::is_asked(&request.args) {
+        return moves::decide(request, store);
+    }
     if classify::is_asked(&request.args) {
         return classify::decide(request, store);
+    }
+    if lifecycle::is_asked(&request.args) {
+        return lifecycle::decide(request, store);
     }
     Ok(Decision::Commit(Box::new(append::plan(request, store)?)))
 }
@@ -163,7 +171,7 @@ pub fn connect_memory(request: &Request, store: &Connection) -> Result<Decision,
     hub::decide(request, store)
 }
 
-fn units<'a>(page: &Page<'a>) -> Result<Vec<&'a Unit>, Refusal> {
+pub(crate) fn units<'a>(page: &Page<'a>) -> Result<Vec<&'a Unit>, Refusal> {
     units_in(page.reading, page.inputs)
 }
 
@@ -330,7 +338,7 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
 }
 
 /// The plan's clock as Python writes it: to the microsecond, and to the second.
-fn clock(given: &Given) -> Result<[String; 2], Refusal> {
+pub(crate) fn clock(given: &Given) -> Result<[String; 2], Refusal> {
     let now = DateTime::at(given.at_ns);
     // Python leaves out a zero fraction, and the name of a history entry or a receipt then has another form.
     require(now.micros != 0, PageUnported)?;
@@ -345,7 +353,7 @@ fn written(time: &DateTime) -> String {
 /// What the plan leaves to the door: the advice that Python may add to the answer and that the save goes without, which
 /// is what every save of a note names and `more` of this command, the note's reference, by which the reminder after the
 /// next pause names it, and the names that `links::named_before` found.
-fn intents(more: &[&str], note: &Side, named_before: Option<Vec<String>>) -> Vec<J> {
+pub(crate) fn intents(more: &[&str], note: &Side, named_before: Option<Vec<String>>) -> Vec<J> {
     let names = ADVICE_SKIPPED.iter().chain(more);
     let skipped = ("advice_skipped", J::Arr(names.map(|name| J::str(*name)).collect()));
     let named = named_before.map(|names| ("named_before", terminal::texts(&names)));
@@ -354,7 +362,7 @@ fn intents(more: &[&str], note: &Side, named_before: Option<Vec<String>>) -> Vec
 }
 
 /// Whether another page than `path` has this id too.
-fn is_shared(store: &Connection, id: &str, path: &str) -> Result<bool, Refusal> {
+pub(crate) fn is_shared(store: &Connection, id: &str, path: &str) -> Result<bool, Refusal> {
     let owner = "SELECT 1 FROM identities WHERE exomem_id = ? AND path != ?";
     Ok(store.query_row(owner, params![id, path], |_| Ok(())).optional()?.is_some())
 }

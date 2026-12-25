@@ -405,7 +405,7 @@ impl Said {
 }
 
 /// Everything that an answer says of the relations of a note, by direction and identity.
-pub struct Relations(Vec<Said>);
+pub struct Relations(pub(crate) Vec<Said>);
 
 impl Relations {
     /// Of the relations that the store holds, and of those that the text of a page has.

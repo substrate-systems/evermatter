@@ -7031,22 +7031,32 @@ def op_move_file(
             KIND_FOLDER_MISMATCH; KIND_UNKNOWN; ENTITY_TYPE_UNKNOWN; ENTITY_EXISTS;
             ENTITY_NAME_SHARED.
     """
-    old_path = _resolve_memory_identifier(vault_root, old_path)
     try:
-        result = move_file_module.move_file(
-            vault_root,
-            old_path=old_path,
-            new_path=new_path,
-            update_wikilinks=update_wikilinks,
-            allow_curated=allow_curated,
-            promotion_reason=promotion_reason,
-            preview=validate_only,
-            preview_digest=preview_digest,
-            fields=fields,
-        )
+        with _move_boundary(vault_root):
+            result = move_file_module.move_file(
+                vault_root,
+                old_path=_resolve_memory_identifier(vault_root, old_path),
+                new_path=new_path,
+                update_wikilinks=update_wikilinks,
+                allow_curated=allow_curated,
+                promotion_reason=promotion_reason,
+                preview=validate_only,
+                preview_digest=preview_digest,
+                fields=fields,
+            )
     except move_file_module.MoveFileError as e:
         raise _refusal_with_diagnostics(e.code, e.reason, e.diagnostics) from e
     return result.as_dict()
+
+
+def _move_boundary(vault_root: Path) -> AbstractContextManager[object]:
+    """The mutation boundary around a move, from the check of its two ends to its commit, so that no page takes the new
+    path or begins to link in between. Only a call through the dispatcher takes it here, as `_registry_save_boundary` says."""
+    from .writer_lease import active_manager, active_mutation_request_id
+
+    if (request_id := active_mutation_request_id()) is None:
+        return nullcontext()
+    return active_manager().mutation_guard(vault_root, request_id=request_id, operation="manage_memory_file")
 
 
 def _refusal_with_diagnostics(code: str, reason: str, diagnostics: str) -> Exception:
@@ -14476,6 +14486,16 @@ def _new_entity_boundary(vault_root: Path) -> AbstractContextManager[object]:
     return active_manager().mutation_guard(vault_root, request_id=request_id, operation="connect_memory")
 
 
+def _bin_boundary(vault_root: Path) -> AbstractContextManager[object]:
+    """The mutation boundary around a delete or a recovery, from its first check to its commit, so that nothing changes
+    between them. Only a call through the dispatcher takes it here, as `_registry_save_boundary` says."""
+    from .writer_lease import active_manager, active_mutation_request_id
+
+    if (request_id := active_mutation_request_id()) is None:
+        return nullcontext()
+    return active_manager().mutation_guard(vault_root, request_id=request_id, operation="manage_memory_file")
+
+
 def op_connect_memory(
     vault_root: Path,
     operation: str = _CONNECT_MEMORY_DEFAULT_OPERATION,
@@ -17435,6 +17455,16 @@ def op_revert_reclassification(
     return result.as_dict()
 
 
+def _classify_boundary(vault_root: Path) -> AbstractContextManager[object]:
+    """The mutation boundary around the classification of a page, from the check of the page to its commit, so that no
+    other write comes between. Only a call through the dispatcher takes it here, as `_registry_save_boundary` says."""
+    from .writer_lease import active_manager, active_mutation_request_id
+
+    if (request_id := active_mutation_request_id()) is None:
+        return nullcontext()
+    return active_manager().mutation_guard(vault_root, request_id=request_id, operation="manage_memory_file")
+
+
 def op_classify_page(
     vault_root: Path,
     *,
@@ -17458,10 +17488,11 @@ def op_classify_page(
     if not path:
         raise ValueError("INVALID_PATH: classify requires `path` naming the page")
     try:
-        return classify_page.classify(
-            vault_root, path=path, sensitivity=sensitivity, reason=reason,
-            revert_record=revert_record, expected_hash=expected_hash, validate_only=validate_only,
-        )
+        with _classify_boundary(vault_root):
+            return classify_page.classify(
+                vault_root, path=path, sensitivity=sensitivity, reason=reason,
+                revert_record=revert_record, expected_hash=expected_hash, validate_only=validate_only,
+            )
     except classify_page.ClassifyError as error:
         raise ValueError(f"{error.code}: {error.reason}") from error
 
@@ -17628,16 +17659,17 @@ def op_manage_memory_file(
             fields=fields,
         )
     if operation == "delete":
-        return op_delete(
-            vault_root,
-            path=path,
-            confirm=confirm,
-            recursive=recursive,
-            force_orphan=force_orphan,
-            force_superseded=force_superseded,
-            allow_curated=allow_curated,
-            expected_dead_inbound=expected_dead_inbound,
-        )
+        with _bin_boundary(vault_root):
+            return op_delete(
+                vault_root,
+                path=path,
+                confirm=confirm,
+                recursive=recursive,
+                force_orphan=force_orphan,
+                force_superseded=force_superseded,
+                allow_curated=allow_curated,
+                expected_dead_inbound=expected_dead_inbound,
+            )
     if operation in {"reclassify", "propose-reclassification", "revert-reclassification"}:  # nosemgrep: ep-word-membership -- manage_memory_file defines these closed operation selectors.
         target = path or old_path
         if not target:
@@ -17669,12 +17701,13 @@ def op_manage_memory_file(
         target = trash_path or path
         if not target:
             raise ValueError("INVALID_PATH: recover requires `trash_path` or `path`")
-        return op_recover_from_trash(
-            vault_root,
-            trash_path=target,
-            restore_path=restore_path,
-            allow_curated=allow_curated,
-        )
+        with _bin_boundary(vault_root):
+            return op_recover_from_trash(
+                vault_root,
+                trash_path=target,
+                restore_path=restore_path,
+                allow_curated=allow_curated,
+            )
     raise ValueError(
         "INVALID_MODE: manage_memory_file operation must be list, create, append, "
         "move, reclassify, propose-reclassification, revert-reclassification, classify, "

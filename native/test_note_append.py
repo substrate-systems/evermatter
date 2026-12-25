@@ -21,10 +21,12 @@ COMMAND = "manage_memory_file"
 @pytest.mark.parametrize(("arguments", "asks"), [
     ({"operation": "append", "path": "Quay.md", "content": "Oar"}, True),
     ({"operation": "create", "path": "Quay.md", "content": "Oar"}, False),
-    ({"operation": "delete", "path": "Quay.md", "confirm": True}, False),
+    ({"operation": "delete", "path": "Quay.md", "confirm": True}, True),
+    ({"operation": "recover", "trash_path": "_trash/2026-01-02/030405-Quay.md"}, True),
+    ({"operation": "move", "old_path": "Quay.md", "new_path": "Pier.md"}, True),
     ({"operation": "classify", "path": "Quay.md", "sensitivity": [], "reason": "So"}, True),
 ])
-def test_the_route_hands_an_append_and_a_classification_to_the_engine_and_no_other_file_operation(
+def test_the_route_hands_each_ported_file_operation_to_the_engine_and_no_other(
     arguments: dict[str, Any], asks: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Catches an operation that the switch cannot bring to the engine, and one that reaches it as another."""

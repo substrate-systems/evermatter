@@ -116,7 +116,7 @@ fn owner(store: &Connection, leading: &str, is_it: impl Fn(&str) -> bool) -> Res
 }
 
 /// Whether Python takes the word for a path, an id or a title, with no other meaning in it.
-pub(super) fn is_plain(name: &str) -> bool {
+pub(crate) fn is_plain(name: &str) -> bool {
     let has_mark = name.contains(['\\', '#', '|']) || name.contains("://") || name.contains("[[");
     let is_odd = name.split('/').any(|part| matches!(part, "" | "." | "..")) || name.chars().any(char::is_control);
     // A file of another kind outside the store goes before a title.

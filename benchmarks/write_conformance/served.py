@@ -7,10 +7,13 @@ Python's, and is counted with the reason.
 
 from __future__ import annotations
 
+import base64
 import contextvars
 import dataclasses
 import fcntl
+import json
 import os
+import re
 import signal
 import sqlite3
 import subprocess
@@ -59,6 +62,8 @@ _OTHERS = (ANOTHER, "projector.store_thread_runner")
 #: has none at all. A row that holds one of these differs from Python's. Each call gets its own, because a second save of
 #: the engine that Python refused would else fail on the ids of the first, and hide.
 _SPARE = 8
+#: The token of a transition in the reply that Python keeps for a repeated request, behind its name in a pickle.
+_TOKEN = re.compile(rb"transition_token\x94(?:\x8c.|X....)([\w-]+)", re.DOTALL)
 
 
 def stored_ids(step: Mapping[str, Any]) -> list[str]:
@@ -66,8 +71,15 @@ def stored_ids(step: Mapping[str, Any]) -> list[str]:
     rows = new_bytes(row for address, row in step["changed"].items() if address.sink == STORE)
     dashed = lambda value: "-".join((value[:8], value[8:12], value[12:16], value[16:20], value[20:]))  # noqa: E731
     # The transition of a row is the first 24 digits of an id.
-    return [value for site, value in step["mints"] if len(value) == 32 and not site.startswith(_OUTSIDE)
+    stored = [(site, value) for site, value in step["mints"] if len(value) == 32 and not site.startswith(_OUTSIDE)
             and not any(other in site for other in _OTHERS) and (value[:24].encode() in rows or dashed(value).encode() in rows)]
+    if stored and stored[0][0].startswith("pointer_write."):
+        # A save draws the id of its transition first. A captured page has no history entry, so only its reply names it.
+        token = _TOKEN.search(new_bytes(step["changed"].values()))
+        if token is not None:
+            said = json.loads(base64.urlsafe_b64decode(token[1] + b"=" * (-len(token[1]) % 4)))
+            return [said["transition_id"].replace("-", ""), *(value for _site, value in stored)]
+    return [value for _site, value in stored]
 
 
 class Core:
@@ -98,7 +110,7 @@ class Core:
 
         The route asks this lease for its token again inside the engine's transaction.
         """
-        from evermatter import save_route
+        from evermatter import pointer_write, save_route
 
         if (held := manager.store_grant()) is None:
             raise save_route._Passed("no_lease")
@@ -106,7 +118,9 @@ class Core:
         if not self._frame or self._frame["grant"]["fencing_token"] != fencing_token:
             with closing(sqlite3.connect(f"{self.store.as_uri()}?mode=ro", uri=True)) as conn:
                 self._frame = planned.frame(self.store, conn, {}, {}, self.private, save={}, fencing_token=fencing_token)
-        grant = {**self._frame["grant"], "coordinated": manager.config.enabled,
+        # The records of the twin itself, which Python reads and the comparison sees.
+        (records := self.store.with_name(pointer_write.STORE)).mkdir(mode=0o700, exist_ok=True)
+        grant = {**self._frame["grant"], "pointer_writes": records, "coordinated": manager.config.enabled,
                  "boundary": self._boundary, "journal": Path(self._frame["grant"]["journal"]),
                  "expires_ns": time.clock_gettime_ns(time.CLOCK_BOOTTIME) + 600_000_000_000}
         if refused := self.client.grant(**grant):
@@ -284,7 +298,6 @@ class Served(Python):
             save_state,
             save_state_rows,
             semantic_contract,
-            writer_lease,
         )
         from evermatter.collection_store import connection
 
@@ -296,9 +309,6 @@ class Served(Python):
                 save_door.serve(vault, self)
                 if not self.client.is_open:  # Python had the store to itself, for a new collection for one
                     self.client.reopen_store(read_engine_client._EPOCH)
-                # The core advances the vault's own count of commits, which the comparison reads.
-                core._boundary = dataclasses.replace(
-                    core._boundary, generation=writer_lease._commit_generation_path(manager.config.state_dir, vault))
                 return core.grant(manager)
 
             def state(self, owners: tuple[str, ...], asked: Iterable[str] = ()) -> dict[str, dict[str, Any]]:

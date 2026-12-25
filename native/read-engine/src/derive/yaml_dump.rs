@@ -8,7 +8,7 @@ use super::{Derived, Refusal};
 use crate::yaml::{self, Y};
 
 const WIDTH: usize = 80;
-pub(crate) const INDENT: usize = 2;
+const INDENT: usize = 2;
 
 /// `yaml.safe_dump(value, sort_keys=True)`: ASCII alone.
 pub fn safe_dump(value: &V) -> Derived<String> {
@@ -28,17 +28,17 @@ fn dump(value: &V, unicode: bool) -> Derived<String> {
     Ok(emitter.out)
 }
 
-pub(crate) struct Emitter {
-    pub(crate) out: String,
-    pub(crate) column: usize,
-    pub(crate) whitespace: bool,
-    pub(crate) indention: bool,
+struct Emitter {
+    out: String,
+    column: usize,
+    whitespace: bool,
+    indention: bool,
     /// `allow_unicode`.
-    pub(crate) unicode: bool,
+    unicode: bool,
 }
 
-pub(crate) struct Analysis {
-    pub(crate) multiline: bool,
+struct Analysis {
+    multiline: bool,
     plain: bool,
     single_quoted: bool,
 }
@@ -57,7 +57,7 @@ fn is_printable(c: char) -> bool {
 }
 
 /// `analyze_scalar` for the block context. Without `allow_unicode` each character outside ASCII is special.
-pub(crate) fn analyze(text: &[char], unicode: bool) -> Analysis {
+fn analyze(text: &[char], unicode: bool) -> Analysis {
     let (mut indicators, mut multiline, mut special) = (false, false, false);
     let (mut break_space, mut space_break) = (false, false);
     let (mut previous_space, mut previous_break) = (false, false);
@@ -87,7 +87,7 @@ pub(crate) fn analyze(text: &[char], unicode: bool) -> Analysis {
 }
 
 /// The text and the tag length of a scalar node, and whether PyYAML's resolvers read that text back as its own type.
-pub(crate) fn scalar(value: &V) -> Derived<(String, usize, bool)> {
+fn scalar(value: &V) -> Derived<(String, usize, bool)> {
     Ok(match value {
         V::Null => ("null".into(), "!!null".len(), true),
         V::Bool(value) => (if *value { "true" } else { "false" }.into(), "!!bool".len(), true),
@@ -125,7 +125,7 @@ fn ordered(entries: &[(V, V)]) -> Derived<Vec<&(V, V)>> {
 
 impl Emitter {
     /// `indent` is None at the document's root; `value_of_key` is the emitter's mapping context.
-    pub(crate) fn node(&mut self, value: &V, indent: Option<usize>, value_of_key: bool) -> Derived<()> {
+    fn node(&mut self, value: &V, indent: Option<usize>, value_of_key: bool) -> Derived<()> {
         match value {
             V::Seq(items) if items.is_empty() => self.indicator("[]", true),
             V::Map(entries) if entries.is_empty() => self.indicator("{}", true),
@@ -168,7 +168,7 @@ impl Emitter {
     }
 
     /// `split` is off in a simple key: its text never wraps.
-    pub(crate) fn scalar(&mut self, text: &[char], analysis: &Analysis, implicit: bool, indent: usize, split: bool) {
+    fn scalar(&mut self, text: &[char], analysis: &Analysis, implicit: bool, indent: usize, split: bool) {
         if implicit && analysis.plain && !text.is_empty() {
             self.plain(text, indent, split);
         } else if analysis.single_quoted && (split || !analysis.multiline) {
@@ -183,7 +183,7 @@ impl Emitter {
         self.column += text.len();
     }
 
-    pub(crate) fn indicator(&mut self, indicator: &str, need_whitespace: bool) {
+    fn indicator(&mut self, indicator: &str, need_whitespace: bool) {
         if need_whitespace && !self.whitespace {
             self.out.push(' ');
             self.column += 1;
@@ -195,7 +195,7 @@ impl Emitter {
     }
 
     /// The dash of a sequence, after which a nested block may start on the same line.
-    pub(crate) fn nested_indicator(&mut self, indicator: &str) {
+    fn nested_indicator(&mut self, indicator: &str) {
         let indention = self.indention;
         self.indicator(indicator, true);
         self.indention = indention;
@@ -208,7 +208,7 @@ impl Emitter {
         self.column = 0;
     }
 
-    pub(crate) fn write_indent(&mut self, indent: usize) {
+    fn write_indent(&mut self, indent: usize) {
         if !self.indention || self.column > indent || (self.column == indent && !self.whitespace) {
             self.line_break('\n');
         }

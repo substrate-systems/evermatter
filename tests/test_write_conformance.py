@@ -492,6 +492,25 @@ def test_the_capture_reads_what_a_whole_image_reads_and_the_undo_returns_every_b
     assert not (vault / "folder").exists()
 
 
+def test_a_row_whose_owner_gets_another_name_is_read_though_nothing_touched_it(
+    copy: tuple[Path, Path, Path], tmp_path: Path,
+) -> None:
+    """The names of a page stand under the page, so a page that goes to the bin takes each of them to another address."""
+    vault, state, store = copy
+    keep, watch, places = tmp_path / "kept", Watch(), {"vault": vault, "state": state}
+    Undo([vault, state], store, keep)
+    with closing(_writer(store, watch)) as conn:
+        whole, checked = Whole(Camera(places, store)), Recorded(Camera(places, store))
+        captured = Captured(Camera(places, store), store, watch, kept_copy(keep, [vault, state]))
+        captured.ready()
+        conn.execute("UPDATE item_rows SET item_key = 'k9' WHERE row_id = 2")
+        seen = captured.look()
+        assert seen == whole.look()
+        assert (seen[Address(STORE, "cells", ("c/k2", "f"))], seen[Address(STORE, "cells", ("c/k9", "f"))]) == (
+            None, ("c/k9", "f", "two"))
+        assert (checked.add(seen, captured.before)[1], checked.end()) == ([], [])
+
+
 def test_a_change_that_no_look_saw_is_named_at_the_next_one_of_its_row_or_at_the_end(
     copy: tuple[Path, Path, Path], tmp_path: Path,
 ) -> None:

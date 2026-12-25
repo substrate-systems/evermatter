@@ -3,13 +3,13 @@
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
-use super::plan::{Base, Plan, RegistryPage, Write};
+use super::plan::{Base, PackRecord, Plan, RegistryPage, Write};
 use super::{bin, moved, names, relations, Refusal};
 use crate::derive::unicode::{casefold, nfc, require_assigned, Version};
 use crate::edge::text::fields::{changed, claim, fields};
 use crate::edge::text::registry::overlay;
 use crate::edge::text::{shared, superseded, Body};
-use crate::model::PageRef;
+use crate::model::{HistoryId, PageRef};
 use crate::protocol::Reason;
 use crate::sha256::hex_digest;
 
@@ -72,12 +72,17 @@ pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
             return Err(Refusal::Conflict);
         }
     }
+    if let Some(pack) = pack(plan) {
+        whole(tx, plan, pack)?;
+    }
     let mut images: Vec<Option<Image>> = plan.writes.iter().map(|_| None).collect();
     // A prepared transition holds a digest of the other writes, so it is rendered after them, in its own place.
     let (last, first): (Vec<_>, Vec<_>) =
         plan.writes.iter().enumerate().partition(|(_, write)| matches!(write, Write::Prepared { .. }));
+    // The record of a pack is no page: `write` gives it its rows.
+    let first = first.into_iter().filter(|(_, write)| !matches!(write, Write::Pack(_)));
     let mut trim = None;
-    for (at, write) in first.into_iter().chain(last) {
+    for (at, write) in first.chain(last) {
         let page = write.page();
         if images.iter().flatten().any(|image| image.page == *page) {
             return Err(Refusal::Conflict); // the second change was decided without the first
@@ -88,6 +93,7 @@ pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
         }
         let body = match write {
             Write::Create { body, .. } | Write::Replace { body, .. } | Write::State { body, .. } => body.clone(),
+            Write::Pointed { body, .. } => body.clone(),
             Write::History(entry) => entry.body().clone(),
             Write::Registry(RegistryPage::Overlay { body, .. }) => body.clone(),
             Write::Registry(RegistryPage::Kept(kept)) => kept.body().clone(),
@@ -108,6 +114,12 @@ pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
                 record
                     .render(|page| written(page).map(|image| hex_digest(image.body.bytes())))
                     .ok_or(Refusal::EdgeCheck)?
+            }
+            Write::Pack(_) => continue,
+            Write::Relinked { text, .. } => {
+                let held = &before.as_ref().ok_or(Refusal::Conflict)?.body;
+                let (from, to) = the_move(plan).ok_or(Refusal::BytesUnkept)?;
+                text.text(held, from, to).ok_or(Refusal::BytesUnkept)?
             }
             Write::Moved { from, to, text, .. } => {
                 let held = &before.as_ref().ok_or(Refusal::Conflict)?.body;
@@ -133,6 +145,52 @@ pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
         images[at] = Some(Image { page: page.clone(), before, from, body });
     }
     Ok(images.into_iter().flatten().collect())
+}
+
+/// The record of a pack that the save writes.
+pub fn pack(plan: &Plan) -> Option<&PackRecord> {
+    plan.writes.iter().find_map(|write| match write {
+        Write::Pack(pack) => Some(pack),
+        _ => None,
+    })
+}
+
+/// Refuse the record of a pack beside anything but the one skill that it tells of, or one that is not as the plan says.
+fn whole(tx: &Connection, plan: &Plan, pack: &PackRecord) -> Result<(), Refusal> {
+    let count = |of: fn(&Write) -> bool| plan.writes.iter().filter(|write| of(write)).count();
+    let records = count(|write| matches!(write, Write::Pack(_)));
+    let pages = [
+        count(|write| matches!(write, Write::Replace { .. })),
+        count(|write| matches!(write, Write::History(_))),
+        count(|write| matches!(write, Write::Shared { .. })),
+    ];
+    let is_alone = pages == [0; 3];
+    if records != 1 || !(is_alone || pages == [1; 3]) || plan.writes.len() != records + pages.iter().sum::<usize>() {
+        return Err(Reason::NotPorted.into());
+    }
+    if plan.relations.is_some() || !plan.landings.is_empty() || plan.records.is_some() || !plan.collection_free {
+        return Err(Reason::NotPorted.into());
+    }
+    let is_told = |write: &Write| match write {
+        Write::Replace { page, base, .. } => pack.tells_of(page, &base.sha256),
+        _ => true,
+    };
+    if !plan.writes.iter().all(is_told) {
+        return Err(Refusal::BytesUnkept);
+    }
+    let path = pack.page().as_str();
+    if bin::held(tx, pack.page())?.as_ref() != Some(pack.base()) {
+        return Err(Refusal::Conflict);
+    }
+    // Python reads the custody of a file from the page beside it, and keeps that of one which was made from another.
+    let beside = "SELECT 1 FROM store_pages WHERE path = ?1 OR (path > ?1 || '.' AND path < ?1 || '/')";
+    let derived = "SELECT 1 FROM store_canonicity WHERE path = ?1 AND derivation <> 'original'";
+    let keyed = "SELECT 1 FROM store_path_keys WHERE path = ?1";
+    if exists(tx, beside, [path])? || exists(tx, derived, [path])? || !exists(tx, keyed, [path])? {
+        return Err(Reason::PageUnported.into());
+    }
+    // A rule may have come over the skill since the step before.
+    plan.writes.iter().filter(|write| matches!(write, Write::Replace { .. })).try_for_each(|write| bin::unruled(tx, write.page()))
 }
 
 pub(super) fn in_schema(page: &PageRef) -> bool {
@@ -168,14 +226,33 @@ fn keeps_version(plan: &Plan, registry: &RegistryPage, before: Option<&Stored>) 
     if plan.collection_free { Err(Refusal::PolicyChange) } else { Ok(()) }
 }
 
+/// The two paths of the page that the plan moves.
+fn the_move(plan: &Plan) -> Option<(&PageRef, &PageRef)> {
+    plan.writes.iter().find_map(|write| match write {
+        Write::Moved { from, to, .. } => Some((from, to)),
+        _ => None,
+    })
+}
+
 /// Prove that the same commit keeps the bytes `before` that `write` replaces.
 fn kept(plan: &Plan, write: &Write, before: &Stored) -> Result<(), Refusal> {
-    let proven = match write {
+    let is_in_history = |page: &PageRef, kept_by: &HistoryId| {
         // `kept_sha256` is the hash of the text that the entry holds, and `before` is the row of this very turn.
-        Write::Replace { page, kept_by, .. } => plan.writes.iter().any(|other| match other {
+        plan.writes.iter().any(|other| match other {
             Write::History(entry) => entry.id() == kept_by && entry.of() == page && entry.kept_sha256() == before.sha256,
             _ => false,
-        }),
+        })
+    };
+    let proven = match write {
+        Write::Replace { page, kept_by, .. } => is_in_history(page, kept_by),
+        // Every byte outside the record's spans stands on both sides, and the spans hold the rest.
+        Write::Pointed { page, body, record, kept_by, .. } => {
+            let sides = [before.body.as_slice(), body.bytes()].map(std::str::from_utf8);
+            let is_recorded = matches!(sides, [Ok(old), Ok(new)] if record.keeps(old, new));
+            let is_alone = plan.writes.iter().filter(|other| other.record().is_some()).count() == 1;
+            let is_entered = kept_by.as_ref().is_none_or(|kept_by| is_in_history(page, kept_by));
+            record.page == page.as_str() && is_recorded && is_alone && is_entered
+        }
         // A page that says so stays behind the current ones, so the page that it names has to come with it.
         Write::Superseded { by, .. } => {
             plan.writes.iter().any(|other| matches!(other, Write::Create { page, .. } if page == by))
@@ -183,11 +260,13 @@ fn kept(plan: &Plan, write: &Write, before: &Stored) -> Result<(), Refusal> {
         // The review state holds no text of a person, and the other two keep the text themselves.
         Write::State { page, .. } | Write::Prepared { page, .. } => page.as_str().ends_with(".json"),
         Write::Shared { .. } | Write::Anchors { .. } => true,
+        // Only the names of the page that the same plan moves go (`relocated::Relinked`).
+        Write::Relinked { .. } => the_move(plan).is_some(),
         // `Relocated` leaves every byte of the page and adds what it says.
         Write::Moved { .. } => true,
         // `keeps_version` proved it, for an overlay that the store does not hold too.
         Write::Registry(RegistryPage::Overlay { .. } | RegistryPage::Listing { .. }) => true,
-        Write::Create { .. } | Write::History(_) | Write::Registry(RegistryPage::Kept(_)) => false,
+        Write::Create { .. } | Write::History(_) | Write::Pack(_) | Write::Registry(RegistryPage::Kept(_)) => false,
     };
     if proven { Ok(()) } else { Err(Refusal::BytesUnkept) }
 }
@@ -223,6 +302,9 @@ pub fn write(
     }
     if let Some(side) = side {
         bin::classless(tx, side)?;
+    }
+    if let Some(pack) = pack(plan) {
+        free(tx, pack.page())?;
     }
     let mut queued = Vec::with_capacity(images.len());
     let mut names_entities = false;
@@ -266,6 +348,9 @@ pub fn write(
             params![path, ORIGIN, sha256, size, format(&image.page), stamp.revision],
         )?;
         queued.push((path.to_owned(), held.claim));
+    }
+    if let Some(pack) = pack(plan) {
+        record(tx, pack, stamp, &reason)?;
     }
     if let Some(side) = side {
         bin::write(tx, side, stamp, &reason)?;
@@ -332,6 +417,31 @@ pub fn write(
             [],
         )?;
     }
+    Ok(())
+}
+
+/// `write._record_binary` for the record of a pack. The store takes the new hash, and its triggers mark the file for
+/// Python's next pass over the classes.
+fn record(tx: &Connection, pack: &PackRecord, stamp: &Stamp, reason: &str) -> Result<(), Refusal> {
+    let path = pack.page().as_str();
+    let (sha256, size) = (hex_digest(pack.text().as_bytes()), pack.text().len() as i64);
+    tx.execute(
+        "UPDATE store_binaries SET sha256 = ?2, size = ?3, revision = ?4 WHERE path = ?1",
+        params![path, sha256, size, stamp.revision],
+    )?;
+    // The file is there, so a removal of an earlier one that still waits must not run.
+    tx.execute("DELETE FROM store_projection_queue WHERE path = ?1", [path])?;
+    tx.execute(
+        "INSERT INTO store_audit(revision, path, operation, origin, sha256, reason, at, from_path) \
+         VALUES (?1, ?2, 'write', ?3, ?4, ?5, ?6, NULL)",
+        params![stamp.revision, path, ORIGIN, sha256, reason, stamp.at],
+    )?;
+    tx.execute(
+        "INSERT INTO store_canonicity(path, origin, sha256, size, format, derivation, revision) \
+         VALUES (?1, ?2, ?3, ?4, ?5, 'original', ?6) ON CONFLICT(path) DO UPDATE SET origin = excluded.origin, \
+         sha256 = excluded.sha256, size = excluded.size, format = excluded.format, revision = excluded.revision",
+        params![path, ORIGIN, sha256, size, format(pack.page()), stamp.revision],
+    )?;
     Ok(())
 }
 
@@ -432,7 +542,6 @@ mod tests {
     use crate::edge::text::history::{Change, HistoryEntry};
     use crate::edge::text::registry::Kept;
     use crate::json::J;
-    use crate::model::HistoryId;
     use crate::schema::binding::edit::Edit;
     use crate::schema::binding::target::Target;
 

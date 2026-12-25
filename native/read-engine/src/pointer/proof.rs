@@ -22,16 +22,7 @@ fn made(page: &Page) -> Result<J, Refusal> {
     let declared = Declared { fields: &[&page.field], ..Declared::default() };
     let pointers = BTreeSet::from([page.field.clone()]);
     let write = PointerWrite::plan("Quay.md", [&page.text, &after], declared, &pointers, "An invented reason.")?;
-    let spans = write.spans.iter().map(|span| {
-        J::obj([
-            ("kind", J::str(span.kind)),
-            ("key", J::str(&span.key)),
-            ("before_at", J::Int(span.before_at)),
-            ("after_at", J::Int(span.after_at)),
-            ("before", J::str(&span.before)),
-            ("after", J::str(&span.after)),
-        ])
-    });
+    let spans = write.spans.iter().map(super::Span::told);
     Ok(J::obj([("after", J::str(&write.after)), ("spans", J::Arr(spans.collect()))]))
 }
 
@@ -43,4 +34,14 @@ fn change_the_pages() {
     let one = |page| made(page).unwrap_or_else(|refusal| J::obj([("refused", J::str(refusal.as_str()))]));
     let made = J::Arr(pages.iter().map(one).collect());
     std::fs::write(folder.join("made.json"), dumps(&made, UNICODE_COMPACT)).expect("the answers are written");
+}
+
+/// The whole engine, which dies at one point of its first save. A record beside the store has to be right after each.
+#[test]
+#[ignore = "native/test_note_classify.py runs it in the place of the engine"]
+fn serve_until_a_save_dies() {
+    let given = |name: &str| std::env::var(name).expect(name);
+    crate::save::proof::die_at(given("EVERMATTER_DIE_AT"));
+    let listener = crate::bind(&PathBuf::from(given("EVERMATTER_DIE_SOCKET"))).expect("the socket");
+    crate::engine::Engine::new(None).serve(listener).expect("the engine serves");
 }

@@ -27,7 +27,7 @@ _PLAN, _ANSWERS = "EVERMATTER_SAVE_PLAN", "EVERMATTER_SAVE_ANSWERS"
 _FENCING_TOKEN = 1
 #: Every field of a change that a plan has a form for. Any other one must be empty.
 _PLANNED = frozenset({"origin", "reason", "puts", "expect", "meta_entries", "relationship_change", "anchor_landings", "moves",
-                      "binary_moves", "binary_deletes"})
+                      "binary_moves", "binary_deletes", "binaries"})
 #: What a plan says of a relation change. The guards become `seen` (`_relations`), and the others must be empty.
 _RELATED = frozenset({"actor", "reason", "identities", "added", "retired",
                       "expected_outgoing", "expected_retirement", "supersession_check"})
@@ -209,6 +209,37 @@ def _side_file(vault: Path, conn: sqlite3.Connection, change: Any) -> dict[str, 
             "way": {"placed": source} if goes else {"dropped": list(row)}}
 
 
+def _placed_record(vault: Path, rel: str) -> str:
+    """The text of the record at ``rel``, which Python's own batch has placed in the vault before its commit.
+
+    The core writes no file in the vault. A step that places a staged file after the commit takes the place of this one."""
+    return (vault / rel).read_bytes().decode()
+
+
+def _pack(vault: Path, conn: sqlite3.Connection, change: Any) -> dict[str, Any] | None:
+    """The record of the one installed pack that the change replaces, or None for a change without one."""
+    from evermatter.domain_packs import record
+
+    if not change.binaries:
+        return None
+    if len(change.binaries) != 1:
+        raise Unplanned("several files that are no page")
+    (written,) = change.binaries
+    try:
+        text = _placed_record(vault, written.rel)
+        pack = json.loads(text)["pack"]["id"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pack = None
+    if not isinstance(pack, str) or record.record_rel(pack) != written.rel:
+        raise Unplanned("a file that is no record of a pack")
+    held = conn.execute("SELECT revision, sha256 FROM store_binaries WHERE path = ?", (written.rel,)).fetchone()
+    if held is None:
+        raise Unplanned("the first record of a pack")
+    if hashlib.sha256(text.encode()).hexdigest() != written.sha256:
+        raise Unplanned("the change is refused")
+    return {"kind": "pack", "folder": record.directory(), "id": pack, "base": list(held), "text": text}
+
+
 def _original(text: str) -> str | None:
     """Where the side file says that its page stood, or None when it does not say it, which the core refuses."""
     try:
@@ -337,6 +368,8 @@ def plan(vault: Path, conn: sqlite3.Connection, change: Any) -> dict[str, Any]:
             raise Unplanned("the change is refused")
         writes.append({**_moved(move, stored[move.src], change.expect.get(move.src)), "side": side})
         bodies[move.dst] = stored[move.src][2].encode() if move.body is None else move.body
+    if (pack := _pack(vault, conn, change)) is not None:
+        writes.append(pack)
     written = {*(put.rel for put in puts), *sources}
     return {
         "operation": change.reason.removeprefix("governed write: "), "entities": entity_recurrence.entities_prefix(),
@@ -355,11 +388,12 @@ def frame(
     *, save: Mapping[str, Any], fencing_token: int = _FENCING_TOKEN,
 ) -> dict[str, Any]:
     """What the binary reads: the plan, and a stand-in for the worker's grant, whose gate is open in ``private``."""
-    from evermatter import read_engine_client
+    from evermatter import pointer_write, read_engine_client
 
     identity = dict(conn.execute("SELECT key, value FROM store_meta WHERE key IN ('store_id', 'instance_id')"))
     gate, journal = {"lock": str(private / "gate.lock"), "state": str(private / "gate.json")}, private / "journal"
     journal.mkdir(mode=0o700, exist_ok=True)
+    (pointer_writes := private / pointer_write.STORE).mkdir(mode=0o700, exist_ok=True)
     Path(gate["lock"]).touch(mode=0o600)
     Path(gate["state"]).write_text(
         json.dumps({"epoch": 1, "open": True, "fencing_token": fencing_token, **identity}), encoding="utf-8")
@@ -370,6 +404,7 @@ def frame(
         "grant": {
             "store": pinned, "fencing_token": fencing_token, "follows": True, "coordinated": False, "boundary": dict(boundary),
             "expires_ns": time.clock_gettime_ns(time.CLOCK_BOOTTIME) + 600_000_000_000, "journal": str(journal),
+            "pointer_writes": str(pointer_writes),
             # The two processes write in turn, so the damage that this check prevents cannot occur.
             "sqlite_version": "3.51.3",
         },
@@ -461,7 +496,9 @@ class Transaction:
         if "revision" not in answer:
             raise RuntimeError(f"the core did not commit: {answer} {done.stdout[-2000:]} {done.stderr[-2000:]}")
         revision = answer["revision"]
-        move_on(writer)
+        # Python derives nothing after a commit of a pack's record alone, so no second commit follows it.
+        if any(write["kind"] != "pack" for write in planned["writes"]):
+            move_on(writer)
         audit = conn.execute(
             "SELECT path, operation = 'move' AND from_path IS NULL FROM store_audit WHERE revision = ? ORDER BY seq",
             (revision,)).fetchall()

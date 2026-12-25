@@ -15,18 +15,14 @@ from typing import Any
 
 import yaml
 
-from evermatter import entity_types, project_keys
+from evermatter import entity_types, project_keys, sensitivity_classes
 from evermatter.stored_rows import reader
 
 from .cases import ANY, READ, CaseError
-from .cases_pack_export import UNCHECKED
 
 _ALONE = "An invented text for a comparison stands alone."
 _WHY = "An invented reason for a comparison."
 _RECORDS, _PLANNING = "records", "planning"
-#: What makes a manifest one that an export may refuse or list: a link or a name of another part, an address, a mark and a
-#: view. An export of any other shows only the names that the copy's own index finds in it.
-_BOUND = re.compile(r"\[\[|://|&|^\s*(?:references|relation|capture|sensitivity|views):", re.MULTILINE)
 Steps = list[dict[str, Any]]
 
 
@@ -51,6 +47,31 @@ def _registered(text: str) -> tuple[list[str], list[str]]:
             [f"https://{listed}" for listed, names in listings.items() if blocks.issuperset(names)])
 
 
+def _loose(conn: Any, notes: list[str]) -> tuple[list[str], list[str], list[str]]:
+    """The notes to which no page links, the same of the pages in folders of the vault's own that say no type, and the pages
+    without a type that lie in the bin beside the file that says where they came from."""
+    linked = {str(key).casefold() for (key,) in conn.execute("SELECT DISTINCT bucket_key FROM inbound_links")}
+    root = notes[0].partition("Notes/")[0] if notes else ""
+
+    def is_loose(path: str) -> bool:
+        bare = path.removesuffix(".md")
+        return not {each.casefold() for each in (bare, bare.removeprefix(root), PurePosixPath(bare).name)} & linked
+
+    own = re.compile(rf"{re.escape(root)}(?!_|Sources/|Evidence/|Entities/|Notes/|Records/|Planning/|Collections/)[^/]+/.+\.md")
+    papers, binned = [], []
+    for path, text, has_side in conn.execute(
+        "SELECT p.path, CAST(p.body AS TEXT), EXISTS (SELECT 1 FROM store_binaries b WHERE b.path = p.path || '.meta.json') "
+        "FROM store_pages p WHERE p.path LIKE '%.md' ORDER BY p.path"
+    ):
+        if re.search(r"\A---\r?\n(?:.*\r?\n)*?(?:type|evermatter_id|exomem_id) *:", text):
+            continue
+        if path.startswith(f"{root}_trash/"):
+            binned += [path] if has_side else []
+        elif own.fullmatch(path) and PurePosixPath(path).name not in ("index.md", "log.md", "_collection.md") and is_loose(path):
+            papers.append(path)
+    return [path for path in notes if is_loose(path)], papers, binned
+
+
 class _Draw:
     """One store's pages and collections, and the saves on them."""
 
@@ -63,19 +84,43 @@ class _Draw:
             self._entities = [path for (path,) in conn.execute(
                 "SELECT path FROM identities WHERE status = 'valid' AND '/' || path LIKE '%/Entities/%/%' "
                 "AND path NOT LIKE '%/index.md' ORDER BY path")]
+            self._sources = [path for (path,) in conn.execute(
+                "SELECT path FROM identities WHERE status = 'valid' AND '/' || path LIKE '%/Sources/%' ORDER BY path")]
+            overlay = conn.execute("SELECT body FROM store_pages WHERE '/' || path LIKE '%/\\_Schema/' || ? ESCAPE '\\'",
+                                   (sensitivity_classes.registry_path(store).name,)).fetchone()
             for kind, name, schema, filled in conn.execute(
                 "SELECT c.type_name, c.collection_id, m.schema_json, EXISTS (SELECT 1 FROM item_rows r "
                 "WHERE r.collection_id = c.collection_id AND r.retracted_txn IS NULL) "
                 "FROM collections c JOIN collection_manifests m USING (collection_id, manifest_version) ORDER BY c.collection_id"
             ):
                 self._collections[kind].append((name, json.loads(schema), bool(filled)))
-            self._shelves = [path for path, text in conn.execute(
-                "SELECT c.manifest_path, m.manifest_text FROM collections c JOIN collection_manifests m "
-                "USING (collection_id, manifest_version) WHERE c.type_name = ? ORDER BY c.collection_id", (_RECORDS,))
-                if not _BOUND.search(text)]
+            self._loose, self._papers, self._binned = _loose(conn, self._pages)
+            named = {(source, PurePosixPath(target.split("#")[0].strip()).name.casefold().removesuffix(".md"))
+                     for source, target in conn.execute("SELECT source_path, raw_target FROM inbound_links ORDER BY source_path")}
+            stored = {path for (path,) in conn.execute("SELECT path FROM store_pages")}
             registry = conn.execute("SELECT body FROM store_pages WHERE '/' || path LIKE '%/\\_Schema/project-keys.yaml' ESCAPE '\\'").fetchone()
         self._projects, self._bound = _registered(bytes(registry[0]).decode("utf-8")) if registry else ([], [])
         self._chance.shuffle(self._bound)
+        for kept in (self._loose, self._papers, self._binned):
+            self._chance.shuffle(kept)
+        # No other save of the run may link to a page that goes, or write to it. Most pages stay for the others.
+        self._loose = self._loose[:len(self._pages) // 3]
+        gone = {*self._loose}
+        self._pages = [page for page in self._pages if page not in gone]
+        linking: dict[str, set[str]] = {}
+        for source, name in named:
+            linking.setdefault(name, set()).add(source)
+        by = {page: linking.get(PurePosixPath(page).stem.casefold(), set()) - {page} for page in self._pages}
+        #: The notes to move. Python alone moves one that a file beside the store links to, and `cases_move` has that case.
+        self._movable = [page for page in self._pages if by[page] <= stored] or list(self._pages)
+        #: Those of them that another page links to, by their names.
+        self._linked = [page for page in self._movable if by[page]]
+        # A class that the store's own registry says something of can be out of force there.
+        own = (yaml.safe_load(bytes(overlay[0])) or {}).get("entries") or {} if overlay else {}
+        self._classes = [key for key in sensitivity_classes.active_keys(None) if key not in own]
+        self._classed: dict[str, list[str]] = {}
+        #: Where the store holds a note that an earlier case has moved.
+        self._stood: dict[str, str] = {}
         if not self._pages or not all(self._collections.values()):
             raise CaseError("the copy has no note, no record collection or no plan collection to save in")
 
@@ -185,32 +230,85 @@ class _Draw:
                                         "new_text": "An invented text for a section.", "create_missing": True})]
         return [_step("edit_note", {**plain, "action": "replace_text", "old_text": line, "new_text": f"{line} So it was invented."})]
 
+    def _moved(self, number: int) -> tuple[str, str]:
+        """A note that stands, two of three times one that another page links to, and a new path for it: another folder, another
+        name, or both in the folder of a note of the same kind."""
+        page = self._chance.choice(self._linked if self._linked and number % 3 else self._movable)
+        # Without what an earlier move of the draw added, so that no path grows with their number.
+        folder = re.sub(r"/Invented shelf \d+\Z", "", str(PurePosixPath(page).parent))
+        name = re.sub(r" \d{4,}\Z", "", PurePosixPath(page).stem)
+        way = self._chance.randrange(3)
+        if way == 0:
+            return page, f"{folder}/Invented shelf {number}/{name}.md"
+        if way == 2:
+            kind = folder.partition("/Notes/")[2].partition("/")[0]
+            beside = [str(PurePosixPath(other).parent) for other in self._pages if f"/Notes/{kind}/" in f"/{other}"]
+            folder = self._chance.choice(beside or [folder])
+        return page, f"{folder}/{name} {number}.md"
+
+    def move(self, number: int) -> Steps:
+        page, to = self._moved(number)
+        first = []
+        if number % 3 and page not in self._linked:  # nothing in the store links to a note yet
+            first.append(_step("create_note", {
+                "title": f"Invented signpost {number}", "type": "insight",
+                "content": f"The way goes to [[{page.removesuffix('.md')}]].\n\n## Observations\n\n- [finding] Sign {number} held #invented\n"}))
+            self._linked.append(page)
+        for pages in (self._pages, self._movable, self._linked):  # the later cases find the page where it stands by then
+            pages[:] = [to if path == page else path for path in pages]
+        self._stood[to] = self._stood.pop(page, page)
+        if page in self._classed:
+            self._classed[to] = self._classed.pop(page)
+        return [*first, _step("manage_memory", {"operation": "files.move", "arguments": {
+            "old_path": page, "new_path": to, **({"update_wikilinks": False} if number % 8 == 0 else {})}})]
+
+    def move_back(self, number: int) -> Steps:
+        page, to = self._moved(number)
+        return [
+            _step("manage_memory", {"operation": "files.move", "arguments": {"old_path": page, "new_path": to}}),
+            _step("manage_memory", {"operation": "files.move", "arguments": {
+                "old_path": _reply(0, "paths", 1), "new_path": _reply(0, "paths", 0)}}),
+        ]
+
+    def _other_classes(self, page: str) -> list[str]:
+        """One class or two in any order, other than those that the page has by now."""
+        if page not in self._classed:
+            with closing(reader(self._store)) as conn:
+                (body,) = conn.execute("SELECT body FROM store_pages WHERE path = ?", (self._stood.get(page, page),)).fetchone()
+            header = re.match(r"\ufeff?---\r?\n(.*?)^---", bytes(body).decode("utf-8"), flags=re.DOTALL | re.MULTILINE)
+            said = (yaml.safe_load(header[1]) or {}).get(sensitivity_classes.FIELD) if header else None
+            self._classed[page] = said if isinstance(said, list) else []
+        while True:
+            chosen = self._chance.sample(self._classes, self._chance.choice((1, 1, 2)))
+            if set(chosen) != set(self._classed[page]):
+                return chosen
+
+    def classification(self, number: int) -> Steps:
+        """The classes of a page that stood there before the run, a note or a source: set, taken back, cleared or changed."""
+        def classified(**more: Any) -> dict[str, Any]:
+            return _step("manage_memory", {"operation": "files.classify", "arguments": {
+                "path": page, "reason": f"{_WHY} It has the number {number}.", **more}})
+
+        if number % 2 and not self._sources:
+            page: Any = _reply(0, "path")
+            return [_step("save_source", {"title": f"Invented letter {number}", "source_kind": "letter",
+                                          "content": f"An invented letter number {number}, which only compares a save.\n"}),
+                    classified(sensitivity=self._chance.sample(self._classes, self._chance.choice((1, 2))))]
+        page = self._chance.choice(self._sources) if number % 2 else self._page()
+        first = self._other_classes(page)
+        steps, turn = [classified(sensitivity=first)], self._chance.randrange(4)
+        if turn == 1:  # the page then has again what it had
+            return [*steps, classified(revert_record=_reply(0, "pointer_write"))]
+        self._classed[page] = first
+        if turn > 1:
+            self._classed[page] = [] if turn == 2 else self._other_classes(page)
+            steps.append(classified(sensitivity=self._classed[page]))
+        return steps
+
     def episode(self, number: int) -> Steps:
         return [_step("save_episode", {
             "subject": f"Invented subject {number}", "summary": f"An invented remark number {number}, which only compares a save.",
             "worked_on": ["Counted the invented ropes"], "decided": ["The ropes hang by length"]})]
-
-    def pack_export(self, number: int) -> Steps:
-        """A pack of a collection that stands there, with a new skill that names it, or exported again in other words, so
-        that its zip takes the place of the first one."""
-        shelf = self._chance.choice(self._shelves) if self._shelves else None
-        folder = self._pages[0].partition("Notes/")[0]
-        skill = f"{folder}Skills/invented-tool-{number}/SKILL.md"
-        has_skill = shelf is None or self._chance.random() < 0.5
-        place = f"[[{shelf}]]" if shelf else "the shelf"
-
-        def export(words: str) -> dict[str, Any]:
-            return _step("manage_memory", {"operation": "pack.export", "arguments": {
-                "pack": f"invented-pack-{number}", "accept": [*UNCHECKED], "selection": {
-                    "version": "1.0.0", "title": f"Invented pack {number}", "description": words,
-                    **({"collections": [shelf]} if shelf else {}), **({"skills": [skill]} if has_skill else {})}}}, READ)  # no row proves it
-
-        last = export(f"Keeps the invented tools of entry {number}.")
-        if has_skill:
-            return [_step("manage_memory", {"operation": "files.create", "arguments": {"path": skill, "content": (
-                f"---\nname: invented-tool-{number}\ndescription: Use when the invented tool {number} is kept.\n---\n\n"
-                f"# Invented tool {number}\n\n1. Put it back in {place}.\n")}}), last]
-        return [export(f"Keeps the first invented tools of entry {number}."), last]
 
     def entity(self, number: int) -> Steps:
         """A new Entity of any type: beside a note, as a part of an Entity that stood there, or with its own words alone."""
@@ -229,6 +327,46 @@ class _Draw:
             return [whole, made(kind, name, relations=[{"kind": "part_of", "target": _reply(0, "path")}])]
         return [made(kind, name, aliases=[f"Made-up thing {number}"], why_in_kb=f"The invented list has {number} of them.",
                      tags=["invented", f"entry-{number}"])]
+
+    def _paper(self, number: int) -> dict[str, Any]:
+        """A new page that says no type, in a folder of its own."""
+        lines = [f"# Invented paper {number}", "", f"An invented list number {number}, which only compares a save."]
+        path = f"{self._page().partition('Notes/')[0]}Invented papers/Invented paper {number}.md"
+        return _step("manage_memory", {"operation": "files.create", "arguments": {
+            "path": path, "content": ("\r\n" if number % 4 == 0 else "\n").join([*lines, ""]), "parents": True}})
+
+    def delete(self, number: int) -> Steps:
+        """A page that stood there and that no page links to, or one that the case makes: a note, or a page without a type."""
+        def gone(path: Any) -> dict[str, Any]:
+            return _step("manage_memory", {"operation": "files.delete", "arguments": {
+                "path": path, "confirm": True, "force_superseded": True}})
+
+        if self._loose and number % 3:
+            return [gone(self._loose.pop())]
+        [made] = self.note(number) if number % 2 else [self._paper(number)]
+        return [made, gone(_reply(0, "path"))]
+
+    def recover(self, number: int) -> Steps:
+        """A page without a type from the bin: one that lay there, or one that the case puts there.
+
+        Only a list of the bin says where a page lies, because its name there holds the time of the delete.
+        """
+        def back(entry: Any) -> dict[str, Any]:
+            return _step("manage_memory", {"operation": "files.recover", "arguments": {"trash_path": entry}})
+
+        if self._binned and number % 3:
+            return [back(self._binned.pop())]
+        if self._papers and number % 3:
+            steps, path = [], self._papers.pop()
+        else:
+            made = self._paper(number)
+            steps, path = [made], made["arguments"]["arguments"]["path"]
+        return [
+            *steps,
+            _step("manage_memory", {"operation": "files.delete", "arguments": {"path": path, "confirm": True}}),
+            _step("inspect_memory", {"operation": "files.trash", "arguments": {}}, READ),
+            back({"$entry": [len(steps) + 1, PurePosixPath(path).stem]}),
+        ]
 
     def _target(self, number: int) -> str:
         """A repository or a folder that no project lists."""
@@ -265,9 +403,10 @@ class _Draw:
 _ROUND: dict[Callable[[_Draw, int], Steps], int] = {
     _Draw.observation: 20, _Draw.record: 5, _Draw.plan: 3, _Draw.note: 5, _Draw.episode: 5, _Draw.note_change: 5,
     _Draw.record_change: 3, _Draw.plan_change: 3, _Draw.record_withdrawn: 1,
-    _Draw.entity: 1,
+    _Draw.entity: 1, _Draw.classification: 1,
+    _Draw.delete: 1, _Draw.recover: 1,
+    _Draw.move: 1, _Draw.move_back: 1,
     _Draw.binding: 1, _Draw.binding_removed: 1,
-    _Draw.pack_export: 1,
 }
 ROUND = sum(_ROUND.values())
 #: They come after every other case of a draw. Python re-reads the notes after a change in the schema folder and refuses the

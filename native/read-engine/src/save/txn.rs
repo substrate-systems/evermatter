@@ -26,6 +26,7 @@ use super::{now_ns, rows, Command, Refusal, Timings};
 use crate::derive::pyjson;
 use crate::engine::thread_cpu_ms;
 use crate::json::J;
+use crate::pointer::{Folder, Pending};
 use crate::protocol::{FileIdentity, Reason, StoreRef};
 use crate::store::{hold_gate_under, PROGRESS_STEPS, STORE_FILE, STORE_SCHEMA};
 
@@ -100,10 +101,16 @@ pub fn commit(order: &Order, mut plan: Plan, timings: &mut Timings) -> Result<Sa
     let mut store = open(order.store)?;
     let known = plan.derived.take().map(Known::of);
     let mut journal = Journal::begin(&grant.journal, order.token, order.command, order.args)?;
+    let mut record = None;
     let saved = keep(&store, &plan, &mut journal).and_then(|()| {
+        record = recorded(order, &grant, &plan)?;
         reached("journal");
-        turn(order, &grant, plan, known, &mut store, &mut journal, timings)
+        turn(order, &grant, plan, known, &mut store, &mut journal, &mut record, timings)
     });
+    // A commit that may stand keeps its pending record, and Python finds out from the page.
+    if let Some(record) = record.filter(|_| !matches!(saved, Ok(_) | Err(Refusal::CommitUnknown))) {
+        record.withdraw();
+    }
     if !matches!(saved, Ok(_) | Err(Refusal::CommitUnknown)) {
         journal.discard();
     }
@@ -125,9 +132,18 @@ fn keep(store: &Connection, plan: &Plan, journal: &mut Journal) -> Result<(), Re
     journal.sync()
 }
 
+/// Store what takes the plan's pointer write back, pending until the commit.
+fn recorded(order: &Order, grant: &Grant, plan: &Plan) -> Result<Option<Pending>, Refusal> {
+    let Some(record) = plan.writes.iter().find_map(Write::record) else { return Ok(None) };
+    let folder = grant.pointer_writes.as_deref().ok_or(Refusal::Journal)?;
+    let begun = Folder::open(folder).and_then(|folder| folder.begin(record, order.turn_ns.unwrap_or_else(now_ns)));
+    Ok(Some(begun.map_err(|_| Refusal::Journal)?))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn turn(
     order: &Order, grant: &Grant, mut plan: Plan, mut known: Option<Known>, store: &mut Connection, journal: &mut Journal,
-    timings: &mut Timings,
+    record: &mut Option<Pending>, timings: &mut Timings,
 ) -> Result<Saved, Refusal> {
     let asked = Instant::now();
     let until = asked + WAIT;
@@ -156,6 +172,9 @@ fn turn(
         plan = anew(order.again, &tx, &stop, began + HOLD)?;
         known = plan.derived.take().map(Known::of);
         journal.anew()?;
+        // The record of the new plan has the same name and other places.
+        record.take().map(Pending::withdraw);
+        *record = recorded(order, grant, &plan)?;
     }
     let images = canonical::images(&tx, &plan)?;
     for image in &images {
@@ -170,7 +189,7 @@ fn turn(
     super::moved::linked(&tx, &plan, known.as_ref().map(Known::layout))?;
 
     let now = order.turn_ns.unwrap_or_else(now_ns);
-    let moves = !images.is_empty() || plan.relations.is_some();
+    let moves = !images.is_empty() || plan.relations.is_some() || canonical::pack(&plan).is_some();
     let turn = Turn { revision: revision + i64::from(moves), at_ns: now };
     let records = plan.records.take().map_or(Ok(J::Null), |stage| stage(&tx, &turn))?;
     if moves {
@@ -199,7 +218,11 @@ fn turn(
         J::Arr(plan.writes.iter().filter(|write| of(write)).map(|write| J::str(write.page().as_str())).collect())
     };
     // A page that went to the bin is gone for every reader, so it is only one that moved.
-    let is_read = |write: &Write| !matches!(write, Write::Moved { side: Some(side), .. } if side.is_placed());
+    // The record of a pack is no page.
+    let is_read = |write: &Write| match write {
+        Write::Moved { side: Some(side), .. } => !side.is_placed(),
+        write => !matches!(write, Write::Pack(_)),
+    };
     let mut pages = vec![("wrote", named(is_read)), ("created", named(|write| matches!(write, Write::Create { .. })))];
     if let Some((from, to)) = super::moved::paths(&images) {
         pages.push(("moved", J::Arr(vec![J::Arr(vec![J::str(from), J::str(to)])])));
@@ -227,6 +250,10 @@ fn turn(
     reached("committed");
     boundary.advance(&grant.boundary.generation);
     reached("advanced");
+    if let Some(record) = record.take() {
+        record.publish();
+        reached("published");
+    }
     drop(boundary);
     timings.turn_ms = since(began);
     timings.turn_cpu_ms = thread_cpu_ms() - spent;

@@ -30,6 +30,7 @@ mod list;
 mod listing;
 mod loose;
 mod model;
+mod moves;
 mod note;
 mod operand;
 mod packs;

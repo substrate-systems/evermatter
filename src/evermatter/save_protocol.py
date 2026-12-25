@@ -58,7 +58,6 @@ COMMANDS = (  # nosemgrep: ep-word-set -- the wire's closed set of commands
     "create_guarded_note",
     "supersede_guarded_note",
     "set_guarded_note_status",
-    "manage_packs",
 )
 SAVED, ANSWERED, REFUSED, UNSETTLED = "saved", "answered", "refused", "unsettled"
 #: The refusal of a save that needs pages whose places the state does not have.
@@ -219,13 +218,15 @@ class SaveClient(read_engine_client.ReadEngineClient):
         sqlite_version: str,
         boundary: Boundary,
         journal: Path,
+        pointer_writes: Path | None = None,
     ) -> str | None:
         """Let the core commit to ``store`` until ``expires_ns`` on `read_gate.boot_clock`. The refusal's name, or None.
 
         ``follows`` says that this process follows the core's commits (``vault_store.foreign_commits``), and
         ``coordinated`` that a coordinator gives it the lease, so another machine can take the store over. Renew the
         grant with the same call. It ends at its time, with `end_grant`, with ``close_store``, or when this process
-        dies, because the connection that carries it ends with the process.
+        dies, because the connection that carries it ends with the process. ``pointer_writes`` is the private folder of
+        the records that take a pointer write back (`pointer_write.STORE`); without it the core makes no such write.
         """
         frame = {
             "id": "grant",
@@ -238,6 +239,7 @@ class SaveClient(read_engine_client.ReadEngineClient):
             "sqlite_version": sqlite_version,
             "boundary": boundary.frame(),
             "journal": os.fspath(journal),
+            "pointer_writes": None if pointer_writes is None else os.fspath(pointer_writes),
         }
         deadline = time.monotonic() + GRANT_BOUND_SECONDS
         with self._grant_turn:

@@ -7,18 +7,18 @@
 //! transaction and writes nothing. It is asked once before the turn, and once more inside it when another writer has
 //! changed the store since: what is committed is always the plan of the store as the commit finds it.
 
-mod bin;
+pub mod bin;
 mod boundary;
 mod canonical;
 pub mod derived;
 mod journal;
 pub mod lease;
 mod lineage;
-mod moved;
+pub mod moved;
 mod names;
 pub mod plan;
 #[cfg(test)]
-mod proof;
+pub(crate) mod proof;
 mod relations;
 pub mod secrets;
 pub mod terminal;
@@ -26,7 +26,7 @@ pub mod token;
 mod txn;
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -39,6 +39,7 @@ use crate::derive::inputs::{Inputs, Unplaced};
 use crate::derive::unicode::require_assigned;
 use crate::engine::thread_cpu_ms;
 use crate::json::J;
+use crate::pointer::Folder;
 use crate::protocol::{Digests, Principal, Reason, StoreRef, MAX_ID_CHARS};
 use crate::store::{Control, Store, STORE_FILE};
 use lease::{Grant, Leases};
@@ -91,7 +92,6 @@ pub enum Command {
     CreateGuardedNote,
     SupersedeGuardedNote,
     SetGuardedNoteStatus,
-    ManagePacks,
 }
 
 /// Decide one save from its request and one snapshot of the store.
@@ -113,7 +113,6 @@ fn decider(command: Command) -> Option<Decide> {
         Command::ManageMemoryFile => Some(crate::note::manage_memory_file),
         Command::SchemaMemory => Some(crate::schema::schema_memory),
         Command::ConnectMemory => Some(crate::note::connect_memory),
-        Command::ManagePacks => Some(crate::packs::export::export),
         Command::SaveSource
         | Command::SaveEvidence
         | Command::DecideReviewItem
@@ -184,7 +183,8 @@ pub enum Refusal {
     /// The side file of a page in the bin says more than a delete of this release writes. Another change has taken a
     /// statement out of the page, and whether such a page may come back is not decided.
     StatementRemoved,
-    /// The private journal could not keep the request and the old bytes.
+    /// The private journal could not keep the request and the old bytes, or no folder can take the record of a pointer
+    /// write.
     Journal,
     /// A row of the store forbids every save, until its owner decides or a change of the whole store ends
     /// (`txn::FENCES`).
@@ -323,6 +323,9 @@ pub struct Request {
     /// See `Reply::skew`.
     #[serde(skip)]
     skew: OnceLock<String>,
+    /// `Grant::pointer_writes` of the grant that the save is planned under.
+    #[serde(skip)]
+    pointer_writes: OnceLock<PathBuf>,
 }
 
 impl Request {
@@ -344,6 +347,12 @@ impl Request {
     /// The time that one reading of the store may take, which is all that the save was given.
     pub fn control(&self) -> Control {
         Control::until(Instant::now() + Duration::from_millis(self.budget_ms))
+    }
+
+    /// The folder of the records that take a pointer write back. Without one no such write is made.
+    pub fn pointer_writes(&self) -> Result<Folder, Refusal> {
+        let folder = self.pointer_writes.get().ok_or(Refusal::Journal)?;
+        Folder::open(folder).map_err(|_| Refusal::Journal)
     }
 
     /// What the door states of the vault under `name`.
@@ -513,7 +522,9 @@ impl Saves {
         if !request.token.fresh(now_ms()) {
             return Err(Refusal::TokenOld);
         }
-        self.leases.covering(&request.store)?;
+        if let Some(folder) = &self.leases.covering(&request.store)?.pointer_writes {
+            let _ = request.pointer_writes.set(folder.clone());
+        }
         let deadline = received + Duration::from_millis(request.budget_ms);
         let (planned_at, decision) = {
             let mut window = store.begin_save(&request.store, deadline)?;

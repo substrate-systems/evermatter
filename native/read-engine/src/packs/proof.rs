@@ -1,13 +1,14 @@
 //! The proof that `native/test_pack_switch.py` runs on what Python itself did.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::disable::{decide, Action, Step};
-use super::switch::{Page, Rules, Vault};
+use super::switch::{Page, Rules, Shown, Vault};
 use super::{Packs, State};
 use crate::derive::pyjson::{dumps, UNICODE_COMPACT};
 use crate::held::Root;
@@ -24,7 +25,7 @@ fn decided(call: &Value) -> Result<J, Refusal> {
     let control = Control::until(Instant::now() + Duration::from_secs(60));
     let root = Root::open(std::path::Path::new(word("root"))).expect("the copy of the vault");
     let mut packs = Packs { root, control: &control, state: &state, records: Vec::new() };
-    let page = |path: &str| match &call["pages"][path] {
+    let page = |path: &str, _: &str| match &call["pages"][path] {
         Value::String(text) => Ok(Page::Text(text.clone())),
         Value::Bool(false) => Ok(Page::Gone),
         _ => Err(PageUnported.into()),
@@ -59,4 +60,36 @@ fn decide_the_calls() {
     let one = |call| decided(call).unwrap_or_else(|refusal| J::obj([("refused", J::str(refusal.as_str()))]));
     let made = J::Arr(calls.iter().map(one).collect());
     std::fs::write(folder.join("made.json"), dumps(&made, UNICODE_COMPACT)).expect("the answers are written");
+}
+
+/// What the engine finds in a vault of its own accord: the pages of some skills, and who has some names.
+#[test]
+#[ignore = "native/test_pack_chain.py gives the questions and runs it"]
+fn read_the_vault() {
+    let folder = PathBuf::from(std::env::var_os("EVERMATTER_PACK_CALLS").expect("the folder of the questions"));
+    let asked: Value = serde_json::from_slice(&std::fs::read(folder.join("asked.json")).expect("the questions")).expect("JSON");
+    let open = |name: &str| {
+        let file = Path::new(asked[name].as_str().expect("a file"));
+        file.is_file().then(|| Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY).expect("a database"))
+    };
+    let (store, catalogue) = (open("store").expect("the store"), open("catalogue"));
+    let rules = Rules::deserialize(&asked["state"]["switch"]).expect("the state of the switch");
+    let control = Control::until(Instant::now() + Duration::from_secs(60));
+    let files = Root::open(Path::new(asked["root"].as_str().expect("the vault"))).expect("the vault");
+    let vault = Shown { store: &store, catalogue: catalogue.as_ref(), files: &files, control: &control };
+    let refused = |refusal: Refusal| J::obj([("refused", J::str(refusal.as_str()))]);
+    let texts = |value: &Value| -> Vec<String> { serde_json::from_value(value.clone()).expect("texts") };
+    let page = |asked: &Value| {
+        let asked = texts(asked);
+        vault.page(&asked[0], &asked[1]).map_or_else(refused, |page| match page {
+            Page::Text(text) => J::Str(text),
+            Page::Gone => J::Bool(false),
+        })
+    };
+    let live = |name: &String| {
+        vault.live(&rules, name).map_or_else(refused, |paths| J::Arr(paths.into_iter().map(J::Str).collect()))
+    };
+    let pages = asked["pages"].as_array().expect("pages").iter().map(page).collect();
+    let made = J::obj([("pages", J::Arr(pages)), ("live", J::Arr(texts(&asked["names"]).iter().map(live).collect()))]);
+    std::fs::write(folder.join("read.json"), dumps(&made, UNICODE_COMPACT)).expect("the answers are written");
 }

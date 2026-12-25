@@ -24,6 +24,10 @@ again, after a save that adds a project, is cut by the clock too: here each of i
 A save's report on its indexes is made before that commit, and says that the rows wait. The core commits them with the
 page and says that they are there. Both twins say the second here; the comparison of the rows shows that it is true.
 
+Python derives a page that moved away from the store out of the file at its old path for as long as that file is there, and
+then keeps a second item of its classes for good. A served process often renames the file first. The core never reads it. So
+a file that the projector is about to take away is gone here for the derivation, in both twins.
+
 One more thread writes state for a save that is long answered: the vocabulary recovery, which runs when the server
 starts and after the graph changes. `Order.owed` says while it works, so that no step ends in the middle of it.
 """
@@ -65,7 +69,7 @@ class Order:
     def install(self) -> None:
         from evermatter import held_fs, server_runtime, write_advice
         from evermatter.collection_store import runtime
-        from evermatter.vault_store import derivation, projector, rederive
+        from evermatter.vault_store import derivation, projector, read, rederive
 
         write_files, advise, publish = projector.Projector.run_pass, write_advice.Run.before, held_fs.publish_bytes
 
@@ -114,6 +118,15 @@ class Order:
             raise AttributeError("find where a pass over every page sizes its commits now")
         pieces = rederive._derive_pieces
         rederive._derive_pieces = lambda *batch, **_limits: pieces(*batch, deadline=None, stop=None)
+        source = read.page_source
+
+        def source_after_files(reader: Any, vault_root: Path, rel: str) -> tuple[bytes, int] | None:
+            leaves = reader.execute(
+                "SELECT 1 FROM main.store_projection_queue q WHERE (q.from_path = ?1 OR q.path = ?1 AND q.operation = 'delete') "
+                "AND NOT EXISTS (SELECT 1 FROM main.store_pages p WHERE p.path = ?1)", (rel,)).fetchone()
+            return None if leaves else source(reader, vault_root, rel)
+
+        read.page_source = source_after_files
         state, waits, derived = derivation._outcome_of, derivation._outcome_of((0, None)), derivation._outcome_of(None)
         derivation._outcome_of = lambda worst: derived if state(worst) == waits else state(worst)
         projector.Projector.run_pass = files_after_reply

@@ -1,9 +1,9 @@
 """Everything that the comparison does not hold equal, each with its reason. The values of the store itself are listed
 in `evermatter.stored_rows`, which the audit of the core's real saves reads too; no other list exists.
 
-Three entries exist: a file that is not read at all, a file whose content is compared in place of its bytes, and a field
-that is read, compared and, when it differs, counted under its entry instead of being reported. The report names the
-entries that no difference needed, so the list can only shrink. Nothing that a save means belongs here: a field qualifies when the product draws it from a source that
+Two entries exist: a file that is not read at all, and a field that is read, compared and, when it differs, counted
+under its entry instead of being reported. The report names the entries that no difference needed, so the list can
+only shrink. Nothing that a save means belongs here: a field qualifies when the product draws it from a source that
 `sources` cannot hold still, or when a process other than the save writes it.
 """
 
@@ -30,13 +30,6 @@ NOT_READ: dict[str, str] = {
     "vault:*_Collections/mode.json": "describes that published copy",
 }
 
-# Files whose bytes may differ while all that they hold is equal, so that what they hold is compared (`image.packed`).
-OPENED: dict[str, str] = {
-    "vault:*_Packs/exports/*.zip": (
-        "Python compresses the files of an exported pack with zlib and the save core with miniz_oxide, whose streams differ. "
-        "The names, their order, the dates, the flags and the bytes of each file in the zip are held equal. Nothing binds the "
-        "bytes of the zip: a preview and an install read the files alone (`native/test_pack_export.py`)"),
-}
 
 # Values that differ between two correct saves of the same request: the store's own, and those in the files beside it.
 NORMALISED: dict[Field, Declared] = {
@@ -94,11 +87,6 @@ def entries(candidate: str, *, python_made: bool = False) -> Mapping[Field, Decl
     if candidate != "served":
         return NORMALISED
     return {**NORMALISED, **BESIDE_THE_CORE, **({} if python_made else SERVED)}
-
-
-def is_opened(name: str) -> bool:
-    """Whether the comparison takes what the file ``name`` holds in place of its bytes."""
-    return any(fnmatchcase(name, pattern) for pattern in OPENED)
 
 
 def not_read(name: str) -> str | None:

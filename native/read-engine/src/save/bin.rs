@@ -57,12 +57,12 @@ pub struct SideFile {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // no ported command moves a page into the bin or out of it
 pub enum Way {
     /// The page goes to the bin. `temporary` holds the bytes until the worker renames it.
     Placed { temporary: PageRef },
     /// The page comes back. The store has recorded the side file as `base`, and Python's projector removes it.
-    Dropped { base: Base },
+    /// It names the page's own place, or `home` where the caller chose another one.
+    Dropped { base: Base, home: Option<PageRef> },
 }
 
 impl SideFile {
@@ -102,7 +102,11 @@ pub fn check(tx: &Connection, plan: &Plan, write: &Write) -> Result<(), Refusal>
     if !is_in(stands) || is_in(home) || side.page.as_str() != format!("{}{}", stands.as_str(), side.bin.suffix) {
         return Err(Refusal::SideFile);
     }
-    names(&side.text, home)?;
+    let said = match &side.way {
+        Way::Dropped { home: Some(said), .. } => said,
+        _ => home,
+    };
+    names(&side.text, said)?;
     if plan.writes.iter().any(|other| [other.page(), other.held_at()].contains(&&side.page)) {
         return Err(Refusal::Conflict);
     }
@@ -132,7 +136,7 @@ pub fn check(tx: &Connection, plan: &Plan, write: &Write) -> Result<(), Refusal>
                 }
             }
         }
-        Way::Dropped { base } => {
+        Way::Dropped { base, .. } => {
             let held = held(tx, &side.page)?.ok_or(Refusal::SideFile)?;
             if held != *base {
                 return Err(Refusal::Conflict);
@@ -182,7 +186,8 @@ pub fn unruled(tx: &Connection, page: &PageRef) -> Result<(), Refusal> {
     if exists(tx, ruled, [page.as_str()])? { Err(Reason::Governance.into()) } else { Ok(()) }
 }
 
-fn held(tx: &Connection, page: &PageRef) -> Result<Option<Base>, Refusal> {
+/// The file that is no page as the store has recorded it.
+pub(super) fn held(tx: &Connection, page: &PageRef) -> Result<Option<Base>, Refusal> {
     let held = "SELECT revision, sha256 FROM store_binaries WHERE path = ?1";
     let read = |row: &rusqlite::Row| Ok(Base { revision: row.get(0)?, sha256: row.get(1)? });
     Ok(tx.query_row(held, [page.as_str()], read).optional()?)
@@ -248,7 +253,7 @@ pub fn write(tx: &Connection, side: &SideFile, stamp: &Stamp, reason: &str) -> R
                 params![path, ORIGIN, sha256, size, format(&side.page), stamp.revision],
             )?;
         }
-        Way::Dropped { base } => {
+        Way::Dropped { base, .. } => {
             tx.execute("UPDATE sensitivity_items SET retired = 1 WHERE key = ?1", [key(&side.page)])?;
             tx.execute("DELETE FROM store_binaries WHERE path = ?1", [path])?;
             let gone = params![stamp.revision, path, "delete", ORIGIN, base.sha256, reason, stamp.at, None::<&str>];

@@ -4,22 +4,27 @@
 //! No status stands here. The state names the one that switches a skill off, and whether a skill is off is what the
 //! class of its status says (`skill::mode`).
 
+use std::io::ErrorKind;
+
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 
 use super::record::text;
 use super::written::Record;
 use super::yaml_text::{frontmatter, holds};
-use super::{Kept, Packs, UNPORTED};
+use super::{read_file, Kept, Packs, UNPORTED};
 use crate::derive::unicode::is_space;
 use crate::derive::value::V;
 use crate::derive::{page, parse};
 use crate::edge::text::edited::{body, without};
 use crate::edge::text::patched::{others, reads_alike, Value, UPDATED};
+use crate::held::Root;
 use crate::json::J;
 use crate::note::links::repr;
 use crate::save::Refusal;
 use crate::sha256::hex_digest;
 use crate::skill;
+use crate::store::Control;
 use crate::yaml::Y;
 
 // The closed values of the record format (`record.py`, `format.py`), which the code of both sides implements.
@@ -28,6 +33,8 @@ const SKILL: &str = "skill";
 const MAPPED: &str = "mapped";
 /// How the log names a save of a field.
 const LOGGED: &str = "set_frontmatter_field";
+/// The most bytes of a page that this port reads. Python has no bound.
+const MAX_PAGE_BYTES: u64 = 16 << 20;
 
 /// `state.switch` of the frame (`save_state_packs.state`).
 #[derive(Debug, Deserialize)]
@@ -42,6 +49,20 @@ pub struct Rules {
     trash: String,
     /// `skill_block.identify`.
     skills: skill::Rules,
+    /// `collisions.live_skill_names`.
+    names: Names,
+}
+
+/// How the catalogue is asked for the skills of one name (`context_catalogue.skills_named`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Names {
+    /// The mark of a whole catalogue of this release.
+    built: String,
+    /// The most pages of one name that are told apart.
+    limit: usize,
+    /// The classes of a status that leave a skill on, and none for a skill that has no class.
+    live: Vec<Option<String>>,
 }
 
 /// The page that stands at the path of a skill in the record.
@@ -53,9 +74,66 @@ pub enum Page {
 
 /// What the switch reads beside the files of the pack. Each of the two refuses what it cannot tell for sure.
 pub struct Vault<'a> {
-    pub page: &'a dyn Fn(&str) -> Result<Page, Refusal>,
+    /// The page at a path, which holds or held the skill with this identity.
+    pub page: &'a dyn Fn(&str, &str) -> Result<Page, Refusal>,
     /// The paths of the skills that are on and have this name, from a catalogue that is complete.
     pub live: &'a dyn Fn(&str) -> Result<Vec<String>, Refusal>,
+}
+
+/// The vault as its store, its catalogue and its files show it at one moment.
+///
+/// Python reads each page from its file. So a page counts only where the file and the store hold the same bytes, and
+/// nothing waits for it: every other page is Python's.
+pub struct Shown<'a> {
+    pub store: &'a Connection,
+    /// None for a vault that has no catalogue yet.
+    pub catalogue: Option<&'a Connection>,
+    pub files: &'a Root,
+    pub control: &'a Control,
+}
+
+impl Shown<'_> {
+    /// `switch.find_skill`, for a page that did not move. The caller compares the identity of a page that is there.
+    pub fn page(&self, path: &str, identity: &str) -> Result<Page, Refusal> {
+        let waits = "SELECT 1 FROM store_held WHERE path = ?1 \
+                     UNION ALL SELECT 1 FROM store_derivation_queue WHERE path = ?1 \
+                     UNION ALL SELECT 1 FROM store_projection_queue WHERE path = ?1 OR from_path = ?1";
+        require(!self.store.prepare(waits)?.exists([path])?)?;
+        let body = "SELECT body FROM store_pages WHERE path = ?1";
+        let body: Option<Vec<u8>> = self.store.query_row(body, [path], |row| row.get(0)).optional()?;
+        if let Some(body) = body {
+            let mut go_on = || self.control.stop_reason().map_or(Ok(()), Err);
+            require(read_file(self.files, path, MAX_PAGE_BYTES, &mut go_on)? == body)?;
+            return Ok(Page::Text(String::from_utf8(body).map_err(|_| UNPORTED)?));
+        }
+        require(self.files.look(path).is_err_and(|error| error.kind() == ErrorKind::NotFound))?;
+        // A page that waits for its rows may have the identity too: its claim says so, and none says that nobody looked.
+        let owned = "SELECT 1 FROM identities WHERE status = 'valid' AND exomem_id = ?1 \
+                     UNION ALL SELECT 1 FROM store_derivation_queue WHERE claim = ?1 OR claim IS NULL";
+        require(!self.store.prepare(owned)?.exists([identity])?)?;
+        Ok(Page::Gone)
+    }
+
+    /// `collisions.live_skill_names` for one name, from a catalogue that has seen every page.
+    pub fn live(&self, rules: &Rules, name: &str) -> Result<Vec<String>, Refusal> {
+        let catalogue = self.catalogue.ok_or(UNPORTED)?;
+        let built = "SELECT 1 FROM catalogue_meta WHERE key = 'built' AND value = ?1";
+        // An index without the class is that of an earlier release, which Python asks in another way.
+        let indexed = "SELECT 1 FROM pragma_index_info('entries_skill') WHERE name = 'lifecycle_class'";
+        require(catalogue.prepare(built)?.exists([&rules.names.built])? && catalogue.prepare(indexed)?.exists([])?)?;
+        require(!catalogue.prepare("SELECT 1 FROM pending")?.exists([])?)?;
+        let named = "SELECT path FROM entries INDEXED BY entries_skill \
+                     WHERE skill != '' AND skill = ?1 AND lifecycle_class IS ?2 LIMIT ?3";
+        let mut named = catalogue.prepare(named)?;
+        let mut found = Vec::new();
+        for class in &rules.names.live {
+            let paths = named.query_map(params![name, class, rules.names.limit as i64 + 1], |row| row.get::<_, String>(0))?;
+            found.extend(paths.collect::<Result<Vec<_>, _>>()?);
+        }
+        require(found.len() <= rules.names.limit)?;
+        found.retain(|path| skill::is_file(path));
+        Ok(found)
+    }
 }
 
 /// One status that the switch writes. The page, its line in the log and the record are one commit.
@@ -142,7 +220,7 @@ pub fn apply(
         // Python looks for a page that moved. Without a recorded identity it could not know one.
         let identity = named(part, "skill_identity")?;
         require(skill::is_file(path) && !path.starts_with(&rules.trash))?;
-        let page = match (vault.page)(path)? {
+        let page = match (vault.page)(path, identity)? {
             Page::Text(page) => page,
             Page::Gone => {
                 let note = "the installed skill no longer has a live skill page";

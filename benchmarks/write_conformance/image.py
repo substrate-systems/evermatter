@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import pickle
 import re
 import sqlite3
-import zipfile
 from collections.abc import Collection, Iterator, Mapping
 from contextlib import closing
 from pathlib import Path
@@ -19,7 +17,7 @@ from read_conformance.intents import Signature
 from evermatter import stored_rows
 from evermatter.stored_rows import STORE, Address, Columns, Keys, Row, Rows, reader, tables
 
-from .declared import is_opened, not_read
+from .declared import not_read
 
 #: Rows by their place and table, and then by their key.
 Tables = dict[tuple[str, str], dict[tuple[Any, ...], Row]]
@@ -104,7 +102,7 @@ class Camera:
             return {Address(label, LINE, (number,)): (line,) for number, line in enumerate(lines)}
         place, _, name = label.partition(":")
         self.columns[place, FILE] = ("bytes",)
-        return {Address(place, FILE, (name,)): (packed(content) if is_opened(label) else content,)}
+        return {Address(place, FILE, (name,)): (content,)}
 
     def by_table(self, label: str, path: Path) -> Tables:
         """What `file` reads, by table and key. A table with a key of its own is read in one go: the databases
@@ -215,23 +213,6 @@ def _by_table(rows: Rows) -> Tables:
     for address, row in rows.items():
         found.setdefault((address.sink, address.table), {})[address.key] = row
     return found
-
-
-def packed(content: bytes) -> bytes:
-    """What a zip holds, as JSON: each file in its place with all that the zip says of it, but not how small it made the
-    file. The bytes themselves for a zip that cannot be read."""
-    try:
-        with zipfile.ZipFile(io.BytesIO(content)) as held:
-            files = {f"{at}:{one.filename}": {
-                "date": one.date_time, "compress_type": one.compress_type, "create_system": one.create_system,
-                "create_version": one.create_version, "extract_version": one.extract_version, "flags": one.flag_bits,
-                "external": one.external_attr, "internal": one.internal_attr, "extra": one.extra.hex(),
-                "comment": one.comment.hex(), "crc": one.CRC, "size": one.file_size,
-                "text": held.read(one).decode("utf-8", "backslashreplace"),
-            } for at, one in enumerate(held.infolist())}
-            return json.dumps({"comment": held.comment.hex(), "files": files}, ensure_ascii=False).encode()
-    except zipfile.BadZipFile:
-        return content
 
 
 def fields(columns: tuple[str, ...], row: Row) -> dict[str, Any]:
