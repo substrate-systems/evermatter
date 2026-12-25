@@ -13,7 +13,7 @@
 
 - [x] 2.1 The free tests of decision 8, first, with comparison cases for both engines.
 - [x] 2.2 The length of the block on real profiles sets the shipped default, against the published limits of the chat apps. One app publishes none (decision 8).
-- [ ] 2.3 Three runs with a real assistant. The time comparison is done.
+- [x] 2.3 Three runs with a real assistant, and the time comparison.
 - [x] 2.4 One user note. Tick task 6.4 of `print-the-whole-profile-at-session-start`.
 - [ ] 2.5 Strict gate, public-artifact gate, blind review with a pass for isolation.
 - [ ] 2.6 After the release, read back one first recall through the connector, whole, in a client without hooks.
