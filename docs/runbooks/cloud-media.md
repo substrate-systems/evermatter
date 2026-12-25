@@ -20,6 +20,8 @@ The Cloud image ships the CLIP image tower and its multilingual query tower as p
 HEIC images use the maintained Pillow decoder shared by OCR and personal image embeddings.
 The Cloud image gate includes a real HEIC sample with known text and runs without networking.
 The decoder stays inside the existing media worker and its resource limits.
+A Cloud cell opens HEIC only with libheif 1.23.7 or later (`image_codecs.withheld_decoder`). With an older one it keeps the photo and answers that it does not open HEIC.
+The image gate runs outside Cloud mode, so its HEIC sample passes with either version.
 The measurements below predate HEIC support; they do not qualify an owner-sized HEIC backlog.
 
 ## On-demand video frames

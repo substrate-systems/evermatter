@@ -88,17 +88,23 @@ def _connect(root: Path):
         raise
 
 
-def enqueue(root: Path, key: str, path: str) -> None:
-    """Replace pending work for this page; completed writes leave no history."""
+def enqueue(root: Path, key: str, path: str) -> Job:
+    """Replace pending work for this page and claim it for its writer; completed writes leave no history.
+
+    One durable row, committed before the writer projects the page, so a crash from then on leaves it to
+    recover from. The row is born claimed: no drain and no newer write can come between the two. Either may
+    take it later, and `complete` then changes nothing for the writer that lost it.
+    """
     if deferred_index._safe_markdown_rel_path(path) != path or not key:
         raise ValueError("VOCABULARY_RECOVERY_INVALID")
     with closing(_connect(root)) as connection, connection:
         connection.execute(
-            "INSERT INTO vocabulary_recovery_jobs(job_id,path) VALUES (?,?) "
+            "INSERT INTO vocabulary_recovery_jobs(job_id,path,attempts) VALUES (?,?,1) "
             "ON CONFLICT(path) DO UPDATE SET job_id=excluded.job_id, "
-            "attempts=0, continuation=NULL",
+            "attempts=excluded.attempts, continuation=NULL",
             (key, path),
         )
+    return Job(key, path, 0, None)
 
 
 def page(root: Path, *, limit: int) -> tuple[Job, ...]:

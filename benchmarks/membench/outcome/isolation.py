@@ -135,6 +135,7 @@ def hook_env(root: Path, session: str | None = None) -> dict[str, str]:
     pins = {k: v for k, v in server_pins(root).items() if k.startswith("EVERMATTER_")}
     home = root / "hook-home"
     pins["EVERMATTER_HOOK_HOME"] = str(home / session if session else home)
+    pins["EVERMATTER_CAPTURE_NUDGE_HEADLESS"] = "1"  # the actor is a headless run that stands for a person's session
     return pins
 
 

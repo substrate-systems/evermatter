@@ -10,7 +10,8 @@
     "claude-connector-hooks": "Adds Evermatter's lifecycle hooks and skills to an Evermatter connection your account already has, such as a self-hosted server or a separately added connector, without bundling a second MCP server. Hooks support activation, governed capture and local continuation on supported Claude Code and Cowork installations.",
     "claude-server": "Served by your own Evermatter server: one upload brings the connection to that server, Evermatter's skills and its lifecycle hooks. Hooks support activation, governed capture and local continuation on supported Claude Code and Cowork installations.",
     "codex-hooks": "Brings Evermatter's memory and knowledge skills and tools to Codex, with trusted lifecycle hooks for automatic recall, governed capture and local continuation. Connect an existing Evermatter account through OAuth. Trust the hooks in `/hooks` after each install or update.",
-    "antigravity": "Brings Evermatter's memory and knowledge skills and tools to the Antigravity CLI and App, with an always-on rule for automatic recall. At the `maximal` involvement level a hook also asks for an episode record after a few turns without one. Below `maximal` the hooks ask for nothing, and saving rests on the rule, the skill and the server's instructions. Connect an existing Evermatter account through OAuth. Needs CLI 1.5.22 or App 2.38.",
+    "antigravity": "Brings Evermatter's memory and knowledge skills and tools to the Antigravity CLI and App, with an always-on rule for automatic recall. Hooks add your saved involvement level, remind the assistant to save after work that landed, and from `balanced` on name files that a subagent wrote and nobody kept. At `maximal` they also ask for an episode record after a few turns without one. The hooks were tested in the CLI and not yet in the App. Connect an existing Evermatter account through OAuth. Needs CLI 1.5.22 or App 2.38.",
+    "antigravity-server": "Installed by `evermatter install-hook --client antigravity`: brings the connection to your own Evermatter server, Evermatter's skills and tools, an always-on rule and lifecycle hooks to the Antigravity CLI. Needs CLI 1.5.22.",
     "grok": "Brings Evermatter's memory and knowledge skills and tools to Grok Build, with hooks that ask for a missing save or an episode record at the `maximal` involvement level. Below `maximal` the hooks ask for nothing, and saving rests on the skill and the server's instructions, as recall does at every level. Connect an existing Evermatter account through OAuth."
   },
   "default_prompts": [
@@ -84,18 +85,34 @@
     },
     "antigravity": {
       "display_name": "Evermatter",
-      "lead": "For an Evermatter account: connects Antigravity to Evermatter and adds automatic recall. At the `maximal` involvement level, a hook also asks for saves. It needs Antigravity CLI 1.5.22 or App 2.38 or newer.",
+      "lead": "For an Evermatter account: connects Antigravity to Evermatter and adds automatic recall and reminders to save. It needs Antigravity CLI 1.5.22 or App 2.38 or newer.",
       "getting_started_steps": [
         "Remove any older Evermatter entry from your MCP server settings, so Antigravity holds one connection.",
         "Delete the rule file `~/.gemini/config/rules/evermatter.md`, if you made it, so the Evermatter rule does not load twice.",
-        "Download `evermatter-antigravity.zip` from the release `v{version}` at https://github.com/substrate-systems/evermatter/releases and unpack it into an empty folder named `evermatter`.",
-        "In the CLI, run `agy plugin install <folder>` with the path of that folder. In the App, copy the folder into `~/.gemini/config/plugins/`.",
+        "In the CLI, run `agy plugin install https://github.com/substrate-systems/evermatter/tree/v{version}/plugins/cloud/generated/antigravity`. This needs `git`.",
+        "Without `git`, or for the App, download `evermatter-antigravity.zip` from the release `v{version}` at https://github.com/substrate-systems/evermatter/releases and unpack it into an empty folder named `evermatter`. Then run `agy plugin install <folder>`, or copy the folder into `~/.gemini/config/plugins/` for the App.",
         "Run `agy plugin list` and check that `evermatter` is enabled.",
         "Open the MCP server list, select `evermatter` and choose Authenticate. Check the account shown on the sign-in page before approving access."
       ],
       "update_steps": [
-        "Run `agy plugin uninstall evermatter`.",
-        "Download `evermatter-antigravity.zip` from the newest release, unpack it into an empty folder named `evermatter` and install it as in the steps above. Run `agy plugin list` to check that `evermatter` is enabled."
+        "Run the install line again with the newer release in place of `v{version}`. It replaces the plugin and keeps the sign-in, the settings and the hook state.",
+        "Run `agy plugin list` to check that `evermatter` is enabled."
+      ]
+    },
+    "antigravity-server": {
+      "display_name": "Evermatter",
+      "packaged": true,
+      "resource": "https://server.invalid/mcp",
+      "lead": "For your own Evermatter server: connects Antigravity to it and adds automatic recall and capture. It needs Antigravity CLI 1.5.22 or newer.",
+      "getting_started_steps": [
+        "Remove any older Evermatter entry from your MCP server settings, so Antigravity holds one connection.",
+        "Delete the rule file `~/.gemini/config/rules/evermatter.md`, if you made it, so the Evermatter rule does not load twice.",
+        "Run `evermatter install-hook --client antigravity`. It takes the connection that `evermatter setup` gave your other clients. To name another one, add `--mcp-url URL` or `--vault PATH`.",
+        "Run `evermatter install-hook --client antigravity --check` to compare the installed plugin with the package."
+      ],
+      "update_steps": [
+        "Update the Evermatter package.",
+        "Run `evermatter install-hook --client antigravity` again."
       ]
     },
     "grok": {

@@ -1278,6 +1278,13 @@ def _axis_test_sql(
             branches.append(sql)
             params.extend(bound)
         return "(" + " OR ".join(branches) + ")", params
+    if test.op == "may_name":
+        # Every reference has a character outside this set, or the `__` that starts a protected name.
+        named = "({0} GLOB '*[^A-Za-z0-9 _-]*' OR instr({0}, '__') > 0)"
+        branches = [] if scalar_col is None else [f"({scalar_col} IS NOT NULL AND {named.format(scalar_col)})"]
+        if members_col is not None:
+            branches.append(f"EXISTS(SELECT 1 FROM json_each({members_col}) je WHERE {named.format('je.value')})")
+        return "(" + " OR ".join(branches) + ")", []
     # range
     assert scalar_col is not None
     parts = [f"{scalar_col} IS NOT NULL"]
@@ -1544,6 +1551,38 @@ _PUBLICATION_TIMEOUT_FOREGROUND = 0.05
 # seconds on an older supervisor); a busier barrier leaves the live catalogue to
 # the ordinary repair instead of timing that request out.
 _PUBLICATION_TIMEOUT_ADOPT = 5.0
+# A wait that a stop signal can end asks for the barrier in attempts of this length.
+_PUBLICATION_ATTEMPT_SECONDS = 1.0
+
+
+class _RowWait:
+    """What is left, in seconds, of the wait for the publication barrier that the row writes of one call share."""
+
+    __slots__ = ("left",)
+
+    def __init__(self, left: float) -> None:
+        self.left = left
+
+
+_SHARED_ROW_WAIT: ContextVar[_RowWait | None] = ContextVar("shared_row_wait", default=None)
+
+
+@contextlib.contextmanager
+def shared_row_wait():
+    """Let the row writes and duplicate lookups of one call share one background wait for the publication barrier.
+
+    Without it each of them waits that long again, so an import of many chunks could hold the vault's boundary
+    for many waits. When the shared wait is used up, each write still tries once, as a foreground write does,
+    and a row that misses stays owed (`retry_payload_commits`). A scope inside another one shares its wait.
+    """
+    if _SHARED_ROW_WAIT.get() is not None:
+        yield
+        return
+    token = _SHARED_ROW_WAIT.set(_RowWait(_PUBLICATION_TIMEOUT_BACKGROUND))
+    try:
+        yield
+    finally:
+        _SHARED_ROW_WAIT.reset(token)
 
 
 @contextlib.contextmanager
@@ -5028,6 +5067,29 @@ class _CatalogueRows:
     context: tuple
     pages: Mapping[str, _PageRow]
     revisions: Mapping[str, tuple[str, bytes]]
+    #: The `_PagePool` of each scope and exclusion that a search asked for, built once from the rows above.
+    pools: dict[tuple, _PagePool] = field(default_factory=dict, compare=False, repr=False)
+
+
+class _PagePool(NamedTuple):
+    """The page rows that a search may answer with, and how its statement tests a hit for them.
+
+    `test` is a condition on `+fts.rowid`, which keeps it out of the full-text cursor: pushed into it, each listed
+    row runs the MATCH again. It names the shorter side, the pool's rows or the rows left out, through `named`, the
+    JSON list that a statement reads once (`WITH named`). A pool that leaves no row out needs neither.
+    """
+
+    paths: Mapping[int, str]
+    test: str
+    named: str | None
+
+    def statement(self, body: str, *parameters: object) -> tuple[str, tuple[object, ...]]:
+        """`body`, whose `{test}` tests a hit, with the parameters of the whole statement."""
+        body = body.format(test=self.test)
+        if self.named is None:
+            return body, parameters
+        listed = "WITH named AS MATERIALIZED (SELECT value FROM json_each(?))"
+        return f"{listed}, {body[5:]}" if body.startswith("WITH ") else f"{listed} {body}", (self.named, *parameters)
 
 
 def _framed(path: str, value: bytes) -> bytes:
@@ -5779,6 +5841,7 @@ def search_current_published_substrings(
 def search_keyword_groups_result(
     vault_root: Path, query_norm: str, *, scope: str, freshness: tuple | None,
     limit: int, allowed_paths: set[str] | None, pending_rows: list[dict[str, Any]],
+    hides_parent: Callable[[str], bool] | None = None,
 ) -> CatalogQueryResult[list[KeywordGroup]]:
     """Select emitted keyword groups from the retained catalogue and frozen pending facts."""
     if not _usable():
@@ -5787,7 +5850,7 @@ def search_keyword_groups_result(
     return store._serve_from_ready_catalog_result(
         scope, freshness,
         lambda conn: store._keyword_groups_query(
-            conn, literal_needles(query_norm), scope, limit, allowed_paths, pending_rows,
+            conn, literal_needles(query_norm), scope, limit, allowed_paths, pending_rows, hides_parent,
         ),
         "lexical keyword group query failed (%s)",
     )
@@ -6467,12 +6530,17 @@ def eligibility_metadata_result(
     """
     if not _catalog_usable():
         return CatalogQueryResult(None, CatalogReadiness("unsupported", False, backend()))
+    from_store = ordering_only and store_rows_serve(vault_root)
+    if from_store:
+        from .vault_store import read_ahead
+
+        read_ahead.start(vault_root, paths, read_ahead.RANKING_ROWS)
     return get_store(vault_root)._serve_from_ready_catalog_result(
         scope,
         freshness,
         lambda conn: (
             _ordering_metadata_query(conn, paths)
-            if ordering_only and store_rows_serve(vault_root)
+            if from_store
             else _eligibility_metadata_query(
                 vault_root, conn, paths, include_units=include_units, parents_only=parents_only,
                 include_ranking=include_ranking,
@@ -6800,7 +6868,7 @@ def _duplicate_index_store(vault_root: Path, *, verify: bool = False) -> Lexical
     if verify:
         # Only the pages pending before the reconcile began are applied by it: a commit that fails during it stays.
         with store._payload_lock:
-            applied = set(store._payload_pending)
+            applied = dict(store._payload_pending)
         try:
             reconciled = store.ensure_fresh()
         except OSError as error:
@@ -6808,8 +6876,7 @@ def _duplicate_index_store(vault_root: Path, *, verify: bool = False) -> Lexical
             return None
         if not reconciled or not store.catalogue_current():
             return None
-        with store._payload_lock:
-            store._payload_pending.difference_update(applied)
+        store._settle_payload_commits(applied)
     elif not store.retry_payload_commits():
         return None
     return store
@@ -6849,11 +6916,11 @@ def duplicate_groups(
 
 
 def record_payload_commit(vault_root: Path, rel_paths: Iterable[str]) -> bool:
-    """Make the payload hashes of pages a door just committed visible to the next lookup.
+    """Make the rows of pages a door just committed visible to search and to the next duplicate lookup.
 
     A storing door calls this under its mutation boundary, after its canonical write and before it
-    releases the boundary. Returns False when it could not; the next lookup in this process then
-    applies those pages again first. A sidecar that does not exist yet needs nothing, because its first
+    releases the boundary. Returns False when it could not; the derived worker and the next lookup in this
+    process then apply those pages again. A sidecar that does not exist yet needs nothing, because its first
     build reads the committed page.
     """
     if not _catalog_usable():
@@ -6862,6 +6929,17 @@ def record_payload_commit(vault_root: Path, rel_paths: Iterable[str]) -> bool:
     if not wanted or not lexical_path(vault_root).exists():
         return True
     return get_store(vault_root).record_payload_commit(wanted)
+
+
+def retry_payload_commits(vault_root: Path, *, timeout: float, stop: threading.Event) -> bool:
+    """Write the rows that the payload commits of this process missed; True when none is still missing.
+
+    The derived worker calls this, so a filed page does not wait for the next save to get its row. It runs
+    beside the storing doors, so a page without a file stays in the set: a door can be about to write it.
+    """
+    if not _catalog_usable() or not lexical_path(vault_root).exists():
+        return True
+    return get_store(vault_root).retry_payload_commits(absent_is_settled=False, timeout=timeout, stop=stop)
 
 
 def page_file_types(vault_root: Path, rel_paths: Iterable[str]) -> dict[str, str]:
@@ -7782,12 +7860,12 @@ class LexicalStore:
         # Guarded by `_lock`; consumed and cleared by that hand-off.
         self._stranded_scopes: set[str] = set()
         self._failed = False  # runtime-retired for this process
-        # The pages whose payload hash a door's commit could not record. The next duplicate lookup in this
-        # process applies these paths alone before it answers (`retry_payload_commits`); a door asks under
-        # its mutation boundary, so the lookup never reconciles the whole catalogue. Another process learns
-        # of a missing row from its own repair pass. Guarded by `_payload_lock`, never by `_lock`, which a
-        # background reconcile can hold for a whole pass.
-        self._payload_pending: set[str] = set()
+        # The pages whose row a door's commit could not write, each with a token of the commit that missed it.
+        # The derived worker and the next duplicate lookup in this process apply these paths alone
+        # (`retry_payload_commits`); a door asks under its mutation boundary, so the lookup never reconciles
+        # the whole catalogue. Another process learns of a missing row from its own repair pass. Guarded by
+        # `_payload_lock`, never by `_lock`, which a background reconcile can hold for a whole pass.
+        self._payload_pending: dict[str, object] = {}
         self._payload_lock = threading.Lock()
         self._last_rebuild_result: str | None = None
         # The step that produced `_last_rebuild_result`, and the path keys the
@@ -8533,6 +8611,34 @@ class LexicalStore:
             ),
             timeout,
         )
+
+    @contextlib.contextmanager
+    def _stoppable_publication_lock(self, timeout: float, stop: threading.Event):
+        """The publication barrier within `timeout`, for a worker whose `stop` must end the wait soon."""
+        from .vault import VaultLockTimeout
+
+        deadline = time.monotonic() + timeout
+        with contextlib.ExitStack() as held:
+            while True:
+                left = max(0.0, deadline - time.monotonic())
+                try:
+                    held.enter_context(self._publication_lock(timeout=min(_PUBLICATION_ATTEMPT_SECONDS, left)))
+                    break
+                except VaultLockTimeout:
+                    if stop.is_set() or time.monotonic() >= deadline:
+                        raise
+            yield
+
+    @contextlib.contextmanager
+    def _shared_publication_lock(self, share: _RowWait):
+        """The publication barrier within what is left of `share`, which then pays for the time it took."""
+        began = time.monotonic()
+        with contextlib.ExitStack() as held:
+            try:
+                held.enter_context(self._publication_lock(timeout=max(share.left, _PUBLICATION_TIMEOUT_FOREGROUND)))
+            finally:
+                share.left = max(0.0, share.left - (time.monotonic() - began))
+            yield
 
     def _maybe_publication_barrier(
         self, held: bool, *, timeout: float = _PUBLICATION_TIMEOUT_BACKGROUND
@@ -10143,15 +10249,17 @@ class LexicalStore:
         return _membership_of_parts(rel_parts)
 
     def upsert_paths(
-        self, paths: list[Path], *, timeout: float = _PUBLICATION_TIMEOUT_FOREGROUND
+        self, paths: list[Path], *, timeout: float = _PUBLICATION_TIMEOUT_FOREGROUND,
+        stop: threading.Event | None = None, share: _RowWait | None = None,
     ) -> bool:
         """Bounded inline upsert under the publication barrier.
 
         Replacing file rows is a LIVE-sidecar change, so it shares the publication
         barrier. Inline hooks and stale-parent request repair get only the short
-        foreground wait; `record_payload_commit` passes the longer one. Contention, absence,
-        or a noncurrent schema declines and schedules atomic repair; this path never
-        performs DDL or walks the corpus.
+        foreground wait; `record_payload_commit` passes the longer one, `stop` ends a
+        wait early, and `share` takes the wait from the one that a whole call shares.
+        Contention, absence, or a noncurrent schema declines and schedules atomic
+        repair; this path never performs DDL or walks the corpus.
         Returns whether the bounded row update committed.
         """
         if self._failed:
@@ -10160,7 +10268,11 @@ class LexicalStore:
         from .vault import VaultLockError
 
         try:
-            with self._publication_lock(timeout=timeout):
+            with (
+                self._shared_publication_lock(share) if share is not None
+                else self._publication_lock(timeout=timeout) if stop is None
+                else self._stoppable_publication_lock(timeout, stop)
+            ):
                 applied = self._upsert_paths_locked(paths)
         except VaultLockError as e:
             # Contention only: the writer held the vault lock, so the rows are
@@ -13611,6 +13723,11 @@ class LexicalStore:
         raw_clause, raw_params = _excluded_rows_clause(
             navigation=False, raw_material=exclude_raw_material
         )
+        # A store counts over the kept page rows: the join below reads a page's own row for each hit of
+        # each word, only to test its scope.
+        kept = self._stored_catalogue(conn)
+        if pages_in_scope is None and raw_clause and kept is not None:
+            pages_in_scope = len(self._page_pool(conn, kept, col, exclude_raw_material=True).paths)
         if pages_in_scope is None:
             total = conn.execute(
                 # Only a scope count reads the scope's covering index; a raw-material cut reads `path`, so it keeps the rows.
@@ -13625,6 +13742,18 @@ class LexicalStore:
             statuses=exclude_statuses,
         )
         frequencies: dict[str, int] = {}
+        if kept is not None and not exclude_statuses:  # the kept rows hold no status
+            pool = self._page_pool(
+                conn, kept, col, exclude_navigation=exclude_navigation, exclude_raw_material=exclude_raw_material,
+            )
+            words = list(dict.fromkeys(tokens))
+            # One statement for all the words, so no hit becomes a Python step.
+            counts = conn.execute(*pool.statement(
+                "SELECT (SELECT COUNT(*) FROM fts WHERE fts MATCH word.value{test}) "
+                "FROM json_each(?) AS word ORDER BY word.key",
+                json.dumps([f'"{word}"' for word in words], ensure_ascii=False),
+            ))
+            return dict(zip(words, (count for (count,) in counts), strict=True)), pages_in_scope
         for token in dict.fromkeys(tokens):
             # Tokens are runs of letters, numbers and marks — no FTS5 syntax
             # can hide in them, but quote anyway, exactly as `_bm25_query` does.
@@ -13756,6 +13885,11 @@ class LexicalStore:
                     del self._catalogue_row_fills[key]
 
     def _stored_page_rows(self, conn: sqlite3.Connection) -> Mapping[str, _PageRow] | None:
+        """The page rows of `_stored_catalogue`, or None when it gives none."""
+        state = self._stored_catalogue(conn)
+        return None if state is None else state.pages
+
+    def _stored_catalogue(self, conn: sqlite3.Connection) -> _CatalogueRows | None:
         """Every page row at `conn`'s pinned snapshot, when the catalogue is the store's own rows.
 
         A reader that a caller narrows to a set of paths takes each path's row from these kept
@@ -13772,8 +13906,8 @@ class LexicalStore:
         with self._term_frequency_cache_lock:
             for state in reversed(self._catalogue_row_states.values()):
                 if state.generation == generation:
-                    return state.pages
-        return self._catalogue_rows(conn, generation).pages
+                    return state
+        return self._catalogue_rows(conn, generation)
 
     @staticmethod
     def _read_catalogue_state(
@@ -14498,7 +14632,7 @@ class LexicalStore:
                     with call_spans.span(call_spans.LexicalStage.MATCH, {}) as stage:
                         paths = [
                             pool[rowid]
-                            for rowid, _rank in self._pool_matches(conn, ranking_params[0], pool, ranked=False)
+                            for rowid in self._pool_matches(conn, ranking_params[0], pool)
                         ]
                         stage[call_spans.CANDIDATES] = len(paths)
                     call_spans.measure(call_spans.CANDIDATES, len(paths))
@@ -14531,6 +14665,16 @@ class LexicalStore:
             finally:
                 if owns_snapshot:
                     conn.rollback()
+        # A store's readers take each hit's path and scope from the kept page rows. The two statements
+        # below find them in the page's own row, which costs a read from the disk for each hit.
+        pool = None
+        with call_spans.span(call_spans.LexicalStage.CATALOGUE_ROWS):
+            kept = self._stored_catalogue(conn)
+            if kept is not None:
+                pool = self._page_pool(
+                    conn, kept, col, allowed_paths,
+                    exclude_navigation=exclude_navigation, exclude_raw_material=exclude_raw_material,
+                )
         if corroborated:
             # Filtered before LIMIT so one-unit hits cannot crowd out valid
             # pages: rank every row the MATCH admits that passes the scope,
@@ -14539,31 +14683,22 @@ class LexicalStore:
             # left out, so the result is the one-statement query's.
             # The catalogue's own statement matches, ranks and tests the rows in one pass: all of it is the match.
             with call_spans.span(call_spans.LexicalStage.MATCH):
+                ranking: Iterable[tuple[str, int, float]]
+                if pool is not None:
+                    ranking = self._ranked_in_pool(conn, match, pool, narrowing)
+                else:
+                    ranking = conn.execute(
+                        f"SELECT p.path, fts.rowid, bm25(fts) FROM {_fts_pages(conn)} "
+                        f"WHERE fts MATCH ? AND p.{col} = 1" + ranking_clause
+                        + excluded_clause + " ORDER BY bm25(fts), p.path",
+                        [*params[:corroboration_at], *params[corroboration_end:]],
+                    )
                 return self._corroborated_in_rank_order(
-                    conn,
-                    f"SELECT p.path, fts.rowid, bm25(fts) FROM {_fts_pages(conn)} "
-                    f"WHERE fts MATCH ? AND p.{col} = 1" + ranking_clause
-                    + excluded_clause + " ORDER BY bm25(fts), p.path",
-                    [*params[:corroboration_at], *params[corroboration_end:]],
-                    corroborated,
-                    params[corroboration_at:corroboration_end],
-                    k,
+                    conn, ranking, corroborated, params[corroboration_at:corroboration_end], k,
                 )
-        pool = None
-        if allowed_paths is not None and not excluded_clause:
-            with call_spans.span(call_spans.LexicalStage.CATALOGUE_ROWS):
-                pages = self._stored_page_rows(conn)
-                if pages is not None:
-                    pool = self._pool_rowids(pages, col, allowed_paths)
         if pool is not None:
-            # The statement below, for a store's pool of paths: its rows, scores and order. The
-            # rank is the same MATCH's bm25 over the catalogue, and ties order by path, whose
-            # binary collation is Python's string order.
             with call_spans.span(call_spans.LexicalStage.MATCH):
-                ranked = sorted(
-                    (rank, pool[rowid]) for rowid, rank in self._pool_matches(conn, match, pool, ranked=True)
-                )
-            return [(path, -float(rank)) for rank, path in (ranked if k < 0 else ranked[:k])]
+                return [(path, -float(rank)) for path, _rowid, rank in self._ranked_in_pool(conn, match, pool, narrowing, k)]
         params.append(k)
         with call_spans.span(call_spans.LexicalStage.MATCH):
             rows = conn.execute(
@@ -14576,36 +14711,96 @@ class LexicalStore:
         return [(p, float(s)) for p, s in rows]
 
     @staticmethod
-    def _pool_rowids(pages: Mapping[str, _PageRow], col: str, paths: Iterable[str]) -> dict[int, str]:
-        """The row id of each of `paths` that the kept rows hold in the scope `col` names, with its path."""
+    def _pool_rowids(
+        pages: Mapping[str, _PageRow], col: str, paths: Iterable[str],
+        *, exclude_navigation: bool = False, exclude_raw_material: bool = False,
+    ) -> dict[int, str]:
+        """The row id of each of `paths` that the kept rows hold in the scope `col` names, with its path.
+
+        The exclusions are `_excluded_rows_clause`'s, read from the columns that hold them."""
         in_scope = operator.attrgetter(col)
         return {
             row.rowid: path for path in paths
             if (row := pages.get(path)) is not None and in_scope(row) == 1
+            and not (exclude_navigation and row.is_nav) and (row.carried or not exclude_raw_material)
         }
 
+    @classmethod
+    def _page_pool(
+        cls, conn: sqlite3.Connection, state: _CatalogueRows, col: str, paths: Iterable[str] | None = None,
+        *, exclude_navigation: bool = False, exclude_raw_material: bool = False,
+    ) -> _PagePool:
+        """The pool of `paths`, or of every page when None, which `state` then keeps for the next search."""
+        key = (col, exclude_navigation, exclude_raw_material)
+        pool = state.pools.get(key) if paths is None else None
+        if pool is not None:
+            return pool
+        rows = cls._pool_rowids(
+            state.pages, col, state.pages if paths is None else paths,
+            exclude_navigation=exclude_navigation, exclude_raw_material=exclude_raw_material,
+        )
+        test, listed = " AND +fts.rowid IN (SELECT value FROM named)", rows
+        if 2 * len(rows) >= len(state.pages):
+            # Naming the rows left out holds only while every full-text row is a page's (`identity` is set with it).
+            texts = sum(1 for row in state.pages.values() if row.identity is not None)
+            if conn.execute("SELECT COUNT(*) FROM fts_docsize").fetchone() == (texts,):
+                listed = [row.rowid for row in state.pages.values() if row.rowid not in rows]
+                test = " AND +fts.rowid NOT IN (SELECT value FROM named)" if listed else ""
+        pool = _PagePool(rows, test, json.dumps(list(listed)) if test else None)
+        if paths is None:
+            state.pools[key] = pool
+        return pool
+
     @staticmethod
-    def _pool_matches(
-        conn: sqlite3.Connection, match: str, pool: Mapping[int, str], *, ranked: bool,
-    ) -> list[tuple[int, float | None]]:
-        """`(row id, bm25)` for each row of `fts` that `match` selects and `pool` names.
+    def _ranked_in_pool(
+        conn: sqlite3.Connection, match: str, pool: _PagePool, narrowing: str | None, limit: int | None = None,
+    ) -> Iterator[tuple[str, int, float]]:
+        """`(path, row id, bm25)` of the best `limit` rows that `match` selects and `pool` names, best first.
+
+        The rank is the MATCH's bm25 over the whole catalogue, and ties order by path: the rows, scores and
+        order of a join with the page rows. SQLite tests, ranks and limits the hits and answers one row for each
+        rank, with the row ids that share it: a Python step for each hit makes searches that run at once wait for
+        each other. A caller without a limit steps through the ranks as far as it reads. `narrowing` is on
+        `+fts.rowid`, so it moves no rank.
+        """
+        if limit == 0:
+            return
+        bounded = limit is not None and limit > 0
+        also = "" if narrowing is None else " AND +fts.rowid IN (SELECT rowid FROM fts WHERE fts MATCH ?)"
+        # The last rank that the answer needs; a query with fewer hits has none and keeps them all.
+        edge = " WHERE score <= IFNULL((SELECT score FROM hits ORDER BY score LIMIT 1 OFFSET ?), 9e999)" if bounded else ""
+        ranks = conn.execute(*pool.statement(
+            f"WITH hits AS MATERIALIZED (SELECT fts.rowid AS id, bm25(fts) AS score FROM fts WHERE fts MATCH ?{{test}}{also}) "
+            f"SELECT score, json_group_array(id) FROM hits{edge} GROUP BY score ORDER BY score",
+            match, *(() if narrowing is None else (narrowing,)), *((limit - 1,) if bounded else ()),
+        ))
+        left = limit if bounded else None
+        for score, ids in ranks:
+            tied = sorted((pool.paths[rowid], rowid) for rowid in json.loads(ids))[:left]
+            for path, rowid in tied:
+                yield path, rowid, score
+            if left is not None:
+                left -= len(tied)
+                if not left:
+                    return
+
+    @staticmethod
+    def _pool_matches(conn: sqlite3.Connection, match: str, pool: Mapping[int, str]) -> list[int]:
+        """The row id of each row of `fts` that `match` selects and `pool` names, unranked.
 
         The pool is a store's kept page rows by row id (`_pool_rowids`), so this reads the
         full-text index alone and joins no page row. On `+fts.rowid`, which keeps the pool test
         out of the full-text cursor: pushed into it, each row of the pool runs the MATCH again.
-        A reader that scores the rows itself passes `ranked=False` and gets None for each bm25.
         """
-        return conn.execute(
-            f"SELECT fts.rowid, {'bm25(fts)' if ranked else 'NULL'} FROM fts "
-            "WHERE fts MATCH ? AND +fts.rowid IN (SELECT value FROM json_each(?))",
+        return [rowid for (rowid,) in conn.execute(
+            "SELECT fts.rowid FROM fts WHERE fts MATCH ? AND +fts.rowid IN (SELECT value FROM json_each(?))",
             (match, json.dumps(list(pool))),
-        ).fetchall()
+        )]
 
     @staticmethod
     def _corroborated_in_rank_order(
         conn: sqlite3.Connection,
-        ranking: str,
-        ranking_params: list[object],
+        ranking: Iterable[tuple[str, int, float]],
         test: str,
         test_params: list[object],
         k: int,
@@ -14630,13 +14825,13 @@ class LexicalStore:
             "SELECT fts.rowid FROM fts WHERE fts.rowid IN (SELECT value FROM json_each(?)) AND "
             + test
         )
-        cursor = conn.execute(ranking, ranking_params)
+        rows = iter(ranking)
         try:
             # Batches double from `k`; an unlimited read reads every row
             # anyway, so its first batch size only bounds one fetch.
             size = k if limit is not None else 256
             while limit is None or len(out) < limit:
-                batch = cursor.fetchmany(size)
+                batch = list(itertools.islice(rows, size))
                 if not batch:
                     break
                 call_spans.measure(call_spans.CANDIDATES, len(batch))
@@ -14653,7 +14848,8 @@ class LexicalStore:
                 )
                 size *= 2
         finally:
-            cursor.close()
+            if isinstance(ranking, sqlite3.Cursor):
+                ranking.close()
         return out if limit is None else out[:limit]
 
     def catalog_readiness(
@@ -14911,13 +15107,28 @@ class LexicalStore:
     def page_content_hashes(self, rel_paths: list[str]) -> dict[str, str | None]:
         """Stored `pages.content_hash` per path; None when there is no row.
 
-        Read-only and non-walking: one indexed lookup per path, never a parse.
+        Read-only and non-walking: one query per batch of paths, never a parse. It reads no other
+        column, because a search asks for every page that waits during a large import.
         """
-        rows = self.page_eligibility_rows(rel_paths)
-        return {
-            rel: (None if row is None else row[-1])
-            for rel, row in rows.items()
-        }
+        answers: dict[str, str | None] = dict.fromkeys(rel_paths, None)
+        if self._sidecar_unreadable():
+            return answers
+        wanted = list(answers)
+        try:
+            with self._query_connection() as conn:
+                if not self._schema_is_current(conn):
+                    return answers
+                for start in range(0, len(wanted), _PATH_BATCH):
+                    batch = wanted[start : start + _PATH_BATCH]
+                    marks = ", ".join("?" for _path in batch)
+                    answers.update(conn.execute(
+                        f"SELECT path, content_hash FROM {lexical_source(conn, 'pages')} WHERE path IN ({marks})",  # noqa: S608 - placeholders only
+                        batch,
+                    ))
+                return answers
+        except sqlite3.Error as error:
+            self._note_query_failure(error, "lexical page-row probe declined (%s)")
+            return dict.fromkeys(rel_paths, None)
 
     def page_file_types(self, rel_paths: list[str]) -> dict[str, str]:
         """Stored `pages.file_type` per path that has a row and a file type: one query per batch of paths."""
@@ -15157,43 +15368,57 @@ class LexicalStore:
             return None
 
     def record_payload_commit(self, rel_paths: list[str]) -> bool:
-        """Apply the rows of pages a door just committed, so their payload hashes are readable now.
+        """Apply the rows of pages a door just committed, so search and duplicate lookup read them now.
 
         Other derived indexes may lag and the inline upsert declines after 50 ms of contention, so this
-        waits for the publication barrier as the background repair does. A page whose row already carries
-        its current payload hash costs one read and no write. False means a hash may be missing: the next
-        lookup in this process applies these paths again first (`retry_payload_commits`).
+        waits for the publication barrier as the background repair does. A page whose row already holds the
+        page's exact text costs one read and no write. False means a row may be missing: the derived worker
+        and the next lookup in this process apply these paths again (`retry_payload_commits`).
         """
         missing = self._apply_payload_commits(rel_paths)
         if missing:
             with self._payload_lock:
-                self._payload_pending.update(missing)
+                self._payload_pending.update((rel, object()) for rel in missing)
         return not missing
 
-    def retry_payload_commits(self) -> bool:
+    def retry_payload_commits(
+        self, *, absent_is_settled: bool = True, timeout: float | None = None, stop: threading.Event | None = None,
+    ) -> bool:
         """Apply the pages that an earlier `record_payload_commit` missed; True when none is still missing.
 
-        A page whose file is still not on disk leaves the set: the file catalogue holds only pages on disk,
-        which is what a whole reconcile would also leave, so the lookup answers without it. A page that is on
-        disk but cannot be read stays in the set, so the lookup answers None and never an empty match.
+        For a lookup, a page whose file is still not on disk leaves the set: the file catalogue holds only
+        pages on disk, which is what a whole reconcile would also leave, so the lookup answers without it. A
+        page that is on disk but cannot be read stays in the set, so the lookup answers None and never an
+        empty match.
         """
         with self._payload_lock:
-            pending = sorted(self._payload_pending)
+            pending = dict(self._payload_pending)
         if not pending:
             return True
-        missing = self._apply_payload_commits(pending, absent_is_settled=True)
-        with self._payload_lock:
-            self._payload_pending.difference_update(set(pending) - set(missing))
+        missing = set(self._apply_payload_commits(
+            sorted(pending), absent_is_settled=absent_is_settled, timeout=timeout, stop=stop
+        ))
+        self._settle_payload_commits({rel: token for rel, token in pending.items() if rel not in missing})
         return not missing
 
-    def _apply_payload_commits(self, rel_paths: list[str], *, absent_is_settled: bool = False) -> list[str]:
-        """Probe and upsert the payload rows of `rel_paths` alone; the paths whose hash may still be missing.
+    def _settle_payload_commits(self, applied: Mapping[str, object]) -> None:
+        """Drop the applied pages, but keep one that a later commit missed again in the meantime."""
+        with self._payload_lock:
+            for rel, token in applied.items():
+                if self._payload_pending.get(rel) is token:
+                    del self._payload_pending[rel]
 
-        A page whose file is absent stays missing unless `absent_is_settled`; a page that cannot be read for
-        any other reason always stays missing.
+    def _apply_payload_commits(
+        self, rel_paths: list[str], *, absent_is_settled: bool = False,
+        timeout: float | None = None, stop: threading.Event | None = None,
+    ) -> list[str]:
+        """Probe and upsert the rows of `rel_paths` alone; the paths whose row may still be missing.
+
+        A row is written when the file's hash differs from the row's `content_hash`. That covers the payload
+        hash, and also a page that kept its payload while its other text changed. A page whose file is absent
+        stays missing unless `absent_is_settled`; a page that cannot be read for any other reason always does.
+        Without `timeout` the wait is the background one, or what is left of it inside `shared_row_wait`.
         """
-        from . import duplicates
-
         if self._reads_store():
             # The commit derived these rows in its own transaction. Reading a page file that store mode
             # never wrote would leave the page pending, and the next lookup would apply it for nothing.
@@ -15218,17 +15443,16 @@ class LexicalStore:
                         log.info("lexical payload commit probe failed (%s)", error)
                         unread.append(rel)
                         continue
-                    payload = duplicates.derive_page_payload(rel, data)
-                    if payload is None:
-                        continue
-                    row = conn.execute(f"SELECT payload_hash FROM {lexical_source(conn, 'pages')} WHERE path = ?", (rel,)).fetchone()
-                    if row is None or row[0] != payload.sha256:
+                    row = conn.execute(f"SELECT content_hash FROM {lexical_source(conn, 'pages')} WHERE path = ?", (rel,)).fetchone()
+                    if row is None or row[0] != hashlib.sha256(data).hexdigest():
                         stale[rel] = path
         except (sqlite3.Error, OSError) as error:
             log.info("lexical payload commit probe failed (%s)", error)
             return list(rel_paths)
         missing = unread if absent_is_settled else unread + absent
-        if stale and not self.upsert_paths(list(stale.values()), timeout=_PUBLICATION_TIMEOUT_BACKGROUND):
+        wait = _PUBLICATION_TIMEOUT_BACKGROUND if timeout is None else timeout
+        share = _SHARED_ROW_WAIT.get() if timeout is None else None
+        if stale and not self.upsert_paths(list(stale.values()), timeout=wait, stop=stop, share=share):
             missing += list(stale)
         return missing
 
@@ -17054,8 +17278,12 @@ class LexicalStore:
     def _keyword_groups_query(
         self, conn: sqlite3.Connection, tokens: list[str], scope: str, limit: int,
         allowed_paths: set[str] | None, pending_rows: list[dict[str, Any]],
+        hides_parent: Callable[[str], bool] | None = None,
     ) -> list[KeywordGroup]:
-        """Merge every frozen pending parent before grouping and capping matching sources."""
+        """Merge every frozen pending parent before grouping and capping matching sources.
+
+        A parent that `hides_parent` names counts as absent: its child is a group of its own.
+        """
         if allowed_paths is None:
             clauses, params = self._substring_predicate(tokens, scope)
             source = f"FROM tri CROSS JOIN {lexical_source(conn, 'pages')} p ON p.rowid = tri.rowid"
@@ -17064,6 +17292,13 @@ class LexicalStore:
             source = f"FROM json_each(?) matched CROSS JOIN {lexical_source(conn, 'pages')} p ON p.path = matched.value"
             clauses = []
             params = [json.dumps(matched, ensure_ascii=False)]
+        hidden: list[str] = []
+        if hides_parent is not None:
+            asked = "" if allowed_paths is None else " AND p.path IN (SELECT value FROM json_each(?))"
+            hidden = [parent for parent, in conn.execute(
+                f"SELECT DISTINCT p.emitted_parent_path FROM {lexical_source(conn, 'pages')} p "
+                f"WHERE p.emitted_parent_path IS NOT NULL{asked}", params if asked else [],
+            ) if hides_parent(parent)]
         clauses.extend((
             "p.eligibility_view_json IS NOT NULL", "p.content_hash IS NOT NULL",
             "p.ranking_json IS NOT NULL", "p.path NOT IN (SELECT path FROM pending WHERE path IS NOT NULL)",
@@ -17077,7 +17312,8 @@ class LexicalStore:
             "json_extract(value, '$.hash') AS hash, json_extract(value, '$.media_file') AS media_file, "
             "json_extract(value, '$.ordinal') AS ordinal, json_extract(value, '$.matches') AS matches, "
             "json_extract(value, '$.parseable') AS parseable FROM json_each(?)), "
-            "matched AS (SELECT p.path, p.emitted_parent_path AS parent, p.updated, p.content_hash AS hash, "
+            "matched AS (SELECT p.path, CASE WHEN p.emitted_parent_path IN (SELECT value FROM json_each(?)) THEN NULL "
+            "ELSE p.emitted_parent_path END AS parent, p.updated, p.content_hash AS hash, "
             "json_extract(p.eligibility_view_json, '$.media_file') AS media_file, 1 AS priority, 0 AS ordinal "
             + source + " WHERE " + " AND ".join(clauses) + " "
             "UNION ALL SELECT path, parent, updated, hash, media_file, 0, ordinal "
@@ -17109,7 +17345,8 @@ class LexicalStore:
             "WHERE source_rank = 1 ORDER BY recency DESC, emitted_path DESC LIMIT ?) g "
             f"LEFT JOIN {lexical_source(conn, 'pages')} page ON page.path = g.emitted_path "
             "ORDER BY g.recency DESC, g.emitted_path DESC",
-            [json.dumps(pending_rows, ensure_ascii=False), *params, max(0, int(limit))],
+            [json.dumps(pending_rows, ensure_ascii=False), json.dumps(hidden, ensure_ascii=False), *params,
+             max(0, int(limit))],
         )
         groups = []
         for path, parent_hash, source, source_hash, frame, frame_hash, superseded_by in rows:

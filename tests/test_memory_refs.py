@@ -975,8 +975,10 @@ def test_artifact_redaction_borrows_the_current_identity_projection(
             "ask_memory", egress.postfilter("ask_memory", payload, tmp_path), tmp_path,
         )
     assert through_projection == through_scan
-    assert refs[1] not in through_projection["handoff_prompt"]
-    assert all(ref in through_projection["handoff_prompt"] for ref in (refs[0], refs[2], refs[3]))
+    # A reference that no page answers reads as one to a withheld page does, and a
+    # shared identity still names the shown page.
+    assert not any(ref in through_projection["handoff_prompt"] for ref in (refs[1], refs[3]))
+    assert all(ref in through_projection["handoff_prompt"] for ref in (refs[0], refs[2]))
     assert "exomem://memory/invalid" in through_projection["handoff_prompt"]
 
 

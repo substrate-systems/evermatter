@@ -803,7 +803,7 @@ wheels = [
 
 [[package]]
 name = "evermatter"
-version = "0.261.0" # x-release-please-version
+version = "0.261.1" # x-release-please-version
 source = { editable = "../../" }
 dependencies = [
     { name = "aiofile" },
@@ -888,7 +888,7 @@ requires-dist = [
     { name = "opencv-python-headless", marker = "extra == 'ocr-second-reader'", specifier = "==4.13.0.92" },
     { name = "pathspec", specifier = ">=1.1.1,<2" },
     { name = "pi-heif", marker = "extra == 'image-codecs'", specifier = "==1.4.0" },
-    { name = "pillow", marker = "extra == 'image-codecs'", specifier = ">=11.3.0" },
+    { name = "pillow", marker = "extra == 'image-codecs'", specifier = ">=13.0.0" },
     { name = "prometheus-client", marker = "extra == 'cloud-executor'", specifier = ">=0.26,<1" },
     { name = "protego", specifier = ">=0.7,<0.8" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.8" },
@@ -907,7 +907,7 @@ requires-dist = [
     { name = "sentence-transformers", marker = "extra == 'nli'", specifier = ">=3.0" },
     { name = "sentence-transformers", extras = ["onnx"], marker = "extra == 'reranker-onnx'", specifier = ">=5.5.1" },
     { name = "snowballstemmer", specifier = ">=2.2" },
-    { name = "speechbrain", marker = "extra == 'diarization'", specifier = ">=1.0" },
+    { name = "speechbrain", marker = "extra == 'diarization'", specifier = ">=1.1" },
     { name = "sqlalchemy", specifier = ">=2.1.4,<3" },
     { name = "sqlite-vec", marker = "extra == 'embeddings'", specifier = ">=0.1.6" },
     { name = "sqlite-vec", marker = "extra == 'embeddings-onnx'", specifier = ">=0.1.6" },

@@ -29,7 +29,7 @@ def test_managed_start_keeps_launch_placement_and_reads_other_dotenv_settings(tm
     dotenv.write_text(f"EVERMATTER_VAULT_PATH={elsewhere}\nOTHER_SETTING=loaded\n")
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(intended))
     monkeypatch.setattr(server_runtime, "resolve_vault", lambda: Path(os.environ["EVERMATTER_VAULT_PATH"]))
-    monkeypatch.setattr(server_runtime, "working_directory_dotenv", lambda: dotenv)
+    monkeypatch.setattr(server_runtime, "working_directory_dotenv", lambda **_: dotenv)
 
     class Registered(Exception):
         pass
