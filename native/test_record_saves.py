@@ -436,6 +436,7 @@ def captured(
             seen: dict[str, list[str]] = {}
             made: dict[str, dict[str, Any]] = {}
             refused: dict[str, str] = {}
+            corrected = {case.corrects for case in cases}
             for case in cases:
                 args = case.args.get("arguments", case.args)
                 if case.row is not None:
@@ -481,6 +482,10 @@ def captured(
                 kept["given"] = _given(
                     held / f"{case.name}.after", kept.get("terminal"), args.get("held"))
                 (held / f"{case.name}.json").write_text(json.dumps(kept, ensure_ascii=False), encoding="utf-8")
+                if case.name in corrected:
+                    # The store keeps the second of a save. A value that another save followed in the same second can no longer
+                    # be corrected, because its place in the timeline would be the later one's.
+                    await asyncio.sleep(1.01 - time.time() % 1)
 
     asyncio.run(run())
     return held
