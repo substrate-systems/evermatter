@@ -267,6 +267,8 @@ pub(crate) struct Sources {
     readings: Readings,
     /// `ocr_facts._OCR_TEXT_PREFIX`: what follows it says whether a picture has text.
     ocr_text: String,
+    /// The hosts of the links whose captions and comments a save reads (`link_providers`, the route `media-text`).
+    video_hosts: Vec<String>,
 }
 
 /// The block of a kept picture's readings, and what a read says when it leaves the block out (`media_readings`).
@@ -312,9 +314,9 @@ impl Sources {
         let Some(heading) = fold::heading_at(body, &self.extracted) else {
             return Ok(None);
         };
+        let rest = &body[heading + self.extracted.len()..];
         if rest.chars().count() <= self.window {
             return Ok(None);
-        let rest = &body[heading + self.extracted.len()..];
         }
         let last = |text: &str, mark: &str| text.rfind(&format!("\n{mark}\n"));
         let end = self.ends.iter().filter_map(|mark| last(rest, mark)).max();
@@ -382,6 +384,16 @@ impl Sources {
         let rest = &page.body[from + at + close.len()..];
         let body = format!("{}{}", &page.body[..start], rest.strip_prefix('\n').unwrap_or(rest));
         Ok(Some(Cut { body, fields: vec![("readings_note".to_owned(), J::str(note))] }))
+    }
+
+    /// Whether a read may say what is saved of a video beside its Source (`commands._with_video_parts`). The host
+    /// anywhere in the address is enough: Python then decides whether the link names a video.
+    fn may_be_video(&self, frontmatter: &Y) -> bool {
+        let (Some(Y::Str(kind)), Some(Y::Str(url))) = (frontmatter.get("type"), frontmatter.get("url")) else {
+            return false;
+        };
+        let url: String = url.chars().filter(|c| !c.is_control()).flat_map(char::to_lowercase).collect();
+        kind == "source" && self.video_hosts.iter().any(|host| url.contains(host.as_str()))
     }
 
     /// `ocr_text_available`, which Python adds for a picture whose text was read when the reader says if it found any.
@@ -1655,6 +1667,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         return Err(Reason::PageUnported);
     }
     let raw = raw_page(&page, state)?;
+    if !header_only && state.sources.may_be_video(&page.frontmatter) {
+        return Err(Reason::PageUnported);
+    }
     let whole = admitted.part == Part::Raw;
     let offset = if let Part::Text(offset) = admitted.part { offset } else { None };
     let cut = if header_only || whole { None } else { state.sources.cut(&page, raw, offset)? };
@@ -2190,7 +2205,7 @@ mod tests {
                         "extracted": "## Extracted text", "window": 5, "passage": 3,
                         "ends": ["<!-- notes -->", "<!-- artifact -->"], "withheld": "<!-- low -->",
                         "readings": {"open": "## Readings\n\n```json\n", "close": "\n```\n", "note": "Left out."},
-                        "ocr_text": "ocr-v1:"},
+                        "ocr_text": "ocr-v1:", "video_hosts": ["films.example"]},
             "skills": {"follow": "Follow it.", "mode": "default", "mode_change": "Set a key.", "mode_keys": ["status"],
                        "links": 20, "files": {"listed": 50, "scanned": 1000, "sniffed": 8192, "relations": ".rel"}},
             "registry": {"note_types": ""},
@@ -2418,6 +2433,21 @@ mod tests {
         }
     }
 
+    /// A reply without what is saved of the video: an agent then fetches the comments that are already there.
+    #[test]
+    fn a_source_of_a_video_host_is_left_to_python() {
+        let sources = state().sources;
+        let asked = |header: &str| sources.may_be_video(&yaml::parse(header, Mode::Frontmatter).unwrap());
+        for header in ["type: source\nurl: https://films.example/a", "type: source\nurl: https://M.Films.Example/a?b=1"] {
+            assert!(asked(header), "{header}");
+        }
+        for header in
+            ["type: source\nurl: https://quay.example/a", "type: source", "type: insight\nurl: https://films.example/a"]
+        {
+            assert!(!asked(header), "{header}");
+        }
+    }
+
     #[test]
     fn a_long_text_shows_its_first_window_only() {
         let sources = state().sources;
@@ -2425,6 +2455,7 @@ mod tests {
             sources.window_at(&format!("Note\n\n## Extracted text{rest}"), None).map(|cut| cut.map(|cut| cut.body))
         };
         assert_eq!(sources.window_at("A long text without the heading\n", None), Ok(None));
+        assert_eq!(sources.window_at("A title with ## Extracted text in it\n", None), Ok(None));
         for (rest, shown) in [
             // Five characters fit, whatever their bytes and what follows the text on the page.
             ("\n\n\u{f6}\u{f6}\u{f6}\u{f6}\u{f6}\n", None),
@@ -2455,7 +2486,6 @@ mod tests {
         assert_eq!(at("[0:01] a, [2]\n", 0), Ok(None));
         for rest in ["\n\nabcdef\n## Preserved notes\nmore", "\n\nabcdef <!-- exomem-origin:v1 x -->"] {
             assert_eq!(window(rest), Err(Reason::PageUnported), "{rest:?}");
-        assert_eq!(sources.window_at("A title with ## Extracted text in it\n", None), Ok(None));
         }
     }
 

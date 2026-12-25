@@ -156,6 +156,7 @@ PHOTOS = {
     f"{SOURCES}/quoted.md": (PHOTO.format("tesseract", "completed") + READ_TEXT + BLOCK, None, False),
 }
 
+FILMED = "https://www.youtube.com/watch?v=" + "t" * 11
 #: Pages that Python cuts by a rule that is left to it: a text in parts, with an old end or with an origin comment, and
 #: readings that are counted and not there.
 LEFT = {
@@ -165,6 +166,8 @@ LEFT = {
     f"{SOURCES}/credited.md":
         f"---\ntype: source\n---\n\n<!-- exomem-origin:v1 {{}} -->\n\n## Extracted text\n\n{'a' * LONG}b\n",
     f"{SOURCES}/lost.md": PHOTO.format("tesseract\nreading_units: 2", "completed") + READ_TEXT,
+    # Python says beside it what is saved of the video.
+    f"{SOURCES}/filmed.md": f"---\ntype: source\nurl: {FILMED}\n---\n\n# A tide on film\n\nHigh water.\n",
 }
 
 SKILLS = "Knowledge Base/Skills"
