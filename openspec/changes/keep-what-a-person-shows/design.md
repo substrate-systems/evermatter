@@ -18,7 +18,7 @@ Claude Code and Codex mark a pasted picture in the prompt text as `[Image #N]`. 
 10. **A client that cannot send still saves the meaning.** The answer to a picture's save names the upload block in the skill. A client without the skill or a shell cannot take that step, so the answer names a second one: save what the picture means, and tell the person that the picture itself was not kept.
 11. **A person without a page needs no new rule.** What the picture says about a person goes on their entity page when it resolves to one. Otherwise the assistant saves one short compiled observation, as the capture rule already says.
 
-The prompt hook sends the same text to Claude Code and Codex, and the text asks for an upload with the path. An assistant that has no path cannot make that call. It then does what the scenario for a client that cannot hand over the file says, but the text does not tell it so.
+The prompt hook sends the same text to Claude Code and Codex, and the text asks for an upload with the path. For an assistant that has no path, the text says to save only what the picture means and to say that the picture was not kept.
 
 A picture that is named by its path, or that another client sends without the mark, gets no conditional text. The rule still covers it.
 

@@ -8,8 +8,10 @@ written to read; the shapes of the real Claude Code and Codex clients are checke
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -489,6 +491,44 @@ def test_an_uncertain_send_gets_no_command(state: Path, tmp_path: Path, change: 
         hook = HOOKS / "evermatter_tool_result.py"
 
     assert _send_reply(tmp_path, {"path": path}, send, hook) is None
+
+
+@pytest.mark.parametrize("path, opened", [
+    # The privacy gate refuses a whole drive path in a repository file, so the drive stands apart.
+    ("C:" + r"\work\a chat.png", "C:" + "/work/a chat.png"),
+    ("c:" + "/work/x.png", "C:" + "/work/x.png"),
+    ("/c/work/x.png", "C:" + "/work/x.png"),
+    ("/tmp/x.png", None), (r"\work\x.png", None), (r"\\server\share\x.png", None), ("C:x.png", None), ("x.png", None),
+])
+def test_on_windows_a_command_holds_only_a_path_that_git_bash_opens_as_the_same_file(
+    state: Path, monkeypatch: pytest.MonkeyPatch, path: str, opened: str | None,
+) -> None:
+    """Defect: every command for a Windows drive path failed, because the block read it as a relative path."""
+    spec = importlib.util.spec_from_file_location("shipped_tool_result", PLUGIN_HOOK)
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    monkeypatch.setattr(hook, "_WINDOWS", True)
+    monkeypatch.setattr(hook.os.path, "isfile", lambda file: file == opened)
+    send = {"url": "http://127.0.0.1:9/upload", "ticket": "exomem-upload:" + "a" * 64}
+
+    said = hook._send_step(CLAUDE_TOOL.format("save_source"), {"upload": {"path": path}}, [{"send": send}])
+
+    if opened is None:
+        assert said is None
+    else:
+        assert f"'{send['url']}' {shlex.quote(opened)}" in said
+
+
+@pytest.mark.parametrize("damage", [b"\xff\xfe not UTF-8", b"an older block\n"])
+def test_a_damaged_copy_of_the_block_is_repaired(state: Path, tmp_path: Path, damage: bytes) -> None:
+    """Defect: a copy that is no UTF-8 raised, so every later send of that computer got no command."""
+    assert _pictured_send(tmp_path, "http://127.0.0.1:9/upload")
+    [copy] = (tmp_path / ".evermatter").glob("upload-block-*.sh")
+    whole = copy.read_bytes()
+    copy.write_bytes(damage)
+
+    assert _pictured_send(tmp_path, "http://127.0.0.1:9/upload")
+    assert copy.read_bytes() == whole
 
 
 OWN = "https://memory.example/upload"

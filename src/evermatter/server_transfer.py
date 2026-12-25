@@ -46,6 +46,7 @@ from . import (
     local_ingress,
     media_capacity,
     media_store,
+    media_types,
     multipart_upload,
     originals,
     reserved_paths,
@@ -1723,7 +1724,7 @@ def _picture_step(page: object) -> dict[str, str] | None:
 
     A send takes several calls, and an agent then forgets the second half of the task, so the answer names it.
     """
-    if not isinstance(page, str) or not (mimetypes.guess_type(page.removesuffix(".md"))[0] or "").startswith("image/"):
+    if not isinstance(page, str) or media_types.media_type_for(page.removesuffix(".md")) != "image":
         return None
     return {"step": "meaning", "text": (
         "The picture is kept, but not yet what it says. As capture allows, save that now on the page of each person "

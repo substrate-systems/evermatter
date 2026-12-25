@@ -363,7 +363,12 @@ elif [ "$n" != "$r" ]; then
 fi
 case $lane in *[!a-z_-]*) not_kept 'the upload lane was not valid' ;; esac
 command -v curl >/dev/null 2>&1 || not_kept 'this sandbox has no curl'
-case $f in /*) ;; *) f=$(pwd)/$f ;; esac
+case $f in
+  /*) ;;
+  # Git Bash on Windows: a drive path is absolute too. Every tool there takes it with forward slashes.
+  [A-Za-z]:[\\/]*) f=$(printf %s "$f" | tr '\\' /) ;;
+  *) f=$(pwd)/$f ;;
+esac
 [ -f "$f" ] && [ -r "$f" ] || not_kept 'the file could not be read'
 s=$({ wc -c <"$f"; } 2>/dev/null | tr -d '[:space:]')
 case $s in ''|*[!0-9]*) not_kept 'the file could not be read' ;; esac

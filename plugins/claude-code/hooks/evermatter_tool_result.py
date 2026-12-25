@@ -332,6 +332,7 @@ def _mark_kind(tool_name: str, tool_input: object, payloads: list[dict], errored
 _SEND_TOOLS = ("save_source", "save_evidence")
 #: The skill's reference, beside the hooks in the plugin and in a client's home alike.
 _UPLOAD_REFERENCE = Path("skills/evermatter/references/upload-block.md")
+_WINDOWS = os.name == "nt"
 #: What the reference allows in a value copied from a reply.
 _SEND_VALUE = re.compile(r"[A-Za-z0-9._:/\[\]-]+")
 _SEND_STEP = (
@@ -398,6 +399,20 @@ def _own_upload_address(url: str, tool_name: str) -> bool:
     return address.scheme == "https" and own is not None and address.hostname == own
 
 
+def _block_path(file: object) -> str | None:
+    """The path as the upload block opens it, or None for one that it can read as another file.
+
+    On Windows the block runs in Git Bash, where `/tmp` and `\\Users` are other folders than in this program. Only a
+    drive path is the same file in both, and every tool there takes the form with forward slashes.
+    """
+    if not isinstance(file, str):
+        return None
+    if not _WINDOWS:
+        return file if file.startswith("/") else None
+    drive = re.match(r"/([A-Za-z])/|([A-Za-z]):[\\/]", file)
+    return f"{(drive[1] or drive[2]).upper()}:/{file[drive.end():].replace(chr(92), '/')}" if drive else None
+
+
 def _send_step(tool_name: str, tool_input: object, payloads: list[dict]) -> str | None:
     """The finished send command for a save that waits for its file, or None when any part of it is not certain.
 
@@ -405,12 +420,12 @@ def _send_step(tool_name: str, tool_input: object, payloads: list[dict]) -> str 
     an agent several calls, and it often ends its turn before them, so the file is never kept.
     """
     upload = tool_input.get("upload") if isinstance(tool_input, dict) else None
-    file = upload.get("path") if isinstance(upload, dict) else None
+    file = _block_path(upload.get("path") if isinstance(upload, dict) else None)
     sends: list[dict] = []
     for payload in payloads:  # a client can hand over one reply twice, as text and as structured content
         if isinstance(send := _unwrapped(payload).get("send"), dict) and send not in sends:
             sends.append(send)
-    if not isinstance(file, str) or not os.path.isabs(file) or not os.path.isfile(file) or len(sends) != 1:
+    if file is None or not os.path.isfile(file) or len(sends) != 1:
         return None
     url, ticket = sends[0].get("url"), sends[0].get("ticket")
     if not all(isinstance(value, str) and _SEND_VALUE.fullmatch(value) for value in (url, ticket)):
@@ -428,11 +443,11 @@ def _send_step(tool_name: str, tool_input: object, payloads: list[dict]) -> str 
         if command.count(slot) != 1:
             return None
         command = command.replace(slot, value)
-    copy = Path.home() / run[2]
-    if not copy.is_file() or copy.read_text(encoding="utf-8") != block[1]:
+    copy, whole = Path.home() / run[2], block[1].encode()
+    if not copy.is_file() or copy.read_bytes() != whole:
         copy.parent.mkdir(mode=0o700, exist_ok=True)
         partial = copy.with_name(f"{copy.name}.{os.getpid()}")
-        partial.write_text(block[1], encoding="utf-8")
+        partial.write_bytes(whole)
         os.replace(partial, copy)
     return _SEND_STEP.format(command=command)
 

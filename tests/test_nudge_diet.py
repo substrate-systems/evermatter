@@ -112,6 +112,11 @@ def test_the_activation_texts_keep_the_disconnect_sentence(monkeypatch):
     assert "disconnected" in retrieve._mcp_activation_text()
 
 
+def test_the_picture_text_tells_a_client_without_a_path_what_to_do():
+    """Without this sentence such a client is asked for a call that it cannot make, and nobody hears of the loss."""
+    assert "No path? Do only 2 and say the picture was not kept." in retrieve._PICTURE_CAPTURE
+
+
 def test_the_short_capture_check_uses_rules_available_without_a_vault_copy():
     """Installed clients use their skill; tool-only clients use the portable contract.
 
