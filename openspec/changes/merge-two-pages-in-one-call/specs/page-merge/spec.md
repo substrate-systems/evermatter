@@ -75,7 +75,7 @@ A merge and its undo SHALL change only the two pages, also when `files.move` mak
 
 ### Requirement: A link that led to the merged page leads to the kept page
 
-Each path, file name and title in a `merged_from` entry SHALL be a merge claim. By file name, by title without regard to case, and by trailing path, a claim SHALL count beside the live pages as the merged page did, and SHALL lead to the kept page. By full path, a live page at that path SHALL win over the claim. A claim SHALL follow the visibility and reservation rules of a prior path. The merge commit SHALL write the claim's derived rows.
+Each path, file name and title in a `merged_from` entry SHALL be a merge claim. By file name, by title without regard to case, and by trailing path, a claim SHALL count beside the live pages as the merged page did, and SHALL lead to the kept page. By full path, a live page with an id SHALL win over the claim. A claim SHALL follow the visibility and reservation rules of a prior path. The merge commit SHALL write the claim's derived rows.
 
 #### Scenario: Each form of a link
 

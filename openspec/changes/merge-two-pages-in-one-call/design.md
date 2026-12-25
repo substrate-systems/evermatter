@@ -24,13 +24,13 @@ One commit archives the merged page, sets its status and `superseded_by`, gives 
 
 | Order | Form | Which pages fit |
 |---|---|---|
-| 1 | full path | a live page there; else the claim |
+| 1 | full path | a live page with an id there; else the claim |
 | 2 | file name | live pages and claims together |
 | 3 | title, without regard to case | live pages and claims together |
 | 4 | earlier file name | as today |
 | 5 | trailing path or file name, without regard to case (Obsidian's rule) | live pages and claims together |
 
-As today, the first row with a fit decides. When all fits in it lead to one page, the link opens that page. When they lead to different pages, the link is ambiguous, and a read or a new write by that name names them. So a copy that is merged into its namesake makes the name clear again. A link never moves to a second person who has or gets the name, in any order of merges and undos. The entry needs no list of names and no age. The cost: while two people share a name, a link by that bare name opens neither, as today. *Refused:* let a claim win, or let a live page win. Each sends some link to the wrong person.
+As today, the first row with a fit decides. When all fits in it lead to one page, the link opens that page. When they lead to different pages, the link is ambiguous, and a read or a new write by that name names them. So a copy that is merged into its namesake makes the name clear again. No merge and no undo moves a link to a second person who has or gets the name. One case stays as after a rename today: somebody puts a file at the old path outside Evermatter, the undo returns the page under a numbered name, and a link by the old name opens that file. The entry needs no list of names and no age. What writes a short link counts the claims too, so it writes no ambiguous one. The cost: while two people share a name, a link by that bare name opens neither, as today. *Refused:* let a claim win, or let a live page win. Each sends some link to the wrong person.
 
 **Rows.** Paths use the `prior_paths` rows that exist. The file name, the title, the lower-case base name and the id get a row each, with the keys `stem:`, `title:`, `base:` and `memory:`. No portable path holds a colon, so no key can meet a path. A live page that holds the id wins. The commit writes all rows itself. Otherwise the id would answer "not found" until the page is derived.
 
