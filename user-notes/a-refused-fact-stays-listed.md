@@ -1,4 +1,4 @@
 ---
 title: A change that was not saved stays listed
 ---
-When a fact, a table entry or an edit could not be saved, a later change in the same place no longer hides it: it stays listed until all of it is saved or you dismiss it.
+A fact, table entry or edit that could not be saved now stays listed until its full content is saved. If you save it in other words, in parts or in another place, it can still stay listed.

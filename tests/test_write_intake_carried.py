@@ -1,8 +1,9 @@
 """A refused save leaves the save notice only when a later save holds everything that it would have saved.
 
 OpenSpec keep-every-write-attempt, decision 15. One rule decides for every tool: the later save sets each argument that
-the refused one sets to the same value, and an argument that the refusal was about to a value. The cases go through the
-typed tools, because each tool spells its arguments, its refusals and its target in its own way.
+the refused one sets to the same value. Only an argument that the refusal was about may hold a correction of its value,
+and a place in a page never. `test_write_intake_one_rule` tries that rule on every argument of every command. The cases
+here go through the typed tools, because each tool spells its arguments, its refusals and its target in its own way.
 """
 
 from __future__ import annotations
@@ -13,24 +14,49 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from record_fixtures import LEDGER_COLLECTION_PATH, LEDGER_MANIFEST_TEXT
 from test_collection_store_service import service as service  # noqa: F401 - the fixture, by name
 from test_collection_store_writer import CID
 from test_records_receipt_names_the_row import served as served  # noqa: F401 - the fixture, by name
+from test_write_intake import _HUB, _OTHER
 from test_write_intake_files import _open
+from test_write_intake_redeem import _redeem
 from test_write_intake_supersede import _LATHE, _TOOLS, _answer, _page
 from test_write_no_loss import _command, _mcp, _owner_attempt
 
 from evermatter import (
+    add,
     commands,
     write_intake,
     write_intake_carried,
     write_intake_kept,
     write_intake_refused,
 )
+from evermatter import vault as vault_module
 
 #: An option that no tool has, so the call is refused for nothing that it would have saved.
 _UNKNOWN = {"options": {"colour": "green"}}
 _ALONE = {"unlinked_reason": "a page of its own"}
+#: A page with two places for every kind of edit.
+_PLACES = """# Ladder
+
+## Observations
+
+- [claim] The ladder is oak. ^oak
+- [claim] The gate is pine. ^gate
+- [fact] The shed is dry.
+
+## March
+
+- Tide (2014): [take: ]
+- Storm (2016): [take: ]
+
+## April
+
+Nothing yet.
+"""
+#: The id of a statement that no page holds.
+_NO_UNIT = "zzzzzzz.zzzz"
 
 
 class _Client:
@@ -39,18 +65,29 @@ class _Client:
     def __init__(self, vault: Path, monkeypatch) -> None:
         self.vault, self.mcp = vault, _mcp(monkeypatch)
 
+    def _reply(self, tool: str, call: dict) -> dict:
+        """The reply to a call. An operation of `manage_memory` answers inside `result`."""
+        reply = _answer(self.mcp, tool, call)
+        return reply.get("result", reply) if tool == "manage_memory" else reply
+
     def land(self, tool: str, call: dict) -> dict:
-        saved = _answer(self.mcp, tool, call)
+        saved = self._reply(tool, call)
         assert "error" not in saved, saved
         return saved
 
+    def refuse(self, code: str, tool: str, call: dict) -> dict:
+        """The error of a call that `code` refuses, whose input is kept and listed."""
+        error = self._reply(tool, call).get("error", {})
+        # A finding of the semantic contract is named in lower case in some replies.
+        assert (str(error.get("code")).upper(), "kept" in error) == (code, True), error
+        assert _open(self.vault, error["kept"]["ref"])
+        return error
+
     def lists(self, code: str, tool: str, refused: dict, landed: dict) -> bool:
         """Whether the save that `code` refused is still listed after `landed` was saved."""
-        error = _answer(self.mcp, tool, refused)["error"]
-        assert (error["code"], "kept" in error) == (code, True), error
-        assert _open(self.vault, error["kept"]["ref"])
+        ref = self.refuse(code, tool, refused)["kept"]["ref"]
         self.land(tool, landed)
-        return _open(self.vault, error["kept"]["ref"])
+        return _open(self.vault, ref)
 
 
 @pytest.fixture
@@ -75,7 +112,7 @@ def test_a_refused_create_is_replaced_by_its_own_text_and_not_by_its_title(clien
 
 
 def test_a_text_that_was_refused_is_replaced_by_its_repair_and_not_by_another_text(client: _Client) -> None:
-    """A note refused for its text lands with a changed text, so the two must be recognisably the same one."""
+    """Defect: a corrected text could lose lines that the refused one had, and the row that kept them closed."""
     def note(title: str, *lines: str) -> dict:
         return {"title": title, "content": "\n\n".join((f"# {title}", *lines)), **_ALONE}
 
@@ -84,17 +121,189 @@ def test_a_text_that_was_refused_is_replaced_by_its_repair_and_not_by_another_te
     code = "MISSING_SEMANTIC_UNIT"
     assert not client.lists(code, "create_note", note("Kitchen", *kitchen), note("Kitchen", *kitchen, facts))
     assert client.lists(code, "create_note", note("Cellar", *cellar), note("Cellar", facts))
+    # Of five facts, three landed with another one beside them.
+    attic = ("The floor creaks.", "The hatch jams.", "The key is with Oda.", "The rent is 640.", "The lease ends in May.")
+    assert client.lists(code, "create_note", note("Attic", *attic), note("Attic", *attic[:3], facts))
+    # The same five facts, each of them under a label.
+    porch = tuple(fact.replace("The", "The porch", 1) for fact in attic)
+    labelled = "\n".join(f"- [fact] {fact}" for fact in porch)
+    assert not client.lists(code, "create_note", note("Porch", *porch), note("Porch", "## Observations", labelled))
 
 
-def test_a_refused_list_may_change_its_entries_and_not_lose_one(client: _Client) -> None:
-    """Defect: a list that was refused for one entry closed when that entry was left out."""
+_FIRST = "- [fact] The {} is new."
+_LINKED = f"- supports [[{_OTHER}]]"
+
+
+@pytest.mark.parametrize(("code", "fact", "link", "corrected_fact", "corrected_link"), [
+    ("PLAIN_LINK_REFUSED", "- [fact] The {} is oak.", f"- links_to [[{_HUB}]]",
+     "- [fact] The {} is oak.", f"- supports [[{_HUB}]]"),
+    ("MALFORMED_RELATION", "- [fact] The {} is oak.", f"- supports {_HUB}",
+     "- [fact] The {} is oak.", f"- supports [[{_HUB}]]"),
+    ("INVALID_COMPACT_CATEGORY", "- [config/rule] The {} is oak.", _LINKED, "- [fact] The {} is oak.", _LINKED),
+    ("MISSING_SEMANTIC_UNIT", "The {} is oak.", _LINKED, "- [fact] The {} is oak.", _LINKED),
+], ids=["relation-name", "link", "label", "missing-unit"])
+def test_a_text_with_its_refused_markup_corrected_closes_and_a_reworded_line_does_not(
+    client: _Client, code: str, fact: str, link: str, corrected_fact: str, corrected_link: str,
+) -> None:
+    """The refusals of a text are about its markup, so an agent sends the same lines in another markup."""
+    def note(title: str, fact: str, link: str) -> dict:
+        # A second statement and a second relation stand, so the refusal is about the one that the case names.
+        first = "The {} is new." if code == "MISSING_SEMANTIC_UNIT" and fact.startswith("The") else _FIRST
+        return {"title": title, "content": "\n\n".join((
+            f"# {title}", "## Observations", f"{first}\n{fact}".replace("{}", title.lower()),
+            "## Relations", "\n".join(dict.fromkeys((_LINKED, link)))))}
+
+    refused, corrected = (fact, link), (corrected_fact, corrected_link)
+    assert not client.lists(code, "create_note", note("Gate", *refused), note("Gate", *corrected))
+    reworded = corrected_fact.replace("oak", "elm")
+    assert client.lists(code, "create_note", note("Shed", *refused), note("Shed", reworded, corrected_link))
+
+
+def test_the_same_change_in_another_place_leaves_the_refused_one_listed(client: _Client) -> None:
+    """Defect: a place that was not found was free to differ, so the same words in another place closed the edit."""
+    client.land("create_note", {"title": "Ladder", "content": _PLACES, **_ALONE})
+    edit = {"note": "Ladder", "why": "checked today"}
+
+    def confirmed(span: str) -> dict:
+        return {**edit, "action": "assess_observation", "span": span, "verdict": "confirmed", "kind": "claim"}
+
+    def paid(month: str) -> dict:
+        return {**edit, "action": "replace_section", "heading": month, "new_text": "Paid 640.", "position": "append"}
+
+    def damp(old: str) -> dict:
+        return {**edit, "action": "replace_text", "old_text": old, "new_text": "damp"}
+
+    def seen(film: str) -> dict:
+        return {**edit, "action": "fill_row", "row": film, "take": "Good."}
+
+    assert client.lists("SUPERSEDE_TARGET_NOT_FOUND", "edit_note",
+                        confirmed("The ladder is oka."), confirmed("The gate is pine."))
+    assert client.lists("HEADING_NOT_FOUND", "edit_note", paid("May"), paid("April"))
+    assert client.lists("STRING_NOT_FOUND", "edit_note", damp("wett"), damp("dry"))
+    assert client.lists("ROW_NOT_FOUND", "edit_note", seen("Tyde"), seen("Storm"))
+    for text, value in (("The roof is new.", {"tags": ["done"]}), ("The path is wet.", {"as_of": "2026-03-02"})):
+        unit = client.land("add_observation", {"note": "Ladder", "text": text, "category": "fact", **_ALONE})["unit_id"]
+        change = {**edit, "action": "edit_observation", **value}
+        assert client.lists("UNIT_NOT_FOUND", "edit_note",
+                            {**change, "observation": _NO_UNIT}, {**change, "observation": unit})
+
+
+@pytest.mark.parametrize(("code", "place", "wrong", "right", "edit"), [
+    ("STRING_NOT_FOUND", "old_text", "wett", "dry", {"action": "replace_text", "new_text": "damp"}),
+    ("STRING_NOT_FOUND", "edits", [{"old_text": "wett", "new_text": "damp"}], [{"old_text": "dry", "new_text": "damp"}],
+     {"action": "replace_text"}),
+    ("HEADING_NOT_FOUND", "heading", "May", "April",
+     {"action": "replace_section", "new_text": "Paid 640.", "position": "append"}),
+    ("ROW_NOT_FOUND", "row", "Tyde", "Tide", {"action": "fill_row", "take": "Good."}),
+    ("SUPERSEDE_TARGET_NOT_FOUND", "span", "The ladder is oka.", "The ladder is oak.",
+     {"action": "assess_observation", "verdict": "confirmed", "kind": "claim"}),
+    ("UNIT_NOT_FOUND", "observation", _NO_UNIT, None, {"action": "edit_observation", "tags": ["done"]}),
+], ids=["text", "batch", "heading", "row", "span", "unit"])
+def test_a_corrected_place_closes_its_row_by_the_redeem_that_the_refusal_names(
+    client: _Client, code: str, place: str, wrong, right, edit: dict,
+) -> None:
+    """A new edit in another place is another edit, so the refusal leads its reader to the redeem of this one."""
+    client.land("create_note", {"title": "Ladder", "content": _PLACES, **_ALONE})
+    if right is None:
+        right = client.land("add_observation", {
+            "note": "Ladder", "text": "The roof is new.", "category": "fact", **_ALONE})["unit_id"]
+
+    error = client.refuse(code, "edit_note", {"note": "Ladder", "why": "checked today", **edit, place: wrong})
+
+    ref, redeem = error["kept"]["ref"], error["kept"]["redeem"]
+    assert redeem["tool"] == "manage_memory" and redeem["arguments"]["arguments"]["ref"] == ref
+    [(name, slot)] = redeem["arguments"]["arguments"]["overrides"].items()
+    assert name == place and "the corrected place" in slot
+    named, _fate, _rest = error["message"].partition(write_intake_kept.INPUT_KEPT)
+    assert f"To correct `{place}`, fill it into the redeem in `kept` and send that, not a new edit" in named
+
+    again = client.refuse(code, "manage_memory", _redeem(ref, {place: wrong}))
+    assert again["kept"] == error["kept"]
+
+    saved = client.land("manage_memory", _redeem(ref, {place: right}))
+    assert saved["redeemed"] == {"ref": ref, "state": "applied"}
+    assert not _open(client.vault, ref)
+
+
+def test_a_refused_batch_that_is_sent_as_separate_edits_stays_listed(client: _Client) -> None:
+    """Each later edit holds a part of the refused save, and none of them holds all of it."""
+    outdated = _page(client.mcp)["id"].partition(".")[0] + ".zzzz"
+    parts = [{"old_text": "Who drives?", "new_text": "Tamlin drives."},
+             {"old_text": "Storm on the way.", "new_text": "The fence is down."}]
+    edit = {"note": "Ladder", "action": "replace_text", "why": "it changed"}
+
+    ref = client.refuse("STALE_EDIT", "edit_note", {**edit, "note": outdated, "edits": parts})["kept"]["ref"]
+    for part in parts:
+        client.land("edit_note", {**edit, **part})
+
+    assert _open(client.vault, ref)
+
+
+def test_a_refused_create_whose_target_takes_one_save_keeps_what_it_said(client: _Client, source_schema) -> None:
+    """Defect: the target alone closed an entity, a successor, a collection, a correction and a recap of a named
+    episode, whatever the later save said."""
+    def entity(**more) -> dict:
+        return {"operation": "connections.create_entity",
+                "arguments": {"entity_type": "person", "name": "Tamlin Reed", **more}}
+
+    assert client.lists("ENTITY_FACET_UNDECLARED", "manage_memory",
+                        entity(summary="Repairs boats and has the spare key.", facets={"affiliation": "North yard"}),
+                        entity(summary="A neighbour."))
+
+    def ledger(**more) -> dict:
+        return {"operation": "records.create", "arguments": {"scaffold": True, **more}}
+
+    first = {"manifest_path": LEDGER_COLLECTION_PATH, "manifest_text": LEDGER_MANIFEST_TEXT}
+    another = LEDGER_MANIFEST_TEXT.replace("    word_count:\n      type: integer\n", "")
+    assert another != LEDGER_MANIFEST_TEXT
+    assert client.lists("MISSING_ARGUMENT", "manage_memory", ledger(**first),
+                        ledger(**{**first, "manifest_text": another}, why="it lists them"))
+
+    recap = {"subject": "The gate", "decided": ["Oil it in spring."]}
+    episode = client.land("save_episode", {**recap, "summary": "We looked at the gate."})["episode"]
+    fixed = {**recap, "episode": episode, "summary": "We fixed the gate."}
+    refused = {**fixed, "sensitivity": ["no such class"]}
+    assert client.lists("SENSITIVITY_CLASS_UNKNOWN", "save_episode", refused,
+                        {**fixed, "summary": "We painted the gate.", "sensitivity": ["health"]})
+    assert not client.lists("SENSITIVITY_CLASS_UNKNOWN", "save_episode", refused, {**fixed, "sensitivity": ["health"]})
+
+    talk = add.add(client.vault, source_schema, source_type="session", title="Harbour talk",
+                   content="The talk began at five.")
+    text = (client.vault / talk.path).read_text(encoding="utf-8")
+
+    def correction(content: str, expected_hash: str) -> dict:
+        return {"title": "Harbour talk", "source_kind": "session", "content": content, "options": {"correction": {
+            "supersedes": talk.ref, "reason": "The time was wrong.", "expected_hash": expected_hash}}}
+
+    assert client.lists("SOURCE_CORRECTION_STALE", "save_source", correction("The talk began at six.", "0" * 64),
+                        correction("The talk began at noon.", vault_module.content_hash(text)))
+
+
+def test_a_refused_successor_closes_with_its_own_text_and_not_with_another_one(client: _Client) -> None:
+    """Defect: a page is replaced once, so any later successor closed a refused one, whose text stood nowhere."""
+    def successor(title: str, *lines: str) -> dict:
+        return {"note": title, "title": title, "why": "it changed", "content": "\n\n".join((f"# {title}", *lines)), **_ALONE}
+
+    for title in ("Shed", "Barn"):
+        client.land("create_note", {
+            "title": title, "content": f"# {title}\n\n## Observations\n\n- [fact] The {title} is dry.\n", **_ALONE})
+    code, roof = "MISSING_SEMANTIC_UNIT", "Oda rebuilt the roof."
+    door = successor("Shed", "## Observations", "- [fact] The door is green.")
+    assert client.lists(code, "supersede_note", successor("Shed", roof), door)
+    labelled = successor("Barn", "## Observations", f"- [fact] {roof}")
+    assert not client.lists(code, "supersede_note", successor("Barn", roof), labelled)
+
+
+def test_a_refused_list_may_correct_one_entry_and_not_lose_or_replace_another(client: _Client) -> None:
+    """Defect: a list that was refused for one entry closed when that entry was left out, or when every entry differed."""
     _page(client.mcp)
     for title, text in (("Receipt", "Paid 40 at the kiosk."), ("Ticket", "One seat on the noon ferry.")):
         client.land("save_source", {"title": title, "content": text, "why": "keep it", "source_kind": "receipt"})
-    lent, oak = ({"note": "Ladder", "text": text, "category": "fact", **_ALONE}
-                 for text in ("The ladder is lent.", "The ladder is oak."))
+    lent, old, oak = ({"note": "Ladder", "text": text, "category": "fact", **_ALONE}
+                      for text in ("The ladder is lent.", "The ladder is steep.", "The ladder is oak."))
     code, tags = "INVALID_SEMANTIC_TAG", ["tool", "lent to Tamlin"]
     assert client.lists(code, "add_observation", {**lent, "tags": tags}, {**lent, "tags": ["tool"]})
+    assert client.lists(code, "add_observation", {**old, "tags": tags}, {**old, "tags": ["blue", "lent-to-tamlin"]})
     assert not client.lists(code, "add_observation", {**oak, "tags": tags}, {**oak, "tags": ["tool", "lent-to-tamlin"]})
 
     def cites(*titles: str) -> dict:
@@ -129,7 +338,7 @@ def test_a_row_keeps_the_date_that_its_refused_edit_stated(service, monkeypatch)
 ], ids=lambda beside: next(iter(beside)))
 def test_what_a_row_edit_says_beside_its_fields_is_equal_unless_it_was_refused(beside: dict) -> None:
     """Defect: a landed edit with any value beside the fields counted as the correction of the refused one."""
-    call = {"action": "update", "changes": {"seller": "Oda"}}
+    call = {"action": "update", "changes": {"seller": "Oda"}, "why": "it changed"}
     custody = commands.save_custody(_command("record_memory"), call)
     kept, [name] = {**call, **beside}, beside
     another = {**call, name: {"seller": "Shops"} if name == "references" else "another"}
@@ -137,7 +346,8 @@ def test_what_a_row_edit_says_beside_its_fields_is_equal_unless_it_was_refused(b
     def carried(landed: dict, *refused: str) -> bool:
         return write_intake_carried.carries(custody, landed, custody, kept, frozenset(refused))
 
-    assert carried({**kept, "why": "it changed again"}) and not carried(call) and not carried(another)
+    # The collection stores why a row changed, so another reason is another value too.
+    assert carried(kept) and not any(map(carried, (call, another, {**kept, "why": "it was sold"})))
     assert carried(another, "references.seller" if name == "references" else name)
     assert not carried(call, name)
 
@@ -189,14 +399,18 @@ def test_a_label_beside_the_refused_one_stays_equal(client: _Client) -> None:
     assert not client.lists(code, "add_observation", refused, {**rungs, "category": "decision"})
 
 
-@pytest.mark.parametrize(("field", "listed"), [
-    ("price_gbp", False), ("price_limit_gbp", True), ("price_gbp_limit", True), ("price_in_gbp", True),
-])
-def test_a_measured_value_lands_in_a_field_that_adds_only_its_unit(client: _Client, field: str, listed: bool) -> None:
-    """Defect: a limit in the refused unit closed a refused price, because its field's name held the unit too."""
+@pytest.mark.parametrize(("field", "value", "listed"), [
+    ("price_gbp", 900, False), ("price_limit_gbp", 900, True), ("price_gbp_limit", 900, True),
+    ("price_in_gbp", 900, True), ("price_gbp", {"value": 900, "unit": "kg"}, True),
+], ids=["same", "limit", "limit-after", "word-between", "another-unit"])
+def test_a_measured_value_lands_as_a_number_in_a_field_that_adds_only_its_unit(
+    client: _Client, field: str, value, listed: bool,
+) -> None:
+    """Defect: a limit in the refused unit closed a refused price, because its field's name held the unit too. So did
+    the same number in another unit."""
     add = {**_TOOLS, "new_collection": {"natural_key": ["tool", "bought"]}}
     assert client.lists("UNIT_UNKNOWN", "add_record", {**add, "item": {**_LATHE, "price": {"value": 900, "unit": "GBP"}}},
-                        {**add, "item": {**_LATHE, field: 900}}) is listed
+                        {**add, "item": {**_LATHE, field: value}}) is listed
 
 
 @pytest.mark.parametrize(("code", "refused", "landed", "listed"), [

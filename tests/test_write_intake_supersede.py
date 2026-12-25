@@ -73,7 +73,7 @@ def test_a_later_record_with_the_same_natural_key_supersedes_the_kept_one(
     mcp, _ref = _kept_record(vault, monkeypatch)
 
     saved = _mcp_call(mcp, "add_record", {
-        "collection": LEDGER_COLLECTION_PATH, "why": "record the entry without the option",
+        "collection": LEDGER_COLLECTION_PATH, "why": "record a published entry",
         "item": ledger_item(**row),
     })
 
@@ -145,10 +145,10 @@ def _page(mcp) -> dict:
     # The same change, once what refused it is gone.
     ({**_LENT, "note": _OUTDATED}, _LENT, 0),
     ({**_LENT, "note": _OUTDATED}, _edits(_FENCED, _pair(_LENT)), 0),
-    # The refusal was about the place, so the edit is recognised by what it writes.
+    # Another place takes the same value, so only a redeem with the corrected place closes the row.
     (_text("The market opns on Sunday.", "The market is shut."),
-     _text("The market opens on Sunday.", "The market is shut."), 0),
-    (_section("Rissks", "None."), _section("Risks", "None."), 0),
+     _text("The market opens on Sunday.", "The market is shut."), 1),
+    (_section("Rissks", "None."), _section("Risks", "None."), 1),
     # Another text, or a part of the change that never landed.
     (_text("No such line.", "Tamlin borrowed it."), _text("Who drives?", "Who steers?"), 1),
     (_text("The ladder is red.\nThe ladder is very old.", "The ladder is red."),
@@ -198,7 +198,7 @@ def test_a_landed_page_edit_replaces_a_refused_one_that_gave_the_page_another_na
     mcp = _mcp(monkeypatch)
     _page(mcp)
     edit = {"why": "it changed", "unlinked_reason": "a page of its own"}
-    _refused(mcp, "edit_note", {**edit, **_LENT, "note": "Ladder", "old_text": "Who drivs?"})
+    _refused(mcp, "edit_note", {**edit, **_LENT, "note": "Ladder", "options": {"colour": "green"}})
 
     unrelated = _mcp_call(mcp, "edit_note", {**edit, "note": "Ladder", "action": "set_tags", "tags": ["tools"]})
     assert "error" not in unrelated, unrelated
@@ -271,15 +271,16 @@ def test_a_refused_redeem_names_the_edit_that_closes_its_row(vault: Path, monkey
 
 
 @pytest.mark.parametrize(("refused", "corrected", "place", "still_open"), [
-    ({**_LENT, "old_text": "Who drivs?"}, {"old_text": "Who drives?"}, True, 0),
-    (_section("Questons", "Tamlin drives."), {"heading": "Questions"}, True, 0),
+    ({**_LENT, "old_text": "Who drivs?"}, {"old_text": "Who drives?"}, True, 1),
+    (_section("Questons", "Tamlin drives."), {"heading": "Questions"}, True, 1),
+    ({**_LENT, "options": {"colour": "green"}}, {"options": None}, True, 0),
     ({"action": "set_fields", "fields": {"sources": ["No such captured page"]}}, {"fields": {"sources": []}}, False, 1),
-], ids=["old-text", "heading", "field"])
+], ids=["old-text", "heading", "option", "field"])
 def test_a_refused_redeem_of_a_page_edit_says_when_only_a_dismissal_closes_it(
     vault: Path, monkeypatch, refused: dict, corrected: dict, place: bool, still_open: int,
 ) -> None:
-    """Defect: the reply named a new edit as the way to close the row, and an edit with a corrected old text can leave
-    it listed: only a row that was refused for that place takes the correction."""
+    """Defect: the reply named a new edit as the way to close the row, and an edit with a corrected old text leaves it
+    listed. The page changed since, so the redeem cannot land it either."""
     mcp = _mcp(monkeypatch)
     _page(mcp)
     edit = {"note": "Ladder", "why": "it changed", "unlinked_reason": "a page of its own"}
@@ -296,13 +297,14 @@ def test_a_refused_redeem_of_a_page_edit_says_when_only_a_dismissal_closes_it(
         unconfirmable = redeemed()["message"]
     # A Cloud cell takes no dismissal yet, so its reply promises none.
     assert "dismiss" not in unconfirmable, unconfirmable
-    assert ("If you corrected the old text or heading, this one can stay listed." in unconfirmable) == place
+    assert ("A new edit in another place leaves this one listed." in unconfirmable) == place
     reply = redeemed()
 
     assert reply["code"] == "KEPT_SAVE_TARGET_CHANGED"
     assert "A new edit that makes the same change replaces it." in reply["message"]
-    assert ("If you corrected the old text or heading and this one is still listed, dismiss it." in reply["message"]) == place
-    landed = _mcp_call(mcp, "edit_note", {**edit, **refused, **corrected})
+    assert ("A new edit in another place leaves this one listed: dismiss it then." in reply["message"]) == place
+    landed = _mcp_call(mcp, "edit_note", {
+        name: value for name, value in {**edit, **refused, **corrected}.items() if value is not None})
     assert "error" not in landed, landed
     assert _open_kept(vault) == still_open
 
@@ -353,14 +355,14 @@ def test_a_landed_first_row_replaces_the_refused_add_that_would_have_started_its
 @pytest.mark.parametrize(("landed", "still_open"), [
     ({"price_gbp": 900}, 0),
     ({"price_GBP": 900}, 0),
-    ({"price_gbp": {"value": 900, "unit": "kg"}}, 0),
+    ({"price_gbp": {"value": 900, "unit": "kg"}}, 1),
     ({"price_usd": 900}, 1),
     ({"price_limit": 900}, 1),
     ({"price_total": {"value": 900, "unit": "kg"}}, 1),
     ({"price_gbp": 90}, 1),
     ({"rent_gbp": 900}, 1),
     ({}, 1),
-], ids=["unit-in-the-name", "unit-as-it-was-sent", "measured-again", "another-unit", "a-limit", "measured-in-another-unit",
+], ids=["unit-in-the-name", "unit-as-it-was-sent", "no-plain-number", "another-unit", "a-limit", "measured-in-another-unit",
         "another-number", "another-field", "left-out"])
 def test_a_measured_value_that_lands_under_a_longer_name_replaces_the_refused_row(
     vault: Path, monkeypatch, landed: dict, still_open: int,
@@ -594,7 +596,7 @@ def test_landed_rows_replace_a_refused_batch_only_with_the_same_rows(store, land
                 "expected_container_hash": guard or shown["lifecycle_guards"]["expected_container_hash"]}, scope=None)
 
         with pytest.raises(OpError):
-            send([{"item": {"title": "Quarterly", "count": 4}}], "log the quarter", "0" * 64)
+            send([{"item": {"title": "Quarterly", "count": 4}}], "log them", "0" * 64)
         assert _open_kept(store.root) == 1
         saved = send(landed, "log them")
         rows = _send(command, store.root, {"action": "query", "collection": path}, scope=None)["rows"]
@@ -786,7 +788,7 @@ def test_only_a_retraction_by_collection_id_supersedes_a_kept_retraction_by_path
 
         current = _send(command, store.root, {"action": "query", "collection": path}, scope=None)["rows"][0]["id"]
         _send(command, store.root, {
-            "action": "retract", "collection": collection, "item_id": current, "why": "logged twice",
+            "action": "retract", "collection": collection, "item_id": current, "why": "entry in error",
         }, scope=None)
 
     assert _kept_rows(store.root) == [("kept", 1, 1)]

@@ -175,18 +175,16 @@ def changed(vault_root: Any, kept: Kept, current: Current | None, *, unverified:
         "withheld_fields": [*withheld, *(field for field in values if field not in visible)],
     }
     # A later save supersedes an open row by the target that its keep recorded, once: a row kept with no
-    # target, or one already superseded, is replaced by no new edit. Most rows leave only with their whole
-    # change (`write_intake_carried`), so the sentence names what closes every row. A page
-    # edit with a corrected old text or heading replaces only a row that was refused for that place.
+    # target, or one already superseded, is replaced by no new edit. A row leaves only with its whole change
+    # (`write_intake_carried`), and a new edit in another place is another change.
     replaceable = kept.target is not None and None not in kept.target and not kept.superseded
-    corrected = replaceable and write_intake_carried.finds_its_place(kept.original)
+    placed = replaceable and write_intake_carried.finds_its_place(kept.original)
     # A Cloud cell takes no dismissal until its gateway can confirm one.
-    ends = (" and this one is still listed, dismiss it" if write_intake_kept.person_parts_on()
-            else ", this one can stay listed")
+    ends = ": dismiss it then" if write_intake_kept.person_parts_on() else ""
     error.kept_fate = (  # type: ignore[attr-defined]
         "This save stays kept; its reference is in `kept`."
         + (" A new edit that makes the same change replaces it." if replaceable else "")
-        + (f" If you corrected the old text or heading{ends}." if corrected else ""))
+        + (f" A new edit in another place leaves this one listed{ends}." if placed else ""))
     error.kept_diagnostics = {  # type: ignore[attr-defined]
         "kept_state": "kept", "attempts": kept.attempts,
     }
@@ -299,33 +297,61 @@ def bound_recorded(vault_root: Any, custody: operation_entries.Custody, leaf: Ma
     return target.key, guards or None
 
 
+def page_recorded(vault_root: Any, leaf: Mapping[str, Any], page: Any, *, dead_claim: bool) -> dict[str, Any] | None:
+    """The guard of an edit whose statement its `page` does not hold: the version of that page alone.
+
+    Its redeem names another statement (`_hold_bound`), which may be written only on the page that the save was kept on.
+    """
+    from . import write_intake_bound_target
+
+    stated = leaf.get("expected_hash")
+    seen = write_intake_bound_target.seen_hash(vault_root, page.key[0]) or (None if dead_claim else page.content_hash)
+    if stated is not None and not (seen and page_ids.guard_matches(stated, seen)):
+        return None
+    return {"expected_hash": seen} if seen else None
+
+
 def _hold_bound(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any], kept: Kept) -> Held:
     """Compare a resolved target and hold the original values through the writer's guards."""
-    from . import cli_ops, write_intake_bound_target
+    from . import cli_ops, observe_memory, write_intake_bound_target
 
+    guards = kept.guard or {}
     try:
         target = write_intake_bound_target.resolve(vault_root, custody, leaf)
     except Exception as error:  # noqa: BLE001 - a failed read gives no authority or version for dispatch
         log.debug("a kept save's target could not be verified", exc_info=True)
         if cli_ops.leaf_contract_code(error) in ("STALE_UNIT_REFERENCE", "SOURCE_CORRECTION_STALE"):
             raise changed(vault_root, kept, None) from None
+        if isinstance(error, observe_memory.ObserveMemoryError) and _page_stands(vault_root, leaf, kept):
+            # The page still holds no such statement, so the refusal offers the same redeem with another one.
+            raise error.leaf_error() from error
         raise changed(vault_root, kept, None, unverified=True) from None
-    guards = kept.guard or {}
     if target is None or kept.target is None or None in kept.target or not guards:
         raise changed(vault_root, kept, _bound_current(target, kept.original), unverified=True)
     if any((spec.required or spec.reading in ("checked", "content_hash")) and _name(spec) not in guards
            for spec in custody.guard):
         raise changed(vault_root, kept, _bound_current(target, kept.original), unverified=True)
-    if target.key != kept.target:
+    # A save whose statement was not on its page (`page_recorded`) is corrected by the redeem that names one there.
+    corrected = custody.binding == "observation" and kept.target == (target.key[0], "") and target.unit is not None
+    if target.key != kept.target and not corrected:
         if custody.target_values(leaf) == custody.target_values(kept.original):
             raise changed(vault_root, kept, None)
         return Held(target.leaf, False)
-    if _states_another_version(custody, leaf, guards, bound=True) or any(
+    stated = {name: value for name, value in leaf.items() if name != "expected_fingerprint"} if corrected else leaf
+    if _states_another_version(custody, stated, guards, bound=True) or any(
         spec.reading in ("checked", "content_hash") and target.content_hash != guards[_name(spec)]
         for spec in custody.guard
-    ) or target.unit is not None and guards.get("expected_fingerprint") != target.unit.fingerprint:
+    ) or target.unit is not None and not corrected and guards.get("expected_fingerprint") != target.unit.fingerprint:
         raise changed(vault_root, kept, _bound_current(target, kept.original))
     return Held(_written(custody, target.leaf, guards), True)
+
+
+def _page_stands(vault_root: Any, leaf: Mapping[str, Any], kept: Kept) -> bool:
+    """Whether the page of a save whose statement was not found (`page_recorded`) has the version that it was kept on."""
+    from . import write_intake_bound_target
+
+    page = write_intake_bound_target.named_page(vault_root, leaf.get("path"))
+    return page is not None and page.key == kept.target and page.content_hash == (kept.guard or {}).get("expected_hash")
 
 
 def _bound_current(target: Any, leaf: Mapping[str, Any]) -> Current | None:

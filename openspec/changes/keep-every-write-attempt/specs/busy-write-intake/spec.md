@@ -261,7 +261,7 @@ A busy answer SHALL delete the save's idempotency claim after it writes the kept
 
 ### Requirement: An identical resend settles its kept row
 
-A covered save that commits SHALL close a `kept` row of its own caller scope with the same command and argument digest as applied, and clear that row's arguments, found by one point lookup on that key, unless "A kept save closes only with its whole input" keeps it. Another save to the same target SHALL supersede the row instead, where "A later save supersedes a kept row only when it holds everything" allows it. A resend that is refused again SHALL change only the row's attempt count.
+A covered save that commits SHALL close a `kept` row of its own caller scope with the same command and argument digest as applied, and clear that row's arguments, found by one point lookup on that key, unless "A kept save closes only with its whole input" keeps it. Another save to the same target SHALL supersede the row instead, where "A later save supersedes a kept row only when it holds every value of the row" allows it. A resend that is refused again SHALL change only the row's attempt count.
 
 #### Scenario: A resend after a busy answer settles the row
 
@@ -905,8 +905,8 @@ A redeem refused under the redeemed-edit version rule SHALL write nothing and le
 #### Scenario: A corrected place needs a dismissal
 
 - **WHEN** a kept `edit_note` that names its place by an old text or a heading is redeemed after the page changed
-- **THEN** the reply says to dismiss the row where a corrected old text or heading leaves it listed
-- **AND** where the memory takes no dismissal yet, it says that the row can stay listed
+- **THEN** the reply says that a new edit in another place leaves the row listed, and to dismiss it then
+- **AND** where the memory takes no dismissal yet, it leaves out the dismissal
 
 #### Scenario: A withheld field is named without its value
 
@@ -1021,7 +1021,7 @@ A settlement SHALL keep the row's kept-custody mark, setting and clearing none. 
 
 ### Requirement: A resend closes a settled row without arguments
 
-A crash or outcome-unknown row written without arguments SHALL take its target key from those arguments before they are dropped. The target lookup of a successful covered save SHALL also match a row without arguments that a `not_landed` settlement left, and SHALL supersede it. Such a row holds nothing to compare, so except where the target alone decides only the identical save SHALL supersede it.
+A crash or outcome-unknown row written without arguments SHALL take its target key from those arguments before they are dropped. The target lookup of a successful covered save SHALL also match a row without arguments that a `not_landed` settlement left, and SHALL supersede it. Such a row holds nothing to compare, so only the identical save SHALL supersede it.
 
 #### Scenario: A resend that lands closes a row without arguments
 
@@ -1058,9 +1058,9 @@ A successful covered save SHALL look up its target key in its own scope with one
 - **THEN** the kept row stays in `unsettled_writes`
 - **AND** its entry says that a later save may already hold it and to check before redeeming
 
-### Requirement: A later save supersedes a kept row only when it holds everything
+### Requirement: A later save supersedes a kept row only when it holds every value of the row
 
-A later save SHALL supersede a kept row only when it is the same command on the same target and sets each argument that the kept save sets to the same value. An argument that the refusal was about MAY hold another value and SHALL still be set. In doubt the row SHALL stay open. No tool, file route or list SHALL have an exception of its own. The target alone SHALL decide only where it takes one such save or a later one retires the earlier one.
+A later save SHALL supersede a kept row only when it is the same command on the same target and sets every value that the row keeps. Only the value that the refusal was about MAY be another one, as the next requirement says. One function SHALL decide this for every tool and file route, and no target SHALL close a row alone. A row kept without its input SHALL be superseded only by its identical call. In doubt the row SHALL stay open.
 
 #### Scenario: An unrelated edit of the same page or plan item leaves the row listed
 
@@ -1097,9 +1097,22 @@ A later save SHALL supersede a kept row only when it is the same command on the 
 - **AND** the same text lands with that corrected and another category
 - **THEN** the kept row stays in `unsettled_writes`
 
-### Requirement: A corrected argument still says what was refused
+#### Scenario: A target that takes one save still keeps what the refused one said
 
-A kept row SHALL record the arguments that its refusals name, and SHALL NOT read them from the message. A corrected list SHALL NOT have fewer entries. A corrected text SHALL hold more than half of the kept text's lines that are not empty. A corrected place of a page edit SHALL come with the same new text. An `as_of` or a `kind` MAY be left out only as its refusal advises: the date stands in the text beside the kept words, or the kind does not exist.
+- **WHEN** a `create_entity`, the creation of a collection, a `supersede_note`, a correction of a Source or a recap of a named episode was refused and kept
+- **AND** the same command to that target lands with another summary, text, purpose or decision
+- **THEN** the kept row stays in `unsettled_writes`
+- **AND** the same command with every value of the row supersedes it
+
+#### Scenario: A refused batch that is sent as separate edits stays listed
+
+- **WHEN** an `edit_note` with a batch of edits was refused and kept
+- **AND** each of its edits lands in an `edit_note` of its own
+- **THEN** the kept row stays in `unsettled_writes`
+
+### Requirement: A corrected value still says what was refused
+
+A kept row SHALL record the arguments that its refusals name, not read from the message. A corrected text SHALL hold each non-empty line of the kept one in the same words, without its list marker, label, relation name, link brackets, emphasis and capitals. A corrected list or object SHALL NOT have fewer entries, and at most one MAY differ. An `as_of` or a `kind` MAY be left out only as its refusal advises: the date stands in the text beside the kept words, or the kind does not exist.
 
 #### Scenario: A corrected status supersedes the kept edit
 
@@ -1114,26 +1127,43 @@ A kept row SHALL record the arguments that its refusals name, and SHALL NOT read
 - **AND** the same text lands with only the other tag
 - **THEN** the kept row stays in `unsettled_writes`
 - **AND** the same text with the tag corrected supersedes it
+- **AND** the same text where both tags differ leaves it listed
 
 #### Scenario: A text is repaired
 
 - **WHEN** a `create_note` was refused because its text states no fact, and kept
-- **AND** the same text with a line added lands under the same title
+- **AND** the same text with a line added, or with its lines labelled, lands under the same title
 - **THEN** the kept row is superseded
-- **AND** a page of that title that shares no line with it leaves the kept row listed
+- **AND** a text that lacks one of its lines leaves the kept row listed
 
-#### Scenario: A mistyped old text is corrected
+#### Scenario: The refused markup of a line is corrected
 
-- **WHEN** an `edit_note` was refused because the page does not hold its old text, and kept
-- **AND** an `edit_note` with another old text and the same new text commits on that page
+- **WHEN** a `create_note` was refused for the relation name, the link or the label of a line, and kept
+- **AND** the same text with that relation name, link or label corrected lands under the same title
 - **THEN** the kept row is superseded
-- **AND** where that edit writes no text, the kept row stays listed
+- **AND** the same correction with another word, name or number in one line leaves the kept row listed
 
 #### Scenario: A date moves into the text
 
 - **WHEN** an `add_observation` was refused for an `as_of` that is no date, and kept
 - **AND** the same text with that date as it was written lands without an `as_of`
 - **THEN** the kept row is superseded
+
+### Requirement: A corrected place closes its row only by the redeem
+
+A place of a page edit is its old text, heading, row, unit or span. A later save with another place than the row SHALL NOT supersede it, also where the refusal was about the place. Such a refusal SHALL name as its next step the redeem with the corrected place, before what became of the input, and `kept` SHALL leave the place as a slot to fill. The redeem with the corrected place SHALL close the row when it commits.
+
+#### Scenario: The same change in another place leaves the row listed
+
+- **WHEN** an `edit_note` was refused because the page does not hold its old text or heading, and kept
+- **AND** an `edit_note` that writes the same new text in another place of that page commits
+- **THEN** the kept row stays in `unsettled_writes`
+
+#### Scenario: A redeem with the corrected place closes the row
+
+- **WHEN** an `edit_note` or an `edit_observation` was refused because its page does not hold the old text, the heading, the row or the unit that it names
+- **THEN** the reply says to fill the corrected place into the redeem in `kept` and to send that
+- **AND** that redeem commits, and the kept row closes as applied
 
 ### Requirement: A later save replaces a kept file only with the same bytes
 
@@ -1319,7 +1349,7 @@ An add refused before its collection existed SHALL take as its target the title 
 
 ### Requirement: A measured value may land under a name that adds its unit
 
-A measured field of the kept row SHALL also count as set when the later save sets a field that the kept row does not have to the same number, and that field's name is the measured field's name with the refused unit added and nothing else.
+A measured field of the kept row SHALL also count as set when the later save sets a field that the kept row does not have to the same number, as a plain number, and that field's name is the measured field's name with the refused unit added and nothing else.
 
 #### Scenario: A measured value lands under a longer name
 
@@ -1327,6 +1357,7 @@ A measured field of the kept row SHALL also count as set when the later save set
 - **AND** the same row lands with `price_gbp: 900`
 - **THEN** the kept row is superseded, and no reply names it
 - **AND** a row that lands without the number, or with it in `price_usd`, `price_limit_gbp` or a field of another name, leaves the kept row listed
+- **AND** a `price_gbp` that holds `{value: 900, unit: kg}` leaves it listed too
 
 #### Scenario: A statement lands without its refused kind
 

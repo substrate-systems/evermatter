@@ -1043,12 +1043,14 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending, *
 
 def _kept(error: Exception, intake_id: str, row: _Taken, overrides: Any) -> Exception:
     """The refusal, marked as kept on the same row, with the redeem that sends it again, its overrides included."""
-    from . import write_intake, write_intake_kept
+    from . import write_intake, write_intake_kept, write_intake_refused
 
     if not write_intake.refuses_login(error):
         write_intake_kept.mark(
             error, write_intake_kept.Keeping(intake_id, attempts=row.attempts + 1), fill=row.fill,
             overrides=overrides,
+            places=write_intake_kept.place_slots(
+                merge(row.arguments, overrides or {}), row.tool, write_intake_refused.arguments(error, row.tool)),
         )
     return error
 

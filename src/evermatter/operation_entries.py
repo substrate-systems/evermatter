@@ -105,11 +105,6 @@ class Custody:
     names_itself: str | None = None
     #: Whether the save can find an earlier copy of what it sends and write nothing: that copy can lack part of the input.
     finds_copies: bool = False
-    #: Whether the target takes one such save, or a later one retires the one before it: once another save of this kind
-    #: landed on the target, the refused one can save nothing there any more. Such a target alone closes a refused
-    #: save. Any other target takes many saves, and there the later one must hold what the refused one would have saved
-    #: (`write_intake_carried`). Set it only where the writer refuses or retires (`stands_for_earlier`).
-    replaces_earlier: bool = False
 
     def __post_init__(self) -> None:
         if not self.target:
@@ -123,13 +118,6 @@ class Custody:
     def names_a_page(self) -> bool:
         """Whether the target is a page or a statement of one, which answers to a title, a path and an id."""
         return self.profile is None and self.target[0] == ("path",) and self.binding != "relation_review"
-
-    def stands_for_earlier(self, arguments: Mapping[str, Any]) -> bool:
-        """Whether a later save with the target of `arguments` stands for this one whatever it holds (`replaces_earlier`).
-
-        A save that is only named by its subject has no target that a later one could replace: a recap without its
-        episode starts another episode."""
-        return self.replaces_earlier and (self.names_itself is None or _value_at(arguments, self.target[0]) is not None)
 
     def pinned(self, arguments: Mapping[str, Any]) -> bool:
         """Whether `arguments` pin a version of the container this append adds to."""
@@ -210,10 +198,9 @@ def custody_problems(label: str, custody: Custody | None) -> list[str]:
 
 def _custody(effect: EffectKind, *target: str, guard: tuple[GuardPath, ...] = (), profile: str | None = None,
              values: str | None = None, binding: TargetBinding | None = None, pins: tuple[str, ...] = (),
-             deletes: str | None = None, names_itself: str | None = None, finds_copies: bool = False,
-             replaces_earlier: bool = False) -> Custody:
+             deletes: str | None = None, names_itself: str | None = None, finds_copies: bool = False) -> Custody:
     return Custody(effect, tuple(_path(field) for field in target), guard, profile, values, binding,
-                   tuple(_path(field) for field in pins), deletes, names_itself, finds_copies, replaces_earlier)
+                   tuple(_path(field) for field in pins), deletes, names_itself, finds_copies)
 
 
 def _guard(path: str, reading: GuardReading, *, replaces: tuple[str, ...] = (), required: bool = False,
@@ -766,7 +753,7 @@ RECORDS = CommandOperations(
         _entry(
             "create", CHANGE_RECORDS, ("manifest_path", "manifest_text", "why", "scaffold", "automatic"),
             ("manifest_path", "manifest_text", "why"), effect="write", outcome_verb="saved",  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
-            custody=_custody("create", "manifest_path", replaces_earlier=True),
+            custody=_custody("create", "manifest_path"),
         ),
         # `item` is required only when the caller is not resuming a held candidate,
         # which the leaf's argument rules say in as many words.
@@ -913,7 +900,7 @@ PLANS = CommandOperations(
         _entry(
             "create", CHANGE_PLANS, ("manifest_path", "manifest_text", "why", "scaffold"),
             ("manifest_path", "manifest_text", "why"), effect="write", outcome_verb="saved",  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
-            custody=_custody("create", "manifest_path", replaces_earlier=True),
+            custody=_custody("create", "manifest_path"),
         ),
         _entry(
             "add", CHANGE_PLANS,
@@ -1116,8 +1103,8 @@ _REMAINING = {
         _row("inbound-links", "read_connections", ("target", "path", "continuation", "limit")),
         _row("resolve-entity", "read_connections", ("name", "entity_type", "entity_family", "limit"), ("name",)),
         _row("resolve-relation", "read_connections", ("path", "target", "query", "requested_relation", "limit", "continuation")),
-        _row("create-entity", "change_connections", ("entity_type", "entity_family", "registry_scope", "name", "slug", "summary", "why_in_kb", "tags", "connections", "affiliation", "relationship", "domain", "language", "repo", "license", "used_in", "decided", "project", "decision_status", "aliases", "identity_decision", "facets", "relations", "ref"), ("entity_type", "name", "summary"), verb="saved", custody=_custody("create", "entity_type", "name", replaces_earlier=True)),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb and the `ref` field changed.
-        _row("accept-relation", "change_connections", ("path", "requested_relation", "ref", "expected_hash", "expected_fingerprint", "why", "vocabulary_ref", "vocabulary_fingerprint", "item_id"), ("why",), verb="updated", custody=_custody("update", "path", "ref", binding="relation_review", replaces_earlier=True, guard=(
+        _row("create-entity", "change_connections", ("entity_type", "entity_family", "registry_scope", "name", "slug", "summary", "why_in_kb", "tags", "connections", "affiliation", "relationship", "domain", "language", "repo", "license", "used_in", "decided", "project", "decision_status", "aliases", "identity_decision", "facets", "relations", "ref"), ("entity_type", "name", "summary"), verb="saved", custody=_custody("create", "entity_type", "name")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb and the `ref` field changed.
+        _row("accept-relation", "change_connections", ("path", "requested_relation", "ref", "expected_hash", "expected_fingerprint", "why", "vocabulary_ref", "vocabulary_fingerprint", "item_id"), ("why",), verb="updated", custody=_custody("update", "path", "ref", binding="relation_review", guard=(
             _guard("expected_hash", "content_hash", replaces=("item_id",)),
             _guard("expected_fingerprint", "as_sent", unsent="item_ref", replaces=("item_id",)),
         ))),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
@@ -1175,7 +1162,7 @@ _REMAINING = {
         _row("export", "change_packs", ("pack", "selection", "accept", "to"), ("pack", "selection"), verb="saved", queues_when_busy=False),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation.
     )),
     "episode_memory": ("action", (
-        _row("record", "record_episode", ("episode", "subject", "summary", "worked_on", "decided", "open", "said", "about", "client", "sensitivity"), verb="saved", custody=_custody("append", "episode", "subject", names_itself="subject", replaces_earlier=True)),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
+        _row("record", "record_episode", ("episode", "subject", "summary", "worked_on", "decided", "open", "said", "about", "client", "sensitivity"), verb="saved", custody=_custody("append", "episode", "subject", names_itself="subject")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         _row("input", "record_episode", ("episode", "input_revision", "journal_digest", "materials"), ("episode", "input_revision", "journal_digest", "materials"), verb="saved", queues_when_busy=False),  # nosemgrep: ep-word-set -- closed v1 input-binding wire fields.
         _row("material", "read_episode", ("episode", "input_revision", "material_key"), ("episode", "input_revision", "material_key")),  # nosemgrep: ep-word-set -- closed v1 keyed-read wire fields.
         _row("inspect", "read_episode", ("episode", "subject")),
@@ -1222,7 +1209,7 @@ SINGLETON_CUSTODY: Mapping[str, tuple[CustodyRow, ...]] = MappingProxyType({  # 
         "update", "path", binding="page", guard=(_guard("operation.expected_hash", "content_hash"),),
     )),),
     "replace_memory": (CustodyRow((_SAVES_NOW,), _custody(
-        "update", "old_path", binding="predecessor", guard=(_guard("old_path", "checked"),), replaces_earlier=True,
+        "update", "old_path", binding="predecessor", guard=(_guard("old_path", "checked"),),
     )),),
     # A correction replaces the Source it names, under the hash its caller read; any other capture adds one. An owner-only
     # capture finds an earlier copy only by a key that it carries (`client_artifacts._earlier_source`).
@@ -1234,7 +1221,7 @@ SINGLETON_CUSTODY: Mapping[str, tuple[CustodyRow, ...]] = MappingProxyType({  # 
         ), _custody("create", "title", "url", "source_identity")),
         CustodyRow((_literal("correction", None, True),), _custody(
             "create", "title", "url", "source_identity", finds_copies=True)),
-        CustodyRow((), _custody("update", "correction.supersedes", binding="source_correction", replaces_earlier=True, guard=(
+        CustodyRow((), _custody("update", "correction.supersedes", binding="source_correction", guard=(
             _guard("correction.expected_hash", "as_sent", required=True),
         ))),
     ),

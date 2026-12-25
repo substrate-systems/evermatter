@@ -79,6 +79,7 @@ class SetTakeError(Exception):
     code: str
     candidates: list[str]  # matched rows when AMBIGUOUS_ROW; else []
     reason: str
+    missing: tuple[str, ...] = ()  # the arguments that the refusal is about, as `EditError.missing`
 
     def as_dict(self) -> dict:
         return {
@@ -167,7 +168,8 @@ def set_take(
                 f"no `[{FIELD}: ]` row whose item text matches '{row_key}' in "
                 f"{editable.rel_path}."
             )
-        raise SetTakeError(code="ROW_NOT_FOUND", candidates=[], reason=reason)
+        # A row that has its take was named right: that refusal is about `overwrite`.
+        raise SetTakeError(code="ROW_NOT_FOUND", candidates=[], reason=reason, missing=() if filled else ("row_key",))
 
     if len(fillable) > 1:
         raise SetTakeError(
@@ -177,6 +179,7 @@ def set_take(
                 f"row_key '{row_key}' matches {len(fillable)} fillable rows in "
                 f"{editable.rel_path}; refine it. Candidates listed."
             ),
+            missing=("row_key",),
         )
 
     target_line = fillable[0][0]
