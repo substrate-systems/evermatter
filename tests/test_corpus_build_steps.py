@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import posixpath
 import uuid
 from dataclasses import fields, replace
 from pathlib import Path, PurePosixPath
@@ -302,3 +303,65 @@ def test_the_next_request_follows_an_access_rule_that_changed_during_a_build(tmp
     request()
     assert not pending
     assert request() == (everything, everything)
+
+
+@pytest.mark.parametrize("value", [
+    "", "=", "<<", "~", "null", "Null", "nullable", "yes", "No", "on", "true", "True", "TRUE", "truth", "3", "-3", "+3",
+    "0o17", "017", "0x1F", "1_000", "3.5", ".5", "-.inf", ".NaN", "1e3", "1.5e+3", "190:20:30", "2026-01-02",
+    "2026-1-2", "2026-01-02T03:04:05Z", "2026-01-02 03:04:05 +1", "-", ".", "note", "Ünïcode", "x" * 65, "1" * 70,
+])
+@pytest.mark.parametrize("implicit", [(True, False), (False, True), (False, False)])
+def test_a_plain_scalar_has_the_tag_that_the_schema_gives(value: str, implicit: tuple[bool, bool]) -> None:
+    ours, general = vault._BoundedMergeSafeLoader(""), vault._YAML_SAFE_LOADER("")
+    for _ in range(2):
+        assert ours.resolve(yaml.ScalarNode, value, implicit) == general.resolve(yaml.ScalarNode, value, implicit)
+
+
+def test_a_collection_keeps_the_tag_that_the_schema_gives() -> None:
+    ours, general = vault._BoundedMergeSafeLoader(""), vault._YAML_SAFE_LOADER("")
+    for kind in (yaml.SequenceNode, yaml.MappingNode):
+        for implicit in (True, False):
+            assert ours.resolve(kind, None, implicit) == general.resolve(kind, None, implicit)
+
+
+def test_a_label_resolves_the_same_when_it_is_asked_again() -> None:
+    language = semantic_contract.semantic_language_registry
+    warm = language.core_registry()
+    labels = ("Decision", "decision", " DECISION ", "evidence", "Rationale", "No such heading", "")
+    for _ in range(2):
+        for projects in ((), ("alpha",), ("alpha", "beta")):
+            for page_type in (None, "insight"):
+                for ask in ("resolve_heading", "resolve_category", "resolve_kind"):
+                    for label in labels:
+                        fresh = language.for_attached_projects(language.core_registry(), projects)
+                        kept = language.for_attached_projects(warm, projects)
+                        assert getattr(kept, ask)(label, page_type=page_type) == getattr(fresh, ask)(
+                            label, page_type=page_type)
+
+
+def test_a_label_in_a_scope_is_kept_apart_by_project_and_page_type() -> None:
+    language = semantic_contract.semantic_language_registry
+    asked: list[tuple[str, str | None, str | None]] = []
+
+    class Registry:
+        _resolution_cache: dict = {}
+
+        def resolve_heading(self, raw, *, project=None, page_type=None):
+            asked.append((raw, project, page_type))
+            status = "resolved" if project == "beta" else "scope_violation"
+            return language.LabelResolution(raw, raw, f"{project}/{page_type}", status, None)
+
+    def resolved(projects, page_type):
+        return language.for_attached_projects(Registry(), projects).resolve_heading("Aim", page_type=page_type).resolved
+
+    for _ in range(2):
+        assert resolved(("alpha", "beta"), "insight") == "beta/insight"
+        assert resolved(("alpha",), "insight") == "alpha/insight"
+        assert resolved(("alpha",), None) == "alpha/None"
+        assert resolved((), None) == "None/None"
+    assert len(asked) == len(set(asked)) + 1  # Two attached sets ask `alpha` with `insight`; a repeat asks nothing.
+
+
+@pytest.mark.parametrize("name", ["Hub.md", "HUB.md", "topic-hub.md", "a.b-hub.md", ".hidden.md", "no-suffix", "index.md"])
+def test_the_name_rules_read_a_path_text_as_a_path(name: str) -> None:
+    assert (name, posixpath.splitext(name)[0]) == (PurePosixPath("Notes/" + name).name, PurePosixPath("Notes/" + name).stem)

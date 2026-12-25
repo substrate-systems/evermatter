@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import bisect
 import datetime as dt
+import functools
 import hashlib
 import json
 import re
@@ -2785,7 +2786,9 @@ def _compact_diagnostic(
     )
 
 
+@functools.lru_cache(maxsize=1)
 def _source_lines(source: str) -> tuple[_SourceLine, ...]:
+    """The lines of one body. The scan and the parse of a page read the same body one after the other."""
     lines: list[_SourceLine] = []
     offset = 0
     for number, raw_line in enumerate(source.splitlines(keepends=True), start=1):

@@ -26,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unicodedata
 import uuid
 from collections import deque
@@ -591,6 +592,14 @@ _FM_OPEN = "(?:\ufeff)?---\\r?\\n"
 # An empty YAML block shares the opening fence's newline with the closing fence.
 _FM_CLOSE = r"(?:\r?\n|(?<=\n))---(?:\r?\n|\Z)"
 _FM_PATTERN = re.compile(r"^" + _FM_OPEN + r"(.*?)" + _FM_CLOSE + r"(.*)", re.DOTALL)
+
+
+@functools.lru_cache(maxsize=1)
+def frontmatter_match(text: str) -> re.Match[str] | None:
+    """The frontmatter block of `text` and its body, which the parse and the baseline hash of a page both ask for."""
+    return _FM_PATTERN.match(text)
+
+
 _FM_OPEN_BYTES = re.compile((r"^" + _FM_OPEN).encode("utf-8"))
 _BYTE_ORDER_MARK = b"\xef\xbb\xbf"
 _FM_CLOSE_BYTES = re.compile(_FM_CLOSE.encode("utf-8"))
@@ -9269,10 +9278,34 @@ def _merge_pairs(root: yaml.MappingNode, limit: int) -> int:
     return count(root)
 
 
+@functools.lru_cache(maxsize=16_384)
+def _plain_scalar_tag(value: str) -> str:
+    """The tag that the safe schema reads from an unquoted scalar's text, which decides it alone."""
+    return _YAML_SAFE_LOADER.resolve(_NO_PATH_RESOLVERS, yaml.ScalarNode, value, (True, False))
+
+
+#: What `resolve` reads of a loader: the schema's patterns, and no resolver by path.
+_NO_PATH_RESOLVERS = types.SimpleNamespace(
+    yaml_implicit_resolvers=_YAML_SAFE_LOADER.yaml_implicit_resolvers, yaml_path_resolvers={},
+    DEFAULT_SCALAR_TAG=yaml.resolver.BaseResolver.DEFAULT_SCALAR_TAG,
+)
+#: Longer scalars are prose, which no page repeats.
+_PLAIN_TAG_CHARS = 64
+
+
 class _BoundedMergeSafeLoader(_YAML_SAFE_LOADER):
     def __init__(self, stream):
         super().__init__(stream)
         self._merge_pairs_left = _YAML_MERGE_PAIRS
+
+    def resolve(self, kind, value, implicit):
+        # The pages of a vault repeat the same keys, types, tags and dates.
+        if kind is yaml.ScalarNode:
+            if not implicit[0]:
+                return self.DEFAULT_SCALAR_TAG
+            if len(value) <= _PLAIN_TAG_CHARS:
+                return _plain_scalar_tag(value)
+        return super().resolve(kind, value, implicit)
 
     def flatten_mapping(self, node):
         tags = {key.tag for key, _value in node.value}
@@ -9548,7 +9581,7 @@ def parse_frontmatter(
     mapping still reads as empty, as in a lenient read.
     """
     strict = strict or custody
-    m = _FM_PATTERN.match(text)
+    m = frontmatter_match(text)
     if not m:
         # These delimiters are the fixed frontmatter format, not a rule about prose meaning.
         if custody and opens_frontmatter_fence(text, custody=True):

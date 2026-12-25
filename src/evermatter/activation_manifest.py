@@ -26,13 +26,13 @@ from . import find as find_module
 from .kbdir import managed_root, managed_split_parts
 from .memory_refs import IDENTITY_KEYS, normalize_id, read_identity
 from .vault import (
-    _FM_PATTERN,
     PathGuardError,
     PlannedWrite,
     VaultLockError,
     VaultLockTimeout,
     batch_atomic_write,
     content_hash,
+    frontmatter_match,
     parse_frontmatter,
     read_guarded_text,
     resolve_under_vault,
@@ -439,7 +439,7 @@ def baseline_hash(raw: str, frontmatter: Mapping[str, Any] | None = None) -> str
     governed move's `moved_from` entry has its own check (`semantic_writes._grandfathered`).
     `frontmatter` is the caller's parse of the same page; without it the page is parsed here.
     """
-    match = _FM_PATTERN.match(raw)
+    match = frontmatter_match(raw)
     # The membership test only skips the parse for a page that has no id line to drop.
     if match is not None and any(key in match.group(1) for key in IDENTITY_KEYS):
         if frontmatter is None:

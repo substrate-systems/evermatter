@@ -603,7 +603,7 @@ def _policy_state(vault_root: Path) -> tuple[str, dict[str, list[str]], bool]:
     is told to the owner (`unread_rules`).
     """
     bound = _BOUND_ACCESS_POLICY.get()
-    if bound is not None and Path(vault_root) == bound[0]:
+    if bound is not None and (vault_root is bound[0] or Path(vault_root) == bound[0]):
         return bound[1]
     path = access_config_path(vault_root)
     key = str(path)
@@ -771,7 +771,7 @@ def request_indexable_filter(vault_root: Path) -> tuple[str, Callable[[str], boo
     each call reads.
     """
     bound = _BOUND_ACCESS_POLICY.get()
-    if bound is not None and Path(vault_root) == bound[0]:
+    if bound is not None and (vault_root is bound[0] or Path(vault_root) == bound[0]):
         return indexable_filter(vault_root)
     return state_paths.request_memo(
         "access-exclusion", (str(vault_root),), lambda: indexable_filter(vault_root),

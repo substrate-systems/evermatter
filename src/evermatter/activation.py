@@ -6,9 +6,10 @@ relationships, score knowledge quality, or write to the vault.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from dataclasses import dataclass
-from pathlib import Path, PurePath, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 import yaml
@@ -301,7 +302,7 @@ def placed_tier(vault_root: Path, page: Any) -> str | None:
     """The access tier of a page that a graph may hold by its place, name and tags, or None for any other page."""
     if not is_managed_governed_path(vault_root, page.path):
         return None
-    return _tier_by_name_and_tags(vault_root, page, page.path)
+    return _tier_by_name_and_tags(vault_root, page, page.path.name, page.path.stem)
 
 
 def placed_tier_at(vault_root: Path, page: Any) -> str | None:
@@ -310,14 +311,14 @@ def placed_tier_at(vault_root: Path, page: Any) -> str | None:
 
     if not find_corpus.stores_page(vault_root, page.rel_path) and not is_managed_governed_path(vault_root, page.path):
         return None
-    return _tier_by_name_and_tags(vault_root, page, PurePosixPath(page.rel_path))
+    name = page.rel_path.rpartition("/")[2]
+    return _tier_by_name_and_tags(vault_root, page, name, posixpath.splitext(name)[0])
 
 
-def _tier_by_name_and_tags(vault_root: Path, page: Any, path: PurePath) -> str | None:
-    if path.name.casefold() in {"index.md", "log.md"}:
+def _tier_by_name_and_tags(vault_root: Path, page: Any, name: str, stem: str) -> str | None:
+    if name.casefold() in {"index.md", "log.md"}:
         return None
-    stem = path.stem.lower()
-    if any(stem.endswith(suffix) for suffix in BREADTH_SLUG_SUFFIXES):
+    if stem.lower().endswith(BREADTH_SLUG_SUFFIXES):
         return None
     normalized_tags = {
         str(tag).strip().casefold().lstrip("#") for tag in page.tags
