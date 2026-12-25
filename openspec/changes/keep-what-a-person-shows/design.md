@@ -12,6 +12,7 @@ Claude Code and Codex mark a pasted picture in the prompt text as `[Image #N]`. 
 4. **Bytes and meaning are two duties.** The bytes are kept in any case, unless the picture shows a secret, because the temporary copy can disappear. The meaning is saved only when a later session needs it, so a joke picture gets no note.
 5. **The assistant judges strangers and jokes.** The rule names the classes. No word list decides them.
 6. **`light` stays silent.** It captures only on request.
+7. **The answer to the upload asks for the meaning.** A send takes several calls. An assistant that has read the prompt's text can end the task when the file is kept, so the server repeats the second duty at that point, with the finished link. The server knows the kind of file from the page's name.
 
 A picture that is named by its path, or that another client sends without the mark, gets no conditional text. The rule still covers it.
 

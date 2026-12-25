@@ -1996,3 +1996,17 @@ def test_two_same_named_scope_ticket_uploads_keep_both_files(upload_env, tmp_pat
     first, second = receipts
     assert first["stored_path"].endswith("image.jpg"), first
     assert "image-" in Path(second["stored_path"]).name and second["stored_path"].endswith(".jpg"), second
+
+
+@pytest.mark.parametrize(("page", "asks"), [
+    ("Knowledge Base/Sources/Screenshot/chat.png.md", True), ("Knowledge Base/Sources/Report/plan.pdf.md", False),
+    (None, False),
+])
+def test_a_kept_picture_names_what_is_still_to_save(page, asks):
+    """Catches an answer that ends the task at the file: what the picture says is then never saved."""
+    receipt = {"page": page, "ref": "evermatter://memory/1"} if page else {}
+    answer = server_transfer._saved_answer({"outcome": "Saved Chat.", "diagnostics": {"receipt": receipt, "status": "s"}})
+
+    assert [*answer] == (["outcome", "next", "diagnostics"] if asks else ["outcome", "diagnostics"])
+    if asks:
+        assert "[[Knowledge Base/Sources/Screenshot/chat.png]]" in answer["next"][0]["text"]

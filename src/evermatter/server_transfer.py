@@ -1706,7 +1706,23 @@ def _saved_answer(body: Mapping[str, Any]) -> dict:
     if isinstance(receipt, Mapping) and reused_copy(receipt):
         # Only a reuse is told apart: its page is an earlier save's. The sender reads these flat fields alone.
         kept["state"] = upload_sessions.STATE_ALREADY_SAVED
-    return {"outcome": body.get("outcome"), "diagnostics": {"status": diagnostics.get("status"), **kept}}
+    then = _picture_step(kept.get("page"))
+    return {"outcome": body.get("outcome"), **({"next": [then]} if then else {}),
+            "diagnostics": {"status": diagnostics.get("status"), **kept}}
+
+
+def _picture_step(page: object) -> dict[str, str] | None:
+    """What follows a kept picture: its meaning, on the pages of the people and work it concerns.
+
+    A send takes several calls, and an agent then forgets the second half of the task, so the answer names it.
+    """
+    if not isinstance(page, str) or not (mimetypes.guess_type(page.removesuffix(".md"))[0] or "").startswith("image/"):
+        return None
+    return {"step": "meaning", "text": (
+        "The picture is kept, but not yet what it says. As capture allows, save that now on the page of each person "
+        "the user knows and each piece of work it concerns: a handle or number, a date, a decision, a promise, and "
+        f"why the user showed it. Put [[{page.removesuffix('.md')}]] into that text. Skip a passing joke, a stranger "
+        "and what a page already says with this link.")}
 
 
 def _receipt_header(body: Mapping[str, Any]) -> str:
