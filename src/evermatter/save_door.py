@@ -11,7 +11,7 @@ import datetime as dt
 import logging
 import threading
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +21,7 @@ from .collection_store import connection
 
 if TYPE_CHECKING:
     from .save_protocol import SaveReply
+    from .save_settle import Settled
     from .semantic_contract import SemanticCorpusContext
 
 logger = logging.getLogger(__name__)
@@ -285,6 +286,30 @@ def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
         # The rows of the pages are in the commit, and the report says so of each path that has them.
         writer_lease.defer_until_terminal_persisted(lambda: batch._derived_report(root, wrote))
     return terminal
+
+
+def follow_settled(
+    vault_root, command: str, settled: Settled, *, login: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Follow a save of the core whose own call died, or did not learn of the commit, and return its terminal.
+
+    The call or the sweep that ends the save's claim does this, once. Nobody waits for the advice on the page any more,
+    so only what the advice stores is done. A sweep has no caller, and gives the save's as ``login``, the stored record
+    of its principal. A call that died after its own `follow_saved` and before its terminal was stored is followed
+    twice, which leaves one line too many in a log.
+    """
+    from . import save_protocol, write_advice, write_intake, writer_lease
+    from .governance.principal import request_scope
+
+    terminal = settled.result or {}
+    reply = save_protocol.SaveReply(save_protocol.SAVED, None, terminal=terminal, intents=settled.intents)
+
+    def work() -> dict[str, Any]:
+        with nullcontext() if login is None else request_scope(write_intake.restore_principal(login)), \
+                write_advice.suspended():
+            return follow_saved(vault_root, reply)
+
+    return writer_lease.run_after_terminal((str(terminal.get("request_id") or ""), command, "none"), work)
 
 
 @contextmanager

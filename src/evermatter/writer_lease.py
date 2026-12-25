@@ -35,7 +35,7 @@ import weakref
 from collections import deque
 from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
-from contextvars import ContextVar, Token
+from contextvars import ContextVar, Token, copy_context
 from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from functools import cached_property, partial, wraps
@@ -511,6 +511,21 @@ def defer_until_terminal_persisted(work: Callable[[], list[object]]) -> bool:
         return False
     queue.append(work)
     return True
+
+
+def run_after_terminal(trace: tuple[str, str, str], work: Callable[[], Any]) -> Any:
+    """Run ``work`` as a late step of the mutation ``trace``, whose terminal is stored already.
+
+    What it defers has no terminal left to wait for, so that is done or dropped at once, as outside a mutation. Nothing
+    that it marks reaches the caller, which may be a mutation of its own.
+    """
+    def bound() -> Any:
+        _ACTIVE_MUTATION_TRACE.set(trace)
+        _ACTIVE_POST_TERMINAL_FANOUT.set(None)
+        _ACTIVE_POST_TERMINAL_HOUSEKEEPING.set(None)
+        return work()
+
+    return copy_context().run(bound)
 
 
 def terminal_follows() -> bool:
@@ -4720,6 +4735,7 @@ class IdempotencyStore:
         report_head: Callable[[Mapping[str, Any], str | None], Any] | None = None,
         head_receipt: Callable[[str], Any] | None = None,
         settle: Callable[[str], save_settle.Settled] | None = None,
+        follow: Callable[[save_settle.Settled], Any] | None = None,
     ) -> Any:
         """Run `operation` once under the idempotency claim for `key`.
 
@@ -4734,7 +4750,9 @@ class IdempotencyStore:
         the named request, or None. It raises that leaf's error again while the coordinator lacks the head, and a lost
         outcome once the live store lacks the commit. `head_receipt` reads that receipt again for every later retry of
         a settled record. `settle` decides the outcome of a save that the save core was asked for
-        (`save_settle.settle`), so it runs here only once the core can no longer commit it.
+        (`save_settle.settle`), so it runs here only once the core can no longer commit it. `follow` does what comes
+        after the commit of such a save and returns its terminal (`save_door.follow_settled`), when this call is the
+        one that ends its claim: the call that asked the core has not come that far.
         """
         from . import source_result_custody
 
@@ -4779,6 +4797,8 @@ class IdempotencyStore:
                     raise
                 settled = settle(claim.token)
                 continue
+            if disposition == "settled" and settled is not None:
+                disposition, stored = "completed", self._followed(key, digest, settled, follow)
             if disposition == "owner":
                 break
             if (disposition == "outcome_unknown" and unknown_hold is not None and not replace_unknown
@@ -5155,6 +5175,7 @@ class IdempotencyStore:
             if row is None and settled is not None and settled.saved:
                 return self._saved_disposition(settled)
             if row is not None:
+                was_open = row[1] == "executing"
                 try:
                     row = self._abandon_if_dead(
                         conn,
@@ -5176,6 +5197,8 @@ class IdempotencyStore:
                     if source_result is not None and row[5] and row[6]:
                         source_result.pin(conn, source_result_custody.mutation_pointer(key, row), row[1])
                     disposition = self._decode_disposition(row, digest, commit_evidence=commit_evidence)
+                    if was_open and settled is not None and disposition[0] == "completed":
+                        return "settled", disposition[1]  # by this call, so no other one follows the save
                     retry_refused = (existing_only is not None and disposition[0] == "refused"
                                      and replay_can_reclaim(disposition[1].code, protocol_retry=disposition[1].retry_replay))
                     if not retry_refused:
@@ -5290,6 +5313,7 @@ class IdempotencyStore:
         self, key: str, commit_evidence: Any, *, read_timeout: float | None = None,
         report_head: Callable[[Mapping[str, Any], str | None], Any] | None = None,
         settle: Callable[[str], save_settle.Settled] | None = None,
+        follow: Callable[[save_settle.Settled], Any] | None = None,
     ) -> tuple[str, Any]:
         """How the claim `key` of a redeem whose process is gone stands, without running anything, and its evidence.
 
@@ -5305,7 +5329,7 @@ class IdempotencyStore:
         every pass reads it again. The sweep gives `report_head`, which checks the head without waiting: the claim
         reads "applied" once the coordinator has acknowledged it, as a retry's does, and "unknown" once the live store
         no longer holds the commit. The sweep gives `settle` too, which asks the store about a save that the save core
-        was asked for; without it such a claim reads "open".
+        was asked for; without it such a claim reads "open". `follow` is `run`'s.
         """
         if not self.path.exists():
             return "missing", None
@@ -5332,7 +5356,7 @@ class IdempotencyStore:
                 except OpError:
                     settled = None  # the store cannot be asked now
                 if settled is None or not self.settle_dead_claim(
-                        key, holder, commit_evidence, settled, input_kept=False):
+                        key, holder, commit_evidence, settled, input_kept=False, follow=follow):
                     return "open", None
             stands = self.dead_redeem_claim(key, commit_evidence, report_head=report_head)
             return stands if settled.saved or stands[0] != "missing" else ("uncommitted", None)
@@ -5462,6 +5486,25 @@ class IdempotencyStore:
         token = None if row is None else row[0]
         return token if token is not None and save_settle.asked_at(token) > now - save_settle.CLAIM_SECONDS else None
 
+    def _followed(
+        self, key: str, digest: str, settled: save_settle.Settled,
+        follow: Callable[[save_settle.Settled], Any] | None,
+    ) -> Any:
+        """The terminal of a save whose claim this process has just ended, once `follow` did what comes after a commit.
+
+        A step of it that fails leaves the terminal as the core stored it, because the save stands.
+        """
+        if follow is None:
+            return settled.result
+        try:
+            terminal = follow(settled)
+            if terminal != settled.result:
+                self._replace_completed(key, digest, terminal)
+        except (Exception, request_budget.ReadBudgetExhausted):
+            logger.warning("what follows a settled save could not be done", exc_info=True)
+            return settled.result
+        return terminal
+
     @staticmethod
     def _saved_disposition(settled: save_settle.Settled) -> tuple[str, Any]:
         """How a claim reads whose save the store proves, with the reply that the core stored or without one."""
@@ -5504,12 +5547,13 @@ class IdempotencyStore:
 
     def settle_dead_claim(
         self, key: str, holder: _ExecutionAttempt, commit_evidence: Any, settled: save_settle.Settled | None = None,
-        *, input_kept: bool = True,
+        *, input_kept: bool = True, follow: Callable[[save_settle.Settled], Any] | None = None,
     ) -> bool:
         """Apply the retry path's transition to the `executing` claim that `dead_claim` holds; False for any other.
 
         Its terminal update clears the claim's input. A claim whose token was cancelled ends as one without a token
         where a row of the intake keeps its input, which then decides its retry. Without such a row the claim goes.
+        `follow` is `run`'s.
         """
         now = self.clock()
         with self._connect() as conn:
@@ -5522,8 +5566,10 @@ class IdempotencyStore:
             if settled is not None and not settled.saved and input_kept:
                 conn.execute("UPDATE mutations SET core_token = NULL WHERE key = ? AND core_token = ?",
                              (key, settled.token))
-            self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence, settled=settled)
-            return True
+            ended = self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence, settled=settled)
+        if settled is not None and settled.result is not None and ended is not None and ended[1] == "completed":
+            self._followed(key, row[0], settled, follow)
+        return True
 
     def _abandon_if_dead(
         self,
@@ -9583,6 +9629,11 @@ class LeaseManager:
 
                     return capture_attempts.pending(self, mutation_subject, kwargs["reservation"])
 
+            def follow_settled(settled: save_settle.Settled) -> Any:
+                from . import save_door
+
+                return save_door.follow_settled(mutation_subject, command.name, settled)
+
             def run_source_idempotent() -> Any:
                 def record_definite_validation_refusal(error: Exception) -> None:
                     from .records import _DefiniteCandidateRejection
@@ -9630,6 +9681,7 @@ class LeaseManager:
                         report_head=self.report_collection_head,
                         head_receipt=self.collection_receipt,
                         settle=lambda token: save_settle.settle(mutation_subject, token),
+                        follow=follow_settled,
                 )
 
             try:

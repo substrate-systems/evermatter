@@ -244,6 +244,12 @@ def _queue(service: Service) -> list[tuple[str, int]]:
         return store.execute("SELECT state, attempts FROM intake ORDER BY seq").fetchall()
 
 
+def _logged(service: Service, page: str) -> int:
+    """How many saves of the page the service's log of the saves holds."""
+    lines = (service.root / "logs" / "writes.jsonl").read_text(encoding="utf-8").splitlines()
+    return sum(line["written_path"] == page for line in map(json.loads, lines))
+
+
 def _queued_for(service: Service) -> list[str]:
     """Why each save was queued that got a receipt in place of an answer, in the order of the service's journal."""
     journal = (service.root / "logs" / "mutations.jsonl").read_text(encoding="utf-8").splitlines()
@@ -529,7 +535,7 @@ def test_a_queued_save_is_made_once_by_the_core(service: Service, stops: str) ->
     second time, or not at all, when its worker stopped right before or right after the core's commit."""
     page, text = service.pages[1], f"The invented winch waited in the queue and the worker stopped {stops}."
     _on_core(service, page, EVERMATTER_BUSY_INTAKE_AFTER_SECONDS="2")
-    before, worker = _made(service), service.pid("worker")
+    before, worker, logged = _made(service), service.pid("worker"), _logged(service, page)
     leases = Path(service.environment["EVERMATTER_WRITER_LEASE_STATE_DIR"])
     with VaultMutationCoordinator(leases, service.root / "vault").lock_path.open("rb+") as boundary:
         fcntl.flock(boundary, fcntl.LOCK_EX)
@@ -551,6 +557,7 @@ def test_a_queued_save_is_made_once_by_the_core(service: Service, stops: str) ->
         # What the core gives back while it is busy.
         assert now.pop("core", 0) == 1 and {*now} <= {"boundary_busy"}, (now, service.tail())
     assert _times(service, page, text) == 1
+    assert _logged(service, page) == logged + 1, "the log of the saves hears of each save once"
 
 
 #: What the store, its two chains and the files of its pages say about themselves.
