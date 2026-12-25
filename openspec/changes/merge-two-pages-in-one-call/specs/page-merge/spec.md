@@ -134,7 +134,7 @@ When a kept page is merged into a third page, the third page SHALL take over eac
 
 ### Requirement: Merges are undone in reverse order
 
-An undo SHALL restore exactly what stood before the merge, apart from text written later. So only the latest merge that the kept page took part in, as kept or as merged page, SHALL be undone. The undo of an earlier one SHALL change nothing, name the later merges and give the undo call of the latest.
+An undo SHALL restore exactly what stood before the merge, apart from sensitivity classes and text written later. Only the latest merge that the kept page took part in, as kept or as merged page, SHALL be undone. The undo of an earlier one SHALL change nothing, name the later merges and give the undo call of the latest, marked as a step towards the earlier one.
 
 #### Scenario: Two pages were merged into one
 
@@ -147,33 +147,38 @@ An undo SHALL restore exactly what stood before the merge, apart from text writt
 - **THEN** the old addresses of "Bryony" lead to "Bryony Vale", and "B. Vale" claims neither page
 - **AND** the first merge can now be undone
 
+### Requirement: An undo on the way to an earlier merge is no answer
+
+An undo that is marked as a step towards an earlier merge SHALL record no answer about its pair. Its reply SHALL give the ready call that merges the pair again. When a later merge cannot be undone because its archived page is gone, the undo of an earlier one SHALL say so and change nothing.
+
+#### Scenario: Only the first merge was wrong
+
+- **WHEN** "Bryony" was merged into "Bryony Vale", that page into "B. Vale", and the person wants "Bryony" back
+- **THEN** both undos run in reverse order, and only the pair "Bryony" and "Bryony Vale" is recorded as two people
+- **AND** the first reply gives the call that merges "Bryony Vale" and "B. Vale" again
+
 ### Requirement: An undo brings the merged page back
 
-The merged page SHALL return with the bytes that it had before the merge. When the archived page was edited since, the edited text SHALL return without the notice and with its prior fields, and the reply SHALL say so. An id that the merge gave SHALL stay.
+The merged page SHALL return with the bytes that it had before the merge, apart from its sensitivity classes and an id that the merge gave. When the archived page was edited since, the edited text SHALL return without the notice and with its prior fields, and the reply SHALL say so.
 
 #### Scenario: The archived page was edited
 
 - **WHEN** a line was added to the archived page "Bryony" after the merge, and the merge is undone
 - **THEN** "Bryony" is back with that line and without the notice, and the reply says that it was edited
 
-### Requirement: An added class stays on a page that changed
+### Requirement: An undo takes no sensitivity class away
 
-An undo SHALL remove the sensitivity classes that the merge added. They SHALL stay on the kept page after a merge by `files.move`, and when it was changed after the merge in any way. A class that the caller may not remove SHALL stay. The reply SHALL name each class that stays or goes.
+After an undo, each of the two pages SHALL hold the sensitivity classes that either of them held just before it. The reply SHALL name each class that a page did not have before the merge, and how to remove it.
 
-#### Scenario: The kept page was changed
+#### Scenario: The merge added a class
 
-- **WHEN** the merge added the class `health` to "Bryony Vale", a fact was added there, and the merge is undone
-- **THEN** the class stays on "Bryony Vale", and the reply says so
+- **WHEN** "Bryony" holds the class `health`, was merged into "Bryony Vale" by either command, and the merge is undone
+- **THEN** both pages hold the class, and the reply names it for "Bryony Vale" with the way to remove it
 
-#### Scenario: The text was copied before a hand merge
+#### Scenario: A class came after the merge
 
-- **WHEN** health text of "Bryony" was copied to "Bryony Vale", `files.move` then merged the two and added the class `health`, nothing else was written, and the merge is undone
-- **THEN** the class stays on "Bryony Vale", and the reply says so
-
-#### Scenario: The caller may not remove a class
-
-- **WHEN** only the owner may remove a class, and another caller undoes a merge that added one
-- **THEN** the merge is undone, the class stays, and the reply says so
+- **WHEN** the kept page got the class `health` after the merge, somebody edited the archived page, and the merge is undone
+- **THEN** the returned page holds the class too, and the reply says so
 
 ### Requirement: One call merges two pages
 
@@ -329,7 +334,7 @@ The search SHALL read keyed name lookups, at most five candidate pages and at mo
 
 ### Requirement: A no is remembered
 
-When the person says that the two pages are two people, the pair SHALL NOT be offered or checked again, whatever is written on either page. The undo of a merge SHALL count as that answer. The decision SHALL bind the two pages as the review item does. An answer of not now, or no answer, SHALL silence the offer for 30 days. A merge that the person asks for by name SHALL still run.
+When the person says that the two pages are two people, the pair SHALL NOT be offered or checked again, whatever is written on either page. The undo of a merge SHALL count as that answer, unless it is only a step towards an earlier merge. The decision SHALL bind the two pages as the review item does. An answer of not now, or no answer, SHALL silence the offer for 30 days. A merge that the person asks for by name SHALL still run.
 
 #### Scenario: Two people
 

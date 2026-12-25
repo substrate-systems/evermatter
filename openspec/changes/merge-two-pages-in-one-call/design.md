@@ -11,8 +11,8 @@ One commit archives the merged page, sets its status and `superseded_by`, gives 
 | `id`, `title`, `path`, `paths` | the merged page's addresses; `paths` are its earlier paths, also those from a relayout record |
 | `operation`, `by`, `at` | the merge, which call made it, and when |
 | `archived`, `hashes` | the archive path, and the hashes of both pages as the merge wrote them, the kept page without this field |
-| `prior` | the merged page's status, `superseded_by` and sensitivity classes before the merge |
-| `added` | what the merge put on the kept page outside its block (section 2); in part A, aliases and classes |
+| `prior` | the merged page's status and `superseded_by` before the merge |
+| `added` | what the merge put on the kept page outside its block (section 2); in part A, aliases |
 | `anchors` | for each fact whose anchor or derived reference differs on the kept page: the old one, and the new one or nothing |
 
 **No link is rewritten**, neither by hand nor in one call. `files.move` rewrites links today; with `merged_into` it does not. An undo then depends on no other page. *Refused:* rewrite the links. That undo refuses when any rewritten page changed since (`repoint_links.restorations`). The cost:
@@ -46,10 +46,10 @@ Of two claims in one row, the older wins. In row 3 a claim wins, and the file-na
 
 **Name check.** It ignores a page outside the scanned corpus. The name index keeps such pages for the egress guard. A merged page is no recall anchor while the kept page is live.
 
-**The way back.** An undo restores exactly what stood before the merge, apart from text written later. So only the latest merge that the kept page took part in, as kept or as merged page, can be undone. For an earlier one the answer names the later ones and gives the undo call of the latest.
+**The way back.** An undo restores exactly what stood before the merge, apart from sensitivity classes and text written later. So only the latest merge that the kept page took part in, as kept or as merged page, can be undone. For an earlier one the answer names the later ones and gives the undo call of the latest, marked as a step towards the earlier one: both undo calls take `towards`, the id of the page that the person wants back. A later merge whose archived page is gone cannot be undone, so the earlier ones cannot either; the answer says so.
 
 - If the archived page was edited, the edited text returns, without the notice and with `prior`, and the reply says so. An id that the merge gave stays, because the answer "two people" binds it.
-- An added class stays after a hand merge, because text is often copied before the move that records it. It also stays when the kept page was changed after the merge in any way, or when the caller may not remove it. The reply names each class that stays or goes.
+- An undo takes no sensitivity class away: each page comes out of it with the classes of both. So no later text and no copied line loses its protection. The reply names each class that a page did not have before the merge, and how to remove it. *Refused:* work out which class can go. Three attempts each left a path on which text lost its protection.
 
 After a hand merge, `files.move` brings the page back. Its preflight refuses a page from `_archive` today. It will judge one as a page that enters the corpus, as recovery from the trash does. Text that was copied by hand stays, and the reply says so. For a page that `curation.merge` archived, `files.move` refuses and gives the ready `curation.revert` call.
 
@@ -105,7 +105,7 @@ An old "Bryony" beside "Bryony Vale" is often the second row: nothing that code 
 
 A typed relation between the pages, such as "knows", stops both rows. Names come from the vault and contact values are recognised by form, so no word list enters the code. *Refused:* similarity of meaning. Two colleagues have similar pages.
 
-**The answer.** "No, two people" closes both rows for good, and so does an undo. "Not now" or no answer silences the offer for 30 days. The person can still ask for the merge.
+**The answer.** "No, two people" closes both rows for good, and so does an undo. An undo that is only a step towards an earlier merge records no answer, and its reply gives the call that merges that pair again. "Not now" or no answer silences the offer for 30 days. The person can still ask for the merge.
 
 **Where it shows.** The review family `page_merge` holds one item per pair, listed under both pages; a dated item comes first. A write carries it in `structure_suggestion` and then drops `entity_candidate`. A recall carries it in `relevant_due_refs`. These places build, copy or cut the item and need the new fields:
 
@@ -129,7 +129,7 @@ An item is served only when the caller may see both pages, and both are recorded
 | Address | Python | Rust read engine |
 |---|---|---|
 | Path | reads `merged_from` when it derives rows | no change |
-| Name | the claim steps in the link order (`vault.py`) and in the prepared lookups of `select_wikilink`; "both pages" in `page_names.py` | the same steps in `shown.rs`; `read.rs::named` and `search/links.rs` hand over a name that a claim holds, in each form |
+| Name | the claim steps in the link order (`vault.py`) and in the prepared lookups of `select_wikilink`; "both pages" in `page_names.py` | the same steps in `shown.rs`, which hands over when two claims meet, because its rows hold no age; `read.rs::named` and `search/links.rs` hand over a name that a claim holds, in each form |
 | Memory id | `_one_owner` and the batch lookups | six lookups: `read.rs` (2), `links.rs`, `citations.rs`, `ordering.rs`, `method.rs` |
 | Short id, the form in page replies | `page_names._owners_for_head`, `memory_refs.store_owners_by_prefix`: they read only the identity table and will also read the `memory:` rows | `ids_in` finds nothing, and the read is handed over |
 | Fact | files: reads `anchors`; store: the merge also writes them to `store_unit_aliases`, which a read asks first, and the undo reverses those rows | `units.rs` reads that table; a fact under a claimed id with no row there is handed over |
