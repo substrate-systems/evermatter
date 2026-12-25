@@ -384,6 +384,23 @@ def test_each_of_several_new_lines_is_judged_by_its_own_category(pages: Path) ->
     assert _listed(reworded) == ["Large text."] and reworded["next_action"].startswith(SAME_CATEGORY)
 
 
+def test_a_line_of_another_category_that_cannot_be_read_is_counted(pages: Path) -> None:
+    # The claim has a category of its own, and only its date cannot be read.
+    _live(pages, PROFILE, "## Claim\n\n- category: comfort\n- until: notadate\n\nLarge text.\n\n")
+
+    preview = _add(pages, "One game at a time.")
+
+    assert "existing_lines" not in preview and "Lines not checked: 1" in preview["next_action"]
+
+
+@pytest.mark.parametrize("lines", ["", "- [comfort] Large text.\n", f"- [rule] {FINISH}\n"])
+def test_a_page_that_is_not_active_gets_one_answer_whatever_lines_it_holds(pages: Path, lines: str) -> None:
+    """A caller who may not read a line must not learn from another answer that it is there."""
+    _live(pages, PROFILE, lines, status="draft")
+
+    assert _add(pages, "One game at a time.")["next_action"].startswith(profile_lines.NOT_ACTIVE)
+
+
 def test_an_edit_of_the_only_line_of_a_category_does_not_list_the_others(pages: Path) -> None:
     _live(pages, PROFILE, f"- [comfort] Large text.\n- [rule] {FINISH}\n")
 
