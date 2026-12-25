@@ -21,8 +21,9 @@ from test_access_doors import (
     _twins,
 )
 from test_derived_identifier_egress import KB, NOTES, _call, _page, _text
+from test_domain_profiles import _refresh
 
-from evermatter import commands, context_views
+from evermatter import activation_conventions, commands, context_views
 from evermatter.governance.principal import owner_principal, request_scope
 
 SECRET = "tidemarkword"
@@ -72,7 +73,12 @@ def test_the_map_and_the_context_hold_no_page_of_a_folder_that_was_closed_later(
     _check(vaults, MAP)
 
 
-def test_no_profile_or_skill_of_a_closed_folder_is_offered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("rebuilt", [False, True], ids=["closed-later", "rebuilt-after"])
+@pytest.mark.parametrize("room", [4000, 1], ids=["served", "omitted"])
+def test_no_profile_or_skill_of_a_closed_folder_is_offered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, room: int, rebuilt: bool
+) -> None:
+    """The profile is served, or listed as left out for room. The lists come from before the closing, or from a rebuild."""
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     line = f"\n## Rules\n\n- [rule] Weigh the {SECRET} before the oven. ^weigh\n"
     skill = f"---\nname: {SECRET}\ndescription: Use for the {SECRET} of the oven.\n---\n\n# Steps\n\nWeigh first.\n"
@@ -80,16 +86,26 @@ def test_no_profile_or_skill_of_a_closed_folder_is_offered(tmp_path: Path, monke
         f"{NOTES}/Closed/baking.md": _page("Baking", line, type="profile", status="active", topics=["health"]),
         f"{KB}/Skills/{SECRET}/SKILL.md": skill,
     }
-    vaults = _twins(tmp_path, "readonly: []\n", closed, _open())
+    # A word that most pages of a small vault hold scores below zero.
+    limits = json.dumps({"schema_version": 1, "budgets": {"profile_lexical_floor": -1000.0, "profiles_max_chars": room}})
+    settings = activation_conventions.override_path(tmp_path).name
+    vaults = _twins(tmp_path, "readonly: []\n", closed, {**_open(), f"{KB}/_Schema/{settings}": limits})
+    activation_conventions.clear_cache()
+    for vault in vaults:
+        _refresh(vault)
     calls = [
         ("read_memory", {"path": context_views.topic_ref("health")}),
         ("read_memory", {"path": context_views.MAP_REF}),
         ("activate_context", {"turn": f"which health rule of the oven says {SECRET}?"}),
     ]
-    before = {command + str(arguments): json.dumps(_owner(vaults[0], command, arguments)) for command, arguments in calls}
-    assert f"Skills/{SECRET}" in str(before) and "Closed/baking" in str(before), "the control: both are offered before"
+    before = {command: _owner(vaults[0], command, arguments) for command, arguments in calls}
+    block = before["activate_context"]["domain_profiles"]
+    assert "Closed/baking" in json.dumps(block["profiles" if room > 1 else "omitted"]), "the control: the profile is there before"
+    assert f"Skills/{SECRET}" in json.dumps(before), "the control: the skill is offered before"
     for vault in vaults:
         (vault / KB / "_access.yaml").write_text(f"{RULES}  - Skills/{SECRET}\n", encoding="utf-8")
+        if rebuilt:
+            _refresh(vault)
     _check(vaults, calls)
 
 
