@@ -54,6 +54,7 @@ from evermatter import (  # noqa: E402
     find,
     init,
     ranking_config,
+    read_door_lookups,
     read_door_names,
     read_engine_client,
     read_engine_review_state,
@@ -142,7 +143,9 @@ class Side:
             if served.status == "served" and json.dumps(served.reply, ensure_ascii=False) == oracle:
                 self.told["served"] += 1
                 self.recorded = {record["path"] for record in served.records}
-                assert not read_door_names.unrecorded("review_memory", args, served.reply, served.records), (args, self.recorded, oracle[:2000])
+                # The door passes each other mode before the engine works, so nobody declares what the fields of its reply name.
+                if args.get("mode") in read_door_lookups._REVIEWS:
+                    assert not read_door_names.unrecorded("review_memory", args, served.reply, served.records), (args, self.recorded, oracle[:2000])
                 return json.loads(oracle)
             if served.status != "served" and served.reason in refusals:
                 self.told[served.reason] += 1

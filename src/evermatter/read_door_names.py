@@ -119,7 +119,8 @@ def _arguments(arguments: Any) -> dict[str, Any]:
     return {"path": _FILE, "paths": [_FILE], "identifier": _FILE, "arguments": _arguments,
             # Of an edit, only its kind and field.
             "operation": _WHOLE,
-            **_plain("mode curation_action ref expected_fingerprint requested_relation item_id action review_item")}
+            **_plain("mode curation_action ref expected_fingerprint requested_relation item_id action review_item decision"
+                     " relation")}
 
 
 #: A folder, with or without its first page alone.

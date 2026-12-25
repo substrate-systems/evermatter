@@ -117,15 +117,10 @@ def _stored_standing(values: Any, status: str, standing: Mapping[str, list[str]]
     change by the shipped values alone."""
     from . import planning
     from .save_state_records import STANDING
-    from .structured_collections import CollectionError
 
     def reads(row: tuple[str, ...]) -> bool:
         item = {"status": status, **dict(zip(STANDING, row, strict=True))}
-        try:
-            planning._validate_lifecycle(item, values, item)  # noqa: SLF001
-        except CollectionError:
-            return False
-        return True
+        return not planning._status_needs(values, item, {}, item)  # noqa: SLF001
 
     first, *others = STANDING
     kept = [name for name in standing[first] if all(reads((name, *row)) for row in product(*(standing[o] for o in others)))]
