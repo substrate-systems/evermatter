@@ -255,9 +255,11 @@ def test_a_redeem_while_the_resend_still_runs_writes_nothing(vault: Path, manage
     assert _times_written(vault) == 1
 
 
-@pytest.mark.parametrize("save", SAVES)
+@pytest.mark.parametrize(("save", "again"), [
+    ("observation", {}), ("edit", {}), ("observation", {"idempotency_key": "sent-again-under-its-own-key"}),
+], ids=["observation", "edit", "observation-under-its-own-key"])
 def test_a_redeem_while_the_same_save_waits_in_the_queue_writes_nothing(
-    vault: Path, managers, drainer, monkeypatch, save: str,
+    vault: Path, managers, drainer, monkeypatch, save: str, again: dict,
 ) -> None:
     """A queued save takes its claim only when it runs, so the redeem saw no resend and both were written."""
     _writer, holder = managers
@@ -265,7 +267,7 @@ def test_a_redeem_while_the_same_save_waits_in_the_queue_writes_nothing(
     monkeypatch.setenv("EVERMATTER_BUSY_INTAKE", "1")
     command, sent = SAVES[save]
     with _Hold(holder, vault):
-        queued = _send(_command(command), vault, sent)["queued_write"]
+        queued = _send(_command(command), vault, {**sent, **again})["queued_write"]
         assert queued["status"] == "accepted"
         write_intake.stop(vault)  # the vault is free before the queue gets to this save
     with sqlite3.connect(write_intake.store_path(vault)) as conn:  # a damaged row in front of it

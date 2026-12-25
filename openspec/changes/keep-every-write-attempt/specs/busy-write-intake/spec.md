@@ -346,7 +346,7 @@ A redeem of a `kept` row that holds no file, also a superseded one, SHALL read t
 
 ### Requirement: A redeem waits while the row's own call runs
 
-A redeem that reads the claim of its row SHALL answer a retryable busy refusal while that call still runs, and when it cannot read the claim. With no recorded claim, or one that is gone, it SHALL send, and a save that landed unseen may be written again.
+A redeem that reads the claim of its row SHALL answer a retryable busy refusal while that call still runs or waits in the queue, under any key, and when it cannot read the claim. With no recorded claim, or one that is gone, it SHALL send, and a save that landed unseen may be written again.
 
 #### Scenario: The call was sent again and still runs
 

@@ -1778,9 +1778,10 @@ def _waits_in_queue(conn: sqlite3.Connection, intake_id: str) -> bool:
     if origin is not None and conn.execute(
         f"SELECT 1 FROM intake WHERE origin = ? AND {waiting}", (origin, intake_id)).fetchone() is not None:
         return True
-    if row["claim"] is None or row["command"] != "edit_memory":
+    if row["claim"] is None:
         return False
-    # The queue files an edit under the JSON that came, and its claim covers the normalised form, so compare payloads.
+    # `origin` holds the key of the call, and the queue files an edit under the JSON that came. So the same save under
+    # a key of its own, and an edit, are found only by their payload.
     command = resolve_command(row["command"], commands.PRODUCT_COMMANDS)
 
     def same(queued: Mapping[str, Any]) -> bool:
