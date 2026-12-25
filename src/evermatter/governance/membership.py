@@ -828,6 +828,7 @@ def _path_only_outcome(
                 return MembershipOutcome("classified", frozenset(matched))  # a directory never takes the residual scope
         try:
             companion = proposed_companion if proposed_companion is not None else companions.classify(vault_root, rel_path, artifact_copy=artifact_copy)
+            _require_open_companion(companion, rel_path)
         except companions.CompanionClassificationError as error:
             # A portable assignment supplies registry metadata only when no
             # companion exists; malformed or conflicting companion data still refuses.
@@ -896,6 +897,21 @@ def _require_open_parent(parent: str) -> None:
     withheld = _PARENT_WITHHELD.get()
     if withheld is not None and withheld(parent):
         raise MembershipUnresolved("parent page is unavailable")
+
+
+def _require_open_companion(companion: companions.BoundCompanion, rel_path: str) -> None:
+    """Refuse a file whose own page or video is withheld from the caller, as when it is missing.
+
+    A picture of a scene also needs the page of its video, as the page of that scene does.
+    """
+    withheld = _PARENT_WITHHELD.get()
+    if withheld is None:
+        return
+    for proof in (*companion.identities, *companion.stored_originals):
+        if proof.role == "parent" and (withheld(proof.path) or withheld(f"{proof.path}.md")):
+            raise companions.CompanionClassificationError("artifact_unsafe")
+        if proof.path != rel_path and withheld(proof.path):
+            raise companions.CompanionClassificationError("descriptor_missing")
 
 
 def _current_parent_scopes(

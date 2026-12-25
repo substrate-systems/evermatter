@@ -178,7 +178,7 @@ A recorded identity SHALL keep the spelling that the host stores. Reads, deletes
 
 The folder creator of the held filesystem SHALL refuse a new folder whose key matches an existing sibling with `PATH_VARIANT_EXISTS`, and the refusal SHALL name the existing spelling. A move whose re-spelled destination is its own source SHALL be refused with the same code, because only a move of the folder changes the folder's spelling.
 
-A write into a folder that already has a variant sibling SHALL follow the requirement "A write into a split folder lands under its canonical spelling". A note or source destination that a domain projects SHALL keep the existing refusal `AMBIGUOUS_DOMAIN_DESTINATION` while two equivalent domain folders exist.
+A write into a folder that already has a variant sibling SHALL follow the requirement "A write into a split folder lands under its canonical spelling". Several folders of one domain SHALL NOT refuse a note or source write. It SHALL land in a folder that holds pages before one that holds none, then in the one that the registry labels, then in the one with the most entries, and where that folder is one side of a split, that same requirement SHALL choose between its spellings. Where the vault store holds the pages, its rows SHALL decide, and a folder on disk only lends its spelling to a domain that the store does not know.
 
 #### Scenario: A capture names a differently-cased scope on a case-sensitive volume
 
@@ -220,6 +220,22 @@ A write into a folder that already has a variant sibling SHALL follow the requir
 - **WHEN** a new project key derives a folder name that matches an existing research folder by NFC and casefold
 - **THEN** the registration uses the existing spelling
 - **AND** an explicit folder that collides with a different existing spelling is refused
+
+#### Scenario: An empty folder stands beside a domain's folder
+
+- **WHEN** `Notes/Experiments/Garden/` holds notes, `Notes/Experiments/garden/` is empty, and a note of the domain `garden` is saved
+- **THEN** the note lands in `Notes/Experiments/Garden/`
+
+#### Scenario: Two folders of one domain hold files
+
+- **WHEN** the registry labels a domain `Garden` with the alias `plot`, and `Garden/` and `Plot/` both hold notes
+- **THEN** a note of the domain lands in `Garden/`
+- **AND** the save is not refused
+
+#### Scenario: The disk shows a folder that the store does not hold
+
+- **WHEN** the vault store holds pages in `Notes/Experiments/garden/`, and the disk also shows `Notes/Experiments/Garden/` without a stored page
+- **THEN** the next note of the domain lands in `Notes/Experiments/garden/`
 
 ### Requirement: A read-only audit lists path variants
 

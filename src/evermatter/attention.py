@@ -20,6 +20,7 @@ sort). Cross-item synthesis/judgment would be the brain's job and is deliberatel
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import logging
 import os
 from collections import Counter
@@ -682,6 +683,7 @@ def _decided_findings(vault_root: Path, findings: list[AuditFinding]) -> list[Au
     visible = egress.visible_page_filter(Path(vault_root))
     if visible is None:
         return findings
+    visible = functools.cache(visible)  # Many findings name the same page.
     restricted = egress.caller_restricted(Path(vault_root))
     return [
         finding

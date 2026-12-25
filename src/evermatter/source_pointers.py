@@ -38,7 +38,7 @@ OUTSIDE_VAULT = "outside_vault"
 UNREADABLE = "unreadable"
 #: One line per problem, for the finding that reports it.
 PROBLEM_TEXT = {
-    MISSING: "no file exists at that path",
+    MISSING: "no file is found at that path: it is gone, or `_access.yaml` excludes its folder",
     SIZE: "the file's size differs from the recorded size",
     OUTSIDE_VAULT: "the path does not stay inside the vault",
     UNREADABLE: "custody does not read a plain file there (a link, a reserved name or a folder)",

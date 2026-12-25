@@ -859,8 +859,33 @@ def _require_target(
     raise target_unavailable()
 
 
+def _changes_the_trash(path: str) -> bool:
+    """Whether a write at `path` changes what the trash holds, under any spelling of the folder.
+
+    An entry comes back as the file that was deleted, so a restricted writer may delete and restore,
+    but never put its own bytes in an entry that the owner restores.
+    """
+    from .. import trash_metadata
+
+    return trash_metadata.is_inside_trash(path, key=str.casefold)
+
+
+def _refuse_trash_change(root: Path, path: str) -> None:
+    from .principal import effective_principal
+
+    if not _changes_the_trash(path):
+        return
+    try:
+        if write_ceiling(root, effective_principal()) is None:
+            return
+    except BoundaryUnavailable:
+        pass
+    raise target_unavailable()
+
+
 def require_create(root: Path, path: str, *, replace_existing: bool = False, directory: bool = False) -> None:
     """Decide destination eligibility before revealing existence or allocating names."""
+    _refuse_trash_change(root, path)
     _require_target(root, path, existing=replace_existing, directory=directory)
 
 
@@ -900,7 +925,10 @@ def effect_admission(root: Path) -> Callable[[str | Path], bool]:
         return lambda page: False
     if ceiling is None:
         return lambda page: True
-    return lambda page: (rel := relative(page)) is not None and _target_admitted(root, rel, ceiling, existing=True)
+    return lambda page: (
+        (rel := relative(page)) is not None
+        and not _changes_the_trash(rel) and _target_admitted(root, rel, ceiling, existing=True)
+    )
 
 
 def capture_folders(root: Path, *, tree: str | None = None) -> tuple[str, ...]:
@@ -1075,7 +1103,7 @@ def require_write(
         raise refused
     if ceiling is not None and policy.is_workflow_state_path(path):
         return
-    if ceiling is not None and _is_policy_storage(root, path):
+    if ceiling is not None and (_is_policy_storage(root, path) or _changes_the_trash(path)):
         raise refused
     scope_exempt = ceiling is not None and granted
     if ceiling is not None and not scope_exempt and not _target_admitted(root, path, ceiling, existing=True):

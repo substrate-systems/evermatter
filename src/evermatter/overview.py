@@ -266,6 +266,14 @@ def _file_kept_by_rules(root: Path, rel: str, include_hidden: bool) -> bool:
 
 def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, omission_visibility, path_concealed):
     """Prune one directory at a time using the same rules for counts and root presence."""
+    from .governance import egress
+
+    # The walk follows no link but its own start, so only there a path can lie elsewhere than it is spelled.
+    lies = scan.resolve()
+    linked = lies != root.resolve() / rel and lies.is_relative_to(root.resolve())
+    # A folder of withheld files only is not counted for a restricted caller, whichever way they are withheld. For the
+    # owner, a folder whose files are excluded reads as an empty one.
+    hides_folders = release_keep is not None and egress.caller_restricted(root)
     for dirpath, dirnames, filenames, stored_entries, source in _walk(root, scan):
         dirnames.sort()
         filenames.sort()
@@ -276,22 +284,27 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, 
         # `_access.yaml` entries are keyed from the vault root, not the scanned
         # subtree.
         root_rp = f"{rel}/{rp}" if rel and rp else (rel or rp)
+        closed = {
+            name for name in (*dirnames, *filenames)
+            if access.refuse_if_excluded(root, (lies / rp / name).relative_to(root.resolve()).as_posix())
+        } if linked else set()
 
         unsafe_name = False
         excluded_files = 0
         kept: list[str] = []
         for d in dirnames:
-            if _skips_directory(d, include_hidden) and d != GOVERNANCE_DIRNAME:
-                # The contents of a skipped folder do not establish that the caller may see it.
-                if skipped_dirs is not None:
-                    skipped_dirs.add(d)
+            if d in closed:
                 continue
             child_rel = f"{root_rp}/{d}" if root_rp else d
+            if _skips_directory(d, include_hidden) and d != GOVERNANCE_DIRNAME:
+                # The contents of a skipped folder do not establish that the caller may see it.
+                if skipped_dirs is not None and not access.refuse_if_excluded(root, child_rel):
+                    skipped_dirs.add(d)
+                continue
             disk = None if d in stored_entries else Path(dirpath) / d
             if _directory_kept(root, child_rel, include_hidden, disk):
                 kept.append(d)
-            elif release_keep is not None and access.refuse_if_excluded(root, child_rel):
-                # A folder of withheld files only is not counted, whichever way they are withheld.
+            elif hides_folders and access.refuse_if_excluded(root, child_rel):
                 excluded_files += disk is not None and any(files for _, _, files in os.walk(disk))
             elif (not unsafe_name
                   and reserved_paths.omission_code(child_rel) is not None
@@ -306,8 +319,8 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, 
         pruned = excluded_files
         for fn in filenames:
             child_rel = f"{root_rp}/{fn}" if root_rp else fn
-            if release_keep is not None and access.refuse_if_excluded(root, child_rel):
-                pruned += 1
+            if fn in closed or (hides_folders and access.refuse_if_excluded(root, child_rel)):
+                pruned += hides_folders
                 continue
             if not _file_kept_by_rules(root, child_rel, include_hidden):
                 # Any name the path rules refuse, such as a colon or a trailing dot, is one to rename.

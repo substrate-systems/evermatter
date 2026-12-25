@@ -19,10 +19,12 @@ from test_derived_identifier_egress import (
     KB,
     NOTES,
     WITHHELD_DIR,
+    _call,
     _materialize,
     _page,
     _principal,
     _reset,
+    _text,
 )
 from test_governance_egress import _hit
 
@@ -30,6 +32,7 @@ from evermatter import deferred_write_advisory, duplicates
 from evermatter.governance import egress
 from evermatter.governance.principal import effective_principal, owner_principal, request_scope
 from evermatter.published_admission import admission_of
+from evermatter.vault_store import read as store_read
 
 OPEN, HIDDEN, ABSENT = f"{NOTES}/open.md", f"{WITHHELD_DIR}/plan.md", f"{WITHHELD_DIR}/none.md"
 
@@ -41,6 +44,12 @@ def _asked(keep: Callable[[str], bool] | None, path: str) -> bool:
 def _decided(vault: Path, path: str, *, kept: bool) -> bool:
     keep = egress.restricted_release_filter(vault)
     return keep is None or path in egress.admitted(keep, [path], kept=kept)
+
+
+def _in_a_batch(vault: Path, path: str) -> bool:
+    """A request to a store decides a set of pages by their stored scopes, and by its own look at `_access.yaml`."""
+    with store_read.request_snapshot(vault):
+        return _decided(vault, path, kept=False)
 
 
 #: Whether the caller of this context gets the page, by each function that a reader asks.
@@ -65,6 +74,7 @@ DECISIONS: dict[str, Callable[[Path, str], bool]] = {
     "release_walk_filter": lambda vault, path: _asked(egress.release_walk_filter(vault), path),
     "a set of the walk filter": lambda vault, path: _decided(vault, path, kept=False),
     "a kept set of the walk filter": lambda vault, path: _decided(vault, path, kept=True),
+    "a set of the walk filter in a request": _in_a_batch,
     "path_levels": lambda vault, path: (
         egress.path_levels(vault, egress.release_basis(vault), [path])[path] >= egress.RELEASE_FLOOR
     ),
@@ -182,3 +192,38 @@ def test_the_key_of_a_kept_verdict_names_the_access_file_that_withholds_a_page(
     assert keys(owner) == plain[1]
     access_file.unlink()
     assert keys(external) == plain[0]
+
+
+def test_a_file_or_folder_shows_beside_a_hidden_page_of_its_name(tmp_path: Path) -> None:
+    """A list that left it out would tell a caller who can name a folder which pages are hidden beside it."""
+    shelf = f"{NOTES}/Shelf"
+    page = _page("Shelf", "Marmalade notes.", type="insight")
+    base = {
+        OPEN: page, f"{shelf}/photo.jpg": "photo", f"{shelf}/data.csv": "a,b\n1,2\n", f"{shelf}/box/mine.md": page,
+    }
+    hidden = {f"{shelf}/{name}.md": page for name in ("photo.jpg", "data.csv", "box")}
+    hidden[f"{NOTES}/Lone/plan.md"] = page  # The other vault has no such folder, so none may be named or counted here.
+    scope = ",".join(path.removeprefix(f"{KB}/") for path in hidden)
+    with_pages, without = (
+        _materialize(tmp_path / name / "vault", pages, "external", scope)
+        for name, pages in (("A", {**base, **hidden}), ("B", base))
+    )
+    questions = [
+        ("manage_memory_file", {"operation": "list", "path": shelf}),
+        ("manage_memory_file", {"operation": "list", "path": shelf, "recursive": True}),
+        ("browse_memory", {"path": shelf}),
+        ("browse_memory", {"path": NOTES}),
+        ("overview", {}),
+        ("query_data", {"path": f"{shelf}/data.csv"}),
+        ("read_media", {"path": f"{shelf}/photo.jpg"}),
+        ("process_media", {"operation": "status", "path": f"{shelf}/photo.jpg"}),
+    ]
+
+    def answers(vault: Path) -> dict[str, str]:
+        return {f"{command} {asked}": _text(_call(vault, _principal("external"), command, **asked)) for command, asked in questions}
+
+    one, two = answers(with_pages), answers(without)
+    assert {asked: (one[asked][:600], two[asked][:600]) for asked in one if one[asked] != two[asked]} == {}
+    assert '"results": []' not in one[next(asked for asked in one if asked.startswith("process_media"))]
+    listed = next(iter(one.values()))
+    assert all(name in listed for name in ("photo.jpg", "data.csv", "box")), listed

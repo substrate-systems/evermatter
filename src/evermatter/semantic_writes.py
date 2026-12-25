@@ -4397,7 +4397,7 @@ def _move_evaluation_pairs(
     before_corpus: semantic_contract.SemanticCorpusContext,
     after_corpus: semantic_contract.SemanticCorpusContext,
 ) -> tuple[tuple[str, str], ...]:
-    """Return the deterministic fixed-point closure affected by a move, or by rewrites alone."""
+    """Return the pages that a move, or rewrites alone, affect, each with its path before."""
     pairs: dict[str, str] = (
         {new_path: old_path} if new_path is not None and old_path is not None else {}
     )
@@ -4405,10 +4405,9 @@ def _move_evaluation_pairs(
         if path != new_path:
             pairs[path] = path
 
-    # Corpus signatures already include authored resolution, identity/status,
-    # inbound/outbound qualifying sets, and registry disposition inputs. Iterate
-    # to a fixed point so later dependency dimensions can extend this without a
-    # one-hop assumption; the hard bound is the finite final corpus.
+    # A signature already includes authored resolution, identity/status, inbound/outbound
+    # qualifying sets, and registry disposition inputs. It reads the two corpora alone and
+    # nothing that this function found, so one pass over the pages finds every dependent.
     # A mover other than the owner is judged over its view, decided once.
     visible = vault.writer_link_visibility(after_corpus.vault_root)
     resolvers: dict[str, vault.WikilinkResolver | None] = {"before": None, "after": None}
@@ -4418,22 +4417,17 @@ def _move_evaluation_pairs(
             "after": after_corpus.link_resolver(),
         }
     candidates = after_corpus.eligible_compiled_paths | after_corpus.status_unavailable_paths
-    for _ in range(len(after_corpus.pages) + 1):
-        added = False
-        for path in sorted(candidates):
-            if path in pairs or path not in before_corpus.pages:
-                continue
-            if _move_dependency_signature(
-                before_corpus, path, visible=visible, resolver=resolvers["before"]
-            ) != _move_dependency_signature(
-                after_corpus, path, visible=visible, resolver=resolvers["after"]
-            ):
-                # A dependent whose standing changes needs its own class to be judged.
-                semantic_contract.require_page_status(after_corpus.pages[path])
-                pairs[path] = path
-                added = True
-        if not added:
-            break
+    for path in sorted(candidates):
+        if path in pairs or path not in before_corpus.pages:
+            continue
+        if _move_dependency_signature(
+            before_corpus, path, visible=visible, resolver=resolvers["before"]
+        ) != _move_dependency_signature(
+            after_corpus, path, visible=visible, resolver=resolvers["after"]
+        ):
+            # A dependent whose standing changes needs its own class to be judged.
+            semantic_contract.require_page_status(after_corpus.pages[path])
+            pairs[path] = path
     return tuple((pairs[path], path) for path in sorted(pairs))
 
 

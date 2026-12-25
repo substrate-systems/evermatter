@@ -19,7 +19,7 @@ The list of jobs comes from a search for every place that opens, moves, replaces
 
 A file can have names that its text does not show: a short name on Windows, a link, another case. When the access file and the path both exist, the disk says whether they are one file (`Path.samefile`). A list of spellings is never complete there, and it does not have to be.
 
-A page that the store serves is not looked for on the disk, because a request reads it from the store alone. Such a path ends in `.md`, and no other name that a disk gives the access file does. The owner can still link the access file to such a page, which D4 covers.
+A page that the store serves is not looked for on the disk, because a request reads it from the store alone. Such a path ends in `.md` or lies in the folder of the schema files, and no name that a disk gives the access file does either. The owner can still link the access file to such a page, which D4 covers.
 
 ### D3. An empty place is a folder and a name
 

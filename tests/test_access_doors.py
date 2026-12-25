@@ -108,7 +108,8 @@ LINKED = f"{NOTES}/link/hidden.md"
 #: A link that lies in the excluded folder of twin A and leads to an open page.
 ALIAS = f"{NOTES}/Closed/alias.md"
 SPELLINGS = (HIDDEN, f"{NOTES}/x/../Closed/hidden.md", "Notes/Closed/hidden", f"evermatter://memory/{ID}", LINKED)
-_RUN_VALUES = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{12,}\b|(?:\d\d:){2}[.\d]+|\b\d{10}\.\d+|\badr-\d{8}-[0-9a-f]{8}\b")
+_RUN_VALUES = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{12,}\b|(?:\d\d:){2}[.\d]+|\b\d{10}\.\d+|\badr-\d{8}-[0-9a-f]{8}\b"
+                         r'|"freshness_key": "[^"]*"|"serialized_chars": \d+')  # The length counts the digits of the key.
 #: How far the page file is behind the store. It tells the time since the save, and nothing of a page.
 _FILE_LAG = re.compile(r'"projection": \{"age_seconds": [^}]*\}, ')
 #: The short id of a page. Two vaults give a new page two ids, so an answer is searched for a closed page's own id first.
@@ -221,6 +222,8 @@ def _doors(path: str) -> Iterator[tuple[str, dict[str, Any]]]:
     """Every call that takes `path`: the reads and the previews, then the calls that would change it."""
     yield "read_memory", {"path": path}
     yield "browse_memory", {"path": path}
+    if path != ALIAS:
+        yield "approve_procedure", {"action": "revoke", "ref": path}
     yield "maintain_memory", {"mode": "curation", "curation_action": "work-item", "paths": [path]}
     yield "maintain_memory", {"mode": "curation", "curation_action": "relocate", "pages": [path], "folder": "Notes/Other"}
     preview = {"kind": "replace_string", "old_string": SECRET, "new_string": "x", "validate_only": True}
@@ -839,7 +842,7 @@ def test_an_import_behind_a_link_counts_a_closed_file_as_gone(tmp_path: Path) ->
         return [row["path"] for row in rows], adoption_run.probe_staleness(vault, run)
 
     scanned = adoption_run.walk_inventory(vault, path="Way")[0]
-    run = {"inventory": scanned, "selection": {"paths": ["Way/open.md", "Way/shut.md"]}}
+    run = {"source_root": "Way", "inventory": scanned, "selection": {"paths": ["Way/open.md", "Way/shut.md"]}}
     assert steps() == (["Way/open.md", "Way/shut.md"], [])
     (vault / KB / "_access.yaml").write_text(LOOSE, encoding="utf-8")
     assert steps() == (["Way/open.md"], ["Way/shut.md"])

@@ -5872,7 +5872,7 @@ def _creation_origin(vault_root: Path, ref: str | None) -> dict[str, str | None]
         resolved = _resolve_memory_identifier(vault_root, ref)
         if (Path(vault_root) / resolved).is_file() and promotions_module.page_visible(
             vault_root, resolved
-        ):
+        ) and not excluded_path(vault_root, resolved):
             path = resolved
     except Exception:  # noqa: BLE001 - what cannot be read is an unknown origin, whatever the cause
         path = None
@@ -12311,24 +12311,31 @@ def _unseen_media(vault_root: Path, selected: object) -> str | None:
     The release boundary drops a row for a withheld path and keeps one for an absent path, so both need one answer
     before that. An original can be gone from its path while its companion page still stands for it.
     """
-    from . import originals
-    from .vault_store import read as store_read
-
     if not isinstance(selected, list) or not egress_module.caller_restricted(vault_root):
         return None
     root = Path(vault_root).resolve()
-
-    def seen(relative: str) -> bool:
-        return store_read.holds_file(root, relative) and not egress_module.write_target_withheld(root, relative)
-
     for value in selected:
         if not isinstance(value, str) or not value:
             continue  # The operation says what is wrong with the value.
         [(_binary, relative)] = _selected_media_paths(root, path=None, paths=[value])
-        if not seen(relative) and (egress_module.write_target_withheld(root, relative)
-                                   or not seen(originals.sidecar_path(Path(relative)).as_posix())):
+        if not _sees_file(root, relative) and (
+            egress_module.write_target_withheld(root, relative) or not _sees_media_page(root, relative)
+        ):
             return value
     return None
+
+
+def _sees_file(root: Path, relative: str) -> bool:
+    from .vault_store import read as store_read
+
+    return store_read.holds_file(root, relative) and not egress_module.write_target_withheld(root, relative)
+
+
+def _sees_media_page(root: Path, relative: str) -> bool:
+    """Whether the caller sees the page of the original at `relative`."""
+    from . import originals
+
+    return _sees_file(root, originals.sidecar_path(Path(relative)).as_posix())
 
 
 def _declared_tracks(operation: str, path: str | None, tracks: object) -> tuple[Any, ...] | None:
@@ -12554,7 +12561,13 @@ def _process_media(
         if selected is not None:
             from . import deferred_index
 
-            row = media_jobs.tool_status(vault_root, path=selected[0][1])
+            named = selected[0][1]
+            if egress_module.caller_restricted(vault_root) and not _sees_media_page(Path(vault_root).resolve(), named):
+                # The page is hidden or absent. Its state, its jobs and its name would tell which of the two.
+                row = media_jobs.tool_status(vault_root, path=named, unheld=True)
+                del row["sidecar_path"]
+                return {"operation": operation, "results": [row]}
+            row = media_jobs.tool_status(vault_root, path=named)
             row["index_refresh"] = deferred_index.exact_full_status(vault_root, row["sidecar_path"])
             # All exact-path facts stay in the row that terminal governance can withhold.
             return {"operation": operation, "results": [row]}
@@ -15725,14 +15738,11 @@ def op_maintain_memory(
     from . import due_state as due_state_module
 
     if mode in ("fix", "backfill-ids", "rewrite-identity", "rollback-identity"):  # nosemgrep: ep-word-membership -- closed maintain_memory mode literals that the tool schema fixes.
-        from .vault_store.mode import store_mode_for_reads
-
         _require_job_plan_arguments(mode, dry_run, plan_id, why)
-        if store_mode_for_reads(vault_root):
-            # These plans count or hash every page, including pages that the caller may not see.
-            refusal = egress_module.owner_only_aggregate(vault_root)
-            if refusal is not None:
-                return refusal
+        # These plans count or hash every page, including pages that the caller may not see.
+        refusal = egress_module.owner_only_aggregate(vault_root)
+        if refusal is not None:
+            return refusal
     if mode == "fix":
         from . import maintenance_jobs as maintenance_jobs_module
 

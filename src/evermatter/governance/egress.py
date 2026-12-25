@@ -14444,10 +14444,14 @@ def _entry_candidate_paths(
     entry: Any, directory: str | None = None, *,
     reference_markup: Callable[[str, str | None], list[str]] | None = None,
     _current_parent_binding: tuple[str, str] | None = None, own_fields: bool = False, location: tuple[Any, ...] = (),
+    is_itself: Callable[[str, bool], bool] | None = None,
 ) -> list[str]:
     """Every vault path this entry names, whether as a field or bare string. With `own_fields`, the entry can hold text
     of a writer's own, so a path outside the managed root counts only where `_names_a_file` reads it as one, or where
     the entry's `location` in the answer shows that it names an item of the answer.
+
+    `is_itself(path, own_item)` says that a path without `.md` names a file or, for an item of the answer, a folder that
+    exists. It then stands for no page beside it: a withheld `photo.jpg.md` takes no visible `photo.jpg` out of a list.
 
     N1(a): `_bare_name` used to be consulted only for a list element that WAS
     a bare string, never for a bare filename sitting in a `path` field inside
@@ -14493,7 +14497,7 @@ def _entry_candidate_paths(
             # A reference field names a page the way a wikilink does: without
             # its extension, and possibly with a heading or alias. Decide the
             # page it names, not only the literal (which names no file).
-            if not full.lower().endswith(".md"):
+            if not full.lower().endswith(".md") and not (is_itself is not None and is_itself(full, _names_own_item(place))):
                 target = full.split("#", 1)[0].split("|", 1)[0].rstrip()
                 # An address names no file, and a target that already has the ending needs no second one.
                 if target and context_refs.parse_ref(target) is None and not target.lower().endswith(".md"):
@@ -15097,7 +15101,17 @@ def filter_withheld_entries(
             # An answer prints what a writer stored, which may be a guess. The paths of files are marked before this,
             # withheld or absent alike, and the reference gate judges the other texts, so this check refuses none.
             own_fields=_own_texts and _view_judged() and not _names_own_item(location), location=location,
+            is_itself=_is_itself,
         )
+
+    @functools.cache
+    def _is_itself(path: str, own_item: bool) -> bool:
+        from ..vault_store import directory as store_directory
+
+        if _resolve_vault_item(path):
+            return True
+        named = _normalize_pathish(path) if own_item else None
+        return named is not None and store_directory.is_dir(vault_root, named)
 
     @functools.cache
     def _notice_paths() -> frozenset[str]:
