@@ -91,8 +91,9 @@ def own_words(layout: str) -> list[Case]:
     ]
 
 
-#: Words that break a line with a carriage return alone, for a page of their own that has no such mark yet. Python lets
-#: them in with a date or with a kind that takes several lines.
+#: Words that break a line with a carriage return alone, for a page of their own that has no such mark yet. They pass the
+#: check of a remark of one line, by a date or by a kind that takes several. Python then refuses them, because the page
+#: read again has a line feed there.
 RETURNS = {
     "Cedar lid": ("The lid\ris waxed", {"as_of": "2026-03-04"}),
     "Cedar box": ("Wax\rdries\rslowly\rhere", {"as_of": "2026-03-04", "until": "2026-03-09", "detail": "full"}),
@@ -113,7 +114,7 @@ def lone_returns(layout: str) -> list[Case]:
     return [Case("lone returns", (
         putting(lambda: [(place(layout, title), page(title, body)) for title, body in bodies.items()]),
         Step("read_page", {"page": QUIET}, READ),
-        *(about(title, text, **more) for title, (text, more) in RETURNS.items()),
+        *(about(title, text, "AMBIGUOUS_SEMANTIC_UNIT_CONTENT", **more) for title, (text, more) in RETURNS.items()),
         about("Cedar lid", "The lid is dry", as_of="2026-03-05"),
         about("Cedar peg", "The peg is dry"),
         about("Cedar nail", "The nail\ris bent", "INVALID_COMPACT_CONTENT"),
@@ -383,10 +384,9 @@ def test_a_remark_on_a_page_with_a_carriage_return_inside_a_line_goes_back_to_py
 
 
 @pytest.mark.parametrize("layout", ["root", "nested"])
-def test_words_with_a_carriage_return_inside_a_line_are_saved_as_python_saves_them(shared: Path, layout: str) -> None:
-    """Catches an engine that ends at such words, and one that writes the next remark on such a page in another way than
-    Python. It gives these words back, because a page read again has a line feed where the caller wrote a carriage
-    return. The next remark on the page is its own."""
+def test_words_with_a_carriage_return_inside_a_line_are_refused_as_python_refuses_them(shared: Path, layout: str) -> None:
+    """Catches an engine that ends at such words, one that saves what Python refuses, and one that no longer saves the
+    next remark on that page."""
     found, _ = compared(f"returns:{layout}:0:0", shared)
     made = [step.python_made for step in found.steps if step.tool == "add_observation"]
     print(layout, made)
