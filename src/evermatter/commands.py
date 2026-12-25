@@ -12564,6 +12564,9 @@ def _process_media(
             row["index_refresh"] = deferred_index.exact_full_status(vault_root, row["sidecar_path"])
             # All exact-path facts stay in the row that terminal governance can withhold.
             return {"operation": operation, "results": [row]}
+        # The whole status counts the work on every original, and the machine is the owner's.
+        if (refusal := egress_module.owner_only_aggregate(vault_root)) is not None:
+            return {"operation": operation, **refusal}
         result = {
             "operation": operation,
             **media_jobs.tool_status(vault_root),

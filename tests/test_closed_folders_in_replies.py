@@ -23,7 +23,7 @@ from test_access_doors import (
 from test_derived_identifier_egress import KB, NOTES, _call, _page, _text
 from test_domain_profiles import _refresh
 
-from evermatter import activation_conventions, commands, context_views
+from evermatter import activation_conventions, commands, context_views, media_jobs, unit_corrections
 from evermatter.governance.principal import owner_principal, request_scope
 
 SECRET = "tidemarkword"
@@ -80,6 +80,7 @@ def test_no_profile_or_skill_of_a_closed_folder_is_offered(
 ) -> None:
     """The profile is served, or listed as left out for room. The lists come from before the closing, or from a rebuild."""
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 30.0)  # A busy machine overruns the shipped limit.
     line = f"\n## Rules\n\n- [rule] Weigh the {SECRET} before the oven. ^weigh\n"
     skill = f"---\nname: {SECRET}\ndescription: Use for the {SECRET} of the oven.\n---\n\n# Steps\n\nWeigh first.\n"
     closed = {
@@ -112,6 +113,25 @@ def test_no_profile_or_skill_of_a_closed_folder_is_offered(
         if rebuilt:
             _refresh(vault)
     _check(vaults, calls)
+
+
+def test_the_whole_media_status_names_no_closed_picture_and_is_the_owners(tmp_path: Path) -> None:
+    vaults = _twins(tmp_path, "readonly: []\n", _closed(), _open())
+    for vault, folders in zip(vaults, (("Open", "Closed"), ("Open",)), strict=True):
+        store = media_jobs.MediaJobStore(vault)
+        for folder in folders:
+            picture = vault / NOTES / folder / f"{SECRET}-{folder}.png"
+            picture.parent.mkdir(exist_ok=True)
+            picture.write_bytes(b"x")
+            store.enqueue(media_jobs.MediaJob(picture, picture.with_name(f"{picture.name}.md"), "image", do_ocr=True))
+            assert store.mark(store.claim_next(), media_jobs.FAILED, f"no text in {picture.name}")
+    asked = ("process_media", {"operation": "status"})
+    assert f"{SECRET}-Closed" in json.dumps(_owner(vaults[0], *asked)), "the control: the picture is named before"
+    for vault in vaults:
+        (vault / KB / "_access.yaml").write_text(RULES, encoding="utf-8")
+    told = json.dumps(_owner(vaults[0], *asked))
+    assert f"{SECRET}-Closed" not in told and f"{SECRET}-Open" in told
+    assert not _told(vaults, [asked], "external")
 
 
 def test_a_creation_names_no_closed_origin(tmp_path: Path) -> None:

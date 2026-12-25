@@ -109,7 +109,8 @@ LINKED = f"{NOTES}/link/hidden.md"
 ALIAS = f"{NOTES}/Closed/alias.md"
 SPELLINGS = (HIDDEN, f"{NOTES}/x/../Closed/hidden.md", "Notes/Closed/hidden", f"evermatter://memory/{ID}", LINKED)
 _RUN_VALUES = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{12,}\b|(?:\d\d:){2}[.\d]+|\b\d{10}\.\d+|\badr-\d{8}-[0-9a-f]{8}\b"
-                         r'|"freshness_key": "[^"]*"|"serialized_chars": \d+')  # The length counts the digits of the key.
+                         r'|"freshness_key": "[^"]*"|"serialized_chars": \d+'  # The length counts the digits of the key.
+                         r'|"index_generation": \d+')
 #: How far the page file is behind the store. It tells the time since the save, and nothing of a page.
 _FILE_LAG = re.compile(r'"projection": \{"age_seconds": [^}]*\}, ')
 #: The short id of a page. Two vaults give a new page two ids, so an answer is searched for a closed page's own id first.
