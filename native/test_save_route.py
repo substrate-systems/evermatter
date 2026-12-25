@@ -529,34 +529,34 @@ def test_the_core_answers_a_repeated_call_with_its_own_save(service: Service) ->
     assert (_made(service)["core"], _times(service, page, text)) == (before + 1, 1)
 
 
-def test_the_core_keeps_words_that_a_carriage_return_breaks(service: Service) -> None:
-    """Catches a core that ends at a carriage return without a line feed in the words of a remark, or that saves only the
-    words before it. The next remark on that page is Python's, and the one after that on another page the core's again."""
-    said, pages = "The invented rope was tarred {}.\rIt smells of tar.", {}
-
-    def tarred(number: str) -> dict:
-        pages[number] = created(service, f"Rope {number}", "The invented rope is green.")["path"]
-        return service.mcp("add_observation", {
-            "note": pages[number], "category": "finding", "text": said.format(number), "as_of": "2026-03-04",
-            "unlinked_reason": "An invented remark stands alone."}, service.owner)
+def test_words_that_a_carriage_return_breaks_are_kept_whole(service: Service) -> None:
+    """Catches a core that ends at a carriage return without a line feed in the words of a remark, a remark of which only
+    the first words are saved, and a later save by the core that changes them. The core gives such a remark to Python."""
+    page = created(service, "Tarred rope", "The invented rope is green.")["path"]
+    said = "The invented rope was tarred.\rIt smells of tar."
 
     def on_the_disk() -> bytes:
-        return (service.root / "vault" / pages[number]).read_bytes()
+        return (service.root / "vault" / page).read_bytes()
 
-    _on_core(service, service.pages[2])
-    number, reply = _by_the_core(service, "add_observation", tarred)
+    _on_core(service, page)
+    engine, before = service.pid("engine"), _made(service)
+    reply = service.mcp("add_observation", {
+        "note": page, "category": "finding", "text": said, "as_of": "2026-03-04",
+        "unlinked_reason": "An invented remark stands alone."}, service.owner)
     assert "error" not in reply, (reply, service.tail())
-    words = said.format(number).encode()
-    service.until(lambda: on_the_disk().count(words) == 1, 60)
-    before = _made(service)
-    _observe(service, pages[number], "The invented rope is dry.")
     _until_none_waits(service)
-    assert not (_made(service) - before)["core"]
-    service.until(lambda: (on_the_disk().count(words), on_the_disk().count(b"rope is dry")) == (1, 1), 60)
+    made = _made(service) - before
+    assert made.total() == 1 and {*made} <= {"page_unported", "boundary_busy", "turn_busy", "deadline", "unplaced"}, made
+    service.until(lambda: on_the_disk().count(said.encode()) == 1, 60)
+
+    asked = on_the_disk().count(b"core was asked")
+    _on_core(service, page)
+    service.until(lambda: on_the_disk().count(b"core was asked") > asked, 60)
+    assert on_the_disk().count(said.encode()) == 1
+    assert service.pid("engine") == engine, service.tail()
     # A reader may see the two lines with a line feed between them.
-    shown = service.mcp("read_page", {"page": pages[number]}, service.owner)["body"].replace("\r", "\n")
-    assert shown.count(words.decode().replace("\r", "\n")) == 1, shown
-    _on_core(service, service.pages[2])
+    shown = service.mcp("read_page", {"page": page}, service.owner)["body"].replace("\r", "\n")
+    assert shown.count(said.replace("\r", "\n")) == 1, shown
 
 
 @pytest.mark.parametrize("stops", ["nowhere", "before", "after"])

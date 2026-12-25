@@ -384,14 +384,15 @@ def test_a_remark_on_a_page_with_a_carriage_return_inside_a_line_goes_back_to_py
 
 @pytest.mark.parametrize("layout", ["root", "nested"])
 def test_words_with_a_carriage_return_inside_a_line_are_saved_as_python_saves_them(shared: Path, layout: str) -> None:
-    """Catches an engine that ends at such words, or writes, splits or finds them in another way than Python. It has to
-    make most of these saves itself. What comes after on such a page is Python's, and so is a remark of one line."""
+    """Catches an engine that ends at such words, and one that writes the next remark on such a page in another way than
+    Python. It gives these words back, because a page read again has a line feed where the caller wrote a carriage
+    return. The next remark on the page is its own."""
     found, _ = compared(f"returns:{layout}:0:0", shared)
     made = [step.python_made for step in found.steps if step.tool == "add_observation"]
     print(layout, made)
     first, later, refused = made[:len(RETURNS)], made[len(RETURNS):-1], made[-1]
-    assert first[0] is None and first.count(None) >= 3, made
-    assert later == ["page_unported"] * 2, made
+    assert first == ["page_unported"] * len(RETURNS), made
+    assert later == [None, None], made
     assert refused is not None, "the engine saved words of two lines as a remark of one"
     assert found.broken == []
     assert {step.name: [f"{diff.cls} | {diff.example}" for diff in step.diffs] for step in found.steps if step.diffs} == {}
