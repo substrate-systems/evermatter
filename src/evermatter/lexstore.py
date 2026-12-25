@@ -5067,6 +5067,29 @@ class _CatalogueRows:
     context: tuple
     pages: Mapping[str, _PageRow]
     revisions: Mapping[str, tuple[str, bytes]]
+    #: The `_PagePool` of each scope and exclusion that a search asked for, built once from the rows above.
+    pools: dict[tuple, _PagePool] = field(default_factory=dict, compare=False, repr=False)
+
+
+class _PagePool(NamedTuple):
+    """The page rows that a search may answer with, and how its statement tests a hit for them.
+
+    `test` is a condition on `+fts.rowid`, which keeps it out of the full-text cursor: pushed into it, each listed
+    row runs the MATCH again. It names the shorter side, the pool's rows or the rows left out, through `named`, the
+    JSON list that a statement reads once (`WITH named`). A pool that leaves no row out needs neither.
+    """
+
+    paths: Mapping[int, str]
+    test: str
+    named: str | None
+
+    def statement(self, body: str, *parameters: object) -> tuple[str, tuple[object, ...]]:
+        """`body`, whose `{test}` tests a hit, with the parameters of the whole statement."""
+        body = body.format(test=self.test)
+        if self.named is None:
+            return body, parameters
+        listed = "WITH named AS MATERIALIZED (SELECT value FROM json_each(?))"
+        return f"{listed}, {body[5:]}" if body.startswith("WITH ") else f"{listed} {body}", (self.named, *parameters)
 
 
 def _framed(path: str, value: bytes) -> bytes:
@@ -6507,12 +6530,17 @@ def eligibility_metadata_result(
     """
     if not _catalog_usable():
         return CatalogQueryResult(None, CatalogReadiness("unsupported", False, backend()))
+    from_store = ordering_only and store_rows_serve(vault_root)
+    if from_store:
+        from .vault_store import read_ahead
+
+        read_ahead.start(vault_root, paths, read_ahead.RANKING_ROWS)
     return get_store(vault_root)._serve_from_ready_catalog_result(
         scope,
         freshness,
         lambda conn: (
             _ordering_metadata_query(conn, paths)
-            if ordering_only and store_rows_serve(vault_root)
+            if from_store
             else _eligibility_metadata_query(
                 vault_root, conn, paths, include_units=include_units, parents_only=parents_only,
                 include_ranking=include_ranking,
@@ -13695,6 +13723,11 @@ class LexicalStore:
         raw_clause, raw_params = _excluded_rows_clause(
             navigation=False, raw_material=exclude_raw_material
         )
+        # A store counts over the kept page rows: the join below reads a page's own row for each hit of
+        # each word, only to test its scope.
+        kept = self._stored_catalogue(conn)
+        if pages_in_scope is None and raw_clause and kept is not None:
+            pages_in_scope = len(self._page_pool(conn, kept, col, exclude_raw_material=True).paths)
         if pages_in_scope is None:
             total = conn.execute(
                 # Only a scope count reads the scope's covering index; a raw-material cut reads `path`, so it keeps the rows.
@@ -13709,6 +13742,18 @@ class LexicalStore:
             statuses=exclude_statuses,
         )
         frequencies: dict[str, int] = {}
+        if kept is not None and not exclude_statuses:  # the kept rows hold no status
+            pool = self._page_pool(
+                conn, kept, col, exclude_navigation=exclude_navigation, exclude_raw_material=exclude_raw_material,
+            )
+            words = list(dict.fromkeys(tokens))
+            # One statement for all the words, so no hit becomes a Python step.
+            counts = conn.execute(*pool.statement(
+                "SELECT (SELECT COUNT(*) FROM fts WHERE fts MATCH word.value{test}) "
+                "FROM json_each(?) AS word ORDER BY word.key",
+                json.dumps([f'"{word}"' for word in words], ensure_ascii=False),
+            ))
+            return dict(zip(words, (count for (count,) in counts), strict=True)), pages_in_scope
         for token in dict.fromkeys(tokens):
             # Tokens are runs of letters, numbers and marks — no FTS5 syntax
             # can hide in them, but quote anyway, exactly as `_bm25_query` does.
@@ -13840,6 +13885,11 @@ class LexicalStore:
                     del self._catalogue_row_fills[key]
 
     def _stored_page_rows(self, conn: sqlite3.Connection) -> Mapping[str, _PageRow] | None:
+        """The page rows of `_stored_catalogue`, or None when it gives none."""
+        state = self._stored_catalogue(conn)
+        return None if state is None else state.pages
+
+    def _stored_catalogue(self, conn: sqlite3.Connection) -> _CatalogueRows | None:
         """Every page row at `conn`'s pinned snapshot, when the catalogue is the store's own rows.
 
         A reader that a caller narrows to a set of paths takes each path's row from these kept
@@ -13856,8 +13906,8 @@ class LexicalStore:
         with self._term_frequency_cache_lock:
             for state in reversed(self._catalogue_row_states.values()):
                 if state.generation == generation:
-                    return state.pages
-        return self._catalogue_rows(conn, generation).pages
+                    return state
+        return self._catalogue_rows(conn, generation)
 
     @staticmethod
     def _read_catalogue_state(
@@ -14582,7 +14632,7 @@ class LexicalStore:
                     with call_spans.span(call_spans.LexicalStage.MATCH, {}) as stage:
                         paths = [
                             pool[rowid]
-                            for rowid, _rank in self._pool_matches(conn, ranking_params[0], pool, ranked=False)
+                            for rowid in self._pool_matches(conn, ranking_params[0], pool)
                         ]
                         stage[call_spans.CANDIDATES] = len(paths)
                     call_spans.measure(call_spans.CANDIDATES, len(paths))
@@ -14615,6 +14665,16 @@ class LexicalStore:
             finally:
                 if owns_snapshot:
                     conn.rollback()
+        # A store's readers take each hit's path and scope from the kept page rows. The two statements
+        # below find them in the page's own row, which costs a read from the disk for each hit.
+        pool = None
+        with call_spans.span(call_spans.LexicalStage.CATALOGUE_ROWS):
+            kept = self._stored_catalogue(conn)
+            if kept is not None:
+                pool = self._page_pool(
+                    conn, kept, col, allowed_paths,
+                    exclude_navigation=exclude_navigation, exclude_raw_material=exclude_raw_material,
+                )
         if corroborated:
             # Filtered before LIMIT so one-unit hits cannot crowd out valid
             # pages: rank every row the MATCH admits that passes the scope,
@@ -14623,31 +14683,22 @@ class LexicalStore:
             # left out, so the result is the one-statement query's.
             # The catalogue's own statement matches, ranks and tests the rows in one pass: all of it is the match.
             with call_spans.span(call_spans.LexicalStage.MATCH):
+                ranking: Iterable[tuple[str, int, float]]
+                if pool is not None:
+                    ranking = self._ranked_in_pool(conn, match, pool, narrowing)
+                else:
+                    ranking = conn.execute(
+                        f"SELECT p.path, fts.rowid, bm25(fts) FROM {_fts_pages(conn)} "
+                        f"WHERE fts MATCH ? AND p.{col} = 1" + ranking_clause
+                        + excluded_clause + " ORDER BY bm25(fts), p.path",
+                        [*params[:corroboration_at], *params[corroboration_end:]],
+                    )
                 return self._corroborated_in_rank_order(
-                    conn,
-                    f"SELECT p.path, fts.rowid, bm25(fts) FROM {_fts_pages(conn)} "
-                    f"WHERE fts MATCH ? AND p.{col} = 1" + ranking_clause
-                    + excluded_clause + " ORDER BY bm25(fts), p.path",
-                    [*params[:corroboration_at], *params[corroboration_end:]],
-                    corroborated,
-                    params[corroboration_at:corroboration_end],
-                    k,
+                    conn, ranking, corroborated, params[corroboration_at:corroboration_end], k,
                 )
-        pool = None
-        if allowed_paths is not None and not excluded_clause:
-            with call_spans.span(call_spans.LexicalStage.CATALOGUE_ROWS):
-                pages = self._stored_page_rows(conn)
-                if pages is not None:
-                    pool = self._pool_rowids(pages, col, allowed_paths)
         if pool is not None:
-            # The statement below, for a store's pool of paths: its rows, scores and order. The
-            # rank is the same MATCH's bm25 over the catalogue, and ties order by path, whose
-            # binary collation is Python's string order.
             with call_spans.span(call_spans.LexicalStage.MATCH):
-                ranked = sorted(
-                    (rank, pool[rowid]) for rowid, rank in self._pool_matches(conn, match, pool, ranked=True)
-                )
-            return [(path, -float(rank)) for rank, path in (ranked if k < 0 else ranked[:k])]
+                return [(path, -float(rank)) for path, _rowid, rank in self._ranked_in_pool(conn, match, pool, narrowing, k)]
         params.append(k)
         with call_spans.span(call_spans.LexicalStage.MATCH):
             rows = conn.execute(
@@ -14660,36 +14711,96 @@ class LexicalStore:
         return [(p, float(s)) for p, s in rows]
 
     @staticmethod
-    def _pool_rowids(pages: Mapping[str, _PageRow], col: str, paths: Iterable[str]) -> dict[int, str]:
-        """The row id of each of `paths` that the kept rows hold in the scope `col` names, with its path."""
+    def _pool_rowids(
+        pages: Mapping[str, _PageRow], col: str, paths: Iterable[str],
+        *, exclude_navigation: bool = False, exclude_raw_material: bool = False,
+    ) -> dict[int, str]:
+        """The row id of each of `paths` that the kept rows hold in the scope `col` names, with its path.
+
+        The exclusions are `_excluded_rows_clause`'s, read from the columns that hold them."""
         in_scope = operator.attrgetter(col)
         return {
             row.rowid: path for path in paths
             if (row := pages.get(path)) is not None and in_scope(row) == 1
+            and not (exclude_navigation and row.is_nav) and (row.carried or not exclude_raw_material)
         }
 
+    @classmethod
+    def _page_pool(
+        cls, conn: sqlite3.Connection, state: _CatalogueRows, col: str, paths: Iterable[str] | None = None,
+        *, exclude_navigation: bool = False, exclude_raw_material: bool = False,
+    ) -> _PagePool:
+        """The pool of `paths`, or of every page when None, which `state` then keeps for the next search."""
+        key = (col, exclude_navigation, exclude_raw_material)
+        pool = state.pools.get(key) if paths is None else None
+        if pool is not None:
+            return pool
+        rows = cls._pool_rowids(
+            state.pages, col, state.pages if paths is None else paths,
+            exclude_navigation=exclude_navigation, exclude_raw_material=exclude_raw_material,
+        )
+        test, listed = " AND +fts.rowid IN (SELECT value FROM named)", rows
+        if 2 * len(rows) >= len(state.pages):
+            # Naming the rows left out holds only while every full-text row is a page's (`identity` is set with it).
+            texts = sum(1 for row in state.pages.values() if row.identity is not None)
+            if conn.execute("SELECT COUNT(*) FROM fts_docsize").fetchone() == (texts,):
+                listed = [row.rowid for row in state.pages.values() if row.rowid not in rows]
+                test = " AND +fts.rowid NOT IN (SELECT value FROM named)" if listed else ""
+        pool = _PagePool(rows, test, json.dumps(list(listed)) if test else None)
+        if paths is None:
+            state.pools[key] = pool
+        return pool
+
     @staticmethod
-    def _pool_matches(
-        conn: sqlite3.Connection, match: str, pool: Mapping[int, str], *, ranked: bool,
-    ) -> list[tuple[int, float | None]]:
-        """`(row id, bm25)` for each row of `fts` that `match` selects and `pool` names.
+    def _ranked_in_pool(
+        conn: sqlite3.Connection, match: str, pool: _PagePool, narrowing: str | None, limit: int | None = None,
+    ) -> Iterator[tuple[str, int, float]]:
+        """`(path, row id, bm25)` of the best `limit` rows that `match` selects and `pool` names, best first.
+
+        The rank is the MATCH's bm25 over the whole catalogue, and ties order by path: the rows, scores and
+        order of a join with the page rows. SQLite tests, ranks and limits the hits and answers one row for each
+        rank, with the row ids that share it: a Python step for each hit makes searches that run at once wait for
+        each other. A caller without a limit steps through the ranks as far as it reads. `narrowing` is on
+        `+fts.rowid`, so it moves no rank.
+        """
+        if limit == 0:
+            return
+        bounded = limit is not None and limit > 0
+        also = "" if narrowing is None else " AND +fts.rowid IN (SELECT rowid FROM fts WHERE fts MATCH ?)"
+        # The last rank that the answer needs; a query with fewer hits has none and keeps them all.
+        edge = " WHERE score <= IFNULL((SELECT score FROM hits ORDER BY score LIMIT 1 OFFSET ?), 9e999)" if bounded else ""
+        ranks = conn.execute(*pool.statement(
+            f"WITH hits AS MATERIALIZED (SELECT fts.rowid AS id, bm25(fts) AS score FROM fts WHERE fts MATCH ?{{test}}{also}) "
+            f"SELECT score, json_group_array(id) FROM hits{edge} GROUP BY score ORDER BY score",
+            match, *(() if narrowing is None else (narrowing,)), *((limit - 1,) if bounded else ()),
+        ))
+        left = limit if bounded else None
+        for score, ids in ranks:
+            tied = sorted((pool.paths[rowid], rowid) for rowid in json.loads(ids))[:left]
+            for path, rowid in tied:
+                yield path, rowid, score
+            if left is not None:
+                left -= len(tied)
+                if not left:
+                    return
+
+    @staticmethod
+    def _pool_matches(conn: sqlite3.Connection, match: str, pool: Mapping[int, str]) -> list[int]:
+        """The row id of each row of `fts` that `match` selects and `pool` names, unranked.
 
         The pool is a store's kept page rows by row id (`_pool_rowids`), so this reads the
         full-text index alone and joins no page row. On `+fts.rowid`, which keeps the pool test
         out of the full-text cursor: pushed into it, each row of the pool runs the MATCH again.
-        A reader that scores the rows itself passes `ranked=False` and gets None for each bm25.
         """
-        return conn.execute(
-            f"SELECT fts.rowid, {'bm25(fts)' if ranked else 'NULL'} FROM fts "
-            "WHERE fts MATCH ? AND +fts.rowid IN (SELECT value FROM json_each(?))",
+        return [rowid for (rowid,) in conn.execute(
+            "SELECT fts.rowid FROM fts WHERE fts MATCH ? AND +fts.rowid IN (SELECT value FROM json_each(?))",
             (match, json.dumps(list(pool))),
-        ).fetchall()
+        )]
 
     @staticmethod
     def _corroborated_in_rank_order(
         conn: sqlite3.Connection,
-        ranking: str,
-        ranking_params: list[object],
+        ranking: Iterable[tuple[str, int, float]],
         test: str,
         test_params: list[object],
         k: int,
@@ -14714,13 +14825,13 @@ class LexicalStore:
             "SELECT fts.rowid FROM fts WHERE fts.rowid IN (SELECT value FROM json_each(?)) AND "
             + test
         )
-        cursor = conn.execute(ranking, ranking_params)
+        rows = iter(ranking)
         try:
             # Batches double from `k`; an unlimited read reads every row
             # anyway, so its first batch size only bounds one fetch.
             size = k if limit is not None else 256
             while limit is None or len(out) < limit:
-                batch = cursor.fetchmany(size)
+                batch = list(itertools.islice(rows, size))
                 if not batch:
                     break
                 call_spans.measure(call_spans.CANDIDATES, len(batch))
@@ -14737,7 +14848,8 @@ class LexicalStore:
                 )
                 size *= 2
         finally:
-            cursor.close()
+            if isinstance(ranking, sqlite3.Cursor):
+                ranking.close()
         return out if limit is None else out[:limit]
 
     def catalog_readiness(
