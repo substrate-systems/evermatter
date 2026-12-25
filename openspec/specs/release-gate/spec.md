@@ -1524,8 +1524,6 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 
 A page or file in a folder that `_access.yaml` excludes SHALL be absent from every reply to every caller, the unrestricted owner included. The reply SHALL equal the one of a vault with the same rules and without what the folder holds: no path, title, text, count, suggestion or other refusal. This SHALL hold from the first request after the closing, in each kind of vault. The shared reads of pages SHALL leave out what is closed, and code that needs it SHALL say so where it reads.
 
-One reply is an exception: the status of all imports SHALL still list to the unrestricted owner a staged file of a closed folder, because the staged copy can be the only one.
-
 #### Scenario: Every reading mode
 
 - **WHEN** the owner or a restricted caller asks any reading mode of any command, in a vault that holds a closed folder
@@ -1543,6 +1541,11 @@ One reply is an exception: the status of all imports SHALL still list to the unr
 - **WHEN** a caller writes a new page, folder or file at a path that is another spelling of a folder that is hidden from them
 - **THEN** the hidden folder does not decide the spelling, and nothing is written into it
 - **AND** no answer gives its name
+
+#### Scenario: The status of all imports
+
+- **WHEN** the unrestricted owner reads the status of all imports, and one stage holds a file of a closed folder
+- **THEN** the status still lists that file, because the staged copy can be the only one
 
 #### Scenario: The record that an import keeps
 
