@@ -86,10 +86,15 @@ def test_no_profile_or_skill_of_a_closed_folder_is_offered(
         f"{NOTES}/Closed/baking.md": _page("Baking", line, type="profile", status="active", topics=["health"]),
         f"{KB}/Skills/{SECRET}/SKILL.md": skill,
     }
-    # A word that most pages of a small vault hold scores below zero.
-    limits = json.dumps({"schema_version": 1, "budgets": {"profile_lexical_floor": -1000.0, "profiles_max_chars": room}})
+    limits = json.dumps({"schema_version": 1, "budgets": {"profile_lexical_floor": 1.0, "profiles_max_chars": room}})
+    # A word that most profiles hold scores below zero, so the profiles of other domains make the words of the turn rare.
+    line = "\n## Rules\n\n- [rule] The tide turns. ^turns\n"
+    others = {
+        f"{NOTES}/{domain}.md": _page(domain.title(), line, type="profile", status="active", topics=[domain])
+        for domain in ("travel", "finance", "legal", "equipment", "software", "photography")
+    }
     settings = activation_conventions.override_path(tmp_path).name
-    vaults = _twins(tmp_path, "readonly: []\n", closed, {**_open(), f"{KB}/_Schema/{settings}": limits})
+    vaults = _twins(tmp_path, "readonly: []\n", closed, {**_open(), **others, f"{KB}/_Schema/{settings}": limits})
     activation_conventions.clear_cache()
     for vault in vaults:
         _refresh(vault)
