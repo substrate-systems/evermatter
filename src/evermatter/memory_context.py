@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import (
@@ -121,6 +121,15 @@ def assemble_context(
     # Imported here: the readings reader loads the media stack, which a bare import must not.
     from . import media_readings
 
+    # A restricted caller reads each reference field as a read of the page shows it: a hidden file reads as one that is gone.
+    by_view = egress.stored_values_by_view(vault_root) if pages else None
+
+    def named(page: Any, field: str) -> list[str]:
+        value = page.frontmatter.get(field)
+        if by_view is None:
+            return _link_values(value)
+        return [entry for entry in _link_values(by_view.frontmatter(field, value)) if not _no_visible_attachment(vault_root, entry)]
+
     for page in pages:
         prose = egress.text_by_view(
             vault_root, egress.prose_for_caller(vault_root, page.body, owner_path=page.rel_path))
@@ -141,10 +150,10 @@ def assemble_context(
             document["body_truncated"] = True
             truncation.append(f"body capped at {max_body_chars} characters: {page.rel_path}")
         documents.append(document)
-        sources = _link_values(page.frontmatter.get("sources"))
+        sources = named(page, "sources")
         evidence = []
         for field in ("evidence", "evidences", "evidence_paths", "evidence_file"):
-            evidence.extend(_link_values(page.frontmatter.get(field)))
+            evidence.extend(named(page, field))
         provenance.append(
             {"path": page.rel_path, "sources": sources, "evidence": _dedupe(evidence)}
         )
@@ -154,8 +163,8 @@ def assemble_context(
                 "status": page.status,
                 # Debt (K21): naming the field is sound; "a successor pointer means not current"
                 # repeats here.
-                "supersedes": _link_values(page.frontmatter.get("supersedes")),
-                "superseded_by": _link_values(page.frontmatter.get("superseded_by")),
+                "supersedes": named(page, "supersedes"),
+                "superseded_by": named(page, "superseded_by"),
             }
         )
         page_history = vault.read_log_entries(vault_root, page.rel_path)[:10]
@@ -404,6 +413,24 @@ def _bounded(text: str, limit: int) -> tuple[str, bool]:
         return text, False
     marker = "\n\n[truncated]"
     return text[: max(0, limit - len(marker))].rstrip() + marker, True
+
+
+def _no_visible_attachment(vault_root: Path, entry: str) -> bool:
+    """Whether `entry` is the path of a file other than a page, and the bound caller sees no such file.
+
+    The release gate drops the path of a hidden file and keeps that of a file that is gone, so both are left out here.
+    """
+    from .governance import egress
+    from .kbdir import managed_join
+    from .vault_store import read as store_read
+
+    path = entry.split("#", 1)[0]
+    if "/" not in path or "://" in path or PurePosixPath(path).suffix.lower() in ("", ".md"):
+        return False
+    return not any(
+        store_read.holds_file(vault_root, place) and not egress.write_target_withheld(vault_root, place)
+        for place in (path, managed_join(path))
+    )
 
 
 def _link_values(value: Any) -> list[str]:

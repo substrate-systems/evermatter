@@ -1062,9 +1062,7 @@ def test_withheld_candidates_do_not_change_status_coverage(vault: Path, selected
                                (relative, fields["binary_sha256"]))
     with request_scope(_external()):
         after = writer_lease.invoke_command(command, vault, operation="status")
-    assert after["media_inventory"] == before["media_inventory"]
-    assert after["stored_originals"] == before["stored_originals"]
-    assert len(after["stored_originals"]) == 1
+    assert after == before == {"operation": "status", "available": False, "reason": "audience_restricted"}
 
 
 @pytest.mark.parametrize("evicted", [False, True])
@@ -5488,7 +5486,9 @@ def test_a_restricted_caller_learns_no_path_of_a_restricted_note_that_stops_the_
         restricted = statuses()
 
     assert hidden in owner  # The owner is told which note to repair.
-    assert visible in restricted  # The refusal that the restricted caller may see is still there.
+    assert visible in owner  # So is the refusal beside it.
+    assert "audience_restricted" in restricted  # The status of the whole vault is the owner's.
+    assert visible not in restricted
     assert "restricted/damaged" not in restricted
 
 

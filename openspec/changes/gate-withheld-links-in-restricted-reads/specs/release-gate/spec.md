@@ -480,6 +480,12 @@ A command that takes a path from a restricted caller SHALL answer a path that a 
 - **WHEN** a restricted caller sends a path to a command that looks no page up for it
 - **THEN** the answer is the same whether a withheld file has the path or none does
 
+#### Scenario: A named original or import file that is hidden
+
+- **WHEN** a restricted caller asks for the status or the processing of an original, for the context of its page, or for the import of a chosen file, and the file is hidden from it
+- **THEN** the answer is the one for a file that is gone
+- **AND** a skipped import file that is hidden or gone shows its place in the caller's own list, and not its path
+
 ## MODIFIED Requirements
 
 ### Requirement: Link resolution for restricted readers follows their view
