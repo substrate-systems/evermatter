@@ -1197,20 +1197,28 @@ def test_only_the_merge_opens_a_spelling_beside_the_stored_one(served, writer): 
     assert error.value.code == case_check.COLLISION and revision(served) == before
 
 
-def test_a_merge_finishes_where_the_other_spelling_holds_a_split_of_its_own(served, writer):  # noqa: F811
-    """Defect: each move out of `garden/Sub/` was refused for `garden/sub/`, and each one back for the first."""
+@pytest.mark.parametrize("right, moved", [("Garden", 2), ("garden", 4)])
+def test_a_merge_finishes_where_the_other_spelling_holds_a_split_of_its_own(served, writer, right, moved):  # noqa: F811
+    """Defect: each move out of `garden/Sub/` was refused for `garden/sub/`, and each one back for the first.
+
+    The fuller spelling is the right one, so the inner split lies once in the folder that folds and once in the
+    folder that stays."""
     needs_two_spellings(served)
-    held = (f"{NOTES}/Garden/a.md", f"{NOTES}/garden/Sub/b.md", f"{NOTES}/garden/sub/c.md")
+    held = (
+        *(f"{NOTES}/Garden/{name}.md" for name in ("a", "d", "e")),
+        f"{NOTES}/garden/Sub/b.md", f"{NOTES}/garden/sub/c.md",
+        *(f"{NOTES}/garden/{name}.md" for name in ("f", "g") if right == "garden"),
+    )
     write.commit(writer, write.StoreChange(
         write.Origin.OUTSIDE_EDITOR, "split", puts=tuple(write.PagePut(rel, BODY) for rel in held),
     ))
 
     done = _merge(served, writer)
 
-    assert (done["outcome"], done["moved_count"], done["skipped"]) == ("committed", 2, [])
+    assert (done["outcome"], done["moved_count"], done["skipped"]) == ("committed", moved, [])
     [folder] = {rel.rsplit("/", 1)[0] for rel in _stored_below(served, f"{NOTES}/garden", f"{NOTES}/Garden")
-                if not rel.endswith("/a.md")}
-    assert folder.startswith(f"{NOTES}/Garden/")
+                if rel.endswith(("/b.md", "/c.md"))}
+    assert folder.startswith(f"{NOTES}/{right}/")
     assert path_variants.preview(served)["split_count"] == 0
 
 
@@ -1220,7 +1228,8 @@ def test_a_stored_picture_whose_file_is_missing_is_named_and_its_folder_stays(se
     listed no split, while the doctor still counted one."""
     needs_two_spellings(served)
     lost = f"{NOTES}/garden/lost.png"
-    held = (f"{NOTES}/Garden/a.md", f"{NOTES}/Garden/b.md", f"{NOTES}/garden/c.md")
+    # More entries than `garden/` has with its picture and card, so the pictureless folder is the right one.
+    held = (*(f"{NOTES}/Garden/{name}.md" for name in ("a", "b", "d", "e")), f"{NOTES}/garden/c.md")
     write.commit(writer, write.StoreChange(
         write.Origin.OUTSIDE_EDITOR, "split",
         puts=tuple(write.PagePut(rel, BODY) for rel in (*held, *([f"{lost}.md"] if card else []))),
