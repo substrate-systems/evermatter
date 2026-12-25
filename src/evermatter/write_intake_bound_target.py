@@ -45,6 +45,18 @@ def resolve(root: Path, custody: operation_entries.Custody, leaf: Mapping[str, A
     return runtime.read_served(root, lambda: _resolve(Path(root), custody, leaf))
 
 
+def page_key(root: Path, supplied: Any) -> tuple[str, str] | None:
+    """The key of the page that an add names, in its normal served snapshot; None where the page is withheld."""
+    from .collection_store import runtime
+
+    def read() -> tuple[str, str] | None:
+        page = _page(root, page_names.resolve_page(
+            root, supplied, prefer=page_names.prefer_editable, field="path", by_stem=True))
+        return None if page is None else (page.path, "")
+
+    return runtime.read_served(root, read) if isinstance(supplied, str) and supplied else None
+
+
 def _resolve(root: Path, custody: operation_entries.Custody, leaf: Mapping[str, Any]) -> Target | None:
     if custody.binding == "collection":
         selector = collection_refs.resolve_collection(root, leaf.get("collection"), profile=custody.profile or "", certain=True)

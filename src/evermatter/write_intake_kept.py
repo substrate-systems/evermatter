@@ -1219,6 +1219,7 @@ def _written_key(vault_root: Path, attempt: Attempt,
         commands,
         request_budget,
         write_intake,
+        write_intake_bound_target,
         write_intake_guard,
         write_intake_relation,
         write_intake_target,
@@ -1248,6 +1249,9 @@ def _written_key(vault_root: Path, attempt: Attempt,
                     vault_root, custody, leaf, dead_claim=attempt.claim_key is not None,
                 )
                 return target, guard, resolved
+            if custody.names_only_its_container:
+                # The add can land under another name of its page (`_settle_resend`).
+                return target, None, write_intake_bound_target.page_key(Path(vault_root), custody.target_values(leaf)[0])
             resolved = None
             if custody.profile is not None and custody.values is None:
                 if target is None or target[1] is None:
@@ -1619,11 +1623,11 @@ def _replaced(conn: sqlite3.Connection, vault_root: Path, index: str, same_targe
               wrote: bool) -> tuple[list[str], list[str]]:
     """The ids of the open kept rows of its target that the landed save `leaf` replaces, and of those that it saves.
 
-    A row of the same call is replaced. So is another call's row, as decision 15 says, unless its target proves
-    nothing about its content (`write_intake_carried`): then the landed save must make its change. A row that holds
-    files needs their bytes in the landed save, whatever its tool. A save that wrote nothing, because the vault held
-    its files already, replaces another call's row only by these bytes. It saves a row when it sends the row's files
-    and all its other arguments: the same save in a new upload, so that row has nothing left to send.
+    A row of the same call is replaced. So is another call's row whose target takes one such save. Any other target
+    proves nothing about the row's content, so there the landed save must make its change (`write_intake_carried`). A
+    row that holds files needs their bytes in the landed save, whatever its tool. A save that wrote nothing, because
+    the vault held its files already, replaces another call's row only by these bytes. It saves a row when it sends
+    the row's files and all its other arguments: the same save in a new upload, so that row has nothing left to send.
     """
     from . import write_intake_pins
 
@@ -1632,7 +1636,7 @@ def _replaced(conn: sqlite3.Connection, vault_root: Path, index: str, same_targe
     own_digest = "resend_digest" if "resend_digest" in present else "NULL AS resend_digest"
     replaced, saved = [], []
     for row in conn.execute(
-        f"SELECT id, command, argument_digest, {own_digest}, argument_form, surface, target_collection, file_states "
+        f"SELECT id, command, argument_digest, {own_digest}, argument_form, surface, file_states, error_code "
         f"FROM intake INDEXED BY {index} WHERE {same_target}", values,
     ).fetchall():
         if row["command"] == own_call[0] and own_call[1] in (row["argument_digest"], row["resend_digest"]):
@@ -1648,14 +1652,13 @@ def _makes_its_change(conn: sqlite3.Connection, vault_root: Path, row: sqlite3.R
                       leaf: Mapping[str, Any]) -> tuple[bool, bool]:
     """Whether a landed save of the row's target replaces the row: by the target alone, or only with the row's change.
 
-    The change decides for an add that starts its own collection, for an add whose target is only the page that it adds
-    to, such as an observation, and for a public call whose arguments fit no single route of its tool (`_translated`),
-    such as a text edit of a page or an edit of a plan item. The target alone decides for every other public call and
-    for every other call of a grouped command. Neither decides over a pinned file:
-    the row holds the only copy of its bytes, so the landed save must have stored the same bytes. The second answer is
-    whether the landed save also holds the whole change of such a row.
+    The target alone decides only between two saves whose custody says that a later one stands for the earlier one
+    (`Custody.replaces_earlier`), such as two creates of one title. Every other target takes many saves, so the change
+    decides, for a public call and a grouped one alike. Neither decides over a pinned file: the row holds the only
+    copy of its bytes, so the landed save must have stored the same bytes. These bytes are the change of a call that
+    fits one route of its tool. The second answer is whether the landed save also holds the whole change of such a row.
     """
-    from . import commands, write_intake_carried, write_intake_pins, write_intake_target
+    from . import commands, observe_memory, write_intake_carried, write_intake_pins
     from .command_surface import resolve_command
     from .public_tools import TOOLS
 
@@ -1669,24 +1672,28 @@ def _makes_its_change(conn: sqlite3.Connection, vault_root: Path, row: sqlite3.R
     tool = (json.loads(row["surface"]) if row["surface"] else {}).get("tool") if row["argument_form"] == "wire" else None
     stored = conn.execute("SELECT arguments FROM intake WHERE id = ?", (row["id"],)).fetchone()["arguments"]
     arguments = json.loads(stored) if stored is not None else {}
-    by_target = not row["target_collection"].startswith(write_intake_target.FIRST_ROW) and (
-        tool not in TOOLS or TOOLS[tool].selected_route(arguments) is not None)
+    one_route = tool not in TOOLS or TOOLS[tool].selected_route(arguments) is not None
     kept_leaf = _leaf_of(row["command"], arguments, row["argument_form"] or "leaf", tool)
     command = resolve_command(row["command"], commands.product_commands_for("mcp"))
-    kept_custody = None if kept_leaf is None or command is None else commands.save_custody(command, kept_leaf)
+    # A row without its input still has the custody of a command that makes one kind of save.
+    kept_leaf = kept_leaf or {}
+    kept_custody = None if command is None else commands.save_custody(command, kept_leaf)
     if kept_custody is None:
-        return by_target, False
-    by_target = by_target and not kept_custody.names_only_its_container
-    if by_target and not files:
-        return True, False
-    if kept_custody.names_only_its_container and tool in TOOLS:
+        return one_route and bool(files), False
+    by_target = one_route and (bool(files) or kept_custody.replaces_earlier and custody.replaces_earlier
+                               and kept_custody.target == custody.target)
+    if not files and (by_target or row["command"] != landed_command):
+        return by_target, False  # another command saves something else, also from the same arguments
+    if tool in TOOLS:
         # The landed call holds the tool's own translation, which spells the links and the reviewed decision another way.
-        kept_leaf = _translated(TOOLS[tool], arguments)[1] or kept_leaf
+        reached, translated = _translated(TOOLS[tool], arguments)
+        kept_leaf = translated if translated is not None and reached == row["command"] else kept_leaf
     if files:
         leaf = write_intake_pins.by_contents(leaf, landed, declared)
         kept_leaf = write_intake_pins.by_contents(
             kept_leaf, files, write_intake_pins.parameters(row["command"], "leaf", None))
-    whole = write_intake_carried.carries(custody, leaf, kept_custody, kept_leaf)
+    whole = write_intake_carried.carries(
+        custody, leaf, kept_custody, kept_leaf, observe_memory.refused_arguments(row["error_code"]))
     return by_target or whole, bool(files) and whole
 
 
@@ -1865,11 +1872,12 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
     lookups = [("intake_kept_target", f"target_collection = ? AND target_item = ? AND {open_target}",
                 (*found_key, *open_values))
                for found_key in (target, first_row) if found_key is not None and found_key[1] is not None]
-    if custody is not None and custody.binding == "page" and isinstance((page := (result or {}).get("path")), str):
-        # A page answers to its title, its path and an id of each of its versions, so a public edit of it, which leaves
-        # only with its own change, is found by the path too.
+    if (custody is not None and (custody.binding == "page" or custody.names_only_its_container)
+            and isinstance((page := (result or {}).get("path")), str)):
+        # A page answers to its title, its path and an id of each of its versions, so an edit of it or an add to it,
+        # which leaves only with its own change, is found by the path too.
         lookups.append(("intake_kept_attempt",
-                        "resolved_target = ? AND command = ? AND argument_form = 'wire' AND argument_digest IS NOT NULL "
+                        "resolved_target = ? AND command = ? AND argument_digest IS NOT NULL "
                         f"AND {open_target}",
                         (write_intake._json((page, "")), captured.command, *open_values)))  # noqa: SLF001
     answered = (f"target_collection = ? AND target_item = ? AND scope = ? AND later_save_at IS NULL "
