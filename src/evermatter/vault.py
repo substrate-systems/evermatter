@@ -6151,14 +6151,12 @@ class _CreatedDirectory:
 
 
 def _refused_parent(
-    error: held_fs.HeldFsError | None, changed: set[str], detail: str
+    vault_root: Path, folder: str, error: held_fs.HeldFsError | None, changed: set[str], detail: str
 ) -> PathGuardError:
-    """The guard error for a refused folder creation; a name variant keeps its own code."""
+    """The guard error for a refused creation of `folder`; a name variant keeps its own code."""
     if error is not None and error.code == "PATH_VARIANT_EXISTS":
-        return PathGuardError(
-            "PATH_VARIANT_EXISTS",
-            f"folder already exists as '{error.existing_leaf}'; use that spelling",
-        )
+        twin = str(PurePosixPath(folder).with_name(error.existing_leaf))
+        return PathGuardError("PATH_VARIANT_EXISTS", barred_folder_reason(vault_root, folder, twin))
     code = "PATH_GUARD_CHANGED" if error is not None and error.code in changed else "PATH_GUARD_UNSAFE"
     return PathGuardError(code, detail)
 
@@ -6214,7 +6212,7 @@ def _create_missing_guard_parents(
             )
             if not created.ok:
                 raise _refused_parent(
-                    created.error,
+                    vault_root, relative, created.error,
                     {"DESTINATION_EXISTS", "MISSING"},
                     "guard ancestor creation was refused",
                 )
@@ -6493,6 +6491,19 @@ def folder_split_warnings(vault_root: Path, directory: Path) -> list[str]:
     return warnings
 
 
+def barred_folder_reason(vault_root: Path, folder: str, twin: str) -> str:
+    """Why `folder` cannot be made while `twin`, another spelling of it, stands there.
+
+    A caller limited to some folders may not see `twin`, and nobody hears of one that `_access.yaml` excludes.
+    """
+    from . import access
+    from .governance import egress
+
+    if egress.caller_restricted(vault_root) or not access.is_indexable(vault_root, twin):
+        return "the vault cannot make this folder on disk; ask the vault owner to look at its folder names"
+    return f"folder already exists as '{twin}'; use that spelling"
+
+
 def _create_parent_dirs_held(
     vault_root: Path,
     parent: Path,
@@ -6537,7 +6548,7 @@ def _create_parent_dirs_held(
             )
             if not created.ok:
                 raise _refused_parent(
-                    created.error, {"DESTINATION_EXISTS"}, "batch directory creation was refused"
+                    root, relative, created.error, {"DESTINATION_EXISTS"}, "batch directory creation was refused"
                 )
             with created.require() as directory:
                 created_dirs.append(
@@ -8292,12 +8303,16 @@ def respell_new_path(
 
     Where the store holds a folder, a spelling that only the disk shows does not count. It counts for a folder that
     holds files a person put there (`holds_outside_files`, the advice for an outside edit).
+
+    A sibling that the caller may not see does not count either (`_siblings_seen`): the write would land in a place
+    that is closed to the caller, and the answer would name it.
     """
     parts = [part for part in str(rel).replace("\\", "/").split("/") if part]
     stored = _respell_in_store(Path(vault_root), parts, replacing, leaf_is_folder, holds_outside_files)
     if stored is not None:
         return stored
     root = Path(vault_root)
+    seen = _siblings_seen(root, None)
     current = root
     spelled: list[str] = []
     for index, part in enumerate(parts):
@@ -8312,15 +8327,15 @@ def respell_new_path(
             # A leaf that is a file keeps its spelling, so its folder needs no listing.
             if rest or not _existing_file(current / part):
                 part = _split_spelling(
-                    root, _listed(current), part, "/".join(spelled), replacing,
+                    root, seen(_listed(current), part, "/".join(spelled)), part, "/".join(spelled), replacing,
                     exists=lambda name, base=current, rest=rest: _existing_file(base.joinpath(name, *rest)),
                     entries=lambda name, base=current: _disk_entries(base / name),
                 )
             spelled.append(part)
             current = current / part
             continue
-        names = _listed(current)
         prefix = "/".join(spelled)
+        names = seen(_listed(current), part, prefix)
         variant = _sibling_spelling(names, part, prefix, replacing)
         if variant is None and (index + 1 < len(parts) or leaf_is_folder):
             variant = _steered_folder(
@@ -8523,6 +8538,7 @@ def _respell_in_store(
         return None
     spelled: list[str] = []
     with read.snapshot(vault_root) as view:
+        seen = _siblings_seen(vault_root, view)
 
         def names_in(prefix: str, part: str, rest: list[str]) -> set[str]:
             folder = (bool(rest) or leaf_is_folder) and not (
@@ -8544,7 +8560,7 @@ def _respell_in_store(
         for index, part in enumerate(parts):
             prefix = "/".join(spelled)
             rest = parts[index + 1 :]
-            names = names_in(prefix, part, rest)
+            names = seen(names_in(prefix, part, rest), part, prefix)
             if part in names:
                 part = _split_spelling(
                     vault_root, names, part, prefix, replacing,
@@ -8570,6 +8586,38 @@ def _respell_in_store(
                 break
             spelled.append(variant)
     return "/".join(spelled)
+
+
+def _siblings_seen(vault_root: Path, view: Any) -> Callable[[Iterable[str], str, str], Collection[str]]:
+    """What leaves out of the names in a folder those that are other spellings of a name and hidden from this caller.
+
+    The name as the caller wrote it stays, because the write itself decides what that path answers. Only the other
+    spellings are judged, a folder by the rules on its path and a file as a write to it is.
+    """
+    from . import access
+    from .governance import egress
+
+    indexable = access.indexable_filter(vault_root)[1]
+    restricted = egress.caller_restricted(vault_root)
+    if indexable is None and not restricted:
+        return lambda names, _part, _prefix: names if isinstance(names, Collection) else list(names)
+    concealed = egress.browse_path_concealment(vault_root, undecided=True)
+
+    def hidden(rel: str) -> bool:
+        if indexable is not None and not indexable(rel):
+            return True
+        if not restricted:
+            return False
+        if folder_entries(vault_root, view, rel) is not None:
+            return concealed(rel, True)
+        return egress.write_target_withheld(vault_root, rel)
+
+    def seen(names: Iterable[str], part: str, prefix: str) -> Collection[str]:
+        listed = set(names)
+        spellings = {*held_fs.name_variants(listed, part), *folder_variants(listed, part)} - {part}
+        return listed - {name for name in spellings if hidden(f"{prefix}/{name}" if prefix else name)}
+
+    return seen
 
 
 def stored_names(view: Any, prefix: str) -> set[str]:
