@@ -1896,7 +1896,7 @@ def case_refusal(vault_root: Path, rel: str, vacated: str | None = None) -> OpEr
         return None
     if twin.endswith("/"):
         rel = "/".join(rel.split("/")[: len(twin.rstrip("/").split("/"))]) + "/"
-    return case_check.refusal(rel, twin)
+    return case_check.refusal(rel, twin, vault_root)
 
 
 def serves_many(vault_root: Path, rels: Iterable[str]) -> dict[str, bool]:

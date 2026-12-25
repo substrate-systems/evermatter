@@ -1158,7 +1158,7 @@ def commit(
         )
         if newly_occupied is not None:
             # An outside edit imports at the person's path, so only a governed commit is refused.
-            case_check.verify(tx, newly_occupied)
+            case_check.verify(tx, newly_occupied, writer.root)
         relationship_paths: list[str] = []
         if change.relationship_change is not None:
             affected = relationships.apply(
