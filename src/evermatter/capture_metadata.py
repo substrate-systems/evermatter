@@ -202,8 +202,11 @@ def available(media_type: str, original: Path | str) -> bool:
     metadata, which suits an extraction that goes on. A backfill asks first, so that it never reads
     a missing decoder as a library of photos that state nothing. A camera raw needs `rawpy` as well.
     """
+    from . import image_codecs
     from .media_types import RAW_EXTS
 
+    if media_type == "image" and image_codecs.withheld_decoder(Path(original).suffix) is not None:
+        return False
     needed = ["av"] if media_type == "video" else ["PIL"]
     if media_type == "image" and Path(original).suffix.lower() in RAW_EXTS:
         needed.append("rawpy")

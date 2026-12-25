@@ -9,6 +9,7 @@ diff or a case ordering to fix, not noise.
 
 from __future__ import annotations
 
+import datetime as dt
 from typing import Any
 
 Path = tuple[str, ...]
@@ -28,11 +29,16 @@ def _journal_rows(field: str, reason: str) -> dict[Path, str]:
     return {_at("intents", sink, COLLAPSED, *field.split(".")): reason for sink in _JOURNALS}
 
 
+# The coverage of a connected collection, whose two clock fields count only while they follow from its `last_success`.
+_COVERAGE = _at("reply", "coverage")
+
 # A reply is compared under "reply", the recorded write intents under "intents".
 VOLATILE: dict[Path, str] = {
     _at("reply", "served_context_id"): "minted fresh for every recall turn; the recall receipt stores it",
     _at("reply", "disk_warning"): "states the host's free disk space at the moment of the call",
     _at("reply", "records", "entries", COLLAPSED, "read_at"): "the wall-clock second the collection was read",
+    (*_COVERAGE, "computed_at"): "the wall-clock second in which the coverage was computed",
+    (*_COVERAGE, "last_success_age_seconds"): "the seconds from `last_success`, which is compared, to `computed_at`",
     # Served-context rows (recall): one row per served turn, keyed and stamped by the writer.
     _at("intents", "state:.served-context.sqlite", COLLAPSED, "insert", "id"): "the served-context id, minted per turn",
     _at("intents", "state:.served-context.sqlite", COLLAPSED, "insert", "timestamp"): "the write's wall-clock stamp",
@@ -82,9 +88,30 @@ def _declared(path: Path) -> bool:
     return path in VOLATILE
 
 
+def _instant(stamp: Any) -> dt.datetime | None:
+    """The UTC second that a coverage stamp names, or None for any other value."""
+    try:
+        return dt.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError):
+        return None
+
+
+def _age_follows(coverage: dict[str, Any]) -> bool:
+    """Whether the age in a coverage is the time from its last success to the second that it was computed in. Without
+    a last success only an unknown age follows."""
+    computed, succeeded = _instant(coverage.get("computed_at")), _instant(coverage.get("last_success"))
+    age = coverage.get("last_success_age_seconds")
+    if computed is None or succeeded is None:
+        return computed is not None and age == "unknown"
+    return type(age) is int and age == (computed - succeeded).total_seconds()
+
+
 def _strip(value: Any, path: Path) -> Any:
     if isinstance(value, dict):
-        stripped = {key: _strip(item, (*path, key)) for key, item in value.items() if not _declared((*path, key))}
+        # A clock field that is wrong, missing or of another type stays in, so that it is a difference.
+        whole = path == _COVERAGE and not _age_follows(value)
+        stripped = {key: _strip(item, (*path, key)) for key, item in value.items()
+                    if whole or not _declared((*path, key))}
         read_at, summary = value.get("read_at"), value.get("summary")
         if isinstance(read_at, str) and isinstance(summary, str) and _minute(read_at) in summary:
             # A records entry's summary says "read at HH:MM UTC": the sibling `read_at` names that minute.

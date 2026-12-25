@@ -557,7 +557,8 @@ async def settled(root: Path, paths, files: bool = True) -> None:
     """Wait for the rows and the files of these pages, for the pass that a new category starts over every page, and for
     the names of the links."""
     for _ in range(1200):
-        if (not any(underived(root, path) for path in paths) and not (files and unprojected(root))
+        if (not any(underived(root, path) or files and not (root / path).is_file() for path in paths)
+                and not (files and unprojected(root))
                 and mode.status(root)["registry"] == rederive.CURRENT and await link_names(root)):
             return
         await asyncio.sleep(0.1)
@@ -745,7 +746,7 @@ def test_searches_over_files_links_and_collections_match_python(vault_root, engi
             for label in ("crate", "barrel", "spar", "oar"):
                 await call(client, "add_record", {"collection": SIGHTINGS, "why": "An invented sighting.",
                                                   "item": {"label": label, "page": survey["hits"][0]["ref"]}})
-            await settled(vault_root, list(pages))
+            await settled(vault_root, [*pages, SIGHTINGS])
             monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)  # the citations read what it holds
             await linked(vault_root)
             await python_search(client, {"query": "supplier"})  # brings the index of dataset values up to date
@@ -873,6 +874,33 @@ def test_no_search_is_answered_from_a_source_that_another_page_replaced(vault_ro
                 store.execute("UPDATE identities SET status = 'missing', exomem_id = NULL WHERE path = ?", (first["path"],))
             served = await asyncio.to_thread(engine_search, engine_client, vault_root, {"query": "lantern fee"})
             assert (served.reason, served.reply) == ("replaced", None)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("given", [
+    {"nope": None}, {"options": {"nope": None}}, {"temporal": None}, {"options": {"scope": None}},
+    {"file_types": ["image"], "options": {"file_types": None}},
+], ids=["a_name", "an_option", "a_setting_as_a_name", "the_scope", "one_kind_of_file_twice"])
+def test_a_null_that_python_refuses_is_not_answered_by_the_engine(vault_root, engine, given):  # noqa: F811
+    """Catches an engine that takes every null for an argument not given. The caller of a misspelled one would get an
+    answer without what it asked for, where Python names the mistake."""
+    engine_client = read_engine_client.ReadEngineClient(engine[1])
+    engine_client.reopen_store(1)
+
+    async def scenario():
+        async with serving() as client:
+            await settled(vault_root, [(await call(client, *PAGES[0]))["path"]])
+            args = {"query": "breakwater"}
+            known = {**args, "types": None, "detail": None, "options": {"rerank": None}}
+            shown = (await client.call_tool("search_memory", known, raise_on_error=False)).structured_content
+            assert [hit["title"] for hit in shown["result"]["hits"]] == ["Breakwater survey"], shown
+            control = await asyncio.to_thread(engine_search, engine_client, vault_root, known)
+            assert (control.status, control.reason) == ("served", None)
+            oracle = await client.call_tool("search_memory", args | given, raise_on_error=False)
+            assert oracle.structured_content["result"]["error"]["code"] == "INVALID_ARGUMENT", oracle
+            ours = await asyncio.to_thread(engine_search, engine_client, vault_root, args | given)
+            assert (ours.status, ours.reason, ours.reply) == ("not_served", "args_unported", None)
 
     asyncio.run(scenario())
 

@@ -54,7 +54,7 @@ On an Exomem Cloud cell, the next action SHALL NOT be an instruction to install 
 ## ADDED Requirements
 
 ### Requirement: Open and e-book document formats and HEIC images extract on every install
-Every install SHALL classify EPUB, OpenDocument text, spreadsheet and presentation (ODT, ODS and ODP) and RTF artifacts as documents through the canonical media registry, and SHALL extract their text through the same sidecar-and-job path as the existing document types. Every install SHALL decode HEIC images and process them as images. On Cloud, the image-build gate that extracts a real sample of each format SHALL be the proof that Cloud supports the format, as the `cloud-multimodal-processing` capability states. On a personal install, a format whose extraction dependency is missing SHALL keep the existing blocked state with install guidance.
+Every install SHALL classify EPUB, OpenDocument text, spreadsheet and presentation (ODT, ODS and ODP) and RTF artifacts as documents through the canonical media registry, and SHALL extract their text through the same sidecar-and-job path as the existing document types. Every install SHALL decode HEIC images and process them as images. A Cloud cell whose libheif is older than 1.23.7 SHALL NOT open a HEIC or HEIF file; it SHALL keep the file downloadable and leave its extraction waiting. On Cloud, the image-build gate that extracts a real sample of each format SHALL be the proof that Cloud supports the format, as the `cloud-multimodal-processing` capability states. On a personal install, a format whose extraction dependency is missing SHALL keep the existing blocked state with install guidance.
 
 #### Scenario: An EPUB is searchable
 - **WHEN** an EPUB book is added to the governed Knowledge Base

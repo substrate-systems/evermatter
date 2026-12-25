@@ -93,9 +93,9 @@ def _faces(found: face_models.FaceModels, picture: Any, frame_ts: float | None) 
 
 def image_faces(found: face_models.FaceModels, path: Path) -> list[PageFace]:
     """The faces of an image, with boxes in the upright picture that `read_media` shows."""
-    from PIL import ImageOps
-
     with image_codecs.open_image(path) as opened:
+        from PIL import ImageOps  # after the open, which names a missing decoder
+
         picture = ImageOps.exif_transpose(opened).convert("RGB")
     return _faces(found, picture, None)
 
