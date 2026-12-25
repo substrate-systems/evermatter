@@ -59,3 +59,17 @@ The answer to a completed upload that saved a picture as a page SHALL hold a nex
 
 - **WHEN** an agent sends a pasted picture after several other calls
 - **THEN** the answer asks for the meaning and gives the link to put into it
+
+### Requirement: Claude Code gets the finished send command
+
+When a save waits for a file at an absolute path that exists, the tool-result hook of Claude Code SHALL set up the skill's upload block and add the finished command to the reply. The command SHALL be the one in the skill's reference, with the reply's values. The hook SHALL send nothing itself. It SHALL add nothing when the reference is absent, or when the address or the ticket holds a character that the reference does not allow.
+
+#### Scenario: The block is not set up yet
+
+- **WHEN** an agent saves a picture by its path on a computer that never sent a file
+- **THEN** the reply holds one command, and running it sends the picture
+
+#### Scenario: A ticket with a quote
+
+- **WHEN** the reply's ticket holds a quote
+- **THEN** the hook adds no command

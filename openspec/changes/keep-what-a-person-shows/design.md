@@ -13,6 +13,7 @@ Claude Code and Codex mark a pasted picture in the prompt text as `[Image #N]`. 
 5. **The assistant judges strangers and jokes.** The rule names the classes. No word list decides them.
 6. **`light` stays silent.** It captures only on request.
 7. **The answer to the upload asks for the meaning.** A send takes several calls. An assistant that has read the prompt's text can end the task when the file is kept, so the server repeats the second duty at that point, with the finished link. The server knows the kind of file from the page's name.
+8. **The hook prepares the send.** Without it, an assistant loads the skill, reads a reference and sets up a script before it can send one file, and it often ends its turn first. The tool-result hook runs on the same computer, holds the same reference and sees both the path and the ticket. The assistant still runs the command, so the client's own shell policy decides. A hook that sent the file itself would go around that policy.
 
 A picture that is named by its path, or that another client sends without the mark, gets no conditional text. The rule still covers it.
 

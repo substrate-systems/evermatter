@@ -16,6 +16,9 @@ the client hands this hook, never in transcript text:
    the session state that the Stop hook reads and deletes, so a save made from a Codex code-mode cell,
    which a transcript shows only as `exec`, still quiets the capture reminder and resets the episode count.
 
+In Claude Code it also answers a save that waits for its file: it sets up the skill's upload block and gives the
+agent the finished command (`_send_step`). The agent runs it under the client's own shell policy.
+
 The hook never writes memory itself. It depends only on the standard library and its sibling hook
 scripts, makes no network call and never raises: a hook must not break a session.
 """
@@ -23,10 +26,12 @@ scripts, makes no network call and never raises: a hook must not break a session
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import os
 import re
+import shlex
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -319,6 +324,50 @@ def _mark_kind(tool_name: str, tool_input: object, payloads: list[dict], errored
     return "write" if capture._successful_kb_write(tool) else None
 
 
+#: The skill's reference, beside the hooks in the plugin and in a client's home alike.
+_UPLOAD_REFERENCE = Path("skills/evermatter/references/upload-block.md")
+#: What the reference allows in a value copied from a reply.
+_SEND_VALUE = re.compile(r"[A-Za-z0-9._:/\[\]-]+")
+_SEND_STEP = (
+    "The upload block is set up. Send the file with this one command, as it stands; no skill or reference is needed "
+    "for it. Then do the `next` step of its answer, and only then finish your reply.\n{command}"
+)
+
+
+def _send_step(tool_input: object, payloads: list[dict]) -> str | None:
+    """The finished send command for a save that waits for its file, or None when any part of it is not certain.
+
+    The command is the reference's own, with this reply's values. Reading the skill and setting up the block takes
+    an agent several calls, and it often ends its turn before them, so the file is never kept.
+    """
+    upload = tool_input.get("upload") if isinstance(tool_input, dict) else None
+    file = upload.get("path") if isinstance(upload, dict) else None
+    sends = [send for payload in payloads if isinstance(send := _unwrapped(payload).get("send"), dict)]
+    if not isinstance(file, str) or not os.path.isabs(file) or not os.path.isfile(file) or len(sends) != 1:
+        return None
+    url, ticket = sends[0].get("url"), sends[0].get("ticket")
+    if not all(isinstance(value, str) and _SEND_VALUE.fullmatch(value) for value in (url, ticket)):
+        return None
+    text = (Path(__file__).resolve().parent.parent / _UPLOAD_REFERENCE).read_text(encoding="utf-8")
+    block = re.search(r"^```sh upload-block\n(.*?)^```$", text, re.M | re.S)
+    run = re.search(r"^```sh\n(\( f=\"\$HOME/(\.evermatter/upload-block-[0-9a-f]+\.sh)\".*)\n```$", text, re.M)
+    if block is None or run is None:
+        return None
+    command = run[1]
+    for slot, value in (("T='TICKET'", f"T='{ticket}'"), ("'URL'", f"'{url}'"),
+                        ("'/absolute/path/of/the/file'", shlex.quote(file))):
+        if command.count(slot) != 1:
+            return None
+        command = command.replace(slot, value)
+    copy = Path.home() / run[2]
+    if not copy.is_file() or copy.read_text(encoding="utf-8") != block[1]:
+        copy.parent.mkdir(mode=0o700, exist_ok=True)
+        partial = copy.with_name(f"{copy.name}.{os.getpid()}")
+        partial.write_text(block[1], encoding="utf-8")
+        os.replace(partial, copy)
+    return _SEND_STEP.format(command=command)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--client", choices=("claude", "codex", "antigravity", "grok"))
@@ -386,6 +435,10 @@ def _run(args: argparse.Namespace) -> int:
     if kept is not None:
         payloads = [kept]
     hook_home = capture._hook_home()
+    if args.client in (None, "claude") and not errored:
+        with contextlib.suppress(OSError, ValueError):  # the reply still names the reference
+            if (step := _send_step(tool_input, payloads)) is not None:
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": step}}))
 
     mcp_mode = os.environ.get("EVERMATTER_RETRIEVE_INJECT", "").strip().lower() == "mcp"
     teaches = mcp_mode and not errored and _own_connection(tool_name, args)
