@@ -29,11 +29,9 @@ def withheld_decoder(suffix: str) -> str | None:
         return None
     try:
         import pi_heif
-    except ImportError:
-        return None  # `open_image` names the missing codec
-    try:
+
         version = tuple(int(part) for part in pi_heif.libheif_version().split("."))
-    except ValueError:
+    except (ImportError, ValueError):
         version = ()
     if version >= _CLOUD_MIN_LIBHEIF:
         return None
@@ -47,15 +45,15 @@ def open_image(path: Path | BinaryIO, *, suffix: str | None = None, max_pixels: 
     `max_pixels` refuses a camera raw larger than that before it is demosaiced; without it,
     Pillow's own decompression-bomb limit applies, as it does to every other format.
     """
+    extension = (suffix if suffix is not None else Path(path).suffix).lower()
+    if (withheld := withheld_decoder(extension)) is not None:
+        raise ImportError(withheld)
     try:
         from PIL import Image
     except ImportError as error:
         raise ImportError("Image decoding requires Pillow; install evermatter[image-codecs]") from error
     from .media_types import RAW_EXTS
 
-    extension = (suffix if suffix is not None else Path(path).suffix).lower()
-    if (withheld := withheld_decoder(extension)) is not None:
-        raise ImportError(withheld)
     # LibRaw chooses its parser from the bytes, and also decodes headerless sensor dumps by their
     # length, so only a DNG, which a TIFF directory declares, may reach it. A phone or photo export
     # often saves its JPEG rendering under a raw extension: those bytes take the decoders below.
