@@ -3226,8 +3226,21 @@ def seal_proposal(
             derived_by=prepared.derived_by,
             summary=prepared.summary,
         )
+    from .governance import egress
+
+    if "plan" in created and egress.caller_restricted(root):
+        created = {**created, "plan": {**created["plan"], "binding_manifest": [
+            _without_neighbours(item) for item in created["plan"]["binding_manifest"]]}}
     warnings = _plan_warnings(prepared.binding_manifest)
     return {**created, "warnings": warnings} if warnings else created
+
+
+def _without_neighbours(item: Mapping[str, Any]) -> Mapping[str, Any]:
+    """A binding as a restricted caller reads it. Each sealed rename lists endings of the names of files beside it,
+    which nothing judged for that caller."""
+    if not isinstance(prepared := item.get("prepared"), Mapping) or "renames" not in prepared:
+        return item
+    return {**item, "prepared": {key: value for key, value in prepared.items() if key != "renames"}}
 
 
 def _plan_warnings(binding_manifest: Iterable[Mapping[str, Any]]) -> list[str]:
@@ -3489,11 +3502,53 @@ def _bound_hash(vault_root: Path, path: str, keep: Callable[[str], bool] | None)
     return actual
 
 
+def _shown_steps(
+    root: Path, plan: Mapping[str, Any], ran: Callable[[], set[str]]
+) -> tuple[list[Any], list[Any]]:
+    """A plan's steps and bindings as this caller may read them. `ran` gives the ids of the steps that have run.
+
+    A step holds text of what it changes: the words to replace, the text before it, the lines to restore. A restricted
+    caller gets a step whole only when it has yet to run, changes no row, and binds only pages that the caller may read
+    and that still hold the text it was sealed on. Of any other step, only the id and the kind show, alike for a page
+    that is withheld and one that is gone. A row's fields and classes have rules of their own, and a step that has run
+    keeps text that its page may have lost on purpose, so neither shows.
+    """
+    from .governance import egress
+
+    steps, bindings = list(plan["steps"]), list(plan["binding_manifest"])
+    readable = egress.whole_page_test(root)
+    if readable is None:
+        return steps, bindings
+    marker, committed = egress.UNAVAILABLE_REFERENCE, ran()
+    kinds = {step["step_id"]: index for index, step in enumerate(steps)}
+    for index, item in enumerate(bindings):
+        if item["step_id"] not in committed and _reads_binding(root, item, readable):
+            bindings[index] = _without_neighbours(item)
+            continue
+        named = {"step_id": item["step_id"], "kind": item["kind"]}
+        steps[kinds[item["step_id"]]] = {**named, "args": marker}
+        bindings[index] = {**named, "ordinal": item["ordinal"], "path": marker}
+    return steps, bindings
+
+
+def _reads_binding(root: Path, item: Mapping[str, Any], readable: Callable[[str], bool]) -> bool:
+    """Whether the caller may read every page that a step has yet to change, and each still holds the text that the
+    step was sealed on. A place that the step fills is empty until then."""
+    if item["kind"] in COLLECTION_STEP_KINDS:
+        return False
+    rows = (*(item.get("effect_before") or ()), *(item.get("effect_after") or ()))
+    sealed = {str(row["path"]): None for row in rows} | {str(item["path"]): item.get("before_hash")}
+    sealed |= {str(row["path"]): row["content_hash"] for row in item.get("effect_before") or () if row.get("content_hash")}
+    return all(readable(path) and _bound_hash(root, path, None) == content for path, content in sealed.items())
+
+
 def preview(
     vault_root: Path, *, run_id: str, keep: Callable[[str], bool] | None = None
 ) -> dict[str, Any]:
     """A sealed plan's current health. `keep` (the episode `resume` passes the
     caller's release filter) reads a withheld bound page as a missing one."""
+    from .governance import egress
+
     root = Path(vault_root)
     store = CurationStore(root)
     plan = store.load_plan(run_id)
@@ -3523,26 +3578,31 @@ def preview(
             "blockers": blockers[:SUMMARY_SAMPLE],
             "blocker_count": len(blockers),
         }
+    title, candidate = plan["title"], plan.get("entity_candidate")
+    steps, bindings = _shown_steps(root, plan, lambda: _committed_step_ids(store.reconstruct(run_id)))
+    if steps != plan["steps"]:
+        # What stands beside a step can name its page in plain words: the title, the entity that the plan is about and
+        # the reason of a blocker. While a step is hidden, only the codes of the blockers show.
+        title, candidate = egress.UNAVAILABLE_REFERENCE, None
+        blockers = [{"code": blocker["code"]} for blocker in blockers]
     return {
         "action": "preview",
         "mutated": False,
         "run_id": run_id,
         "plan_id": identity,
         "plan_fingerprint": fingerprint,
-        "title": plan["title"],
-        "actions": plan["steps"],
-        "binding_manifest": plan["binding_manifest"],
+        "title": title,
+        "actions": steps,
+        "binding_manifest": bindings,
         "binding_health": "stale" if blockers else "current",
         "blockers": blockers,
-        **({"warnings": warnings} if (warnings := _plan_warnings(plan["binding_manifest"])) else {}),
+        **({"warnings": warnings} if (warnings := _plan_warnings(bindings)) else {}),
         "compensation_classes": [
             compensation_kind(step["kind"], binding)
             for step, binding in zip(plan["steps"], plan["binding_manifest"], strict=True)
         ],
         **(
-            {"entity_candidate": plan["entity_candidate"]}
-            if isinstance(plan.get("entity_candidate"), Mapping)
-            else {}
+            {"entity_candidate": candidate} if isinstance(candidate, Mapping) else {}
         ),
     }
 
@@ -5208,6 +5268,30 @@ def _episode_invocation(vault_root: Path, plan: Mapping, binding: Mapping, run: 
             _ACTIVE_EPISODE_INVOCATION.reset(token)
 
 
+def names_refused(root: Path, steps: Sequence[Mapping[str, Any]], *, episode: bool = False) -> bool:
+    """Whether steps name a page after a title that this caller does not read in full.
+
+    An ``episode`` belongs to one audience, so its steps are a direct write in the caller's own words. The
+    owner's audience is no exception from the question: it has clients with a full view and restricted
+    ones, and one can go on with the episode of another.
+    """
+    from . import relocate
+    from .governance.principal import OWNER_AUDIENCE, effective_principal
+
+    if episode and effective_principal().audience_id != OWNER_AUDIENCE:
+        return False
+    return relocate.names_a_hidden_title(root, steps)
+
+
+def _require_readable_names(root: Path, steps: Sequence[Mapping[str, Any]]) -> None:
+    """Refuse such steps. An episode asks before it marks its attempt too, so a refusal here leaves none open."""
+    from . import relocate
+    from .governance import egress
+
+    if names_refused(root, steps, episode=_ACTIVE_EPISODE_INVOCATION.get() is not None):
+        raise _error(relocate.NO_DESTINATION, egress.TITLE_NOT_READABLE)
+
+
 def _join_episode_invocation(vault_root: Path, plan: Mapping, binding: Mapping, run: str, operation: str) -> dict | None:
     metadata = binding.get("prepared", {}).get("episode")
     if metadata is None:
@@ -5656,6 +5740,9 @@ def _execute_step(
             retryable=False,
         )
         raise _error(blocker["code"], blocker["reason"])
+    if not compensation:  # An inverse step takes a name that the page had, or a fixed one.
+        # Asked again for each step: another caller may have approved the plan. No receipt, so that caller can go on.
+        _require_readable_names(root, [step])
     execution_binding, prepared_effect, runtime_args = _runtime_execution_binding(
         vault_root, step, binding
     )
@@ -6155,6 +6242,7 @@ def apply(
             blockers = _blockers_for_uncommitted(root, plan, set())
             if blockers:
                 raise _error(blockers[0]["code"], blockers[0]["reason"])
+            _require_readable_names(root, plan["steps"])
             store.create_approval(
                 run_id,
                 plan_id=plan_id,
@@ -7473,7 +7561,9 @@ def _propose_compensation(root: Path, *, run_id: str) -> dict[str, Any]:
     if derived_by is not None:
         # The undo of a derived run is as large as the run: the person approves its summary.
         return {**run, "summary": derived_summary(sealed)}
-    return {**run, "plan": sealed}
+    # An undo puts back the text that the steps which ran took out, so its own steps count as steps that ran.
+    steps, bindings = _shown_steps(root, sealed, lambda: {step["step_id"] for step in sealed["steps"]})
+    return {**run, "plan": {**sealed, "steps": steps, "binding_manifest": bindings}}
 
 
 def apply_compensation(

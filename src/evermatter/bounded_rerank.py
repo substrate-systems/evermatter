@@ -111,7 +111,7 @@ def _load() -> None:
         log.info("background reranker load deferred: model compute is busy")
         return
     except Exception as error:  # noqa: BLE001 - a failed load is recorded and reported, never raised
-        log.warning("background reranker load failed: %s", type(error).__name__)
+        log.warning("background reranker load failed: %s: %s", type(error).__name__, error)
         with _LOAD_LOCK:
             _failure = (time.monotonic(), _failure_reason(error), type(error).__name__)
         return

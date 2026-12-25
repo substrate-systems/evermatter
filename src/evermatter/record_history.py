@@ -203,6 +203,8 @@ def project_revision(root, policy, principal, revision):
     from .governance.principal import OWNER_AUDIENCE
 
     prior = revision.get("prior")
+    if isinstance(prior, dict) and (by_view := egress.stored_values_by_view(root, policy=policy, rows=True)) is not None:
+        prior["values"] = by_view([prior.get("values")])[0]
     if (egress.projects_origin(root, policy, principal) and isinstance(prior, dict)
             and isinstance(prior.get("body"), str)):
         prior["body"] = origin_bindings.project_origin_text(root, prior["body"])

@@ -1,6 +1,6 @@
 # Evermatter
 
-For an Evermatter account: connects Antigravity to Evermatter and adds automatic recall. At the `maximal` involvement level, a hook also asks for saves. It needs Antigravity CLI 1.5.22 or App 2.38 or newer.
+For an Evermatter account: connects Antigravity to Evermatter and adds automatic recall and reminders to save. It needs Antigravity CLI 1.5.22 or App 2.38 or newer.
 
 Evermatter is living memory and knowledge for your AI assistants, not a dump of chat history. It preserves decisions, sources, evidence, relationships, plans, and useful conclusions as organised knowledge you can revisit, correct, and build on.
 
@@ -12,8 +12,8 @@ Pick up projects in another conversation or across supported AI assistants conne
 
 1. Remove any older Evermatter entry from your MCP server settings, so Antigravity holds one connection.
 2. Delete the rule file `~/.gemini/config/rules/evermatter.md`, if you made it, so the Evermatter rule does not load twice.
-3. Download `evermatter-antigravity.zip` from the release `v0.260.0` at https://github.com/substrate-systems/evermatter/releases and unpack it into an empty folder named `evermatter`.
-4. In the CLI, run `agy plugin install <folder>` with the path of that folder. In the App, copy the folder into `~/.gemini/config/plugins/`.
+3. In the CLI, run `agy plugin install https://github.com/substrate-systems/evermatter/tree/v0.261.0/plugins/cloud/generated/antigravity`. This needs `git`.
+4. Without `git`, or for the App, download `evermatter-antigravity.zip` from the release `v0.261.0` at https://github.com/substrate-systems/evermatter/releases and unpack it into an empty folder named `evermatter`. Then run `agy plugin install <folder>`, or copy the folder into `~/.gemini/config/plugins/` for the App.
 5. Run `agy plugin list` and check that `evermatter` is enabled.
 6. Open the MCP server list, select `evermatter` and choose Authenticate. Check the account shown on the sign-in page before approving access.
 
@@ -64,7 +64,7 @@ Skills and the remote MCP connector carry the portable operating contract. An al
 
 ## Release notes
 
-Brings Evermatter's memory and knowledge skills and tools to the Antigravity CLI and App, with an always-on rule for automatic recall. At the `maximal` involvement level a hook also asks for an episode record after a few turns without one. Below `maximal` the hooks ask for nothing, and saving rests on the rule, the skill and the server's instructions. Connect an existing Evermatter account through OAuth. Needs CLI 1.5.22 or App 2.38.
+Brings Evermatter's memory and knowledge skills and tools to the Antigravity CLI and App, with an always-on rule for automatic recall. Hooks add your saved involvement level, remind the assistant to save after work that landed, and from `balanced` on name files that a subagent wrote and nobody kept. At `maximal` they also ask for an episode record after a few turns without one. The hooks were tested in the CLI and not yet in the App. Connect an existing Evermatter account through OAuth. Needs CLI 1.5.22 or App 2.38.
 
 Publisher: Substrate Systems OÜ.
 
@@ -72,16 +72,20 @@ Publisher: Substrate Systems OÜ.
 
 ## Antigravity rule and hooks
 
-Antigravity CLI 1.5.22 or App 2.38 sends the root conversation key that the hooks need. On an older client the hooks do nothing. For an older client, create `~/.gemini/config/rules/evermatter.md` with `trigger: always_on` in its front matter, put the text of `rules/AGENTS.md` from this archive under it, and do not install the plugin, so the rule loads once.
+The hooks were tested on Antigravity CLI 1.6.3. They have not been tested in the App. Antigravity CLI 1.5.22 or App 2.38 sends the root conversation key that the hooks need. On an older client the hooks do nothing. For an older client, create `~/.gemini/config/rules/evermatter.md` with `trigger: always_on` in its front matter, put the text of `rules/AGENTS.md` from this archive under it, and do not install the plugin, so the rule loads once.
 
 The always-on rule, `rules/AGENTS.md`, carries the recall instruction on every turn. It tells the assistant to read your saved involvement level from `read_instructions` before its first recall or save in a conversation, and to recall and save nothing unasked until it has the level. At `off` it recalls only when you ask. Your own Antigravity rules, skills and settings come before the rule and before any Evermatter reply. A subagent may load the rule too, and disabling the plugin removes it.
 
-A tool-result hook reads each Evermatter tool result, a subagent's included, to learn your saved level and to see which saves landed. A Stop hook acts only in the root conversation, and only when a turn ends with no tool call while the agent is idle: a cancelled turn, an error, a call limit and a subagent's stop record nothing and ask for nothing. Both hooks keep bounded state in `~/.gemini/evermatter-hooks`, keyed on the root conversation. Hook logs contain metadata only. The commands call `python3` with a relative path, so use macOS, Linux or WSL. Evermatter's tools load eagerly, which puts their definitions into every request.
+A message hook runs before each call of the model. It adds text only in the root conversation, and only what is new there: the level, once it is known and when it changes, and a reminder that waited for your next message. A tool-result hook reads each Evermatter tool result, a subagent's included, to learn your saved level and to see which saves landed. A Stop hook acts only when a turn of the root conversation ends with no tool call: a cancelled turn, an error, a call limit and a subagent's stop record nothing and ask for nothing. It reads what Antigravity's own log of the conversation gained, and from `balanced` on it also names files that a subagent wrote and nothing proves kept. A command in the background does not silence it. The hooks keep bounded state in `~/.gemini/evermatter-hooks`, in a folder for each connection, keyed on the root conversation. Hook logs contain metadata only. The commands call `python3` with a relative path, so use macOS, Linux or WSL. Evermatter's tools load eagerly, which puts their definitions into every request.
 
-The hooks learn the involvement level of your Evermatter account when the assistant reads your instructions or changes the level, and keep it for a day. Below `maximal`, and while they hold no level, the hooks ask for nothing: they cannot see a commit, a push or a file handed over, so saving rests on the rule, the Evermatter skill and the server's instructions. At `maximal` the capture hook counts the turns that you typed. After a few of them without an episode record it asks the assistant to save one. Each ask that you leave without a record doubles the turns needed before the next ask, and an episode record saved through an Evermatter tool resets the count. That ask is the only one on Antigravity, because its Stop hook does not get the assistant's reply. A message from the client itself, such as a task notification, does not count as a turn. A scheduled prompt can count, because Antigravity gives the hook only its text.
+The hooks learn the involvement level of your Evermatter account when the assistant reads your instructions or changes the level, and keep it for a day. Until the first such reply they hold no level and ask for no save. At `off` they add the level and nothing else. At `balanced` the capture check runs after a turn that lands work (a commit, push, merge, pull request or a file handed over). At `maximal` it runs after each substantial reply, within a short per-session cooldown, and a few typed turns are enough to ask for an episode record even when nothing landed. A message from the client itself, such as a task notification, does not count as a typed turn. A scheduled prompt can count, because Antigravity gives the hook only its text.
+
+When Antigravity shortens a long conversation, the text that the hooks added is gone. They add it again before the second model call that follows, because no hook runs before the first. The rule stays in force the whole time.
+
+In a scripted run (`agy -p`) a reminder leads to a second answer, and both are printed. Set `EVERMATTER_CAPTURE_NUDGE_DISABLE=1` for the script to turn the reminders off.
 
 ## Updating
 
-1. Run `agy plugin uninstall evermatter`.
-2. Download `evermatter-antigravity.zip` from the newest release, unpack it into an empty folder named `evermatter` and install it as in the steps above. Run `agy plugin list` to check that `evermatter` is enabled.
+1. Run the install line again with the newer release in place of `v0.261.0`. It replaces the plugin and keeps the sign-in, the settings and the hook state.
+2. Run `agy plugin list` to check that `evermatter` is enabled.
 

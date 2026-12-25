@@ -7,6 +7,9 @@ the copy of admitted rows into the sandbox, and the cache of copies under unifor
 The store is never attached to the sandbox. Every row that reaches it went through `ReadSession.admit`, every
 value through the caller's field plan, and every link through the caller's link projector, so no error,
 overflow, statistic or plan in the sandbox can depend on a row or value the caller may not read.
+
+A statement can cut, replace or join text before it answers, and the release boundary reads a cut name as no
+reference. So a restricted caller's copy holds the marker in place of each reference that no page it may see answers.
 """
 
 from __future__ import annotations
@@ -357,8 +360,10 @@ def _row_marker(name: str) -> tuple[Column, ...]:
 
 
 def _copy_rows(session, sandbox, need: Need, columns, text_columns, *, root) -> Copied:
+    from ..governance import egress
     from ..record_governance import _link_index_incomplete, _link_index_warming, _LinkProjector
 
+    gated = egress.stored_values_by_view(root, rows=True)
     relation = need.relation
     cid = relation.collection_id
     admitted = session.admit(cid)
@@ -417,15 +422,20 @@ def _copy_rows(session, sandbox, need: Need, columns, text_columns, *, root) -> 
                 raise QueryError("QUERY_UNAVAILABLE") from error
             key = typed_rows.decode_item_key(layout, raw_key) if reads_key else None
             rows.append((key, values))
+        stored = rows  # A reference resolves by its stored key.
+        if gated is not None:
+            rows = gated(rows)
         shown = [None] * len(rows)
         if projector is not None:
-            chosen = [{name: values[name] for name in projected if name in values} for _, values in rows]
+            chosen = [{name: values[name] for name in projected if name in values} for _, values in stored]
             projector.prime(chosen)
             shown = [projector(values) for values in chosen]
-        targets = {name: bound.resolve([value for _, values in rows for value in bound.declaration.values(values)])
+            if gated is not None:
+                shown = gated(shown)
+        targets = {name: bound.resolve([value for _, values in stored for value in bound.declaration.values(values)])
                    for name, (bound, _) in references.items()}
         value_rows, text_rows = [], []
-        for (item_key, values), projection in zip(rows, shown, strict=True):
+        for (item_key, values), projection, (_, own) in zip(rows, shown, stored, strict=True):
             copied.rows += 1
             if value_table is not None:
                 cells = []
@@ -438,7 +448,8 @@ def _copy_rows(session, sandbox, need: Need, columns, text_columns, *, root) -> 
                         cells.append(item_key)
                         continue
                     if kind == "ref":
-                        cells.append(_target_key(column, values, references, targets, copied))
+                        found = _target_key(column, own, references, targets, copied)
+                        cells.append(found if gated is None else gated([found])[0])
                         continue
                     if kind == "day":
                         found = days[column.name].locate(values, ordered=False) if column.field in values else None
@@ -533,14 +544,20 @@ class CopyCache:
     slot at once, so a visible change or a new declaration never serves an old copy. A policy or principal change
     alters the key, so that slot is never looked up again and leaves only by eviction. The store's directory
     bounds the files by bytes and evicts the least recently used.
+
+    With `by_view`, nothing is cached: the marked cells depend on the pages of the vault, which no basis of the
+    store covers.
     """
 
-    def __init__(self, store_path: Path) -> None:
+    def __init__(self, store_path: Path, *, by_view: bool = False) -> None:
         self.directory = Path(f"{store_path}.sql-copies")
+        self.by_view = by_view
         self._staged: list[tuple[Path, Path]] = []
 
     def slots(self, session, need: Need, columns, text_columns) -> list[_Slot] | None:
         """The slots that would hold this need's copies, or None when its copy may not be cached."""
+        if self.by_view:
+            return None
         relation = need.relation
         cid = relation.collection_id
         if not all(column.cacheable for column in columns) or not all(

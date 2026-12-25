@@ -2562,6 +2562,25 @@ def item_key_stored_bytes(manifest: CollectionManifest, key: str) -> int:
     return len(uuid.UUID(key).bytes)
 
 
+#: Why no item page is named after stored fields that the caller does not read in full. It names no item.
+HIDDEN_NAME = "ITEM_NAME_NOT_READABLE"
+HIDDEN_NAME_REASON = (
+    "you may not read every part of an item's name fields, and a file name made from them would show the rest; "
+    "a caller who reads them whole can do this"
+)
+
+
+def names_hidden_text(
+    manifest: CollectionManifest, values: Mapping[str, Any], hides_part_of: Callable[[str | None], bool]
+) -> bool:
+    """Whether the filename recipe names this row after a text that the caller does not read in full
+    (`egress.title_hider`)."""
+    recipe = manifest.item_filename
+    return recipe is not None and any(
+        isinstance(value := values.get(name), str) and hides_part_of(value) for name in recipe.fields
+    )
+
+
 def render_item_path(
     manifest: CollectionManifest,
     values: Mapping[str, Any],

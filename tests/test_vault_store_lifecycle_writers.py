@@ -1282,7 +1282,9 @@ def test_an_owner_rename_of_a_withheld_page_writes_its_new_name_into_no_page_a_r
     assert DELTA in shown
     with request_scope(EXTERNAL):
         external = {path: invoke_command(read_memory, served, path=path, include_raw=True) for path in shown}
-    assert external[DELTA]["content"] == DELTA_TEXT
+    # The page keeps the old name. No page that the audience may see answers it, so the exact text is not served.
+    assert read.owned_bytes(served, DELTA) == DELTA_TEXT.encode()
+    assert "content" not in external[DELTA] and "[unavailable]" in external[DELTA]["body"]
     assert not [path for path, answer in external.items() if "Harbour Plan" in json.dumps(answer)]
     # The owner keeps the link to the renamed page: the old name resolves through the page's lineage.
     assert store_rows(
@@ -1321,7 +1323,9 @@ def test_a_move_that_makes_a_visible_page_withheld_writes_its_new_name_into_no_p
     assert DELTA in shown
     with request_scope(EXTERNAL):
         external = {path: invoke_command(read_memory, served, path=path, include_raw=True) for path in shown}
-    assert external[DELTA]["content"] == DELTA_TEXT
+    # The page keeps the old name. No page that the audience may see answers it, so the exact text is not served.
+    assert read.owned_bytes(served, DELTA) == DELTA_TEXT.encode()
+    assert "content" not in external[DELTA] and "[unavailable]" in external[DELTA]["body"]
     assert not [path for path, answer in external.items() if "Harbour Plan" in json.dumps(answer)]
     # Delta kept the old link, which still resolves to the moved page through its lineage.
     assert store_rows(

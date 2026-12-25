@@ -7,10 +7,11 @@ import json
 import os
 import stat
 import threading
-from collections import OrderedDict
-from collections.abc import Callable, Iterable
+from collections import Counter, OrderedDict
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from .. import (
     access,
@@ -25,7 +26,7 @@ from ..cli_ops import target_unavailable
 from ..kbdir import managed_join, managed_split
 from . import companions, membership, policy
 from .decisions import Decision, decide
-from .principal import OWNER_AUDIENCE, ClientBinding, RequestPrincipal
+from .principal import OWNER_AUDIENCE, ClientBinding, RequestPrincipal, effective_principal
 
 CONFIG_ENV = "EVERMATTER_CONNECTOR_BOUNDARY_CONFIG"
 COMPATIBILITY_ID = state_migration.CONNECTOR_BOUNDARY_COMPATIBILITY_ID
@@ -603,8 +604,12 @@ def _membership_sets(root: Path, path: str, compiled: policy.Policy,
                      proposed_companion: companions.BoundCompanion | None = None,
                      artifact_copy: reserved_paths.GenericFileCopy | None = None,
                      authored: bool = False) -> tuple[frozenset[str], ...]:
-    """The scope set of each subject that `path` names; raises when membership cannot be decided."""
+    """The scope set of each subject that `path` names for `who`; raises when membership cannot be decided.
+
+    A parent that `_access.yaml` withholds from `who` lends none, as in a read (`egress.excluded_parents`).
+    """
     from ..collection_store.preview import bound_writer
+    from . import egress
 
     writer = bound_writer(root)
     if writer is not None and content is None and proposed_companion is None and artifact_copy is None:
@@ -620,20 +625,21 @@ def _membership_sets(root: Path, path: str, compiled: policy.Policy,
                 return ()
             if targets is not None:
                 return tuple(membership.evaluate_metadata(target.basis.subject, compiled) for target in targets)
-    if path.lower().endswith(".md") and artifact_copy is None:
-        if content is None and _unwritten_capture_slot(root, path, who):
-            # The capture invariant gives every page there the membership of its path, so a name no page holds yet has it too.
-            return (membership.evaluate_path_selectors(root, path, compiled),)
-        raw = (content if content is not None
-               else reserved_paths.read_generic_bytes(root, path, retries=reserved_paths.FLOOR_READ_RETRIES).data)
-        page = find_corpus.parse_page(root / path, 0, root, content=raw)
-        if page is None:
-            raise BoundaryUnavailable()
-        return (membership.evaluate_snapshot(
-            page, compiled, content_hash=hashlib.sha256(raw).hexdigest(), authored=authored,
-        ),)
-    return (membership.evaluate_path_only(root, path, compiled, proposed_companion=proposed_companion,
-                                          artifact_copy=artifact_copy).require_classified(),)
+    with egress.excluded_parents(root, who or effective_principal()):
+        if path.lower().endswith(".md") and artifact_copy is None:
+            if content is None and _unwritten_capture_slot(root, path, who):
+                # The capture invariant gives every page there the membership of its path, so a name no page holds yet has it too.
+                return (membership.evaluate_path_selectors(root, path, compiled),)
+            raw = (content if content is not None
+                   else reserved_paths.read_generic_bytes(root, path, retries=reserved_paths.FLOOR_READ_RETRIES).data)
+            page = find_corpus.parse_page(root / path, 0, root, content=raw)
+            if page is None:
+                raise BoundaryUnavailable()
+            return (membership.evaluate_snapshot(
+                page, compiled, content_hash=hashlib.sha256(raw).hexdigest(), authored=authored,
+            ),)
+        return (membership.evaluate_path_only(root, path, compiled, proposed_companion=proposed_companion,
+                                              artifact_copy=artifact_copy).require_classified(),)
 
 
 def _permits_membership(root: Path, path: str, bound: Ceiling, compiled: policy.Policy,
@@ -1045,6 +1051,7 @@ def require_write(
     never for a whole write.
     """
     from ..vocabulary import instances
+    from . import egress
     from .principal import effective_principal
 
     if not registry_authoring and (registry := instances.cross_registry_storage(Path(root), path)) is not None:
@@ -1053,8 +1060,13 @@ def require_write(
     ceiling = write_ceiling(root, who)
     current = ceiling.current if ceiling is not None else snapshot(root)
     folder = _capture_destination(current, path) if current is not None else None
+    # The gated read's own call: whoever reads a reference as the marker must not write the marker back, with or
+    # without a write ceiling. Passing `who` instead would refuse an unbound internal writer the read never gates.
+    keeps_hidden = content is not None and path.lower().endswith(".md") and egress.caller_restricted(Path(root))
     if ceiling is None and folder is None:
         _require_views_kept(root, path, content)
+        if keeps_hidden:
+            _require_hidden_references_kept(root, path, content)
         return
     refused = target_unavailable()
     # Portable aliases could expose hidden collision state. All writers use
@@ -1071,8 +1083,11 @@ def require_write(
     compiled = ceiling.compiled if ceiling is not None else policy.load(root)
     if content is not None and compiled.class_scope_ids and path.lower().endswith(".md"):
         _require_owner_removal(root, path, content)
-    # Checked after the scope admission, so the refusal never tells a writer what a page outside its scopes holds.
+    # Both are checked after the scope admission, so a refusal never tells a writer what a page outside its scopes
+    # holds. The views come first: a statement withheld from the writer reads as an absent key, not as the marker.
     _require_views_kept(root, path, content)
+    if keeps_hidden:
+        _require_hidden_references_kept(root, path, content)
 
     def admitted(target: str, *, authored: bool = False, **evidence) -> bool:
         try:
@@ -1089,7 +1104,8 @@ def require_write(
     companion = None
     try:
         if not path.lower().endswith(".md"):
-            outcome = membership.evaluate_path_only(root, path, compiled)
+            with egress.excluded_parents(Path(root), who):
+                outcome = membership.evaluate_path_only(root, path, compiled)
             if outcome.state != "classified" or f"{path}.md" in proposed:
                 companion = _proposed_companion(root, path, proposed)
         elif content is not None:
@@ -1133,6 +1149,109 @@ def _require_owner_removal(root: Path, path: str, content: bytes) -> None:
         return  # A new path has no stored labels to remove.
     if stored is not None:
         sensitivity_classes.require_owner_removal(root, _labels(stored), _labels(content), item=path)
+
+
+#: What a restricted writer is told when its write would put `egress.UNAVAILABLE_REFERENCE` over a reference: why, and
+#: what to send instead. It says nothing about whether a page answers that reference.
+HIDDEN_REFERENCE_REFUSAL = "this text puts [unavailable] where the stored text holds a reference that you cannot open."
+HIDDEN_REFERENCE_REMEDY = (
+    "Leave the text around that reference as it is: on a page, append or replace other text; in a record, leave that "
+    "field out of the changes. A property is written whole, so leave a list that shows [unavailable] as it is, and ask "
+    "the owner to add an entry to it. To remove the reference on purpose, send the text without [unavailable]."
+)
+
+
+class HiddenReferenceRefused(ValueError):
+    """A restricted writer's page write that would put the marker over a reference it reads as that marker."""
+
+    def __init__(self) -> None:
+        super().__init__(f"WRITE_REFUSED: {HIDDEN_REFERENCE_REFUSAL} {HIDDEN_REFERENCE_REMEDY}")
+
+
+def page_overwrites_hidden_references(root: Path, stored: str, proposed: str) -> bool:
+    """`overwrites_hidden_references` for the text of one page. A marker more than before in the frontmatter always
+    counts: the read put it there, whichever of its rules hid the entry, and no property has the marker as its value.
+    A reference that goes from a frontmatter which holds a marker counts too, whoever wrote that marker."""
+    from .. import vault
+    from . import egress
+
+    def markers(value: Any) -> int:
+        if isinstance(value, str):
+            return value.replace(f"[{egress.UNAVAILABLE_REFERENCE}]", "").count(egress.UNAVAILABLE_REFERENCE)
+        if isinstance(value, Mapping):
+            return sum(map(markers, value)) + sum(map(markers, value.values()))
+        # A marker without quotes parses as a list of one word. As a property's whole value it is that list.
+        return sum(1 if item == [egress.UNAVAILABLE_REFERENCE[1:-1]] else markers(item)
+                   for item in value) if isinstance(value, list) else 0
+
+    if stored == proposed or not egress.caller_restricted(Path(root)):
+        return False  # The owner's write parses nothing here.
+    old, new = (vault.parse_frontmatter(text)[0] for text in (stored, proposed))
+    if markers(new) > markers(old):
+        return True
+    if markers([*new, *new.values()]):  # In a list, so that a property which is one marker without quotes counts.
+        before, after = egress.unavailable_references(root, [egress.reference_text(held, None, page=True) for held in (old, new)])
+        if Counter(before) - Counter(after):
+            return True
+    texts = egress.page_reference_text(stored), egress.page_reference_text(proposed)
+    return overwrites_hidden_references(root, [texts])[0]
+
+
+def overwrites_hidden_references(root: Path, changes: Sequence[tuple[str, str]]) -> list[bool]:
+    """For each `(stored, proposed)` text, whether the caller is restricted and `proposed` puts the marker over a
+    reference that the caller reads as the marker: it holds the reference fewer times than `stored`, and a line with
+    the marker that `stored` does not hold. A count of the markers would let a stored literal one pay for the reference.
+    One gate decides every text, so a batch costs one.
+
+    A plain deletion passes. The caller cannot tell its own link to no page from a link to a withheld page, and neither
+    may this answer, so refusing one deletion would refuse both.
+    """
+    from . import egress
+
+    def marked(text: str) -> Counter[str]:
+        return Counter(line.strip() for line in text.splitlines() if egress.UNAVAILABLE_REFERENCE in line)
+
+    overwritten = [False] * len(changes)
+    # Only a text that gains such a line costs a gate, which can build the link index of the whole vault.
+    changed = [index for index, (stored, proposed) in enumerate(changes) if marked(proposed) - marked(stored)]
+    if not changed or not egress.caller_restricted(Path(root)):
+        return overwritten
+    # The gate reads both texts: a search of `proposed` for a dropped path would find it inside a link that stays.
+    hidden = egress.unavailable_references(root, [text for index in changed for text in changes[index]])
+    for index, before, after in zip(changed, hidden[::2], hidden[1::2], strict=True):
+        overwritten[index] = bool(Counter(before) - Counter(after))
+    return overwritten
+
+
+def require_preview_keeps_hidden_references(root: Path, path: str, proposed: str) -> None:
+    """Refuse in a preview the page text that the commit would refuse over a reference that the caller cannot open."""
+    from . import egress
+
+    if path.lower().endswith(".md") and egress.caller_restricted(Path(root)):
+        _require_hidden_references_kept(root, path, proposed.encode("utf-8"))
+
+
+def _require_hidden_references_kept(root: Path, path: str, content: bytes) -> None:
+    """Refuse a restricted writer's page write that puts the marker over a reference.
+
+    Its read shows each reference that it cannot open as the marker, so writing that view back would erase the owner's
+    link. An edit applied to the stored text keeps them and passes.
+    """
+    from ..vault_store import read
+
+    try:
+        # The store's page when the store serves it, else the file: a file-mode vault has no stored copy.
+        stored = read.owned_bytes(Path(root), path)
+        if stored is None:
+            stored = (Path(root) / path).read_bytes()
+    except (FileNotFoundError, NotADirectoryError):
+        return  # A new page holds no reference yet.
+    try:
+        before, after = stored.decode("utf-8"), content.decode("utf-8")
+    except UnicodeDecodeError:
+        return  # Text that is not UTF-8 holds no reference that the gate reads.
+    if page_overwrites_hidden_references(root, before, after):
+        raise HiddenReferenceRefused()
 
 
 def _require_views_kept(root: Path, path: str, content: bytes | None) -> None:
