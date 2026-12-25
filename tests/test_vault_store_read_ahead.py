@@ -12,6 +12,7 @@ from test_vault_store_write_path import served  # noqa: F401
 
 from evermatter import commands
 from evermatter.collection_store import connection, runtime
+from evermatter.epistemic_graph import derived_edge_sql
 from evermatter.vault_store import read_ahead, write
 
 NOTES = "Knowledge Base/Notes/Insights"
@@ -64,7 +65,9 @@ def test_a_search_reads_its_ranking_rows_ahead(served, pool, monkeypatch):  # no
     assert failed == []
     assert len(hits) == 5
     assert (read_ahead.RANKING_ROWS,) in started
-    assert read_ahead.GRAPH_EDGES in started
+    # The search leaves out the edges that come from Entity names, so the readers do too.
+    left_out = f" WHERE NOT {derived_edge_sql('e')}"
+    assert tuple(sql + left_out for sql in read_ahead.GRAPH_EDGES) in started
 
 
 def test_readers_that_fail_change_no_answer_and_are_reported_once(served, pool, monkeypatch, caplog):  # noqa: F811

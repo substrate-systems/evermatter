@@ -125,7 +125,8 @@ def test_no_hit_that_the_answer_leaves_out_becomes_a_python_step(pages):
             found, _pages = store._document_frequency_query(conn, ["sluic", "gate"], "kb", pages_in_scope=1)
         finally:
             conn.row_factory = None
-    assert found["sluic"] == 5 and len(taken) == 2
+    # Beside the counts, the query reads the identity of its snapshot, which is text.
+    assert found["sluic"] == 5 and [row for row in taken if isinstance(row[0], int)] == [(found["sluic"],), (found["gate"],)]
 
 
 def test_a_saved_and_a_deleted_page_show_in_the_next_search(pages, writer):  # noqa: F811
