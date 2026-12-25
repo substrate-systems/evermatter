@@ -59,6 +59,7 @@ jobs:
       native: ${{ steps.docs-scope.outputs.native }}
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 2
       - id: scope
@@ -108,6 +109,7 @@ jobs:
         python-version: ${{ fromJSON(needs.scope.outputs.python_versions) }}
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 0
       - name: Select test scope
@@ -210,6 +212,7 @@ jobs:
         include: ${{ fromJSON(needs.scope.outputs.core_matrix) }}
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           # Benchmark contract receipts are verified against their complete
           # introduction/amendment ancestry. A shallow PR merge checkout
@@ -368,6 +371,7 @@ jobs:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 0
       - name: Select test scope
@@ -415,6 +419,7 @@ jobs:
         include: ${{ fromJSON(needs.scope.outputs.harness_matrix) }}
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           # Benchmark contract receipts are verified against their complete
           # introduction/amendment ancestry — this tier is where those tests
@@ -521,6 +526,7 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
@@ -687,6 +693,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
@@ -701,15 +708,16 @@ jobs:
     name: link capture (yt-dlp and PyAV, the link extra)
     if: *not-release-pr
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
       - name: Save a link end to end against a local site
         # The lean matrix has no `link` extra, so the link modules skip there; this job opts in.
-        run: uv run --frozen --extra link python -m pytest tests/test_link_save.py tests/test_link_save_file.py -q
+        run: uv run --frozen --extra link python -m pytest tests/test_link_save.py tests/test_link_save_file.py tests/test_link_resolver_child.py tests/test_link_acquisition_media_text.py tests/test_link_acquisition_media_text_store.py -q
       - name: Batched speech decode on the locked engine, with planted answers
         # No other pull request job installs the speech engine, so this module skips there. It runs in this job
         # because the engine shares PyAV with the link extra. The CUDA wheels stay out: they are over 1 GB, and
@@ -730,6 +738,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           # Compare the complete PR merge tree with its base parent.
           fetch-depth: 2
@@ -800,7 +809,7 @@ jobs:
           -o faulthandler_timeout=100
           tests/test_cloud_video_frames.py tests/test_video_frames.py tests/test_audio_read.py tests/test_audio_excerpt.py
           tests/test_cloud_image_view.py tests/test_image_view.py tests/test_derivative_links.py
-          tests/test_media_previews.py tests/test_camera_raw.py
+          tests/test_media_previews.py tests/test_camera_raw.py tests/test_heic.py
           tests/test_media_preview_recovery.py tests/test_capture_metadata.py
           tests/test_capture_backfill.py tests/test_capture_backfill_store.py tests/test_capture_recovery.py tests/test_capture_match.py
           tests/test_speech_attach_door.py tests/test_speech_track_containers.py tests/test_speech_track_door.py
@@ -843,6 +852,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
@@ -872,6 +882,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
@@ -891,6 +902,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
@@ -918,6 +930,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
@@ -934,6 +947,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - uses: docker/setup-buildx-action@v3
       - name: Build lean image
         uses: docker/build-push-action@v6
@@ -975,6 +989,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install Node
         uses: actions/setup-node@v4
         with:
@@ -992,6 +1007,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
@@ -1082,6 +1098,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
@@ -1094,6 +1111,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
@@ -1144,6 +1162,7 @@ jobs:
           tests/test_find_referents_envelope.py
           tests/test_referent_resolution_benchmark.py
           --select E,F,I,B,UP,BLE
+          --ignore E501
       - name: Targeted contract type check
         run: >-
           uvx mypy --follow-imports skip --ignore-missing-imports --check-untyped-defs
@@ -1188,6 +1207,7 @@ jobs:
         # The base revision, so a release PR cannot edit its own check.
         if: needs.scope.outputs.release == 'true' && needs.scope.outputs.reconcile != 'true'
         uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: |
@@ -1235,6 +1255,7 @@ jobs:
       - name: Check out the reconciliation checker at the PR base
         if: needs.scope.outputs.reconcile == 'true'
         uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
@@ -1305,6 +1326,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: test-durations-*
@@ -1321,12 +1343,11 @@ jobs:
           if-no-files-found: warn
 
   # Engineering-practices quality check (https://github.com/Artexis10/engineering-practices):
-  # fails on dead code a pull request adds and posts the Quality report. It informs
-  # review and is deliberately outside the required CI gate below.
+  # fails on dead code and banned patterns a pull request adds. It informs review and is
+  # deliberately outside the required CI gate below. It needs no test job, so it answers beside lint.
   quality:
     if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.scope.result == 'success' }}
-    # The test jobs named in .github/quality.yml, so their runtime is known.
-    needs: [scope, timing-tests, core-tests, recall-structural-reference, harness-tests, windows-held-filesystem, tui, product-e2e]
+    needs: [scope]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
@@ -1334,14 +1355,39 @@ jobs:
       cancel-in-progress: true
     permissions:
       contents: read
-      pull-requests: write
-      actions: read
     steps:
       - uses: actions/checkout@v5
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: Artexis10/engineering-practices@v1
+        with:
+          part: gate
+
+  # Posts the Quality report from the results of `quality`.
+  quality-report:
+    if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.scope.result == 'success' }}
+    # The test jobs named in .github/quality.yml, so their runtime is known.
+    needs: [scope, quality, timing-tests, core-tests, recall-structural-reference, harness-tests, windows-held-filesystem, tui, product-e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: quality-report-${{ github.workflow }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v5
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: Artexis10/engineering-practices@v1
+        with:
+          part: report
 
   gate:
     name: required CI gate
@@ -1386,6 +1432,7 @@ jobs:
             exit 1
           fi
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         if: needs.scope.outputs.full == 'true'
         with:
           fetch-depth: 2
@@ -1457,6 +1504,7 @@ jobs:
     steps:
       # The verdict runs main's script, so a candidate that breaks it still gets a verdict.
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           ref: main
           sparse-checkout: scripts

@@ -30,6 +30,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 . "$SCRIPT_DIR/_service-common.sh"
+# When this script starts in the checkout, its doctor commands read the .env there, also from a release environment.
+export EVERMATTER_FOLDER_ENV="$REPO_ROOT"
+# A release environment takes no uv from the folder it runs in, so the pinned one of this checkout is named.
+UPGRADE_UV="$(evermatter_process_setting EVERMATTER_UV)"
+if [[ -z "$UPGRADE_UV" && -x "$REPO_ROOT/.uvbin/uv" ]]; then
+    UPGRADE_UV="$REPO_ROOT/.uvbin/uv"
+    evermatter_export_setting EVERMATTER_UV "$UPGRADE_UV"
+fi
 
 LABEL="$(evermatter_label)"
 SERVICE_NAME="$(evermatter_service_name)"
@@ -165,7 +173,7 @@ refresh_recall_canary() {
     if [[ -x "$python" ]] && (cd "$REPO_ROOT" && "$python" -I -m exomem.canary_systemd upgrade); then
         return 0
     fi
-    echo "upgrade: the recall canary was not moved to $release; retry with: cd $(printf '%q' "$REPO_ROOT") && $(printf '%q' "$python") -I -m exomem.canary_systemd upgrade (the doctor's recall.canary check names the observer's release and the serving release)" >&2
+    echo "upgrade: the recall canary was not moved to $release; retry with: cd $(printf '%q' "$REPO_ROOT") && ${UPGRADE_UV:+EVERMATTER_UV=$(printf '%q' "$UPGRADE_UV") }$(printf '%q' "$python") -I -m exomem.canary_systemd upgrade (the doctor's recall.canary check names the observer's release and the serving release)" >&2
 }
 
 # The steps a managed switch owes the installation once a release serves: the
@@ -554,8 +562,8 @@ ARCH="$(uname -m)"
 case "$PROFILE" in
     lean)     EXTRAS="" ;;
     hybrid)   EXTRAS="embeddings" ;;
-    standard) EXTRAS="embeddings,media" ;;
-    media)    EXTRAS="embeddings,media,vision,diarization,ocr-second-reader" ;;
+    standard) EXTRAS="embeddings,media,link" ;;
+    media)    EXTRAS="embeddings,media,vision,diarization,ocr-second-reader,link" ;;
 esac
 if [[ "$OS" == "Darwin" && "$ARCH" == "arm64" && -n "$EXTRAS" && "$PROFILE" != "hybrid" ]]; then
     EXTRAS="$EXTRAS,media-mlx"

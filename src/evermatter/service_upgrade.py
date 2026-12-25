@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote_to_bytes
 
-from . import managed_runtime, managed_stop, service_python
+from . import logging_config, managed_runtime, managed_stop, service_python
 from .governance.scrubber import NOTICE, scrub_text
 from .install_info import DISTRIBUTION_NAMES, distribution_probe
 
@@ -47,12 +47,13 @@ _BASIC_AUTH_RE = re.compile(r"(?i)(authorization\s*:\s*basic\s+)\S+")
 #: The `uuid4().hex` name `stage()` gives each release directory. A format
 #: check: only an entry this module could have created is ever removed.
 _RELEASE_NAME_RE = re.compile(r"[0-9a-f]{32}")
+#: `link` is the yt-dlp extra that the `media-text` route runs in its child process (`link_resolver_child`).
 PROFILES = {
     "lean": "",
     "onnx": "embeddings-onnx",
     "hybrid": "embeddings",
-    "standard": "embeddings,media",
-    "media": "embeddings,media,vision,diarization,ocr-second-reader",
+    "standard": "embeddings,media,link",
+    "media": "embeddings,media,vision,diarization,ocr-second-reader,link",
 }
 
 
@@ -244,9 +245,11 @@ def _staged_identity(python: Path, *, wheel: bool = False) -> dict[str, object]:
 
 
 def resolve_uv() -> str:
-    """The project's pinned uv from the working directory, else the uv on PATH."""
-    local = Path.cwd() / ".uvbin" / "uv"
-    executable = os.environ.get("EVERMATTER_UV") or (str(local) if local.is_file() else shutil.which("uv"))
+    """The pinned uv of this package's own source checkout, else the uv on PATH."""
+    checkout = Path(__file__).resolve().parents[2]
+    local = checkout / ".uvbin" / "uv"
+    own = logging_config._is_source_checkout(checkout) and local.is_file()
+    executable = os.environ.get("EVERMATTER_UV") or (str(local) if own else shutil.which("uv"))
     if not executable:
         raise RuntimeError("uv is required to stage a managed release")
     return executable

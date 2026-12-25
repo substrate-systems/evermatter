@@ -17,7 +17,7 @@ param(
 
     [string]$ServiceName = "",
     [string]$Profile = "hybrid",
-    [string]$Extras = "embeddings,media",
+    [string]$Extras = "embeddings,media,link",
     [string]$HealthUrl = "http://127.0.0.1:8765/health",
     [string]$NssmPath = "",
     [string]$Vault = "",
@@ -307,10 +307,18 @@ if ($migration.ExitCode -ne 0) { Fail "offline state migration failed (exit $($m
 Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "migrated"
 
 Write-Host "Running doctor gate (profile: $Profile) ..." -ForegroundColor Cyan
-$doctor = Invoke-EvermatterNative -CommandArgs @(
-    $servicePython, "-m", "exomem", "doctor", "--profile", $Profile,
-    "--vault", $resolvedVault
-)
+# The doctor reads the .env of the service's own folder when this script starts there, also for a second service. The
+# setting goes back afterwards: a script that runs in an open session shares that session's environment.
+$folderBefore = $env:EVERMATTER_FOLDER_ENV
+$env:EVERMATTER_FOLDER_ENV = $serviceAppDirectory
+try {
+    $doctor = Invoke-EvermatterNative -CommandArgs @(
+        $servicePython, "-m", "exomem", "doctor", "--profile", $Profile,
+        "--vault", $resolvedVault
+    )
+} finally {
+    $env:EVERMATTER_FOLDER_ENV = $folderBefore
+}
 if ($doctor.ExitCode -ne 0) { Fail "doctor preflight failed for profile '$Profile'." }
 Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "doctor-passed"
 

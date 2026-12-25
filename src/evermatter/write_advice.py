@@ -316,7 +316,8 @@ class Run:
             for advice in self.collector.entries.values():
                 _guarded("advice before", advice.before)
             if self.delivery is not None:
-                _guarded("vocabulary notice", self.delivery.notice)
+                with call_spans.span("write_advice.vocabulary_notice"):
+                    _guarded("vocabulary notice", self.delivery.notice)
         if self.collector.projection:
             from . import due_state_queue
 

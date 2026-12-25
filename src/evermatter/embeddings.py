@@ -356,6 +356,7 @@ def get_reranker():
             f"unknown {RERANKER_BACKEND_ENV}: {backend!r}; "
             f"valid: {sorted(_RERANKER_BACKENDS)}"
         )
+    model_cache.require_hub_name(RERANKER_NAME, folder_loads=False)
     # The tokenizer guard first, before any import a lean install lacks. Both run before the
     # model slot: a cold import under it held every query encode behind it for tens of seconds.
     embedding_backend.require_tokenizer(RERANKER_NAME)
@@ -381,11 +382,15 @@ def get_reranker():
                         if str(device).startswith("cuda")
                         else "CPUExecutionProvider"
                     )
-                    model_path = RERANKER_NAME
+                    model_path = model_cache.require_hub_name(RERANKER_NAME, folder_loads=False)
                     if kwargs.get("local_files_only"):
                         snapshot = model_cache.snapshot_path(RERANKER_NAME)
                         if snapshot is not None:
-                            model_path = str(snapshot)
+                            try:
+                                model_path = str(model_cache.require_library_classes(snapshot))
+                            except model_cache.ModelFilesUnavailable as refusal:
+                                # By its name the library applies the hub model's trust itself.
+                                log.warning("reranker loads by its hub name: %s", refusal)
                     return CrossEncoder(
                         model_path,
                         # SentenceTransformers probes torch.cuda when device is
@@ -402,7 +407,7 @@ def get_reranker():
                         **kwargs,
                     )
                 return CrossEncoder(
-                    RERANKER_NAME,
+                    model_cache.require_hub_name(RERANKER_NAME, folder_loads=False),
                     device=device,
                     backend=backend,
                     **kwargs,
@@ -476,6 +481,7 @@ def get_clip_model():
                 _CLIP_MODEL = OnnxClipImageEncoder()
                 CLIP_GUARD.touch()
                 return _CLIP_MODEL
+            model_cache.require_hub_name(CLIP_MODEL_NAME, folder_loads=False)
             runtime_resources.configure_torch()
             from sentence_transformers import SentenceTransformer
 
@@ -484,7 +490,10 @@ def get_clip_model():
             _CLIP_MODEL = _maybe_half(
                 model_cache.load_offline_first(
                     CLIP_MODEL_NAME,
-                    lambda **kw: SentenceTransformer(CLIP_MODEL_NAME, device=device, **kw),
+                    lambda **kw: SentenceTransformer(
+                        model_cache.require_hub_name(CLIP_MODEL_NAME, folder_loads=False),
+                        device=device, **kw
+                    ),
                 ),
                 device,
             )
@@ -1287,8 +1296,10 @@ def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> li
         # A picture's metadata terms are a paragraph of their own (`picture_terms.PICTURE_TERMS_VERSION`).
         terms = getattr(page, "metadata_terms", "")
         return chunk_text(page.title, f"{body}\n\n{terms}" if terms else body)
+    from .preserve import extracted_heading_at
+
     body = page.body or ""
-    idx = body.find("## Extracted text")
+    idx = extracted_heading_at(body)
     if idx == -1:
         return chunk_text(page.title, page.search_body)
     head = body[:idx]

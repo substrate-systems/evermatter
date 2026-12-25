@@ -508,7 +508,7 @@ def file_add_unknown_field_refusal(
 def new_item_parent_refusal(
     vault_root: Path, manifest: collections.CollectionManifest, supplied: Mapping[str, Any]
 ) -> CollectionError | None:
-    """The `INVALID_PLAN_RELATION` that an add of a committed active item gets for naming no parent, or None.
+    """The `INVALID_PLAN_RELATION` that an add of a committed active item outside the inbox gets for naming no parent.
 
     It is the one case of the hierarchy rule that the add's own values and the kind's registry `parents` decide
     (`validate_hierarchy`): no parent and no area, so no other item is read. The commit judges the item's own values
@@ -521,7 +521,7 @@ def new_item_parent_refusal(
     except CollectionError:
         return None
     if (
-        _is_area(values) or not _committed(values) or values["lifecycle"] != "active"
+        _is_area(values) or not _committed(values) or _in_inbox(values) or values["lifecycle"] != "active"
         or values.get("parent") is not None or values.get("area") is not None
     ):
         return None
@@ -2180,7 +2180,7 @@ def _status_needs(
     needs: list[str] = []
     if status == "candidate":
         needs = ["lifecycle active"] if lifecycle != "active" else []
-        needs += ["commitment uncommitted"] if commitment != "uncommitted" else []
+        needs += [] if commitment in ("uncommitted", "committed") else ["commitment uncommitted"]
         needs += ["horizon inbox"] if horizon != "inbox" else []
     elif status == "planned":
         needs = lacking("considering", "committed", live=True)
@@ -2331,11 +2331,17 @@ def _committed(values: Mapping[str, Any]) -> bool:
     return values.get("commitment") == "committed"
 
 
+def _in_inbox(values: Mapping[str, Any]) -> bool:
+    """Whether an item waits in the inbox, where a promise may stand committed without a parent."""
+    # Old C4 debt: the status rules name the shipped `inbox` value.
+    return values.get("horizon") == "inbox"
+
+
 def _tightens(stored: Mapping[str, Any] | None, values: Mapping[str, Any]) -> bool:
     """Whether a write can tighten an item's registry `parents` rule.
 
-    A new item, a new kind or parent, a commitment that becomes committed, or a
-    lifecycle that becomes `active` can. Archiving, decommitting or editing other
+    A new item, a new kind or parent, a commitment that becomes committed, a
+    committed item that leaves the inbox, or a lifecycle that becomes `active` can. Archiving, decommitting or editing other
     fields cannot, so those keep working after the kind's definition is removed.
     """
     if stored is None:
@@ -2345,6 +2351,7 @@ def _tightens(stored: Mapping[str, Any] | None, values: Mapping[str, Any]) -> bo
         # A parent ref an earlier release stored in the other scheme names the same parent.
         or context_refs.stored(stored.get("parent")) != context_refs.stored(values.get("parent"))
         or (_committed(values) and not _committed(stored))
+        or (_committed(values) and _in_inbox(stored) and not _in_inbox(values))
         or (values.get("lifecycle") == "active" and stored.get("lifecycle") != "active")
     )
 
@@ -2412,7 +2419,8 @@ def validate_hierarchy(
     """Planning's typed hierarchy over one complete set of plans, keyed by plan id.
 
     Areas carry no parent; a kind's `parents` name the kinds its parent may
-    have, and a committed active item of a kind that has parents needs one;
+    have, and a committed active item of a kind that has parents needs one
+    outside the inbox;
     active plans point only at active targets; a child's area agrees with its
     parent's; there are no cycles; and nothing archived keeps an active child.
     `write` is the item a write changes, or None for a read. `_kind_definition`
@@ -2445,7 +2453,7 @@ def validate_hierarchy(
                 _rule_error(own, f"area takes {'an active' if active else 'an'} item of kind area")
         definition = _kind_definition(write, key, values)
         allowed = None if definition is None else tuple(definition.attributes["parents"])
-        required_parent = active and _committed(values) and bool(allowed)
+        required_parent = active and _committed(values) and not _in_inbox(values) and bool(allowed)
         if allowed == ():
             if parent is not None:
                 _rule_error(own, _item_parent_rule(write, key, values, allowed, own))

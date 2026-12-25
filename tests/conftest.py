@@ -586,6 +586,24 @@ def _fresh_settings_conflict_record(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_declared_folder(monkeypatch):
+    """A command or server that a test starts in this process says what it is; the next test begins as neither."""
+    from evermatter import folder_settings
+
+    monkeypatch.setattr(folder_settings, "_http_server", False)
+    monkeypatch.setattr(folder_settings, "_named_vault", None)
+
+
+@pytest.fixture(autouse=True)
+def _no_installed_service_env(monkeypatch, tmp_path_factory):
+    """No test reads the `service.env` of a service installed on this machine; one that needs a file names its own."""
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(tmp_path_factory.getbasetemp() / "no-installed-service.env"))
+    # A command run in this process sets this for its own lifetime; here the lifetime is the test's.
+    monkeypatch.setenv("FASTMCP_ENV_FILE", "")
+    monkeypatch.delenv("FASTMCP_ENV_FILE")
+
+
+@pytest.fixture(autouse=True)
 def _shipped_query_deadline(request, monkeypatch, _query_deadline_off_the_runner_clock):
     """A test marked `query_deadline` checks the shipped interactive and records profiles.
 
@@ -1366,6 +1384,8 @@ def _disable_embeddings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
         # An operator's exported dreamer setting would start a background
         # worker in every runtime fixture; dreamer tests set it themselves.
         "EVERMATTER_DREAMER",
+        # A session that runs the tests says here how it was started; a headless one switches the Stop hook off.
+        "CLAUDE_CODE_ENTRYPOINT",
     ):
         monkeypatch.delenv(_var, raising=False)
     monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
@@ -1479,6 +1499,20 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # prior tmp vault's path would otherwise persist across tests.
     embeddings_module.clear_embedding_indexes()
     return dest
+
+
+@pytest.fixture
+def libheif(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
+    """Sets the version that the loaded libheif answers; until then it gives its real answer.
+
+    Only the answer is replaced: the real library decodes the sample.
+    """
+    pillow_heif = pytest.importorskip("pillow_heif")
+
+    def answer(version: str) -> None:
+        monkeypatch.setattr(pillow_heif, "libheif_version", lambda: version)
+
+    return answer
 
 
 @pytest.fixture

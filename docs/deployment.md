@@ -221,7 +221,7 @@ OCR leaves each word with a confidence under `EVERMATTER_OCR_WORD_CONFIDENCE_FLO
 `EVERMATTER_MEDIA_ENGINES` limits which engines run, for example `documents,ocr`.
 Unset, a personal install runs every engine and a Cloud cell runs none. cellctl
 renders the variable into a Cloud cell, for one cell or as the fleet default.
-HEIC photos are not decoded; see `docs/runbooks/cloud-media.md`.
+HEIC photos are read only with libheif 1.23.7 or newer. The `ml`, `cuda` and `cloud` images and the `image-codecs` extra hold it; with an older one the photos are kept and wait. See `docs/runbooks/cloud-media.md`.
 
 Lean / CPU-only boxes can skip all of this — set
 `EVERMATTER_DISABLE_MEDIA_EXTRACTION`; uploads still work, just without server-side
@@ -329,6 +329,74 @@ must match both values. `EVERMATTER_VAULT_PATH` is **required**:
 claude.ai connects over HTTP and passes no environment, so the service resolves the
 vault solely from this line in `.env` at startup.
 
+### Whose `.env` is read
+
+An HTTP server reads the `.env` in the folder it starts in, because you choose that
+folder. A managed worker keeps the vault and state folder of its service manager, and a
+cloud cell reads no `.env`. A command, and a server that an app starts with `--transport stdio`, run in
+whatever folder their caller is in. For them a folder counts only when one of these
+holds:
+
+- the folder is the source checkout that the running package is loaded from;
+- the folder is the working directory that the installed service records: in its
+  systemd user unit on Linux, its launch agent on macOS, or its `AppDirectory`
+  value on Windows. Only the service under the default name counts;
+- the environment sets `EVERMATTER_FOLDER_ENV` to the full path of that folder. A
+  relative path does not count, and neither does a line in any `.env`. Name only a
+  folder of your own: every line of its file then counts.
+
+What each one takes from the `.env` in a folder that counts:
+
+| Process | Takes |
+| --- | --- |
+| Server on stdio | every line |
+| `evermatter doctor` | every line but `FASTMCP_*` |
+| `evermatter auth sessions`, `revoke`, `issue-local` | `EVERMATTER_*` lines (or their older names) |
+| `evermatter setup --remote` | the answers it asks for, as defaults; its final check uses every line but `FASTMCP_*` |
+| `evermatter setup` | `EVERMATTER_BASE_URL`, unless you pass `--mcp-url` or `--stdio` |
+| `evermatter agenda` | nothing, unless `FASTMCP_ENV_FILE` in the environment names that file |
+| the backup and media jobs of a cloud cell | nothing |
+| every other command | its CPU thread and worker limits; its vault and state folder come from the environment, or from `--vault` where the command takes it |
+
+A `FASTMCP_ENV_FILE` line and an `EVERMATTER_FOLDER_ENV` line have no effect in any `.env`.
+The service does follow a `FASTMCP_ENV_FILE` line in its `service.env`. When `service.env` holds
+that line and no `FASTMCP_HOME`, `auth` and `agenda` cannot tell which store the service uses:
+export `FASTMCP_HOME` for them.
+
+A stdio server, `doctor`, `auth` and `setup` also say when they leave a file out: when
+it holds an Evermatter line that they would take, or for a stdio server a `FASTMCP_*` line,
+stderr names it once and says how to ask for it. A command that stops prints only its reason,
+`setup --remote` on stdout. A stdio server writes the same line into its log, and
+`evermatter doctor`, run in that folder, shows it under `env.file`. The other commands
+say nothing.
+
+`evermatter setup --remote` stops with exit code 2 and writes nothing when the folder does
+not count and its `.env` holds a setting of Evermatter, of fastmcp or of a GitHub OAuth App.
+`evermatter doctor --remove-retained-replica` stops with exit code 2 when an unused file names
+another `EVERMATTER_VAULT_PATH`, `EVERMATTER_STATE_ROOT` or `EVERMATTER_HOSTED_STATE_ROOT` than
+the one in use, or when that line needs a `${NAME}` from the environment that is not a home
+folder such as `${HOME}`, unless you pass `--vault`.
+
+If a server that an app starts stops after an update with `EVERMATTER_VAULT_PATH is not
+set`, add that setting to the app's entry for Evermatter. For Claude Code and Codex, this
+command writes such an entry:
+
+```bash
+evermatter setup --vault PATH --stdio --replace-client-registration
+```
+
+A service from `install-service.sh --release` runs in its own folder, not in the checkout
+that holds your `.env`. An `evermatter` that you installed separately, for example for
+`evermatter auth`, reads the checkout's `.env` only when you name the checkout first:
+
+```bash
+export EVERMATTER_FOLDER_ENV="$PWD"
+```
+
+```powershell
+$env:EVERMATTER_FOLDER_ENV = $PWD.Path
+```
+
 ## 5. Sanity-test locally
 
 ```powershell
@@ -347,10 +415,23 @@ uv run python -m evermatter --transport streamable-http --host 127.0.0.1 --port 
 #                                                              → expect JSON metadata
 ```
 
-Once the tunnel is up (step 2) and `.env` is populated (step 4), `evermatter doctor
---profile remote --probe` runs the equivalent checks above — plus the public
-OAuth-discovery and bare well-known endpoints through the live tunnel — in one
-command.
+Once the tunnel is up (step 2) and `.env` is populated (step 4), one command runs the
+equivalent checks above, plus the public OAuth-discovery and bare well-known endpoints
+through the live tunnel. Run it in the folder that holds `.env`. An `evermatter` that you
+installed, for example with `uv tool install`, reads the file only when you name that
+folder first. Every line of the file then counts, so name only a folder of your own:
+
+```bash
+export EVERMATTER_FOLDER_ENV="$PWD"
+```
+
+```powershell
+$env:EVERMATTER_FOLDER_ENV = $PWD.Path
+```
+
+```bash
+evermatter doctor --profile remote --probe
+```
 
 ## 6. Install as a service (auto-start on boot)
 
@@ -2149,6 +2230,19 @@ state.
 On an HA pair, set the same line on every replica; otherwise the audience flips
 with the replica that answers.
 
+The `evermatter auth` commands below need the service's settings. If those are in a `.env`,
+run the commands in its folder. An `evermatter` that you installed reads that file only when
+you name the folder first. Every line of the file then counts, so name only a folder of
+your own:
+
+```bash
+export EVERMATTER_FOLDER_ENV="$PWD"
+```
+
+```powershell
+$env:EVERMATTER_FOLDER_ENV = $PWD.Path
+```
+
 | Situation | Action |
 |---|---|
 | A remote token may be stolen | `evermatter auth revoke -- SESSION_ID` for one session (`evermatter auth sessions` lists them, marking the owner-equivalent ones), or `evermatter auth revoke --all`. Put any options before `--`: an opaque session ID can begin with a hyphen. To drop owner power only, without signing anyone out, remove `EVERMATTER_OWNER_OAUTH_SUBJECT` and restart; this works even while an HA coordinator is down. |
@@ -2190,9 +2284,32 @@ evermatter auth issue-local --client home --output ~/.config/evermatter/home.tok
 
 The command needs the same environment as `evermatter auth sessions`
 (`EVERMATTER_JWT_SIGNING_KEY`, `EVERMATTER_GITHUB_USER_ID` and `EVERMATTER_GITHUB_USERNAME`)
-and prints only the session id. Local tokens do not expire. `evermatter auth
-sessions` lists them with `ingress: local`; `evermatter auth revoke -- SESSION_ID`
-ends one, and `evermatter auth revoke --all` ends them with every other session.
+and prints only the session id. Every `evermatter auth` command finds the local
+session store through `FASTMCP_HOME` in its environment, else in `service.env`,
+and never through a `.env` in the folder it runs in. From such a `.env`, when it
+[may read it](#whose-env-is-read), it takes only `EVERMATTER_*` settings (or their older names), and it ignores
+`EVERMATTER_SERVICE_ENV` and `EVERMATTER_CLOUD_CELL` there. `issue-local` and `revoke` stop with exit code 2,
+before they write anything, when:
+
+- that `.env` sets a `FASTMCP_HOME` other than the store in force;
+- that `.env` does not count, and it names another shared storage, or its line for
+  either store needs a `${NAME}` from the environment that is not a home folder such as `${HOME}`;
+- `service.env` cannot be read, or sets `FASTMCP_ENV_FILE` without `FASTMCP_HOME`, a `FASTMCP_HOME` that is
+  not a full path, or shared storage, or `EVERMATTER_SERVICE_ENV` names a missing file, and the environment
+  sets neither `FASTMCP_HOME` nor shared storage.
+
+`sessions` prints a warning in these cases and goes on. Every one of the three
+stops when that `.env` picks another shared storage (`EVERMATTER_OAUTH_STORAGE_URL` and its
+namespace) than the environment does, for a signing key or a storage token that only the
+environment sets. Set them all in one place.
+
+Local tokens do not expire. `evermatter auth sessions` lists them with `ingress: local`; `evermatter auth revoke -- SESSION_ID`
+ends one, and exits with code 1 when the store holds no such session.
+`evermatter auth revoke --all` ends them with every other session, and names the
+store it acted on. When that store holds no record of the signing key, no session
+ends and the exit code is 1: check the key, and which store the service uses.
+When that record is damaged, no session ends either, and the message names the
+record to delete.
 A request with a local token acts as the owner and is recorded as
 `principal_kind: owner-local`; access log lines carry `ingress=local` and the
 client label, never the token. Tokens give attribution and revocation, not
@@ -2220,7 +2337,7 @@ security boundary, because any process of your user can read the service
 configuration and run the command directly. To keep an excluded tenant away
 from this owner's memory, use a separate OS user or machine.
 `evermatter auth revoke` does not check who issued a session. `--all` ends every
-session, remote ones included. Nothing enforces who runs it, so a wrapper for
+session of the store it names, remote ones included. Nothing enforces who runs it, so a wrapper for
 agents should never offer `--all`; leave it to the operator.
 
 A client then points at `http://127.0.0.1:8764/mcp` with
@@ -2247,6 +2364,11 @@ A client then points at `http://127.0.0.1:8764/mcp` with
     as the service's user: unless `service.env` names shared session storage,
     another user keeps its own session store, so the service refuses its
     session even when that user can read `service.env`.
+  - The command reads no `.env` in the folder it runs in, unless `FASTMCP_ENV_FILE` in the
+    environment names that file. If the service
+    takes `FASTMCP_HOME` from such a file, export the same value for the command,
+    or give the file's full path in an exported `FASTMCP_ENV_FILE`. A file inside a
+    vault is not read.
   - The signing key can forge any owner session. Use the command's own
     session only for a script that runs as the service's user. Give a script
     under another user, or in a sandbox, a token file instead, never the key.

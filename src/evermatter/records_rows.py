@@ -216,7 +216,7 @@ def _read_store(session, lookup, *, rows: int, scan_rows: int) -> Read:
         if error.code == "QUERY_RESULT_TOO_LARGE":
             return Read(UNAVAILABLE, title, ROW_TOO_LARGE)
         raise
-    shown_rows = [_row(collection_id, record, key_parts, shown, by_ref) for record in page.rows]
+    shown_rows = [_row(collection_id, record, key_parts, shown, by_ref) for record in map(session.read_by_view, page.rows)]
     if lookup.source is not derived_rows.STORE:
         # The store keeps no write time for a derived collection's rows (`row_ages.for_page`), so the entry says
         # their ages are unknown; a row with no age carries no id, and no edit accepts a derived row anyway.

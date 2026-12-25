@@ -3,7 +3,7 @@
 ### Requirement: Explicit lifecycle and horizon semantics
 Horizon SHALL be an authored planning bucket, not an automatically moving time calculation. Named horizon views SHALL select exact authored values and SHALL label that provenance; `week` SHALL NOT claim calendar freshness. Optional `window_start` and `window_end` SHALL be ISO dates and SHALL be independently filterable; when both exist, start SHALL NOT be after end.
 
-An area SHALL use lifecycle alone and MAY be archived directly. A candidate deliverable SHALL be active-lifecycle, uncommitted, and inbox. A planned deliverable SHALL be active-lifecycle, considering or committed, and outside inbox. An active or blocked deliverable SHALL be active-lifecycle, committed, and outside inbox. Only deliverables whose status has planning class `done` or `dropped` MAY be archived; shipped `completed` is `done` and shipped `cancelled` is `dropped`. A completed or cancelled deliverable MAY use any declared priority, commitment, and horizon combination, including an uncommitted item in inbox, because those fields are explicit final state rather than inferred prior state. Reopening or changing any state SHALL be explicit and SHALL validate the complete final combination. The candidate, planned, active, and blocked rules name shipped statuses; a vault status takes only its planning-class rule. No automatic transition exists.
+An area SHALL use lifecycle alone and MAY be archived directly. A candidate deliverable SHALL be active-lifecycle, uncommitted or committed, and inbox. A planned deliverable SHALL be active-lifecycle, considering or committed, and outside inbox. An active or blocked deliverable SHALL be active-lifecycle, committed, and outside inbox. Only deliverables whose status has planning class `done` or `dropped` MAY be archived; shipped `completed` is `done` and shipped `cancelled` is `dropped`. A completed or cancelled deliverable MAY use any declared priority, commitment, and horizon combination, including an uncommitted item in inbox, because those fields are explicit final state rather than inferred prior state. Reopening or changing any state SHALL be explicit and SHALL validate the complete final combination. The candidate, planned, active, and blocked rules name shipped statuses; a vault status takes only its planning-class rule. No automatic transition exists.
 
 #### Scenario: Time passage does not rebucket intent
 - **WHEN** an item remains in the `week` horizon after the authored week passes
@@ -24,6 +24,18 @@ An area SHALL use lifecycle alone and MAY be archived directly. A candidate deli
 #### Scenario: Record changes do not change plan status
 - **WHEN** linked Records receive new rows that appear relevant to a plan
 - **THEN** Planning status, health, commitment, and horizon remain exactly as authored
+
+#### Scenario: A promise is committed in the inbox
+- **WHEN** an add gives `commitment: committed` and leaves status and horizon out
+- **THEN** the item is saved as a committed candidate in the inbox
+
+#### Scenario: A considering candidate refuses
+- **WHEN** an add or update gives a candidate the commitment `considering`
+- **THEN** validation refuses and names the commitments that a candidate may have
+
+#### Scenario: A promise in the inbox is done
+- **WHEN** an update sets a committed inbox candidate to `completed` and changes no other field
+- **THEN** the update succeeds and the horizon stays `inbox`
 
 #### Scenario: A finished inbox item closes in one call
 - **WHEN** an uncommitted inbox item without a parent is updated with status `completed` and lifecycle `archived`

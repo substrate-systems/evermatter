@@ -1,6 +1,6 @@
 [project]
 name = "evermatter"
-version = "0.260.0" # x-release-please-version
+version = "0.261.1" # x-release-please-version
 description = "Memory and knowledge for AI assistants, over owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI with multimodal OCR/ASR/CLIP search"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -90,9 +90,11 @@ Issues = "https://github.com/substrate-systems/evermatter/issues"
 #   uv sync --extra embeddings
 [project.optional-dependencies]
 image-codecs = [
-    "pillow>=11.3.0",  # the first wheels with AVIF
-    # HEIF decode only: its wheels bundle LGPL libheif and libde265 and no encoder.
-    "pi-heif==1.4.0",
+    "pillow>=13.0.0",
+    # HEIF, which Evermatter only decodes. The PyPI wheels bundle libheif and libde265 (LGPL) and the
+    # x265 encoder (GPL), which Evermatter never calls. The container images carry none of these
+    # wheels: the Dockerfile's `heif-lgpl` stage builds the same package without an encoder.
+    "pillow-heif>=1.9.0,<2",
     # Camera raw (DNG) through LibRaw. It publishes no Intel macOS wheel, and building LibRaw
     # from source is not something an install should attempt; those Macs keep raw undecodable.
     "rawpy>=0.28,<0.29; sys_platform != 'darwin' or platform_machine != 'x86_64'",
@@ -237,7 +239,7 @@ ocr-second-reader = [
 # `uv pip uninstall torchcodec` dance — pyannote was the only thing that pulled torchcodec, which
 # used to break sentence-transformers on the next restart.)
 diarization = [
-    "speechbrain>=1.0",  # ECAPA-TDNN speaker embeddings for named-speaker attribution
+    "speechbrain>=1.1",  # ECAPA-TDNN speaker embeddings for named-speaker attribution
     # speechbrain imports torchaudio. A CUDA torchaudio refuses to import beside a torch built
     # for another CUDA version, and no CUDA torchaudio build loads beside torch 2.12. Declared
     # here only so [tool.uv.sources] can take the CPU build: uv ignores a source for a package

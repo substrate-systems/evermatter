@@ -713,8 +713,8 @@ function Get-EvermatterPackageSpec {
 
     $extras = switch ($Profile) {
         "hybrid"   { "[embeddings]" }
-        "standard" { "[embeddings,media]" }
-        "media"    { "[embeddings,media,vision,diarization,ocr-second-reader]" }
+        "standard" { "[embeddings,media,link]" }
+        "media"    { "[embeddings,media,vision,diarization,ocr-second-reader,link]" }
         default    { "" }                      # lean
     }
     $pin = if ($PackageVersion) { "==$PackageVersion" } else { "" }

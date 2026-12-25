@@ -34,6 +34,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 . "$SCRIPT_DIR/_service-common.sh"
+# When this script starts in the checkout, its doctor commands read the .env there, also from a release environment.
+export EVERMATTER_FOLDER_ENV="$REPO_ROOT"
 
 # The bind host and port may be named under any of their names in the process environment.
 BIND_HOST="$(evermatter_process_setting EVERMATTER_BIND_HOST)"
@@ -352,13 +354,13 @@ if [[ "$MODE" == "release" ]]; then
             EXTRAS="embeddings"
             ;;
         standard)
-            EXTRAS="embeddings,media"
+            EXTRAS="embeddings,media,link"
             if [[ "$OS" == "Darwin" && "$ARCH" == "arm64" ]]; then
                 EXTRAS="$EXTRAS,media-mlx"
             fi
             ;;
         media)
-            EXTRAS="embeddings,media,vision,diarization,ocr-second-reader"
+            EXTRAS="embeddings,media,vision,diarization,ocr-second-reader,link"
             if [[ "$OS" == "Darwin" && "$ARCH" == "arm64" ]]; then
                 EXTRAS="$EXTRAS,media-mlx"
             fi

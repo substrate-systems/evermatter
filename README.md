@@ -192,7 +192,8 @@ instruction for each client's `CLAUDE.md` or `AGENTS.md`, and writes it only if
 you agree. The instruction asks the agent to recall Evermatter before a task and
 save what it learns.
 
-If cwd `.env` or the process contains `EVERMATTER_BASE_URL`, setup registers its
+If the process, or a `.env` that setup [may read](#configuration) in its folder,
+contains `EVERMATTER_BASE_URL`, setup registers its
 canonical `/mcp` endpoint with Claude Code and Codex so they share the existing
 service. Otherwise it uses the explicit local stdio fallback. Use `--mcp-url`
 to choose a service directly, `--stdio` to force local stdio, and
@@ -289,7 +290,8 @@ uv run evermatter demo
 | Codex CLI | `codex mcp add` plus optional `evermatter install-hook --client codex` - see [docs/ai-assistant-guide.md#codex-cli](docs/ai-assistant-guide.md#codex-cli) |
 | claude.ai or hosted chat | Remote MCP/connector - see [docs/remote-quickstart.md](docs/remote-quickstart.md) and [docs/ai-assistant-guide.md#hosted-chat-clients](docs/ai-assistant-guide.md#hosted-chat-clients) |
 | Gemini CLI (Evermatter Cloud) | The extension: the Cloud server and the skills - see "Evermatter Cloud in Gemini CLI" below |
-| Google Antigravity (Evermatter Cloud) | The `antigravity` plugin: the Cloud server, the skills, an always-on rule for recall and, at the `maximal` level, a hook that asks for saves - see "Evermatter Cloud in Antigravity" below |
+| Google Antigravity (Evermatter Cloud) | The `antigravity` plugin: the Cloud server, the skills, an always-on rule for recall and hooks that ask for saves - see "Evermatter Cloud in Antigravity" below |
+| Grok Build (Evermatter Cloud) | The `grok` plugin: the Cloud server, the skills and, at the `maximal` level, hooks that ask for saves - see "Evermatter Cloud in Grok Build" below |
 | Any MCP client | Generic stdio config - see below and [docs/ai-assistant-guide.md#generic-stdio-mcp-clients](docs/ai-assistant-guide.md#generic-stdio-mcp-clients); call `read_instructions()` first |
 | Docker (no Python) | One `docker run` line — see below and [docs/docker.md](docs/docker.md) |
 
@@ -342,18 +344,26 @@ Then start `gemini` and run `/mcp auth evermatter` once to sign in.
 <details>
 <summary>Evermatter Cloud in Antigravity</summary>
 
-The `antigravity` plugin connects Antigravity to your Evermatter account. It needs Antigravity CLI 1.5.22 or App 2.38 or newer. It adds the Cloud MCP server with its tools loaded eagerly, the Evermatter skills, an always-on rule for recall and two hooks.
+The `antigravity` plugin connects Antigravity to your Evermatter account. It needs Antigravity CLI 1.5.22 or App 2.38 or newer, and `git` on your PATH. It adds the Cloud MCP server with its tools loaded eagerly, the Evermatter skills, an always-on rule for recall and three hooks. The hooks were tested in the CLI and not yet in the App.
 
 1. Remove any older Evermatter entry from your MCP server settings, such as one at `https://exomem.substratesystems.io/mcp`, so Antigravity holds one connection.
 2. Delete `~/.gemini/config/rules/evermatter.md`, if you made it, so the Evermatter rule does not load twice.
-3. Download `evermatter-antigravity.zip` from the newest release on [GitHub](https://github.com/substrate-systems/evermatter/releases) and unpack it into an empty folder named `evermatter`.
-4. In the CLI, run `agy plugin install <folder>` with the path of that folder. In the App, copy the folder into `~/.gemini/config/plugins/`.
-5. Run `agy plugin list` and check that `evermatter` is enabled.
-6. Open the MCP server list, select `evermatter` and choose Authenticate. Check the account on the sign-in page.
+3. Run this line with the newest release from [GitHub](https://github.com/substrate-systems/evermatter/releases) in place of `<version>`:
 
-To update, run `agy plugin uninstall evermatter`, then repeat steps 3 to 5 with the newest archive.
+   ```bash
+   agy plugin install https://github.com/substrate-systems/evermatter/tree/v<version>/plugins/cloud/generated/antigravity
+   ```
 
-The always-on rule makes the assistant read your saved involvement level before its first recall or save, and recall and save nothing unasked until it has it. A tool-result hook learns the level and records which saves landed. A Stop hook, which acts only in the root conversation, asks for an episode record at the `maximal` level. Below `maximal` the hooks ask for nothing, because they cannot see a commit, a push or a file handed over; saving then rests on the rule, the skill and the server's own instructions. The hooks keep bounded state in `~/.gemini/evermatter-hooks` and run `python3` with a relative path, so use macOS, Linux or WSL.
+4. Run `agy plugin list` and check that `evermatter` is enabled.
+5. Open the MCP server list, select `evermatter` and choose Authenticate. Check the account on the sign-in page.
+
+Without `git`, or for the App, download `evermatter-antigravity.zip` from that release and unpack it into an empty folder named `evermatter`. Then run `agy plugin install <folder>`, or copy the folder into `~/.gemini/config/plugins/` for the App.
+
+To update, run the line of step 3 again with the newer release. It replaces the plugin and keeps your sign-in. When the plugin is older than Evermatter, the assistant tells you so at most once a week, with the line to run.
+
+The always-on rule makes the assistant read your saved involvement level before its first recall or save, and recall and save nothing unasked until it has it. A hook reminds the assistant to save after a commit, a push, a merge, a pull request or a file handed over. From `balanced` on it also names files that a subagent wrote and nobody kept. At `maximal` it also asks after a long reply and after a few turns without a record. At `off` the hooks ask for nothing. They keep bounded state in `~/.gemini/evermatter-hooks` and run `python3` with a relative path, so use macOS, Linux or WSL.
+
+For your own Evermatter server, run `evermatter install-hook --client antigravity` instead - see [docs/ai-assistant-guide.md#antigravity](docs/ai-assistant-guide.md#antigravity).
 
 An older client does not send the root conversation key that the hooks need. For one, do not install the plugin. Add this entry to `mcp_config.json`, then create `~/.gemini/config/rules/evermatter.md` with `trigger: always_on` in its front matter and the text of `rules/AGENTS.md` from the archive under it. That gives recall by rule only, with no hooks and no skills.
 
@@ -366,6 +376,26 @@ An older client does not send the root conversation key that the hooks need. For
   }
 }
 ```
+
+</details>
+
+<details>
+<summary>Evermatter Cloud in Grok Build</summary>
+
+The `grok` plugin connects Grok Build to your Evermatter account. It adds the Cloud MCP server, the Evermatter skills and hooks. Grok Build lets no hook add context before a turn, so recall rests on the skill and the server's own instructions. At the `maximal` level the hooks ask for a missing save or an episode record. Below `maximal` they ask for nothing, because they cannot see a commit, a push or a file handed over; saving then rests on the skill and the server's instructions. Grok Bot and bots built on the plain xAI API do not load plugins and reach Evermatter only through its MCP server.
+
+1. Remove any older Evermatter entry from your Grok Build MCP settings, so Grok Build holds one connection.
+2. If you ran `evermatter install-hook` for Claude Code, run `evermatter install-hook --client claude --uninstall`, or set `hooks = false` under `[compat.claude]` in `~/.grok/config.toml`. Grok Build runs the Claude Code hooks too, so each check would run twice.
+3. Replace `<version>` with the newest release on [GitHub](https://github.com/substrate-systems/evermatter/releases), then run the command below.
+
+```bash
+grok plugin install substrate-systems/evermatter@v<version>#plugins/cloud/generated/grok --trust
+```
+
+4. Open your project in Grok Build and trust the folder with `/hooks-trust`. Grok Build runs a plugin's hooks only in a folder that you trust. `/plugins` shows whether `evermatter` is on.
+5. Sign in to your Evermatter account when Grok Build asks. Check the account on the sign-in page.
+
+To update, run the same command with the newest release and check in `/plugins` that the plugin is still enabled.
 
 </details>
 
@@ -604,7 +634,15 @@ diarization, and remote-service details.
 
 ## Configuration
 
-The server reads environment variables or a `.env` file. The main ones are:
+Evermatter reads environment variables. An HTTP server also reads the `.env` in the
+folder it starts in. `evermatter doctor`, `auth` and `setup`, and a server that an app
+starts, read that file only when the folder is the source checkout they run from, the
+folder that the installed service uses, or the folder whose full path
+`EVERMATTER_FOLDER_ENV` holds in the environment. Name only a folder of your own: every
+line of its file then counts. Otherwise they do not use the file, and say so when it
+holds a setting of Evermatter that they would take.
+Every other command takes its vault from the environment. See
+[whose `.env` is read](docs/deployment.md#whose-env-is-read). The main settings are:
 
 | Variable | Purpose |
 | --- | --- |

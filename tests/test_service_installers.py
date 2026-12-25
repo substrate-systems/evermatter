@@ -706,7 +706,7 @@ def test_default_release_profile_is_standard_multimodal(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     trace = trace_path.read_text(encoding="utf-8")
-    assert "exomem[embeddings,media]" in trace
+    assert "exomem[embeddings,media,link]" in trace
     assert "doctor standard" in trace
 
 
@@ -714,7 +714,7 @@ def test_macos_arm64_standard_adds_mlx(tmp_path: Path) -> None:
     result, _, trace_path, _ = _run(tmp_path, os_name="Darwin", arch="arm64")
 
     assert result.returncode == 0, result.stderr
-    assert "exomem[embeddings,media,media-mlx]" in trace_path.read_text(encoding="utf-8")
+    assert "exomem[embeddings,media,link,media-mlx]" in trace_path.read_text(encoding="utf-8")
 
 
 def test_macos_arm64_media_adds_mlx_and_launchd_environment(tmp_path: Path) -> None:
@@ -728,7 +728,7 @@ def test_macos_arm64_media_adds_mlx_and_launchd_environment(tmp_path: Path) -> N
 
     assert result.returncode == 0, result.stderr
     trace = trace_path.read_text(encoding="utf-8")
-    assert "exomem[embeddings,media,vision,diarization,ocr-second-reader,media-mlx]" in trace
+    assert "exomem[embeddings,media,vision,diarization,ocr-second-reader,link,media-mlx]" in trace
     assert trace.index("doctor remote") < trace.index("launchctl bootstrap")
     assert trace.index("launchctl kickstart") < trace.index("curl ")
 
@@ -1769,6 +1769,7 @@ def _managed_upgrade_with_recall_canary(
         "active": {"python": str(active), "version": "0.80.0"},
     }
     env, unit = _managed_install(tmp_path, f"printf '%s\\n' {shlex.quote(json.dumps(served))}; exit 0")
+    env["EXOMEM_UV"] = "/own folder/uv"
     if canary_installed:
         (unit.parent / "exomem-recall-canary.service").touch()
     arguments = []
@@ -1800,6 +1801,7 @@ def test_a_recall_canary_that_cannot_move_warns_and_never_fails_the_managed_upgr
     assert result.returncode == 0, result.stderr
     assert "active python -I -m exomem.canary_systemd upgrade" in trace
     assert "upgrade: the recall canary was not moved to 0.80.0; retry with: cd " in result.stderr
+    assert "&& EVERMATTER_UV=/own\\ folder/uv " in result.stderr
     assert "-I -m exomem.canary_systemd upgrade" in result.stderr
     assert "Managed serving version: 0.80.0" in result.stdout
 
@@ -2257,7 +2259,7 @@ def test_windows_installer_gates_remote_and_verifies_before_success() -> None:
     assert "Install-EvermatterPackage" in text
     assert '[string]$Profile = "standard"' in text
     assert '"uv", "pip", "install", "--upgrade", "--refresh-package", "exomem", "--python", $Python, $pkg' in common
-    assert '"[embeddings,media]"' in common
+    assert '"[embeddings,media,link]"' in common
     # #578: installing is not deploying. The installer shares this helper, so a
     # fresh venv that ends up with nothing in it has to fail here too.
     assert "Assert-EvermatterInstallApplied" in common

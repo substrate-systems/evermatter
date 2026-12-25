@@ -634,6 +634,13 @@ def _check_registry() -> DoctorCheck:
 
 
 def _check_repo_env() -> DoctorCheck:
+    from . import folder_settings
+
+    if (left_out := folder_settings.current_notice()) is not None:
+        return _check(
+            "env.file", "warn", left_out,
+            "An HTTP server started in this folder still uses the file. If it is another project's, ignore this.",
+        )
     candidates = [Path.cwd() / ".env", _REPO_ROOT / ".env"]
     if any(p.exists() for p in candidates):
         return _check("env.file", "pass", "A .env file is visible.")
@@ -2593,7 +2600,8 @@ def _check_media_runtime(vault_root: Path | None) -> DoctorCheck | None:
     memory_blocked = int(status.get("memory_blocked_count", 0))
     over_budget = int(status.get("over_budget_count", 0))
     engine_waiting = int(status.get("engine_waiting_count", 0))
-    # Memory-blocked and engine-waiting rows count as pending, as their rows show.
+    decoder_waiting = int(status.get("decoder_waiting_count", 0))
+    # Memory-blocked, engine-waiting and decoder-waiting rows count as pending, as their rows show.
     blocked = int(counts.get("blocked", 0)) - over_budget
     failed = int(counts.get("failed", 0))
     if blocked or failed:
@@ -2603,6 +2611,12 @@ def _check_media_runtime(vault_root: Path | None) -> DoctorCheck | None:
             if compute_blocked
             else "Install the missing media engine or fix the failed input, then restart the service to retry blocked work."
         )
+        # A refused model name carries its own remedy, and no engine is missing for it.
+        errors = [job.get("error") or "" for job in status.get("jobs", ())]
+        refused = [error for error in errors if error.startswith("ModelNameRefused: ")]
+        if refused and not compute_blocked:
+            remedy = refused[0].removeprefix("ModelNameRefused: ") + "."
+            remediation = remedy if len(refused) >= blocked + failed else f"{remedy} {remediation}"
         return _check(
             "media.runtime",
             "warn",
@@ -2625,6 +2639,7 @@ def _check_media_runtime(vault_root: Path | None) -> DoctorCheck | None:
         )
     queued = int(counts.get("pending", 0)) + int(counts.get("running", 0))
     waiting = f", {engine_waiting} waiting for a switched-off engine" if engine_waiting else ""
+    waiting += f", {decoder_waiting} waiting for a newer photo decoder" if decoder_waiting else ""
     return _check(
         "media.runtime",
         "pass",

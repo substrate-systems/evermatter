@@ -11,7 +11,7 @@ from __future__ import annotations
 import shutil
 import sqlite3
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -95,8 +95,21 @@ class Window:
 
 
 def census(root: Path) -> list[Window]:
-    """Every window of the cell in import ID order; raises OSError when the records cannot be listed."""
+    """Every window of the cell in import ID order; raises OSError when the records cannot be listed.
+
+    A restricted caller reads only the members that it may see. A discarded member has no file, so nothing says
+    whether it may be seen, and it is left out. `report` therefore never tells such a caller that nothing is left.
+    """
+    from .governance import egress
+
     runs = adoption_run.AdoptionRunStore(root).runs_by_stage()
+    # An unrestricted caller reads of every member, an excluded one too: it can be the only copy.
+    sees = import_stage.caller_view(root) if egress.caller_restricted(root) else None
+
+    def seen(import_id: str, members: Iterable[dict]) -> tuple[dict, ...]:
+        return tuple(member for member in members
+                     if sees is None or sees(f"{import_stage.STAGE_DIR}/{import_id}/{member['path']}"))
+
     windows = []
     for import_id in import_stage.window_ids(root):
         record = import_stage.window_record(root, import_id)
@@ -106,11 +119,12 @@ def census(root: Path) -> list[Window]:
         if record.kind == import_stage.WINDOW_LANDED:
             staged = {path for path, _size in import_stage.staged_files(root, import_id)}
             unfiled = adoption_run.unfiled_members(root, import_id, runs.get(import_id, ()))
-            members = tuple({**member, "staged": member["path"] in staged} for member in unfiled)
+            members = tuple({**member, "staged": member["path"] in staged} for member in seen(import_id, unfiled))
             done = adoption_run.filing_done(root, f"{import_stage.STAGE_DIR}/{import_id}", runs.get(import_id, ()))
             windows.append(Window(import_id, import_stage.WINDOW_LANDED, members, filing_done=done, **common))
         elif record.kind == import_stage.WINDOW_DISCARDED:
-            windows.append(Window(import_id, import_stage.WINDOW_DISCARDED, record.members, record.acknowledged, **common))
+            windows.append(Window(import_id, import_stage.WINDOW_DISCARDED, seen(import_id, record.members),
+                                  seen(import_id, record.acknowledged), **common))
         else:
             windows.append(Window(import_id, import_stage.WINDOW_UNREADABLE, problem=record.problem, **common))
     return windows
@@ -159,6 +173,10 @@ def _window_entry(window: Window, listed: dict[bool, list[dict]]) -> dict:
     return entry
 
 
+#: What a restricted caller reads in every case, so that it tells nothing and never costs the only copy of a file.
+_PARTIAL_KEEP = "Keep the source folder until the owner's status says that nothing is left to file: this listing can leave files out."
+
+
 def _keep_source(windows: list[Window]) -> dict:
     """Whether the person still needs the source folder; a window that cannot be read counts, because it may hold a member."""
     unfiled = sum(len(w.members) for w in windows if w.state == import_stage.WINDOW_LANDED)
@@ -172,7 +190,8 @@ def _keep_source(windows: list[Window]) -> dict:
     return {"keep": True, "message": "Keep the source folder: " + ", ".join(parts) + "."}
 
 
-def _windows_section(windows: list[Window], after: str | None) -> dict:
+def _windows_section(windows: list[Window], after: str | None, *, partial: bool = False) -> dict:
+    """The listing of the windows. `partial` says that this caller's view can leave members out, whether it does or not."""
     listed, next_after = _page(windows, after)
     states = (import_stage.WINDOW_LANDED, import_stage.WINDOW_DISCARDED, import_stage.WINDOW_UNREADABLE)
     counts = {state: sum(w.state == state for w in windows) for state in states}
@@ -180,7 +199,7 @@ def _windows_section(windows: list[Window], after: str | None) -> dict:
         "counts": counts,
         # Every window with a record is listed, a fully filed one too: the sender looks a window's receipt up by its ID.
         "windows": [_window_entry(window, listed.get(window.import_id, {False: [], True: []})) for window in windows],
-        "keep_source": _keep_source(windows),
+        "keep_source": {"keep": True, "message": _PARTIAL_KEEP} if partial else _keep_source(windows),
         "next_after": next_after,
     }
 
@@ -454,7 +473,9 @@ def report(root: Path, *, after: str | None = None, series_id: str | None = None
         reply["import_windows"] = {"unknown": str(why), "keep_source": {"keep": True, "message": f"Keep the source folder: {why}."}}
     else:
         if listed:
-            reply["import_windows"] = _windows_section(listed, after)
+            from .governance import egress
+
+            reply["import_windows"] = _windows_section(listed, after, partial=egress.caller_restricted(root))
     if config_problem is not None:
         reply["window_budget"] = {"unknown": config_problem}
     elif config is not None and config.get("enabled") is True:

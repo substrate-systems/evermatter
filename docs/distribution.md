@@ -49,7 +49,7 @@ The plugin tree under `plugins/claude-code/` is generated. Rebuild it when the
 scaffold changes:
 
 ```bash
-evermatter package-skills --plugin-root plugins/claude-code
+uv run evermatter package-skills --plugin-root plugins/claude-code
 ```
 
 ## Hosted Claude and OpenAI channels

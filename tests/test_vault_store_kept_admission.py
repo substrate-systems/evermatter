@@ -153,8 +153,13 @@ def test_a_kept_verdict_is_the_fresh_verdict_after_each_change(vault, monkeypatc
             ("tombstone kept pages", lambda: tombstones.update({OPEN, FRAME, RAW_PART}), True, (), ()),
             ("lift the tombstones", tombstones.clear, True, (), ()),
             ("hold a stored page", hold_open, False, (), KEPT),
+            # An excluded page is withheld from a restricted caller, whose verdicts the access file
+            # then keys.
             ("exclude a folder from the index", lambda: (vault / "Knowledge Base/_access.yaml").write_text(
-                "excluded:\n  - Notes\n"), False, (), KEPT),
+                "excluded:\n  - Notes\n"), True, (OPEN, RAW), ()),
+            ("exclude another folder", lambda: (vault / "Knowledge Base/_access.yaml").write_text(
+                "excluded:\n  - Evidence\n"), True, (OPEN, VIDEO), ()),
+            ("exclude nothing", (vault / "Knowledge Base/_access.yaml").unlink, True, (), ()),
         )
         fresh = {name: admit(vault, who, paths, kept=False) for name, who in callers.items()}
         for name, who in callers.items():
