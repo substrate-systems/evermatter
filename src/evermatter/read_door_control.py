@@ -38,6 +38,8 @@ from . import __version__, read_door, read_door_state, read_gate
 log = logging.getLogger(__name__)
 
 RENEW_SECONDS = 1.0
+#: A renewal that takes longer says in the log which of its steps took the time.
+SLOW_SECONDS = 1.0
 QUEUE = 256
 #: How long the door waits for the worker's answer on a link.
 REPLY_SECONDS = 5.0
@@ -130,6 +132,23 @@ def _count_half_recorded(vault_root: Callable[[], Path]) -> None:
         log.warning("the receipts were not checked after a read door's end", exc_info=True)
 
 
+class _Renewal:
+    """How long each step of one renewal took. The door's lease runs out while it waits too long for the answer."""
+
+    def __init__(self) -> None:
+        self._steps: dict[str, float] = {}
+        self._since = time.monotonic()
+
+    def did(self, step: str) -> None:
+        now = time.monotonic()
+        self._steps[step], self._since = now - self._since, now
+
+    def end(self) -> None:
+        if sum(self._steps.values()) > SLOW_SECONDS:
+            log.warning("event=read_door_lease_slow %s",
+                        " ".join(f"{step}={seconds:.2f}s" for step, seconds in self._steps.items()))
+
+
 def _serve_lease(sock: socket.socket, lines: Any, manager: Any, vault_root: Callable[[], Path]) -> None:
     from . import read_engine_client
 
@@ -142,14 +161,20 @@ def _serve_lease(sock: socket.socket, lines: Any, manager: Any, vault_root: Call
             if asked.get("goodbye"):
                 left_well = True
                 return
+            renewal = _Renewal()
             granted = manager.door_lease(read_door.SLOTS)
+            renewal.did("door_lease")
             if held is not None:
                 held.end()
             held = granted
+            renewal.did("last_lease")
             if granted is not None:
                 granted.report(asked.get("oldest_window"))
+                renewal.did("report")
                 # The engine starts closed, and one that restarted is closed again.
                 read_engine_client.open_store()
+                renewal.did("open_store")
+            renewal.end()
             lease = None if granted is None else granted.lease
             _send(sock, {"lease": None if lease is None else [lease.slots, lease.expires, lease.fencing_token],
                          "state": read_door_state.newest()})
