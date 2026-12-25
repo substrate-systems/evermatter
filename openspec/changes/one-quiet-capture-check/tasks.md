@@ -4,7 +4,8 @@
 
 ## 2. Named sources
 
-- [x] 2.1 Rewrite the check so that it names the capture setting, calls its listed rules its own, and points at `memory_settings` and `read_instructions`, within 340 bytes and 520 bytes in MCP mode.
+- [ ] 2.1 Rewrite the check so that it names the capture setting, calls its listed rules its own, and points at `memory_settings` and `read_instructions`, within 340 bytes and 520 bytes in MCP mode.
+  - Reopened. The check did all of this when it was released. Since v0.257.0 a new rule takes the room of the words that call the rules its own. Restore those words with a test that reads them, after the comparison of 3.5 is read: a new wording during that week would spoil it.
 - [x] 2.2 Add the user note.
 
 ## 3. Proof

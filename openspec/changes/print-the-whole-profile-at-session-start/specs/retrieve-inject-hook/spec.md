@@ -53,7 +53,7 @@ In native activation mode the installer SHALL register one `--session-profile` e
 
 ### Requirement: Each start's profile is counted
 
-Each run of the profile entry that had a lane SHALL write one `session profile` log row, also when it printed nothing. The row SHALL hold the outcome (`complete`, `cut`, `none`, `unavailable`, `timeout`, `no_path` or `failed`), the shown, live and unreadable lines of the first bound product, and the milliseconds from its first statement until the answer was held. The row SHALL hold no domain, label, reference or text. A count that was not read SHALL be null.
+Each run of the profile entry that had a lane SHALL write one `session profile` log row, also when it printed nothing, but none when the state is `off`. The row SHALL hold the outcome (`complete`, `cut`, `none`, `unavailable`, `timeout`, `no_path` or `failed`), the shown, live and unreadable lines of the first bound product, and the milliseconds from its first statement until the answer was held. The row SHALL hold no domain, label, reference or text. A count that was not read SHALL be null.
 
 #### Scenario: A start whose profile was never read
 - **WHEN** a session starts and the profile request times out

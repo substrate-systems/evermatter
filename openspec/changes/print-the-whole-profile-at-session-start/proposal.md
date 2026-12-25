@@ -20,7 +20,7 @@ No existing reply changes. `recall_context`, its REST path and the connector ret
 
 What an agent gets from its own `recall_context` call stays as it is: which profile leads there, its size, and how repeats are handled. Chat apps have no session-start hook, so they depend on that part. It changes a reply that is being ported to another engine, so it gets its own change. Task 6.4 keeps this change open until that change exists, because the connector alone must bring the whole profile and the hook only reinforces it.
 
-The self-hosted plugin has no session-start entry today and makes no recall request until the person switches that on. It stays as it is.
+The self-hosted Claude Code plugin has no session-start entry today and makes no recall request until the person switches that on. It stays as it is.
 
 ## Overlap with an active change
 
