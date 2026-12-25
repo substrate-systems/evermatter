@@ -6,6 +6,7 @@ function can tell.
 
 from __future__ import annotations
 
+import re
 import shutil
 from collections.abc import Callable
 from dataclasses import replace
@@ -192,6 +193,34 @@ def test_the_key_of_a_kept_verdict_names_the_access_file_that_withholds_a_page(
     assert keys(owner) == plain[1]
     access_file.unlink()
     assert keys(external) == plain[0]
+
+
+def test_a_named_file_that_is_hidden_by_itself_answers_as_one_that_is_gone(tmp_path: Path, hidden_by: str) -> None:
+    """The page of the original stays open, and names it. A caller can name any file in an import too."""
+    picture, draft = f"{NOTES}/Shelf/photo.jpg", "Loose/draft.md"
+    page = _page("Photo", "Marmalade notes.", type="insight", evidence_file=picture, sources=[picture, OPEN])
+    base = {OPEN: _page("Open", "Plain notes.", type="insight"), f"{picture}.md": page, "Loose/open.md": "# Open\n"}
+    hidden = {picture: "photo"} | ({draft: "# Draft\n\nMarmalade.\n"} if hidden_by == "excluded" else {})
+    vaults = []
+    for name, files in (("A", {**base, **hidden}), ("B", base)):
+        vaults.append(_materialize(tmp_path / name / "vault", files, "external", picture.removeprefix(f"{KB}/")))
+        if hidden_by == "excluded":
+            with (vaults[-1] / KB / "_access.yaml").open("a", encoding="utf-8") as rules:
+                rules.write(f"  - {draft}\n")
+    chosen = [draft] if hidden_by == "excluded" else ["Loose/never.md"]
+    questions = [
+        *(("process_media", {"operation": operation, "path": picture}) for operation in ("status", "process", "retry")),
+        ("connect_memory", {"operation": "context", "path": f"{picture}.md"}),
+        ("read_memory", {"path": f"{picture}.md"}),
+        *(("adopt_vault", {"mode": mode, "selected_paths": chosen}) for mode in ("copy-as-sources", "compile-selected")),
+    ]
+    one, two = (
+        {f"{command} {asked}": re.sub(r"[0-9a-f]{8}-[0-9a-f-]{27}", "#", _text(_call(vault, _principal("external"), command, **asked)))
+         for command, asked in questions}
+        for vault in vaults
+    )
+    assert {asked: (one[asked][:900], two[asked][:900]) for asked in one if one[asked] != two[asked]} == {}
+    assert "Marmalade" in one[next(asked for asked in one if asked.startswith("read_memory"))]
 
 
 def test_a_file_or_folder_shows_beside_a_hidden_page_of_its_name(tmp_path: Path) -> None:

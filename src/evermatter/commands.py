@@ -12304,6 +12304,8 @@ def _unseen_media(vault_root: Path, selected: object) -> str | None:
     The release boundary drops a row for a withheld path and keeps one for an absent path, so both need one answer
     before that. An original can be gone from its path while its companion page still stands for it.
     """
+    from . import originals
+
     if not isinstance(selected, list) or not egress_module.caller_restricted(vault_root):
         return None
     root = Path(vault_root).resolve()
@@ -12313,6 +12315,8 @@ def _unseen_media(vault_root: Path, selected: object) -> str | None:
         [(_binary, relative)] = _selected_media_paths(root, path=None, paths=[value])
         if not _sees_file(root, relative) and (
             egress_module.write_target_withheld(root, relative) or not _sees_media_page(root, relative)
+            # A page whose original is gone gets the answer of one whose original the caller may not see.
+            or not originals.available(root, relative)
         ):
             return value
     return None
