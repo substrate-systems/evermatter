@@ -264,6 +264,11 @@ def _file_kept_by_rules(root: Path, rel: str, include_hidden: bool) -> bool:
     return access.access_tier(root, rel) != access.TIER_EXCLUDED
 
 
+def _kept_where_it_lies(keep, spelled: str, lies: str):
+    """`keep` for a walk whose start `spelled` is a link to the folder `lies`: a file is judged under both names."""
+    return lambda path: keep(path) and keep((lies + path[len(spelled):]).removeprefix("./"))
+
+
 def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, omission_visibility, path_concealed):
     """Prune one directory at a time using the same rules for counts and root presence."""
     from .governance import egress
@@ -271,6 +276,8 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, 
     # The walk follows no link but its own start, so only there a path can lie elsewhere than it is spelled.
     lies = scan.resolve()
     linked = lies != root.resolve() / rel and lies.is_relative_to(root.resolve())
+    if linked and release_keep is not None:
+        release_keep = _kept_where_it_lies(release_keep, rel, lies.relative_to(root.resolve()).as_posix())
     # A folder of withheld files only is not counted for a restricted caller, whichever way they are withheld. For the
     # owner, a folder whose files are excluded reads as an empty one.
     hides_folders = release_keep is not None and egress.caller_restricted(root)

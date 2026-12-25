@@ -315,11 +315,11 @@ def _questions() -> Iterator[tuple[str, str, dict[str, Any]]]:
             yield f"schema_memory operation={operation}", "schema_memory", {"operation": operation, "subject": subject}
 
 
-#: What the two vaults say apart of themselves: a run's name inside an address, how large the files of the service are, how old a
-#: row is, how many steps an index or a log has taken and whether it has caught up, and how much was shown or decided before the folders were closed. A number of
-#: files or of pages is compared.
+#: What the two vaults say apart of themselves: a run's name inside an address, how large the files of the service are, how full the
+#: disk is, how old a row is, how many steps an index or a log has taken and whether it has caught up, and how much was shown or
+#: decided before the folders were closed. A number of files or of pages is compared.
 _OWN = re.compile(
-    r'adr-\d{8}-[0-9a-f]{8}|"(?:bytes|size_bytes|state|age_seconds|generation|graph_generation|tail_seq|acquire_attempts|commit_seq)": [\d.]+'
+    r'adr-\d{8}-[0-9a-f]{8}|"(?:bytes|size_bytes|free_bytes|used_bytes|state|age_seconds|generation|graph_generation|tail_seq|acquire_attempts|commit_seq)": [\d.]+'
     r'|"(?:surfaced|cleared|ref_occurrences)": \d+|"rows": \d+, "state": "current"|"generation": "\d+"|"graph_status": "\w+"')
 _SHOWN_BEFORE = re.compile(r'"(?:typed_relation_debt|unregistered_relation)": \{[^}]*\}, ')
 

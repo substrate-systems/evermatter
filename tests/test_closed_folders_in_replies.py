@@ -271,12 +271,16 @@ def test_a_hidden_file_answers_as_none_under_each_path_that_leads_to_it(tmp_path
         (vault / "Loose/Way").symlink_to("Closed", target_is_directory=True)
         (vault / "Loose/one.txt").symlink_to("Closed/plain.txt")
         (vault / KB / "Evidence/Way").symlink_to("Closed", target_is_directory=True)
+        (vault / "Aside").symlink_to("Loose", target_is_directory=True)
     paths = ("Loose/Closed/plain.txt", "Loose//Closed/plain.txt", "Loose/Open/../Closed/plain.txt", "Loose/Way/plain.txt", "Loose/one.txt",
              f"{KB}/Evidence//Closed/rows.csv", f"{KB}/Evidence/Way/rows.csv")
     calls = [call for path in paths for call in (
         ("manage_memory_file", {"operation": "list", "path": path}), ("process_media", {"operation": "status", "path": path}),
         ("query_dataset", {"path": path}), ("compile_source", {"sources": [path]}),
         *(("read_media", {"media": media, "path": path}) for media in ("video", "audio", "preview")))]
+    calls += [call for folder in ("Loose/Way", "Aside") for call in (
+        ("browse_memory", {"path": folder}), ("adopt_vault", {"mode": "scan-only", "path": folder}),
+        ("manage_memory_file", {"operation": "list", "path": folder, "recursive": True}))]
     assert not (faults := _told(vaults, calls, "external")), "\n\n".join(faults)
 
 
