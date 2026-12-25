@@ -40,6 +40,6 @@ None.
 - `src/evermatter/domain_profiles.py`: the short framing beside the long one.
 - `src/evermatter/_hooks/evermatter_retrieve_nudge.py`: the order of `_SHED_ORDER`, the comment that explains it, and the fields that leave the token.
 - The continuity token's fields, the stored formats and the tool arguments do not change. The default reply's `stance.items` and the `lines` of a profile may hold page items with `lines`, only in a cut reply.
-- No model runs on the server and no optional capability is added. The release waits for a proof with a model: the new version breaks the person's wishes in no more of the recorded chats than the old.
+- No model runs on the server and no optional capability is added. The release waits for a proof with a model: of the recorded chats that broke a wish, the new version breaks fewer than the old.
 - Cost: a caller that returns no continuity token gets the owed lines on every call, so each of its replies pays the stance's size per call, in room that later leads had before.
 - Out of scope: moving lines that were saved earlier; lines with the trait `standing`; a project that touches no domain and names no workspace; a smaller size for the fields that no step cuts.

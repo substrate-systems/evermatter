@@ -17,11 +17,11 @@ The data of the proofs are 29 recorded look-ups and the recorded chats of an inv
 
 ## 3. The fit
 
-- [ ] 3.1 Word the owed blocks shortly before the first step, with the generation taken before; add the short framing beside the long one in `domain_profiles`; verify 2.2, and that the comparison of two engines' replies calls the two forms equal.
+- [ ] 3.1 Word the owed blocks shortly before the first step, with the generation taken before; add the short framing beside the long one in `domain_profiles`; verify 2.2, that the served-context row still names each line by its own ref, and that the comparison of two engines' replies calls the two forms equal.
 - [ ] 3.2 Put the order in `_STEPS`: the `unchanged` entries, the leads after the third, the agenda's other rows, the three parts of the owed lines, then the third and second lead; verify 2.1 and 2.4 at every size from 500 to 8,000 characters in steps of 50, with escaped and non-Latin text.
 - [ ] 3.3 Read half of the stance's bound in the seam that calls the fit; verify the first half against the bound's own count for lines of equal length, for one line longer than half, and for a vault with its own bound.
 - [ ] 3.4 Try the steps in their order instead of halving their range; verify the case of one short line at every size within 200 characters of the size at which it fits, and that the time of a cut reply stays within the present budget of the connector's last step.
-- [ ] 3.5 Count and name what is missing: `stance.omitted` (also in a reply that fits), `domain_profiles.omitted`, and the sentence in `limits`, whole, short and absent as design decision 6 says, with `read_page` in place of the recall at the largest size; verify each number against the packet over the sizes of 3.2, for each cause alone and for both.
+- [ ] 3.5 Count and name what is missing: `stance.omitted` (also in a reply that fits), `domain_profiles.omitted`, and the sentence in `limits`, whole, short and absent as design decision 6 says and short before the third lead goes, with `read_page` in place of the recall at the largest size; verify each number against the packet over the sizes of 3.2, for each cause alone and for both.
 - [ ] 3.6 Keep the token's field for an `unchanged` entry and take it away for an owed one; verify 2.3 over three calls that each return the token.
 - [ ] 3.7 Compare old and new over the sizes of 3.2 on every recorded look-up, and on a packet with two rules, an owed stance and no lead; verify that no size loses a first lead or a rule that the old version held, and that no size becomes a refusal.
 
@@ -42,9 +42,9 @@ The data of the proofs are 29 recorded look-ups and the recorded chats of an inv
 - [ ] 5.6 One case with a selected approach that has a long contract, the three wishes and ten leads, at the default size. Limit: the approach and three leads whole, each wish whole or counted in `limits`. Report how many wishes arrive.
 - [ ] 5.7 The read engines and the hooks: run the cases of 5.1 to 5.6 on the packets of each read engine and on any port of the fit, and the hook on the same packets. Limit: the same limits and equal replies from equal packets; for the hook, the order and the token of design decision 9.
 - [ ] 5.8 Record for each proof its limit, its result and whether it was met, a missed one too. Keep the measured numbers out of the repository.
-- [ ] 5.9 With a model, before the release: every recorded chat that writes a text for the person, with the three wishes on the global profile, old and new, three draws each, scored blind. A chat is broken when any draw breaks a wish. Limits: new has no more broken chats than old, and in 3 of 3 draws of every chat of new the wishes are in the context of the chat that writes. Report each chat, not an average. No release without it.
+- [ ] 5.9 With a model, before the release: state the cost, then run the recorded chats whose text broke a wish, with the three wishes on the global profile, old and new, three draws each, scored blind. A chat is broken when any draw breaks a wish. Limits: new has fewer broken chats than old, and in 3 of 3 draws of every chat of new the wishes are in the context of the chat that writes. If old breaks none, the run shows no gain and the release goes back for a decision. Report each chat, not an average. No release without it.
 
 ## 6. Delivery
 
 - [ ] 6.1 Add the user note, regenerate the derived artifacts, and run the strict gate and the privacy gate; verify that each passes.
-- [ ] 6.2 Synchronise the three capability deltas and archive the change in the delivery that ships it. If `surface-agreed-follow-ups-in-recall` was archived first, take its text and scenario on the agenda into this delta before that; verify the strict gate again.
+- [ ] 6.2 Synchronise the three capability deltas and archive the change in the delivery that ships it. If `surface-agreed-follow-ups-in-recall` was archived first, take its text and scenario on the agenda into this delta before that. If this change is archived first, put the new sentence on a cut reply into that change's block, or its archive drops it. Verify the strict gate again.

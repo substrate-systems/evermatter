@@ -137,7 +137,7 @@ Cut reply:
 ]}
 ```
 
-Only neighbouring lines of the same page join, so the order never changes. A line without a `#` in its ref keeps that ref as its page. When a line is given up, its string leaves `lines`; an item without lines leaves `items`.
+A line with a review date shows it, as the hook does. Only neighbouring lines of the same page join, so the order never changes. A line without a `#` in its ref keeps that ref as its page. When a line is given up, its string leaves `lines`; an item without lines leaves `items`.
 
 A line's own ref is not needed to follow it. An agent that must change a line reads the page, which gives each line's ref.
 
@@ -177,7 +177,7 @@ In the shortest status there is no sentence. `omitted` names the block, and `sta
 
 The sentence counts lines, those of whole entries included. It names a subject by the entry's label, and stance lines as "every chat". It names only the causes that apply. When the reply already had the largest size, the remedy for the cut is `read_page` with the page of the first line that was given up. For the second cause it names no page, because the packet does not say which page the lines stand on.
 
-**The sentence costs no first lead and no rule.** The shortest status is the form that a reply falls back to so that the first lead or a rule fits, and it is as long as today. In a packet with rules and no lead, the whole status wins as soon as one rule fits, and the sentence could then push out a second rule. So before a rule in force goes (step 27), the sentence takes its short form and then leaves. No size loses a first lead or a rule that it holds today.
+**The sentence costs no first lead and no rule.** It takes its short form before the third lead goes (step 24). The shortest status is the form that a reply falls back to so that the first lead or a rule fits, and it is as long as today. In a packet with rules and no lead, the whole status wins as soon as one rule fits, and the sentence could then push out a second rule. So before a rule in force goes (step 27), the sentence takes its short form and then leaves. No size loses a first lead or a rule that it holds today.
 
 A caller that holds the stance is told nothing: it got the number with the block.
 
@@ -243,7 +243,7 @@ A lead carries `ref`, the page's own reference, and `read_ref`, its path. Withou
 | who else reads a lead's `read_ref` | effect |
 |---|---|
 | the retrieve hook, REST, the CLI, `response_detail="full"`, `context_views` | none: they get the full packet |
-| the served-context row | it is written from the fitted packet, and its reader lists a row's pages by `read_ref` alone. So the field may leave the reply only, never that packet, and a test covers the list |
+| the served-context row | it is written from the fitted packet, and its reader lists a row's pages by `read_ref` alone. So the field may leave the reply only, never that packet, and a test covers the list. The same holds for the short wording: the row takes the ref of each line, so the short form stands in the reply only |
 | `next_action` for an unread task | it must name the reference that the leads hold |
 
 ## How it is proven
@@ -261,13 +261,13 @@ The data are 29 recorded look-ups and the recorded chats of an invented person, 
 | 6 | An approach with a long contract, the three wishes and ten leads, at the default size | the approach and three leads whole; each wish whole or counted in `limits`. How many arrive is reported |
 | 7 | Sizes from 500 to 8,000, with a packet of rules and no lead among them | no size loses a first lead or a rule that the old version held |
 | 8 | The packets of each read engine, any port of the fit, and the hooks, on the cases of 1 to 6 | the same limits; for the hooks, the order and the token of decision 9 |
-| 9 | With a model: each recorded chat that writes a text for the person, the three wishes on the global profile, old and new, three draws each, scored blind | new breaks a wish in no more chats than old, and in 3 of 3 draws of every chat of new the wishes are in the context of the chat that writes |
+| 9 | With a model: the recorded chats whose text broke a wish, the three wishes on the global profile, old and new, three draws each, scored blind | new has fewer broken chats than old, and in 3 of 3 draws of every chat of new the wishes are in the context of the chat that writes |
 
 **The sizes of 3.** The stance: lines of 110 characters each, as many as its shipped bound of 1,600 characters holds, counted as that bound counts them. The profile: one page, three lines of 110 characters each, with one category.
 
 **3 comes first.** A script computes it on the recorded replies, with the new order, wording and sentence, before anything else is built. If it misses a limit, the held-back step joins the order and the script runs again. If it still misses one, the build stops, and the order between the stance and the profiles comes back for a decision. The build itself then runs 3 again.
 
-**9 decides the release.** A chat is broken when any of its three draws breaks a wish. The result is reported for each chat, not as an average. Without it there is no release: the other proofs show that a line arrives, not that it is followed, and no model has read the short wording yet.
+**9 decides the release.** A chat is broken when any of its three draws breaks a wish. The result is reported for each chat, not as an average. If old breaks none, the run has shown no gain, and the release goes back for a decision. The cost is stated before the run. Without this proof there is no release: the other proofs show that a line arrives, not that it is followed, and no model has read the short wording yet.
 
 ## Risks / Trade-offs
 

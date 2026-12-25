@@ -2,6 +2,15 @@
 
 ## ADDED Requirements
 
+### Requirement: The served-context row names lines, not only pages
+
+The short wording of a cut reply SHALL NOT enter the served-context row. The row SHALL name the ref of each standing line that the reply holds.
+
+#### Scenario: A cut reply holds two of a page's three lines
+
+- **WHEN** a cut reply holds two of three stance lines of one page in one item
+- **THEN** the row names those two lines by their own refs, and neither the third line nor the bare page
+
 ### Requirement: A reply owes the standing lines that its caller does not hold
 
 A stance line SHALL be owed when the released packet's `stance` block holds it and the block's state is not `unchanged`. A profile entry SHALL be owed when the packet's `domain_profiles` block holds it with at least one line and its state is not `unchanged`. Nothing else SHALL be owed: no other block, no position, and no name without lines. The fit SHALL decide this from the released packet alone.
