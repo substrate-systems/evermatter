@@ -23,6 +23,20 @@ The capture check SHALL name the rules that prevent known incidents: no transcri
 - **WHEN** the capture check is shown
 - **THEN** it names `saving_without_asking` and `memory_settings`, and calls its listed rules its own
 
+### Requirement: A continued turn adds at most one short line
+
+Every text with which a Stop hook continues a turn SHALL end by telling the agent that its answer already reached the person, not to repeat it, and to close in at most one short line. A reminder that is delivered with the next prompt SHALL NOT carry this line.
+
+#### Scenario: The check follows a full answer
+
+- **WHEN** the capture check, the episode ask or the file check continues a turn after the agent's reply
+- **THEN** its last line says that the reply already reached the person and asks for at most one short line
+
+#### Scenario: A deferred reminder leaves the next answer free
+
+- **WHEN** `next-turn` is set and the next prompt carries the reminder
+- **THEN** the text does not ask for a short reply
+
 ### Requirement: The capture check points at rules the agent can read
 
 The capture check SHALL carry a pointer to compact bootstrap (`read_instructions`), which returns the portable operating contract whether or not the skill is installed. The agent SHALL reuse an already-held current operating contract. The pointer SHALL NOT require a vault copy of the shipped references.

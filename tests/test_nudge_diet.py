@@ -37,7 +37,9 @@ checkpoint = _load("evermatter_continuation_checkpoint")
 CEILINGS = {
     # 285 -> 320: advice the user says failed is superseded at once (2026-11-09 dogfood incident).
     # 320 -> 340: the check names the capture setting and memory_settings, and calls its rules its own.
-    "capture short": (capture.REMINDER_SHORT, 340),
+    # 340 -> 365: a rule on replaced decisions had taken the room of the words that say whose rules these are.
+    "capture short": (capture.REMINDER_SHORT, 365),
+    "held turn": (capture.HELD_TURN, 120),
     # 195 -> 270 (189 -> 268 in use): the ask gains the close sentence, which keeps the
     # live-policy condition, a valid record call and the completion-before-citation rule.
     "episode ask": (capture.EPISODE_ASK, 270),
@@ -82,7 +84,8 @@ def test_a_whole_mcp_block_stays_one_short_paragraph():
     fires = {
         # 405 -> 470: the preamble grows from "skip silently" to "tell the user".
         # 470 -> 520: the check names where its rules come from.
-        "capture": (_mcp_fire(capture.REMINDER_SHORT), 520),
+        # 520 -> 545: as above, for the words that say whose rules these are.
+        "capture": (_mcp_fire(capture.REMINDER_SHORT), 545),
         "episode": (_mcp_fire(capture.EPISODE_ASK.replace("{key}", key)), 465),
     }
     for name, (reason, ceiling) in fires.items():
@@ -125,6 +128,8 @@ def test_the_short_capture_check_keeps_the_incident_rules_by_name():
     text = capture.REMINDER_SHORT
     assert text.startswith("[Evermatter capture check]")
     for rule in (
+        "Rules from past save mistakes: ",  # the check calls its rules its own
+        "supersede replaced decisions/rules",
         memory_settings.DOMAIN_SETTING,
         "memory_settings",
         "no chat transcripts",

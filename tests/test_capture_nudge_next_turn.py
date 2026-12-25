@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from evermatter._hooks import evermatter_capture_nudge as capture_hook
 from evermatter._hooks import evermatter_retrieve_nudge as retrieve_hook
 
 HOOKS = Path(__file__).resolve().parents[1] / "src" / "evermatter" / "_hooks"
@@ -97,6 +98,17 @@ def _pending(tmp_path: Path) -> list[Path]:
 def _log(tmp_path: Path) -> str:
     log = tmp_path / "state" / "evermatter-capture-nudge.log"
     return log.read_text("utf-8") if log.exists() else ""
+
+
+def test_only_a_text_that_continues_the_turn_asks_for_one_short_line(tmp_path):
+    """The person has the reply already at a Stop. At the next prompt a new question waits for a full answer."""
+    asked = json.loads(_stop(tmp_path, _env(tmp_path)))["reason"]
+    assert MARKER in asked and asked.splitlines()[-1] == capture_hook.HELD_TURN
+
+    env = _env(tmp_path, EVERMATTER_CAPTURE_NUDGE_DELIVERY="next-turn")
+    assert _stop(tmp_path, env) == ""
+    carried = _prompt(env, "yes")
+    assert MARKER in carried and capture_hook.HELD_TURN not in carried
 
 
 @pytest.mark.parametrize("source", ["env", "config"])

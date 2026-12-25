@@ -39,7 +39,13 @@ Rejected:
 
 ### The text names its sources
 
-The check says that the capture setting decides what to save, and that its listed rules are its own, kept from past save mistakes. The installed skill does not hold all of them, so the check does not name the skill as their source. It points at `memory_settings` for the setting and at `read_instructions` for the full contract. The check stays one short paragraph. The short text's ceiling rises from 320 to 340 bytes, and the MCP-mode check's from 470 to 520. No rule is dropped.
+The check says that the capture setting decides what to save, and that its listed rules are its own, kept from past save mistakes. The installed skill does not hold all of them, so the check does not name the skill as their source. It points at `memory_settings` for the setting and at `read_instructions` for the full contract. The check stays one short paragraph. The short text's ceiling rises from 320 to 365 bytes, and the MCP-mode check's from 470 to 545. No rule is dropped.
+
+### A continued turn adds one short line
+
+A client needs some text to end a turn, so "end without comment" alone leaves the agent to choose one, and it often repeats its answer or reports that it saved nothing. The hook therefore ends each text that continues a turn with one fixed line of at most 120 bytes: the answer already reached the person, so do what the text asks and close in at most one short line. The line is added where the turn is continued. A reminder that waits for the next prompt does not carry it, because there the person's new question needs a full answer.
+
+Rejected: holding a due episode ask for one turn when a person typed the last message. Where a person types every turn, it only moves the ask, and a session that ends on that turn loses its recap.
 
 ## Risks
 

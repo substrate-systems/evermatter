@@ -209,12 +209,16 @@ _KB_WRITES = (
 #: The hook is structural; it does not carry the doctrine.
 REMINDER_SHORT = (
     "[Evermatter capture check] saving_without_asking in memory_settings governs saves. "
-    "Rules: "
+    "Rules from past save mistakes: "
     "no chat transcripts; edit_note or supersede_note what the user corrects or says failed, at once; "
     "supersede replaced decisions/rules; "
     "intent->Planning, outcome->Records; no transient code/test/CI. Nothing durable: stay silent. "
     "See read_instructions."
 )
+
+#: The last line of every text that keeps a turn going. The person has the answer already, and without this line the
+#: agent often says it again or reports that there was nothing to save.
+HELD_TURN = "Your answer already reached the user. Do not repeat it: do what this asks, then close in at most one short line."
 
 #: The episode ask. `{key}` is the session's episode key.
 EPISODE_ASK = (
@@ -2463,7 +2467,7 @@ def _stop(argv: list[str] | None) -> int:
         _log(assistant_text, "deferred")
         return 0
     _log(assistant_text)
-    _continue_turn(_capture_reason(reason), tpath)
+    _continue_turn(f"{_capture_reason(reason)}\n{HELD_TURN}", tpath)
     return 0
 
 
