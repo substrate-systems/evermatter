@@ -534,8 +534,9 @@ def test_the_answer_to_a_planned_move_names_no_hidden_file_beside_the_page(root_
     assert "zebra" in str(sealed["binding_manifest"])
 
 
-def test_a_proposed_undo_shows_a_restricted_caller_no_line_that_it_puts_back(root_vault: Path) -> None:
-    """The answer to a proposed undo holds the whole plan of the undo, with the lines to put back."""
+def test_a_proposed_undo_shows_a_restricted_caller_no_line_that_it_puts_back(root_vault: Path, hidden_by: str) -> None:
+    """The answer to a proposed undo holds the whole plan of the undo, with the lines to put back. A page that the
+    access file excludes is gone for a plan, so the undo is refused as when the page was deleted."""
     with library_scope():
         moved = _write(root_vault, "Quay runbook", note_type="insight")
         with (root_vault / _write(root_vault, "Harbour budget", note_type="insight")).open("a", encoding="utf-8") as page:
@@ -552,6 +553,19 @@ def test_a_proposed_undo_shows_a_restricted_caller_no_line_that_it_puts_back(roo
         whole = curation.propose_compensation(root_vault, run_id=plan["run_id"])["plan"]
     find.clear_cache()
     _withhold_from_external(root_vault, HIDDEN)
+    if hidden_by != "rule":
+        def refusal() -> str:
+            with request_scope(RESTRICTED_WRITER), pytest.raises(curation.CurationError) as refused:
+                writer_lease.invoke_command(
+                    MAINTAIN, root_vault, mode="curation", curation_action="propose-compensation", run_id=plan["run_id"])
+            return str(refused.value)
+
+        excluded = refusal()
+        assert excluded.startswith("CURATION_BINDING_STALE") and "Harbour" not in excluded
+        (root_vault / "Insights/Harbour budget.md").unlink()
+        find.clear_cache()
+        assert refusal() == excluded
+        return
 
     # The dispatcher's own check leaves out most of it too, so ask the module that builds the answer.
     with request_scope(RESTRICTED_WRITER):
