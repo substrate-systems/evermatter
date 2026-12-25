@@ -193,23 +193,31 @@ def resolve(vault_root: Path | None, named: object) -> Unit:
     if matches:
         raise UnitError("UNIT_AMBIGUOUS", f"unit {text!r} could mean several units: name one by its symbol",
                         tuple(sorted(item.symbol for item in matches)))
-    near = _near(found, wanted)
+    near = _near(found, text, wanted)
     # Closeness of spelling, not of meaning: the writer picks, so a calorie is never taken for a kilocalorie here.
     meant = f"; the closest known units are {', '.join(f'{item.key} ({item.symbol})' for item in near)}" if near else ""
     raise UnitError("UNIT_UNKNOWN", f"unit {text!r} is not a known unit{meant}; {ADD_UNIT}",
                     tuple(item.symbol for item in near))
 
 
-def _near(found: Mapping[str, Unit], wanted: str) -> tuple[Unit, ...]:
-    """The units whose symbol, spelling or name folds closest to `wanted`, closest first."""
+def _near(found: Mapping[str, Unit], text: str, wanted: str) -> tuple[Unit, ...]:
+    """The units closest to `text`, closest first: a name after folding, a symbol as it is written or in another case.
+
+    A symbol is a short code, so most words would come close to one after folding: `years` means no Yemeni rial (YER).
+    """
     if not wanted:
         return ()
-    named: dict[str, list[Unit]] = {}
-    for item in found.values():
-        for name in _folded((*item.exact, item.key, item.label, *item.aliases)):
-            named.setdefault(name, []).append(item)
-    close = difflib.get_close_matches(wanted, list(named), n=NEAR_MATCHES * 2)
-    return tuple(dict.fromkeys(item for name in close for item in named[name]))[:NEAR_MATCHES]
+
+    def closeness(item: Unit) -> float:
+        names = (difflib.SequenceMatcher(None, wanted, name).ratio()
+                 for name in _folded((item.key, item.label, *item.aliases)))
+        symbols = (1.0 if registry.token(symbol) == wanted else difflib.SequenceMatcher(None, text, symbol).ratio()
+                   for symbol in item.exact)
+        return max(*names, *symbols)
+
+    scored = {item.key: closeness(item) for item in found.values()}
+    near = sorted((key for key, score in scored.items() if score >= 0.6), key=lambda key: -scored[key])
+    return tuple(found[key] for key in near[:NEAR_MATCHES])
 
 
 def _source_decimal(value: object) -> Decimal:

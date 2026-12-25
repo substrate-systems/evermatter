@@ -452,6 +452,10 @@ def observe_memory(
             )
             if superseding is not None:
                 raise _already_superseded(superseding)
+            if _omitted(category) and _names_a_category(
+                language, kind, projects=page_projects, page_type=page_type
+            ):
+                category, kind = kind, None
             if kind is not None:
                 selected_kind = _select_kind(
                     language,
@@ -2115,6 +2119,23 @@ def names_a_rich_kind(kind: Any) -> bool:
     return isinstance(kind, str) and not _names_compact_kind(kind)
 
 
+def _names_a_category(
+    language: semantic_language_registry.SemanticLanguageRegistry,
+    kind: str | None,
+    *,
+    projects: tuple[str, ...],
+    page_type: str | None,
+) -> bool:
+    """Whether a `kind` argument is no kind but a registered category, such as `fact`: the label of the line."""
+    if kind is None or _names_compact_kind(kind):
+        return False
+    registry = semantic_language_registry.for_attached_projects(language, projects)
+    return (
+        registry.resolve_kind(kind, page_type=page_type).status == "unregistered"
+        and registry.resolve_category(kind, page_type=page_type).definition is not None
+    )
+
+
 def _select_kind(
     language: semantic_language_registry.SemanticLanguageRegistry,
     *,
@@ -2139,6 +2160,9 @@ def _select_kind(
     )
     refusal = _kind_refusal(registry, raw, resolution, keeps_its_kind=keeps_its_kind)
     if refusal is not None:
+        if refusal.remediation is None:
+            admitted = ", ".join(_admitted_kind_keys(language, projects=projects, page_type=page_type))
+            refusal.remediation = f"Pass a kind only for a claim, one of: {admitted}. The label of a line goes in `category`."
         # A unit that is updated is read for its kind, which an observation queued ahead can change.
         refusal.reads_target_unit = current_unit is not None
         raise refusal

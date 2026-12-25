@@ -514,6 +514,28 @@ def test_a_first_row_keeps_its_money_in_its_own_currency():
         measurement_units.resolve(None, "cup")
 
 
+def test_an_age_in_years_keeps_its_unit_and_converts_only_to_months():
+    year, month, week, day = (measurement_units.resolve(None, name) for name in ("years", "months", "weeks", "days"))
+
+    assert measurement_units.convert(9, year, month).stored == 108
+    assert measurement_units.convert(2, week, day).stored == 14
+    with pytest.raises(measurement_units.UnitError):
+        measurement_units.convert(1, month, day)
+
+
+@pytest.mark.parametrize(("written", "first"), [("GPB", "GBP"), ("usd", "USD"), ("KG", "kg"), ("calorie", "kcal")])
+def test_an_unknown_unit_names_the_unit_that_was_meant(written, first):
+    with pytest.raises(measurement_units.UnitError) as refused:
+        measurement_units.resolve(None, written)
+    assert first in refused.value.candidates
+
+
+def test_an_ordinary_word_suggests_no_currency_code():
+    with pytest.raises(measurement_units.UnitError) as refused:
+        measurement_units.resolve(None, "cars")
+    assert not [symbol for symbol in refused.value.candidates if len(symbol) == 3 and symbol.isupper()]
+
+
 def test_no_amount_converts_between_two_currencies():
     currencies = [unit for unit in measurement_units.units(None).values() if unit.quantity.startswith("currency-")]
     euro, dollar = (measurement_units.resolve(None, code) for code in ("EUR", "USD"))

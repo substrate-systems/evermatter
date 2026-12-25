@@ -12,8 +12,10 @@ registry: measurement-units
 # to the quantity's reference unit as `value × factor + offset`, written as exact rationals
 # ("1/1000", "5/9"). The reference unit of a quantity has factor 1 and offset 0. A vault adds
 # units in `_Schema/measurement-units.yaml`; stored values depend on symbol, quantity, factor
-# and offset, so none of them changes once an entry exists. No fixed factor joins two currencies,
-# so each currency is a quantity of its own and nothing converts between them. The currencies are
+# and offset, so none of them changes once an entry exists. A month and a year have no fixed
+# number of days, so they are a quantity of their own (calendar-time) and convert only to each
+# other. No fixed factor joins two currencies, so each currency is a quantity of its own and
+# nothing converts between them. The currencies are
 # the active codes of ISO 4217 without funds, metals and test codes. A retired code stays, because
 # stored rows name it. A sign such as $ stands for several currencies and is no spelling here.
 entries:
@@ -137,6 +139,18 @@ entries:
     label: Day
     aliases: [days]
     attributes: {symbol: d, quantity: time, factor: "86400", offset: "0"}
+  week:
+    label: Week
+    aliases: [weeks]
+    attributes: {symbol: wk, quantity: time, factor: "604800", offset: "0"}
+  month:
+    label: Month
+    aliases: [months]
+    attributes: {symbol: mo, quantity: calendar-time, factor: "1", offset: "0"}
+  year:
+    label: Year
+    aliases: [years, yrs]
+    attributes: {symbol: yr, quantity: calendar-time, factor: "12", offset: "0"}
   one:
     label: Plain ratio
     aliases: [ratio, fraction]
