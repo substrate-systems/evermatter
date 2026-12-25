@@ -197,5 +197,7 @@ CSI limit, and cellctl's next pass shows its `cell_slots`. That number is the
 lowest of the free volume attachments and the cells whose memory, CPU and pods
 the node can hold. When it is lower than the attachment limit suggests, compare
 the "Allocated resources" of `kubectl describe node <node>` with
-`cellctl.cellResources`. A removed agent is
+`cellctl.cellResources`. Before the first release with this limit, and before you
+raise any platform request, compare the sum of these places with the live cells
+plus the open invitations. When it is lower, add a node first. A removed agent is
 absent from `kubectl get nodes`, and its `cell_slots` is 0.

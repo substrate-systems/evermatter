@@ -3016,51 +3016,97 @@ async def test_a_vanished_node_gets_zero_slots_and_a_rejoining_node_its_count_ba
         await connection.close()
 
 
+GIB = 1024**3
+_VIEWER, _OTHER = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
+
+
+def _viewer_config():
+    return dataclasses.replace(_cluster_config(), media_engine_cell_ids={"images": (_VIEWER,)})
+
+
+def _serving(cell_id: str, node: str, config):
+    from cellctl.capacity import PodReservation, quantity
+
+    resources, _placement = config.workload_for_cell(cell_id)
+    return PodReservation(node=node, cell_id=cell_id, cpu=quantity(resources.cpu_request),
+                          memory=quantity(resources.memory_request))
+
+
+def _places(pods, homes, *, config=None) -> int:
+    """The free and used places of two 8 GiB nodes that hold `pods`."""
+    from cellctl.capacity import NodeCapacity, limit_to_schedulable
+
+    config = config or _viewer_config()
+    committed = frozenset({_VIEWER, _OTHER})
+    observation = CapacityObservation(
+        nodes={name: NodeObservation(name=name, cpu=Decimal(8), memory=Decimal(8 * GIB)) for name in ("node-1", "node-2")},
+        pods=reconcile._as_configured(config, tuple(pods), homes, committed))
+    limited = limit_to_schedulable(
+        {name: NodeCapacity(cell_slots=30, attachments_used=1, limit_known=True) for name in observation.nodes},
+        observation, committed=committed, resources=config.workload_for_cell("")[0],
+        reserve=reconcile._maintenance_reserve(config))
+    return sum(value.cell_slots for value in limited.values())
+
+
 def test_a_stopped_cell_keeps_the_room_that_it_asks_for_again() -> None:
     """A nightly backup stops its cell. Its raised memory must not be sold meanwhile."""
-    from cellctl.capacity import NodeCapacity, PodReservation, limit_to_schedulable, quantity
+    from cellctl.capacity import PodReservation
 
-    gib = 1024**3
-    viewer, other = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
-    config = dataclasses.replace(_cluster_config(), media_engine_cell_ids={"images": (viewer,)})
-    committed = frozenset({viewer, other})
-
-    def pod(cell_id: str) -> PodReservation:
-        resources, _placement = config.workload_for_cell(cell_id)
-        return PodReservation(node="node-1", cell_id=cell_id, cpu=quantity(resources.cpu_request),
-                              memory=quantity(resources.memory_request))
-
-    def places(*pods: PodReservation) -> int:
-        observation = CapacityObservation(nodes={name: NodeObservation(
-            name=name, cpu=Decimal(8), memory=Decimal(8 * gib)) for name in ("node-1", "node-2")}, pods=pods)
-        waiting = reconcile._cells_without_a_pod(config, observation, {viewer: "node-1"}, committed)
-        slots = {name: NodeCapacity(cell_slots=30, attachments_used=1, limit_known=True) for name in observation.nodes}
-        limited = limit_to_schedulable(
-            slots, dataclasses.replace(observation, pods=(*pods, *waiting)), committed=committed,
-            resources=config.workload_for_cell("")[0], reserve=reconcile._maintenance_reserve(config))
-        return sum(value.cell_slots for value in limited.values())
-
-    backup = PodReservation(node="node-1", cell_id=viewer, cpu=Decimal("0.1"), memory=Decimal(gib // 4), job=True)
-    assert places(pod(viewer), pod(other)) == places(pod(other)) == places(pod(other), backup)
+    config = _viewer_config()
+    homes = {_VIEWER: "node-1", _OTHER: "node-2"}
+    viewer, other = _serving(_VIEWER, "node-1", config), _serving(_OTHER, "node-2", config)
+    jobs = [PodReservation(node=homes[cell], cell_id=cell, cpu=Decimal("0.1"), memory=Decimal(GIB // 4), job=True)
+            for cell in (_VIEWER, _OTHER)]
+    serving = _places([viewer, other], homes)
+    assert _places([other], homes) == serving
+    assert _places([other, jobs[0]], homes) == serving
+    assert _places(jobs, homes) == serving
+    # An unknown home may only lower the count.
+    assert _places([other, jobs[0]], {}) <= serving
 
 
-async def test_a_pass_finds_the_node_of_a_stopped_cell_in_its_row(cell_db: CellDatabase, monkeypatch) -> None:
+def test_a_selected_raise_counts_before_the_cell_restarts_with_it() -> None:
+    plain = _cluster_config()
+    running = [_serving(_VIEWER, "node-1", plain), _serving(_OTHER, "node-2", plain)]
+    homes = {_VIEWER: "node-1", _OTHER: "node-2"}
+    raised = [_serving(_VIEWER, "node-1", _viewer_config()), running[1]]
+    assert _places(running, homes) == _places(raised, homes) < _places(running, homes, config=plain)
+
+
+async def test_a_stopped_cell_counts_on_the_node_it_last_ran_on(cell_db: CellDatabase, monkeypatch) -> None:
+    """The row keeps the first node, and a restart on another one does not change it."""
+    from cellctl.capacity import PodReservation
+
     cell_id = "aaaaaaaaaaaaaaaa"
     await _seed_cell(cell_db, cell_id, "tenant-a")
     connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
-    cluster = _NodesGateway()
+
+    class _MovedCell(_NodesGateway):
+        pods: tuple = ()
+
+        def capacity_inputs(self, *, csi_driver: str):
+            return dataclasses.replace(super().capacity_inputs(csi_driver=csi_driver), pods=self.pods)
+
+    cluster = _MovedCell()
     cluster.allocatable = {"node-1": 16, "node-2": 16}
     homes = []
-    original = reconcile._cells_without_a_pod
-    monkeypatch.setattr(reconcile, "_cells_without_a_pod",
-                        lambda config, seen, home_nodes, committed: homes.append(dict(home_nodes))
-                        or original(config, seen, home_nodes, committed))
+    original = reconcile._as_configured
+    monkeypatch.setattr(reconcile, "_as_configured", lambda config, pods, home_nodes, committed: homes.append(
+        dict(home_nodes)) or original(config, pods, home_nodes, committed))
+    memory = reconcile.LoopMemory()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
     try:
-        await connection.execute("UPDATE exomem_cloud_cells SET node = 'node-2' WHERE cell_id = $1", cell_id)
-        await _pass(connection, cluster, datetime(2026, 1, 1, 12, tzinfo=UTC))
-        assert homes == [{cell_id: "node-2"}]
+        await connection.execute("UPDATE exomem_cloud_cells SET node = 'node-1' WHERE cell_id = $1", cell_id)
+        await _pass(connection, cluster, now, memory=memory)  # a restarted cellctl has seen no pod yet
+        cluster.pods = (PodReservation(node="node-2", cell_id=cell_id, cpu=Decimal("0.1"), memory=Decimal(GIB)),)
+        await _pass(connection, cluster, now, memory=memory)
+        cluster.pods = ()
+        await _pass(connection, cluster, now, memory=memory)
+        cluster.allocatable = {"node-1": 16}
+        await _pass(connection, cluster, now, memory=memory)
     finally:
         await connection.close()
+    assert homes == [{}, {cell_id: "node-2"}, {cell_id: "node-2"}, {}]
 
 
 # --- D4 content-private logging -------------------------------------------------

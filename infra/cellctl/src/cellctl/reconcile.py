@@ -485,6 +485,8 @@ class LoopMemory:
     volume_checked_at: dict[str, datetime] = field(default_factory=dict)
     # The nodes whose places memory, CPU or the pod limit last held below their disks; logged on change.
     short_nodes: dict[str, int] = field(default_factory=dict)
+    # The node where each cell's serving pod was last seen. A restarted cellctl does not know it.
+    serving_nodes: dict[str, str] = field(default_factory=dict)
     # A volume confirmed absent stays absent: its id is never reused.
     volumes_absent: set[str] = field(default_factory=set)
     refusals: dict[str, RefusalPark] = field(default_factory=dict)
@@ -2560,8 +2562,6 @@ async def reconcile_once(
     _log_orphan_namespaces(cluster, rows, now, memory)
     # D4 API budget: only cleanup observed at the current generation retires a row.
     rows = [row for row in rows if row.cell_id in committed]
-    # The node each cell last ran on; a local volume's own node, once observed, replaces it.
-    home_nodes = {row.cell_id: row.node for row in rows if row.node}
     # D6: the media edge's set comes from every committed live cell, observed or not. A cell this
     # pass could not observe must not drop out of the set and lose its credential.
     media_active: ActiveSet | None = None
@@ -2931,10 +2931,16 @@ async def reconcile_once(
         # A free disk place is no place while the scheduler has no room for the cell that would take it.
         # A new cell has no entry of its own yet, so it takes what the fleet defaults select.
         new_cell, _placement = cluster_config.workload_for_cell("")
-        home_nodes |= {cell_id: seen.pv_node for cell_id, seen in observations.items() if seen.pv_node}
+        # `row.node` is where a cell first ran, and a restart may move it, so the last pod seen decides.
+        memory.serving_nodes = {
+            cell_id: node for cell_id, node in (memory.serving_nodes | {
+                pod.cell_id: pod.node for pod in observation.pods if pod.cell_id and pod.node and not pod.job
+            }).items() if cell_id in committed and node in observation.nodes}
+        home_nodes = memory.serving_nodes | {
+            cell_id: seen.pv_node for cell_id, seen in observations.items() if seen.pv_node in observation.nodes}
         limited = limit_to_schedulable(
-            capacities, dataclass_replace(observation, pods=(
-                *observation.pods, *_cells_without_a_pod(cluster_config, observation, home_nodes, committed))),
+            capacities, dataclass_replace(
+                observation, pods=_as_configured(cluster_config, observation.pods, home_nodes, committed)),
             committed=committed, resources=new_cell, reserve=_maintenance_reserve(cluster_config))
         short = {node: value.cell_slots for node, value in limited.items()
                  if value.cell_slots < capacities[node].cell_slots}
@@ -2964,24 +2970,39 @@ def _maintenance_reserve(cluster_config: ClusterConfig) -> tuple[Decimal, Decima
     return cpu, memory, pods
 
 
-def _cells_without_a_pod(
-    cluster_config: ClusterConfig, observation: CapacityObservation, home_nodes: Mapping[str, str],
+def _as_configured(
+    cluster_config: ClusterConfig, pods: tuple[PodReservation, ...], home_nodes: Mapping[str, str],
     committed: frozenset[str],
-) -> list[PodReservation]:
-    """What each committed cell without a serving pod asks for when it starts again.
+) -> tuple[PodReservation, ...]:
+    """`pods`, with each committed cell at the larger of what it asks for now and at its next start.
 
-    A backup or an upgrade stops a cell for a while. Its room, above all what it asks
-    beyond an ordinary cell, must not be offered to somebody else meanwhile.
+    A backup or an upgrade stops a cell for a while, and a raise that the operator selected
+    waits for the cell's own hour. That room must not be offered to somebody else meanwhile.
+    A stopped cell counts on its home node, or on every node that could take it when that is
+    unknown. Its Job on that node runs in the same room.
     """
 
-    serving = {pod.cell_id for pod in observation.pods if not pod.job}
-    waiting = []
-    for cell_id in sorted(committed - serving - frozenset(cluster_config.dedicated_cell_ids)):
+    result = []
+    serving = {pod.cell_id for pod in pods if not pod.job}
+    stopped = committed - serving - frozenset(cluster_config.dedicated_cell_ids)
+    beside: dict[str, list[PodReservation]] = {}
+    for pod in pods:
+        if pod.cell_id in stopped and pod.node is not None and pod.node == home_nodes.get(pod.cell_id):
+            beside.setdefault(pod.cell_id, []).append(pod)
+        elif pod.cell_id in committed and not pod.job:
+            resources, _placement = cluster_config.workload_for_cell(pod.cell_id)
+            result.append(dataclass_replace(pod, cpu=max(pod.cpu, quantity(resources.cpu_request)),
+                                            memory=max(pod.memory, quantity(resources.memory_request))))
+        else:
+            result.append(pod)
+    for cell_id in sorted(stopped):
         resources, _placement = cluster_config.workload_for_cell(cell_id)
-        waiting.append(PodReservation(
+        jobs = beside.get(cell_id, [])
+        result.append(PodReservation(
             node=home_nodes.get(cell_id), cell_id=cell_id,
-            cpu=quantity(resources.cpu_request), memory=quantity(resources.memory_request)))
-    return waiting
+            cpu=max(quantity(resources.cpu_request), sum((job.cpu for job in jobs), Decimal(0))),
+            memory=max(quantity(resources.memory_request), sum((job.memory for job in jobs), Decimal(0)))))
+    return tuple(result)
 
 
 def _storage_room(

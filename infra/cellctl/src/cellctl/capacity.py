@@ -408,19 +408,19 @@ def schedulable_cells(
             target[index] += demand[index]
     counts = []
     for index, limit in enumerate(limits):
-        if limit is None:
+        if limit is None or footprint[index] <= 0:
             continue
         maintenance = Decimal(0)
         for cell_id in serving.keys() | jobs.keys():
             served = serving.get(cell_id, (0, 0, 0))[index]
             excess = max(Decimal(0), served - footprint[index])
             taken[index] += excess
-            # A Job that runs while its cell is stopped uses the cell's own slot.
+            # A Job of a cell with no serving entry uses that cell's own slot.
             maintenance += max(Decimal(0), served + jobs.get(cell_id, (0, 0, 0))[index] - footprint[index]) - excess
         counts.append(int((limit - taken[index] - max(reserve[index], maintenance)) // footprint[index]))
     # The cells already here keep their places, so a full node hides none that another node offers.
     placed = {pod.cell_id for pod in pods if pod.node == node.name and pod.cell_id in committed and not pod.job}
-    return max(min(counts), len(placed))
+    return max(min(counts, default=0), len(placed))
 
 
 def limit_to_schedulable(

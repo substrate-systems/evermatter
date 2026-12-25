@@ -187,6 +187,20 @@ def test_the_kubelet_pod_limit_counts_too() -> None:
     assert _published([*cells, _pod(None, 0)], memory=64 * GIB, cpu="64", pod_limit=Decimal(10)) == 8
 
 
+def test_a_cell_that_asks_for_no_cpu_is_not_limited_by_it() -> None:
+    from decimal import Decimal
+
+    from cellctl import capacity
+    from cellctl.capacity import NodeObservation
+    from cellctl.manifests import ResourceSettings
+
+    node = NodeObservation(name="node-1", cpu=Decimal(1), memory=Decimal(8 * GIB))
+    count = capacity.schedulable_cells(
+        node, pods=(), committed=frozenset(), reserve=(Decimal(0), Decimal(0), Decimal(0)),
+        resources=ResourceSettings(cpu_request="0", cpu_limit="1", memory_request="1Gi", memory_limit="2Gi"))
+    assert count == 8
+
+
 def test_a_node_whose_resources_were_not_observed_offers_nothing() -> None:
     from decimal import Decimal
 
