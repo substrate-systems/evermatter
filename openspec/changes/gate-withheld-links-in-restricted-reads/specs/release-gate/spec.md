@@ -226,7 +226,7 @@ A page or file in a folder that `_access.yaml` excludes SHALL be absent from eve
 #### Scenario: What an earlier state can still change
 
 - **WHEN** a folder was just closed
-- **THEN** the raw score of a full-text search MAY change until the word index has followed, and the graph of a vault of files MAY answer that it is being refreshed
+- **THEN** the raw score of a full-text search MAY change until the word index has followed, and the graph of a vault of files MAY answer that it is being refreshed, while an audit of its rows still takes the link of an open page to a closed one as resolved
 - **AND** in a vault with a store, a link by a name that a closed page shared MAY be missing until the store has read the access file
 - **AND** a count of what was shown or decided before MAY stay, as after the deletion of a page
 - **AND** the state and the plan of an export or a cutover of all collections MAY follow from a closed collection, without its name
