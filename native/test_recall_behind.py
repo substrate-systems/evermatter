@@ -479,9 +479,11 @@ def test_python_shows_a_project_and_a_topic_as_they_are_now(held):  # noqa: F811
     root, note, day = held.root, f"{NOTES}/reed-bed.md", "2026-11-11"
     registry = "Knowledge Base/_Schema/project-keys.yaml"
     project = "  {}:\n    folder: {}\n    category: works\n"
+    # The map cuts its last entries, and a project without a date is one of them. So one page fewer has an entry.
+    others = {path: text for path, text in PAGES.items() if path != f"{PRODUCTS}/Tar kettle.md"}
 
     async def scenario() -> None:
-        await held.write(PAGES | {
+        await held.write(others | {
             registry: f"projects:\n{project.format('slate-quay', 'Slate Quay')}{project.format('kelp-farm', 'Kelp Farm')}",
             "Knowledge Base/_Schema/source-taxonomy.yaml":
                 "schema_version: 1\ndomains:\n  games: {label: Reed games}\n",
