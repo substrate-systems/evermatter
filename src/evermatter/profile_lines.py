@@ -5,8 +5,8 @@ second one in other words. The agent judges the meaning: this module scores noth
 refuses nothing.
 
 Every further line or sentence makes the agent less likely to act on the first one. So the preview is silent about the
-lines of other categories while the page has one of the same category. When it has none, one of the others may still say
-the same, and the preview lists those.
+lines of other categories while the page has one of the same category. When it has none for one of the new lines, one of
+the others may still say the same, and the preview lists those.
 """
 
 from __future__ import annotations
@@ -63,6 +63,7 @@ NOT_ACTIVE = "This page is not active, so its lines are not listed. Read it firs
 NOT_LOOKED_UP = "Evermatter could not check whether this domain already has a profile page. Look for one first."
 SAME_CATEGORY = "This page already has lines of the same category"
 OTHER_CATEGORIES = "No line of this category was found on this page, but it has lines of other categories"
+MIXED_CATEGORIES = "For one of the new lines, no line of its category was found on this page, so lines of all categories are listed"
 CHANGE_INSTEAD = "If one of them already says this, change that line instead of adding another."
 
 _Key = tuple[tuple[str, ...], str]
@@ -84,15 +85,17 @@ class _Found:
     omitted: int
     #: The listed lines that another page may have replaced, and the lines with a parse error, which are not listed.
     unchecked: int
+    #: The categories of the listed lines and of the ones that the bound leaves out.
+    categories: frozenset[str]
 
     @property
-    def any(self) -> bool:
-        return bool(self.lines or self.omitted)
+    def total(self) -> int:
+        return len(self.lines) + self.omitted
 
     def told(self, lead: str, ask: str = "") -> list[str]:
         """The sentences that say which lines stand there, what the agent does about it, and what the list does not show."""
         say = []
-        if self.any:
+        if self.total:
             say.append(f"{lead}{', in `existing_lines`' if self.lines else ''}.")
             say += [ask] if ask else []
         if self.omitted:
@@ -112,14 +115,21 @@ def _categories(keys: Iterable[_Key]) -> frozenset[str]:
     return frozenset(category for categories, _text in keys for category in categories)
 
 
+def _by_categories(keys: Counter[_Key]) -> Counter[tuple[str, ...]]:
+    counted: Counter[tuple[str, ...]] = Counter()
+    for (categories, _text), number in keys.items():
+        counted[categories] += number
+    return counted
+
+
 def beside_change(
     root: Path, before: semantic_contract.SemanticPageState, after: semantic_contract.SemanticPageState,
     about: semantic_units.SemanticUnit | None = None,
 ) -> Existing | None:
     """The lines that a change to one profile page keeps, in the categories of the lines that are new on it.
 
-    When the page gains a line and has none for the caller in these categories, the lines of the other categories are
-    listed instead.
+    When the page gains a line and has no other line of its category for the caller, the lines of all categories are
+    listed. Each new line is judged by its own category, because one edit can add several.
     A line that the change rewords or deletes is not kept, so an update never lists the line it updates. A
     correction leaves the line it replaces on the page, so it names that line in `about`, and it is not listed either.
     """
@@ -133,12 +143,16 @@ def beside_change(
         gains or after.document.errors or any(not categories.isdisjoint(names) for names, _text in others)
     ):
         return None
+    # More lines of a category than before: a line that the change only rewords is no new one.
+    grown = _by_categories(added) - _by_categories(standing - kept)
     lead = SAME_CATEGORY
     try:
         found = _listed(root, [before.path], categories, after.document, about)
-        if gains and found.live and not found.any:
-            found = _listed(root, [before.path], None, after.document)
-            lead = OTHER_CATEGORIES
+        if gains and found.live and any(found.categories.isdisjoint(names) for names in grown):
+            every = _listed(root, [before.path], None, after.document)
+            if every.total > found.total:
+                lead = MIXED_CATEGORIES if found.total else OTHER_CATEGORIES
+                found = every
     except _READ_FAILED:
         log.warning("could not list the profile lines beside a change", exc_info=True)
         return Existing(NOT_LISTED)
@@ -279,7 +293,10 @@ def _listed(
             **({"id": unit} if unit else {"ref": context_refs.emitted(item.ref)}),
             **({"page": item.path} if named else {}), "categories": list(item.categories), "text": item.text,
         })
-    return _Found(tuple(live), tuple(lines), len(items) - len(lines), errors + (0 if checked else len(items)))
+    return _Found(
+        tuple(live), tuple(lines), len(items) - len(lines), errors + (0 if checked else len(items)),
+        frozenset(category for item in items for category in item.categories),
+    )
 
 
 def _with_errors(document: semantic_units.SemanticUnitDocument, categories: frozenset[str] | None) -> int:

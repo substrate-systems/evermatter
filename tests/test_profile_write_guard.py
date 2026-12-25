@@ -368,6 +368,22 @@ def test_the_lines_of_other_categories_are_listed_only_while_the_category_has_no
     assert _listed(beside) == [FINISH] and "Left out" not in beside["next_action"]
 
 
+def test_each_of_several_new_lines_is_judged_by_its_own_category(pages: Path) -> None:
+    _live(pages, PROFILE, f"- [comfort] Large text.\n- [rule] {FINISH}\n")
+
+    def preview(new: str, old: str = f"- [rule] {FINISH}\n") -> dict:
+        return _edit(pages, PROFILE, validate_only=True, old_string=old, new_string=new)["semantic"]
+
+    # A second rule, and the page's first goal, which can repeat the comfort line.
+    both = preview(f"- [rule] {FINISH}\n- [rule] One game at a time.\n- [goal] Text I can read from the sofa.\n")
+    assert _listed(both) == ["Large text.", FINISH]
+    assert both["next_action"].startswith(profile_lines.MIXED_CATEGORIES)
+
+    # New words for the only rule beside a second comfort line: the page gains no first line of a category.
+    reworded = preview("- [rule] End each game.\n- [comfort] Subtitles are on.\n")
+    assert _listed(reworded) == ["Large text."] and reworded["next_action"].startswith(SAME_CATEGORY)
+
+
 def test_an_edit_of_the_only_line_of_a_category_does_not_list_the_others(pages: Path) -> None:
     _live(pages, PROFILE, f"- [comfort] Large text.\n- [rule] {FINISH}\n")
 

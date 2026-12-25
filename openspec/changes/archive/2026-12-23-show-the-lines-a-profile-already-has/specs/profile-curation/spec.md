@@ -57,6 +57,11 @@ The preview of an observation, edit or file write that puts a new line on an act
 - **WHEN** an agent previews a new `goal` line, and the page has `requirement` lines and no `goal` line
 - **THEN** the preview says that it found no line of this category, lists the `requirement` lines, and asks the agent to change one of them if it already says the same
 
+#### Scenario: Each of several new lines counts by its own category
+
+- **WHEN** one edit adds a `constraint` line and a `goal` line, and the page has a `constraint` and a `requirement` line but no `goal` line
+- **THEN** the preview says that it found no line of the category of one new line, and lists the `constraint` and the `requirement` line
+
 #### Scenario: Lines of other categories are not mentioned beside one of the same
 
 - **WHEN** an agent previews a new `goal` line, and the page has a `goal` line and `requirement` lines
