@@ -549,7 +549,7 @@ Where a caller got `MUTATION_ACKNOWLEDGEMENT_PENDING` without a receipt, a later
 
 #### Scenario: A claim that a busy answer deletes writes no second row
 
-- **WHEN** a busy answer writes its kept row and deletes the claim
+- **WHEN** a busy answer's claim is deleted and its seam writes the kept row
 - **THEN** the claim site writes no second row
 
 ### Requirement: A keyed save's claim carries its arguments until its outcome is known
@@ -562,19 +562,24 @@ A keyed covered save SHALL store its arguments, up to 4 MiB, and its receipt vau
 - **THEN** its claim's terminal record holds no arguments and no receipt vault root
 - **AND** the intake holds no row for it
 
-### Requirement: A fault without a public code keeps its input
+### Requirement: An error without a public code keeps its input
 
-When a covered save ends with an error that has no public code, or with a batch whose rollback is incomplete, and no commit is proven, the service SHALL treat it as an unknown outcome: it checks the target, and else keeps the input for the owner. The reply SHALL NOT say that the save was refused or saved, and SHALL offer no redeem.
+When a covered save ends with an error without a public code before its commit gate, the service SHALL keep it as a refusal, with a redeem. After the gate with no commit proven, and for a batch whose rollback is incomplete, it SHALL answer and record an unknown outcome with the arguments, and offer no redeem.
 
-#### Scenario: An internal fault keeps the input
+#### Scenario: A page that changed before the commit is a refusal
 
-- **WHEN** a covered save fails inside its command with an error that has no public code
+- **WHEN** a covered edit fails before its commit gate because the page changed meanwhile
+- **THEN** the reply says that the edit was not saved, and why, and carries a kept reference and its redeem
+
+#### Scenario: An error after the commit gate is not confirmed
+
+- **WHEN** a covered save fails after its commit gate with no public code and no proven commit
 - **THEN** the reply leads with "Not confirmed" and names a reference
-- **AND** the intake holds the full arguments with an unknown outcome
+- **AND** the intake holds the full arguments with an unknown outcome, and a redeem of it writes nothing
 
 ### Requirement: An input whose kept write missed is held and then kept
 
-When a kept write misses its bound, the service SHALL hold the arguments in the claim store under a reference of their own, with or without an earlier claim, and leave the caller's key free. The sweep SHALL write them as the `kept` row of that reference, or drop them when the same call landed or was queued since. That row SHALL be written at a full cap too. At most 64 inputs SHALL be held at once.
+When a kept write misses its bound, the service SHALL hold the arguments in the claim store under a reference of their own, with or without an earlier claim, and leave the caller's key free. The sweep SHALL write them as the row that was missed, under that reference, or drop them when the same call landed or was queued since. That row SHALL be written at a full cap too. At most 64 inputs SHALL be held at once.
 
 #### Scenario: The kept write misses its bound
 
@@ -587,6 +592,12 @@ When a kept write misses its bound, the service SHALL hold the arguments in the 
 - **WHEN** a busy answer's input is held and the identical call lands before the sweep, directly or through the queue
 - **THEN** the sweep drops the held input
 - **AND** no failed save is listed
+
+#### Scenario: An unknown outcome stays unknown
+
+- **WHEN** a save whose outcome is unknown misses its row and is held
+- **THEN** the reply leads with "Not confirmed"
+- **AND** the row that the sweep writes has an unknown outcome and no redeem runs it
 
 #### Scenario: A corrected call reuses its key
 
@@ -618,7 +629,7 @@ When a kept write misses its bound, the service SHALL hold the arguments in the 
 
 ### Requirement: A dead-owner sweep finds claims whose process died
 
-The serving process SHALL sweep at start and every 30 s, in bounded batches; with no serving process, the next writer process SHALL sweep once at start. The sweep SHALL read only `executing` claims whose owner lock is provably free. It SHALL skip intake replay claims and claims that an open receipt or a `redeeming` row names. For each claim it SHALL write the intake row, then apply the retry path's transition, then clear the claim's arguments and links.
+The serving process SHALL sweep at start and every 30 s, in bounded batches; with no serving process, the next writer process SHALL sweep once at start. It SHALL read only `executing` claims whose owner lock is provably free, and held inputs. It SHALL skip intake replay claims and claims that an open receipt or a `redeeming` row names. For each claim it SHALL write the intake row, then apply the retry path's transition, then clear the claim's arguments and links.
 
 #### Scenario: A live owner's claim is left alone
 
