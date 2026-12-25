@@ -28,7 +28,13 @@ from test_derived_identifier_egress import (
 )
 from test_governance_egress import _hit
 
-from evermatter import deferred_write_advisory, duplicates
+from evermatter import (
+    deferred_write_advisory,
+    duplicates,
+    lexstore,
+    working_set_index,
+    working_set_runtime,
+)
 from evermatter.governance import egress
 from evermatter.governance.principal import effective_principal, owner_principal, request_scope
 from evermatter.published_admission import admission_of
@@ -192,6 +198,39 @@ def test_the_key_of_a_kept_verdict_names_the_access_file_that_withholds_a_page(
     assert keys(owner) == plain[1]
     access_file.unlink()
     assert keys(external) == plain[0]
+
+
+@pytest.mark.parametrize("packet", ["maps", "anchors"])
+@pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The guard reads the packet, not the backend.
+def test_a_recall_keeps_an_item_whose_text_names_an_excluded_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, packet: str
+) -> None:
+    """In a vault with rules too: an item that goes, or a line of it, would tell that the named page exists."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", packet)
+    link = HIDDEN.removeprefix(f"{KB}/")
+    files = {
+        f"{NOTES}/harbour crane.md": _page("Harbour crane beside [[plan]]", "- [fact] The crane lifts oak. ^c-1", type="hub"),
+        f"{NOTES}/oak ledge.md": _page(f"Oak ledge by [[{link}]]", "- [fact] The ledge is dry. ^o-1", type="hub"),
+        f"{NOTES}/quay board.md": _page("Quay board", f"- [decision] The tally is in [[{HIDDEN}]]. ^q-1", type="hub"),
+    }
+    vaults = [tmp_path / name / "vault" for name in ("there", "gone")]
+    for vault, held in zip(vaults, ({HIDDEN: _page("Plan", "- [fact] Marmalade. ^s-1", type="insight")}, {}), strict=True):
+        _materialize(vault, files | held, "external", f"{NOTES}/Nowhere/**".removeprefix(f"{KB}/"))
+        (vault / KB / "_access.yaml").write_text(f"excluded:\n  - {Path(link).parent.as_posix()}\n", encoding="utf-8")
+        lexstore.ensure_fresh(vault)
+        working_set_index.WorkingSetIndex(vault).rebuild()
+        working_set_runtime.reset_caches_for_tests()
+    answers = []
+    for vault in vaults:
+        told = {
+            turn: _call(vault, _principal("external"), "activate_context", turn=turn)
+            for turn in ("Tell me about the harbour crane", "Tell me about the oak ledge", "What about the quay board?")
+        }
+        answers.append({turn: _text({key: answer.get(key) for key in ("map", "turn_slice", "anchors", "units", "limits")})
+                        for turn, answer in told.items()})
+    assert answers[0] == answers[1]
+    assert "crane" in answers[0]["Tell me about the harbour crane"].casefold()
+    assert "Marmalade" not in "".join(answers[0].values())
 
 
 def test_a_file_or_folder_shows_beside_a_hidden_page_of_its_name(tmp_path: Path) -> None:

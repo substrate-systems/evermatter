@@ -5288,6 +5288,13 @@ def _floor_withholds(
     )
 
 
+def _without_prose(value: Any) -> Any:
+    """`value` without the text fields whose links `_working_set_paths` reads."""
+    if isinstance(value, Mapping):
+        return {key: _without_prose(item) for key, item in value.items() if key not in _WORKING_SET_PROSE_FIELDS}
+    return [_without_prose(item) for item in value] if isinstance(value, (list, tuple)) else value
+
+
 def _packet_release(
     vault_root: Path,
     packet: Mapping[str, Any],
@@ -5302,6 +5309,16 @@ def _packet_release(
     """Decide every path `packet` names for `who`, or `None` when there is
     nothing to decide: no governance, no gate and nothing withheld."""
     named_paths, prose_names, interpretations, unresolvable = _working_set_paths(packet)
+
+    # An excluded page that only a text names counts as an absent one. The terminal guard marks both in the text, and
+    # an item that went for it would tell that the page exists. A page that a path field names still decides.
+    excludes = access.request_indexable_filter(vault_root)[1] is not None
+    in_fields = _working_set_paths(_without_prose(packet))[0] if excludes else set()
+
+    def as_absent(path: str) -> bool:
+        return excludes and bool(path) and path not in in_fields and _access_withholds(vault_root, path, who)
+
+    named_paths = {path for path in named_paths if not as_absent(path)}
     # One lifecycle snapshot per pass. The terminal guard takes its own after compilation.
     tombstones = lifecycle.tombstoned_paths(vault_root) if named_paths or prose_names else frozenset()
 
@@ -5312,7 +5329,7 @@ def _packet_release(
             or not _named_as_absent(vault_root, path, who, policy))
 
     tombstoned = {path for path in named_paths if path and refused(path)}
-    withheld = set(release.withheld_paths) | tombstoned
+    withheld = {path for path in release.withheld_paths if not as_absent(path)} | tombstoned
     if not release_gate_active and policy.empty and not withheld:
         # Nothing to decide, so nothing to resolve. A vault that has opted into no
         # governance must not depend on a DERIVED index for its reads: resolving
@@ -5328,7 +5345,10 @@ def _packet_release(
 
     # Prose resolution happens only now, when the decision loop below (or the
     # already-withheld set) will actually use it.
-    prose_resolved = _resolved_prose_names(vault_root, prose_names)
+    prose_resolved = {
+        name: tuple(path for path in paths if not as_absent(path))
+        for name, paths in _resolved_prose_names(vault_root, prose_names).items()
+    }
     resolved_paths = {path for paths in prose_resolved.values() for path in paths}
     named_paths |= resolved_paths
     withheld |= {path for path in resolved_paths if path and refused(path)}

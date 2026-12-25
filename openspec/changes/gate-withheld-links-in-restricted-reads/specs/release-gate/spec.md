@@ -94,6 +94,11 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 - **THEN** the answer holds no row, no count and no text of the excluded page
 - **AND** a link by bare name counts for the visible page, also when an excluded page has the same file name
 
+#### Scenario: A recall item whose text names an excluded page
+
+- **WHEN** a restricted caller's recall reaches a visible item whose title or line links an excluded page, in a vault with or without rules
+- **THEN** the packet keeps the item, with the marker in place of the link, as it does when no page has that name
+
 #### Scenario: An excluded file is downloaded
 
 - **WHEN** a restricted caller asks for a download of an excluded page or an excluded original, also through a link that was made before the exclusion
@@ -156,6 +161,7 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 - **AND** a data file that a visible page and a withheld page both declare MAY be withheld
 - **AND** a file of an archive whose own page is excluded MAY be shown where the same file with no page is withheld
 - **AND** a link to a visible page MAY be missing when its path also fits a withheld page outside the managed root or, in a context, a withheld page whose path differs only in upper and lower case
+- **AND** a recall packet MAY leave out an item whose text links a page that a rule withholds, as it did before this requirement
 - **AND** an entry MAY be missing when it repeats a writer's own row or mapping in a place that the gate does not know, and a field in it that has a name the product uses for paths holds the path of a withheld file; the answer without that file MAY print that path as written
 - **AND** the preview and the status of a stored plan and the refusal to run it MAY tell a page of the plan that is withheld from one that is gone, by the health and the code, but not by a name or by text of the page
 - **AND** a writer that files a page with the id of a withheld page MAY be refused, without a name or a path
