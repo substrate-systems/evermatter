@@ -893,24 +893,34 @@ def test_an_import_run_answers_for_a_file_closed_after_the_scan_as_for_one_that_
 
 
 @pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The face index is a file of its own on both.
-def test_the_face_status_names_no_picture_of_a_closed_folder(tmp_path: Path) -> None:
+def test_the_face_status_names_and_counts_no_picture_of_a_closed_folder(tmp_path: Path) -> None:
     folder = f"{KB}/Evidence/Photos"
-    ada, guest, pier = f"{folder}/Closed/ada.jpg", f"{folder}/Closed/guest.jpg", f"{folder}/pier.jpg"
+    ada, guest, pier, dock = f"{folder}/Closed/ada.jpg", f"{folder}/Closed/guest.jpg", f"{folder}/pier.jpg", f"{folder}/dock.jpg"
+    quay = f"{folder}/quay.jpg"
+    names = ("Ada Fixture", "Guest Fixture", "Dock Fixture")
     vaults = _twins(tmp_path, "excluded:\n  - Evidence/Photos/Closed\n", {})
     model = face_models.embedder_model_id()
-    for vault, pictures in zip(vaults, ((ada, guest, pier), (pier,)), strict=True):
+    for vault, pictures in zip(vaults, ((ada, guest, pier, dock, quay), (pier, dock, quay)), strict=True):
         face_tests.turn_on(vault)
-        for page, axis in ((ada, 0), (pier, 0), (guest, 1)):
+        for page, axis in ((dock, 2), (quay, 2), (pier, 0), (ada, 0), (guest, 1)):
             if page in pictures:
                 [group, *_] = face_groups.record_page(vault, page, [face_tests.face(axis)], model_id=model)
-                face_naming.name_group(vault, group, "Guest Fixture" if axis else "Ada Fixture")
-    shown = []
+                face_naming.name_group(vault, group, names[axis])
+    shown, counted = [], []
     for vault in vaults:
         assert [face["person"] for face in _owner(vault, "manage_faces", {"action": "status", "page": pier})["faces"]] == ["Ada Fixture"]
         assert not _owner(vault, "manage_faces", {"action": "status", "page": ada})["faces"]
-        listed = _owner(vault, "manage_faces", {"action": "status"})
-        shown.append([(group["person"], [sample["page"] for sample in group["samples"]]) for group in listed["groups"]])
-    assert shown[0] == shown[1] == [("Ada Fixture", [pier])]
+        listed = [_owner(vault, "manage_faces", {"action": "status"} | more) for more in ({}, {"limit": 1})]
+        listed.append(_owner(vault, "manage_faces", {"action": "status", "limit": 1, "cursor": listed[1]["next_cursor"]}))
+        shown.append([
+            [(group["person"], group["face_count"], [sample["page"] for sample in group["samples"]]) for group in status["groups"]]
+            for status in listed
+        ])
+        counted.append((listed[0]["counts"]["faces"], listed[0]["counts"]["groups"], listed[0]["progress"]))
+        assert face_groups.counts(vault, with_closed_pages=True).faces == (5 if vault == vaults[0] else 3)
+    both = [("Dock Fixture", 2, [dock, quay]), ("Ada Fixture", 1, [pier])]
+    assert shown[0] == shown[1] == [both, both[:1], both[1:]]
+    assert counted[0] == counted[1] and counted[0][:2] == (3, 2)
 
 
 @pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The routes ask the same functions on both.
