@@ -61,10 +61,42 @@ LISTING_READS = 5
 _DISPATCH_KEYWORDS = ("idempotency_key", "public_idempotency_key", "idempotency_principal_scope",  # nosemgrep: ep-word-set -- the dispatcher's own signature
                       "implicit_idempotency_scope", "mutation_request_id", "absorb_unkeyed")
 
-_slots = threading.BoundedSemaphore(read_door.SLOTS)
-#: A search or a recall holds a slot far longer than a page read does, and so may what nobody waits for: a copy or a
-#: rehearsal. One slot is always left to the other reads.
-_long = threading.BoundedSemaphore(read_door.SLOTS - 1)
+
+class _Places:
+    """The door's reader places. A search or a recall holds one far longer than a page read does, and so may what nobody
+    waits for: a copy or a rehearsal. Those share all places but one, which is always left to the other reads.
+
+    The second look at a wrong reply waits for its place. No read that comes meanwhile takes that place."""
+
+    def __init__(self, places: int) -> None:
+        self._free, self._long, self._waiting = places, places - 1, 0
+        self._changed = threading.Condition()
+
+    def take(self, *, long: bool, wait_s: float = 0) -> bool:
+        with self._changed:
+            if wait_s:
+                self._waiting += 1
+                try:
+                    taken = self._changed.wait_for(lambda: self._free > 0 and self._long > 0, wait_s)
+                finally:
+                    self._waiting -= 1
+            else:
+                # While a long read holds a place, the one that waits gets that one.
+                spare = self._free - (self._waiting if self._long else 0)
+                taken = spare > 0 and (not long or self._long > self._waiting)
+            if taken:
+                self._free -= 1
+                self._long -= long
+            return taken
+
+    def give_back(self, *, long: bool) -> None:
+        with self._changed:
+            self._free += 1
+            self._long += long
+            self._changed.notify_all()
+
+
+_places = _Places(read_door.SLOTS)
 
 
 @dataclass(frozen=True)
@@ -162,19 +194,20 @@ def _owners_read(attempt: read_door.Attempt, command: Any, arguments: dict[str, 
 
 @contextmanager
 def _slot(root: Path, attempt: read_door.Attempt, *, long: bool) -> Iterator[tuple[read_gate.Window, read_gate.Lease]]:
-    """One of the door's reader slots, with the read gate held shared until the block ends."""
+    """One of the door's reader places, with the read gate held shared until the block ends."""
     from . import foreground_signal
     from .collection_store import runtime
     from .read_door_process import DOOR
 
-    lease = None if DOOR.link is None else DOOR.link.lease
-    if lease is None:
-        raise Pass("no_lease")
     with ExitStack() as held:
-        for slots in (_long, _slots) if long else (_slots,):
-            if not slots.acquire(blocking=False):
-                raise Pass("slots")
-            held.callback(slots.release)
+        if not _places.take(long=long, wait_s=read_door.COPY_MS / 1000 if attempt.confirms else 0):
+            raise Pass("slots")
+        held.callback(_places.give_back, long=long)
+        if attempt.confirms:
+            attempt.started = time.monotonic()  # Its time does not run while it waits for its place.
+        lease = None if DOOR.link is None else DOOR.link.lease
+        if lease is None:
+            raise Pass("no_lease")
         runtime_dir = runtime_state.worker_directory()
         opened = time.monotonic()
         DOOR.window_opened(opened)
