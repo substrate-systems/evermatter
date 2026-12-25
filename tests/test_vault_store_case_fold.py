@@ -36,9 +36,9 @@ from evermatter import (
     move_file,
     preserve,
     recover_from_trash,
+    vocabulary_resolution,
 )
 from evermatter import vault as vault_module
-from evermatter import vocabulary_resolution
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection, schema
 from evermatter.collection_store.writer import CollectionWriter
