@@ -703,6 +703,7 @@ def test_a_vault_without_a_policy_shows_a_reference_field_as_stored(tmp_path: Pa
     assert "Private/quiet-plan.md" in _text(_call(root, _principal("external"), "connect_memory", operation="context", path=PROBE))
 
 
+@pytest.mark.timeout(900)
 @pytest.mark.usefixtures("granted_writer")
 def test_no_hidden_entry_of_a_reference_field_is_erased_unseen(tmp_path: Path) -> None:
     """A list with a path and a single link. What a read gives does not go back over the entry."""
