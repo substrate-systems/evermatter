@@ -1538,13 +1538,13 @@ A page or file in a folder that `_access.yaml` excludes SHALL be absent from eve
 
 #### Scenario: A new path beside a hidden folder
 
-- **WHEN** a restricted caller writes a new page, folder or file at a path that is another spelling of a folder that is hidden from them
+- **WHEN** a restricted caller writes a new page, folder or file at a path that is another spelling of a folder that is hidden from them, or that holds only files that are hidden from them
 - **THEN** the hidden folder does not decide the spelling, and nothing is written into it
 - **AND** no answer gives its name
 
 #### Scenario: The owner writes beside a closed folder
 
-- **WHEN** the unrestricted owner writes at a path that is another spelling of a folder that `_access.yaml` excludes
+- **WHEN** the unrestricted owner creates or moves a page, folder or file, preserves a file or saves a typed note at a path that is another spelling of a folder that `_access.yaml` excludes
 - **THEN** the write is refused as a write into that folder is, and nothing is saved in an open folder
 - **AND** the refusal does not give the name of the folder
 
@@ -1552,6 +1552,17 @@ A page or file in a folder that `_access.yaml` excludes SHALL be absent from eve
 
 - **WHEN** the unrestricted owner reads the status of all imports, and one stage holds a file of a closed folder
 - **THEN** the status still lists that file, because the staged copy can be the only one
+
+#### Scenario: A proposal that was made from a hidden page
+
+- **WHEN** a caller lists, counts, opens, decides or applies an import proposal that names a page that is hidden from them
+- **THEN** the answer is the one for a proposal that was never made
+- **AND** a restricted caller gets a proposal that names no page only when they submitted it
+
+#### Scenario: A file that left the stage
+
+- **WHEN** a restricted caller reads an import after another caller filed a file whose text hides it from them
+- **THEN** the import reads as if the file had never been staged, because the page that it was filed as is hidden
 
 #### Scenario: The record that an import keeps
 

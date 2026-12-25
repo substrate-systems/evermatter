@@ -250,9 +250,12 @@ def refusal(new: str, existing: str, root: Path) -> OpError:
     twin is another file that the person may have meant, so its advice is a different name and never the
     existing spelling, which would write over it. The commit and every validation that reads the same keys
     raise this one error, so the message agrees; an upload carries the message under its taken-name code.
-    A name that `_access.yaml` closes is not told: no answer names a closed page, and the name is still taken.
+    A name that `_access.yaml` closes is not told, and a restricted caller is told no name, since it may be hidden from
+    them. The name is still taken.
     """
-    if access.refuse_if_excluded(root, existing.rstrip("/")):
+    from ..governance import egress
+
+    if egress.caller_restricted(root) or access.refuse_if_excluded(root, existing.rstrip("/")):
         return OpError(
             COLLISION,
             f"`{new}` differs only by case from a name that is taken, so one vault cannot hold both. Choose another name.",

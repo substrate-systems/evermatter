@@ -8081,7 +8081,9 @@ def _validate_batch_write_access(
                     )
             reason = access.writable_reason(vault_root, rel)
             if reason is not None:
-                raise ValueError(f"WRITE_REFUSED: {rel}: {reason}")
+                # The path can be the spelling of a closed folder, which the caller did not write.
+                named = "" if access.access_tier(vault_root, rel) == access.TIER_EXCLUDED else f"{rel}: "
+                raise ValueError(f"WRITE_REFUSED: {named}{reason}")
     # Decide access before ownership so refused paths reveal no store routing information.
     writer_lease.validate_active_collection_file_paths(
         vault_root, (target for write in writes for target in (write.path, *write.ensure_directories)),
@@ -8638,10 +8640,12 @@ def _siblings_seen(vault_root: Path, view: Any) -> Callable[[Iterable[str], str,
 def _hidden_name(vault_root: Path, view: Any) -> Callable[[str], bool] | None:
     """Whether a file or folder is hidden from this caller, or None for an unrestricted one.
 
-    A folder is judged by the rules on its path, and a file as a write to it is.
+    A folder is judged as a folder listing judges it, so one that holds only hidden files is hidden too, and a file as
+    a write to it is.
     """
     from . import access
     from .governance import egress
+    from .list_directory import folder_withheld
 
     if not egress.caller_restricted(vault_root):
         return None
@@ -8652,7 +8656,7 @@ def _hidden_name(vault_root: Path, view: Any) -> Callable[[str], bool] | None:
         if indexable is not None and not indexable(rel):
             return True
         if folder_entries(vault_root, view, rel) is not None:
-            return concealed(rel, True)
+            return concealed(rel, True) or folder_withheld(vault_root, rel, path_concealed=concealed)
         return egress.write_target_withheld(vault_root, rel)
 
     return hidden

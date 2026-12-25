@@ -34,7 +34,12 @@ from evermatter import (
     request_budget,
 )
 from evermatter.collection_store import preview
-from evermatter.governance.principal import library_scope, request_scope
+from evermatter.governance import connector_boundary
+from evermatter.governance.principal import (
+    RequestPrincipal,
+    library_scope,
+    request_scope,
+)
 from evermatter.vault_store import mode, projector
 
 pytestmark = pytest.mark.timeout(900)
@@ -364,6 +369,43 @@ def test_a_guest_cannot_read_the_record_that_an_import_keeps_of_every_file(way: 
     assert run_id not in json.dumps(_call(vault, GUEST, "browse_memory", path=f"{KB}/_Adoption"))
     rows = _call(vault, OWNER, "query_dataset", path=f"{KB}/_Adoption/runs/{run_id}/run.json", record_path="inventory")
     assert rows.get("total_rows"), rows
+
+
+TAGGED = "01ARZ3NDEKTSV4RRFFQ69G5FC1"
+READER = RequestPrincipal(audience_id="external", surface="mcp", resolved=True)
+
+
+@pytest.mark.timeout(600)
+@pytest.mark.parametrize("way", ("tag", "rule", "excluded"))
+def test_a_file_stays_hidden_once_the_owner_has_filed_it(way: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tag is in the text of a file, so only the page that it was filed as can say that a file which left the stage is hidden."""
+    def page(title: str, tag: str) -> bytes:
+        return f"---\ntype: note\ntitle: {title}\ntags: [{tag}]\n---\n\n# {title}\n\nWords of {title}.\n".encode()
+
+    if way == "tag":
+        monkeypatch.delenv(connector_boundary.CONFIG_ENV)  # a client's limits need every scope to be known before the import
+    told = []
+    for absent in (False, True):
+        ruled = "_Imports/*/box/marmot plan.md,Sources/**/*armot*" if way == "rule" else "Notes/Nowhere/**"
+        vault = _materialize(tmp_path / ("without" if absent else "with") / "vault", {}, "external", ruled)
+        members = {"box/open.md": page("Open", "garden"), "box/other.md": page("Other", "garden")}
+        assert stage_takeout(vault, members if absent else {**members, "box/marmot plan.md": page("Marmot plan", "private")}) == IMPORT_ID
+        for path in (vault / STAGE / "box").iterdir():
+            os.utime(path, (1700000000, 1700000000))
+        governance = vault / KB / "_Governance"
+        if way == "tag":
+            (governance / "scopes" / "tagged.yaml").write_text(
+                f'governance_version: 1\nid: {TAGGED}\nname: Tagged\ntags: ["private"]\n', encoding="utf-8")
+            (governance / "rules" / "tagged.yaml").write_text(
+                f'governance_version: 1\nid: {TAGGED[:-1]}2\nscope_ids: ["{TAGGED}"]\naudience: external\nceiling: 0\n', encoding="utf-8")
+        elif way == "excluded":
+            (vault / KB / "_access.yaml").write_text(f'excluded:\n  - "{STAGE}/box/marmot plan.md"\n', encoding="utf-8")
+        _reset()
+        run_id = _to_the_end(vault, None)[-1]["run_id"]
+        replies = [*_reads(vault, READER, run_id), _studio(vault, READER, "status", run_id=run_id, view="full")]
+        assert "armot" not in json.dumps(replies)
+        told.append(_plain(replies))
+    _same(told)
 
 
 def test_a_guest_hears_of_no_import_whose_whole_stage_is_hidden(tmp_path: Path) -> None:

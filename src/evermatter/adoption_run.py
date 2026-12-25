@@ -1462,7 +1462,8 @@ def _restricted_view(root: Path, source_root: str = "") -> Callable[[str], bool]
     """Whether a path is hidden from a restricted caller, or None for a caller from whom no rule can withhold anything.
 
     What `_access.yaml` excludes is excluded for every caller alike, so an unrestricted caller reads a run as it is.
-    With `source_root` a file below it is also judged where it lies, as the scan of that folder judged it.
+    With `source_root` a file below it is also judged where it lies, as the scan of that folder judged it, and one that
+    has left its stage by the page that it was filed as (`_filed_out_of_sight`).
     """
     if not egress.caller_restricted(root):
         return None
@@ -1480,9 +1481,54 @@ def _restricted_view(root: Path, source_root: str = "") -> Callable[[str], bool]
         def sees(path: str) -> bool:
             return not view(path)
 
-        judged = _judged_where_it_lies(root, root / source_root, sees)
-        shared[root, source_root] = view if judged is sees else functools.cache(lambda path: not judged(path))
+        judged, filed = _judged_where_it_lies(root, root / source_root, sees), _filed_out_of_sight(root, source_root)
+        shared[root, source_root] = functools.cache(lambda path: not judged(path) or filed(path))
     return shared[root, source_root]
+
+
+def _filed_out_of_sight(root: Path, source_root: str) -> Callable[[str], bool]:
+    """Whether a file that has left its stage was filed as a page that this restricted caller may not read.
+
+    A rule can hide a file by what is in it, such as a tag. Once the file is filed only its page can still say so. A page
+    that has moved or gone says nothing, so its file counts as hidden. A file that this caller's own scan listed was one
+    that they could see.
+    """
+    stage_id = _stage_id_of(source_root)
+    if stage_id is None:
+        return lambda _path: False
+    viewer = _viewer()
+    keeps = access.outside_excluded(root, egress.restricted_release_filter(root))
+
+    @functools.cache
+    def filed() -> dict[str, str]:
+        return {
+            path: outcome["target_path"] for run in AdoptionRunStore(root).runs_of_stage(stage_id)
+            if run.get(_SCANNED_FOR) != viewer for path, outcome in (run.get("outcomes") or {}).items()
+            if isinstance(outcome, dict) and isinstance(outcome.get("target_path"), str)
+        }
+
+    def out_of_sight(path: str) -> bool:
+        if keeps is None or os.path.lexists(root / path):
+            return False
+        target = filed().get(path)
+        return target is not None and not keeps(target)
+
+    return out_of_sight
+
+
+def _viewer() -> str:
+    """The restricted caller whose view a run records: the audience, and the client, because a client can see less than its audience."""
+    who = effective_principal()
+    if who.client_binding is None:
+        return who.audience_id
+    return f"{who.audience_id}#{hashlib.sha256(repr(who.client_binding).encode('utf-8')).hexdigest()[:16]}"
+
+
+def hidden_run(root: Path, run: dict) -> bool:
+    """Whether the run is of a folder that this caller may not see, or that `_access.yaml` closes."""
+    source_root = run.get("source_root") or ""
+    hidden = _restricted_view(root, source_root)
+    return hidden(source_root) if hidden is not None else access.refuse_if_excluded(root, source_root)
 
 
 def _uncaptioned(root: Path, run: dict, hidden: Callable[[str], bool]) -> frozenset[str]:
@@ -1530,7 +1576,7 @@ def in_view(root: Path, run: dict, *, residual: bool = True) -> dict:
         measured = _finish_counts(root, run, residual=residual)
         coverage = {**(run["finish"].get("coverage") or {}), **measured["coverage"]}
         return {**run, "finish": {**run["finish"], **measured, "coverage": coverage}}
-    audience = effective_principal().audience_id
+    audience = _viewer()
     visible = _visible(root, run)
     seen = dict(visible)
     seen.pop(_LEFT_TO_OTHERS, None)
@@ -1540,8 +1586,8 @@ def in_view(root: Path, run: dict, *, residual: bool = True) -> dict:
         seen.update(_recounted_scan(root, seen))
     if visible is not run:
         seen.update(_fingerprints(seen))
-        if run.get("verify"):
-            seen["verify"] = {**run["verify"], **_verified(seen.get("outcomes") or {})}
+    if run.get("verify"):
+        seen["verify"] = {**run["verify"], **_verified(seen.get("outcomes") or {})}
     if run.get("finish") and run.get(_FINISHED_FOR) != audience:
         seen["finish"] = {"at": run["finish"].get("at"), **_finish_counts(root, seen, residual=residual)}
     return seen
@@ -1842,8 +1888,9 @@ def _handoff(run: dict) -> dict:
 
 
 def _proposals_summary(store: AdoptionRunStore, run_id: str) -> dict:
-    payload = store.load_proposals(run_id)
-    proposals = payload.get("proposals") or []
+    from .adoption_proposals import shown_to_caller
+
+    proposals = filter(shown_to_caller(store.vault_root), store.load_proposals(run_id).get("proposals") or [])
     summary = {"proposed": 0, "applied": 0, "invalid": 0, "dismissed": 0}
     for p in proposals:
         status = p.get("status")
@@ -2179,7 +2226,7 @@ def start(
         except FileExistsError:
             pass
 
-    audience = effective_principal().audience_id if egress.caller_restricted(root) else None
+    audience = _viewer() if egress.caller_restricted(root) else None
     if (
         source_run is not None and "scan_summary" in source_run and "pack_suggestions" in source_run
         and source_run.get(_SCANNED_FOR) == audience  # a summary counts what the caller who scanned could see
@@ -2612,7 +2659,7 @@ def _whole_scan(root: Path, run: dict) -> list[str] | None:
         listed = series.listing(stage.members)
     if listed:
         prefix = f"{IMPORT_STAGE_DIR}/{stage.import_id}"
-        hidden = import_stage.hidden_from_caller(root)
+        hidden = _restricted_view(root, run["source_root"]) or import_stage.hidden_from_caller(root)
         return [
             adoption_plan.collection_path_of(f"{prefix}/{path}", collection_root)
             for path in listed if path != import_stage.SERIES_FILE and (hidden is None or not hidden(f"{prefix}/{path}"))
@@ -5484,7 +5531,7 @@ def finish(
             "manifest_path": manifest_path,
         }
         if egress.caller_restricted(root):
-            run[_FINISHED_FOR] = effective_principal().audience_id
+            run[_FINISHED_FOR] = _viewer()
         run["phase"] = "done"
         if entry is not None:
             entry["state"], entry["reply"] = "used", {}
@@ -6140,7 +6187,7 @@ def _tallies_in_view(root: Path, source_root: str, tallies: Iterable[_Tally]) ->
     hidden = _restricted_view(root, source_root)
     if hidden is None:
         return ordered
-    audience = effective_principal().audience_id
+    audience = _viewer()
     seen: list[_Tally] = []
     for tally in ordered:
         if tally.scanned_for != audience and tally.outcomes:

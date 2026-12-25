@@ -33,13 +33,15 @@ GUEST = "external"
 pytestmark = pytest.mark.usefixtures("granted_writer")
 
 
-def _vault(root: Path, way: str, *, closed: str | None) -> Path:
+def _vault(root: Path, way: str, *, closed: str | None, below: str = "") -> Path:
+    """The vault. `below` is added to each closed path, so that a rule can name the files of a folder and not the folder."""
     pages = {f"{NOTES}/open.md": _page("Open", "An open page."), f"{NOTES}/Shed/tools.md": _page("Tools", "A rake.")}
     if closed:
         pages |= {f"{NOTES}/{closed}/plan.md": _page("Plan", "Closed."), f"{KB}/Evidence/{closed}/shared/old.md": _page("Old", "Closed.")}
     if way == "excluded":
-        pages[f"{KB}/_access.yaml"] = f"excluded:\n  - Notes/{closed or CLOSED}\n  - Evidence/{closed or CLOSED}\n"
-    scope = f"Notes/{closed or CLOSED}/**,Evidence/{closed or CLOSED}/**" if way == "rule" else "Notes/Nowhere/**"
+        pages[f"{KB}/_access.yaml"] = (
+            f"excluded:\n  - Notes/{closed or CLOSED}{below and '/plan.md'}\n  - Evidence/{closed or CLOSED}{below and '/shared/old.md'}\n")
+    scope = f"Notes/{closed or CLOSED}{below or '/**'},Evidence/{closed or CLOSED}{below and '/shared/old.md' or '/**'}" if way == "rule" else "Notes/Nowhere/**"
     return _materialize(root / "vault", pages, GUEST, scope)
 
 
@@ -62,10 +64,13 @@ def _answer(vault: Path, who: object, write: Callable[[Path], object]) -> str:
 
 
 @pytest.mark.parametrize("write", list(WRITES))
+@pytest.mark.parametrize("below", ["", "/plan.md"], ids=["folder", "its-only-file"])
 @pytest.mark.parametrize("way", ["rule", "excluded"])
-def test_a_write_beside_a_hidden_folder_answers_as_if_the_folder_were_missing(way, write, tmp_path) -> None:
+def test_a_write_beside_a_hidden_folder_answers_as_if_the_folder_were_missing(way, below, write, tmp_path) -> None:
+    """A folder that holds only hidden files is in no listing, so it is hidden as one that the rules name."""
     caller = _writer(GUEST)
-    with_it, without = (_vault(tmp_path / name, way, closed=closed) for name, closed in (("with", CLOSED), ("without", None)))
+    with_it, without = (
+        _vault(tmp_path / name, way, closed=closed, below=below) for name, closed in (("with", CLOSED), ("without", None)))
     before = sorted(path.name for path in (with_it / NOTES / CLOSED).iterdir())
     assert (told := _answer(with_it, caller, WRITES[write])) == _answer(without, caller, WRITES[write])
     assert CLOSED not in told and ASKED in told and "WRITE_REFUSED" not in told
@@ -90,6 +95,7 @@ def test_a_hidden_folder_in_another_letter_case_is_neither_used_nor_named(way, w
         lambda root: create_file(root, path=f"{NOTES}/orchard/plan.md", content=TEXT).path,
         lambda root: create_directory(root, path=f"{NOTES}/orchard/inner").path,
         lambda root: move_file(root, old_path=f"{NOTES}/open.md", new_path=f"{NOTES}/orchard/new.md").new_path,
+        lambda root: create_file(root, path=f"{NOTES}/orchard/plan.md", content=TEXT, validate_only=True).path,
     ):
         assert "Orchard" not in _answer(vault, caller, write)
     assert [path.name for path in (vault / NOTES / "Orchard").iterdir()] == ["plan.md"]
@@ -104,6 +110,22 @@ def test_no_advice_names_a_hidden_folder_and_no_guest_gets_it_for_a_project(way,
         assert not vault_module.folder_split_warnings(vault, vault / NOTES / ASKED)
         # The folder of a new project is a place to write in, so for the owner a closed one still counts.
         assert (CLOSED in project_keys.child_folder_names(vault, vault / NOTES)) is (who is None)
+
+
+def test_the_refusal_of_a_project_folder_names_no_closed_folder(tmp_path) -> None:
+    vault = _vault(tmp_path, "excluded", closed=CLOSED)
+    closed = project_keys.project_folder_parent(vault) / CLOSED
+    closed.mkdir(parents=True)
+    rules = vault / KB / "_access.yaml"
+    rules.write_text(rules.read_text(encoding="utf-8") + f"  - {closed.relative_to(vault / KB).as_posix()}\n", encoding="utf-8")
+    with request_scope(owner_principal(surface="library")):
+        with pytest.raises(ValueError) as refused:
+            project_keys.plan_project_keys(vault, ["beds"], folders={"beds": ASKED})
+        with pytest.raises(ValueError) as written:
+            vault_module.batch_atomic_write(
+                [vault_module.PlannedWrite(vault / NOTES / CLOSED / "new.md", TEXT)], vault_root=vault)
+    assert "choose another name" in str(refused.value) and "excluded" in str(written.value)
+    assert CLOSED not in f"{refused.value} {written.value}"
 
 
 def test_a_caller_who_sees_the_folder_still_lands_in_it(tmp_path) -> None:

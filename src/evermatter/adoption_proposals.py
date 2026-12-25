@@ -23,6 +23,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +40,7 @@ from . import get_page as get_page_module
 from . import relation_registry as relation_registry_module
 from . import review_state as review_state_module
 from . import vault as vault_module
-from .adoption_run import AdoptionRunStore
+from .adoption_run import AdoptionRunStore, _viewer, hidden_run
 from .entity_types import load_entity_types
 from .kbdir import managed_join
 from .source_coverage import CAPTURE_HEADING
@@ -229,6 +230,44 @@ def _binding_source_paths(kind: str, payload: dict) -> list[str]:
     if kind == "reconciliation" and payload.get("resolution") == "supersede":
         return [_clean(payload.get("subject_path"))] if payload.get("subject_path") else []
     return []
+
+
+#: The payload fields that name one page each. `sources` names a list of them.
+_PAGE_FIELDS = ("old_path", "subject_path", "duplicate_of", "from", "to")
+#: The restricted caller who submitted the proposal, or None.
+_SUBMITTED_FOR = "submitted_for"
+
+
+def _named_pages(proposal: dict) -> Iterator[str]:
+    """Each page that a proposal is made from or changes."""
+    payload = proposal.get("payload") or {}
+    named = [*(payload.get("sources") or ()), *((proposal.get("bindings") or {}).get("sources") or ())]
+    yield from (_clean(path) for path in (*named, *(payload.get(field) for field in _PAGE_FIELDS)) if path)
+
+
+def shown_to_caller(root: Path) -> Callable[[dict], bool]:
+    """Whether a proposal may be shown to this caller, counted for them or decided by them.
+
+    A proposal holds a draft that was written from its sources, so a restricted caller gets it only while they may read in
+    full every page that it names. One that names no page does not say what it was written from, so it stays with the
+    caller who submitted it. A proposal that names a page of a folder that `_access.yaml` closes is shown to nobody.
+    """
+    from . import duplicates
+    from .governance import egress
+
+    if not egress.caller_restricted(root):
+        return lambda proposal: not access.names_excluded(root, proposal)
+    viewer = _viewer()
+
+    def shown(proposal: dict) -> bool:
+        if access.names_excluded(root, proposal):
+            return False
+        pages = set(_named_pages(proposal))
+        if not pages:
+            return proposal.get(_SUBMITTED_FOR) == viewer
+        return all(_page_exists(root, page) and not duplicates.withheld(root, page) for page in pages)
+
+    return shown
 
 
 def _live_bindings(root: Path, run: dict, kind: str, payload: dict) -> dict:
@@ -742,6 +781,10 @@ def propose(root: Path, *, run_id: str, proposals: list[dict]) -> dict:
     payload = store.load_proposals(run_id)
     existing = payload.get("proposals") or []
     by_id = {p.get("proposal_id"): p for p in existing}
+    shown = shown_to_caller(root)
+    from .governance import egress
+
+    submitted_for = _viewer() if egress.caller_restricted(root) else None
 
     results: list[dict] = []
     for raw in proposals or []:
@@ -754,7 +797,9 @@ def propose(root: Path, *, run_id: str, proposals: list[dict]) -> dict:
 
         proposal_id = _proposal_id(kind, prop_payload)
         # Idempotent dedup: an identical resubmission returns the existing record.
-        if proposal_id in by_id:
+        # One that this caller may not see is checked as a new one and changes no record.
+        unseen = proposal_id in by_id and not shown(by_id[proposal_id])
+        if proposal_id in by_id and not unseen:
             prior = by_id[proposal_id]
             results.append(
                 {
@@ -835,8 +880,11 @@ def propose(root: Path, *, run_id: str, proposals: list[dict]) -> dict:
             "submitted_at": _now_iso(),
             "applied": None,
         }
-        existing.append(record)
-        by_id[proposal_id] = record
+        if submitted_for is not None:
+            record[_SUBMITTED_FOR] = submitted_for
+        if not unseen:
+            existing.append(record)
+            by_id[proposal_id] = record
         results.append(
             {
                 "proposal_id": proposal_id,
@@ -920,16 +968,19 @@ def build_queue(
     total = 0
     cap = max(0, int(limit))
     remaining = cap
+    shows = shown_to_caller(root)
 
     for rid in _run_ids(store, run_id):
         try:
             run = store.load(rid)
         except Exception:  # noqa: BLE001 - a corrupt run is simply skipped
             continue
+        if hidden_run(root, run):
+            continue
         proposals = (store.load_proposals(rid).get("proposals")) or []
         items: list[dict] = []
         for proposal in proposals:
-            if access.names_excluded(root, proposal):
+            if not shows(proposal):
                 continue
             status = proposal.get("status")
             if status == "invalid":
@@ -989,13 +1040,14 @@ def _resolve(root: Path, ref: str) -> tuple[dict, dict, AdoptionRunStore]:
     root = Path(root)
     wanted = parse_adoption_review_ref(ref)
     store = AdoptionRunStore(root)
+    shows = shown_to_caller(root)
     for rid in _run_ids(store, None):
         try:
             run = store.load(rid)
         except Exception:  # noqa: BLE001
             continue
         for proposal in (store.load_proposals(rid).get("proposals")) or []:
-            if proposal.get("review_id") == wanted:
+            if proposal.get("review_id") == wanted and shows(proposal) and not hidden_run(root, run):
                 return run, proposal, store
     raise AdoptionProposalError(
         "REVIEW_ITEM_NOT_FOUND", f"no adoption proposal for {ref}"

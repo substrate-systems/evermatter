@@ -487,6 +487,15 @@ def _listable(parts: list[str], include_hidden: bool) -> bool:
     )
 
 
+def folder_withheld(vault_root: Path, rel_path: str, *, path_concealed: Callable[[str, bool], bool]) -> bool:
+    """Whether a listing leaves this folder out for a restricted caller, because all that it holds is hidden from them."""
+    from .governance import egress
+
+    keep = egress.restricted_release_filter(vault_root)
+    return keep is not None and _withheld_target(
+        vault_root, rel_path, keep, False, {}, path_concealed=path_concealed, is_dir=True)
+
+
 def _withheld_target(
     vault_root: Path,
     rel_path: str,

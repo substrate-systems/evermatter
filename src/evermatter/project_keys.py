@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING
 
 import yaml
 
-from . import repository_identity
+from . import access, repository_identity
 from .kbdir import managed_join
 from .vault import (
     FILENAME_STYLES,
@@ -784,6 +784,11 @@ def plan_project_keys(
         )
         variant = reuse_folder_spelling(folder_name, known_folders)
         if variant != folder_name:
+            if parent is not None and access.refuse_if_excluded(root, (parent / variant).relative_to(root).as_posix()):
+                raise ValueError(
+                    f"PATH_VARIANT_EXISTS: project folder {folder_name!r} cannot be used, because `_access.yaml` closes "
+                    "one of that name; choose another name"
+                )
             raise ValueError(
                 f"PATH_VARIANT_EXISTS: project folder {folder_name!r} matches the "
                 f"existing folder {variant!r} apart from case, Unicode form or separators; "
