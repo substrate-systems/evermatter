@@ -75,14 +75,18 @@ def withheld(root: Path, answer: read_engine_client.EngineReply, arguments: dict
 
     A receipt lists a collection of the store where it is first decided. The worker decides its catalogue in the order
     of the paths before it ranks anything, so the collections of this reply are recorded in that order here. The filter
-    that runs behind this step would list them in the order of the reply. Without a turn the worker ranks nothing, and so
-    decides and records none."""
+    that runs behind this step would list them in the order of the reply. Without a turn the worker ranks nothing, and
+    decides only the pages that its map names, in the same order. Whatever else the reply names is left to that filter,
+    in both processes."""
     from .collection_store import ownership
     from .governance import egress
 
     kept_back = read_door_search.withheld(root, answer, arguments)
-    if not kept_back and str(arguments.get("turn") or "").strip():
-        for path in sorted({record["path"] for record in answer.records}):
+    if not kept_back:
+        named = {record["path"] for record in answer.records}
+        if not str(arguments.get("turn") or "").strip():
+            named = egress._working_set_paths({"map": (answer.reply or {}).get("map")})[0]  # noqa: SLF001 - as the worker
+        for path in sorted(named):
             if ownership.owned(root, path) is not None:
                 egress.release_level_for(root, path)
     return kept_back

@@ -93,6 +93,7 @@ from evermatter.service_ingress import ServiceIngress
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
 
 TURN = "How do we deploy?"
+PLAN = "Knowledge Base/Planning/Berths/_collection.md"
 WORDS = {"new": 1, "entries": [{"registry": "relations", "key": "vault.moors", "label": "Moors"}]}
 CLAIM = {"kind": "claim", "scope": vocabulary_delta.SCOPE, "value": "b" * 24, "previous": "a" * 24,
          "block": "vocabulary_delta", "chars": 90}
@@ -990,9 +991,12 @@ def test_the_engine_is_told_only_what_a_call_over_rest_said(over_rest):
     assert over_rest(defaults)[0] == "served" and over_rest.asked[-1]["args"] == {"turn": ""}
 
 
-@pytest.mark.parametrize(("turn", "recorded"), [(TURN, [OTHER, PAGE]), ("", []), ("  ", [])])
-def test_a_recall_without_a_turn_records_no_collection_that_it_names(tmp_path, monkeypatch, turn, recorded):
-    """Catches a receipt that only the door writes: the worker decides its collections before it ranks them for a turn."""
+@pytest.mark.parametrize(("turn", "recorded"), [
+    (TURN, [OTHER, PAGE, PLAN]), ("", [OTHER, PAGE]), ("  ", [OTHER, PAGE]),
+])
+def test_a_recall_records_its_collections_as_the_worker_decides_them(tmp_path, monkeypatch, turn, recorded):
+    """Catches a receipt in the order of the reply, and one that names a collection which the worker decides only for a
+    turn: without one it decides what its map names, and nothing that another part of the reply is about."""
     from evermatter import read_door_recall
     from evermatter.collection_store import ownership
     from evermatter.governance import egress
@@ -1001,8 +1005,9 @@ def test_a_recall_without_a_turn_records_no_collection_that_it_names(tmp_path, m
     monkeypatch.setattr(ownership, "owned", lambda _root, path: path)
     monkeypatch.setattr(egress, "release_among", lambda _root, paths, level: set(paths))
     monkeypatch.setattr(egress, "release_level_for", lambda _root, path: decided.append(path))
-    answer = SimpleNamespace(records=[{"path": PAGE}, {"path": OTHER}])
-    assert read_door_recall.withheld(tmp_path, answer, {"turn": turn}) == [] and decided == sorted(recorded)
+    answer = SimpleNamespace(records=[{"path": PLAN}, {"path": PAGE}, {"path": OTHER}], reply={"map": {"items": [
+        {"kind": "anchor", "ref": f"plan:{PLAN}#Berths"}, {"ref": PAGE, "path": PAGE}, {"ref": OTHER, "path": OTHER}]}})
+    assert read_door_recall.withheld(tmp_path, answer, {"turn": turn}) == [] and decided == recorded
 
 
 def whole_packet(*whys, used=3000, **more):

@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
 import pytest
+import record_fixtures
 import test_read_door_service as pages
 from read_door_service import READY_SECONDS, result_of
 from test_agenda import dated_plan
@@ -578,3 +579,36 @@ def test_an_engine_that_hangs_costs_the_hook_one_short_wait(service):
         assert span["ms"] < limit + 100, "the ingress waits no longer, but for a busy machine"
     finally:
         service.stop()  # the rest is longer than the other tests may wait
+
+
+@pytest.fixture
+def logbooks(tmp_path_factory, built_engine):  # noqa: F811
+    """A vault of its own: a map holds what fits its room, and the collections of the other tests would take some of it."""
+    with store_mode_service(tmp_path_factory.mktemp("logbooks"), built_engine) as found:
+        found.running(**ON)
+        filled(found)
+        yield found
+
+
+def test_a_recall_without_a_turn_leaves_the_workers_receipt(logbooks):
+    """Catches a receipt that lists the collections of the map in the order of the reply, where the worker decides them by
+    their paths."""
+    service, logs = logbooks, []
+    for number, name in enumerate(("Anchor log", "Buoy log", "Cask log")):
+        logs.append(f"Knowledge Base/Records/{name}/_collection.md")
+        saved(service, "manage_memory", {"operation": "records.create", "arguments": {
+            "manifest_path": logs[-1], "scaffold": True, "why": "Track an invented log",
+            "manifest_text": record_fixtures.LEDGER_MANIFEST_TEXT.replace("strategy: markdown-items", "strategy: sqlite")
+            .replace("title: Publications ledger", f"title: {name}")
+            .replace("5e9d1e2f-", f"5e9d1e2{9 - number}-")}})
+
+    def listed() -> list[str]:
+        items = hook(service)().json()["data"]["map"]["items"]
+        return [item["path"] for item in items if item.get("path") in logs]
+
+    service.until(lambda: len(listed()) == len(logs), 180)
+    assert listed() != logs, "control: the map lists them in another order than that of their paths"
+    service.running(**{REST_SETTING: "shadow", SETTING: "shadow"})
+    for command, call in ((COMMAND, recall(service, "")), (OVER_REST, hook(service))):
+        found = compared(service, command, call, "same", "differs")
+        assert found["differs"]["count"] == 0, (command, found)
