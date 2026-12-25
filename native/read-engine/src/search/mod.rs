@@ -15,7 +15,7 @@ mod filters;
 mod frames;
 pub mod graph;
 mod images;
-mod lexical;
+pub mod lexical;
 pub mod links;
 pub mod pages;
 mod parents;

@@ -91,8 +91,6 @@ pub fn bm25(reader: &Reader, query: &Query, depth: usize, eligible: Option<&Elig
 
 fn ranked(conn: &Connection, query: &Query, depth: usize, eligible: Option<&Eligible>) -> rusqlite::Result<Vec<String>> {
     let terms: Vec<String> = query.stems.iter().map(|stem| quoted(stem)).collect();
-    // The rows of `pages` are wide. Reading one for each hit takes seconds when they are not in memory, so the text index
-    // ranks alone, and only the best pages are read.
     let mut sql = format!(
         "SELECT fts.rowid, bm25(fts) FROM fts WHERE fts MATCH ? \
          AND +fts.rowid NOT IN (SELECT rowid FROM pages WHERE {} < 1) AND {IN_TIME}(fts.rowid)",
@@ -105,26 +103,43 @@ fn ranked(conn: &Connection, query: &Query, depth: usize, eligible: Option<&Elig
         values.push(Value::Text(eligible.rows.clone()));
     }
     sql.push_str(" ORDER BY bm25(fts)");
-    let mut statement = conn.prepare_cached(&sql)?;
     let mut page = conn.prepare_cached("SELECT path FROM pages WHERE rowid = ?")?;
+    let best = best_first(conn, &sql, values, depth, |at| page.query_row([at], |row| row.get(0)).optional())?;
+    Ok(best.into_iter().map(|(path, _)| path).collect())
+}
+
+/// The first `most` pages by score, and pages with one score by path. `sql` gives the rows of the text index with their
+/// `bm25`, the best first, and `page` the path of a row, or None for one that does not count.
+///
+/// The rows of `pages` are wide. Reading one for each hit takes seconds when they are not in memory, so the text index
+/// ranks alone, and `page` is asked for the best rows only.
+pub fn best_first(
+    conn: &Connection,
+    sql: &str,
+    values: Vec<Value>,
+    most: usize,
+    mut page: impl FnMut(i64) -> rusqlite::Result<Option<String>>,
+) -> rusqlite::Result<Vec<(String, f64)>> {
+    let mut statement = conn.prepare_cached(sql)?;
     let mut rows = statement.query(params_from_iter(values))?;
-    // Pages with one score stand by path.
     let (mut best, mut alike, mut last) = (Vec::new(), Vec::new(), None);
+    let mut put = |alike: &mut Vec<String>, score: Option<f64>| {
+        alike.sort_unstable();
+        best.extend(alike.drain(..).zip(score.into_iter().cycle()));
+        best.len() >= most
+    };
     while let Some(row) = rows.next()? {
         let (at, score): (i64, f64) = (row.get(0)?, row.get(1)?);
         if last != Some(score) {
-            alike.sort_unstable();
-            best.append(&mut alike);
-            if best.len() >= depth {
+            if put(&mut alike, last) {
                 break;
             }
             last = Some(score);
         }
-        alike.extend(page.query_row([at], |row| row.get::<_, String>(0)).optional()?);
+        alike.extend(page(at)?);
     }
-    alike.sort_unstable();
-    best.append(&mut alike);
-    best.truncate(depth);
+    put(&mut alike, last);
+    best.truncate(most);
     Ok(best)
 }
 
@@ -229,6 +244,21 @@ mod tests {
         assert_eq!(best(9), ["0003.md", "0.md", "0000.md", "0002.md"]);
         assert_eq!(best(2), ["0003.md", "0.md"]);
         assert_eq!(best(0), [""; 0]);
+    }
+
+    /// Reading the row of each hit takes seconds in a large vault whose rows are not in memory.
+    #[test]
+    fn only_the_best_rows_are_read() {
+        let texts: Vec<String> = (1..=50).map(|kelp| format!("tide{}", " kelp".repeat(kelp))).collect();
+        let conn = index(texts.iter().map(|text| (text.as_str(), true)));
+        let sql = "SELECT rowid, bm25(fts) FROM fts WHERE fts MATCH ? ORDER BY bm25(fts)";
+        let mut read = Vec::new();
+        let best = best_first(&conn, sql, vec![Value::Text("tide".to_owned())], 2, |at| {
+            read.push(at);
+            Ok((at != 1).then(|| at.to_string()))
+        });
+        assert_eq!(best.unwrap().into_iter().map(|(path, _)| path).collect::<Vec<_>>(), ["2", "3"]);
+        assert_eq!(read, [1, 2, 3]);
     }
 
     /// SQLite looks at the clock after many steps, and ranking a whole page is one, so many long pages pass between two looks.
