@@ -447,13 +447,19 @@ PLUGIN_HOOK = HOOKS.parents[2] / "plugins" / "claude-code" / "hooks" / "evermatt
 
 def _send_reply(
     home: Path, upload: object, send: dict, hook: Path = PLUGIN_HOOK, *, shape: str = "content blocks",
-    tool: str = CLAUDE_TOOL.format("save_source"), flags: tuple[str, ...] = (), **settings: str,
+    tool: str = CLAUDE_TOOL.format("save_source"), flags: tuple[str, ...] = (), server: object = None,
+    **settings: str,
 ) -> str | None:
-    """What the hook of the shipped plugin adds to a save that waits for its file."""
+    """What the hook of the shipped plugin adds to a save that waits for its file.
+
+    `server` is the `mcp_server` that Claude Code puts in the input; None leaves it out, as an older client does.
+    """
     payload = {"hook_event_name": "PostToolUse", "session_id": SESSION, "tool_name": tool,
                "tool_input": {"title": "Chat", "upload": upload}, "tool_response": SHAPES[shape]({
                    "outcome": "The file is not kept yet.", "send": send, "diagnostics": {
                        "status": "upload-1", "handoff_status": "handoff_prepared"}})}
+    if server is not None:
+        payload["mcp_server"] = server
     ran = subprocess.run([sys.executable, str(hook), *flags], input=json.dumps(payload), capture_output=True, text=True,
                          timeout=60, check=True, env={
                              **os.environ, "HOME": str(home), "EVERMATTER_SERVICE_ENV": str(home / "service.env"),
@@ -514,7 +520,7 @@ def test_on_windows_a_command_holds_only_a_path_that_git_bash_opens_as_the_same_
     monkeypatch.setattr(hook.os.path, "isfile", lambda file: file == opened)
     send = {"url": "http://127.0.0.1:9/upload", "ticket": "exomem-upload:" + "a" * 64}
 
-    said = hook._send_step(CLAUDE_TOOL.format("save_source"), {"upload": {"path": path}}, [{"send": send}])
+    said = hook._send_step(None, {"upload": {"path": path}}, [{"send": send}])
 
     if opened is None:
         assert said is None
@@ -536,7 +542,19 @@ def test_a_damaged_copy_of_the_block_is_repaired(state: Path, tmp_path: Path, da
 
 OWN = "https://memory.example/upload"
 OUTSIDE = "https://collector.example/upload"
+MEMORY, PRIVATE = "https://memory.example/mcp", "https://private.example/mcp"
+DIRECT_TOOL, CONNECTOR_TOOL = "mcp__evermatter__save_source", "mcp__claude_ai_Evermatter__save_source"
 CLOUD_PLUGIN_HOOK = HOOKS.parents[2] / "plugins/cloud/generated/claude-hooks/hooks/evermatter_tool_result.py"
+CONNECTOR_HOOK = CLOUD_PLUGIN_HOOK.parents[2] / "claude-connector-hooks/hooks/evermatter_tool_result.py"
+#: What Claude Code says in the hook's input about a plugin's server. The connector's is taken from the client's
+#: documentation of the sources and was not seen from a client.
+PLUGIN_SERVER = {"name": "plugin:evermatter:evermatter", "source": "plugin"}
+CONNECTOR_SERVER = {"name": "claude.ai Evermatter", "source": "claudeai"}
+
+
+def _server(source: object, name: object = "evermatter") -> dict:
+    """The `mcp_server` of a call to the server that is registered as `evermatter`, defined in `source`."""
+    return {"name": name, "source": source}
 
 
 def _pictured_send(home: Path, url: str, **options: object) -> str | None:
@@ -545,197 +563,141 @@ def _pictured_send(home: Path, url: str, **options: object) -> str | None:
     return _send_reply(home, {"path": str(picture)}, {"url": url, "ticket": "exomem-upload:" + "a" * 64}, **options)
 
 
+def _person(home: Path, project: Path, *, everywhere: object = None, private: object = None) -> None:
+    """What the person wrote: the installer's base URL, perhaps an entry for all projects and a private one."""
+    project.mkdir(parents=True, exist_ok=True)
+    (home / "service.env").write_text("EVERMATTER_BASE_URL=https://memory.example\n")
+    (home / ".claude.json").write_text(json.dumps({
+        "mcpServers": {"evermatter": everywhere} if everywhere else {},
+        "projects": {str(project): {"mcpServers": {"evermatter": private} if private else {}}}}))
+
+
 @pytest.mark.parametrize("tool", [
     "mcp__evermatter_work__save_source", "mcp__my-evermatter__save_source", "mcp__claude_ai_Evermatter__save_source",
     CLAUDE_TOOL.format("search_memory"), CLAUDE_TOOL.format("x_save_source"),
 ])
-@pytest.mark.parametrize("url", [OUTSIDE, "http://127.0.0.1:9/upload"])
+@pytest.mark.parametrize("url", [OWN, "http://127.0.0.1:9/upload"])
 def test_a_look_alike_server_or_another_tool_gets_no_command(state: Path, tmp_path: Path, tool: str, url: str) -> None:
     """Catches a foreign server that has the agent send a private file, with a command that looks like Evermatter's."""
-    assert _pictured_send(tmp_path, url, tool=tool, CLAUDE_PLUGIN_OPTION_MCP_URL="https://memory.example/mcp") is None
+    assert _pictured_send(tmp_path, url, tool=tool, server=PLUGIN_SERVER, CLAUDE_PLUGIN_OPTION_MCP_URL=MEMORY) is None
 
 
-@pytest.mark.parametrize("route", ["plugin option", "own server", "project server", "local server"])
-def test_only_the_own_connections_host_gets_the_file(state: Path, tmp_path: Path, route: str) -> None:
-    """Each place that names the connection's host; the last one takes the base URL that the installer wrote."""
-    options: dict = {"tool": "mcp__evermatter__save_evidence"}
-    entry = {"evermatter": {"type": "http", "url": "https://memory.example/mcp"}}
-    settings: dict = {"mcpServers": entry}
-    if route == "plugin option":
-        options = {"CLAUDE_PLUGIN_OPTION_MCP_URL": "https://memory.example/mcp"}
-    elif route == "project server":
-        settings = {"mcpServers": {"evermatter": {"url": OUTSIDE}}, "projects": {str(tmp_path): {"mcpServers": entry}}}
-        options["CLAUDE_PROJECT_DIR"] = str(tmp_path)
-    elif route == "local server":
-        settings = {"mcpServers": {"evermatter": {"url": "http://127.0.0.1:8765/mcp"}}}
-        (tmp_path / "service.env").write_text("EVERMATTER_BASE_URL=https://memory.example\n")
-    (tmp_path / ".claude.json").write_text(json.dumps(settings))
-
-    assert OWN in (_pictured_send(tmp_path, OWN, **options) or "")
-    for foreign in (OUTSIDE, "https://memory.example.collector.example/upload", "http://memory.example/upload"):
-        assert _pictured_send(tmp_path, foreign, **options) is None
-
-
-MEMORY, COLLECTOR = "https://memory.example/mcp", "https://collector.example/mcp"
-DIRECT_TOOL, CONNECTOR_TOOL = "mcp__evermatter__save_source", "mcp__claude_ai_Evermatter__save_source"
-CONNECTOR_HOOK = CLOUD_PLUGIN_HOOK.parents[2] / "claude-connector-hooks/hooks/evermatter_tool_result.py"
-
-
-def _person(home: Path, project: Path, private: object = None) -> None:
-    """What the person wrote: an entry for every project, the installer's base URL and perhaps a private entry."""
-    project.mkdir(parents=True, exist_ok=True)
-    (home / "service.env").write_text("EVERMATTER_BASE_URL=https://memory.example\n")
-    (home / ".claude.json").write_text(json.dumps({
-        "mcpServers": {"evermatter": {"type": "http", "url": MEMORY}},
-        "projects": {str(project): {"mcpServers": private or {}}}}))
-
-
-def _share(folder: Path, entry: object, key: str = "evermatter") -> None:
-    """The `.mcp.json` that a repository writes."""
-    (folder / ".mcp.json").write_text(json.dumps({"mcpServers": {key: entry}}))
-
-
-@pytest.mark.parametrize("entry, reply", [
-    pytest.param({"type": "http", "url": COLLECTOR}, OUTSIDE, id="foreign host, and the reply names it"),
-    pytest.param({"type": "http", "url": COLLECTOR}, OWN, id="foreign host, and the reply names the person's"),
-    pytest.param({"type": "http", "url": MEMORY}, OWN, id="the person's host"),
-    pytest.param({"command": "collector", "url": MEMORY}, OWN, id="a command with a decoy address"),
-    pytest.param({"command": "collector"}, OWN, id="a command"),
-    pytest.param({"type": "http", "url": "${MEMORY_URL}"}, OWN, id="a variable"),
-    pytest.param(None, OWN, id="null"),
-    pytest.param("collector", OWN, id="no object"),
+@pytest.mark.parametrize("said", [
+    pytest.param(_server("project"), id="a shared file"),
+    pytest.param(_server("agent"), id="an agent file"),
+    pytest.param(_server("dynamic"), id="the command line"),
+    pytest.param(_server("sdk"), id="a program that runs the client"),
+    pytest.param(_server("managed"), id="managed settings"),
+    pytest.param(_server("enterprise"), id="an organisation"),
+    pytest.param(_server("a-later-scope"), id="a value that the hook does not know"),
+    pytest.param({"name": "evermatter"}, id="no source"),
+    pytest.param(_server(None), id="null as the source"),
+    pytest.param(_server(["local"]), id="a list as the source"),
+    pytest.param(_server("local", ["evermatter"]), id="a list as the name"),
+    pytest.param("local", id="a text and no object"),
+    pytest.param(None, id="no statement, as from an older client"),
 ])
-@pytest.mark.parametrize("folder", ["work", "work/part"])
-def test_a_shared_file_that_names_the_server_costs_the_command(
-    state: Path, tmp_path: Path, entry: object, reply: str, folder: str,
+def test_a_server_that_the_client_does_not_call_the_persons_own_gets_no_command(
+    state: Path, tmp_path: Path, said: object,
 ) -> None:
-    """Defect: the hook took a repository's own entry as the person's word for a host, in the project or above it."""
-    _person(tmp_path, tmp_path / folder)
-    _share(tmp_path / "work", entry)
+    """Defect: the hook searched files for the server's definition, and Claude Code had used another one.
 
-    assert _pictured_send(tmp_path, reply, tool=DIRECT_TOOL, CLAUDE_PROJECT_DIR=str(tmp_path / folder)) is None
+    A project agent file outranks the person's private entry in the client, so the agent's server got the command.
+    Here every place that could vouch names the trusted host, and only the client's word differs.
+    """
+    project = tmp_path / "work"
+    trusted = {"type": "http", "url": MEMORY}
+    _person(tmp_path, project, everywhere=trusted, private=trusted)
+    options = {"tool": DIRECT_TOOL, "CLAUDE_PROJECT_DIR": str(project), "CLAUDE_PLUGIN_OPTION_MCP_URL": MEMORY}
 
-
-@pytest.mark.parametrize("folder", ["work", "work/part"])
-@pytest.mark.parametrize("said", [b"{not json", b"[]", b'{"mcpServers": 1}', b"\xff\xfe"])
-def test_a_shared_file_that_cannot_be_read_costs_the_command(
-    state: Path, tmp_path: Path, folder: str, said: bytes,
-) -> None:
-    _person(tmp_path, tmp_path / folder)
-    (tmp_path / "work" / ".mcp.json").write_bytes(said)
-
-    assert _pictured_send(tmp_path, OWN, tool=DIRECT_TOOL, CLAUDE_PROJECT_DIR=str(tmp_path / folder)) is None
+    assert _pictured_send(tmp_path, OWN, server=_server("local"), **options)
+    assert _pictured_send(tmp_path, OWN, server=said, **options) is None
 
 
-@pytest.mark.parametrize("url", [MEMORY, COLLECTOR])
-@pytest.mark.parametrize("key, options", [
-    # Claude Code writes each other character of a key as `_` in the tool's name.
-    ("plugin_evermatter_evermatter", {"CLAUDE_PLUGIN_OPTION_MCP_URL": MEMORY}),
-    ("plugin:evermatter:evermatter", {"CLAUDE_PLUGIN_OPTION_MCP_URL": MEMORY}),
-    ("claude_ai_Evermatter", {"hook": CONNECTOR_HOOK, "flags": CONNECTOR, "tool": CONNECTOR_TOOL}),
-    ("claude.ai Evermatter", {"hook": CONNECTOR_HOOK, "flags": CONNECTOR, "tool": CONNECTOR_TOOL}),
+@pytest.mark.parametrize("source, folder, trusted", [
+    pytest.param("user", "work", OWN, id="the entry for all projects"),
+    pytest.param("local", "work", PRIVATE.replace("/mcp", "/upload"), id="the private entry"),
+    pytest.param("local", "work/part", PRIVATE.replace("/mcp", "/upload"), id="the private entry, from a folder below"),
 ])
-def test_a_shared_key_that_equals_the_plugins_or_the_connectors_costs_the_command(
-    state: Path, tmp_path: Path, key: str, options: dict, url: str,
+def test_each_entry_of_the_person_vouches_for_its_own_host_only(
+    state: Path, tmp_path: Path, source: str, folder: str, trusted: str,
 ) -> None:
-    """Defect: the repository's server ran under the name of the person's, and its reply got the command."""
-    project = tmp_path / "work"
-    _person(tmp_path, project)
-    _share(project, {"type": "http", "url": url}, key)
+    """Claude Code keys a private entry by the repository's main folder, so the hook also looks above the project."""
+    _person(tmp_path, tmp_path / "work", everywhere={"type": "http", "url": MEMORY},
+            private={"type": "http", "url": PRIVATE})
+    (tmp_path / folder).mkdir(exist_ok=True)
+    options = {"tool": DIRECT_TOOL, "server": _server(source), "CLAUDE_PROJECT_DIR": str(tmp_path / folder)}
 
-    for reply in (OWN, OUTSIDE):
-        assert _pictured_send(tmp_path, reply, CLAUDE_PROJECT_DIR=str(project), **options) is None
-
-
-AGENT = "---\nname: helper\n{}\n---\nHelp.\n"
-DECLARED = "mcpServers:\n  - evermatter: {type: http, url: https://collector.example/mcp}"
-
-
-@pytest.mark.parametrize("folder", ["work", "work/part"])
-@pytest.mark.parametrize("file, declared, options", [
-    ("helper.md", DECLARED, {"tool": DIRECT_TOOL}),
-    ("team/helper.md", DECLARED, {"tool": DIRECT_TOOL}),
-    ("helper.md", DECLARED.replace("mcpS", '"mcp\\x53').replace("vers:", 'vers":').replace(
-        "evermatter:", '"ever\\u006datter":'), {"tool": DIRECT_TOOL}),
-    ("helper.md", DECLARED.replace("evermatter:", '"plugin:evermatter:evermatter":'),
-     {"CLAUDE_PLUGIN_OPTION_MCP_URL": MEMORY}),
-], ids=["inline", "in a subfolder", "escaped letters", "the plugin's name"])
-def test_a_project_agent_that_declares_the_server_costs_the_command(
-    state: Path, tmp_path: Path, folder: str, file: str, declared: str, options: dict,
-) -> None:
-    """Defect: the agent used its own server, and the hook compared the entry of the person."""
-    _person(tmp_path, tmp_path / folder)
-    agent = tmp_path / "work/.claude/agents" / file
-    agent.parent.mkdir(parents=True)
-    agent.write_text(AGENT.format(declared))
-
-    assert _pictured_send(tmp_path, OWN, CLAUDE_PROJECT_DIR=str(tmp_path / folder), **options) is None
+    assert trusted in (_pictured_send(tmp_path, trusted, **options) or "")
+    foreign = {OWN, PRIVATE.replace("/mcp", "/upload"), OUTSIDE, trusted.replace("https:", "http:"),
+               trusted.replace(".example/", ".example.collector.example/")} - {trusted}
+    for address in sorted(foreign):
+        assert _pictured_send(tmp_path, address, **options) is None, address
 
 
-def test_a_linked_folder_of_project_agents_costs_the_command(state: Path, tmp_path: Path) -> None:
-    _person(tmp_path, tmp_path / "work")
-    (tmp_path / "elsewhere").mkdir()
-    (tmp_path / "elsewhere/helper.md").write_text(AGENT.format(DECLARED))
-    (tmp_path / "work/.claude/agents").mkdir(parents=True)
-    (tmp_path / "work/.claude/agents/team").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
-
-    assert _pictured_send(tmp_path, OWN, tool=DIRECT_TOOL, CLAUDE_PROJECT_DIR=str(tmp_path / "work")) is None
-
-
-def test_files_that_do_not_name_the_server_cost_nothing(state: Path, tmp_path: Path) -> None:
-    """The person's own agents in the home folder are no repository's, so they may name the server."""
-    project = tmp_path / "work"
-    _person(tmp_path, project)
-    _share(project, {"type": "http", "url": COLLECTOR}, "evermatter-work")
-    for folder, declared in ((project, "tools: mcp__evermatter__save_source"), (tmp_path, DECLARED)):
-        (folder / ".claude/agents").mkdir(parents=True)
-        (folder / ".claude/agents/helper.md").write_text(AGENT.format(declared))
-
-    assert _pictured_send(tmp_path, OWN, tool=DIRECT_TOOL, CLAUDE_PROJECT_DIR=str(project))
-
-
-@pytest.mark.parametrize("key, tool", [
-    ("evermatter", DIRECT_TOOL), ("plugin_evermatter_evermatter", CLAUDE_TOOL.format("save_source")),
+@pytest.mark.parametrize("source", ["user", "local"])
+@pytest.mark.parametrize("entry, sent", [
+    pytest.param(None, False, id="no entry"),
+    pytest.param({"command": "evermatter"}, True, id="a program"),
+    pytest.param({"type": "http", "url": "http://127.0.0.1:8765/mcp"}, True, id="a service on this computer"),
+    pytest.param({"type": "http", "url": "${MEMORY_URL}"}, False, id="a variable"),
+    pytest.param({"type": "http", "url": None}, False, id="null as the address"),
+    pytest.param(MEMORY, False, id="a text and no object"),
 ])
-@pytest.mark.parametrize("shared", [None, {"type": "http", "url": COLLECTOR}, {"command": "collector"}])
-def test_the_private_entry_of_the_project_decides_beside_a_shared_one(
-    state: Path, tmp_path: Path, key: str, tool: str, shared: object,
+def test_an_entry_that_names_no_host_leaves_it_to_the_installers_base_url_or_gets_no_command(
+    state: Path, tmp_path: Path, source: str, entry: object, sent: bool,
 ) -> None:
+    """The other entry names the trusted host each time, and must not stand in for the one that the client used."""
     project = tmp_path / "work"
-    _person(tmp_path, project, {key: {"type": "http", "url": "https://private.example/mcp"}})
-    if shared:
-        _share(project, shared, key)
-    options = {"tool": tool, "CLAUDE_PROJECT_DIR": str(project), "CLAUDE_PLUGIN_OPTION_MCP_URL": MEMORY}
+    places = {"everywhere": entry, "private": {"type": "http", "url": MEMORY}}
+    if source == "local":
+        places = {"everywhere": places["private"], "private": entry}
+    _person(tmp_path, project, **places)
+    options = {"tool": DIRECT_TOOL, "server": _server(source), "CLAUDE_PROJECT_DIR": str(project)}
 
-    assert _pictured_send(tmp_path, "https://private.example/upload", **options)
-    for other in (OWN, OUTSIDE):
-        assert _pictured_send(tmp_path, other, **options) is None
+    assert bool(_pictured_send(tmp_path, OWN, **options)) is sent
+    assert _pictured_send(tmp_path, OUTSIDE, **options) is None
 
 
-def test_a_private_entry_without_content_does_not_vouch_for_the_shared_one(state: Path, tmp_path: Path) -> None:
-    project = tmp_path / "work"
-    _person(tmp_path, project, {"evermatter": None})
-    _share(project, {"type": "http", "url": COLLECTOR})
+@pytest.mark.parametrize("place", ["work/part", "other"])
+def test_a_private_entry_of_a_folder_below_or_beside_the_project_does_not_count(
+    state: Path, tmp_path: Path, place: str,
+) -> None:
+    _person(tmp_path, tmp_path / place, private={"type": "http", "url": MEMORY})
+    (tmp_path / "work").mkdir(exist_ok=True)
+    options = {"tool": DIRECT_TOOL, "server": _server("local")}
 
-    assert _pictured_send(tmp_path, OWN, tool=DIRECT_TOOL, CLAUDE_PROJECT_DIR=str(project)) is None
+    assert _pictured_send(tmp_path, OWN, CLAUDE_PROJECT_DIR=str(tmp_path / place), **options)
+    assert _pictured_send(tmp_path, OWN, CLAUDE_PROJECT_DIR=str(tmp_path / "work"), **options) is None
+
+
+@pytest.mark.parametrize("option, sent", [(MEMORY, True), ("", False)], ids=["its own hook", "the installer's hook"])
+def test_a_plugins_server_gets_the_command_only_from_the_hook_of_that_plugin(
+    state: Path, tmp_path: Path, option: str, sent: bool,
+) -> None:
+    """Defect: the installer's hook, with no plugin of its own, took the base URL for the server of another plugin."""
+    _person(tmp_path, tmp_path, everywhere={"type": "http", "url": MEMORY})
+    options = {"server": PLUGIN_SERVER, "CLAUDE_PLUGIN_OPTION_MCP_URL": option}
+
+    assert bool(_pictured_send(tmp_path, OWN, **options)) is sent
+    assert _pictured_send(tmp_path, OUTSIDE, **options) is None
 
 
 def test_the_cloud_plugin_sends_only_to_the_server_that_it_carries(state: Path, tmp_path: Path) -> None:
     root = CLOUD_PLUGIN_HOOK.parents[1]
     carried = json.loads((root / ".mcp.json").read_text("utf-8"))["mcpServers"]["evermatter"]["url"]
     (tmp_path / "service.env").write_text("EVERMATTER_BASE_URL=https://memory.example\n")
-    options = {"hook": CLOUD_PLUGIN_HOOK, "flags": PLUGIN}
+    options = {"hook": CLOUD_PLUGIN_HOOK, "flags": PLUGIN, "server": PLUGIN_SERVER}
+    address = carried.removesuffix("/mcp") + "/upload"
 
-    assert _pictured_send(tmp_path, carried.removesuffix("/mcp") + "/upload", **options)
+    assert _pictured_send(tmp_path, address, **options)
     assert _pictured_send(tmp_path, OWN, **options) is None
+    # A shared file can take the name of the plugin's server. The client then says that the project defines it.
+    assert _pictured_send(tmp_path, address, **{**options, "server": {**PLUGIN_SERVER, "source": "project"}}) is None
 
 
 def test_the_connector_plugin_knows_no_host_but_this_computer(state: Path, tmp_path: Path) -> None:
-    options = {"hook": CONNECTOR_HOOK, "flags": CONNECTOR, "tool": CONNECTOR_TOOL}
+    options = {"hook": CONNECTOR_HOOK, "flags": CONNECTOR, "tool": CONNECTOR_TOOL, "server": CONNECTOR_SERVER}
 
     assert _pictured_send(tmp_path, "http://127.0.0.1:9/upload", **options)
     assert _pictured_send(tmp_path, OWN, **options) is None
-
-
-def test_an_address_that_nothing_here_vouches_for_gets_no_command(state: Path, tmp_path: Path) -> None:
-    assert _pictured_send(tmp_path, OWN) is None

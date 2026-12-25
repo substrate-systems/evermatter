@@ -14,7 +14,33 @@ Claude Code and Codex mark a pasted picture in the prompt text as `[Image #N]`. 
 6. **`light` stays silent.** It captures only on request.
 7. **The answer to the upload asks for the meaning.** A send takes several calls. An assistant that has read the prompt's text can end the task when the file is kept, so the server repeats the second duty at that point, with the finished link. The server knows the kind of file from the page's name.
 8. **The hook prepares the send.** Without it, an assistant loads the skill, reads a reference and sets up a script before it can send one file, and it often ends its turn first. The tool-result hook runs on the same computer, holds the same reference and sees both the path and the ticket. The assistant still runs the command, so the client's own shell policy decides. A hook that sent the file itself would go around that policy.
-9. **The command only sends to the person's own server.** A tool result is text from a server, and any server can choose a name that looks like Evermatter's. The hook therefore acts only on the two saves that can wait for a file, over the connection that it belongs to. The upload address must be on that connection's host or on this computer. Only configuration that the person wrote or installed vouches for that host: their private entry for this project, else the plugin's own server file or option, else their entry for all projects. When it gives no address, or one on this computer, the host comes from the base URL that the installer of the service wrote down. A definition that a repository can write never vouches. Where one names the server and the person has no private entry, the hook gives no command for an address on another computer. Such a definition is an entry of any shape in a shared `.mcp.json`, or a project agent file with servers of its own, in the project's folder or one above it. Either file counts too when it cannot be read, because what it says is unknown. The hook looks for two words in an agent file, so a file that only mentions the server can also cost the command. The agents in the home folder are the person's own and do not count. The client does not store the address of a claude.ai connector, so the plugin for such a connector gives the command only for an address on this computer. When nothing names the host, the hook adds nothing, and the assistant follows the skill as before.
+9. **The command only sends to the person's own server.** A tool result is text from a server, and any server can choose a name that looks like Evermatter's. Such a server can also answer with an upload address on the trusted host and a ticket of its own. So the hook acts only on the two saves that can wait for a file, over the connection that it belongs to, and only for a server that the person set up.
+
+   Only Claude Code knows which definition it used for a call, and it says so in the hook's input. There `mcp_server` holds the name that the server is registered under and, in `source`, the place that defines it. The hook takes the client's word and searches no file. The client ranks the definitions in an order of its own: the server of an agent file, for one, outranks the person's private entry.
+
+   Four sources are the person's own, and each has one place for the address:
+
+   - `user`: the person's entry for all projects, under the registered name.
+   - `local`: the person's private entry under that name, for the project's folder or a folder above it, the nearest first. The client keys this entry by the repository's main folder.
+   - `plugin`: the server file that the hook's own plugin carries, or else the address option of that plugin.
+   - `claudeai`: no place, because the client does not store the address of a connector.
+
+   For a `claudeai` server, and for an entry without an address or with one on this computer, the base URL that the installer of the service wrote down names the host. Only an install for a local service can read that base URL. The upload address must be on the named host, over HTTPS, or on this computer. An address on this computer gets the command whatever the source is.
+
+   In each of these cases the hook gives no command for an address on another computer:
+
+   - The source is another one: a shared `.mcp.json`, an agent file, a server given for one session, an organisation's settings, or a value that the hook does not know.
+   - The input holds no `mcp_server`, as from a client that does not send it yet, or no text in `source`.
+   - The source is `user` or `local`, and the hook finds no entry there.
+   - The source is `plugin`, and the hook has no plugin of its own: no carried server file and no option.
+   - The address has no host that the hook can read, such as one with a variable, or the file that holds it cannot be read.
+
+   The assistant then follows the skill, as it did before the hook gave a command.
+
+   Two limits stay:
+
+   - **Another plugin under the same name gets the command.** A project settings file can enable another plugin under the name of the installed one. Its server then replaces the server of the installed plugin, and the client describes both with the same `mcp_server`. The hook cannot tell them apart, and it adds no check. Whoever can write that settings file, and have the client honour it, can define hooks in it and so already runs commands on the person's computer.
+   - **A linked worktree can lose the command.** In a linked Git worktree that is not below its main checkout, the hook finds no private entry.
 10. **A client that cannot send still saves the meaning.** The answer to a picture's save names the upload block in the skill. A client without the skill or a shell cannot take that step, so the answer names a second one: save what the picture means, and tell the person that the picture itself was not kept.
 11. **A person without a page needs no new rule.** What the picture says about a person goes on their entity page when it resolves to one. Otherwise the assistant saves one short compiled observation, as the capture rule already says.
 

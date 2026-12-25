@@ -18,7 +18,8 @@ the client hands this hook, never in transcript text:
 
 In Claude Code it also answers a save that waits for its file: it sets up the skill's upload block and gives the
 agent the finished command (`_send_step`). The agent runs it under the client's own shell policy. Only a save over
-the install's own connection, whose upload address is that connection's host or this computer, gets one.
+the install's own connection gets one, and only for an upload address on this computer or on the host of a server
+that, by the client's own word, the person set up (`_connection_host`).
 
 The hook never writes memory itself. It depends only on the standard library and its sibling hook
 scripts, makes no network call and never raises: a hook must not break a session.
@@ -354,88 +355,55 @@ def _on_this_computer(host: str | None) -> bool:
         return False
 
 
-#: A letter written as a code, or a line break inside a word, in a quoted YAML text.
-_YAML_ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|\r?\n[ \t]*)")
+def _connection_host(server: object) -> str | None:
+    """The host that the person's own configuration gives for the called server, or None when it gives no address.
 
+    `server` is the `mcp_server` of the hook's input: the name that the server is registered under, and in `source`
+    the place that defines it. Only Claude Code knows which definition it used for a call, so its word decides and no
+    file is searched. Four sources are the person's own: `user` is their entry for all projects, `local` their private
+    entry for this project, `plugin` the plugin of this hook and `claudeai` a connector of their account, whose address
+    the client does not store. Every other source has the empty host, which no upload address has, and so has an
+    input without one: a repository or one session wrote that definition, or nothing says who did. An entry that is
+    not found, and an address without a host that can be read, such as one with a variable, are the empty host too.
 
-def _in_a_tool_name(key: str) -> str:
-    """A server key as Claude Code writes it in a tool's name, where a space or another sign becomes `_`."""
-    return re.sub(r"[^A-Za-z0-9-]+", "_", key).strip("_")
-
-
-def _agents_name(server: str, agents: Path) -> bool:
-    """Whether an agent file in the folder can declare the server for that agent alone.
-
-    The text is searched and not parsed: a file counts when it holds `mcpServers` and the last word of the server's
-    name. A linked folder counts without a look, because it can lead anywhere. A wrong yes costs only the command.
+    The input does not say which plugin defines a `plugin` server. A project settings file that the client honours
+    can enable another plugin under this one's name, and that server then counts as this plugin's.
     """
-    for place, subfolders, files in os.walk(agents):
-        if any(os.path.islink(os.path.join(place, name)) for name in subfolders):
-            return True
-        for name in files:
-            if name.lower().endswith(".md"):
-                text = Path(place, name).read_text(encoding="utf-8")
-                text = _YAML_ESCAPE.sub(lambda code: chr(int(code[code.lastindex], 16)) if code.lastindex else "", text)
-                if "mcpServers" in text and server.rsplit("_", 1)[-1] in text:
-                    return True
-    return False
-
-
-def _repository_names(server: str, project: Path) -> bool:
-    """Whether a file that a repository can write defines the server, in the project's folder or one above it.
-
-    Such a file is a shared `.mcp.json` with any entry under the server's key, or a project's agent file. The agents
-    in the home folder are the person's own. A file that cannot be read raises, because what it says is unknown; the
-    caller then gives no command, as for a yes.
-    """
-    home = {Path.home(), Path.home().resolve()}
-    for folder in {folder for start in (project, project.resolve()) for folder in (start, *start.parents)}:
-        with contextlib.suppress(FileNotFoundError):
-            shared = json.loads((folder / ".mcp.json").read_text(encoding="utf-8"))
-            if _in_a_tool_name(server) in map(_in_a_tool_name, shared.get("mcpServers") or {}):
-                return True
-        if folder not in home and _agents_name(server, folder / ".claude" / "agents"):
-            return True
-    return False
-
-
-def _connection_host(tool_name: str) -> str | None:
-    """The host that the person's own configuration gives for the tool's server, or None when it gives no address.
-
-    The person's private entry for this project comes first, as Claude Code prefers it. Without one, a server that a
-    repository names (`_repository_names`) has the empty host, which no upload address has, because the repository
-    and not the person wrote it. Then comes the address of the plugin, which carries its server in `.mcp.json` or
-    takes the address from the person as an option, and for any other server the person's entry for all projects. A
-    claude.ai connector has no address here. An address without a host that can be read, such as one with a variable,
-    is the empty host too.
-    """
-    server = tool_name.split("__")[1]
-    profile = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()).expanduser() / ".claude.json"
-    settings = json.loads(profile.read_text(encoding="utf-8")) if profile.is_file() else {}
-    here = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path.cwd()).absolute()
-    entry = None
-    for path, project in (settings.get("projects") or {}).items():
-        servers = (project.get("mcpServers") if isinstance(project, dict) else None) or {}
-        if isinstance(servers.get(server), dict) and Path(path).resolve() == here.resolve():
-            entry = servers[server]
-            break
-    if entry is None:
-        if _repository_names(server, here):
-            return ""
-        if server.startswith("plugin_"):
-            carried = Path(__file__).resolve().parent.parent / ".mcp.json"
-            if not carried.is_file():
-                return _host(os.environ.get("CLAUDE_PLUGIN_OPTION_MCP_URL", "").strip())
-            (entry,) = json.loads(carried.read_text(encoding="utf-8"))["mcpServers"].values()
-            return _host(entry.get("url"))
-        entry = (settings.get("mcpServers") or {}).get(server)
-    if entry is None or (isinstance(entry, dict) and "url" not in entry):
+    source = server.get("source") if isinstance(server, dict) else None
+    if source == "claudeai":
         return None
-    return _host(entry["url"]) or ""
+    if source == "plugin":
+        carried = Path(__file__).resolve().parent.parent / ".mcp.json"
+        option = os.environ.get("CLAUDE_PLUGIN_OPTION_MCP_URL", "").strip()
+        if carried.is_file():
+            (entry,) = json.loads(carried.read_text(encoding="utf-8"))["mcpServers"].values()
+        else:  # without the option too, this is the installer's hook, and the plugin is another's
+            entry = {"url": option} if option else None
+    elif source == "user" or source == "local":
+        name = server.get("name")
+        profile = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()).expanduser() / ".claude.json"
+        settings = json.loads(profile.read_text(encoding="utf-8")) if profile.is_file() else {}
+        if source == "user":
+            entry = (settings.get("mcpServers") or {}).get(name)
+        else:
+            # The client keys a private entry by the repository's main folder, so a folder above the project counts,
+            # the nearest first. A linked worktree outside its main checkout finds no entry and gets no command.
+            private = {}
+            for path, project in (settings.get("projects") or {}).items():
+                servers = (project.get("mcpServers") if isinstance(project, dict) else None) or {}
+                if isinstance(servers.get(name), dict):
+                    private.setdefault(Path(path).resolve(), servers[name])
+            here = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path.cwd()).resolve()
+            entry = next((private[folder] for folder in (here, *here.parents) if folder in private), None)
+    else:
+        return ""
+    if not isinstance(entry, dict):
+        return ""
+    return (_host(entry["url"]) or "") if "url" in entry else None
 
 
-def _own_upload_address(url: str, tool_name: str) -> bool:
-    """Whether `url` is on this computer or on the host of the tool's own connection.
+def _own_upload_address(url: str, server: object) -> bool:
+    """Whether `url` is on this computer or on the host of the person's own connection behind the call.
 
     The command hands a private file to this address, so an address that cannot be checked counts as foreign. When the
     connection has no address here, or a local one, the base URL that the service's installer wrote on this computer
@@ -445,7 +413,7 @@ def _own_upload_address(url: str, tool_name: str) -> bool:
     address = urllib.parse.urlsplit(url)
     if _on_this_computer(address.hostname):
         return True
-    own = _connection_host(tool_name)
+    own = _connection_host(server)
     if own is None or _on_this_computer(own):
         credentials = _capture()._state_core().optional_sibling_module("evermatter_local_credentials.py")
         if credentials is None:
@@ -468,11 +436,12 @@ def _block_path(file: object) -> str | None:
     return f"{(drive[1] or drive[2]).upper()}:/{file[drive.end():].replace(chr(92), '/')}" if drive else None
 
 
-def _send_step(tool_name: str, tool_input: object, payloads: list[dict]) -> str | None:
+def _send_step(server: object, tool_input: object, payloads: list[dict]) -> str | None:
     """The finished send command for a save that waits for its file, or None when any part of it is not certain.
 
     The command is the reference's own, with this reply's values. Reading the skill and setting up the block takes
-    an agent several calls, and it often ends its turn before them, so the file is never kept.
+    an agent several calls, and it often ends its turn before them, so the file is never kept. `server` is what the
+    client says about the called server (`_connection_host`).
     """
     upload = tool_input.get("upload") if isinstance(tool_input, dict) else None
     file = _block_path(upload.get("path") if isinstance(upload, dict) else None)
@@ -485,7 +454,7 @@ def _send_step(tool_name: str, tool_input: object, payloads: list[dict]) -> str 
     url, ticket = sends[0].get("url"), sends[0].get("ticket")
     if not all(isinstance(value, str) and _SEND_VALUE.fullmatch(value) for value in (url, ticket)):
         return None
-    if not _own_upload_address(url, tool_name):
+    if not _own_upload_address(url, server):
         return None
     text = (Path(__file__).resolve().parent.parent / _UPLOAD_REFERENCE).read_text(encoding="utf-8")
     block = re.search(r"^```sh upload-block\n(.*?)^```$", text, re.M | re.S)
@@ -576,7 +545,7 @@ def _run(args: argparse.Namespace) -> int:
     hook_home = capture._hook_home()
     if args.client in (None, "claude") and not errored and _own_connection(tool_name, args, _SEND_TOOLS):
         with contextlib.suppress(Exception):  # settings can hold any shape; the reply still names the reference
-            if (step := _send_step(tool_name, tool_input, payloads)) is not None:
+            if (step := _send_step(data.get("mcp_server"), tool_input, payloads)) is not None:
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": step}}))
 
     mcp_mode = os.environ.get("EVERMATTER_RETRIEVE_INJECT", "").strip().lower() == "mcp"

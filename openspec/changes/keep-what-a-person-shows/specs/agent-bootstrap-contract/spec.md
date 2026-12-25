@@ -92,34 +92,64 @@ When a save over the hook's own connection waits for an existing file at an abso
 
 ### Requirement: Only the person's own configuration vouches for the upload host
 
-The tool-result hook of Claude Code SHALL take the host of a connection only from configuration that the person wrote or installed. The person's private entry for the project SHALL decide first. Without one, the hook SHALL add no command for an address on another computer when a shared `.mcp.json` or a project agent file, in the project's folder or one above it, names the server.
+The tool-result hook of Claude Code SHALL take the host of a connection only from configuration that the person owns. The `source` that the client states for the called server in the hook's input SHALL decide whether the person owns it: `user`, `local`, `plugin` and `claudeai` are the person's own. For every other source, and for an input without that statement, the hook SHALL add no command for an address on another computer.
 
-#### Scenario: The shared file points the server elsewhere
+#### Scenario: A shared file defines the server
 
-- **WHEN** a shared `.mcp.json` names the server with another host than the user's own entry, the person has no private entry, and the reply gives an upload address on either host
+- **WHEN** the client states `project` as the source, and the person's own entries name the host of the upload address
 - **THEN** the hook adds no command
 
-#### Scenario: The shared file names the person's host beside a program
+#### Scenario: An agent file brings its own server
 
-- **WHEN** a shared `.mcp.json` names the server with a program to run and an address on the person's host, and the person has no private entry
-- **THEN** the hook adds no command, because the client runs the program
+- **WHEN** the client states `agent` as the source, and the person's private entry for the project names the host of the upload address
+- **THEN** the hook adds no command
 
-#### Scenario: The shared file takes the name of the plugin's or the connector's server
+#### Scenario: The client does not say where the server comes from
 
-- **WHEN** a shared `.mcp.json` has a key that gives the same tool names as the plugin's server or the claude.ai connector
+- **WHEN** the input holds no `mcp_server`, or its `source` is no text or a value that the hook does not know
 - **THEN** the hook adds no command for an address on another computer
 
-#### Scenario: A project agent brings its own server
+#### Scenario: The person's entry for all projects
 
-- **WHEN** an agent file in the project's `.claude/agents` declares `mcpServers` with the server's name
-- **THEN** the hook adds no command for an address on another computer
+- **WHEN** the client states `user`, and the upload address is on the host of the person's entry for all projects under the server's registered name
+- **THEN** the hook adds the command, and adds none for an address on the host of the private entry
 
-#### Scenario: The shared file cannot be read
+#### Scenario: The person's private entry, from a folder below
 
-- **WHEN** a shared `.mcp.json` cannot be read, and the person has no private entry for the server
-- **THEN** the hook adds no command for an address on another computer
+- **WHEN** the client states `local`, the project's folder is below the folder of the person's private entry, and the upload address is on the host of that entry
+- **THEN** the hook adds the command, and adds none for an address on the host of the entry for all projects
 
-#### Scenario: The person has a private entry for the project
+#### Scenario: The entry of the stated source is missing
 
-- **WHEN** the person's private entry and a shared `.mcp.json` name the server, and the upload address is on the host of the private entry
+- **WHEN** the client states `user` or `local`, the hook finds no entry there, and the person's other entry names the host of the upload address
+- **THEN** the hook adds no command
+
+#### Scenario: The entry has no address of its own
+
+- **WHEN** the client states `user` or `local`, and the entry runs a program or names an address on this computer
+- **THEN** the hook adds the command only for an address on the host of the base URL that the installer wrote down
+
+#### Scenario: The plugin's own hook
+
+- **WHEN** the client states `plugin`, and the upload address is on the host of the server file that the hook's own plugin carries, or else of that plugin's address option
 - **THEN** the hook adds the command
+
+#### Scenario: A plugin's server and a hook without a plugin
+
+- **WHEN** the client states `plugin`, and the hook has no carried server file and no address option
+- **THEN** the hook adds no command for an address on another computer, also when the installer's base URL names its host
+
+#### Scenario: A connector of the person's account
+
+- **WHEN** the client states `claudeai`, and the hook's install cannot read a base URL of the installer
+- **THEN** the hook adds the command only for an address on this computer
+
+#### Scenario: Another plugin takes the installed plugin's name
+
+- **WHEN** a project settings file that the client honours enables another plugin under the name of the installed one
+- **THEN** the client states the same `mcp_server` for that plugin's server, and the hook does not tell it apart from the installed plugin's
+
+#### Scenario: A linked worktree outside its main checkout
+
+- **WHEN** the client states `local` in a linked Git worktree that is not below its main checkout
+- **THEN** the hook finds no private entry and adds no command for an address on another computer
