@@ -686,3 +686,141 @@ def test_each_background_build_logs_its_wait_its_run_and_its_end(
     assert lines[0].args[2] >= 0.2 > lines[0].args[1]
     assert lines[1].args[1] >= 0.8 * WINDOW
     assert str(tmp_path) not in "".join(line.getMessage() for line in lines)
+
+
+class _FirstIndexBuild:
+    """The next index build, held `before` it reads the vault or once its rows are written, until `let_end`."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, before: bool = True, fails: bool = False) -> None:
+        self.stamps: list[str] = []
+        self.running, self.let_end = threading.Event(), threading.Event()
+        warm = working_set_runtime._warm_index
+
+        def held(root: Path, stamp: str, stop) -> None:
+            first = not self.stamps
+            self.stamps.append(stamp)
+            if not (first and before):
+                warm(root, stamp, stop)
+            if first:
+                self.running.set()
+                assert self.let_end.wait(30)
+                if fails:
+                    raise OSError("the first build fails")
+                if before:
+                    warm(root, stamp, stop)
+
+        monkeypatch.setattr(working_set_runtime, "_warm_index", held)
+
+
+def _save_unasked(call, day: str) -> None:
+    """A save that asks for no build: the test asks for one itself, once."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(readiness, "runtime_managed", lambda: False)
+        _bake(call, day)
+
+
+def _ask_restricted(root: Path) -> bool:
+    """A request of a reader who is refused while the index lags; whether it found the index stale."""
+    _state, index, stale = working_set_runtime.ensure_index(
+        root, freshness_stamp=working_set_runtime._live_stamp(root), visible=lambda _path: True, abstains_on_lag=True)
+    index.close()
+    return bool(stale)
+
+
+@pytest.mark.parametrize("ends", ["during the build", "after the build"])
+def test_a_request_for_the_key_that_the_running_index_build_records_starts_no_second_build(
+    served, monkeypatch: pytest.MonkeyPatch, ends: str,
+) -> None:
+    """Defect: a request that found the index behind while its build ran had it built twice for the same key."""
+    root, call = served
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "0")
+    build = _FirstIndexBuild(monkeypatch)
+    _save_unasked(call, "2026-03-02")
+    working_set_runtime.schedule_after_write(root)
+    assert build.running.wait(30)
+    with working_set_runtime.defer_index_refreshes():
+        assert _ask_restricted(root)
+        if ends == "after the build":
+            build.let_end.set()
+            working_set_runtime.join_builds(root)
+    build.let_end.set()
+    working_set_runtime.join_builds(root)
+
+    assert build.stamps == [working_set_runtime._live_stamp(root)]
+    assert not _ask_restricted(root)
+
+
+def test_a_request_that_a_running_index_build_covers_does_not_hurry_the_build_that_another_save_asked_for(
+    tmp_path: Path, builds, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The save's own build waits out its gap. The request waits for the catalogue, which that build would keep out."""
+    builds(60, tmp_path)
+    working_set_runtime.bind_shutdown(tmp_path, foreground_priority.StopEvent())  # the build left waiting ends with it
+    runs: list[str] = []
+    folded = threading.Event()
+
+    def index_build(root: Path, stamp: str, _stop) -> None:
+        runs.append("index")
+        if len(runs) == 1:
+            working_set_runtime._schedule_build(root, live=True)
+            working_set_runtime._schedule_build(root, freshness_stamp=stamp, cold=True)
+            working_set_runtime._schedule_build(
+                root, job=lambda: (runs.append("catalogue"), folded.set()), label="context catalogue", cold=True)
+
+    monkeypatch.setattr(working_set_runtime, "_warm_index", index_build)
+    working_set_runtime._schedule_build(tmp_path, freshness_stamp="key", cold=True)
+    assert folded.wait(30)
+    assert runs == ["index", "catalogue"]
+
+
+def test_a_request_for_a_newer_key_than_the_running_index_build_records_starts_the_next_one(
+    served, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, call = served
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "0")
+    build = _FirstIndexBuild(monkeypatch)
+    _save_unasked(call, "2026-03-02")
+    working_set_runtime.schedule_after_write(root)
+    assert build.running.wait(30)
+    _save_unasked(call, "2026-03-03")
+    assert _ask_restricted(root)
+    build.let_end.set()
+    working_set_runtime.join_builds(root)
+
+    assert len(build.stamps) == 2 and build.stamps[1] == working_set_runtime._live_stamp(root) != build.stamps[0]
+    assert not _ask_restricted(root)
+
+
+def test_a_request_during_an_index_build_that_fails_still_gets_its_build(served, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, call = served
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "0")
+    build = _FirstIndexBuild(monkeypatch, fails=True)
+    _save_unasked(call, "2026-03-02")
+    working_set_runtime.schedule_after_write(root)
+    assert build.running.wait(30)
+    assert _ask_restricted(root)
+    build.let_end.set()
+    working_set_runtime.join_builds(root)
+
+    assert len(build.stamps) == 2
+    assert not _ask_restricted(root)
+
+
+def test_a_request_that_finds_the_project_registry_changed_during_an_index_build_gets_the_next_one(
+    served, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The registry is no page, so its edit moves no key: a build for the same key can have read the old one."""
+    root, call = served
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "0")
+    build = _FirstIndexBuild(monkeypatch, before=False)
+    _save_unasked(call, "2026-03-02")
+    working_set_runtime.schedule_after_write(root)
+    assert build.running.wait(30)
+    registry = root / "Knowledge Base" / "_Schema" / "project-keys.yaml"
+    registry.write_text(registry.read_text(encoding="utf-8") + "\n  harbour-map:\n    folder: Harbour Map\n", encoding="utf-8")
+    assert _ask_restricted(root)
+    build.let_end.set()
+    working_set_runtime.join_builds(root)
+
+    assert len(build.stamps) == 2 and build.stamps[0] == build.stamps[1]
+    assert not _ask_restricted(root)
