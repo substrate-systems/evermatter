@@ -168,8 +168,8 @@ def test_an_import_by_a_restricted_caller_offers_no_discard(way: str, hide: bool
     assert "only the owner's own file call on this folder says what is left" in json.dumps(reply)
     # The owner who reads the run later reads what is left now, of every file.
     residual = later["finish"]["residual"]
-    assert ("import_discard" in json.dumps(later)) is not hide
-    assert residual["unfiled"]["files"] == int(hide), residual
+    assert residual["files"] == 2 + hide and residual["unfiled"]["files"] == int(hide), residual
+    assert (" review" in residual["summary"]) is hide and "import_discard" in residual["discard"], residual
 
 
 @WAYS
