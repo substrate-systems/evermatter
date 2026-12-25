@@ -23,7 +23,14 @@ from test_access_doors import (
 from test_derived_identifier_egress import KB, NOTES, _call, _page, _text
 from test_domain_profiles import _refresh
 
-from evermatter import activation_conventions, commands, context_views, lexstore, media_jobs, unit_corrections
+from evermatter import (
+    activation_conventions,
+    commands,
+    context_views,
+    lexstore,
+    media_jobs,
+    unit_corrections,
+)
 from evermatter.governance.principal import owner_principal, request_scope
 
 SECRET = "tidemarkword"
