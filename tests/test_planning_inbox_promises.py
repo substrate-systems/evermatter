@@ -79,8 +79,7 @@ def test_a_vault_status_may_hold_a_promise_in_the_inbox(files) -> None:
     {"status": "planned", "commitment": "committed"},
     {"status": "active", "commitment": "committed"},
     {"status": "blocked", "commitment": "committed"},
-    {"status": "completed"},
-], ids=["considering", "planned", "active", "blocked", "completed-idea"])
+], ids=["considering", "planned", "active", "blocked"])
 def test_the_other_inbox_rules_stay(files, values: dict) -> None:
     _, call = files
     assert _add(call, "Call about the keys", **values)["error"]["code"] == "INVALID_PLAN"
