@@ -114,6 +114,12 @@ class Custody:
         if self.pins and self.effect != "append":
             raise ValueError(f"only an append declares pins: {self.target}")
 
+    @property
+    def names_only_its_container(self) -> bool:
+        """Whether two of these saves with the same target can add two different things, as two observations of a page
+        do. An add of a collection row names the row by its key, and an embed names the unit that it embeds."""
+        return self.effect == "append" and self.profile is None and len(self.target) == 1
+
     def pinned(self, arguments: Mapping[str, Any]) -> bool:
         """Whether `arguments` pin a version of the container this append adds to."""
         return any(_value_at(arguments, path) is not None for path in self.pins)

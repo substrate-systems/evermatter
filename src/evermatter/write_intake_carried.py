@@ -17,6 +17,8 @@ This reads the two calls and no page:
   here, because only the page can tell a correction from an edit of another place. A named field holds one value, so
   it counts as a field of a row does. A statement that supersedes the same statement with the same text makes the
   same change with another label or none, because a refused label is corrected or left out.
+- An add to a page, such as an observation, makes another one's change when it adds the same text and sets everything
+  that stood beside it. A value may differ, as in a row, and a label may be left out, as for a superseded statement.
 """
 
 from __future__ import annotations
@@ -106,12 +108,16 @@ def _measured_again(name: str, kept_custody: Custody, kept: Mapping[str, Any], l
 
 def _change(custody: Custody, leaf: Mapping[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """The parts of a page edit in their order, and the options beside them, without its target, guards and account."""
-    outside = {path[0] for path in custody.target} | {guard.path[-1] for guard in custody.guard} | _ACCOUNT
+    outside = ({path[0] for path in custody.target} | {guard.path[-1] for guard in custody.guard}
+               | {path[-1] for path in custody.pins} | _ACCOUNT)
     # A call that ran names every argument, also one left at None, False or an empty list, which asks for nothing.
     given = {name: value for name, value in leaf.items()
              if name not in outside and value is not None and value is not False and value != []}
     operation = given.pop("operation", None)
     if not isinstance(operation, Mapping):
+        if custody.names_only_its_container:
+            # The text is the thing added. What stood beside it has to be set too; a later value corrects it, as in a row.
+            return [{"added": given.pop("content", None)}], {name: True for name in given if name not in _LABELS}
         if operation == "supersede":
             given = {name: value for name, value in given.items() if name not in _LABELS}
         return [{**given, "operation": operation}], {}

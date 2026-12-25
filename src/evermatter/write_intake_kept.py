@@ -1648,9 +1648,10 @@ def _makes_its_change(conn: sqlite3.Connection, vault_root: Path, row: sqlite3.R
                       leaf: Mapping[str, Any]) -> tuple[bool, bool]:
     """Whether a landed save of the row's target replaces the row: by the target alone, or only with the row's change.
 
-    The change decides for an add that starts its own collection, and for a public call whose arguments fit no single
-    route of its tool (`_translated`), such as a text edit of a page or an edit of a plan item. The target alone
-    decides for every other public call and for each call of a grouped command. Neither decides over a pinned file:
+    The change decides for an add that starts its own collection, for an add whose target is only the page that it adds
+    to, such as an observation, and for a public call whose arguments fit no single route of its tool (`_translated`),
+    such as a text edit of a page or an edit of a plan item. The target alone decides for every other public call and
+    for every other call of a grouped command. Neither decides over a pinned file:
     the row holds the only copy of its bytes, so the landed save must have stored the same bytes. The second answer is
     whether the landed save also holds the whole change of such a row.
     """
@@ -1670,13 +1671,17 @@ def _makes_its_change(conn: sqlite3.Connection, vault_root: Path, row: sqlite3.R
     arguments = json.loads(stored) if stored is not None else {}
     by_target = not row["target_collection"].startswith(write_intake_target.FIRST_ROW) and (
         tool not in TOOLS or TOOLS[tool].selected_route(arguments) is not None)
-    if by_target and not files:
-        return True, False
     kept_leaf = _leaf_of(row["command"], arguments, row["argument_form"] or "leaf", tool)
     command = resolve_command(row["command"], commands.product_commands_for("mcp"))
     kept_custody = None if kept_leaf is None or command is None else commands.save_custody(command, kept_leaf)
     if kept_custody is None:
         return by_target, False
+    by_target = by_target and not kept_custody.names_only_its_container
+    if by_target and not files:
+        return True, False
+    if kept_custody.names_only_its_container and tool in TOOLS:
+        # The landed call holds the tool's own translation, which spells the links and the reviewed decision another way.
+        kept_leaf = _translated(TOOLS[tool], arguments)[1] or kept_leaf
     if files:
         leaf = write_intake_pins.by_contents(leaf, landed, declared)
         kept_leaf = write_intake_pins.by_contents(

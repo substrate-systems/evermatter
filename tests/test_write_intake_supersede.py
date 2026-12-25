@@ -385,6 +385,35 @@ def test_a_statement_superseded_without_its_refused_label_replaces_the_refused_c
     assert _open_kept(vault) == still_open
 
 
+_FACT = {"text": "The ladder has nine steps.", "tags": ["tool"]}
+
+
+@pytest.mark.parametrize(("tool", "landed", "still_open"), [
+    ("add_observation", _FACT, 0),
+    ("add_observation", {**_FACT, "context": "Counted again."}, 0),
+    ("add_observation", {**_FACT, "tags": ["ladder"]}, 0),
+    ("add_observation", {**_FACT, "tags": None}, 1),
+    ("add_observation", {"text": "The ladder is red."}, 1),
+    ("edit_note", {"action": "set_tags", "tags": ["tool"]}, 1),
+], ids=["corrected-label", "with-more", "corrected-value", "tags-left-out", "another-fact", "only-a-tag-of-the-page"])
+def test_a_refused_fact_leaves_the_notice_only_when_it_landed(
+    vault: Path, monkeypatch, tool: str, landed: dict, still_open: int,
+) -> None:
+    """Defect: any later save of the page closed a refused fact as replaced, although its words stood nowhere."""
+    mcp = _mcp(monkeypatch)
+    _page(mcp)
+    account = {"note": "Ladder", "unlinked_reason": "a page of its own"}
+    ref = _refused(mcp, "add_observation", {**account, **_FACT, "category": "fact", "kind": "no such kind"})
+    assert _open_kept(vault) == 1
+
+    more = {"category": "finding"} if tool == "add_observation" else {"why": "it changed"}
+    saved = _mcp_call(mcp, tool, {**account, **more, **{k: v for k, v in landed.items() if v is not None}})
+
+    assert "error" not in saved, saved
+    assert _open_kept(vault) == still_open
+    assert "redeem" in write_intake.read(vault, ref)["queued_write"]
+
+
 def test_an_exact_resend_also_supersedes_other_kept_input_for_its_target(vault: Path) -> None:
     """An exact resend applied its own row and left a different input for that record open."""
     _prepare_record_intake(vault)
@@ -702,7 +731,7 @@ def test_a_resend_marks_its_own_call_replaced_and_every_other_input_for_its_targ
         base = {key: row[key] for key in row.keys() if key != "seq"}
         for changes in (
             {"id": f"{own}-other-input", "resend_digest": "another-call", "argument_digest": "another-call"},
-            {"id": f"{own}-other-command", "command": "observe_memory"},
+            {"id": f"{own}-other-command", "command": "capture_source"},
         ):
             values = {**base, "claim_key": None, "write_attempt": None, **changes}
             conn.execute(f"INSERT INTO intake ({', '.join(values)}) VALUES ({', '.join('?' for _key in values)})",

@@ -1059,7 +1059,7 @@ A successful covered save SHALL look up its target key in its own scope with one
 
 ### Requirement: A shared target alone does not replace every kept row
 
-A kept `edit_plan_item`, `save_evidence`, `upload_files` or `edit_note`, except an `edit_note` that edits or removes an observation, SHALL be superseded only by a later save that also makes its whole change. So SHALL an add refused before its collection existed. In doubt the row SHALL stay open. Every other kept row that holds no file, among them every other grouped CLI or REST call, is superseded by its target alone.
+A kept `add_observation`, `edit_plan_item`, `save_evidence`, `upload_files` or `edit_note`, except an `edit_note` that edits or removes an observation, SHALL be superseded only by a later save that also makes its whole change. So SHALL an add refused before its collection existed. In doubt the row SHALL stay open. Every other kept row that holds no file, among them every other grouped CLI or REST call, is superseded by its target alone.
 
 #### Scenario: An unrelated edit of the same page or plan item leaves the row listed
 
@@ -1067,6 +1067,13 @@ A kept `edit_plan_item`, `save_evidence`, `upload_files` or `edit_note`, except 
 - **AND** a later `edit_note` that changes another line of that page commits, even with the same new text
 - **THEN** the kept row stays in `unsettled_writes` and the notice
 - **AND** an `edit_plan_item` that was kept with a new status stays there after a later edit of that item sets only its title
+
+#### Scenario: A refused fact stays listed until it lands
+
+- **WHEN** an `add_observation` was kept, refused for its label
+- **AND** another fact lands on that page, or only the page's tags change
+- **THEN** the kept row stays in `unsettled_writes` and the notice
+- **AND** the same text with a corrected label or date supersedes it when it lands
 
 ### Requirement: A later save replaces a kept file only with the same bytes
 
