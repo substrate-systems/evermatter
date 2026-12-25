@@ -26,13 +26,14 @@ import importlib
 import importlib.util
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
 
 import numpy as np
 
-from . import accel
+from . import accel, model_cache
 
 log = logging.getLogger(__name__)
 
@@ -116,7 +117,7 @@ def import_failure() -> str | None:
         return "speechbrain is not installed: install the 'diarization' extra"
     try:
         probe = subprocess.run(  # noqa: S603 - fixed interpreter and fixed program
-            [sys.executable, "-c", f"import {_EMBEDDER_MODULE}"],
+            [sys.executable, "-P", "-c", f"import {_EMBEDDER_MODULE}"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             encoding="utf-8",
@@ -134,6 +135,23 @@ def import_failure() -> str | None:
     return lines[-1][:300] if lines else f"importing {_EMBEDDER_MODULE} exited {probe.returncode}"
 
 
+def _require_embedder_release() -> None:
+    """Refuse a speechbrain that a package upgrade without the extra left below the extra's floor.
+
+    An older release keeps model files in a folder below the working directory.
+    """
+    from importlib import metadata
+
+    try:
+        installed = metadata.version("speechbrain")
+    except metadata.PackageNotFoundError:
+        return  # the import that follows says what is missing
+    if tuple(int(part) for part in re.findall(r"\d+", installed)[:2]) < (1, 1):
+        raise ImportError(
+            f"speechbrain {installed} is older than 1.1: install the 'diarization' extra again"
+        )
+
+
 def _load_voice_model():
     """Lazy-import + load the pretrained ECAPA speaker-embedding model.
 
@@ -141,11 +159,15 @@ def _load_voice_model():
     raises ImportError here, which `embed_clusters` reports as `EmbedderUnavailable`. The checkpoint is gated like
     pyannote's, so `HUGGINGFACE_TOKEN`/`HF_TOKEN` is honored if set.
     """
+    model_cache.require_hub_name(VOICE_EMBED_MODEL)
+    _require_embedder_release()
     encoder = importlib.import_module(_EMBEDDER_MODULE).EncoderClassifier  # soft dep — only when used
 
     device = _voice_device()
     log.info("loading voice-embedding model %s on %s", VOICE_EMBED_MODEL, device)
-    return encoder.from_hparams(source=VOICE_EMBED_MODEL, run_opts={"device": device})
+    return encoder.from_hparams(
+        source=model_cache.require_hub_name(VOICE_EMBED_MODEL), run_opts={"device": device}
+    )
 
 
 def _get_voice_model():

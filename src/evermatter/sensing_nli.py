@@ -270,8 +270,11 @@ def admit(evidence_path: Path | None = None) -> NliInstrument:
         import torch
         from sentence_transformers import CrossEncoder
 
+        from . import model_cache
+
         torch.set_num_threads(1)
-        model = CrossEncoder(str(Path(detail)), device="cpu", local_files_only=True)
+        snapshot = model_cache.require_library_classes(Path(detail))
+        model = CrossEncoder(str(snapshot), device="cpu", local_files_only=True)
     except Exception as error:  # noqa: BLE001 - an absent extra or bad load is a refusal
         raise Refused("dependency-missing", f"{type(error).__name__}: {error}") from None
     labels = getattr(getattr(model, "config", None), "id2label", None) or getattr(
