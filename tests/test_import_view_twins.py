@@ -1,0 +1,302 @@
+"""An import with files that its caller may not see reads as the same import without them, and no caller costs another a file.
+
+Every case runs through the dispatcher, on the file backend and on the store. A twin stages the same bytes but for the
+hidden files, so a reply, a count or a call that differs between the two is a sign that a hidden file exists.
+"""
+
+# ruff: noqa: F811 -- the fixtures of the neighbouring modules are imported and used by name
+from __future__ import annotations
+
+import difflib
+import json
+import os
+import re
+import uuid
+from pathlib import Path
+
+import pytest
+import test_adoption_series as series
+from _vault_backend import coordinator_url as coordinator_url
+from _vault_backend import vault_backend as vault_backend
+from test_app_export_import import _private_journal_folder as _private_journal_folder
+from test_app_export_import import claude_conversation, source_pages
+from test_derived_identifier_egress import KB, _call, _materialize, _reset, _writer
+from test_derived_identifier_egress import granted_writer as granted_writer
+from test_takeout_sidecars import ALBUM, photo, sidecar, stage_takeout
+
+from evermatter import adoption_run, export_expansion, import_stage
+from evermatter.governance.principal import library_scope
+
+pytestmark = pytest.mark.timeout(900)
+IMPORT_ID = "3f0e7c1a-6f0b-4f0e-9a57-0c7a51c0de01"
+STAGE = f"_Imports/{IMPORT_ID}"
+GUEST, OWNER = _writer("external"), None
+WAYS = pytest.mark.parametrize("way", ("rule", "excluded"))
+CHAT, OWN_CHAT = "chat/conversations.json", "own/conversations.json"
+MEMBERS = {
+    "box/open.md": b"# Open\n\nPlain words, see [[shut]] and [[plan]].\n",
+    "box/plan.md": b"# Plan\n\nMore words.\n",
+    "box/shut.md": b"# Shut\n\nMarmalade.\n",
+    "box/other.json": b'{"marmalade": 1}\n',
+    "box/skip.xyz": b"zzz",
+    CHAT: json.dumps([claude_conversation(number) for number in range(2)]).encode(),
+    OWN_CHAT: json.dumps([claude_conversation(number) for number in range(5, 7)]).encode(),
+    **{f"{ALBUM}/IMG_{n}.jpg": photo(f"IMG_{n}.jpg") for n in (1, 2, 3)},
+    **{f"{ALBUM}/IMG_{n}.jpg.json": sidecar(f"IMG_{n}.jpg", caption=f"Marmalade {n}" if n < 3 else "Quay") for n in (1, 2, 3)},
+}
+#: Each set of hidden files, with the glob of a rule that hides it. The rule is there before the stage, whose name no rule can know.
+HIDDEN = {
+    "some": (("box/shut.md", "box/other.json", CHAT, f"{ALBUM}/IMG_1.jpg.json", f"{ALBUM}/IMG_2.jpg.json", f"{ALBUM}/IMG_2.jpg"),
+             ("box/shut.md", "box/other.json", "chat/**", f"{ALBUM}/IMG_1.jpg.json", f"{ALBUM}/IMG_2.*")),
+    # Nothing that the pass of the sidecars or the reading of the exports could show is left for this caller.
+    "every": ((CHAT, OWN_CHAT, "box/other.json", *(f"{ALBUM}/IMG_{n}.jpg.json" for n in (1, 2, 3))),
+              ("chat/**", "own/**", "box/other.json", f"{ALBUM}/*.json")),
+    "folder": ((CHAT,), ("chat", "chat/**")),
+}
+
+
+class _FixedIds:
+    @staticmethod
+    def uuid4() -> uuid.UUID:
+        return uuid.UUID(IMPORT_ID)
+
+
+@pytest.fixture(autouse=True)
+def _one_import_id(monkeypatch: pytest.MonkeyPatch, granted_writer: None) -> None:
+    monkeypatch.setattr(series, "uuid", _FixedIds)
+
+
+def _stage(tmp_path: Path, way: str, hidden: str, *, absent: bool = False) -> Path:
+    """A vault with the stage, whose hidden files are closed to the guest by a rule or to everyone by the access file."""
+    names, globs = HIDDEN[hidden]
+    ruled = ",".join(f"_Imports/*/{glob}" for glob in globs) if way == "rule" else "Notes/Nowhere/**"
+    vault = _materialize(tmp_path / ("without" if absent else "with") / "vault", {}, "external", ruled)
+    assert stage_takeout(vault, {path: data for path, data in MEMBERS.items() if not absent or path not in names}) == IMPORT_ID
+    if way == "excluded":
+        excluded = "".join(f"  - {json.dumps(f'{STAGE}/{name}')}\n" for name in names)
+        (vault / KB / "_access.yaml").write_text(f"excluded:\n{excluded}", encoding="utf-8")
+    for path in (vault / STAGE).rglob("*"):
+        if path.is_file():
+            os.utime(path, (1700000000, 1700000000))
+    _reset()
+    return vault
+
+
+def _studio(vault: Path, who: object, action: str, **arguments: object) -> dict:
+    reply = _call(vault, who, "adoption_studio", action=action, response_detail="full", **arguments)
+    # The report of a write's indexes follows the time that they need and not the import.
+    (reply.get("diagnostics") or {}).pop("derived_components", None)
+    return reply
+
+
+def _file(vault: Path, who: object, *, calls: int = 60, more: str | None = None) -> list[dict]:
+    """The calls of `file` by this caller: at most `calls`, or until one says that the import is over."""
+    replies: list[dict] = []
+    for _number in range(calls):
+        replies.append(_studio(vault, who, "file", **({"continuation": more} if more else {"path": STAGE})))
+        assert "__error__" not in replies[-1], replies[-1]
+        more = replies[-1].get("continuation")
+        if not more:
+            break
+    return replies
+
+
+def _to_the_end(vault: Path, who: object, *, more: str | None = None) -> list[dict]:
+    replies = _file(vault, who, more=more)
+    assert replies[-1]["filing"] == "done", replies[-1]
+    return replies
+
+
+def _plain(replies: list[dict]) -> list[str]:
+    """The replies without what no two imports share: the times, and the random part of an ID or of a digest."""
+    names: dict[str, str] = {}
+
+    def name(match: re.Match) -> str:
+        return names.setdefault(match.group(0), f"<id{len(names)}>")
+
+    text = json.dumps(replies, indent=1, sort_keys=True)
+    text = re.sub(r"\d{4}-\d\d-\d\dT[\d:.+\-Z]+", "<time>", text)
+    text = re.sub(r"\b[a-z]+-\d{4}-[0-9a-f]{8}\b", "<cursor>", text)
+    text = re.sub(r'"([a-z_]*(?:seconds|elapsed|free_bytes))": [\d.]+', r'"\1": 0', text)
+    text = re.sub(r'"plan_id": "[0-9a-f]+"', '"plan_id": 0', text)  # it seals random refs of the planned pages
+    return re.sub(r"\b(?=[A-Za-z0-9\-]*\d)[A-Za-z0-9\-]{20,}\b", name, text).splitlines()
+
+
+def _same(told: list[list[str]]) -> None:
+    difference = [line for line in difflib.unified_diff(*told, "with", "without", n=1, lineterm="")]
+    assert not difference, "\n".join(difference)[:4000]
+
+
+def _pages(vault: Path) -> dict[str, str]:
+    """The text of each Source page of this import, by the path in the stage of the file that it was filed from."""
+    return {
+        page[0]["imported_from"].removeprefix(f"{STAGE}/"): page[1]
+        for page in source_pages(vault).values() if page[0].get("imported_from")
+    }
+
+
+def _left(vault: Path) -> set[str]:
+    stage = vault / STAGE
+    return {path.relative_to(stage).as_posix() for path in stage.rglob("*") if path.is_file()} - {import_stage.SERIES_FILE}
+
+
+def _reads(vault: Path, who: object, run_id: str) -> list[dict]:
+    """Every other reply about the import: one run, the list of runs, the stage, its filing, and the evidence of a pack."""
+    return [
+        _studio(vault, who, "status", run_id=run_id), _studio(vault, who, "status"),
+        _studio(vault, who, "status", path=STAGE), _studio(vault, who, "status", path=STAGE, view="filing"),
+        _studio(vault, who, "work-item", run_id=run_id),
+    ]
+
+
+def _names_nothing_hidden(replies: list[dict], hidden: str) -> None:
+    text = json.dumps(replies)
+    named = [name for name in HIDDEN[hidden][0] if name in text or name.rsplit("/", 1)[-1] in text and "conversations" not in name]
+    assert not named and "armalade" not in text and "chat/conversations items" not in text, named
+
+
+@pytest.mark.parametrize("hidden", ("some", "every"))
+@WAYS
+def test_an_import_with_hidden_files_reads_as_the_import_without_them(way: str, hidden: str, tmp_path: Path) -> None:
+    """Catches a transcript, a caption, a count, a wait or one more call that only a hidden file can cause."""
+    calls, told, filed = [], [], []
+    for absent in (False, True):
+        vault = _stage(tmp_path, way, hidden, absent=absent)
+        replies = _to_the_end(vault, GUEST)
+        _names_nothing_hidden(replies, hidden)
+        calls.append(len(replies))
+        told.append(_plain([*replies, *_reads(vault, GUEST, replies[-1]["run_id"])]))
+        filed.append(_pages(vault))
+        if not absent:
+            assert set(HIDDEN[hidden][0]) <= _left(vault), "a hidden file left the stage"
+
+    assert calls[0] == calls[1], "a hidden file costs a call"
+    _same(told)
+    assert sorted(filed[0]) == sorted(filed[1])
+    assert not any("armalade" in text for path, text in filed[0].items() if path != "box/shut.md")
+
+
+@WAYS
+def test_a_caller_who_may_not_see_an_export_is_not_told_that_it_stopped(way: str, tmp_path: Path) -> None:
+    """Catches the stop, the state and the count of an export that another caller registered."""
+    told = []
+    for absent in (False, True):
+        vault = _stage(tmp_path, way, "some", absent=absent)
+        with library_scope():
+            # The access file closes the export to the owner too, so the record is made while the file is open.
+            closed = (vault / KB / "_access.yaml").read_bytes() if way == "excluded" else None
+            if closed is not None:
+                (vault / KB / "_access.yaml").unlink()
+                _reset()
+            export_expansion.find_exports(vault, IMPORT_ID)
+            record = import_stage.read_expansion_state(vault, IMPORT_ID)
+            assert (CHAT in record["exports"]) is not absent and OWN_CHAT in record["exports"]
+            if not absent:
+                record["stop"] = {"code": export_expansion.CODE_SPACE, "export": CHAT, "free_bytes": 5, "journal_space": False}
+                import_stage.write_expansion_state(vault, IMPORT_ID, record)
+            if closed is not None:
+                (vault / KB / "_access.yaml").write_bytes(closed)
+        _reset()
+        replies = _to_the_end(vault, GUEST)
+        _names_nothing_hidden(replies, "some")
+        told.append(_plain(replies))
+        if not absent:
+            entry = import_stage.read_expansion_state(vault, IMPORT_ID)
+            assert entry["exports"][CHAT]["state"] == export_expansion.WORKING and entry["stop"]["export"] == CHAT
+    _same(told)
+
+
+@pytest.mark.parametrize("order", ("guest first", "owner first", "in turns"))
+def test_an_owner_gets_the_whole_import_whatever_a_restricted_caller_did_of_it(order: str, tmp_path: Path) -> None:
+    """Catches a pass that a guest ended for everyone, a page that lost its hidden files, and a failure recorded for one."""
+    vault = _stage(tmp_path, "rule", "some")
+    guest_replies: list[dict] = []
+    more = None
+    if order == "owner first":
+        more = _file(vault, OWNER, calls=3)[-1].get("continuation")
+        guest_replies += _to_the_end(vault, GUEST, more=more)
+    elif order == "guest first":
+        guest_replies += _to_the_end(vault, GUEST)
+    else:
+        for number in range(12):
+            reply = _file(vault, (OWNER, GUEST)[number % 2], calls=1, more=more)[-1]
+            more = reply.get("continuation")
+            if number % 2:
+                guest_replies.append(reply)
+    _names_nothing_hidden(guest_replies, "some")
+
+    last = _to_the_end(vault, OWNER)[-1]
+
+    pages = _pages(vault)
+    whole = {path for path in MEMBERS if not path.endswith((".jpg.json", ".xyz"))}
+    assert whole <= set(pages), whole - set(pages)
+    assert sum(" items/" in path for path in pages) == 4, sorted(pages)
+    assert not any(path.endswith(".jpg.json") for path in pages), "a sidecar was filed as a Source"
+    captioned = {n for n in (1, 2, 3) if "## Description" in pages[f"{ALBUM}/IMG_{n}.jpg"]}
+    assert captioned >= {2, 3}, "a caption that no guest could have cost is gone"
+    assert last["progress"]["failed"] == 0, last["progress"]
+    residual = json.dumps(last.get("finish") or last)
+    # The one photo that the guest can file without its caption: the sidecar then never counts as one that gave it.
+    assert ("IMPORT_SIDECAR_NOT_APPLIED" in residual) is (1 not in captioned), residual[:2000]
+    assert (f"{ALBUM}/IMG_1.jpg.json" in _left(vault)) or 1 in captioned
+
+
+def test_a_sidecar_that_a_restricted_caller_could_not_apply_stays_unfiled_for_good(tmp_path: Path) -> None:
+    """Catches the discard of the only copy of a caption: its photo is filed, but by a caller who could not read the sidecar."""
+    vault = _stage(tmp_path, "rule", "every")
+    _to_the_end(vault, GUEST)
+    assert not any("## Description" in text for text in _pages(vault).values())
+    (vault / KB / "_Governance" / "rules" / "w.yaml").unlink(missing_ok=True)
+    for _look in range(2):
+        last = _to_the_end(vault, OWNER)[-1]
+        with library_scope():
+            residual = adoption_run.status(vault, run_id=last["run_id"])["finish"]["residual"]
+        assert residual["by_reason"].get("IMPORT_SIDECAR_NOT_APPLIED", {}).get("files") == 3 == residual["unfiled"]["files"], residual
+        assert "3 files need review" in residual["summary"], residual
+
+
+def test_a_restricted_caller_applies_the_page_of_an_owner_without_the_files_that_are_hidden(tmp_path: Path) -> None:
+    """Catches a failure for a hidden file, a hidden file that the guest files, and a hidden file that no later call files."""
+    vault = _stage(tmp_path, "rule", "some")
+    started = _studio(vault, OWNER, "start", path=STAGE)
+    run_id = started["run_id"]
+    box = [f"{STAGE}/box/{name}" for name in ("open.md", "plan.md", "shut.md")]
+    _studio(vault, OWNER, "select", run_id=run_id, include=box)
+    planned = _studio(vault, OWNER, "plan", run_id=run_id)
+    assert "__error__" not in planned, planned
+    with library_scope():
+        plan = adoption_run.AdoptionRunStore(vault).load(run_id)["plan"]
+    assert sorted(item["original_path"] for item in plan["items"]) == sorted(box)
+
+    seen = _studio(vault, GUEST, "status", run_id=run_id)
+    _names_nothing_hidden([seen], "some")
+    applied = _studio(vault, GUEST, "apply", run_id=run_id, plan_id=plan["plan_id"])
+    while applied.get("continuation"):
+        applied = _studio(vault, GUEST, "apply", run_id=run_id, continuation=applied["continuation"])
+    finished = _studio(vault, GUEST, "finish", run_id=run_id)
+    _names_nothing_hidden([applied, finished], "some")
+    assert set(_pages(vault)) == {"box/open.md", "box/plan.md"}
+
+    _to_the_end(vault, OWNER)
+    assert "Marmalade" in _pages(vault)["box/shut.md"]
+
+
+def test_a_run_of_a_hidden_folder_reads_as_a_run_that_does_not_exist(tmp_path: Path) -> None:
+    vault = _stage(tmp_path, "rule", "folder")
+    run_id = _studio(vault, OWNER, "start", path=f"{STAGE}/chat")["run_id"]
+    guessed = f"{run_id[:-1]}{'0' if run_id[-1] != '0' else '1'}"
+
+    for action, arguments in {"status": {}, "select": {"include": [f"{STAGE}/chat"]}, "plan": {}, "cancel": {}, "work-item": {}}.items():
+        hidden, absent = (_studio(vault, GUEST, action, run_id=asked, **arguments) for asked in (run_id, guessed))
+        assert "__error__" in absent, (action, absent)
+        assert json.dumps(hidden).replace(run_id, "<run>") == json.dumps(absent).replace(guessed, "<run>"), action
+    assert run_id not in json.dumps(_studio(vault, GUEST, "status"))
+    assert _studio(vault, OWNER, "status", run_id=run_id)["phase"] == "selecting"
+
+
+def test_an_owner_of_a_vault_without_rules_reads_with_no_view(tmp_path: Path) -> None:
+    """The view costs a walk and a look at each path. A caller who has none may not pay for it."""
+    vault = _stage(tmp_path, "rule", "some")
+    with library_scope():
+        assert import_stage.caller_view(vault) is None and import_stage.hidden_members(vault, IMPORT_ID) is None
+        assert import_stage.hidden_from_caller(vault) is None
