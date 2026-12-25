@@ -10159,11 +10159,8 @@ class EpistemicGraphIndex:
                             continue
                         if source is not None and source.witness in (None, _EXCLUDED_SOURCE):
                             assert rel is not None and repaired is not None
-                            if source.witness is None:
-                                self._drop_own_rows(conn, rel)
-                                _bump_generation(conn)
-                            else:
-                                self._delete_path(conn, rel, commit=False)
+                            self._drop_own_rows(conn, rel)
+                            _bump_generation(conn)
                             repaired.add(rel)
                             continue
                         if self._index_path(
@@ -11069,21 +11066,17 @@ class EpistemicGraphIndex:
             return False
         if not _is_graph_page(rel):
             return False
-        if not path.exists():
+        # Admission is deliberately before title/body parsing.  Raw Records
+        # may never become a graph node, edge source, or resolver entry.
+        if not path.exists() or not recall_policy.is_recall_candidate(self.vault_root, path):
             if preserve_on_failure:
                 return False
-            # Own rows only, as a rebuild leaves them: a drain or refresh re-derives
-            # the pages linking here, and removing their edges erased the
-            # unresolved edge an earlier path in the same pass had just written.
+            # Own rows only, as a rebuild without the page leaves them: a drain or
+            # refresh re-derives the pages linking here, and removing their edges
+            # erased the unresolved edge an earlier path in the same pass had just written.
             with conn if commit else nullcontext():
                 self._drop_own_rows(conn, rel)
                 _bump_generation(conn)
-            return False
-        # Admission is deliberately before title/body parsing.  Raw Records
-        # may never become a graph node, edge source, or resolver entry.
-        if not recall_policy.is_recall_candidate(self.vault_root, path):
-            if not preserve_on_failure:
-                self._delete_path(conn, rel, commit=commit)
             return False
         try:
             raw_bytes = vault_module.read_bytes_without_pinning(path)
@@ -17147,8 +17140,8 @@ def _page_target(raw_target: str) -> str:
 
 
 def _target_exists_on_disk(vault_root: Path) -> Callable[[str], bool]:
-    """File mode's answer to "does the page at this vault-relative path exist"."""
-    return lambda rel: (Path(vault_root) / rel).exists()
+    """File mode's answer to "does the page at this vault-relative path exist". One that the access file excludes does not."""
+    return lambda rel: (Path(vault_root) / rel).exists() and access.is_indexable(Path(vault_root), rel)
 
 
 def _target_kind(
