@@ -561,7 +561,7 @@ def test_the_folder_of_a_domain_counts_before_its_page_is_on_the_disk(door):
     seen = []
 
     def beside(writer: Any) -> None:
-        for spelled, title in ((label.upper(), "Old reed"), (label.lower(), "New reed")):
+        for spelled, title in ((label.upper(), "Old reed"), (f"({label})", "New reed")):
             page = f"{folder}/{spelled}/{title}.md"
             write.commit(writer, write.StoreChange(
                 write.Origin.GOVERNED, WHY, puts=(write.PagePut(page, f"# {title}\n".encode()),)))
