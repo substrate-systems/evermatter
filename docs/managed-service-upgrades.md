@@ -461,9 +461,11 @@ job must read them.
 ### A busy service defers the run
 
 Before a stop, the stopper holds new background work back and waits up to 60 s for the
-running units to end. A load that only fills the worker's memory gives up, a passage-terms
+running units to end. A load that only fills the worker's memory gives up unless a search waits for it, a passage-terms
 backfill and a lexical repair end after the batch or pass they are writing, and the stop waits
-for a full lexical rebuild or a reconcile that has begun. If work still runs after the wait,
+for a full lexical rebuild or a reconcile that has begun. The stop does not wait for a picture
+or recording that is being read: its job goes back to the queue, and the next worker reads the
+file again. If work still runs after the wait,
 the stopper lets it resume and changes nothing. An unattended run then ends with exit
 status 75, and its report says `deferred` with `unit_state` `unchanged` or `serving`. The run is not broken: the
 next scheduled run retries, systemd records the transient unit as succeeded, and

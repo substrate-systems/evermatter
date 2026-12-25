@@ -86,11 +86,17 @@ Before a launcher refresh stops the unit, the script SHALL prove the opt-in, eac
 
 ### Requirement: Managed upgrades reserve the serving worker before a stop
 
-The managed operator SHALL verify support before a protected stop. A handoff or launcher refresh SHALL reserve the stop before writing its transition receipt or detaching streams. A matrix warm or full lexical repair SHALL prevent the reservation. A worker SHALL defer this work while the stop is reserved and preserve pending repair work.
+The managed operator SHALL verify support before a protected stop. A handoff or launcher refresh SHALL reserve the stop before writing its transition receipt or detaching streams. While a stop waits, a load that only fills memory and that no search waits for SHALL give up, and other background work SHALL end at its next commit. Work that outlasts the bounded wait SHALL prevent the reservation. A worker SHALL defer such work while the stop is reserved and preserve pending repair work.
 
-#### Scenario: Background work wins the reservation
+#### Scenario: Background work ends for the stop
 
-- **WHEN** a matrix warm or full lexical repair has claimed the right to run
+- **WHEN** a matrix warm, a passage-terms backfill or a lexical repair runs while a stop waits
+- **THEN** the warm gives up, the backfill ends after its batch, and the repair ends after its pass
+- **AND** the stop goes ahead, and what is left starts again in the next worker
+
+#### Scenario: Background work outlasts the wait
+
+- **WHEN** a full lexical rebuild or a reconcile has begun and still runs at the end of the bounded wait
 - **THEN** the upgrade declines the stop, leaves the current worker and streams serving, and reports what holds the stop
 - **AND** the attempt leaves no stop receipt
 

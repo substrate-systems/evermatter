@@ -349,6 +349,28 @@ def test_a_page_whose_derivation_keeps_failing_is_no_standstill(
     assert "Background upkeep has made no progress since" in upkeep.review(stored)["waiting"]["message"]
 
 
+def test_a_derivation_that_reaches_no_page_is_a_standstill(stored, writer, monkeypatch):  # noqa: F811
+    """Fails when upkeep reports itself well while every edited page waits for a derivation that never comes."""
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
+    monkeypatch.setattr(foreground_activity, "idle_seconds", lambda _vault: 3600.0)
+    monkeypatch.setattr(dreamer, "_run", lambda _vault, stop: stop.wait(60))
+    hours, clock = [0.0], dreamer.Clock
+    monkeypatch.setattr(dreamer, "Clock", lambda: clock(
+        time=lambda: time.time() + hours[0] * 3600.0, monotonic=lambda: time.monotonic() + hours[0] * 3600.0,
+    ))
+    ample = dreamer.Budget(wall=600.0, cpu=600.0)
+    dreamer.start(stored)
+    while dreamer.run_once(stored, budget=ample).stop_reason == "pages":
+        pass
+    monkeypatch.setattr(derivation, "drain", lambda *_args, **_kwargs: derivation.Drained(cut=True))
+    commit(writer, puts=(write.PagePut(NEW, body("New.")),))
+
+    for hour in (1.0, 2.0, 3.0):
+        hours[0] = hour
+        assert dreamer.run_once(stored, budget=ample).waiting == "derivation_pending"
+    assert dreamer.failure() is not None
+
+
 def test_file_modes_graph_receipt_is_no_debt_in_store_mode(stored):  # noqa: F811
     deferred_index.add_graph(stored, [ALPHA])
     assert deferred_index.graph_queue_pending(stored)

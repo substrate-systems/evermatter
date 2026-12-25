@@ -1407,6 +1407,7 @@ def _warm_embedding_matrix(vault_root: Path) -> None:
             for loading in loads:
                 if loading is not None:
                     loading.join()
+            held = index.passage_terms_held() or index.matrix_load_held()
         else:
             from . import embeddings
 
@@ -1418,8 +1419,9 @@ def _warm_embedding_matrix(vault_root: Path) -> None:
                 readiness.set_matrix_warm("deferred")
                 return
             loading.join()
+            held = index.matrix_load_held()  # this warm starts no terms backfill, so an older hold of one says nothing
         # The load logs its own failure and records it on the index; joining it proves it ended, not that it worked.
-        held, failed = index.background_load_held(), index.matrix_load_failed()
+        failed = index.matrix_load_failed()
     except Exception:  # noqa: BLE001 - a warm is never load-bearing
         log.info("embedding matrix warm failed", exc_info=True)
         readiness.set_matrix_warm("failed")

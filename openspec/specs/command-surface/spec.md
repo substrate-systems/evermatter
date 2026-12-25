@@ -4240,7 +4240,7 @@ A worker that may run and for two hours neither processed a page nor found that 
 
 #### Scenario: The worker finds that nothing is left
 
-- **WHEN** a run ends because no changed page is left, or because each page left waits only for its own derived rows
+- **WHEN** a run ends because no changed page is left, or because the derivation of each page left has failed
 - **THEN** the answer carries no standstill notice
 
 #### Scenario: The worker may not run

@@ -990,7 +990,8 @@ def test_a_stop_that_waits_out_its_bound_names_the_work_and_lets_it_resume(tmp_p
     refused = []
 
     def claim_while_the_stop_waits() -> None:
-        time.sleep(0.1)
+        while not (tmp_path / managed_stop.STOP_WANTED_NAME).exists():
+            time.sleep(0.01)
         refused.append(reservation.claim())
         shutdown = reservation.claim(past_stop_marker=True)
         refused.append(shutdown is not None)

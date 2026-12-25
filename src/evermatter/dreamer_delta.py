@@ -41,7 +41,7 @@ from collections.abc import Iterable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from . import access, dreamer_store, freshness
 from .find_corpus import EXCLUDED_DIR_NAMES, EXCLUDED_DIR_PREFIXES, NAVIGATION_BASENAMES
@@ -259,8 +259,9 @@ def live_signature(vault_root: Path, rel_path: str) -> str | None:
     return None if state is None else state.sig
 
 
-def signature_to_process(vault_root: Path, rel_path: str) -> tuple[str | None, bool]:
-    """`live_signature`, and whether the store still owes the page's derived rows.
+def signature_to_process(vault_root: Path, rel_path: str) -> tuple[str | None, Literal["queued", "failed"] | None]:
+    """`live_signature`, and why the store still owes the page's derived rows: they are queued, or their
+    derivation failed. None when it owes none.
 
     Both come from one snapshot, so a page is never recorded at a signature whose rows
     the families could not read yet.
@@ -269,10 +270,13 @@ def signature_to_process(vault_root: Path, rel_path: str) -> tuple[str | None, b
 
     vault_root = Path(vault_root)
     if not _in_store(vault_root):
-        return live_signature(vault_root, rel_path), False
+        return live_signature(vault_root, rel_path), None
     with read.snapshot(vault_root, holder=_HOLDER) as view:
         meta = view.page_meta(rel_path)
-        owed = bool(derivation.pending_paths(view.connection, [rel_path]))
+        owed: Literal["queued", "failed"] | None = None
+        if derivation.pending_paths(view.connection, [rel_path]):
+            failed = derivation.pending_paths(view.connection, [rel_path], failed_only=True)
+            owed = "failed" if failed else "queued"
     return None if meta is None else _stored_state(meta).sig, owed
 
 

@@ -177,10 +177,10 @@ def test_a_warm_whose_load_ends_for_a_stop_is_started_again(
     assert index._cache is not None
 
 
-def test_a_search_that_waits_for_a_statement_load_answers_when_a_stop_ends_the_load(
+def test_a_statement_load_that_a_search_waits_for_is_read_once_while_a_stop_waits(
     cell, reserve, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the load reads on while a stop waits, or when the search that waits for it fails or hangs."""
+    """Fails when the stop ends the load: the search then reads every row again, and the stop waits for that too."""
     made = cell(managed=False)
     vector = np.zeros(embeddings.VECTOR_DIM, dtype=np.float32)
     vector[0] = 1.0
@@ -192,25 +192,62 @@ def test_a_search_that_waits_for_a_statement_load_answers_when_a_stop_ends_the_l
     before = search()
     made.index.unload_cache()
     drain = reserve()
-    held, threads, answers = threading.Event(), [], []
+    held, told, threads, answers, stopped = threading.Event(), [], [], [], []
     load = made.index._load_unit_rows
 
     def held_load(*args):
         threads.append(threading.current_thread().name)
-        if len(threads) == 1:
-            held.set()
-            _hold_until_the_stop(foreground_priority.cancellation_event())
+        told.append(foreground_priority.cancellation_event())
+        held.set()
+        work = managed_stop.work_stop()
+        assert work is not None and work.wait(HOLD_SECONDS * 6)  # the stop waits by now
         return load(*args)
 
     monkeypatch.setattr(made.index, "_load_unit_rows", held_load)
     searching = threading.Thread(target=lambda: answers.append(search()), name="example-search")
     searching.start()
     assert held.wait(30)
-    os.close(drain.wait())
+    stopping = threading.Thread(target=lambda: stopped.append(drain.wait()), name="example-stop")
+    stopping.start()
+    stopping.join(60)
     searching.join(60)
+    os.close(stopped[0])
 
     assert answers == [before]
-    assert threads == ["exomem-unit-matrix-load", "example-search"]
+    assert (threads, told) == (["exomem-unit-matrix-load"], [None])
+
+
+def test_a_statement_catch_up_that_no_search_asked_for_gives_up_when_a_stop_waits(
+    cell, reserve, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the catch-up after a save reads on while a stop waits for it."""
+    made = cell(managed=False)
+    vector = np.zeros(embeddings.VECTOR_DIM, dtype=np.float32)
+    vector[0] = 1.0
+    with request_scope(owner_principal()):
+        made.index.search_semantic_units(vector, 20, validate=False)
+    resident = made.index._unit_cache
+    assert resident is not None
+    drain = reserve()
+    held, ended = threading.Event(), []
+
+    def held_refresh(*_args, **_kwargs):
+        held.set()
+        _hold_until_the_stop(foreground_priority.cancellation_event())
+        try:
+            foreground_priority.check_stopped()
+        except foreground_priority.BulkCancelled:
+            ended.append(True)
+            raise
+        return False
+
+    monkeypatch.setattr(made.index, "_refresh_unit_matrix", held_refresh)
+    made.index._hand_off_unit_advance()
+    assert held.wait(30)
+    os.close(drain.wait())
+
+    assert ended == [True]
+    assert made.index._unit_cache is resident
 
 
 def _terms(index: embeddings.EmbeddingIndex) -> list[tuple]:

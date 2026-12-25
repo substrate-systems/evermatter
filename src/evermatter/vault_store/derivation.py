@@ -456,13 +456,16 @@ def queued_paths(conn: Connection, limit: int) -> list[str]:
     return [path for (path,) in rows or ()]
 
 
-def pending_paths(conn: Connection, paths: list[str]) -> set[str]:
-    """Which of ``paths`` still have an intent, failed or not."""
+def pending_paths(conn: Connection, paths: list[str], *, failed_only: bool = False) -> set[str]:
+    """Which of ``paths`` still have an intent, failed or not; with ``failed_only``, one whose last try failed."""
+    failed = " AND failed_code IS NOT NULL" if failed_only else ""
     found: set[str] = set()
     for start in range(0, len(paths), read.KEYS_PER_QUERY):
         batch = paths[start : start + read.KEYS_PER_QUERY]
         found.update(rel for (rel,) in _queue_rows(
-            conn, f"SELECT path FROM store_derivation_queue WHERE path IN ({', '.join('?' * len(batch))})", tuple(batch),
+            conn,
+            f"SELECT path FROM store_derivation_queue WHERE path IN ({', '.join('?' * len(batch))}){failed}",
+            tuple(batch),
         ) or ())
     return found
 

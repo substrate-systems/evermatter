@@ -50,8 +50,8 @@ Visibility. Health is recorded in the sidecar at the end of a tick, and also
 within one poll of the gate holding the worker for a new reason, so a process
 without the worker (the CLI, an upkeep review elsewhere) can say why no tick
 has run. A worker that may run and achieved nothing for `STALLED_SECONDS` is
-reported as failing (`failure`, `stalled_since`), whatever holds it. A page that
-waits for its own derived rows holds only itself: status names it as the wait, and
+reported as failing (`failure`, `stalled_since`), whatever holds it. A page
+whose own derivation failed holds only itself: status names it as the wait, and
 a tick that leaves nothing else has done its work.
 """
 
@@ -814,8 +814,10 @@ def _process(
 ) -> None:
     """One page, one transaction: contribution, `seen` and `pending` together."""
     signature, owed = dreamer_delta.signature_to_process(vault_root, rel)
-    if owed:
-        raise dreamer_families.Deferred("derivation_pending", page_alone=True)
+    if owed is not None:
+        # A page that derivation has not reached yet says that derivation is behind; one that it could not
+        # derive says nothing about any other page.
+        raise dreamer_families.Deferred("derivation_pending", page_alone=owed == "failed")
     ctx = dreamer_families.Context(
         vault_root=vault_root,
         store=store,

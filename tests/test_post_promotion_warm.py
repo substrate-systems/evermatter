@@ -140,8 +140,11 @@ def test_the_matrix_warm_runs_only_for_a_resident_corpus(
             loads.append(policy)
             return SimpleNamespace(join=lambda: None)
 
-        def background_load_held(self):
+        def matrix_load_held(self):
             return False
+
+        def passage_terms_held(self):
+            return True  # left by an older backfill, which this warm did not start
 
         def matrix_load_failed(self):
             return False
@@ -173,8 +176,11 @@ def test_the_matrix_warm_publishes_how_it_ended(
                 raise RuntimeError("matrix unreadable")
             return SimpleNamespace(join=lambda: None)
 
-        def background_load_held(self):
+        def matrix_load_held(self):
             return False
+
+        def passage_terms_held(self):
+            return True  # left by an older backfill, which this warm did not start
 
         def matrix_load_failed(self):
             return load == "records-failure"
@@ -207,7 +213,10 @@ def test_a_passage_warm_that_a_stop_holds_publishes_deferred(tmp_path: Path, mon
         def prepare_passage_matrix(self):
             return None
 
-        def background_load_held(self):
+        def matrix_load_held(self):
+            return False
+
+        def passage_terms_held(self):
             return False
 
         def matrix_load_failed(self):

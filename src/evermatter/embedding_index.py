@@ -2861,9 +2861,13 @@ class EmbeddingIndex:
         """Whether the last background corpus-matrix load failed and no later load has succeeded."""
         return self._matrix_load_failed_at is not None
 
-    def background_load_held(self) -> bool:
-        """Whether a managed stop refused or ended the last background matrix load or terms backfill."""
-        return self._matrix_load_held or self._terms_held
+    def matrix_load_held(self) -> bool:
+        """Whether a managed stop refused or ended the last background corpus-matrix load."""
+        return self._matrix_load_held
+
+    def passage_terms_held(self) -> bool:
+        """Whether a managed stop refused or paused the last background terms backfill."""
+        return self._terms_held
 
     def start_corpus_matrix_load(self) -> threading.Thread | None:
         """Start or return the background matrix load when its worker can admit it."""
@@ -4325,14 +4329,15 @@ class EmbeddingIndex:
 
         A save that commits meanwhile is caught up before the load ends, but never by a second
         full read; without `full`, by no full read at all. `call` is the call that asked first: its
-        phase timings hold the load. It gives up once a managed stop waits, and each search that
-        waited then loads on its own thread, as one that finds the load refused does.
+        phase timings hold the load. A catch-up without `full` gives up once a managed stop waits, because
+        no search asked for it. A full load goes on: the search that asked would read every row again on its
+        own thread, and the stop would wait longer for that search than for the load.
         """
         from . import managed_stop
 
         call_spans.MCP_CALL_TOKEN.set(call)
         try:
-            with foreground_priority.cancellable(managed_stop.work_stop()):
+            with foreground_priority.cancellable(None if full else managed_stop.work_stop()):
                 if self.path.exists():  # like every reader here, never create the sidecar it would read
                     conn = self._connect()
                     try:
@@ -4346,7 +4351,7 @@ class EmbeddingIndex:
                     finally:
                         conn.close()
         except foreground_priority.BulkCancelled:
-            log.info("semantic-unit matrix load gave up: a managed stop waits")
+            log.info("semantic-unit matrix catch-up gave up: a managed stop waits")
             load.set_result(None)
         except BaseException as error:  # noqa: BLE001 - deliver the failure to the waiting searches
             # Every search that waited may have ended at its deadline, so the failure is said here too.
@@ -4396,7 +4401,6 @@ class EmbeddingIndex:
                 return True
             if not full:
                 return False
-            foreground_priority.check_stopped()
             # Release this lane's stale matrix before allocating its replacement.
             cached = self._unit_cache = None
             with call_spans.span("embeddings.unit_matrix_load"):
@@ -4439,7 +4443,7 @@ class EmbeddingIndex:
     def _read_unit_blocks(self, cursor: sqlite3.Cursor, width: int) -> Iterator[_UnitBlock]:
         while True:
             # The background load has no budget, so only a search that reads the blocks itself stops at the first
-            # check, and only the background load, which a managed stop ends, at the second.
+            # check, and only a background catch-up, which a managed stop ends, at the second.
             request_budget.stop_at_deadline(UNIT_LANE)
             foreground_priority.check_stopped()
             rows = cursor.fetchmany(self.DISK_BLOCK_ROWS)
