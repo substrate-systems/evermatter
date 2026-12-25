@@ -242,6 +242,7 @@ class BackfillStats:
     clip_indexed: int = 0
     scene_frames_written: int = 0
     skipped: int = 0
+    waiting: int = 0  # pictures left for an update that can read their type
     artifact_pages_created: int = 0
 
 
@@ -368,6 +369,8 @@ def backfill_media(
     `+timed` marker) so they gain per-segment `[m:ss]` lines — the substrate for
     semantic segmentation. One re-extraction serves both flags when both are requested.
     """
+    from . import media_processing
+
     stats = BackfillStats()
     kb = managed_root(vault_root)
     if not kb.is_dir():
@@ -476,6 +479,12 @@ def backfill_media(
             and not (clip_index.has_frames(rel) if media_type == "video" else clip_index.has(rel))
             and not (media_type == "image" and _is_frame_child(sidecar))
         )
+        waits = (need_ocr or need_clip) and media_type == "image" and media_processing.picture_waits(vault_root, f)
+        if waits:
+            # It waits alone: an engine that this one picture lacks must not end the pass for the others.
+            need_ocr = need_clip = False
+            stats.waiting += 1
+            log_fn(f"  [{i}/{len(files)}] {rel}: waits, because this version cannot read photos of this type yet")
         # Scene frames (EVERMATTER_VIDEO_SCENE_FRAMES): a video without persisted frames
         # re-processes once — one decode pass replaces its CLIP rows with scene-aware
         # vectors AND writes the representative JPEGs. Idempotent via _scenes_done.
@@ -500,7 +509,7 @@ def backfill_media(
             log_fn(f"  [{i}/{len(files)}] {rel}: not re-timed, because a person named its speakers")
         if not (need_sidecar or need_ocr or need_clip or need_scenes or need_rediarize
                 or need_retime):
-            stats.skipped += 1
+            stats.skipped += not waits
             continue
         if dry_run:
             todo = " ".join(t for t, on in
@@ -586,8 +595,6 @@ def backfill_media(
                     need_retime and got_timed
                 )
                 if need_ocr or upgrade_gained:
-                    from . import media_processing
-
                     hints = media_processing.read_timestamp_hints(media_processing.held_path(vault_root, f))
 
                     commit_batch = (partial(_publish_speech_backfill, binary=f, sidecar_guard=speech_guard)
@@ -617,8 +624,6 @@ def backfill_media(
                 _purge_suppressed_clip(clip_store, vault_root, f)
                 continue
             try:
-                from . import media_processing
-
                 mtime = media_processing.held_path(vault_root, f).stat().st_mtime
                 if media_type == "video" and need_scenes:
                     with media_store.logical_view(vault_root, f) as view:
