@@ -6185,10 +6185,13 @@ def op_preserve(
         # The same lookup the batch command uses. Evidence is append-only, so the same bytes in any family are one fact,
         # and reporting the copy that is already there, with the requested family added to its page, beats adding a
         # second copy that no later reader can tell apart.
-        held = evidence_reuse.reuse(
-            vault_root, scope=scope, category=category, sha256=digest, protected=raw_protection,
-            filename=filename, description=description, sensitivity=sensitivity, title=title, domain=domain,
-        )
+        try:
+            held = evidence_reuse.reuse(
+                vault_root, scope=scope, category=category, sha256=digest, protected=raw_protection,
+                filename=filename, description=description, sensitivity=sensitivity, title=title, domain=domain,
+            )
+        except preserve_module.PreserveError as e:
+            raise ValueError(_leaf_error_message(e)) from e
         duplicate = held.duplicate
         if duplicate is not None:
             from .mutation_terminal import as_reused

@@ -238,6 +238,7 @@ def test_a_saved_row_of_the_core_reaches_what_follows_the_collection_store(follo
     monkeypatch.setattr(due_state, "refresh_after_rows", lambda _root, _rows, *, points: None)
     with another_process(monkeypatch, marked=True), writer.handle.transaction() as tx:
         save_row(tx, "Records/Tides/_collection.md", "0" * 24)
+    answer(root)
     store_thread_looks(root)
     assert told == [root.resolve()]
 
