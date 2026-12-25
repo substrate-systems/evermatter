@@ -13,12 +13,12 @@
 
 #### Scenario: A failed save that was sent again
 
-- **WHEN** a save failed and the same save was sent again and landed, or a save landed and only its follow-up failed
+- **WHEN** a save failed and the same save, or a corrected version of the same new page, landed later, or a save landed and only its follow-up failed
 - **THEN** the reply does not count it as failed
 
 #### Scenario: Another fact landed on the same page
 
-- **WHEN** a save of one fact failed and a different fact later landed on the same page
+- **WHEN** a save of one fact failed or was refused, and a different fact or a tag change later landed on the same page
 - **THEN** the reply still counts the failed save
 
 #### Scenario: A page changed five times
