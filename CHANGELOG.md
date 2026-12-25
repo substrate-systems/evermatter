@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.261.1](https://github.com/substrate-systems/evermatter/compare/v0.261.0...v0.261.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **cloud:** offer a new place only where memory and CPU allow it ([#4464](https://github.com/substrate-systems/evermatter/issues/4464)) ([732a1f2](https://github.com/substrate-systems/evermatter/commit/732a1f2d9aaa068df7105f5c31fbf0fc7083d95d))
+* **cloud:** tighten the cluster reader checks and record its live evidence ([#4460](https://github.com/substrate-systems/evermatter/issues/4460)) ([876d424](https://github.com/substrate-systems/evermatter/commit/876d4240625d8fbd1f5ec6f2e2ed1e04dc5d31dc))
+* **config:** take folder settings and models only from where the operator put them ([#4456](https://github.com/substrate-systems/evermatter/issues/4456)) ([6e3911d](https://github.com/substrate-systems/evermatter/commit/6e3911d2840d60205aa996ea2d5421f4a08eca0d))
+* **governance:** name no withheld page in a restricted caller's page and search answers ([#4373](https://github.com/substrate-systems/evermatter/issues/4373)) ([3d54c2c](https://github.com/substrate-systems/evermatter/commit/3d54c2ce94e14561524fc3a1f2d59287ef148468))
+
 ## [0.261.0](https://github.com/substrate-systems/evermatter/compare/v0.260.0...v0.261.0) (2026-12-25)
 
 
