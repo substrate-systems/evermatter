@@ -555,13 +555,48 @@ Where a caller got `MUTATION_ACKNOWLEDGEMENT_PENDING` without a receipt, a later
 
 ### Requirement: A keyed save's claim carries its arguments until its outcome is known
 
-A keyed covered save SHALL store its arguments, up to 4 MiB, and its receipt vault root on its idempotency claim when the claim is inserted. The terminal update SHALL clear both. One idempotency identity SHALL NOT have both an open receipt and a `kept` row.
+A keyed covered save SHALL store its arguments, up to 4 MiB, and its receipt vault root on its idempotency claim when the claim is inserted. The terminal update of a save that ended with a known effect SHALL clear both; an uncommitted refusal SHALL hold them instead. One idempotency identity SHALL NOT have both an open receipt and a `kept` row.
 
 #### Scenario: A committed keyed save leaves no arguments
 
 - **WHEN** a keyed covered save commits
 - **THEN** its claim's terminal record holds no arguments and no receipt vault root
 - **AND** the intake holds no row for it
+
+### Requirement: A refusal removes the first copy only after the kept row exists
+
+When an uncommitted refusal ends a covered save whose input is kept, the service SHALL hold the claim with its arguments and the refusal, under a key of its own, until the `kept` row is committed. The caller's key SHALL be free at once. A refusal without a claim whose kept write misses its bound SHALL insert a held claim. A refusal that keeps nothing SHALL delete its claim at once.
+
+#### Scenario: The kept write misses its bound
+
+- **WHEN** a keyed save is refused for its content and the intake stays held past the bound
+- **THEN** the reply says that the save was received and not placed, and carries a reference
+- **AND** once the intake is free, that reference reads a `kept` row with the full arguments
+
+#### Scenario: The process dies between the refusal and the kept row
+
+- **WHEN** the serving process dies after it held the claim and before the `kept` row
+- **THEN** the next sweep writes one `kept` row with the full arguments and deletes the held claim
+
+#### Scenario: A corrected call reuses its key
+
+- **WHEN** a refused save's claim is held and the caller sends a corrected call with the same idempotency key
+- **THEN** the corrected call runs and is not refused as a reused key
+
+#### Scenario: A refused authorization leaves nothing
+
+- **WHEN** a save is refused for its authority
+- **THEN** no `kept` row and no held claim remain
+
+### Requirement: Held claims are bounded and lose nothing that a reply promised
+
+Held claims SHALL have the row and byte limits of a cell's kept saves, counted on their own. At a limit the reply SHALL say that the input was not kept and name the limit. A held claim that meets full kept caps SHALL stay held until there is room, and the notice SHALL say that kept saves are full. A held claim SHALL count as a failed save, and a read or a redeem of its reference SHALL work as for its `kept` row.
+
+#### Scenario: The kept store is full when the sweep runs
+
+- **WHEN** a held claim is swept while its scope is at a kept cap
+- **THEN** the claim and its arguments stay
+- **AND** a later sweep writes the `kept` row once a kept save was closed
 
 ### Requirement: An unknown outcome is checked, then kept for the owner
 
@@ -1426,11 +1461,11 @@ While a caller's scope or its cell is at a kept cap, the caller's `save_notice` 
 
 ### Requirement: Keeping an input fails open within a bound
 
-The kept write SHALL have its own bound within the write budget. A refusal other than busy that a caller awaits SHALL have a bound of 5 s instead. A miss SHALL reply `kept: unavailable` with "Evermatter could not keep your input this time", and the service SHALL count the miss and alert. Under load, misses SHALL stay under 0.1% of refused covered saves. A vault's first refused save SHALL create its intake store before that bound, waiting for a lock no longer than a busy answer's bound.
+The kept write SHALL have its own bound within the write budget. A refusal other than busy that a caller awaits SHALL have a bound of 5 s instead. A miss SHALL leave the input in its held claim. When that is not possible, the reply SHALL say `kept: unavailable` with "Evermatter could not keep your input this time", and the service SHALL count it and alert. Under load, misses SHALL stay under 0.1% of refused covered saves. A vault's first refused save SHALL create its intake store before that bound, waiting for a lock no longer than a busy answer's bound.
 
 #### Scenario: A kept write that misses its bound says so
 
-- **WHEN** the intake cannot take the kept write within its bound
+- **WHEN** neither the intake nor a held claim can take the input within its bound
 - **THEN** the reply carries `kept: unavailable` and the refusal
 - **AND** the service counts the miss
 
