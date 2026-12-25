@@ -29,6 +29,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import date
+from operator import itemgetter
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, TypeVar
 
@@ -11393,6 +11394,7 @@ class EpistemicGraphIndex:
             view = GraphView(
                 self.vault_root, conn, keep=keep, admitted=allowed_paths,
                 resolver=resolver, reads_placeholders=False, replaced=replaced,
+                names_unread=unread is not None,
             )
             served_ends: dict[str, bool] = {}
 
@@ -11466,6 +11468,17 @@ class EpistemicGraphIndex:
             positioned = _neighbor_rows(
                 None if keep is None else view, seed_rel_by_key, batches
             )
+            if keep is None:
+                # The rows' pages in one pass: `_path_allowed` decides each alone, at more cost.
+                undecided = {
+                    str(path) for batch in positioned.values()
+                    for _position, _seed_key, path, _stored in batch
+                }.difference(allowed_paths)
+                if undecided:
+                    admitted = replaced.without(
+                        recall_policy.admitted_among(self.vault_root, undecided)
+                    )
+                    allowed_paths.update((path, path in admitted) for path in undecided)
             derived_served: Counter[tuple[str, str]] = Counter()
             # Each edge takes its authoring page's selected meaning before its
             # behaviours are read; a candidate no page emits is no neighbour.
@@ -11492,7 +11505,7 @@ class EpistemicGraphIndex:
                                 truncated.add(seed_rel)
                             continue
                     relation_type = edge.get("relation_type")
-                    authored = view.registry_for(str(edge.get("source_path") or ""))
+                    authored = view.registry_of(edge)
                     definition = authored.definition(str(relation_type or ""))
                     rows.append(
                         (
@@ -11780,6 +11793,11 @@ class EpistemicGraphIndex:
             matched_key: str | None,
             edge: Mapping[str, Any],
         ) -> None:
+            held = matched_edges.get(page)
+            # The first admitted match owns page provenance. A current edge replaces an ended
+            # one, so a page with both is not described by the relation that has ended.
+            if held is not None and not held[6]:
+                return
             # The batch pass above admitted most of these pages; any other page is decided here.
             if (
                 (anchor_rel is not None and page == anchor_rel)
@@ -11787,15 +11805,12 @@ class EpistemicGraphIndex:
                 or not (verdict(counterpart) or _path_allowed(counterpart))
             ):
                 return
-            ended = edge_is_history(edge)
-            held = matched_edges.get(page)
-            # The first admitted match owns page provenance. A current edge replaces an ended
-            # one, so a page with both is not described by the relation that has ended.
-            if held is not None and not (held[6] and not ended):
+            facts = edge.get("metadata") or {}
+            ended = bool(facts) and edge_is_history(edge)
+            if held is not None and ended:
                 return
             matched_edges[page] = (
-                relation_type, cand_dir, counterpart, matched_via, matched_key,
-                edge.get("metadata") or {}, ended,
+                relation_type, cand_dir, counterpart, matched_via, matched_key, facts, ended,
             )
 
         for src_path, dst_path, relation_type, matched_via, matched_key, symmetric, edge in rows:
@@ -13867,8 +13882,11 @@ def _anchor_candidates(
     if not anchor_node_keys:
         return []
     marks = ",".join("?" for _ in anchor_node_keys)
-    by_page = None if released is None else released.edges_by_page(conn, "e", "s", "d")
-    edge_cut = "" if released is None or by_page is not None else f" AND {released.edge('e')}"
+    if released is None:
+        raw_rows = _anchor_rows(conn, str(anchor_rel), anchor_node_keys, marks)
+        return _stored_candidates(raw_rows, conn=conn)
+    by_page = released.edges_by_page(conn, "e", "s", "d")
+    edge_cut = "" if by_page is not None else f" AND {released.edge('e')}"
     columns, cut_joins = _RELATION_MATCH_COLUMNS, ""
     if by_page is not None:
         columns, cut_joins = f"{columns}, {by_page.columns}", by_page.joins
@@ -13879,13 +13897,64 @@ def _anchor_candidates(
         "WHERE (e.relation_type IS NOT NULL OR e.registry_status = ?) "
         f"AND NOT {derived_edge_sql('e')}{edge_cut} "
     )
-    raw_rows = conn.execute(
-        f"{select}AND e.src_key IN ({marks}) UNION {select}AND e.dst_key IN ({marks})",
-        (CANDIDATE_STATUS, *anchor_node_keys, CANDIDATE_STATUS, *anchor_node_keys),
-    ).fetchall()
+    # An edge between two of the anchor's nodes comes from both branches. Its row id tells that at
+    # less cost than a UNION, which sorts a hub's edges by every column.
+    raw_rows = list({
+        row[2]: row
+        for row in conn.execute(
+            f"{select}AND e.src_key IN ({marks}) UNION ALL {select}AND e.dst_key IN ({marks})",
+            (CANDIDATE_STATUS, *anchor_node_keys, CANDIDATE_STATUS, *anchor_node_keys),
+        )
+    }.values())
     if by_page is not None:
         raw_rows = by_page.released(raw_rows)
     return _stored_candidates(raw_rows, conn=conn, released=released)
+
+
+def _anchor_rows(
+    conn: sqlite3.Connection, anchor_rel: str, anchor_node_keys: list[str], marks: str,
+) -> list[tuple[Any, ...]]:
+    """The rows of `_anchor_candidates` for a reader from whom nothing is withheld.
+
+    One end of each edge is the anchor, whose path the caller has. The other end is a node that must
+    exist, which the key index alone answers, and a file node's key names its path. So a hub's read
+    fetches a node's row only for an end that is a unit of a page. An edge between two of the
+    anchor's own nodes joins it to no other page, so it is no row here, and every other edge is
+    found once.
+    """
+    edges = trusted_source(conn, "graph_edges")
+    nodes = trusted_source(conn, "graph_nodes")
+    file_key = file_node_key("")
+    skip = len(file_key)
+    found: list[tuple[Any, ...]] = []
+    units: list[tuple[bool, tuple[Any, ...]]] = []
+    for outbound, near, far in ((True, "src_key", "dst_key"), (False, "dst_key", "src_key")):
+        rows = conn.execute(
+            f"SELECT e.{far}, e.rowid, {_RELATION_MATCH_COLUMNS} FROM {edges} e "
+            f"JOIN {nodes} n ON n.node_key = e.{far} "
+            f"WHERE e.{near} IN ({marks}) AND e.{far} NOT IN ({marks}) "
+            "AND (e.relation_type IS NOT NULL OR e.registry_status = ?) "
+            f"AND NOT {derived_edge_sql('e')}",
+            (*anchor_node_keys, *anchor_node_keys, CANDIDATE_STATUS),
+        ).fetchall()
+        for row in rows:
+            key = row[0]
+            if not key.startswith(file_key):
+                units.append((outbound, row))
+            elif outbound:
+                found.append((anchor_rel, key[skip:], *row[1:]))
+            else:
+                found.append((key[skip:], anchor_rel, *row[1:]))
+    if units:
+        paths = dict(conn.execute(
+            f"SELECT node_key, path FROM {nodes}"
+            " WHERE node_key IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted({row[0] for _outbound, row in units})),),
+        ))
+        for outbound, (key, *edge) in units:
+            ends = (anchor_rel, paths[key]) if outbound else (paths[key], anchor_rel)
+            found.append((*ends, *edge))
+    return found
 
 
 # Only schema columns needed to match a core row; candidate rows still need the full edge.
@@ -13911,21 +13980,26 @@ def _stored_candidates(
                     (json.dumps(candidate_ids),),
                 )
             }
+    if conn is None:
+        return [
+            (src_path, dst_path, (edge.get("source_path") or "", rowid), edge)
+            for src_path, dst_path, rowid, *edge_row in raw_rows
+            for edge in (_edge_row_to_dict(edge_row),)
+        ]
+    # A row that is no candidate says only its relation: a hub's edges share one edge per relation.
+    shared: dict[tuple[Any, ...], dict[str, Any]] = {}
     candidates: list[_RelationCandidate] = []
-    for src_path, dst_path, rowid, *edge_row in raw_rows:
-        if conn is None:
-            edge = _edge_row_to_dict(edge_row)
-        elif rowid in full:
-            edge = full[rowid]
-        else:
-            source_path, relation_type, parent_relation, registry_status = edge_row
-            edge = {
-                "source_path": source_path, "relation_type": relation_type,
-                "parent_relation": parent_relation, "registry_status": registry_status,
-            }
-        candidates.append(
-            (str(src_path), str(dst_path), (str(edge.get("source_path") or ""), int(rowid)), edge)
-        )
+    for src_path, dst_path, rowid, source_path, relation_type, parent_relation, status in raw_rows:
+        edge = full.get(rowid) if full else None
+        if edge is None:
+            meaning = (relation_type, parent_relation, status)
+            edge = shared.get(meaning)
+            if edge is None:
+                edge = shared[meaning] = {
+                    "relation_type": relation_type, "parent_relation": parent_relation,
+                    "registry_status": status,
+                }
+        candidates.append((src_path, dst_path, (source_path, rowid), edge))
     return candidates
 
 
@@ -13947,12 +14021,10 @@ def _matched_rows(
     match slot.
     """
     matched: list[tuple[int, tuple[str, int], _MatchedRow]] = []
-    paths = {
-        str(path)
-        for src_path, dst_path, (source_path, _place), _edge in candidates
-        for path in (src_path, dst_path, source_path)
-        if path
-    }
+    paths = {row[0] for row in candidates}
+    paths.update([row[1] for row in candidates])
+    paths.update([row[2][0] for row in candidates])
+    paths.discard("")
     if slim:
         view.parents.admit(paths)
         view.prefetch(
@@ -13963,6 +14035,8 @@ def _matched_rows(
     else:
         view.prefetch(paths)
     core = relation_registry.core_registry()
+    # A core relation has one direction, whichever of a hub's thousands of edges states it.
+    core_symmetric: dict[str, bool] = {}
     for src_path, dst_path, position, stored in candidates:
         view._check()
         # Non-candidate rows carry fixed core meaning, independent of page vocabulary instances.
@@ -13971,10 +14045,13 @@ def _matched_rows(
         if edge is None or edge.get("relation_type") is None:
             continue
         relation_type = str(edge["relation_type"])
-        parent = edge.get("parent_relation")
-        authored = core if fixed else view.registry_for(str(edge.get("source_path") or ""))
-        definition = authored.definition(relation_type)
-        symmetric = definition is not None and definition.direction == "symmetric"
+        symmetric = core_symmetric.get(relation_type) if fixed else None
+        if symmetric is None:
+            authored = core if fixed else view.registry_for(str(edge.get("source_path") or ""))
+            definition = authored.definition(relation_type)
+            symmetric = definition is not None and definition.direction == "symmetric"
+            if fixed:
+                core_symmetric[relation_type] = symmetric
         if plan is None:
             matched.append((
                 0,
@@ -13985,6 +14062,7 @@ def _matched_rows(
                 ),
             ))
             continue
+        parent = edge.get("parent_relation")
         instance = str((edge.get("metadata") or {}).get("registry_instance") or "core")
         if not plan.matches(relation_type, parent, instance):
             continue
@@ -13998,7 +14076,7 @@ def _matched_rows(
         matched.append(
             (priority, position, (src_path, dst_path, relation_type, via, key, symmetric, edge))
         )
-    matched.sort(key=lambda item: (item[0], item[1]))
+    matched.sort(key=itemgetter(0, 1))
     return [row for _priority, _position, row in matched]
 
 
@@ -17428,7 +17506,12 @@ def _node_row_to_dict(row) -> dict[str, Any]:
     }
 
 
-def _edge_row_to_dict(row) -> dict[str, Any]:
+def _edge_row_to_dict(row, *, served: bool = True) -> dict[str, Any]:
+    """One stored edge by name.
+
+    Without `served` its metadata is as stored, for a caller that shows none of it.
+    """
+    metadata = _json(row[12])
     return {
         "edge_key": row[0],
         "src_key": row[1],
@@ -17442,7 +17525,7 @@ def _edge_row_to_dict(row) -> dict[str, Any]:
         "origin": row[9],
         "source_path": row[10],
         "source_anchor": row[11],
-        "metadata": _served(row[10], _json(row[12])),
+        "metadata": _served(row[10], metadata) if served else metadata,
     }
 
 
@@ -18150,6 +18233,7 @@ class GraphView:
         governed: bool = False,
         exact: bool = False,
         replaced: source_corrections.Silence | None = None,
+        names_unread: bool = True,
     ) -> None:
         from .vault_store import read as store_read
 
@@ -18182,11 +18266,12 @@ class GraphView:
             batched = store_read.request_memo(self.vault_root) is not None
             with deciding(rel_paths) if batched else nullcontext():
                 admitted_paths = recall_policy.admitted_among(self.vault_root, rel_paths)
-                kept = self._kept_many([path for path in rel_paths if path in admitted_paths])
-                return {
-                    path: path in admitted_paths and kept[path] and not replaced.covers(path)
-                    for path in rel_paths
-                }
+                if self.keep is not None:
+                    kept = self._kept_many([path for path in rel_paths if path in admitted_paths])
+                    admitted_paths = {path for path, held in kept.items() if held}
+                if replaced:
+                    admitted_paths = replaced.without(admitted_paths)
+                return {path: path in admitted_paths for path in rel_paths}
 
         self.parents = semantic_index.AdmittedParents(
             self._summaries,
@@ -18199,6 +18284,7 @@ class GraphView:
         )
         self._nodes: dict[str, dict[str, Any] | None] = {}
         self.reads_placeholders = reads_placeholders
+        self.names_unread = names_unread
         self.check = check
         self.checkpoint = checkpoint
         self.source_limit = source_limit
@@ -18412,6 +18498,20 @@ class GraphView:
     def registry_for(self, rel_path: str) -> relation_registry.RelationRegistry:
         parent = self.parent(rel_path)
         return parent.relations if parent is not None else relation_registry.core_registry()
+
+    def registry_of(self, edge: Mapping[str, Any]) -> relation_registry.RelationRegistry:
+        """The registry that gives a stored edge's relation its meaning.
+
+        Every instance carries the shipped core relations unchanged, so a core relation needs no
+        interpretation of its page. A view that names the pages it could not read
+        (`names_unread`) still interprets each one, since that is how it finds them.
+        """
+        if not self.names_unread:
+            core = relation_registry.core_registry()
+            if str(edge.get("relation_type") or "") in core.core:
+                self._require_current_parser()
+                return core
+        return self.registry_for(str(edge.get("source_path") or ""))
 
     def language_for(self, rel_path: str) -> semantic_language_registry.SemanticLanguageRegistry:
         """The unit-kind registry the page's instance defines; core meanings when it has none."""
@@ -18848,9 +18948,7 @@ class GraphView:
                 "resolver_source_kind": source_kind,
                 "metadata": metadata,
             }
-        definition = self.registry_for(str(row.get("source_path") or "")).definition(
-            str(row.get("relation_type") or "")
-        )
+        definition = self.registry_of(row).definition(str(row.get("relation_type") or ""))
         if definition is not None:
             row = {**row, "metadata": {**metadata, "relation_family": definition.family}}
         if metadata.get("target_fragment") and metadata.get("target_resolution") != "unresolved":
@@ -19814,7 +19912,11 @@ def _neighbor_rows(
             affected.update(view.inbound_sources(page))
     positioned: dict[str, list[tuple[Any, ...]]] = {
         direction: [
-            ((source_path, rowid), seed_key, other_path, _edge_row_to_dict(edge_row))
+            (
+                (source_path, rowid), seed_key, other_path,
+                # The reader takes a core edge's relation, origin and history and none of its text.
+                _edge_row_to_dict(edge_row, served=edge_row[6] == CANDIDATE_STATUS),
+            )
             for source_path, rowid, seed_key, other_path, *edge_row in batch
             if source_path not in affected
         ]
