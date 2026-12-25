@@ -1,0 +1,188 @@
+"""What a recall asks of the read door beyond what every read does (design D10 of
+``move-the-evermatter-core-to-rust``, "Recall state").
+
+The engine serves a recall only to an owner who reads the whole vault, and to nobody else. So what decides its release
+is the vault's governance, which is compared again before the reply leaves, and the pages that the engine names are
+decided on top of that.
+
+A recall also tells its caller some things once, and Python counts it. The upkeep item and the advice to save an episode
+are the worker's alone: the engine refuses a recall that may carry one. The vocabulary block is claimed here
+(``told_once``). What the worker then counts and records, ``leave`` gives it after the reply.
+"""
+
+from __future__ import annotations
+
+import functools
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from . import read_door, read_door_search, read_engine_client
+
+COMMAND = read_door.RECALL
+#: The arguments that no recall of the engine's follows yet.
+_WHOLE = ("anchor", "pending_write_refs", "include_timings")  # nosemgrep: ep-word-set -- this tool's own argument names
+
+
+def known_refusal(arguments: dict[str, Any]) -> str | None:
+    """Why the engine refuses this recall whatever the vault holds, or why this door cannot frame it. Otherwise None."""
+    from . import read_door_state, read_engine_settings
+    from .read_door_process import DOOR
+
+    if read_engine_settings.leaves_recall():
+        return "surface"
+    # An empty anchor is one that Python reads too.
+    if any(arguments.get(name) not in (None, False) for name in _WHOLE):
+        return "args_unported"
+    if not str(arguments.get("turn") or "").strip() and (
+            arguments.get("conversation") or arguments.get("trigger") == "task_refresh"):
+        return "args_unported"
+    return None if read_door_state.current(DOOR.link) else "recall_state_behind"
+
+
+def frame_state(root: Path, args: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """The frame's ``state.recall`` for these arguments, and the names of the files beside the store that the engine
+    then reads. The frame carries ``state.search`` too."""
+    from . import read_engine_recall_state
+
+    recall = read_engine_recall_state.recall_frame_state(root, args)
+    return recall, [*recall["files"].values()]
+
+
+def withheld(root: Path, answer: read_engine_client.EngineReply) -> list[str]:
+    """The pages that the reply names and that may not leave now, each at its own level as in a search.
+
+    A receipt lists a collection of the store where it is first decided. The worker decides its catalogue in the order
+    of the paths before it ranks anything, so the collections of this reply are recorded in that order here. The filter
+    that runs behind this step would list them in the order of the reply."""
+    from .collection_store import ownership
+    from .governance import egress
+
+    kept_back = read_door_search.withheld(root, answer)
+    if not kept_back:
+        for path in sorted({record["path"] for record in answer.records}):
+            if ownership.owned(root, path) is not None:
+                egress.release_level_for(root, path)
+    return kept_back
+
+
+def let_go(answer: read_engine_client.EngineReply) -> Callable[[str], bool]:
+    """Whether ``withheld`` decided the release of a page that the reply names by this name, when it kept nothing back, or
+    the name is of no page. False when nothing here can tell.
+
+    The map and its parts by topic are lists, and each page on one is an entry of its own. A profile is about its anchor.
+    The engine shows the path of an entry's page, and records that page, so an anchor's entry without a path has none: a
+    project that only the registry knows. A reference or a path still needs a record there. A short id stands beside the
+    reference of the page or the collection that it is of, which is decided by itself.
+
+    The owner of a collection names its fields, so a value of a row can stand under a name such as ``to``. The engine serves
+    only fields that the manifest types as plain values, and never a link. Such a value is the collection's own and leaves
+    with it, also one with a slash in it. One that is spelled as a reference, a wikilink, a Markdown file or a path below
+    the managed root can still name a page, and nothing here tells which."""
+    from . import context_refs, context_views, kbdir, memory_refs, page_ids, structured_collections
+    from .governance import egress
+
+    def owner(name: str) -> str:
+        """The page or collection that the name belongs to: its id for a reference to it, to a unit or to a row of it."""
+        page = name.partition("#")[0]
+        row = structured_collections.parse_row_ref(page)
+        return memory_refs.parse_memory_ref(page) or (row[1] if row else name)
+
+    def entries(block: str, member: str) -> list[dict[str, Any]]:
+        return ((answer.reply or {}).get(block) or {}).get(member) or []
+
+    def spells_a_page(value: str) -> bool:
+        """Whether a value of a row is spelled as a page. The slash of a plain text is no sign of one.
+
+        The path is one below the wrapper folder in both layouts. In a vault without that folder (``root``) every plain
+        text would count as a path inside the managed root, so the bound layout is not asked."""
+        text = value.strip()
+        return (context_refs.parse_ref(text) is not None
+                or kbdir.managed_split(text, layout=kbdir.Layout.NESTED) is not None
+                or egress._is_page_shaped(value.replace("/", " ")))  # noqa: SLF001 - the filter's own word for a page's name
+
+    released = frozenset(owner(str(record[key])) for record in answer.records for key in ("path", "unit") if record.get(key))
+    without_a_page = {
+        str(entry["ref"]) for block in ("map", "turn_slice") for entry in entries(block, "items")
+        if entry.get("kind") == context_views.KIND_ANCHOR and entry.get("ref") and not entry.get("path")
+        and not egress._is_page_shaped(str(entry["ref"]))}  # noqa: SLF001 - as above
+    for block, rows in (("records", "rows"), ("subject_records", "newest")):
+        for entry in entries(block, "entries"):
+            if owner(str((entry.get("collection") or {}).get("ref"))) in released:
+                # The units of the fields stand under the same names.
+                for fields in (entry.get("units"), entry.get("unresolved_units"),
+                               *(row.get("values") for row in entry.get(rows) or ())):
+                    without_a_page |= {value for value in (fields or {}).values()
+                                       if isinstance(value, str) and not spells_a_page(value)}
+
+    def lets_go(name: str) -> bool:
+        view = context_views.parse_view_ref(name)
+        if view is not None:
+            return (view.kind in (context_views.VIEW_MAP, context_views.VIEW_TOPIC, context_views.VIEW_UNFILED)
+                    or view.kind == context_views.PROFILE_ANCHOR and lets_go(view.key))
+        return owner(name) in released or page_ids.is_page_id(name) or name in without_a_page
+
+    return lets_go
+
+
+def told_once(attempt: read_door.Attempt, root: Path, answer: read_engine_client.EngineReply, session: Any) -> None:
+    """Claim the vocabulary block of this reply for its conversation. A lost claim takes the block out: another reply
+    of this moment tells it. A reply that does not leave after all gives the claim back (``Attempt.take_back``).
+
+    The connector fits its short reply to the caller's size after the release, and may cut the block. Then the claim
+    waits for that, as Python's own does (``vocabulary_delta.held``)."""
+    from . import vocabulary_delta
+
+    if attempt.shadow or attempt.rehearsal:
+        # The worker of a shadow told its caller itself.
+        return
+    for claim in (intent for intent in answer.intents if intent["kind"] == "claim"):
+        won = functools.partial(
+            _won, attempt, claim, {"previous": claim["previous"], "vault_root": root, "session": session})
+        if claim["block"] is None:
+            won()
+            continue
+        deliver, seam = vocabulary_delta.delivery(won, claim["chars"]), vocabulary_delta.holding()
+        if seam is None:
+            deliver(answer.reply)
+        else:
+            seam.append(deliver)
+
+
+def _won(attempt: read_door.Attempt, claim: dict[str, Any], ledger: dict[str, Any]) -> bool:
+    """Whether this reply gets the claim. The attempt then knows how to give it back."""
+    from . import due_state
+
+    if not due_state.claim(claim["scope"], claim["value"], **ledger):
+        return False
+    attempt.taken.append(functools.partial(due_state.release, claim["scope"], claim["value"], **ledger))
+    return True
+
+
+def leave(attempt: read_door.Attempt, root: Path, arguments: dict[str, Any], packet: dict[str, Any]) -> None:
+    """Count this recall here, and leave the worker what it counts and logs of one of its own."""
+    from . import query_log, read_door_state, working_set_conversation
+
+    if attempt.shadow:
+        return
+    client, session = arguments.get("client"), arguments.get("session")
+    if (copy := read_door_state.COPY) is not None:
+        attempt.leave(**copy.recalled(root, str(arguments.get("turn") or ""), session))
+    took = round(attempt.elapsed_ms(), 3)
+    attempt.leave(
+        "query_log", tool=COMMAND,
+        watch=query_log.activation_watch(packet, client=client, duration_ms=took),
+        row=query_log.activation_row(
+            root, packet=packet, client=client, session=session, duration_ms=took,
+            conversation=working_set_conversation.bound(arguments.get("conversation")).counts,
+            trigger=arguments.get("trigger") or "user_turn", task_context_guard=_guard(packet)))
+
+
+def _guard(packet: dict[str, Any]) -> dict[str, Any] | None:
+    """What ``context_task.guarded`` counts for the log. The engine reads the block and its sources in one snapshot, so
+    it serves all that it found."""
+    block = packet.get("task_context")
+    if not isinstance(block, dict):
+        return None
+    found = len(block["candidates"]) + len(block["methods"]["items"])
+    return {"kept": found, "found": found, "ms": 0, "stop": None}

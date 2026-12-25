@@ -9,6 +9,7 @@ and a write whose rebuild waits for a recall, which is then answered from before
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 import time
@@ -20,12 +21,14 @@ from test_context_catalogue import _built, _page, _seed
 from test_relation_endpoints import _served
 
 from evermatter import (
+    add,
     commands,
     context_catalogue,
     context_views,
     foreground_priority,
     freshness,
     readiness,
+    schema,
     working_set_index,
     working_set_runtime,
 )
@@ -434,6 +437,39 @@ def test_a_build_that_moves_only_the_freshness_key_rebuilds_no_owner_map(served,
     assert builds == []
 
 
+@pytest.mark.parametrize("door", ["note", "source", "evidence", "episode", "library"])
+def test_the_build_after_a_save_records_the_key_of_that_save(served, monkeypatch: pytest.MonkeyPatch, door: str) -> None:
+    """Defect: the save asked for the build before the registry of live files held the save.
+
+    A build that started at once recorded the key from before the save, so the next recall found the index stale
+    again and answered without the page. The stand-in reads the key as a build that starts at once does.
+    """
+    root, call = served
+    recorded: list[str] = []
+    monkeypatch.setattr(
+        working_set_runtime, "_schedule_build",
+        lambda vault_root, **_kwargs: recorded.append(working_set_runtime._live_stamp(Path(vault_root))),
+    )
+    before = working_set_runtime._live_stamp(root)
+    text = "The harbour ferry leaves at noon."
+    if door == "library":
+        add.add(root, schema.load_source_schema(root), source_type="session", title="Ferry talk", content=text)
+    elif door == "source":
+        call("save_source", {"title": "Ferry talk", "source_kind": "session", "content": text})
+    elif door == "evidence":
+        call("save_evidence", {"scope": "harbour", "category": "timetables", "name": "ferry.md", "text": text})
+    elif door == "episode":
+        call("save_episode", {"summary": text, "subject": "harbour ferry", "decided": ["Take the noon ferry."]})
+    else:
+        call("create_note", {
+            "title": "Ferry times", "unlinked_reason": "no related page yet",
+            "content": f"# Ferry times\n\n## Observations\n\n- [finding] {text} #harbour\n"})
+
+    after = working_set_runtime._live_stamp(root)
+    assert after != before
+    assert recorded and recorded[-1] == after
+
+
 def test_a_map_refresh_that_finds_the_index_behind_is_published_after_the_index_build(
     served, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -496,3 +532,23 @@ def _built_from(root: Path) -> tuple:
     finally:
         index.close()
         catalogue.close()
+
+
+def test_each_background_build_logs_its_wait_its_run_and_its_end(
+    tmp_path: Path, builds, caplog: pytest.LogCaptureFixture,
+) -> None:
+    builds(WINDOW, tmp_path)
+    caplog.set_level(logging.INFO, logger=working_set_runtime.log.name)
+
+    def fails() -> None:
+        raise RuntimeError("the build failed")
+
+    for job in (lambda: time.sleep(0.2), fails):  # the second waits out the first one's window
+        working_set_runtime._schedule_build(tmp_path, job=job, label="probe")
+        working_set_runtime.join_builds(tmp_path)
+
+    lines = [record for record in caplog.records if record.msg.startswith("background build of the")]
+    assert [(line.args[0], line.args[3]) for line in lines] == [("probe", "done"), ("probe", "failed")]
+    assert lines[0].args[2] >= 0.2 > lines[0].args[1]
+    assert lines[1].args[1] >= 0.8 * WINDOW
+    assert str(tmp_path) not in "".join(line.getMessage() for line in lines)

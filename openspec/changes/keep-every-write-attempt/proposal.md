@@ -17,7 +17,7 @@ The operator's requirements (2026-11-30) are:
 - Keep the arguments of every refused knowledge save, after authorization, as a `kept` row in the existing intake. The refusal names the row's reference and the one call that redeems it. A typed tool's wire and translate refusals are kept too. Authority refusals, delegated sessions and Records refusals that write a held candidate keep nothing.
 - Let one writer, the write-intake seam, record every synchronous exit. Absorbed busy retries, saves that the drainer owns and intake replays write no extra row.
 - Behind one switch, `EXOMEM_SYNCHRONOUS_SAVE_ANSWER`, answer every interactive covered save in the serving process with its own outcome within an answer budget W of 1000 ms from entry, with no queued row. The switch ships off (see the open question). The save absorbs a busy store inline: one deadline bounds the contention wait, the capture line and the store's take of its request. The outcome is applied (the save's own reply), refused with its reason, or busy. A busy answer is a refusal and never an acceptance: it keeps the input and carries a retry hint (`COLLECTION_STORE_BUSY`, `retry_after_ms`, in the existing refusal envelope).
-- Release the retry binding on a busy answer: the seam deletes the save's idempotency claim, so an identical resend runs. Let that resend, when it commits, settle the kept row as applied.
+- Release the retry binding on a busy answer: the seam deletes the save's idempotency claim, so an identical resend runs. Let that resend, when it commits, settle the kept row as applied, unless the vault lacks part of its input.
 - Answer busy at once when waiting cannot help: the login's share of parked-writer slots (2 by default) or the process cap is full, or the boundary has been held longer than W. If the store has not taken the request by W, the store drops it and the call answers busy. Wait for a request that the store took up to a ceiling of 3000 ms from entry. No interactive save applies after its call answered refused or busy.
 - With the switch on, cap the inline absorb at W on stdio and the CLI too. Off, they keep today's absorb.
 - Leave explicit heavy work (fetched multi-file Source batches and file uploads) on its progress receipts, and leave early receipts mode on its queued receipt.
@@ -43,6 +43,7 @@ The operator's requirements (2026-11-30) are:
 - `records` owns exact scalar coercion and the JSON-text reading of a Records edit reference.
 - `planning` owns the JSON-text reading of a plan item edit reference.
 - `command-surface` owns the typed refusal that names every failing field.
+- `client-artifact-preservation` owns what a hand-over of a file that was stored already reports as not recorded.
 
 ## Impact
 
@@ -54,7 +55,7 @@ The change reuses the intake database, its drainer, the `unsettled_writes` block
 - a sweep timer;
 - one operation on `manage_memory`, one decision on `decide_review_item` and the `save_notice` reply field.
 
-It changes the reply of every refused covered save and, with the switch on, of every contended interactive save. A contended save then answers within W, or within the ceiling when the store took its request, except a vault's first refused save, which also creates the intake store, and never answers that it is queued. The latency contract keeps contended requests out of the `ordinary-write-warm` population (p95 under 1000 ms), allows durable writes p95 under 4000 ms (`durable-write-reference`) and bounds the wait after the canonical commit at 2000 ms (`post-canonical-bound`). So those bars still allow a contended save to take seconds. This budget is tighter for covered saves, and the measurement gate is its proof. The gate reports the time to answer, the busy share, the late applies and one client's effect on another, against a held-store profile recorded privately.
+It changes the reply of every refused covered save and, with the switch on, of every contended interactive save. A contended save then answers within W, or within the ceiling when the store took its request, except a vault's first refused save, which also creates the intake store, and a refusal whose input waits up to 5 s for a held intake, and never answers that it is queued. The latency contract keeps contended requests out of the `ordinary-write-warm` population (p95 under 1000 ms), allows durable writes p95 under 4000 ms (`durable-write-reference`) and bounds the wait after the canonical commit at 2000 ms (`post-canonical-bound`). So those bars still allow a contended save to take seconds. This budget is tighter for covered saves, and the measurement gate is its proof. The gate reports the time to answer, the busy share, the late applies and one client's effect on another, against a held-store profile recorded privately.
 
 Two pieces come from the pending-batch outcome work, specified in the `unify-durable-write-receipts` delta. The first is the result key `unapplied`, which ends a partly applied save as failed. The second is the retryable code `COLLECTION_STORE_BASIS_MOVED`. This change uses both and does not specify them again.
 

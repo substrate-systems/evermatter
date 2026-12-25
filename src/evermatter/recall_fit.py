@@ -58,6 +58,10 @@ _STATUS = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the act
     "capture_scopes", "pending_write_refs", "unsettled_writes", "served_context_id", "continuity", "notice",
     "later_turns",
 })
+#: What the fit words anew in a reply that it cut, beside the blocks that `omitted` names.
+_REWORDED = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the activation reply.
+    "user_summary", "limits", "next_action", "continuity", "update_notice",
+})
 #: The lists that a block shortens from the end before it goes: the projection's own, and the rows' whole entries.
 _LISTS: Mapping[str, tuple[str, ...]] = {
     **{name: lists for name, lists in recall_summary._BLOCK_ITEM_LISTS.items() if name != "skills"},  # noqa: SLF001
@@ -79,7 +83,8 @@ _LIMIT_ROWS = "Records rows were left out, and search_memory finds no rows: chec
 #: What a recall that was incomplete says of its rows: where `_LIMIT_ROWS` says more, these go.
 _INCOMPLETE_ROWS = tuple(
     sentence.partition("<names>")[0]
-    for sentence in (recall_summary._LIMIT_INCOMPLETE_RECORDS, recall_summary._LIMIT_INCOMPLETE_BEYOND_RECORDS)  # noqa: SLF001
+    for sentence in (recall_summary._LIMIT_INCOMPLETE_RECORDS, recall_summary._LIMIT_INCOMPLETE_RECORDS_WORDS,  # noqa: SLF001
+                     recall_summary._LIMIT_INCOMPLETE_BEYOND_RECORDS)  # noqa: SLF001
 )
 #: What every form of the status says when a rule that the packet held was cut, or when the block's own text no longer says
 #: that rules may exist beyond it. A cut block that was checked and is empty has the same name in `omitted`.
@@ -124,6 +129,21 @@ class Fitted(NamedTuple):
     cut: tuple[str, ...] = ()
 
 
+def uncut(one: Mapping[str, Any], other: Mapping[str, Any], also: tuple[str, ...] = ()) -> list[dict[str, Any]] | None:
+    """Two replies to one turn without what their fits may have made different: the blocks that either names in `omitted`,
+    the text that a rules block explains itself with, and the fields that a fit words anew. None when neither was cut.
+    `also` names the blocks that had less room in one of the packets, which its summary and its limits tell too."""
+    def about(reply: Mapping[str, Any]) -> Any:
+        return block.get("about") if isinstance(block := reply.get(_RULES), Mapping) else None
+
+    cut = {*also, *(name for reply in (one, other) for name in reply.get(OMITTED) or ())}
+    if not cut and about(one) == about(other):
+        return None
+    return [{key: {name: item for name, item in value.items() if name != "about"} if key == _RULES and isinstance(value, Mapping)
+             else value for key, value in reply.items() if key not in cut and key not in _REWORDED and key != OMITTED}
+            for reply in (one, other)]
+
+
 def text_chars(reply: Any) -> int:
     """Characters of the JSON text that the connector sends for `reply`: keys and escapes included.
 
@@ -159,6 +179,13 @@ def fit(
     reply = recall_summary.project(packet) | dict(appended)
     if text_chars(reply) <= limit:
         return Fitted(packet, reply)
+    if (bare := recall_summary.without_lists(packet)) is not packet:
+        # The names of lists are the first to go, before a limit, a row or a lead. They return where the room is left.
+        fitted = fit(bare, appended, limit, turn=turn, own_chars=own_chars, grows=grows, policy_in_full=policy_in_full)
+        for sentence in (recall_summary._LIMIT_WORDS_UNSHOWN, recall_summary._SUMMARY_WORDS_UNSHOWN) if fitted else ():  # noqa: SLF001
+            named = recall_summary.reworded(fitted.reply, sentence, bare, packet)
+            fitted = fitted._replace(reply=named) if text_chars(named) <= limit else fitted
+        return fitted
     work = _Cutting(packet, reply, dict(appended), limit, turn=turn, own_chars=own_chars, grows=grows,
                     policy_in_full=policy_in_full)
     best: Fitted | None = None

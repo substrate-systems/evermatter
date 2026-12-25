@@ -1312,28 +1312,56 @@ def ensure_index(
         registry_changed = (
             index.project_registry_hash() != project_keys.load_project_registry(root).content_hash
         )
+        # The slot's own jobs follow a build, and a plan that it could not read whole stays behind. If they asked for the
+        # next build, or waited for it, the slot would build without end and no map would be made. A recall asks.
+        plans = frozenset() if _in_slot(root) else _plans_behind(index)
         moved = (
             registry_changed
             or (freshness_stamp and index.freshness_stamp() != freshness_stamp)
             or _store_readable_again(root, index)
+            # A build that could not read the store's collections is asked for again only once it can.
+            or (plans and not index.store_unread())
         )
+        # Plans that could not be compared are told as behind: nothing says that they stand as the index has them.
+        plans_lag = plans is None or (
+            bool(plans) and (visible is None or not view_lag.plans_only_withheld(root, index, plans, visible)))
     if moved:
         built_at = index.freshness_stamp()
         # A managed refresh never lands inside the request, so its reader's lag is decided before it is scheduled:
         # a reader that answers warming on the lag has nothing to serve until that build lands.
         lags = None
         if visible is not None and _managed():
-            lags = _view_lags(root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
+            lags = plans_lag or _view_lags(
+                root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
         with call_spans.span("working_set.readiness.refresh"):
             refreshed = refresh_index(index, freshness_stamp=freshness_stamp, cold=abstains_on_lag and bool(lags))
         if not refreshed and visible is not None:
             if lags is None:
-                lags = _view_lags(root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
+                lags = plans_lag or _view_lags(
+                    root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
             return READY, index, lags
-        return READY, index, not refreshed
+        return READY, index, not refreshed or plans is None
     if _managed():
         _schedule_reembed(root, index, freshness_stamp=freshness_stamp)
-    return READY, index, False
+    return READY, index, plans_lag
+
+
+def _in_slot(root: Path) -> bool:
+    """Whether this thread is the one that runs the vault's background builds."""
+    with _CACHE_LOCK:
+        return _BUILDS.get(root.absolute()) is threading.current_thread()
+
+
+def _plans_behind(index: working_set_index.WorkingSetIndex) -> frozenset[str] | None:
+    """The Planning collections whose items the catalogue has not followed yet (`WorkingSetIndex.plans_behind`).
+
+    None when they could not be compared. That is no lag that a pass repairs, so it asks for none.
+    """
+    try:
+        return index.plans_behind()
+    except Exception:  # noqa: BLE001 - the reply then says that it may be behind, and names no item it cannot compare
+        log.warning("the Planning collections could not be compared with the activation index", exc_info=True)
+        return None
 
 
 def _store_readable_again(root: Path, index: working_set_index.WorkingSetIndex) -> bool:
@@ -2062,11 +2090,13 @@ def rare_turn_terms(
     status_basis: lifecycle_statuses.Basis | None = None,
     query_context=None,
     held: set[str] | None = None,
+    cap: Callable[[int], int] = working_set.rare_document_cap,
 ) -> tuple[tuple[str, ...], int, str]:
     """Distinctive stems and corpus size over this request's admitted pages.
 
     A stem no admitted page holds is distinctive too (frequency 0), so a word the vault has never seen is
-    counted. `held`, when given, receives the distinctive stems that at least one admitted page does hold.
+    counted. `held`, when given, receives the distinctive stems that at least one admitted page does hold. `cap` gives
+    the most pages that may hold a distinctive stem, from the number of admitted pages.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     from . import lexstore
@@ -2077,9 +2107,7 @@ def rare_turn_terms(
         stems,
         visible=query_context.visible,
         status_basis=status_basis,
-        path_limit=lambda pages: (
-            working_set.rare_document_cap(pages) + working_set.RETRIEVAL_CARRY_FETCH
-        ),
+        path_limit=lambda pages: cap(pages) + working_set.RETRIEVAL_CARRY_FETCH,
         freshness=freshness,
         recall_checkpoint=recall_checkpoint,
         query_context=query_context,
@@ -2087,15 +2115,15 @@ def rare_turn_terms(
     if not result.readiness.complete:
         return (), 0, result.readiness.status
     frequencies, corpus_pages, paths, _admitted = result.value
-    cap = working_set.rare_document_cap(corpus_pages)
+    most = cap(corpus_pages)
     frequencies = working_set.discount_superseded_pages(
         vault_root,
         frequencies,
         lambda near, limit: {stem: paths[stem][:limit] for stem in near},
-        cap=cap,
+        cap=most,
         status_basis=status_basis,
     )
-    rare = tuple(stem for stem in stems if int(frequencies.get(stem, 0)) <= cap)
+    rare = tuple(stem for stem in stems if int(frequencies.get(stem, 0)) <= most)
     if held is not None:
         held.update(stem for stem in rare if int(frequencies.get(stem, 0)) > 0)
     return rare, int(corpus_pages), "available"
@@ -3240,6 +3268,7 @@ def _run_slot(root: Path) -> None:
                         _BUILD_RECORD.waiting(root, job=label)
                         shown = label
                     _SLOT_WAKE.wait(remaining)  # a trigger or `stop_builds` wakes it sooner
+            outcome = "failed"
             try:
                 # A bulk pass: its walks yield to a request in flight, never under a lock one waits on.
                 with foreground_priority.bulk(stop=stop):
@@ -3256,15 +3285,23 @@ def _run_slot(root: Path) -> None:
                     else:
                         entry.job()
                 _BUILD_RECORD.succeeded(root, job=label)
+                outcome = "done"
                 if entry.job is None:
                     _follow_index_build(root)
             except foreground_priority.BulkCancelled:
                 _BUILD_RECORD.ended(root)
+                outcome = "cancelled"
             except Exception as error:  # noqa: BLE001 - the optional stage stays soft-failing
                 _BUILD_RECORD.failed(root, error, job=label)
                 log.warning("%s background build failed", label, exc_info=True)
+            ended = time.monotonic()
             with _CACHE_LOCK:
-                _JOB_ENDS.setdefault(root, {})[label] = time.monotonic()
+                _JOB_ENDS.setdefault(root, {})[label] = ended
+            # What a save waits for before a recall reads it from this job. The gap bounds the number of lines.
+            log.info(
+                "background build of the %s: waited %.2f s, ran %.2f s, %s",
+                label, taken - entry.since, ended - taken, outcome,
+            )
     except BaseException:
         # While this thread is registered no trigger starts another, so the slot is still its own to free.
         with _CACHE_LOCK:

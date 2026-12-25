@@ -16,8 +16,8 @@ Checks (all read-only; no writes ever):
   default attention set
 - `source_identity_conflict`: captured PDF Source whose `identity_check` found only DOIs other than the
   one its `url` names, and that no correction has replaced; the fix is the metadata-only correction call
-- `source_correction_unanswered`: a correction receipt that cannot be read, or whose replacement page is gone,
-  so that neither the corrected Source nor a replacement answers; the finding names the receipt
+- `source_correction_unanswered`: a correction receipt that leads from a kept Source to no page, because it cannot
+  be read or the replacement page is gone; the finding names the receipt
 - `uncompiled_episode` (optional): conversation recap whose live revision has a
   Decided line that no recap cited by a live page holds (citation only; items
   unassessed)
@@ -1184,7 +1184,7 @@ def _check_original_fixity(vault_root: Path) -> tuple[list[AuditFinding], str | 
 
 @call_spans.timed("audit.source_correction_unanswered")
 def _check_unanswered_corrections(vault_root: Path) -> list[AuditFinding]:
-    """A corrected Source for which nothing speaks: the receipt is damaged, or the page that replaced it is gone.
+    """A corrected Source that leads to no page: the receipt is damaged, or the page that replaced it is gone.
 
     The finding names the receipt and the Source's ref, never its path, which can hold the very words that the
     correction took out of every reply.
@@ -1194,11 +1194,19 @@ def _check_unanswered_corrections(vault_root: Path) -> list[AuditFinding]:
             category=SOURCE_CORRECTION_UNANSWERED,
             severity="warn",
             path=path,
-            detail=f"{problem}, so neither the corrected Source nor its replacement answers",
-            proposed_fix="Restore the named file or the replacement page from the trash or a backup.",
+            detail=(
+                "the replacement is gone, so neither the corrected Source nor its replacement answers"
+                if readable else
+                "the receipt cannot be read, so nothing leads from the corrected Source to its replacement, which "
+                "still answers by itself"
+            ),
+            proposed_fix=(
+                "Restore the replacement page from the trash or a backup." if readable else
+                "Restore the named file from a backup."
+            ),
             meta={"source_ref": reference},
         )
-        for path, reference, problem in source_corrections.unanswered_receipts(vault_root)
+        for path, reference, readable in source_corrections.unanswered_receipts(vault_root)
     ]
 
 

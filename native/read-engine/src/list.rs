@@ -13,7 +13,7 @@ use crate::links;
 use crate::protocol::{Reason, Record};
 use crate::read;
 use crate::records::{State, PENDING_CREATE};
-use crate::store::{Window, STORE_FILE};
+use crate::store::{Control, Window, STORE_FILE};
 use crate::yaml::{self, Mode, Y};
 
 /// The parts of the list that the store does not hold (`read_engine_client.records_frame_state`).
@@ -30,6 +30,13 @@ pub(crate) struct Files {
 /// `structured_collections._MAX_DISCOVERY_CANDIDATES`. Python refuses to list more.
 const MAX_COLLECTIONS: usize = 512;
 
+/// How many rows a collection holds. Those of a derived collection are in a file of their own, and the log of its
+/// imports says how many there are (`governance._summary_policy_release`).
+const COMMITTED: &str = "SELECT CASE WHEN c.derived THEN (SELECT COALESCE(MAX(row_count_after),0) FROM import_members \
+     WHERE collection_id=c.collection_id AND seq=(SELECT MAX(seq) FROM import_members WHERE collection_id=c.collection_id)) \
+     ELSE (SELECT COUNT(*) FROM items WHERE collection_id=c.collection_id) END FROM collections c WHERE c.collection_id=?";
+const HELD: &str = "SELECT COUNT(*) FROM held_candidates WHERE collection_id=?";
+
 struct Row {
     id: String,
     path: String,
@@ -40,7 +47,7 @@ struct Row {
     manifest: Y,
 }
 
-fn rows(conn: &Connection) -> rusqlite::Result<Vec<Option<Row>>> {
+fn rows(conn: &Connection, control: &Control) -> rusqlite::Result<Vec<Option<Row>>> {
     // `automatic_collection.AUTOMATIC_COLLECTION_IDS`
     let mut statement = conn.prepare(
         "SELECT c.collection_id,c.manifest_path,c.generation,json_extract(m.schema_json,'$.natural_key'),\
@@ -51,7 +58,7 @@ fn rows(conn: &Connection) -> rusqlite::Result<Vec<Option<Row>>> {
     )?;
     let rows = statement.query_map([], |row| {
         let manifest = read::split_frontmatter(row.get_ref(4)?.as_str()?)
-            .and_then(|(header, _)| yaml::parse(header, Mode::Frontmatter).ok());
+            .and_then(|(header, _)| yaml::parse_while(header, Mode::Frontmatter, &|| !control.late()).ok());
         let natural_key = J::from_canonical(row.get_ref(3)?.as_str()?);
         Ok(manifest.zip(natural_key).map(|(manifest, natural_key)| {
             let text = |at| row.get::<_, String>(at);
@@ -82,11 +89,11 @@ pub(crate) fn serve(state: &State, window: &mut Window) -> Result<(J, Vec<Record
         return Err(Reason::StoreClosed);
     }
     let tombstones = state.tombstones.as_deref().ok_or(Reason::Governance)?;
-    let rows: Vec<Row> = rows(conn)
+    let rows: Vec<Row> = rows(conn, &control)
         .map_err(failed)?
         .into_iter()
         .collect::<Option<_>>()
-        .ok_or(Reason::CollectionShape)?;
+        .ok_or_else(|| control.refusal(Reason::CollectionShape))?;
     if rows.len() > MAX_COLLECTIONS {
         return Err(Reason::ArgsUnported);
     }
@@ -94,11 +101,7 @@ pub(crate) fn serve(state: &State, window: &mut Window) -> Result<(J, Vec<Record
         return Err(Reason::StoreClosed);
     }
 
-    let count = |table: &str, id: &str| {
-        conn.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE collection_id=?"), [id], |row| row.get(0))
-            .map(J::Int)
-            .map_err(failed)
-    };
+    let count = |sql: &str, id: &str| conn.query_row(sql, [id], |row| row.get(0)).map(J::Int).map_err(failed);
     let mut records = Vec::new();
     let mut listed = Vec::new();
     for row in rows {
@@ -116,7 +119,7 @@ pub(crate) fn serve(state: &State, window: &mut Window) -> Result<(J, Vec<Record
         if !links::untouched(tombstones, &row.id, &[folder, &row.source]) {
             return Err(Reason::Governance);
         }
-        let (committed, held) = (count("items", &row.id)?, count("held_candidates", &row.id)?);
+        let (committed, held) = (count(COMMITTED, &row.id)?, count(HELD, &row.id)?);
         // A held row can have a path of its own, which the check above did not see.
         if !tombstones.is_empty() && held != J::Int(0) {
             return Err(Reason::Governance);
@@ -127,6 +130,7 @@ pub(crate) fn serve(state: &State, window: &mut Window) -> Result<(J, Vec<Record
             unit: row.id.clone(),
             revision: row.revision,
             fragment: String::new(),
+            whole: false,
         });
         listed.push(J::obj([
             ("collection_id", J::str(row.id.as_str())),
@@ -152,4 +156,29 @@ pub(crate) fn serve(state: &State, window: &mut Window) -> Result<(J, Vec<Record
     };
     reply.extend(members);
     Ok((J::Obj(reply), records))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// Catches a list that reads every manifest to its end after the deadline.
+    #[test]
+    fn the_manifests_are_read_only_while_there_is_time() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE collections(collection_id,manifest_path,generation,manifest_version,source_path,created_txn,type_name);\
+             CREATE TABLE collection_manifests(collection_id,manifest_version,schema_json,manifest_text);\
+             CREATE TABLE txns(txn_id,receipt_json);\
+             INSERT INTO collections VALUES('tides','Tides/manifest.md',1,1,'Tides','t1','records');\
+             INSERT INTO collection_manifests VALUES('tides',1,'{\"natural_key\":[\"day\"]}','---\ntitle: Tides\n---\n');\
+             INSERT INTO txns VALUES('t1','{}');",
+        )
+        .unwrap();
+        let read = |deadline| rows(&conn, &Control::until(deadline)).unwrap().iter().flatten().count();
+        assert_eq!(read(Instant::now()), 0);
+        assert_eq!(read(Instant::now() + Duration::from_secs(60)), 1);
+    }
 }

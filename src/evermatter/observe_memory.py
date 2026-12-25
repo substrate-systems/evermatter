@@ -2862,7 +2862,7 @@ def _liftable_frontmatter_targets(
         # rich form is the honest answer, where the commit's closure refusal would say to drop it.
         source = source_closure.resolve_reference(
             vault_root, target, resolver=resolver, visible=visible
-        )
+        ) or source_closure.governed_page(vault_root, target, resolver=resolver, visible=visible)
         if source is None:
             return None
         lifted.append((sources_field, target))

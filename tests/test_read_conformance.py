@@ -27,7 +27,7 @@ from read_conformance import (
     serve,
     volatile,
 )
-from read_conformance.child import _carried_out, _continued
+from read_conformance.child import _carried_out, _continued, _from_its_own_start
 
 from evermatter import read_door_serve, state_paths
 from evermatter.read_engine_client import PROTOCOL_VERSION, EngineReply
@@ -97,7 +97,7 @@ def test_a_case_sends_its_request_metadata_to_python_and_its_read_view_to_the_en
             return serve.Outcome(False, {"user_summary": "Read the page."})
 
     class Engine:
-        def ask(self, op: str, leaf: dict[str, Any], *, view: str | None = None) -> Any:
+        async def ask(self, op: str, leaf: dict[str, Any], call: Any, *, view: str | None = None) -> Any:
             asked.append((op, view))
             return SimpleNamespace(wire=lambda: {"status": "fallback", "records": [], "intents": []})
 
@@ -142,6 +142,22 @@ def test_a_journal_stamp_and_a_governance_chain_hash_are_noise_but_a_chain_posit
     }
 
 
+def test_the_second_receipt_of_a_case_is_placed_as_if_it_were_the_first() -> None:
+    """Catches a scoreboard on which no recall can match, and one that hides an event at a wrong place of the chain."""
+    def wrote(place: int) -> dict[str, list]:
+        return {
+            "governance:events/0123abcd/2026-12.jsonl": [{"seq": place, "outcomes": [{"level": 4}]}],
+            "state:.governance.sqlite": [{"table": "chain", "delete": {"observed_seq": place - 1}},
+                                         {"table": "chain", "insert": {"observed_seq": place}}],
+            HEAT: [{"table": "heat_events", "insert": {"seq": place}}],
+        }
+
+    first, second = wrote(7), wrote(8)
+    assert _from_its_own_start(second, first) == {**first, HEAT: second[HEAT]}
+    assert _from_its_own_start(wrote(9), first) != {**first, HEAT: wrote(9)[HEAT]}
+    assert _from_its_own_start(second, {}) == second
+
+
 @pytest.mark.parametrize(
     ("changes", "outcome", "classes"),
     [
@@ -171,6 +187,16 @@ def test_a_page_in_the_engines_records_that_python_does_not_carry_is_a_governanc
     scored = score.score(_result(answer))
     assert scored.outcome == "diff:governance"
     assert "Dockside mooring checklist" in scored.examples["governance"]
+
+
+def test_a_record_may_name_a_page_that_the_connector_cut_out_of_the_reply() -> None:
+    """Catches a right recall that counts as a leak, since its records name the packet as it was before the cut."""
+    path = "Patterns/Dockside mooring checklist.md"
+    row = _result(_engine_reply(_doctored(), records=[{"path": path, "unit": None}]))
+    row["python"]["released"] = {**row["python"]["reply"], "related": [{"path": path}]}
+    assert score.score(row).outcome == "matched"
+    row["engine"]["records"] = [{"path": "Patterns/Harbor watch rota.md", "unit": None}]
+    assert score.score(row).outcome == "diff:governance"
 
 
 def test_a_record_may_name_the_page_that_a_reply_names_by_its_reference_and_no_other_page() -> None:
@@ -270,6 +296,9 @@ def _board(matched: dict[str, list[str]], governance: tuple[str, ...] = (), **ot
         pytest.param(["a"], {"b": "uncompared:engine_busy"}, ["b must match and is uncompared (engine_busy)"], id="a refusal of a case that matched"),
         pytest.param(["a", "b"], {"c": "uncompared:engine_args_unported"},
                      ["c was not compared (engine_args_unported), and the baseline does not name it"], id="a refusal that nobody named"),
+        pytest.param(["a", "b"], {"other": "uncompared:engine_crash"},
+                     ["other was not compared (engine_crash), and the baseline names it with engine_deadline"],
+                     id="a named case that is refused for another reason"),
         pytest.param(["a", "b"], {"c": "diff:governance"}, ["c differs: governance"], id="a governance diff"),
         pytest.param(["a", "b"], {"c": "diff:$.reply.title:value"}, ["c differs: $.reply.title:value"], id="any other diff"),
         pytest.param(["a", "b"], {"other": "diff:$.reply.title:value"}, ["other differs: $.reply.title:value"],
@@ -491,7 +520,8 @@ def test_a_run_serves_cases_through_the_door_and_the_ratchet_fails_an_engine_tha
     refuses.write_text(_REFUSES_ALL.format(python=sys.executable, version=PROTOCOL_VERSION))
     refuses.chmod(0o700)
     wanted = {"read-title": "uncompared:engine_bad_frame", "records-all-rows": "uncompared:engine_bad_frame",
-              "file-mode-read": "uncompared:engine_no_store", "search-query": "not_served:search"}
+              "file-mode-read": "uncompared:engine_no_store", "search-query": "uncompared:engine_bad_frame",
+              "recall-turn": "uncompared:engine_bad_frame"}
     chosen = [case for case in cases.load(cli.PUBLIC_CASES) if case.id in wanted]
     case_file = tmp_path / "cases.jsonl"
     case_file.write_text("".join(json.dumps(case.row()) + "\n" for case in chosen))
@@ -506,7 +536,9 @@ def test_a_run_serves_cases_through_the_door_and_the_ratchet_fails_an_engine_tha
     assert code == 1 and not unwritten.exists()
     failures = capsys.readouterr().err.splitlines()
     assert failures == ["ratchet: the engine answered no read case: engine_bad_frame, engine_no_store",
-                        "ratchet: the engine answered no records case: engine_bad_frame"]
+                        "ratchet: the engine answered no records case: engine_bad_frame",
+                        "ratchet: the engine answered no recall case: engine_bad_frame",
+                        "ratchet: the engine answered no search case: engine_bad_frame"]
     board = json.loads((out / "scoreboard.json").read_text())
     assert {row["id"]: row["outcome"] for row in board["cases"]} == wanted
     raw = {row["id"]: row for row in map(json.loads, (out / "raw" / "open.jsonl").read_text().splitlines())}

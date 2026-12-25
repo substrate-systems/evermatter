@@ -34,6 +34,7 @@ def _constructor_map():
     store's constructor pins the scratch location too.
     """
     from evermatter import (
+        access,
         brief_watermarks,
         claims,
         deferred_index,
@@ -50,6 +51,7 @@ def _constructor_map():
         memory_refs,
         ownership_rotation,
         read_door_shadow,
+        record_word_index,
         release_notes,
         review_state,
         served_context,
@@ -112,8 +114,10 @@ def _constructor_map():
         "due-state": (due_state.state_path,),
         "ownership-review": (ownership_rotation.asked_path, ownership_rotation.rotation_path),
         "app-update-notices": (release_notes.state_path,),
+        "access-rules": (lambda root: state_paths.vault_state_dir(root) / access.KEPT_RULES_FILENAME,),
         "review-state": (review_state.state_path,),
         "brief-watermarks": (brief_watermarks.sidecar_path,),
+        "record-words": (record_word_index.sidecar_path,),
         "served-context": (served_context.sidecar_path,),
         "read-door-shadow": (lambda root: state_paths.vault_state_dir(root) / read_door_shadow.SIDECAR_NAME,),
         "source-import-intents": (source_import._pending_path,),
@@ -153,6 +157,7 @@ _FOLLOWS_ITS_TARGET = {
 # be able to agree green.  Legacy families with no current constructor remain
 # here because their names stay reserved and their bytes still migrate.
 _SOURCE_DESCRIBED_EXTERNAL_FAMILIES = {
+    "access-rules",
     "app-update-notices",
     "authorization-projections",
     "claims-store",
@@ -190,6 +195,7 @@ _SOURCE_DESCRIBED_EXTERNAL_FAMILIES = {
     "source-import-intents",
     "voice-profile-store",
     "brief-watermarks",
+    "record-words",
     "write-intake-store",
 }
 
@@ -384,6 +390,7 @@ def test_the_vault_backup_stages_exactly_the_families_declared_not_rebuildable()
         "voice-profile-store",
         "review-state",
         "ownership-review",
+        "access-rules",
         "collection-store",
         "collection-archive",
         "procedure-approval-key",

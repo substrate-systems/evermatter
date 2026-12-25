@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import itertools
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -18,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_collection_store_importer import ndjson, write_source
@@ -35,7 +37,7 @@ from test_collection_store_service import (
 )
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
 
-from evermatter import call_spans, commands, writer_lease
+from evermatter import call_spans, commands, due_state_queue, writer_lease
 from evermatter.cli_ops import OpError
 from evermatter.governance.principal import local_owner_principal, request_scope
 
@@ -631,6 +633,40 @@ def test_the_read_door_leaves_no_receipt_that_the_workers_own_filter_would_not(s
 
     assert paths and recorded(reply, paths) == 0
     assert recorded(reply, []) == recorded({**reply, "quoted": {"path": paths[0]}}, paths) == 1
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["open", "closed-by-the-owner"])
+def test_the_read_door_decides_a_collection_that_a_recall_names_as_the_worker_does(service, monkeypatch, closed):
+    """Catches a door that keeps back every recall that names a collection, because no store server runs in its process,
+    and one that shows a collection that the owner closed."""
+    from test_collection_store_writer import manifest_path
+
+    from evermatter import read_door_recall, read_door_serve
+    from evermatter.governance import egress
+
+    root = service.root
+    if closed:
+        folder = manifest_path().removeprefix("Knowledge Base/").rpartition("/")[0]
+        rules = root / "Knowledge Base/_Governance"
+        for kind, text in (("scopes", f'id: 01ARZ3NDEKTSV4RRFFQ69G5FAW\nname: Closed\npaths: ["{folder}/**"]\n'),
+                           ("rules", 'id: 01ARZ3NDEKTSV4RRFFQ69G5FB1\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAW"]\n'
+                                     "audience: owner\nceiling: 0\n")):
+            (rules / kind).mkdir(parents=True, exist_ok=True)
+            (rules / kind / "closed.yaml").write_text(f"governance_version: 1\n{text}", encoding="utf-8")
+    packet = {"map": {"items": [{"title": "Work", "path": manifest_path()}]}}
+    answer = SimpleNamespace(records=[{"path": manifest_path()}])
+
+    def decided():
+        with request_scope(OWNER):
+            # The filter also gives each recall a number of its own.
+            shown = egress.postfilter("activate_context", packet, root)["map"]
+            return read_door_recall.withheld(root, answer), shown
+
+    worker = decided()
+    assert worker == (([manifest_path()], {"items": []}) if closed else ([], packet["map"]))
+    monkeypatch.setattr(runtime, "_server", lambda _root: None)
+    with read_door_serve._owned_pages(root):
+        assert decided() == worker
 
 
 @pytest.mark.parametrize("over", [
@@ -3783,7 +3819,7 @@ def test_a_fresh_snapshot_that_cannot_be_served_names_its_cause(service, monkeyp
 @pytest.mark.parametrize("route", ["a Records query", "another read"])
 def test_the_stores_wal_record_can_name_a_read_beside_the_store_thread(service, monkeypatch, route):
     """Defect: a long read beside the store thread kept the WAL from being copied back, while the store's own record
-    of the oldest snapshot named a younger one."""
+    of the oldest snapshot named a younger one, or named every such read alike."""
     from evermatter.collection_store import connection
 
     root, holders, eligible = service.root, [], connection.records_snapshot_eligible
@@ -3795,10 +3831,15 @@ def test_the_stores_wal_record_can_name_a_read_beside_the_store_thread(service, 
     monkeypatch.setattr(connection, "records_snapshot_eligible", look)
     if route == "a Records query":
         assert call(root, "record_memory", **QUERY)["rows"]
+        site = r"[a-z_.]+:[a-z_]+:\d+"
     else:
-        runtime.read_served(root, look, queue=True)
+        # A background pass, which no MCP call binds.
+        monkeypatch.setattr(due_state_queue, "_served_points", lambda _root: look())
+        due_state_queue._Projection(root)._build_served(dict)
+        site = r"due_state_queue:_build_served:\d+"
 
-    assert runtime.READ_BESIDE_HOLDER in holders
+    named = [holder for holder in holders if holder.startswith(runtime.READ_BESIDE_HOLDER)]
+    assert named and all(re.fullmatch(f"{runtime.READ_BESIDE_HOLDER}@{site}", holder) for holder in named), holders
     _until(lambda: connection.oldest_pin(connection.store_path(root)) is None)
 
 

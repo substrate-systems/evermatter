@@ -391,6 +391,21 @@ class CollectionWriter:
             self._publication = None
             if batch is not None:
                 batch.close()
+                if batch.committed and batch.plans_moved:
+                    self._follow_plans()
+
+    def _follow_plans(self):
+        """Have the request that made a Planning commit ask for the pass that brings recall's index to it.
+
+        The request asks once its answer is durable, on this thread, as the derivation of a saved page does: that
+        only enters the pass in the background slot. A commit without such a request, as from an import, asks for
+        nothing, and the next recall finds it (`plans_behind`) and asks.
+        No other collection's commits do this: they come in bursts, and recall has no anchor for a record.
+        """
+        from .. import working_set_runtime, writer_lease
+
+        writer_lease.defer_housekeeping_until_terminal_persisted(
+            lambda: working_set_runtime.schedule_after_write(self.root))
 
     def _preflight_views(self, paths):
         for path in paths:
@@ -1225,6 +1240,8 @@ class CollectionWriter:
         A ``requested`` view move is filename maintenance its caller asked for, so the caller is its actor.
         """
         self._publication.business_started = True
+        if manifest.semantic_profile == "planning":
+            self._publication.plans_moved = True
         seq, previous = chain.recorded_head(self.connection)
         txn_id = self.connection.execute(schema.NEXT_TXN_ID_SQL).fetchone()[0]
         generation = 0 if row is None else row["generation"]
@@ -3428,10 +3445,11 @@ class CollectionWriter:
         # Reuse placement within this synchronous batch; each carrier still reads live state.
         with state_paths.resolution_scope():
             for key, values, _, path, before, _ in plans:
+                source = row_source(manifest, {"view_path": path})
                 advisory = records._due_state_carrier(
-                    self.root, manifest, path=path or manifest.path, key=key, values=values,
+                    self.root, manifest, path=source, key=key, values=values,
                     previous=None if before is None or _revived(before) else json.loads(before["values_json"]))
-                recurring.add(path=path or manifest.path, key=key, values=values)
+                recurring.add(path=source, key=key, values=values)
         result = {"due_state": advisory, **result} if advisory else result
         result = recurring.carry(result)
         result = self._reference_check(result, manifest, [values for _, values, *_ in plans])
@@ -3873,7 +3891,10 @@ class CollectionWriter:
             self._precommit(manifest)
             self._insert_txn(txn, result)
         writer_lease.mark_active_mutation_committed()
-        return result
+        advisory = records._due_state_carrier(
+            self.root, manifest, path=row_source(manifest, before), key=key, values=None,
+            previous=json.loads(before["values_json"]))
+        return {"due_state": advisory, **result} if advisory else result
 
     def rebaseline_collection(self, collection, *, expected_manifest_hash, expected_container_hash,
                              acknowledged_gap_codes, why, request_id=None):

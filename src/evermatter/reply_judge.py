@@ -2,7 +2,8 @@
 
 A diff class is where two replies differ, as a JSON path with every array index collapsed to `[]`,
 and how: `missing` (Python has it, the engine does not), `extra` (the engine has it, Python does not),
-`value`, `type`, or `order` (an array holds the same elements in another order). Two classes are special.
+`value`, `type`, `last_place` (a computed score, one unit apart in the place it is rounded to), or `order` (an array
+holds the same elements in another order). Two classes are special.
 Each blocks the switch whatever else matches, so a case carries it beside its path classes:
 
 - `governance`: a page, unit or path that the engine's reply carries and Python's does not.
@@ -14,7 +15,9 @@ Each blocks the switch whatever else matches, so a case carries it beside its pa
 A class that is neither says that two replies differ and not whether a caller is misled. It blocks the
 switch as well, until somebody has explained it (`EXPLAINED`).
 
-Objects are compared as JSON compares them, without regard to key order; arrays are ordered.
+Objects are compared as JSON compares them, without regard to key order; arrays are ordered. A value is the same only
+when it is written the same: ``100`` is not ``100.0``, and ``1`` is not ``true``, although Python calls them equal
+(``same``).
 
 A page's own properties and a collection's own columns are keys of a reply too, and what their owner calls them is
 content. The scoreboard's cases are public, and it shows every key. A path that is kept from an owner's reply shows
@@ -30,6 +33,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, fields
 from typing import Any
 
+from .read_door import COMPUTED_SCORES, SCORE_PLACE
 from .reply_volatile import normalise
 
 GOVERNANCE = "governance"
@@ -38,7 +42,9 @@ BLOCKING = (GOVERNANCE, TRUTH)
 
 #: The classes that may differ after a switch, each with the reason why no caller is misled by it. A class enters by a
 #: reviewed change that names its cause. The two that block whatever else matches never do.
-EXPLAINED: dict[str, str] = {}
+EXPLAINED: dict[str, str] = {
+    f"$.reply.hits[].signals.{score}:last_place": "each side computes the score from the same vectors and rounds it; "
+    "the hits and their order are the same, or another class says so" for score in COMPUTED_SCORES}
 
 # A reply's own field names. A statement under one of them that only one side makes is a `truth` diff.
 TRUTH_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own closed reply schema
@@ -67,7 +73,9 @@ UNNAMED = "*"
 _FIELDS = frozenset({  # nosemgrep: ep-word-set -- the protocol's and Evermatter's own closed schemas
     "_meta", "annotations", "id", "isError", "jsonrpc", "result", "structuredContent", "type",
     "intents", "marks", "repeats", "reply",
-    "collections", "epistemic_status", "hash", "incomplete", "message", "pictures", "pictures_unchecked", "ref",
+    "cited_by_count", "cited_by_count_complete", "cited_by_state", "collections", "epistemic_status", "files",
+    "files_unchecked", "follow", "hash", "incomplete", "message", "pictures", "pictures_unchecked", "ref", "referents",
+    "signals", "skill", "skills",
 })
 
 
@@ -75,10 +83,24 @@ _FIELDS = frozenset({  # nosemgrep: ep-word-set -- the protocol's and Evermatter
 def _names() -> frozenset[str]:
     """The names of a reply's fields, from the types that make one. A name that is missing here costs a path its last
     part, and never shows a key of the owner's."""
-    from . import commands, record_formats, record_page
+    from . import (
+        commands,
+        find_types,
+        recall_summary,
+        record_formats,
+        record_page,
+        retrieval_models,
+    )
 
-    return (TRUTH_FIELDS | _FIELDS | commands.GetResponse.__annotations__.keys()
-            | {field.name for made in (record_formats.RecordQueryResult, record_page.PageInfo) for field in fields(made)})
+    declared = (commands.GetResponse, retrieval_models.FindEnvelope, retrieval_models.PageHit)
+    # A packet has no type; its projection keeps these.
+    packet = (recall_summary.TOP_LEVEL_KEEP, recall_summary.BLOCK_KEEP, *recall_summary.BLOCK_KEEP.values(),
+              recall_summary.ITEM_KEEP)
+    return (TRUTH_FIELDS | _FIELDS).union(
+        *packet,
+        *(shape.__annotations__ for shape in declared),
+        (field.name for made in (record_formats.RecordQueryResult, record_page.PageInfo, find_types.Hit)
+         for field in fields(made)))
 
 
 def name(key: Any) -> str:
@@ -118,6 +140,11 @@ def _key(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
 
 
+def same(one: Any, other: Any) -> bool:
+    """Whether a caller reads the same in both, whatever the order of an object's keys."""
+    return _key(one) == _key(other)
+
+
 def _compare(python: Any, engine: Any, path: str, name: Callable[[Any], str]) -> Iterator[Diff]:
     py_type, en_type = _type(python), _type(engine)
     if py_type != en_type:
@@ -131,8 +158,10 @@ def _compare(python: Any, engine: Any, path: str, name: Callable[[Any], str]) ->
             yield from _compare(python[key], engine[key], f"{path}.{name(key)}", name)
     elif py_type == "array":
         yield from _compare_arrays(python, engine, f"{path}[]", name)
-    elif python != engine:
-        yield Diff(f"{path}:value", f"python {_show(python)} / engine {_show(engine)}")
+    elif not same(python, engine):
+        rounded = (py_type == "number" and type(python) is type(engine) and path.rpartition(".")[2] in COMPUTED_SCORES
+                   and abs(python - engine) < 1.5 * SCORE_PLACE)
+        yield Diff(f"{path}:{'last_place' if rounded else 'value'}", f"python {_show(python)} / engine {_show(engine)}")
 
 
 def _unmatched(items: list[Any], others: list[Any]) -> list[Any]:
@@ -148,7 +177,7 @@ def _unmatched(items: list[Any], others: list[Any]) -> list[Any]:
 
 
 def _compare_arrays(python: list[Any], engine: list[Any], path: str, name: Callable[[Any], str]) -> Iterator[Diff]:
-    if python == engine:
+    if same(python, engine):
         return
     only_python, only_engine = _unmatched(python, engine), _unmatched(engine, python)
     if not only_python and not only_engine:
@@ -174,19 +203,43 @@ def _strings(value: Any) -> Iterator[str]:
             yield from _strings(item)
 
 
-def _identifiers(value: Any, path: str = "$") -> Iterator[tuple[str, str]]:
-    """Every string under a path-bearing key, with its collapsed path: what the egress filter decides on."""
+# What a recall's `generation` says of the vault's state under a key that looks like one for a path: the state's own key,
+# which moves with each save, and whether the roles and the conventions in force are shipped or the vault's own.
+_STATE_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own closed reply schema
+    "conventions_source", "freshness_key", "roles_source",
+})
+
+
+def names_a_page(key: Any, value: Any) -> bool:
+    """Whether a reply names a page, a unit or a path under this key: one that the egress filter decides on, the reference
+    by which a recall names each of its leads, or the one of a profile, which holds the page that it is about. A
+    collection says under that key which kind it is."""
+    from .context_refs import parse_ref
     from .governance import egress  # the one definition of a path-bearing key
 
+    return (key == "ref" or egress._is_identifier_key(key)
+            or key == "profile" and isinstance(value, str) and parse_ref(value) is not None)
+
+
+def _identifiers(value: Any, path: str = "$") -> Iterator[tuple[str, str]]:
+    """Every string under a key that names a page, with its collapsed path. What `generation` says of the vault's state is
+    no name. Anywhere else those keys are fields like any other."""
     if isinstance(value, dict):
+        state = _STATE_FIELDS if path.endswith(".generation") else ()
         for key, item in value.items():
-            if egress._is_identifier_key(key):
+            if key not in state and names_a_page(key, item):
                 yield from ((f"{path}.{key}", text) for text in _strings(item) if text)
             else:
                 yield from _identifiers(item, f"{path}.{key}")
     elif isinstance(value, list):
         for item in value:
             yield from _identifiers(item, f"{path}[]")
+
+
+def only_named(reply: Any, other: Any) -> list[str]:
+    """Each page, unit or path that ``reply`` names and ``other`` does not carry anywhere."""
+    carried = "\n".join(_strings(other))
+    return list(dict.fromkeys(name for _, name in _identifiers(reply) if name not in carried))
 
 
 def governance(
@@ -251,11 +304,17 @@ def blocks(cls: str) -> bool:
 
 def classify(python: dict[str, Any], engine: dict[str, Any], name: Callable[[Any], str] = str) -> list[Diff]:
     """The diffs between Python's case result and the engine's: the blocking classes first, then by class. ``name`` says
-    how a class shows a key; only a class is safe to keep then, and never an example."""
+    how a class shows a key; only a class is safe to keep then, and never an example.
+
+    ``python["released"]`` is the packet of a recall before the connector cut it to its caller's size. The engine names
+    the pages of the whole packet, so those are judged against it. What the engine's own reply names is judged against
+    the reply that Python's caller got."""
     python_view = normalise({"reply": python["reply"], "intents": python["intents"]})
     engine_view = normalise({"reply": engine["reply"], "intents": engine["intents"]})
     paths = list(_compare(python_view, engine_view, "$", name))
-    found = governance(python["reply"], engine["reply"], engine.get("records") or [], engine.get("refs"))
+    found = governance(python["reply"], engine["reply"], [])
+    found += governance(
+        python.get("released") or python["reply"], None, engine.get("records") or [], engine.get("refs"))
     found += truth(python_view["reply"], engine_view["reply"])
     found += [Diff(TRUTH, f"{diff.cls}: {diff.example}") for diff in paths
               if diff.cls.startswith("$.reply") and diff.cls.endswith(_LISTS)]

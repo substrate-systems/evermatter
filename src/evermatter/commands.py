@@ -57,6 +57,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 from typing_extensions import TypedDict
 
+from . import access as access_module
 from . import activation_conventions as activation_conventions_module
 from . import activation_result as activation_result_module
 from . import add as add_module
@@ -268,6 +269,7 @@ from .query_compat import public_filter_annotation as _public_filter_annotation
 from .vault import (
     VaultPathError,
     admit_write_target,
+    excluded_path,
     inbound_pages_named,
     latest_operation_id,
     read_bytes_without_pinning,
@@ -2990,6 +2992,65 @@ def _unwidened_reason(
     return None
 
 
+def _search_pack(
+    vault_root: Path,
+    hits: list[Any],
+    *,
+    graph_enrich: bool = False,
+    purpose: str | None = None,
+    timings: find_types.FindTimings | None = None,
+    release: egress_module.AnnotatedHits | None = None,
+    dimension_groups: list[dict] | None = None,
+) -> dict | None:
+    """The context pack of a search's released hits, or None when the request's budget cannot pay for it."""
+    active_budget = request_budget_module.current()
+    # Two decisions, one point. `graph_enrich` runs only inside the pack, so
+    # what has to be left on the clock to start it is the pack's reserve
+    # plus its own — checking it against its reserve alone would admit an
+    # enrichment the pack it rides in cannot pay for.
+    if active_budget is not None and not active_budget.can_afford(
+        request_budget_module.PACK_RESERVE_SECONDS
+    ):
+        active_budget.note_skipped("pack")
+        if graph_enrich:
+            # It cannot run without the pack it rides in, so reporting it
+            # as having run would be a lie the caller cannot check.
+            active_budget.note_skipped("graph_enrich")
+        return None
+    if (
+        graph_enrich
+        and active_budget is not None
+        and not active_budget.can_afford(
+            request_budget_module.PACK_RESERVE_SECONDS
+            + request_budget_module.GRAPH_ENRICH_RESERVE_SECONDS
+        )
+    ):
+        active_budget.note_skipped("graph_enrich")
+        graph_enrich = False
+    # One resolver for the assembler and the release gate, so a page is decided once.
+    strip_for = egress_module.release_strip_resolver(vault_root, purpose=purpose)
+    with find_module._span(timings, "pack"):
+        pack_obj = context_pack_module.assemble_pack(
+            vault_root,
+            hits,
+            graph_enrich=graph_enrich,
+            deadline=None if active_budget is None else active_budget.deadline,
+            graph_enrich_reserve_seconds=request_budget_module.GRAPH_ENRICH_RESERVE_SECONDS,
+            timings=timings,
+            purpose=purpose,
+            strip_for=strip_for,
+            dimension_groups=dimension_groups,
+        )
+        truncation = pack_obj.get("truncation") or []
+        if active_budget is not None and context_pack_module.DEADLINE_TRUNCATION in truncation:
+            active_budget.note_truncated("pack")
+        if active_budget is not None and context_pack_module.GRAPH_ENRICH_BUDGET_SKIP in truncation:
+            active_budget.note_skipped("graph_enrich")
+        if release is not None and release.active:
+            pack_obj = egress_module.annotate_pack(pack_obj, release, strip_for=strip_for)
+    return pack_obj
+
+
 @_reads_one_store_snapshot
 @companions.request_byte_proofs()
 def op_find(
@@ -3627,6 +3688,8 @@ def op_find(
         with find_module._span(timings, "release_gate"):
             release = egress_module.annotate_hits(vault_root, hits, limit=limit, purpose=purpose)
             hits = release.hits
+            for withheld_path in release.withheld_paths:
+                read_door_module.left_to_record(read_door_module.WITHHELD, path=withheld_path)
             # Per reader, on the released copies only, never on a cached candidate. Each pointer passes
             # its own release check, so a refused picture drops alone and the hit keeps its content.
             try:
@@ -3675,58 +3738,11 @@ def op_find(
                     )
                 except Exception:  # noqa: BLE001 - optional enrichment soft-fails
                     referents = None
-    pack_obj: dict | None = None
     active_budget = request_budget_module.current()
-    if pack:
-        # Two decisions, one point. `graph_enrich` runs only inside the pack, so
-        # what has to be left on the clock to start it is the pack's reserve
-        # plus its own — checking it against its reserve alone would admit an
-        # enrichment the pack it rides in cannot pay for.
-        if active_budget is not None and not active_budget.can_afford(
-            request_budget_module.PACK_RESERVE_SECONDS
-        ):
-            active_budget.note_skipped("pack")
-            if graph_enrich:
-                # It cannot run without the pack it rides in, so reporting it
-                # as having run would be a lie the caller cannot check.
-                active_budget.note_skipped("graph_enrich")
-        else:
-            if (
-                graph_enrich
-                and active_budget is not None
-                and not active_budget.can_afford(
-                    request_budget_module.PACK_RESERVE_SECONDS
-                    + request_budget_module.GRAPH_ENRICH_RESERVE_SECONDS
-                )
-            ):
-                active_budget.note_skipped("graph_enrich")
-                graph_enrich = False
-            # One resolver for the assembler and the release gate, so a page is decided once.
-            strip_for = egress_module.release_strip_resolver(vault_root, purpose=purpose)
-            with find_module._span(timings, "pack"):
-                pack_obj = context_pack_module.assemble_pack(
-                    vault_root,
-                    hits,
-                    graph_enrich=graph_enrich,
-                    deadline=None if active_budget is None else active_budget.deadline,
-                    graph_enrich_reserve_seconds=request_budget_module.GRAPH_ENRICH_RESERVE_SECONDS,
-                    timings=timings,
-                    purpose=purpose,
-                    strip_for=strip_for,
-                    dimension_groups=group_blocks,
-                )
-                if active_budget is not None and context_pack_module.DEADLINE_TRUNCATION in (
-                    pack_obj.get("truncation") or []
-                ):
-                    active_budget.note_truncated("pack")
-                if active_budget is not None and context_pack_module.GRAPH_ENRICH_BUDGET_SKIP in (
-                    pack_obj.get("truncation") or []
-                ):
-                    active_budget.note_skipped("graph_enrich")
-                if release.active:
-                    pack_obj = egress_module.annotate_pack(
-                        pack_obj, release, strip_for=strip_for
-                    )
+    pack_obj = _search_pack(
+        vault_root, hits, graph_enrich=graph_enrich, purpose=purpose, timings=timings, release=release,
+        dimension_groups=group_blocks,
+    ) if pack else None
     with find_module._span(timings, "serialize"):
         # `project` is the ONLY serializer to a wire dict (design D3): the raw
         # `Hit.as_dict`/`as_compact_dict` calls that used to sit here are gone
@@ -4443,6 +4459,7 @@ def op_graph_context(
             seed_keep=egress_module.unit_seed_parent_filter(vault_root, purpose=purpose),
             refuse_deadline=restricted_store,
             governed=restricted_store,
+            reader=egress_module.visible_page_filter(vault_root, purpose=purpose),
         )
     # A neighborhood is provenance: a sub-notice page must not appear as a
     # seed, a node, or an edge endpoint (design D4 / graph-find-ranking).
@@ -5982,7 +5999,7 @@ def _replacement_predecessor_hash(vault_root: Path, old_path: str) -> str:
         raise ValueError(f"{refusal.code}: {refusal.reason}") from None
     # A predecessor the caller may not see is unavailable exactly as a missing
     # one is, and is never read.
-    if egress_module.write_target_withheld(vault_root, old_path):
+    if excluded_path(vault_root, old_path) or egress_module.write_target_withheld(vault_root, old_path):
         raise ValueError(unavailable)
     try:
         return hashlib.sha256(read_bytes_without_pinning(
@@ -7337,6 +7354,8 @@ def op_delete(
         admit_write_target(vault_root, rel)
         # A store-mode folder exists while the store holds a page below it, projected or not.
         is_dir = abs_path.is_dir() or store_read_module.holds_folder(vault_root, rel)
+        if is_dir and excluded_path(vault_root, rel):
+            is_dir = False  # the file backend answers it as a missing path
     except VaultPathError as refusal:
         if refusal.code == "WRITE_REFUSED":
             raise ValueError(f"{refusal.code}: {refusal.reason}") from None
@@ -7525,8 +7544,9 @@ def op_list_inbound_links(
     relation_vocabulary_module.validate_candidate_limit(limit)
     target = _resolve_memory_identifier(vault_root, target)
     # The caller's view (`None` for the owner): a bare link counts when the
-    # target's basename is unique among the pages the caller may see.
-    visible = egress_module.visible_page_filter(vault_root)
+    # target's basename is unique among the pages the caller may see. A page in an
+    # `excluded` folder is no page for the owner either.
+    visible = access_module.outside_excluded(vault_root, egress_module.visible_page_filter(vault_root))
     try:
         target_norm = list_inbound_links_module.normalize_target(vault_root, target)
     except list_inbound_links_module.ListInboundLinksError as e:
@@ -7569,6 +7589,7 @@ def op_list_inbound_links(
         pages = inbound_pages_named(vault_root, match_target.removesuffix(".md"))
     else:
         pages = []
+    pages = [page for page in pages if not access_module.refuse_if_excluded(vault_root, page)]
     # Only a restricted caller hears a missing target as a withheld one; the filter, which a bound
     # store applies to every caller, decides the target pages that exist.
     restricted = egress_module.caller_restricted(vault_root)
@@ -7585,6 +7606,7 @@ def op_list_inbound_links(
         else:
             result = list_inbound_links_module.list_for_target(
                 vault_root, target_norm, visible=visible, governed=restricted,
+                lineage=not excluded_path(vault_root, target_norm),
             )
             payload = result.as_dict()
             if replaced := source_corrections.silence(vault_root):
@@ -8177,11 +8199,12 @@ def _search_notice(envelope: Mapping[str, Any]) -> str | None:
             or find_module._RECALL_PROJECTION_STALE_COMPONENT in components
         ):
             return _SEARCH_NOTICE_RECENT
-        return _SEARCH_NOTICE_WARMING
-    # The time limit comes before a failed method: a cut search can fall back to keyword and report it
-    # failed, though time ran out, and retrying is the remedy.
+    # The time limit comes before a component that still warms and before a failed method: a cut search can
+    # report either, though time ran out, and retrying is the remedy.
     if envelope.get("budget"):
         return _SEARCH_NOTICE_BUDGET
+    if components:
+        return _SEARCH_NOTICE_WARMING
     # A parser pass is no failed lane: its own registry notice says it (`envelope["notice"]`).
     if any(lane != PARSER_PASS_LANE for lane in envelope.get("degraded") or ()):
         return _SEARCH_NOTICE_DEGRADED
@@ -8385,10 +8408,11 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
         else hit
         for hit in envelope.pop("hits", ())
     ]
+    partial = _search_notice(envelope)
+    if partial:
+        read_door_module.left_to_record(read_door_module.CUT_SEARCH)
     # A store-mode vault's registry notice (``op_find``) says another thing: both sentences stay.
-    notice = " ".join(
-        sentence for sentence in (_search_notice(envelope), envelope.pop("notice", None)) if sentence
-    ) or None
+    notice = " ".join(sentence for sentence in (partial, envelope.pop("notice", None)) if sentence) or None
     dimension_check = envelope.get("dimension_check")
     # Read before the internals leave the envelope: stored pages are still being re-read during a parser pass.
     during_parser_pass = PARSER_PASS_LANE in (envelope.get("degraded") or ())
@@ -8436,6 +8460,27 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
     if notice is not None:
         reply["notice"] = notice
     return reply
+
+
+@_reads_one_store_snapshot
+def deep_engine_reply(
+    vault_root: Path, reply: Mapping[str, Any], paths: Sequence[str], *, purpose: str | None = None
+) -> dict:
+    """The read engine's reply to a search, with the pack that `deep` adds to it.
+
+    The engine finds the same hits without `deep`, and the worker builds their pack as it does for its own search.
+    `paths` are the pages of the hits that the door released, in their order: a compact hit does not say its own.
+    """
+    hits = [
+        find_types.Hit(path=path, type=None, scope=None, title="", updated="", excerpt="") for path in paths
+    ]
+    envelope = {"hits": reply["hits"], "pack": _search_pack(vault_root, hits, purpose=purpose)}
+    active_budget = request_budget_module.current()
+    envelope |= {name: reply[name] for name in ("referents", "notice") if name in reply}
+    if block := None if active_budget is None else active_budget.as_response_block():
+        envelope["budget"] = block
+    shaped = _agent_search_reply(envelope, internals=False)
+    return {**shaped, **({"next_action": reply["next_action"]} if "next_action" in reply else {})}
 
 
 #: Bounded own-page FTS corroborators; governed overfetch precedes release.
@@ -8572,11 +8617,9 @@ def op_activate_context(
     # `workspace`, `repository` and `repositories` have one other reader: the domain profiles
     # block, which finds the projects they name and touches their domains. None
     # enters the packet, the token or the log, and the repositories reach nothing else.
-    from . import read_next_action
-    from .vault_store import read as store_read_module
-
     # An agent without hooks knows its folder, not its key: an absolute path becomes the key its folder binding holds.
-    from . import project_binding
+    from . import project_binding, read_next_action
+    from .vault_store import read as store_read_module
 
     if workspace and (folder := project_binding.recall_folder(workspace)):
         workspace, found_repository = folder
@@ -8759,7 +8802,9 @@ def op_activate_context(
 
                             # An empty turn is the hook's session-context fetch, which it may abandon at its deadline, so it
                             # must not consume this once-only delivery: the agent's first recall with a turn receives it.
-                            carry_notices = bool(str(turn or "").strip()) and _abstention_reason(packet) != activation_result_module.WITHHELD
+                            # Nor does a recall that only the read door's shadow asks for once more.
+                            carry_notices = (bool(str(turn or "").strip()) and not read_door_module.asked_again()
+                                             and _abstention_reason(packet) != activation_result_module.WITHHELD)
                             deliveries = egress_module.profile_fit_deliveries(vault_root)
                             if carry_notices:
                                 upkeep_module.for_packet(vault_root, packet, session=session, after_release=deliveries)
@@ -8772,7 +8817,8 @@ def op_activate_context(
                                 records_digest.SPAN
                             ):
                                 records_cut = records_digest.for_packet(
-                                    vault_root, packet, store_reads, linked=records_linked,
+                                    vault_root, packet, store_reads, linked=records_linked, turn=str(turn or ""),
+                                    focus=bounded.focus if bounded is not None else "",
                                 )
                             read_next_action.settle_records(
                                 packet, records_cut, next_action_held, trigger=trigger, turn=turn,
@@ -8936,6 +8982,9 @@ def _attach_episode_advice(vault_root: Path, packet: dict[str, Any]) -> None:
     # its conversation, not material about the vault, and it names no page.
     # Both packet modes carry it, so a mode switch never silences the nudge.
     def attach(released: dict[str, Any]) -> None:
+        if read_door_module.asked_again():
+            # Nobody but the read door's shadow gets this reply, so it is no recall of the caller's.
+            return
         episode_due = episode_nudge_module.on_activation(vault_root)
         if episode_due is not None:
             released["episode_due"] = episode_due
@@ -11258,6 +11307,20 @@ def _refuse_upload_extras(sent: Mapping[str, Any], *inputs: str) -> None:
             raise ValueError(f"INVALID_UPLOAD: `upload` keeps one file on your disk and takes no `{field}`; remove it")
 
 
+def _bind_source_correction(vault_root: Path, *_injected: object, **arguments: Any) -> dict[str, Any]:
+    """Name the corrected Source by its path before the save holds the boundary, and refuse a bad correction there.
+
+    A ref or a title resolves by a walk of the vault, which no other save should wait for. The leaf prepares the
+    correction again under the boundary, so `expected_hash` still binds it to the page as it is at the commit. A file
+    capture prepares its correction before its own guard, and a signed upload prepares it when the bytes arrive.
+    """
+    correction = arguments.get("correction")
+    if correction is None or arguments.get("files") or arguments.get("upload") is not None:
+        return arguments
+    plan = source_corrections.prepare_correction(vault_root, correction)
+    return {**arguments, "correction": {**plan.correction, "supersedes": plan.old_path}}
+
+
 def op_capture_source(
     vault_root: Path,
     source_schema: object,
@@ -11484,6 +11547,7 @@ def op_capture_source(
                 domain=domain, url=url, slug=slug,
             )
             add_module.capture_classification(vault_root, sensitivity, prepared.kind, plan)
+            add_module.plan_projects(vault_root, projects)
         except add_module.AddError as error:
             raise ValueError(f"{error.code}: {error.reason}") from error
         # Planning checks the supplied form before any bytes move. The arriving save plans it again.
@@ -14481,9 +14545,13 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
             "INVALID_REVIEW_ACTION: item_id replaces ref, expected_fingerprint and source_path"
         )
     from . import write_intake
+    from .cli_ops import OpError
 
     if isinstance(item_id, str) and context_refs.parse_ref(item_id, write_intake.NAMESPACE):
         return arguments  # a kept save is on no review queue; the leaf takes its decision itself
+    if review_ids_module.is_item_ref(item_id):
+        # A ref states no version, so the leaf decides the item that the review surface lists.
+        return {**arguments, "item_id": None, "ref": item_id}
     if context_refs.parse_ref(item_id, attention_module.HOLD_REVIEW_NAMESPACE) is not None:
         # A hold can be on a later page. The keyed triage path rechecks both the reference and its signal.
         ref, sep, version = item_id.rpartition("#")
@@ -14495,8 +14563,6 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
             vault_root, corpus_aware_module.parse_write_advisory_ref(item_id)
         )
         if fingerprint is None:
-            from .cli_ops import OpError
-
             raise OpError("ITEM_NOT_FOUND", f"write advisory {item_id} has not surfaced in this vault.")
         bound = {"ref": item_id, "expected_fingerprint": fingerprint}
     else:
@@ -14505,16 +14571,20 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
         def read(**kw: Any) -> Any:
             return op_review_memory(vault_root, **kw)
 
-        if not egress_module.caller_restricted(vault_root):
-            bound = review_ids_module.bind_decision(
-                read,
-                item=item_id,
-                stored=due_state_module.stored_by_head(vault_root, item_id.partition(".")[0]),
-            )
-        else:
-            # A restricted audience is served fingerprints recomposed over what it may see, and the
-            # stored entries are the owner's. Its ids bind only from the queues it can read.
-            bound = review_ids_module.bind(read, item=item_id)
+        # A restricted audience is served fingerprints recomposed over what it may see, and the
+        # stored entries are the owner's. Its ids bind only from the queues it can read.
+        stored = (
+            [] if egress_module.caller_restricted(vault_root)
+            else due_state_module.stored_by_head(vault_root, review_ids_module.head_of(item_id))
+        )
+        try:
+            bound = review_ids_module.bind_decision(read, item=item_id, stored=stored)
+        except OpError as refusal:
+            budget = request_budget_module.current()
+            if refusal.code == "ITEM_NOT_FOUND" and budget is not None and budget.yielded():
+                # The search did not see every queue, so it cannot say that the item is on none.
+                raise attention_module.queues_warming(vault_root) from None
+            raise
     return {**arguments, "item_id": None, **bound}
 
 
@@ -20120,6 +20190,10 @@ def declared_refusal_before_queueing(
     """
     from . import request_budget
 
+    # Until the private-path inventory is built, each check that reads a page would wait for that build, and a page
+    # that it cannot prove would count as missing. The save queues now, and its replay gives the refusal.
+    if reserved_paths_module.identity_inventory_warming(vault_root):
+        return None
     budget = request_budget.RequestBudget(seconds=_DECLARED_REFUSAL_SECONDS)
     leaf_arguments, _ = mutation_terminal_module.split_response_detail(arguments)
     target = _TARGET_REFUSALS.get(command.name)
@@ -20609,6 +20683,7 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
             "mcp_meta": {"openai/fileParams": ("files",),
                          capabilities_module.SERVICE_CAPABILITIES_META_KEY: ("declared_passages", "capture_attempt_commit")},
             "takes_upload": True,
+            "prepare_arguments": _bind_source_correction,
         },
     ),
     (

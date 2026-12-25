@@ -620,7 +620,11 @@ def require_portable_folder(folder: object) -> str:
     return folder
 
 
-class ProjectKeyTypoError(ValueError):
+class InvalidProjectKeyError(ValueError):
+    """A project key that the registry cannot take. Its text says what to change."""
+
+
+class ProjectKeyTypoError(InvalidProjectKeyError):
     """Raised when a new key looks like a typo of an existing registered key.
 
     The caller's natural response is to re-call with the suggested key
@@ -742,9 +746,11 @@ def plan_project_keys(
     )
     for raw in keys:
         if type(raw) is not str or not _SLUG_RE.fullmatch(raw):
-            raise ValueError(
+            spelled = "-".join(raw.lower().split()) if type(raw) is str else ""
+            hint = f". Use {spelled!r}" if _SLUG_RE.fullmatch(spelled) else ""
+            raise InvalidProjectKeyError(
                 f"project key {raw!r} is not a valid slug "
-                f"(must match {_SLUG_RE.pattern}; lowercase + dashes)"
+                f"(must match {_SLUG_RE.pattern}; lowercase + dashes){hint}"
             )
         if raw in seen:
             continue

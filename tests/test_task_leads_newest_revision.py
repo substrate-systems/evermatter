@@ -4,16 +4,30 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from _vault_backend import _BACKEND, initialize_backend, prepare_vault
+from _vault_backend import coordinator_url as coordinator_url
 from test_activate_context_maps import _activate
 from test_context_catalogue import INSIGHTS, _built, _write
 from test_context_views import OWNER
 from test_governance_egress import _external
+from test_vault_store_migration import _lease_environment
 from test_working_set_index import _seed_structure
 from test_working_set_withheld_twins import _withhold
 
-from evermatter import commands, find, lexstore, recall_summary, working_set
+from evermatter import (
+    access,
+    commands,
+    context_task,
+    find,
+    lexstore,
+    lifecycle_statuses,
+    read_door,
+    recall_summary,
+    working_set,
+)
 from evermatter.governance import principal
 
 EP = "Knowledge Base/Sources/Episodes"
@@ -175,6 +189,52 @@ def test_a_replaced_note_served_as_a_lead_says_so_and_names_its_successor_in_ful
     assert "current" not in compact[newer]
 
 
+def test_a_successor_whose_file_is_not_written_yet_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, coordinator_url,  # noqa: F811
+) -> None:
+    """Catches a look at the disk for the new page: a served store holds it before the projector writes its file."""
+    for key, value in _lease_environment(tmp_path, coordinator_url).items():
+        monkeypatch.setenv(key, value)
+    token, vault = _BACKEND.set("store"), tmp_path / "vault"
+    try:
+        initialize_backend(vault)
+        _seed_structure(vault)
+        older, newer = _replaced_decision(vault)
+        prepare_vault(vault)
+        _ready(vault)
+        (vault / newer).unlink()
+
+        packet = _activate(vault, turn="What is the Brindlewick pricing decision?")
+    finally:
+        _BACKEND.reset(token)
+
+    replaced = _lead(packet, older)
+    assert replaced["current"] is False
+    assert replaced["successor_ref"] == newer
+
+
+@pytest.mark.parametrize(("link", "found"), [("Tide fees 2026", False), (f"{INSIGHTS}/Tide fees 2026", True)])
+def test_a_successor_that_only_the_missing_list_of_titles_would_find_leaves_a_mark(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, link: str, found: bool,
+) -> None:
+    """Without the mark the read door's shadow blames the engine for a successor that only it could name."""
+    older, newer = f"{INSIGHTS}/Tide fees.md", f"{INSIGHTS}/Tide fees 2026.md"
+    pages = {
+        older: SimpleNamespace(rel_path=older, superseded_by=[f"[[{link}]]"], frontmatter={"status": "superseded"}),
+        newer: SimpleNamespace(rel_path=newer, superseded_by=None, frontmatter={"status": "active"}),
+    }
+    monkeypatch.setattr(context_task, "_source", lambda _root, path, _caller: pages.get(path))
+    monkeypatch.setattr(find, "borrow_query_resolver", lambda *_args, **_kwargs: None)
+    marks: list[str] = []
+    token = read_door._LEFT.set(marks)
+    try:
+        successor = context_task._current_successor(
+            vault, older, SimpleNamespace(visible=lambda _path: True), basis=lifecycle_statuses.Basis(vault))
+    finally:
+        read_door._LEFT.reset(token)
+    assert (successor, marks) == ((newer, []) if found else (None, [read_door.mark({"kind": read_door.COLD_LEADS})]))
+
+
 def _filed_and_unfiled(vault: Path) -> None:
     """Two Larkfield notes on Harbourline, and a three-revision session thread on it that names no project."""
     _seed_structure(vault)
@@ -260,6 +320,21 @@ def test_a_restricted_caller_gets_no_mark_from_a_pointer_to_a_page_withheld_from
     assert "current" not in lead and "successor_ref" not in lead, lead
     assert lead["reason"] == "Retrieval lead; read the source and its current state before using it."
     assert Path(withheld).stem not in json.dumps(packet)
+
+
+def test_a_successor_that_the_access_rules_exclude_is_not_named_to_the_owner(vault: Path) -> None:
+    """Catches the path of an excluded page, reached through the pointer of the page that it replaced."""
+    _seed_structure(vault)
+    older, newer = _replaced_decision(vault)
+    rules = f"excluded:\n  - {newer.removeprefix('Knowledge Base/')}\n"
+    (vault / "Knowledge Base" / access.ACCESS_FILENAME).write_text(rules, encoding="utf-8")
+    _ready(vault)
+
+    packet = _activate(vault, turn="What is the Brindlewick pricing decision?")
+
+    replaced = _lead(packet, older)
+    assert replaced["current"] is False and "successor_ref" not in replaced
+    assert newer not in _leads(packet) and Path(newer).stem not in replaced["reason"]
 
 
 def _rota_chain(vault: Path, links: int) -> list[str]:

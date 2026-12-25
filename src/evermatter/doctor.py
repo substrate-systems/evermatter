@@ -745,6 +745,24 @@ def _check_vault_layout(vault_root: Path | None, vault_check: DoctorCheck) -> li
     return checks
 
 
+def _check_access_file(vault_root: Path | None) -> list[DoctorCheck]:
+    """Say when `_access.yaml` is not the rules in force: a folder that it should hide may be open."""
+    from . import access
+    from .layout import LayoutError
+
+    if vault_root is None:
+        return []
+    try:
+        fault = access.unread_rules(vault_root)
+    except LayoutError:
+        return []  # `vault.layout` reports it; without a layout nothing says where the file is.
+    if fault is None:
+        return []
+    # The rules in force go on while the service runs, and only a running service can tell the owner.
+    return [_check("vault.access_file", "fail", fault, f"Correct `{access.ACCESS_FILENAME}` in the managed folder.",
+                   blocks_start=False)]
+
+
 def _check_filename_style(vault_root: Path | None) -> list[DoctorCheck]:
     """Report the filename style new pages are named in, and where that choice came from.
 
@@ -1525,6 +1543,23 @@ def _check_store_case_twins(vault_root: Path | None) -> DoctorCheck | None:
         figure["fix"],
         details=figure,
     )
+
+
+def _check_plans_behind(vault_root: Path | None) -> DoctorCheck | None:
+    """Name each plan that recall cannot follow, and since when; None when there is none. No reply may say it."""
+    from . import working_set_index
+
+    try:
+        behind = {} if vault_root is None else working_set_index.plans_behind_since(vault_root)
+    except (OSError, sqlite3.Error, ValueError) as error:
+        behind = {f"not known, the recall index could not be read ({type(error).__name__})": "unknown"}
+    shown = "; ".join(f"{path}, since {since}" for path, since in behind.items())
+    return _check(
+        "recall.plans_behind", "warn", "Recall cannot read these plans whole, so each recall says that it may be out of "
+        f"date and the read engine answers none: {shown}.", "This ends by itself when a save is still writing an item's "
+        "page. If it stays, an active item of the plan has no page in the vault, so save that item again or archive it, "
+        "or the plan could not be read, and the service's log says why.",
+        details={"plans": behind}) if behind else None
 
 
 def _check_sensitivity_lineage(vault_root: Path | None) -> DoctorCheck | None:
@@ -2645,6 +2680,40 @@ def _check_media_blocking_companions(vault_root: Path | None) -> DoctorCheck | N
         f"{', and more' if more else ''}.",
         "Repair each named note's front matter (its original path, hash and size), or move it out of the vault.",
         details={"pages": [{"path": path, "reason": reason} for path, reason in flagged], "more": more},
+    )
+
+
+#: How many incomplete pictures and documents the doctor names.
+_INCOMPLETE_SHOWN = 20
+
+
+def _check_incomplete_readings(vault_root: Path | None) -> DoctorCheck | None:
+    """The pictures and documents whose text is incomplete because their reading was stopped, from the store's index."""
+    if vault_root is None:
+        return None
+    from . import ocr_facts
+    from .vault_store import mode as store_mode
+    from .vault_store import read
+
+    try:
+        if not store_mode.store_mode_for_reads(vault_root):
+            return None  # without the store's index only a read of every page can tell
+        with read.snapshot(vault_root) as view:
+            # Only the current page of an original names it; the page of an earlier extraction does not.
+            marked = view.pages_with_text("extracted_by", ocr_facts.INCOMPLETE_MARK, beside="evidence_file")
+    except (OSError, sqlite3.Error, OpError):
+        return None
+    paths = [path for path, engine in marked if ocr_facts.ocr_text_incomplete(engine)]
+    if not paths:
+        return _check("media.incomplete", "pass", "No picture or document has an incomplete text from a stopped reading.")
+    shown = paths[:_INCOMPLETE_SHOWN]
+    more = len(paths) - len(shown)
+    return _check(
+        "media.incomplete", "pass",
+        f"{len(paths)} picture(s) or document(s) have an incomplete text, because their reading was stopped: "
+        f"{'; '.join(shown)}{f', and {more} more' if more else ''}.",
+        "The notice in each page says what can read the rest.",
+        details={"count": len(paths), "pages": shown},
     )
 
 
@@ -4144,8 +4213,7 @@ def _check_latency() -> DoctorCheck:
                       "Fix the slow command, or go back to a release that met the limit. "
                       + latency_watch.CLOSING_RULE,
                       details=details, blocks_start=False)
-    # nosemgrep: ep-word-set -- two of the judge's closed states.
-    if warnings or any(row["verdict"] in ("slow", "slow in bursts") for row in core):
+    if warnings or any(row["verdict"] not in latency_watch.QUIET_VERDICTS for row in core):
         return _check("latency", "warn", "; ".join([*warnings, core_text]),
                       "Read the independent source coverage and dominant spans in docs/observability.md.",
                       details=details)
@@ -4233,6 +4301,8 @@ def _check_mcp_clients() -> DoctorCheck:
                 reached_floor = True
                 break
             oldest = at
+            if row.get("transport") == "rest":
+                continue  # a call without a handshake, so it declares no feature
             key = (
                 _printable(row.get("client_name") or "unknown client"),
                 _printable(row.get("protocol_version") or "unknown revision"),
@@ -4939,6 +5009,7 @@ def _doctor_report(
         *_check_schema_files(vault_root),
         *_check_vault_layout(vault_root, vault_check),
         *_check_filename_style(vault_root),
+        *_check_access_file(vault_root),
         _check_repo_env(),
         _check_registry(),
         _check_resource_posture(profile),
@@ -4968,6 +5039,9 @@ def _doctor_report(
     store_case_twins = _check_store_case_twins(vault_root)
     if store_case_twins is not None:
         checks.append(store_case_twins)
+    plans_behind = _check_plans_behind(vault_root)
+    if plans_behind is not None:
+        checks.append(plans_behind)
     sensitivity_lineage = _check_sensitivity_lineage(vault_root)
     if sensitivity_lineage is not None:
         checks.append(sensitivity_lineage)
@@ -4980,7 +5054,9 @@ def _doctor_report(
     media_child = _check_media_child(vault_root)
     if media_child is not None:
         checks.append(media_child)
-    for disk_check in (_check_disk_usage(vault_root), _check_media_blocking_companions(vault_root)):
+    for disk_check in (
+        _check_disk_usage(vault_root), _check_media_blocking_companions(vault_root), _check_incomplete_readings(vault_root)
+    ):
         if disk_check is not None:
             checks.append(disk_check)
     media_gpu = _check_media_gpu(vault_root)

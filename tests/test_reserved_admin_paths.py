@@ -258,6 +258,7 @@ _PATTERN_SAMPLES = (
     "..due-state-candidates.json.abc123_4.tmp",
     "..ownership-rotation.json.abc123_4.tmp",
     "..app-update-notices.json.abc123_4.tmp",
+    "..access-rules.json.abc123_4.tmp",
     f".lexical.sqlite.rebuild-{_HEX32}.tmp-shm",
     ".lexical-staged-0123456789abcdef.sqlite-wal",
     f".lexical.sqlite-shm.quarantine-{_HEX32}",
@@ -348,8 +349,9 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         media_previews,
         memory_refs,
         ownership_rotation,
-        read_door_shadow,
         procedure_approval,
+        read_door_shadow,
+        record_word_index,
         release_notes,
         review_state,
         served_context,
@@ -363,6 +365,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
     from evermatter.governance import policy as governance_policy
 
     expected = {
+        "access-rules",
         "app-update-notices",
         "authorization-projections",
         "batch-workspace",
@@ -414,6 +417,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         "procedure-approvals",
         "original-pool",
         "references-store",
+        "record-words",
         "refs-store",
         "review-state",
         "source-corrections",
@@ -480,10 +484,12 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         ),
         (review_state.state_path(root), "review-state"),
         (release_notes.state_path(root), "app-update-notices"),
+        (state_paths.vault_state_dir(root) / ".access-rules.json", "access-rules"),
         (release_notes.lock_path(root), "app-update-notices"),
         (served_context.sidecar_path(root), "served-context"),
         (state_paths.vault_state_dir(root) / read_door_shadow.SIDECAR_NAME, "read-door-shadow"),
         (brief_watermarks.sidecar_path(root), "brief-watermarks"),
+        (record_word_index.sidecar_path(root), "record-words"),
         (
             review_state.state_path(root).with_name(
                 f".{review_state.STATE_FILENAME}.abc123_4.tmp"
@@ -938,7 +944,8 @@ def test_baseline_identity_scan_does_not_hold_every_owner_domain(
     assert scan_entered.wait(2)
 
     try:
-        # An owner of names in the KB, so its scope moves the generation and the scan repeats.
+        # An owner of names in the KB, so its scope moves the generation. It logs that it changed no name, so the scan
+        # still holds.
         with reserved_paths._subsystem_authority_scope("original_pool"):
             with reserved_paths._identity_coordination_scope(
                 vault_root,
@@ -954,7 +961,7 @@ def test_baseline_identity_scan_does_not_hold_every_owner_domain(
 
     assert not worker.is_alive()
     assert scan_errors == []
-    assert scan_count == 2
+    assert scan_count == 1
 
 
 @pytest.mark.parametrize("publication_during_yield", [False, True])
@@ -4878,6 +4885,7 @@ def test_every_command_and_finite_selector_has_total_path_role_metadata() -> Non
         "graph_context": {"path", "unit_ref"},
         "suggest_relations": {"path"},
         "overview": {"path"},
+        "manage_faces": {"page"},
         "adopt": {"path", "manifest_path", "selected_paths"},
         "provenance_report": {"path"},
         "propose_compilation": {"sources"},

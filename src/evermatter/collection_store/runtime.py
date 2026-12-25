@@ -27,9 +27,10 @@ from contextlib import (
     nullcontext,
     suppress,
 )
+from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from .. import (
     call_spans,
@@ -143,6 +144,15 @@ class _LeaseLockWaits:
 
 # Producer-bound runtimes by vault: the export flush and the in-service owner route find them.
 _SERVING = weakref.WeakValueDictionary()
+#: What a service derives from its store in the background: each is called with the vault root when this process admits
+#: the store and after a commit, and must not wait.
+_FOLLOWERS: list[Callable[[Path], object]] = []
+
+
+def follow_commits(follower: Callable[[Path], object]) -> None:
+    """Call `follower` from now on when this process admits a store and after each commit."""
+    if follower not in _FOLLOWERS:
+        _FOLLOWERS.append(follower)
 
 
 class _Publisher:
@@ -343,14 +353,45 @@ class _Publisher:
                 self.retry = None
 
 
+#: The readers of the read that runs now, in a process that serves no runtime (``one_reads_pool``).
+_ONE_READS_POOL: ContextVar[connection.ReaderPool | None] = ContextVar("collection_store_one_reads_pool", default=None)
+
+
+@contextmanager
+def one_reads_pool(root) -> Iterator[None]:
+    """Lend the steps of one read each other's readers of the store, in a process that has no writer to lend them.
+
+    They close as the block ends. A reader that outlived it would keep the last commits in the WAL, and would stop the
+    writer from replacing the file (``connection.ReaderPool``).
+    """
+    pool = connection.ReaderPool(connection.store_path(root))
+    token = _ONE_READS_POOL.set(pool)
+    try:
+        yield
+    finally:
+        _ONE_READS_POOL.reset(token)
+        pool.close()
+
+
 def reader_pool(root, path):
-    """The reader pool of the serving runtime's cached writer for the store at ``path``, else None.
+    """The reader pool of the serving runtime's cached writer for the store at ``path``, else the one of the read that
+    runs now (``one_reads_pool``), else None.
 
     None means open a fresh reader, as every read did before the pool: no runtime serves ``root``
     here, it holds no live writer, or that writer is not on this store file (R2).
     """
     runtime = _SERVING.get(root) or _SERVING.get(Path(root).resolve())
-    return None if runtime is None else runtime.reader_pool(path)
+    if runtime is not None:
+        return runtime.reader_pool(path)
+    pool = _ONE_READS_POOL.get()
+    return pool if pool is not None and Path(path) == pool.path else None
+
+
+def admitted(root) -> bool:
+    """Whether this process holds the writer lease of the store at ``root`` and admitted the store for this tenure."""
+    runtime = _SERVING.get(root) or _SERVING.get(Path(root).resolve())
+    token = None if runtime is None else runtime.manager._fencing_token
+    return token is not None and bool(runtime.reporting_ready(token))
 
 
 def flush_for_export(vault_root, *, timeout=30.0):
@@ -644,6 +685,7 @@ class CollectionStoreRuntime:
         if self._publisher is None:
             self._publisher = _Publisher(self)
         read_gate.publish(self.root, self.door_state())
+        self._tell_followers()
 
     def door_state(self):
         """``(store_id, instance_id, fencing_token)`` that a read door may serve under, or None while it may not."""
@@ -657,6 +699,19 @@ class CollectionStoreRuntime:
     def door_transition(self):
         """This runtime's transition on the read door's gate: every step that waits on release pins takes one."""
         return read_gate.transition(self.root, self.door_state)
+
+    def _note_commit(self):
+        """Start what follows a commit of this store in the background: the replica copy and each follower."""
+        if self._publisher is not None:
+            self._publisher.note_commit()
+        self._tell_followers()
+
+    def _tell_followers(self):
+        for follow in _FOLLOWERS:
+            try:
+                follow(self.root)
+            except Exception:  # noqa: BLE001 - the commit stands whatever a derived index does with it
+                logger.warning("a follower of the collection store could not start", exc_info=True)
 
     def publication_held(self, reason):
         """An admission whose publication kept entries hold: the replica stays pending and the publisher retries."""
@@ -1001,9 +1056,8 @@ class CollectionStoreRuntime:
         try:
             yield CollectionWriter(self.root, handle)
         finally:
-            if (not handle._closed and handle.connection.total_changes != before
-                    and self._publisher is not None):
-                self._publisher.note_commit()
+            if not handle._closed and handle.connection.total_changes != before:
+                self._note_commit()
 
     @contextmanager
     def checkout(self):
@@ -1081,8 +1135,8 @@ class CollectionStoreRuntime:
                         # this borrower lent the store to its producer (``StoreServer.lent``).
                         changed = not handle._closed and handle.connection.total_changes != before
             finally:
-                if changed and self._publisher is not None:
-                    self._publisher.note_commit()
+                if changed:
+                    self._note_commit()
 
     @contextmanager
     def _publication_writer(self, token, *, borrow_cached=False):
@@ -1378,6 +1432,7 @@ def wal_limit_bytes() -> int:
 WAL_RETRY_SECONDS = 1.0
 WAL_RECORD_SECONDS = 30.0
 #: How that record names a read beside the store thread, whose work can keep its snapshot for as long as it runs.
+#: ``@`` and the asking site (``_call_site``) follow it.
 READ_BESIDE_HOLDER = "a read beside the store thread"
 _SERVERS: dict[Path, StoreServer] = {}
 _SERVED: dict[Path, object] = {}  # vault root -> the lease manager of the service serving it
@@ -1545,7 +1600,8 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
     even where a file collection carries the title, because the open store may call it ambiguous. A
     vault with no store, a process that serves no store, a title that names no visible
     collection, and a call that may create its collection (``creates_from_row``) leave `arguments` as they are,
-    and the facade answers.
+    and the facade answers. The store's answer that a title names no visible collection stands only while the
+    collections are the ones it was looked up under (``proven_look_up``).
     """
     from .. import automatic_collection, collection_refs
     from ..cli_ops import OpError
@@ -1576,10 +1632,30 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
     title_preflight = (selector, profile, command, arguments)
     opened = server.runtime is not None
 
+    def proven_look_up():
+        """The look-up, once more where the collections changed between its routing proof and its snapshot.
+
+        The proof hides a collection whose create or import it saw unfinished, and one it never saw. Where that work
+        finished before the snapshot began, the title names nothing here, though its collection answers. A match needs
+        no such check: the request it routes proves its own binding.
+        """
+        from . import ownership
+
+        routed = proof
+        for _again in (False, True):
+            path = server.read_beside(resolve, initial=routed, progress=False, borrow=False,
+                                      title_preflight=title_preflight, slot=not write)
+            if path != selector:
+                return path
+            current = ownership.fresh_proof(root)
+            if current.binding == routed.binding:
+                return path
+            routed = current
+        raise connection.release_changed("the collections changed again while this title was looked up")
+
     def look_up():
         try:
-            return server.read_beside(resolve, initial=proof, progress=False, borrow=False,
-                                      title_preflight=title_preflight, slot=not write)
+            return proven_look_up()
         except OpError as error:
             if not write or error.details.get("status") != "retryable":
                 raise
@@ -1854,6 +1930,11 @@ def _pack_route(root):
     return Routed(server, proof)
 
 
+#: What decides an owned page in a process that serves no store: the read door's own reader of the store's last commit,
+#: with ``read_beside`` and ``missed_read`` of a ``StoreServer`` (``read_door_serve._owned_pages``).
+READER_BESIDE: ContextVar[Any] = ContextVar("reader_beside", default=None)
+
+
 def projection_route(vault_root, path):
     """Route only canonically owned paths; a view never substitutes for an unavailable store."""
     import os
@@ -1880,7 +1961,7 @@ def projection_route(vault_root, path):
     entry = ownership.owned(root, path)
     if entry is None:
         return None
-    server = _server(root)
+    server = _server(root) or READER_BESIDE.get()
     if server is None:
         raise OpError("COLLECTION_STORE_UNAVAILABLE", "canonical projections require the serving collection store")
     return server
@@ -2143,6 +2224,13 @@ def on_store_thread(vault_root) -> bool:
     before it takes a request, one slice at a time (``StoreServer._derive_owed``). A plain dict read."""
     server = _SERVERS.get(Path(vault_root).resolve())
     return server is not None and server.thread is threading.current_thread()
+
+
+def between_turns(vault_root) -> bool:
+    """Whether the store thread of ``vault_root`` runs no request and no tick now, so that each commit that a reader
+    could see before this call has ended its turn, with what the turn does after its commit. A plain dict read."""
+    server = _SERVERS.get(Path(vault_root).resolve())
+    return server is not None and (server._occupant is None or server._occupant is _IDLE)
 
 
 #: The process's arm of the S1 switch, pinned by its first read (``worker_writes_enabled``).
@@ -3149,12 +3237,8 @@ class StoreServer:
                 fields["refused"] = 1
                 from ..governance import store as governance_store
 
-                if isinstance(error, governance_store.LineageUnsettled):
-                    raise connection.readers_busy(
-                        "the store is still deciding which items inherit a sensitivity class "
-                        f"({error.reason}); send the same read again in a moment") from None
                 if isinstance(error, governance_store.GovernanceStoreBusy):
-                    raise connection.governance_store_busy() from None
+                    raise connection.stopped_read(error) from None
                 if sql_profile:
                     from ..query_engine import route, sql_copy
 
@@ -3361,6 +3445,7 @@ class StoreServer:
                 refreshed=refreshed, accept_until=accept_until, lock_waits=lock_waits,
                 unit_ran=unit_ran)
 
+        holder = f"{READ_BESIDE_HOLDER}@{_call_site(sys._getframe(1))}"
         # The snapshot route takes no checkout and no reader of the writer handle (design D2).
         borrow = borrow and not records_query
         snapshot_release = not borrow and not records_query and title_preflight is None
@@ -3527,7 +3612,7 @@ class StoreServer:
                     request_budget.checkpoint()
                     query_scope = scope.enter_context(ExitStack())
                     with call_spans.span("store.snapshot_open"):
-                        query_scope.enter_context(connection.pinned_read(runtime.path, READ_BESIDE_HOLDER))
+                        query_scope.enter_context(connection.pinned_read(runtime.path, holder))
                         query = query_scope.enter_context(query_runtime.query_snapshot(
                             runtime.path, limits=query_runtime.QueryLimits(profile="records"), deadline=deadline,
                             wait_for_lock=False))
@@ -3563,7 +3648,7 @@ class StoreServer:
                     return read_inside(scope, records_exit)
             else:
                 with call_spans.span("store.snapshot_open"):
-                    scope.enter_context(connection.pinned_read(runtime.path, READ_BESIDE_HOLDER))
+                    scope.enter_context(connection.pinned_read(runtime.path, holder))
                     reader = scope.enter_context(
                         connection.store_reader(runtime.path, handle.readers if borrow else None))
             with call_spans.span("store.snapshot_bind"):
@@ -3766,12 +3851,10 @@ class StoreServer:
                         raise connection.readers_busy("Records needs another reader to finish this query") from None
                     return ordinary(scope, exit.reason, bounded_records=True)
                 except _StaleQueryHistoryProjection:
-                    deadline = snapshot.query_deadline
+                    # Also before the query began: a create that ended after routing refuses its collection there.
                     if refreshed:
                         raise connection.release_changed(
                             "the collection changed again before the query could be released") from None
-                    if deadline is None:
-                        raise
                     refreshed.append(True)
                     return _StaleSnapshot(True)
             if snapshot_release:

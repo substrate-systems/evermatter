@@ -517,11 +517,12 @@ def settle_records(packet: dict[str, Any], cuts: Sequence[Any], held: int, *, tr
 _KEPT_WHEN_UNFINISHED = frozenset({"method_reset", "review_due", RECORDS_QUERY, "method_selected", "skill_check"})
 
 
-def attach_unfinished(packet: dict[str, Any]) -> None:
+def attach_unfinished(packet: dict[str, Any], *, found_rows: bool = False) -> None:
     """Point a recall that did not finish and found no lead at search, in place of the move its blocks chose.
 
     The recall reply calls this on its final packet: a block can be cut or refused after `attach` ran. A move that
     asks for something other than leads stays, because it may not come again and `user_summary` asks for the search.
+    With ``found_rows`` recall found rows by their words, so the move does not say that it found nothing.
     """
     earlier = packet.get("next_action") or {}
     if earlier.get("state") in _KEPT_WHEN_UNFINISHED:
@@ -530,6 +531,8 @@ def attach_unfinished(packet: dict[str, Any]) -> None:
         action = _move_for("unfinished", packet, "")
         if action is None:
             return
+        if found_rows:
+            action["say"] = action["say"].replace(" and found no lead", "")
         budget = packet.get("budget")
         if budget is not None:
             used = budget.get("used_chars", 0) + len(action["say"]) - len(earlier.get("say", ""))

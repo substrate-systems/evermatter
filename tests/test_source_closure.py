@@ -117,6 +117,28 @@ def test_a_visible_namesake_outside_the_ranked_slice_still_makes_a_backlink_ambi
     assert working_set._compiled_first(vault, [original, ranked], visible=None) == [original, ranked]
 
 
+@pytest.mark.parametrize("compiled", [True, False])
+def test_an_order_that_needs_the_missing_list_of_titles_leaves_a_mark(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, compiled: bool,
+) -> None:
+    """Without the mark the read door's shadow blames the engine for a note that only it could put first, and with a mark
+    on every recall no fault in the leads would ever count."""
+    from evermatter import find, read_door, working_set
+
+    original = "Knowledge Base/Sources/Articles/original.md"
+    note = "Knowledge Base/Notes/ranked.md"
+    _captured(vault, original, **({"ingested_into": f'ingested_into: ["[[{note[:-3]}]]"]'} if compiled else {}))
+    (vault / note).write_text(_compiled(original), encoding="utf-8")
+    monkeypatch.setattr(find, "borrow_query_resolver", lambda *_args, **_kwargs: None)
+    marks: list[str] = []
+    token = read_door._LEFT.set(marks)
+    try:
+        assert working_set._compiled_first(vault, [original, note], visible=None) == [original, note]
+    finally:
+        read_door._LEFT.reset(token)
+    assert marks == ([read_door.mark({"kind": read_door.COLD_LEADS})] if compiled else [])
+
+
 def test_a_fresh_source_path_beats_an_older_source_with_that_title(vault: Path) -> None:
     live = "Knowledge Base/Sources/Articles/new.md"
     old = "Knowledge Base/Sources/Articles/old.md"

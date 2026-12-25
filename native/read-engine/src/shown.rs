@@ -5,7 +5,7 @@
 //! Python borrows a resolver that a background pass builds, and shows the stored text while none is current. The
 //! port reads the same rows by index, so it always has the answer of a current resolver.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension};
@@ -14,6 +14,8 @@ use serde::Deserialize;
 use crate::fold;
 use crate::loose::{self, key_of, stem_of, Files, Title};
 use crate::protocol::{Reason, Record};
+use crate::read::Reader;
+use crate::silence::Silence;
 use crate::store::Control;
 
 /// The `links` part of the frame's `state.read`.
@@ -72,18 +74,27 @@ struct Waiting {
     title: OnceCell<Title>,
 }
 
+type Manifest = (i64, Option<String>);
+
+/// Paths by the name that a lookup asks for.
+type Named<'a> = HashMap<&'a str, Vec<&'a str>>;
+
 /// The lookups of one body's links inside the window.
 pub struct Links<'a> {
+    reader: &'a Reader<'a>,
     conn: &'a Connection,
     control: &'a Control,
     rules: &'a Rules,
     managed_prefix: &'a str,
     files: &'a Files,
+    silence: &'a Silence,
     waiting: Vec<Waiting>,
-    loose_paths: HashSet<&'a str>,
-    loose_stems: HashSet<&'a str>,
-    loose_titles: HashSet<&'a str>,
+    loose_paths: Named<'a>,
+    loose_stems: Named<'a>,
+    loose_titles: Named<'a>,
     loose_unread: Vec<(&'a str, Option<String>)>,
+    /// Each manifest that a link named: the generation of its collection and its title.
+    manifests: RefCell<HashMap<String, Option<Manifest>>>,
     found: HashMap<String, Found>,
     /// Each file name's pages by `fold::name_key`, read when a link first gets as far as Obsidian's rule.
     names: Option<HashMap<String, Vec<String>>>,
@@ -91,31 +102,35 @@ pub struct Links<'a> {
 
 impl<'a> Links<'a> {
     pub fn new(
-        conn: &'a Connection,
-        control: &'a Control,
+        reader: &'a Reader<'a>,
         rules: &'a Rules,
         managed_prefix: &'a str,
         files: &'a Files,
+        silence: &'a Silence,
     ) -> Result<Links<'a>, Reason> {
+        let (conn, control) = (reader.conn, reader.control);
         let mut links = Links {
+            reader,
             conn,
             control,
             rules,
             managed_prefix,
             files,
+            silence,
             waiting: Vec::new(),
-            loose_paths: files.paths().map(key_of).collect(),
-            loose_stems: files.paths().map(stem_of).collect(),
-            loose_titles: files.titles().collect(),
-            loose_unread: files.unread().collect(),
+            loose_paths: by_name(files.paths().map(|path| (key_of(path), path))),
+            loose_stems: by_name(files.paths().map(|path| (stem_of(path), path))),
+            loose_titles: by_name(files.titles()),
+            loose_unread: files.unread(&|| !control.late())?,
+            manifests: RefCell::default(),
             found: HashMap::new(),
             names: None,
         };
         let whole: bool = conn
             .query_row("SELECT (SELECT count(*) FROM pages) = (SELECT count(*) FROM wikilink_keys)", [], |row| row.get(0))
-            .map_err(links.fail(Reason::DerivationBehind))?;
+            .map_err(links.fail(Reason::LinksBehind))?;
         if !whole {
-            return Err(Reason::DerivationBehind);
+            return Err(Reason::LinksBehind);
         }
         let waiting = {
             let mut rows = conn
@@ -167,7 +182,8 @@ impl<'a> Links<'a> {
                 }
             }
             let Found::One(path) = found else { continue };
-            if !titled {
+            // The title of a replaced Source can hold what its successor leaves out.
+            if !titled || self.silence.covers(&path) {
                 continue;
             }
             let Some(title) = self.title(&path)? else { continue };
@@ -191,11 +207,14 @@ impl<'a> Links<'a> {
     }
 
     fn record(&self, path: String) -> Result<Record, Reason> {
-        let revision = self
-            .conn
-            .query_row("SELECT revision FROM store_pages WHERE path = ?", [&path], |row| row.get(0))
-            .map_err(self.fail(Reason::DerivationBehind))?;
-        Ok(Record { unit: path.clone(), path, revision, fragment: String::new() })
+        let revision = match self.manifest(&path)? {
+            Some((generation, _)) => generation,
+            None => self
+                .conn
+                .query_row("SELECT revision FROM store_pages WHERE path = ?", [&path], |row| row.get(0))
+                .map_err(self.fail(Reason::DerivationBehind))?,
+        };
+        Ok(Record { unit: path.clone(), path, revision, fragment: String::new(), whole: false })
     }
 
     fn picture(&self, path: &str) -> Result<bool, Reason> {
@@ -209,6 +228,9 @@ impl<'a> Links<'a> {
     /// The page's title as the resolver holds it. The catalogue's title leaves out an origin comment and the
     /// resolver's does not, so a page with one is read from its bytes.
     fn title(&self, path: &str) -> Result<Option<String>, Reason> {
+        if let Some((_, title)) = self.manifest(path)? {
+            return Ok(title.map(|title| strip(&title).to_owned()).filter(|title| !title.is_empty()));
+        }
         let (title, body): (Option<String>, Option<Vec<u8>>) = self
             .conn
             .query_row(
@@ -219,8 +241,9 @@ impl<'a> Links<'a> {
             )
             .map_err(self.fail(Reason::DerivationBehind))?;
         let title = title.map(|title| strip(&title).to_owned()).filter(|title| !title.is_empty());
+        let live = || !self.control.late();
         match body {
-            Some(body) if loose::display_of_bytes(path, &body)?.as_deref().map(strip) != title.as_deref() => {
+            Some(body) if loose::display_of_bytes(path, &body, &live)?.as_deref().map(strip) != title.as_deref() => {
                 Err(Reason::PageUnported)
             }
             _ => Ok(title),
@@ -300,54 +323,89 @@ impl<'a> Links<'a> {
         self.waiting.iter().any(|page| page.path == path)
     }
 
-    /// No page that still waits, and no file outside the store, answers a lookup: Python would count it, and the
-    /// engine has no row to show it by.
-    fn unshadowed(&self, waiting: impl Fn(&Waiting) -> bool, loose: bool) -> Result<(), Reason> {
-        if self.waiting.iter().any(|page| page.body.is_some() && waiting(page)) {
-            return Err(Reason::DerivationBehind);
+    /// No page that still waits answers a lookup: Python would count it, and its rows are not current.
+    fn settled(&self, waiting: impl Fn(&Waiting) -> bool) -> Result<(), Reason> {
+        match self.waiting.iter().any(|page| page.body.is_some() && waiting(page)) {
+            true => Err(Reason::DerivationBehind),
+            false => Ok(()),
         }
-        if loose {
-            return Err(Reason::PageUnported);
+    }
+
+    /// The generation and the title of a collection's manifest, which Python reads from its file. None for another file.
+    fn manifest(&self, path: &str) -> Result<Option<Manifest>, Reason> {
+        if !self.loose_paths.contains_key(key_of(path)) {
+            return Ok(None);
         }
-        Ok(())
+        if let Some(read) = self.manifests.borrow().get(path) {
+            return Ok(read.clone());
+        }
+        let read = match self.reader.manifest_file(path)? {
+            Some((bytes, _, generation)) => {
+                Some((generation, loose::display_of_bytes(path, &bytes, &|| !self.control.late())?))
+            }
+            None => None,
+        };
+        self.manifests.borrow_mut().insert(path.to_owned(), read.clone());
+        Ok(read)
+    }
+
+    /// The files outside the store that Python counts under a name beside the stored pages. Of these the engine knows a
+    /// collection's manifest, and any other refuses.
+    fn beside(&self, files: &Named, name: &str) -> Result<BTreeSet<String>, Reason> {
+        let mut found = BTreeSet::new();
+        for path in files.get(name).into_iter().flatten() {
+            self.manifest(path)?.ok_or(Reason::PageUnported)?;
+            found.insert((*path).to_owned());
+        }
+        Ok(found)
     }
 
     /// The pages at a path without its extension.
     fn at(&self, place: &str) -> Result<BTreeSet<String>, Reason> {
-        self.unshadowed(|page| key_of(&page.path) == place, self.loose_paths.contains(place))?;
-        self.listed(
+        self.settled(|page| key_of(&page.path) == place)?;
+        let mut found = self.beside(&self.loose_paths, place)?;
+        found.extend(self.listed(
             "SELECT k.path FROM wikilink_keys k JOIN pages p ON p.path = k.path WHERE k.path_key = ? AND p.in_vault = 1",
             place,
-        )
+        )?);
+        Ok(found)
     }
 
     fn filed(&self, stem: &str) -> Result<BTreeSet<String>, Reason> {
-        self.unshadowed(|page| stem_of(&page.path) == stem, self.loose_stems.contains(stem))?;
-        self.listed(
+        self.settled(|page| stem_of(&page.path) == stem)?;
+        let mut found = self.beside(&self.loose_stems, stem)?;
+        found.extend(self.listed(
             "SELECT k.path FROM wikilink_keys k JOIN pages p ON p.path = k.path WHERE k.stem_key = ? AND p.in_vault = 1",
             stem,
-        )
+        )?);
+        Ok(found)
     }
 
     fn titled(&self, name: &str) -> Result<BTreeSet<String>, Reason> {
         let key = fold::title_key(name).ok_or(Reason::PageUnported)?;
+        for page in self.waiting.iter().filter(|page| page.title.get().is_none()) {
+            let Some(body) = &page.body else { continue };
+            let title = loose::title_of_bytes(&page.path, body, &|| !self.control.late())?;
+            page.title.get_or_init(|| title);
+        }
         let may = |path: &str, text: Option<&str>| text.is_none_or(|text| loose::may_hold(&key, path, text));
-        self.unshadowed(
-            |page| {
-                let body = page.body.as_deref().unwrap_or_default();
-                match page.title.get_or_init(|| loose::title_of_bytes(&page.path, body)) {
-                    Title::Key(held) => *held == key,
-                    Title::None => false,
-                    Title::Unread => may(&page.path, Some(&String::from_utf8_lossy(body))),
-                }
-            },
-            self.loose_titles.contains(key.as_str())
-                || self.loose_unread.iter().any(|(path, text)| may(path, text.as_deref())),
-        )?;
-        self.listed(
+        self.settled(|page| match page.title.get() {
+            Some(Title::Key(held)) => *held == key,
+            Some(Title::Unread) => may(&page.path, page.body.as_deref().map(String::from_utf8_lossy).as_deref()),
+            Some(Title::None) | None => false,
+        })?;
+        if self.loose_unread.iter().any(|(path, text)| may(path, text.as_deref())) {
+            return Err(Reason::PageUnported);
+        }
+        let mut found = self.beside(&self.loose_titles, &key)?;
+        let mut rows = self.listed(
             "SELECT k.path FROM wikilink_keys k JOIN pages p ON p.path = k.path WHERE k.title_key = ? AND p.in_vault = 1",
             &key,
-        )
+        )?;
+        // The row of a file outside the store can hold an older title than the file, which the walk has read.
+        rows.retain(|path| !self.loose_paths.contains_key(key_of(path)));
+        found.extend(rows);
+        Ok(found)
     }
 
     /// The live pages that left a path (`PriorClaims.claimants`, `vault._live_claimants`).
@@ -447,13 +505,21 @@ impl<'a> Links<'a> {
     }
 }
 
+fn by_name<'a>(pairs: impl Iterator<Item = (&'a str, &'a str)>) -> Named<'a> {
+    let mut named = Named::new();
+    for (name, path) in pairs {
+        named.entry(name).or_default().push(path);
+    }
+    named
+}
+
 /// `str.strip()`.
 fn strip(text: &str) -> &str {
     text.trim_matches(fold::is_space)
 }
 
 /// `obsidian_links.without_suffix`: one Markdown extension less, however it is written.
-fn without_suffix(text: &str) -> &str {
+pub fn without_suffix(text: &str) -> &str {
     let end = text.len().saturating_sub(3);
     match text.get(end..) {
         Some(extension) if extension.eq_ignore_ascii_case(".md") => &text[..end],
@@ -504,13 +570,25 @@ fn links_of(body: &str) -> Result<Vec<Span>, Reason> {
     Ok(links)
 }
 
+/// The page that each link of a body names, as written, without its anchor and its label.
+pub(crate) fn targets(body: &str) -> Result<Vec<&str>, Reason> {
+    let page = |(start, end): Span| {
+        let target = body[start + 2..end - 2].split('|').next().unwrap_or_default();
+        strip(target.split('#').next().unwrap_or_default())
+    };
+    Ok(links_of(body)?.into_iter().map(page).collect())
+}
+
 /// Each `<!-- exomem-origin` comment at its longest: to the first `-->`, else to the end (`provenance.reserved_spans`).
-fn origins(body: &str) -> Vec<Span> {
+/// Python's `re.IGNORECASE` takes the two Turkish letters for an `i`.
+pub(crate) fn origins(body: &str) -> Vec<Span> {
+    const ORIGIN: &str = "exomem-origin";
     let mut spans: Vec<Span> = Vec::new();
     for (start, opener) in body.match_indices("<!--") {
         let after = start + opener.len();
-        let word = body[after..].trim_start_matches(fold::is_space).as_bytes();
-        if word.get(..13).is_some_and(|word| word.eq_ignore_ascii_case(b"exomem-origin")) {
+        let plain = |letter: char| if matches!(letter, 'ı' | 'İ') { 'i' } else { letter.to_ascii_lowercase() };
+        let word = body[after..].trim_start_matches(fold::is_space).chars().map(plain);
+        if word.take(ORIGIN.len()).eq(ORIGIN.chars()) {
             let end = body[after..].find("-->").map_or(body.len(), |at| after + at + 3);
             match spans.last_mut() {
                 Some(last) if start < last.1 => last.1 = last.1.max(end),
@@ -655,6 +733,9 @@ mod tests {
         assert_eq!(links_of("[[a]] <!-- Exomem-Origin:v1 x --> [[b]]").map(|links| links.len()), Ok(2));
         assert_eq!(links_of("<!--\nexomem-origin [[a]] -->"), Err(Reason::PageUnported));
         assert_eq!(links_of("<!-- exomem-origin\n[[a]]"), Err(Reason::PageUnported));
+        for turkish in ['ı', 'İ'] {
+            assert_eq!(links_of(&format!("<!-- exomem-or{turkish}gin [[a]] -->")), Err(Reason::PageUnported));
+        }
         assert_eq!(links_of("[<!-- exomem-origin -->[a]] [[b]]"), Err(Reason::PageUnported));
     }
 }
