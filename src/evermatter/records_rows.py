@@ -28,7 +28,9 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import math
 import os
+from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -39,7 +41,10 @@ from . import (
     item_keys,
     measurement_units,
     page_ids,
+    query_data,
     record_currency,
+    record_word_index,
+    record_words,
     request_budget,
     structured_collections,
 )
@@ -59,6 +64,10 @@ COUNT_CAP = 10_000
 MAX_FIELDS = 12
 VALUE_CHARS = 80
 KEY_CHARS = 120
+#: At most this many of the rows that the turn's words found are read, best first, and the names in the call that
+#: returns them hold at most this many characters, so that the call stays short enough to repeat in a reply.
+MATCHES_READ = 50
+NAMES_CHARS = 600
 
 # The reasons a collection is not read, each as a sentence the agent can repeat. None names a size except `TOO_LARGE`.
 ROWS_NOT_READ = "Its rows are not read here."
@@ -101,11 +110,26 @@ class Row(NamedTuple):
 
 
 @dataclass(frozen=True, slots=True)
+class Matched:
+    """The rows that hold words of the turn: how many, which words, and the filters that return them."""
+
+    rows: int
+    words: tuple[str, ...]
+    where: tuple[dict[str, Any], ...]
+    #: Whether `where` returns every one of the rows.
+    whole: bool
+    #: Whether `where` can return so many other rows that these do not all stand on the first page.
+    wide: bool = False
+    #: The date field that the call orders by, or None for the query's own order.
+    order: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Read:
     """What one collection's read found. A header or unavailable read carries a reason and no rows.
 
     ``total`` is the exact number of rows the caller may read, or None when it was not counted (`more_than` then
-    says how far a bounded count got). ``fields_left`` counts the readable fields no row shows.
+    says how far a bounded count got). ``fields_left`` counts the readable fields that a row does not show.
     """
 
     state: str
@@ -132,6 +156,8 @@ class Read:
     #: Each shown field's unit, as (field, symbol), and as (field, unit key) when the vocabulary no longer holds it.
     units: tuple[tuple[str, str], ...] = ()
     unresolved_units: tuple[tuple[str, str], ...] = ()
+    #: The rows that hold words of the turn; they come first in ``rows``.
+    matched: Matched | None = None
 
 
 def _now() -> dt.datetime:
@@ -158,18 +184,11 @@ def _read_store(session, lookup, *, rows: int, scan_rows: int) -> Read:
     title = manifest.title
     if not lookup.uniform:
         return Read(HEADER, title, ROWS_NOT_READ)
-    scheme = session.connection.execute(
-        "SELECT item_key_scheme FROM collections WHERE collection_id=?", (collection_id,)).fetchone()
-    scheme = scheme[0] if scheme is not None else None
     fields = manifest.schema.fields
-    natural = manifest.schema.natural_key
-    # The key shows as text only while every part of it is a readable plain value; otherwise the ref stands for it,
-    # and only a hashed key makes a ref that spells nothing (an ordered one spells the key it replaces).
-    by_ref = any(_is_link(fields[name]) or fields[name].type not in structured_collections.NON_LINK_SCALAR_TYPES
-                 for name in natural) or plan.natural_key_withheld
-    if plan.item_key_withheld or (by_ref and scheme != item_keys.HASHED_V1):
+    key_parts = _key_parts(session, lookup)
+    if key_parts is None:
         return Read(HEADER, title, KEY_NOT_SHOWN)
-    key_parts = () if by_ref else tuple(natural)
+    by_ref = not key_parts
     shown, fields_left = _shown(manifest, plan, key_parts)
     ready = index_migrations.ready_plan(session.connection, collection_id)
     if ready is None:
@@ -209,6 +228,135 @@ def _read_store(session, lookup, *, rows: int, scan_rows: int) -> Read:
                 engine=True, ages=ages, dates=record_currency.date_fields(fields), select=select,
                 last_change=last_change, **_units(session.vault_root, fields, shown))
     return _totalled(session, lookup, read, has_more=page.has_more, known=known)
+
+
+def _key_parts(session, lookup) -> tuple[str, ...] | None:
+    """The fields that spell a row's key, none when its ref stands for the key, or None when neither may be shown.
+
+    The key shows as text only while every part of it is a readable plain value; otherwise the ref stands for it,
+    and only a hashed key makes a ref that spells nothing (an ordered one spells the key it replaces).
+    """
+    scheme = session.connection.execute(
+        "SELECT item_key_scheme FROM collections WHERE collection_id=?", (lookup.collection_id,)).fetchone()
+    scheme = scheme[0] if scheme is not None else None
+    fields, natural, plan = lookup.manifest.schema.fields, lookup.manifest.schema.natural_key, lookup.plan
+    by_ref = any(_is_link(fields[name]) or fields[name].type not in structured_collections.NON_LINK_SCALAR_TYPES
+                 for name in natural) or plan.natural_key_withheld
+    if plan.item_key_withheld or (by_ref and scheme != item_keys.HASHED_V1):
+        return None
+    return () if by_ref else tuple(natural)
+
+
+def read_matching(session, collection_id: str, found: Sequence[record_words.Match],
+                  words: Sequence[record_words.Word], *, rows: int) -> Read | None:
+    """The first ``rows`` of the rows that the turn's words found, best first, or None when none may be shown.
+
+    The index that found them can be behind. A row is served only while its current released values still hold the
+    words that it was found by. Its matching fields come first among its values.
+    """
+    lookup = session.admit_lookup(collection_id, visit_rows=False)
+    manifest, plan = lookup.manifest, lookup.plan
+    if manifest.semantic_profile != "records" or lookup.source is not derived_rows.STORE:
+        return None
+    key_parts = _key_parts(session, lookup) if lookup.uniform else None
+    if key_parts is None:
+        # The words did find rows here. Saying nothing would read as "no row holds them".
+        return Read(HEADER, manifest.title, KEY_NOT_SHOWN if lookup.uniform else ROWS_NOT_READ)
+    shown, beyond = _shown(manifest, plan, key_parts)
+    fields_left = 0
+    # The two sides must read the same fields the same way, or a row would be found by a value that is not checked.
+    named = {name: names_row for name, names_row in record_word_index.indexable_fields(manifest) if plan.admits_path(name)}
+    best = found[:MATCHES_READ]
+    session.charge_visits(len(best))
+    held, row_ids, records, said = [], [], [], {}
+    for match in best:
+        row_id = match.row.row_id
+        current = session.connection.execute(
+            "SELECT item_key FROM items WHERE collection_id=? AND row_id=?", (collection_id, row_id)).fetchone()
+        if current is None:
+            continue
+        record = session.lookup_values(collection_id, row_id, {*key_parts, *shown, *named})
+        by_field = _words_by_field(record, named, words)
+        stems_of: dict[record_words.Word, set[str]] = {}
+        for hits in by_field.values():
+            for word, stems in hits:
+                stems_of.setdefault(word, set()).update(stems)
+        if not set(match.words) <= {record_words.matched_text(word, stems) for word, stems in stems_of.items()}:
+            continue
+        said |= dict.fromkeys(match.words)
+        records.append(record)
+        row_ids.append(row_id)
+        if len(held) < rows:
+            matching = [name for name in by_field if name not in key_parts]
+            fields = tuple(dict.fromkeys((*matching, *shown)))[:max(MAX_FIELDS, len(matching))]
+            fields_left = max(fields_left, len(shown) + beyond - len(fields))
+            held.append(_row(collection_id, record | {"item_key": typed_rows.decode_item_key(lookup.layout, current[0])},
+                             key_parts, fields, not key_parts))
+    if not held:
+        return None
+    ages = _ages_held(session, lookup)
+    ready = index_migrations.ready_plan(session.connection, collection_id)
+    order = None if ready is None else _order_field(manifest, ready, readable=plan.whole_fields)
+    unread = len(found) - len(best)
+    matched = Matched(len(row_ids) + unread, tuple(said), order=order, **_filter_of(key_parts, records, more=unread > 0))
+    fields = manifest.schema.fields
+    return Read(READY, manifest.title, rows=_aged(session, lookup, held, row_ids[:len(held)], whole=ages is None),
+                fields_left=fields_left, engine=True, ages=ages, dates=record_currency.date_fields(fields), matched=matched,
+                **_units(session.vault_root, fields, shown))
+
+
+def _words_by_field(record: dict[str, Any], named: dict[str, bool],
+                    words: Sequence[record_words.Word]) -> dict[str, list[tuple[record_words.Word, tuple[str, ...]]]]:
+    """By field, the words of the turn that its current text holds, each with its stems there."""
+    out: dict[str, list[tuple[record_words.Word, tuple[str, ...]]]] = {}
+    for name, names_row in named.items():
+        text = record.get(name)
+        value = record_words.value_of(text, names_row=names_row) if type(text) is str else None
+        for word in words if value is not None else ():
+            if stems := record_words.shared(value, word):
+                out.setdefault(name, []).append((word, stems))
+    return out
+
+
+def _filter_of(key_parts: tuple[str, ...], records: Sequence[dict[str, Any]], *, more: bool) -> dict[str, Any]:
+    """`Matched`'s filters that return these rows by their key, and what they return.
+
+    The query engine searches text only in fields with a declared index, and a key names a row in every collection.
+    Each part of the key that all these rows hold has its own filter, so a key of several parts can return more rows
+    than were found, never fewer: a filter on a part that a row lacks would lose that row. ``more`` says that rows were
+    left unread. The values bound the number of rows only while every part has its filter.
+    """
+    whole_key = len(key_parts)
+    key_parts = tuple(part for part in key_parts if all(record.get(part) is not None for record in records))
+    values: dict[str, dict[Any, None]] = {part: {} for part in key_parts}
+    room, named = NAMES_CHARS, 0
+    for record in records:
+        new = [part for part in key_parts if record[part] not in values[part]]
+        room -= sum(len(str(record[part])) for part in new)
+        if room < 0:
+            break
+        for part in new:
+            values[part][record[part]] = None
+        named += 1
+    if not key_parts or not named:
+        return {"where": (), "whole": False}
+    returned = math.prod(len(chosen) for chosen in values.values())
+    return {"where": tuple({"column": part, "op": "in", "value": list(chosen)} for part, chosen in values.items()),
+            "whole": not more and named == len(records), "wide": len(key_parts) < whole_key or returned > query_data.DEFAULT_LIMIT}
+
+
+def with_matches(base: Read | None, matching: Read | None, *, rows: int) -> Read | None:
+    """``base``, a collection's newest rows, with the rows that hold the turn's words put first.
+
+    A collection whose newest rows could not be read serves its matching rows alone.
+    """
+    if base is None or matching is None or matching.state != READY:
+        return base
+    if base.state not in (READY, PARTIAL):
+        return replace(matching, views=base.views)
+    ids = {row.id or row.ref or row.key for row in matching.rows}
+    newest = tuple(row for row in base.rows if (row.id or row.ref or row.key) not in ids)
+    return replace(base, rows=(*matching.rows, *newest)[:rows], matched=matching.matched)
 
 
 def _ages_held(session, lookup) -> str | None:

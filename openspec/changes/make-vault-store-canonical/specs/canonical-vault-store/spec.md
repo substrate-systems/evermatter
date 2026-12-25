@@ -807,9 +807,9 @@ The names function and folder steering SHALL read the keys of every spelling of 
 - **THEN** the upload is refused with `ARTIFACT_EXISTS`, naming the stored path and telling the person to choose another name
 - **AND** no bytes of the upload land
 
-#### Scenario: An explicit-path create in a folder that differs only by case is refused before any write
+#### Scenario: An explicit-path create in a folder that differs only by case lands in the stored spelling
 - **WHEN** a governed create names `Notes/media/n.md` while the store holds only the binary `Notes/Media/x.png` below that folder
-- **THEN** the create is refused with `CASE_COLLISION` before any store write, naming `Notes/Media/`
+- **THEN** the page lands at `Notes/Media/n.md`, and the reply names that path
 
 #### Scenario: An explicit-path create beside a twin in a split folder is refused before any write
 - **WHEN** a governed create names `Notes/Garden/foo.md` while the store holds `Notes/Garden/Foo.md` and two pages in `Notes/garden/`

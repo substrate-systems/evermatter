@@ -10,6 +10,7 @@ boundary. The projector, the importer and the media writers reach the store thre
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import datetime as dt
 import hashlib
 import json
@@ -809,6 +810,9 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
         server = runtime._SERVERS[stored.resolve()]
         terminal = server.read_write_terminal
 
+        # A taken read must first reach its filter, which a busy host can need seconds for; the filter then holds it.
+        wait = 5.0 if taken else 0.5
+
         def after_leaf(work):
             blocker = None
             try:
@@ -825,7 +829,7 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
                     queue.setattr(
                         server,
                         "_deadlines",
-                        lambda entry, *_a, **_k: (False, entry + 0.5, entry + 0.5),
+                        lambda entry, *_a, **_k: (False, entry + wait, entry + wait),
                     )
                     return terminal(work)
             finally:
@@ -1257,6 +1261,14 @@ def declare_work(root, **declared):
     return path
 
 
+def lineage_is_current(root):
+    """Whether the lineage tick has nothing left to derive. Until then a restricted caller gets the retry outcome."""
+    from evermatter.vault_store import sensitivity_lineage
+
+    with closing(connection.open_reader(connection.store_path(root), governed=False)) as reader:
+        return sensitivity_lineage.pending(reader, root) == rederive.IDLE
+
+
 def claimed_work(root, match=None, method=None):
     """The store's Work collection, revised to declare the pages that hold a finding, so the
     QUOKKA save routes to it, and `method` as its capture method. The due-state projection is
@@ -1451,6 +1463,7 @@ def test_store_thread_advice_and_replay_follow_the_callers_records_scope(
     stored, tmp_path, monkeypatch, restricted, neutral_scope,
 ):
     from granted_writer import grant_writer
+    from test_collection_store_s1_gate import _until
     from test_governance_egress import write_neutral_class_scope
 
     from evermatter.vocabulary import instances
@@ -1476,6 +1489,7 @@ def test_store_thread_advice_and_replay_follow_the_callers_records_scope(
     read_command = next(c for c in commands.product_commands_for("mcp") if c.name == "read_memory")
     with store_thread(stored):
         work = claimed_work(stored)
+        _until(lambda: lineage_is_current(stored), seconds=20)
         with request_scope(principal):
             saved = writer_lease.invoke_command(command, stored, **arguments)
             replay = writer_lease.invoke_command(command, stored, **arguments)
@@ -3086,7 +3100,6 @@ def test_a_restricted_store_records_replay_withholds_the_same_row_through_both_f
     from evermatter.collection_store.preview import bound_writer
     from evermatter.governance import egress
     from evermatter.governance.principal import effective_principal
-    from evermatter.vault_store import sensitivity_lineage
 
     worker_writes(monkeypatch, False)
     write_scope(stored, paths=f"Records/Work/Items/{LATER}.md", name="Dispatch")
@@ -3121,17 +3134,13 @@ def test_a_restricted_store_records_replay_withholds_the_same_row_through_both_f
             filters.append(runtime.on_store_thread(root))
         return postfilter(name, result, root, **kwargs)
 
-    def lineage_is_current():
-        with closing(connection.open_reader(connection.store_path(stored), governed=False)) as reader:
-            return sensitivity_lineage.pending(reader, stored) == rederive.IDLE
-
     monkeypatch.setattr(egress, "postfilter", filter_reply)
     with store_thread(stored), capabilities.active_surface(descriptor):
-        _until(lineage_is_current, seconds=20)
+        _until(lambda: lineage_is_current(stored), seconds=20)
         guards = call(stored, "record_memory", action="inspect", collection=CID)["lifecycle_guards"]
         call(stored, "record_memory", action="revise", collection=CID, why="declare the dispatch class",
              manifest_text=manifest_text().replace("title: Work", "title: Work\nsensitivity: [health]"), **guards)
-        _until(lineage_is_current, seconds=20)
+        _until(lambda: lineage_is_current(stored), seconds=20)
         with request_scope(writer):
             saved = writer_lease.invoke_command(command, stored, **arguments)
             assert saved["outcome"] == "committed"
@@ -5942,6 +5951,67 @@ def test_a_reused_evidence_save_whose_reply_is_withheld_names_the_file_it_kept(s
     assert status["state"] == "saved" and status["receipt"]["state"] == "already_stored", status
 
 
+@pytest.mark.parametrize("lane", ["evidence", "source", "archive"])
+def test_a_protected_upload_answers_its_own_receipt(stored, upload_env, monkeypatch, lane):  # noqa: F811
+    """An upload token names no reader, so the release of a protected save's reply gave the `/upload` door nothing.
+    The door answered 500 for a file that it had stored, and a client that sent it again as a Source stored it twice.
+    An archive always got its receipt, so its lane only guards that."""
+    import io
+    import zipfile
+
+    import httpx
+    from fastmcp import FastMCP
+
+    from evermatter import server_transfer, upload_tokens
+
+    root, _who, _app = upload_env
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "sekret")
+    bearer = upload_tokens.mint("sekret", scope="upload:source") if lane == "source" else "sekret"
+    data = b"day,sum\n1,2\n"
+    fields = {"scope": "northwind-hp7", "category": "receipts", "title": "Receipt", "raw_protection": "1"}
+    if lane == "archive":
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w") as archive:
+            archive.writestr("receipt.csv", data)
+        data, fields = packed.getvalue(), {**fields, "archive": "members"}
+    plain = FastMCP("plain-upload-protected")
+    server_transfer.register_transfer_routes(plain, vault_root=root, media_worker=None)
+
+    # Two spellings of the folder make the save warn, and that warning names the other folder.
+    for spelling in ("northwind-hp7", "northwind_hp7"):
+        (root / "Knowledge Base" / "Evidence" / spelling).mkdir(parents=True, exist_ok=True)
+
+    async def post():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=plain.http_app(), raise_app_exceptions=False),
+            base_url="https://capture.example",
+        ) as client:
+            return await client.post(
+                "/upload", headers={"Authorization": f"Bearer {bearer}"},
+                files={"file": ("receipt.zip" if lane == "archive" else "receipt.csv", data)}, data=fields)
+
+    with store_thread(stored):
+        # A request to the running service carries no caller. The fixtures leave the owner bound in this context.
+        first = contextvars.Context().run(asyncio.run, post())
+        held = sorted(path for path in root.rglob("*") if path.is_file() and "receipt" in path.name)
+        again = contextvars.Context().run(asyncio.run, post())
+
+    assert first.status_code == 201, first.text
+    receipt = first.json()
+    kept = root / (receipt.get("artifact_path") or receipt["path"])
+    assert receipt["path"].startswith("Knowledge Base/") and receipt["ref"].startswith("evermatter://memory/")
+    assert hashlib.sha256(kept.read_bytes()).hexdigest() == receipt["hash"]
+    after = sorted(path for path in root.rglob("*") if path.is_file() and "receipt" in path.name)
+    if lane == "source":  # Each Source upload is a capture of its own, and its receipt names its own copy.
+        assert again.status_code == 201 and again.json()["path"] != receipt["path"]
+    else:
+        assert after == held
+        assert (lane == "archive") or (receipt["warnings"] == [] and {"sensitivity", "tables"} <= receipt.keys())
+        assert (again.status_code, again.json().get("code") or again.json()["state"]) == (
+            (409, "ARTIFACT_EXISTS") if lane == "evidence" else (200, "already_stored"))
+
+
 def test_a_plain_upload_whose_reply_is_withheld_after_its_commit_reports_it_stored(stored, upload_env, monkeypatch):  # noqa: F811
     """The `/upload` door takes the same receipt recovery as the arrival save: its save committed on
     the store thread, the reply was withheld, and indexing `result["path"]` on it answered 500 while
@@ -6018,10 +6088,11 @@ def test_an_upload_session_commit_whose_reply_is_withheld_reports_it_stored(stor
 
 
 def test_an_upload_session_commit_whose_recovery_misses_retries_to_the_true_receipt(stored, monkeypatch):
-    """A resumable evidence session whose committed reply nothing recovers must not record the
-    honest-unknown receipt as final: the commit ends retryable, and a retry without the fault
+    """A resumable evidence session whose save raised after its commit, and whose file nothing finds, must not
+    record the honest-unknown receipt as final: the commit ends retryable, and a retry without the fault
     finishes the session with the true receipt."""
-    from evermatter import server_transfer, upload_sessions
+    from evermatter import preserve, server_transfer, upload_sessions
+    from evermatter.cli_ops import OpError
 
     worker_writes(monkeypatch)
     digest = hashlib.sha256(LABEL).hexdigest()
@@ -6031,6 +6102,12 @@ def test_an_upload_session_commit_whose_recovery_misses_retries_to_the_true_rece
 
     def no_turn_left(_work):
         raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    store = preserve.preserve_stream
+
+    def stored_then_raised(*args, **kwargs):
+        store(*args, **kwargs)
+        raise OpError("INVENTED_FAULT", "an invented fault after the commit", details={"committed": True})
 
     with store_thread(stored):
         session, _secret = upload_sessions.create(
@@ -6043,10 +6120,11 @@ def test_an_upload_session_commit_whose_recovery_misses_retries_to_the_true_rece
         server = runtime._SERVERS[stored.resolve()]
         with monkeypatch.context() as cut:
             cut.setattr(server, "read_write_terminal", no_turn_left)
+            cut.setattr(preserve, "preserve_stream", stored_then_raised)
             cut.setattr(server_transfer, "_recovered_evidence_receipt", lambda *a, **k: None)
             with pytest.raises(upload_sessions.CommitFailed) as outcome:
                 server_transfer.commit_session(stored, session.part, session.record)
-        assert outcome.value.retryable
+        assert outcome.value.code == "EVIDENCE_OUTCOME_UNKNOWN" and outcome.value.retryable
         receipt = server_transfer.commit_session(stored, session.part, session.record)
 
     assert receipt["state"] in ("stored", "already_stored"), receipt
@@ -6054,11 +6132,10 @@ def test_an_upload_session_commit_whose_recovery_misses_retries_to_the_true_rece
     assert (stored / (receipt.get("stored_path") or receipt["path"])).read_bytes() == LABEL
 
 
-def test_a_source_upload_whose_reply_is_withheld_after_its_commit_reports_unknown(stored, upload_env, monkeypatch):  # noqa: F811
-    """A committed Source capture whose reply is withheld answers the honest unknown receipt:
-    `unknown` with `REPLY_WITHHELD` and the worker's reason in diagnostics, no redeem step. A
-    digest lookup cannot stand in for it: every Source upload writes its own page even for
-    bytes already stored, so a digest hit names another capture's page, not this outcome."""
+def test_a_source_upload_whose_reply_is_withheld_after_its_commit_names_its_own_page(stored, upload_env, monkeypatch):  # noqa: F811
+    """A committed Source capture whose reply is withheld answers the page that this capture wrote. A digest
+    lookup cannot give it: every Source upload writes its own page even for bytes already stored, so a digest
+    hit names another capture's page, not this outcome."""
     import httpx
     from fastmcp import FastMCP
 
@@ -6096,13 +6173,10 @@ def test_a_source_upload_whose_reply_is_withheld_after_its_commit_reports_unknow
     assert "first-capture" in first.json()["path"], first.json()
     assert second.status_code == 201, second.text
     receipt = second.json()
-    assert receipt["state"] == "unknown", receipt
-    assert receipt["code"] == "REPLY_WITHHELD", receipt
-    assert receipt["diagnostics"]["withheld"]["reason"] == "terminal_read_not_taken"
     assert "first-capture" not in second.text
-    assert "path" not in receipt and "next" not in receipt
+    assert receipt["hash"] == hashlib.sha256(data).hexdigest() and "code" not in receipt, receipt
     # The withheld reply's capture committed its own page beside the first capture's.
-    assert store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", "%second-capture%"), second.text
+    assert store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", "%second-capture%") == [(receipt["path"],)]
 
 
 def test_a_committed_arrival_save_the_name_lookup_misses_reports_already_stored(stored, upload_env, monkeypatch):  # noqa: F811

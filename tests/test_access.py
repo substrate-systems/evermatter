@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from pathlib import Path
@@ -62,6 +63,13 @@ def test_excluded_hides_and_blocks(vault: Path) -> None:
     assert access.is_indexable(vault, "Knowledge Base/Private/secret.md") is False
     assert access.is_indexable(vault, "Knowledge Base/Notes/x.md") is True
     assert access.writable_reason(vault, "Knowledge Base/Private/secret.md") is not None
+
+
+def test_a_path_is_judged_by_the_place_it_names(vault: Path) -> None:
+    _write_cfg(vault, "excluded:\n  - Private\n")
+    for spelled in ("Open/../Private/a.md", "./Private/a.md", "Private//a.md", "Open/./../Private/a.md"):
+        assert access.access_tier(vault, f"Knowledge Base/{spelled}") == access.TIER_EXCLUDED, spelled
+    assert access.access_tier(vault, "Knowledge Base/Private/../Open/a.md") == access.TIER_READ_WRITE
 
 
 def test_excluded_outranks_readonly(vault: Path) -> None:
@@ -517,6 +525,21 @@ def test_a_restart_beside_a_broken_file_keeps_the_last_rules(vault: Path) -> Non
     assert "in force before" in access.unread_rules(vault)
 
 
+@pytest.mark.parametrize("folder", ["Notes/Cafe\u0301", "Notes/\uff23afe"])
+def test_rules_that_an_earlier_release_kept_still_close_their_folder(vault: Path, folder: str) -> None:
+    """An earlier release kept each name as it was typed. The file is broken when the new release first starts."""
+    from evermatter import state_paths
+
+    state = state_paths.ensure_vault_state_dir(vault)
+    kept = {"fingerprint": "earlier", "readonly": [], "excluded": [folder]}
+    (state / access.KEPT_RULES_FILENAME).write_text(json.dumps(kept), encoding="utf-8")
+    _write_cfg(vault, "excluded: [\n")
+    _restart()
+
+    assert access.access_tier(vault, f"Knowledge Base/{folder}/page.md") == access.TIER_EXCLUDED
+
+
+
 @pytest.mark.parametrize(("text", "closed"), FAULTY.values(), ids=FAULTY)
 def test_a_first_file_with_a_fault_closes_what_it_can_and_says_so(vault: Path, text: str, closed: tuple[str, ...]) -> None:
     """Catches a first slip that hides nothing without a word, or that shuts the owner out of every page."""
@@ -701,3 +724,6 @@ def test_the_same_bytes_that_now_hide_more_get_a_new_identity(vault: Path) -> No
     assert fingerprint != hashlib.sha256(wrapped.read_bytes()).hexdigest()
     assert access.publication_policy_snapshot(vault).fingerprint == fingerprint
     assert access.bounded_policy_state(vault)[0] == fingerprint
+    # A name outside ASCII matched one spelling of a file, and matches each now.
+    wrapped.write_text("excluded:\n  - Notes/caf\u00e9.md\n", encoding="utf-8")
+    assert access.policy_fingerprint(vault) != hashlib.sha256(wrapped.read_bytes()).hexdigest()

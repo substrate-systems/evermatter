@@ -44,6 +44,9 @@ KEPT_STATES = (KEPT, REDEEMING)
 GRACE_SECONDS = 600.0
 #: The kept write's own wait, inside the write budget; a miss answers `kept: unavailable`.
 WRITE_BOUND_SECONDS = 0.2
+#: The same wait for a refusal, whose input is lost on a miss. A busy answer keeps the short one: its sender sends the
+#: same save again.
+REFUSED_BOUND_SECONDS = 5.0
 #: The target key's read takes at most this share of the kept write's bound, so a slow collection
 #: read leaves the row without its key and never delays the busy answer.
 _KEY_SHARE = 0.5
@@ -556,7 +559,8 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float | None = None,
          limits: Limits | None = None, pinning: Pinning | None = None) -> Keeping:
     """Write one exit's row: a new `kept` row, or one more attempt on an identical open row.
 
-    `bound` defaults to `WRITE_BOUND_SECONDS`, read when `keep` runs.
+    `bound` defaults to `WRITE_BOUND_SECONDS`, read when `keep` runs. A refusal that a caller waits for may take
+    `REFUSED_BOUND_SECONDS` instead: a late answer costs less than the input. The target key's read keeps the short one.
     Never raises for a store fault: a miss within `bound` is `unavailable` and is counted. A store that is still to
     be created, or whose creation was cut short, is created outside the bound, which then starts again.
     """
@@ -567,9 +571,11 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float | None = None,
     # The bound covers the target key's read, which takes at most its share, and the upsert up to its last
     # check; the commit's own flush comes after that check.
     started = time.monotonic()
+    wait = bound
     if bound is None:
         bound = WRITE_BOUND_SECONDS
-    deadline = started + bound
+        wait = max(bound, REFUSED_BOUND_SECONDS) if _refusal_awaited(attempt) else bound
+    deadline = started + wait
     if attempt.target is None:
         # Read before any cap can drop the input, so a row written without it still has its key.
         key_deadline = started + bound * _KEY_SHARE
@@ -592,14 +598,24 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float | None = None,
             if not _no_table(error):
                 raise
             _create_store(vault_root)
-            keeping = _keep(vault_root, attempt, encoded, size, time.monotonic() + bound, limits, pinning=pinning)
+            keeping = _keep(vault_root, attempt, encoded, size, time.monotonic() + wait, limits, pinning=pinning)
         if oversized and keeping.intake_id is not None:
             return replace(keeping, not_kept="too_large")
         return keeping
-    except Exception:  # noqa: BLE001 - keeping fails open: the refusal still answers
-        log.debug("a refused save's input could not be kept", exc_info=True)
+    except Exception as error:  # noqa: BLE001 - keeping fails open: the refusal still answers
+        log.warning("a refused save's input could not be kept: %s", type(error).__name__)
         _count_miss("unavailable")
         return Keeping(None, not_kept="unavailable")
+
+
+def _refusal_awaited(attempt: Attempt) -> bool:
+    """Whether a caller waits for this refusal on its own thread, and the refusal is no busy answer.
+
+    An abandoned request (`told` is False) can be kept on the store's request thread, which must not wait here.
+    """
+    from . import save_answer
+
+    return attempt.told and not save_answer.is_busy_code(attempt.error_code)
 
 
 def keep_with_files(vault_root: Path, attempt: Attempt, *,
@@ -666,8 +682,8 @@ def _create_store(vault_root: Path) -> None:
 
     Creating it commits twice with a full flush, which on a slow disk takes the whole kept-write bound:
     charged to the bound, a vault's first refused save lost its input. So the creation's work gets the store's
-    own timeout, but a wait for another process's lock gets only the kept-write bound: a peer that holds the
-    new store must not stretch the busy answer. Only a save creates the store, so this runs in the first keep,
+    own timeout, but a wait for another process's lock gets only what is left of the kept-write bound: a peer
+    that holds the new store must not stretch the busy answer. Only a save creates the store, so this runs in the first keep,
     not at start (`upgrade_at_start`). A failure here leaves the bounded path to try again and to count the miss.
     """
     from . import write_intake

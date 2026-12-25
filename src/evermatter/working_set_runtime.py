@@ -2062,11 +2062,13 @@ def rare_turn_terms(
     status_basis: lifecycle_statuses.Basis | None = None,
     query_context=None,
     held: set[str] | None = None,
+    cap: Callable[[int], int] = working_set.rare_document_cap,
 ) -> tuple[tuple[str, ...], int, str]:
     """Distinctive stems and corpus size over this request's admitted pages.
 
     A stem no admitted page holds is distinctive too (frequency 0), so a word the vault has never seen is
-    counted. `held`, when given, receives the distinctive stems that at least one admitted page does hold.
+    counted. `held`, when given, receives the distinctive stems that at least one admitted page does hold. `cap` gives
+    the most pages that may hold a distinctive stem, from the number of admitted pages.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     from . import lexstore
@@ -2077,9 +2079,7 @@ def rare_turn_terms(
         stems,
         visible=query_context.visible,
         status_basis=status_basis,
-        path_limit=lambda pages: (
-            working_set.rare_document_cap(pages) + working_set.RETRIEVAL_CARRY_FETCH
-        ),
+        path_limit=lambda pages: cap(pages) + working_set.RETRIEVAL_CARRY_FETCH,
         freshness=freshness,
         recall_checkpoint=recall_checkpoint,
         query_context=query_context,
@@ -2087,15 +2087,15 @@ def rare_turn_terms(
     if not result.readiness.complete:
         return (), 0, result.readiness.status
     frequencies, corpus_pages, paths, _admitted = result.value
-    cap = working_set.rare_document_cap(corpus_pages)
+    most = cap(corpus_pages)
     frequencies = working_set.discount_superseded_pages(
         vault_root,
         frequencies,
         lambda near, limit: {stem: paths[stem][:limit] for stem in near},
-        cap=cap,
+        cap=most,
         status_basis=status_basis,
     )
-    rare = tuple(stem for stem in stems if int(frequencies.get(stem, 0)) <= cap)
+    rare = tuple(stem for stem in stems if int(frequencies.get(stem, 0)) <= most)
     if held is not None:
         held.update(stem for stem in rare if int(frequencies.get(stem, 0)) > 0)
     return rare, int(corpus_pages), "available"
