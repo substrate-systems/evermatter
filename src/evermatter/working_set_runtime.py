@@ -422,8 +422,8 @@ class _IndexBuild:
     covered: list[Callable[[], None]] = field(default_factory=list)
 
     def covers(self, stamp: str, at: float, live: bool) -> bool:
-        """Whether its walk read what a trigger of time `at` is for: an older state, or its own key and nothing more."""
-        return at < self.stamp_at or (not live and stamp == self.stamp and at <= self.landed)
+        """Whether its walk read all that a trigger of time `at` is for: an older key than its own, or its own."""
+        return not live and (at < self.stamp_at or (stamp == self.stamp and at <= self.landed))
 
 
 _INDEX_BUILDS: dict[Path, _IndexBuild] = {}
@@ -3290,7 +3290,7 @@ def _schedule_build(
         if build is not None and build.covers(freshness_stamp, at, live):
             if build.landed == math.inf:
                 build.covered.append(partial(
-                    _schedule_build, root, freshness_stamp=freshness_stamp, cold=cold, triggered_at=at, live=live))
+                    _schedule_build, root, freshness_stamp=freshness_stamp, cold=cold, triggered_at=at))
             return
         newer = bool(freshness_stamp) and (prior is None or at >= prior.stamp_at)
         jobs[label] = entry = _Pending(

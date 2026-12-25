@@ -805,18 +805,24 @@ def test_a_request_from_before_an_index_build_that_fails_still_gets_its_build(
     assert not _ask_restricted(root)
 
 
+@pytest.mark.parametrize("began", ["before the build", "during the build"])
 @pytest.mark.parametrize(("beyond_the_key", "runs"), [(False, 1), (True, 2)])
 def test_a_running_index_build_covers_a_request_only_for_the_key_that_it_records(
-    tmp_path: Path, builds, monkeypatch: pytest.MonkeyPatch, beyond_the_key: bool, runs: int,
+    tmp_path: Path, builds, monkeypatch: pytest.MonkeyPatch, beyond_the_key: bool, runs: int, began: str,
 ) -> None:
-    """A project registry that changed moves no key, so the running build can have read the older one."""
+    """A project registry that changed moves no key, so the running build can have read the older one.
+
+    A request keeps the time of its first key, so nothing says that it saw the change before the build began.
+    """
     builds(0, tmp_path)
+    before = time.monotonic() if began == "before the build" else None
     stamps: list[str] = []
 
     def index_build(root: Path, stamp: str, _stop) -> None:
         stamps.append(stamp)
         if len(stamps) == 1:
-            working_set_runtime._schedule_build(root, freshness_stamp=stamp, live=beyond_the_key)
+            working_set_runtime._schedule_build(
+                root, freshness_stamp=stamp, live=beyond_the_key, triggered_at=before)
 
     monkeypatch.setattr(working_set_runtime, "_warm_index", index_build)
     working_set_runtime._schedule_build(tmp_path, freshness_stamp="key")
