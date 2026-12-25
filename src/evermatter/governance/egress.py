@@ -2974,6 +2974,13 @@ def _decision_from_scopes(
     return decide(scope_ids, audience=audience, purpose=purpose, policy=policy, active_grants=active_grants)
 
 
+#: Whether `_stored_admission_many` may take a page's scopes from its stored row (`scope_sets.placed_pages`). Only
+#: `edge_view` sets it: a graph read decides every page that its edges reach, and the rows spare it one computation of
+#: each page's scopes. Every other reader, the filter of a finished answer included, computes the scopes from the page's
+#: own facts, so it stays an independent check of the rows.
+_SCOPES_FROM_ROWS: ContextVar[bool] = ContextVar("egress_scopes_from_rows", default=False)
+
+
 def _stored_admission_many(
     root: Path, paths: list[str], publish: bool, *, policy: Policy, who: RequestPrincipal,
     identity: Callable[[], object], scalar: Callable[[str, bool], tuple[bool, bool]],
@@ -2988,6 +2995,7 @@ def _stored_admission_many(
     """
     from ..vault_store import read as store_read
     from . import page_admission
+    from . import scope_sets as stored_sets
 
     memo = store_read.request_memo(root)
     if memo is None:
@@ -2997,7 +3005,15 @@ def _stored_admission_many(
         named, publish = within_request(), False
     collector = _collector()
     recording = record_outcomes and collector is not None and not collector.sink
-    scope_sets = {} if named is None else page_admission.scopes_many(root, paths, policy)
+    # A verdict that outlives the request is never taken from a row.
+    placed = (
+        stored_sets.placed_pages(root, paths, policy)
+        if named is not None and not publish and _SCOPES_FROM_ROWS.get() else {}
+    )
+    scope_sets = {} if named is None else {
+        **{path: page.scope_ids for path, page in placed.items()},
+        **page_admission.scopes_many(root, [path for path in paths if path not in placed], policy),
+    }
     classes = memo.setdefault(("scope-admission", named, content_only, minimum_level), {})
     bound = connector_boundary.admission_identity(root, who, policy)[0] if scope_sets else connector_boundary.Ceiling()
     check_tombstones = bool(tombstones) and not content_only
@@ -3024,7 +3040,8 @@ def _stored_admission_many(
         # A governed vault records here. Under an empty policy no request reaches this recorder (the receipt tests
         # show it), so it keeps its evidence read, and `_outcome_for_decision` still drops an ordinary full release.
         if record_outcomes and not tombstoned and decision is not None and recording:
-            content_hash, size = page_admission.evidence(root, path)
+            page = placed.get(path)
+            content_hash, size = page_admission.evidence(root, path) if page is None else (page.sha256, page.size)
             _outcome_for_decision(
                 root, path, decision=_resolve_l4_bridge(root, decision, policy=policy, audience=who.audience_id),
                 policy=policy, audience=who.audience_id, outcome="released" if allowed else "withheld",
@@ -11348,8 +11365,12 @@ def edge_view(
         return released, local and release_local
 
     def decide_many(paths: list[str], publish: bool) -> dict[str, tuple[bool, bool]]:
-        answers = content.decide_many(paths, publish)
-        releases = release.decide_many([path for path in paths if answers[path][0]], publish)
+        token = _SCOPES_FROM_ROWS.set(True)
+        try:
+            answers = content.decide_many(paths, publish)
+            releases = release.decide_many([path for path in paths if answers[path][0]], publish)
+        finally:
+            _SCOPES_FROM_ROWS.reset(token)
         return {
             path: (releases[path][0], local and releases[path][1]) if allowed else (False, local)
             for path, (allowed, local) in answers.items()

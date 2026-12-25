@@ -30,7 +30,7 @@ import hashlib
 import json
 import threading
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -41,6 +41,8 @@ from .principal import RequestPrincipal, effective_principal
 
 if TYPE_CHECKING:
     import sqlite3
+
+    from .policy import Policy
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +112,8 @@ class AdmittedView:
         self._fill: int | None = None
         self._sets = "{}"
         self._over = "{}"
+        #: The paths that `_over` names.
+        self._overridden: Collection[str] = frozenset()
         self._basis: egress.ReleaseBasis | None = None
         self._header: tuple | None = None
         self._assigner = None
@@ -202,6 +206,7 @@ class AdmittedView:
             # Sorted, so one content gives one text, and a kept cut's key (`cut`) matches it.
             self._sets = json.dumps(levels, sort_keys=True)
             self._over = json.dumps(over, sort_keys=True)
+            self._overridden = over.keys()
             # The access file read once for the request; a fail-closed file excludes every path (`access`).
             self._indexable = access.indexable_filter(self._root)[1]
             self._built = True
@@ -228,6 +233,7 @@ class AdmittedView:
             self._header = self._assigner = None
             self._fill = None
             self._sets = self._over = "{}"
+            self._overridden = frozenset()
             self._stale_levels = {}
             self._judged = {}
             self._classes_decide = True
@@ -263,6 +269,21 @@ class AdmittedView:
         """The JSON object of each overridden page's level, which the views join."""
         self.require_built()
         return self._over
+
+    def row_basis(self, compiled: Policy) -> tuple[str, Collection[str]] | None:
+        """The epoch whose stored rows place a page under `compiled` for this request, and the pages that they do not.
+
+        None when no row may place a page: the view is not built, or was built for another caller or another policy, or
+        it gives every page one level. The named pages are the view's overrides, whose level does not come from a row.
+        """
+        with self._lock:
+            basis = self._basis
+            if (
+                not self._built or basis is None or self._fill is not None or not self._epoch
+                or effective_principal() != self._who or basis.policy.fingerprint != compiled.fingerprint
+            ):
+                return None
+            return self._epoch, self._overridden
 
     def include_sensitivity(self) -> bool:
         """Whether the bound request's compiled policy uses effective sensitivity."""

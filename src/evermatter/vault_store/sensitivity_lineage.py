@@ -3379,6 +3379,18 @@ def classes_sql(path: str, sha256: str) -> str:
     )
 
 
+def settled_sql(path: str, sha256: str, generation: str) -> str:
+    """A condition of a statement: the page's classes are proven, and are the ones that it had at `generation`.
+
+    The proof is `classes_sql`'s. Each change of an item's classes raises its generation (`_finish`), so what was
+    derived from the classes at `generation` still holds.
+    """
+    return (
+        f"(EXISTS(SELECT 1 FROM sensitivity_items i WHERE i.key = {path} AND i.content = {sha256} "
+        f"AND i.generation = {generation}) AND NOT EXISTS(SELECT 1 FROM {OWED} o WHERE o.key = {path}))"
+    )
+
+
 def row_classes_sql(row_id: str, version: str, *, history: bool = False) -> str:
     """A scalar expression of a statement: the JSON array of a Records row's proven classes, or NULL when unproven.
 
