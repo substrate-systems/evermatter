@@ -37,7 +37,7 @@ _SWITCH_MODES = frozenset({"off", "shadow", "on"})  # nosemgrep: ep-word-set -- 
 CONTROL_ENV = "EVERMATTER_READ_DOOR_CONTROL"
 SOCKET_NAME = "read-door.sock"
 CONTROL_SOCKET_NAME = "door-control.sock"
-#: The exit status of a door whose worker took too long for a renewal (``read_door_control.REPLY_SECONDS``). It tells the
+#: The exit status of a door whose worker took too long for a renewal (``read_door_control.RENEWAL_SECONDS``). It tells the
 #: manager a busy worker from one that is gone.
 WORKER_SLOW = 4
 _CLIENT_META = "io.modelcontextprotocol/clientInfo"  # where an MCP request names its client
@@ -71,11 +71,12 @@ OWNER = "owner"
 #: What a request may take in the door. Past it, and ``SILENCE_MS`` more, the ingress stops waiting. A caller whose engine
 #: is late waits for both and then for the worker's whole answer, so a longer budget makes the slowest reads slower.
 BUDGET_MS = 1000
-#: The commands with a budget of their own: what a caller may wait for, and what a copy may take. A copy keeps nobody
-#: waiting, and the time that it needed says which budget a caller should have (``read_door_shadow``, ``if_on_ms``).
-#: A late engine costs its limit and the worker's time, so a search and a recall get a limit well past the engine's own
-#: slow tail.
-BUDGETS_MS = {"ask_memory": (2000, 5000), RECALL: (2000, 5000)}
+#: What a copy of a request may take. It keeps nobody waiting, and the time that it needed says which budget a caller
+#: should have (``read_door_shadow``, ``if_on_ms``).
+COPY_MS = 5000
+#: The commands with a budget of their own for a caller. A late engine costs its limit and the worker's time, so a search
+#: and a recall get a limit well past the engine's own slow tail.
+BUDGETS_MS = {"ask_memory": 2000, RECALL: 2000}
 SILENCE_MS = 200
 #: What the door leaves of that wait for a finished reply to reach the ingress.
 SEND_MS = 10
@@ -121,7 +122,7 @@ def commands_in(*modes: str) -> tuple[str, ...]:
 
 def budget_ms(command: str | None, *, copy: bool = False) -> int:
     """What a request for ``command`` may take in the door, or a copy of one."""
-    return BUDGETS_MS.get(command or "", (BUDGET_MS, BUDGET_MS))[copy]
+    return COPY_MS if copy else BUDGETS_MS.get(command or "", BUDGET_MS)
 
 
 @dataclass(frozen=True)

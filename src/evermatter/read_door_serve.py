@@ -443,12 +443,12 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
     files = {path.name: read_engine_client.file_identity(path)
              for path in (store, deferred_index.store_path(root), *(store.parent / name for name in more))
              if path.exists()}
+    who = read_engine_client.principal_frame(root, effective_principal())
+    asked = time.monotonic()
+    attempt.timings["frame"] = (asked - started) * 1000  # of a read that comes too late as well
     budget = attempt.remaining_ms() - reserved_ms
     if budget <= 0:
         raise Pass("budget")
-    who = read_engine_client.principal_frame(root, effective_principal())
-    asked = time.monotonic()
-    attempt.timings["frame"] = (asked - started) * 1000
     answer = engine.request(
         operation, args, principal=who,
         # The engine reads until its reply grace before this budget. The door itself waits only as long as it says.

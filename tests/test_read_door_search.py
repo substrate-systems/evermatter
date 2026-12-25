@@ -254,7 +254,7 @@ def test_a_search_leaves_a_slot_to_the_page_reads(ask, search, vault):  # noqa: 
 
 
 @pytest.mark.parametrize(("command", "caller", "copy"), [
-    ("ask_memory", 2000, 5000), (read_door.RECALL, 2000, 5000), ("read_memory", 1000, 1000), ("record_memory", 1000, 1000)])
+    ("ask_memory", 2000, 5000), (read_door.RECALL, 2000, 5000), ("read_memory", 1000, 5000), ("record_memory", 1000, 5000)])
 def test_each_command_has_its_own_limit_and_the_status_names_it(shadow, command, caller, copy):  # noqa: F811
     """Catches a limit that moves for every command when it was decided for one, and a status that leaves its reader to
     guess which of the four limits is in force."""
@@ -266,10 +266,11 @@ def test_each_command_has_its_own_limit_and_the_status_names_it(shadow, command,
 
 def test_a_copy_may_take_longer_than_a_caller_waits(monkeypatch):
     """Catches a shadow that learns only that a search was late, and never which budget would do."""
-    monkeypatch.setattr(read_door, "BUDGETS_MS", {"ask_memory": (700, 9000)})
+    monkeypatch.setattr(read_door, "BUDGETS_MS", {"ask_memory": 700})
     left = lambda **how: round(read_door.Attempt(**how).remaining_ms(), -2)  # noqa: E731
+    monkeypatch.setattr(read_door, "COPY_MS", 9000)
     assert left(command="ask_memory") == 700 and left(command="ask_memory", shadow=True) == 9000
-    assert left(command="read_memory", shadow=True) == left() == read_door.BUDGET_MS
+    assert left(command="read_memory", shadow=True) == 9000 and left(command="read_memory") == read_door.BUDGET_MS
 
 
 def test_the_status_says_what_a_caller_would_wait_with_the_door_on(shadow):  # noqa: F811

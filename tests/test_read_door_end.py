@@ -324,7 +324,7 @@ class _Worker:
 def test_a_door_tells_a_busy_worker_from_one_that_is_gone(tmp_path, monkeypatch, renewals, status) -> None:
     """Catches a status that hides a machine too busy for the door behind the ordinary end of a worker."""
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(read_door_control, "REPLY_SECONDS", 0.5)
+    monkeypatch.setattr(read_door_control, "RENEWAL_SECONDS", 0.5)
     ended: list[int] = []
     done = threading.Event()
     with closing(_Worker(renewals)) as worker:
@@ -332,6 +332,25 @@ def test_a_door_tells_a_busy_worker_from_one_that_is_gone(tmp_path, monkeypatch,
         link.start(lambda found: (ended.append(found), done.set()))
         assert done.wait(30)
     assert ended[0] == status and link.lease is None
+
+
+def test_a_late_renewal_ends_what_a_recall_is_served_from_and_not_the_door(tmp_path, monkeypatch) -> None:
+    """Catches a door that ends, and starts for a long time, because its worker stood still for seconds, and a recall
+    that is served meanwhile from what the worker said long ago."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(read_door_control, "RENEW_SECONDS", 0.1)
+    monkeypatch.setattr(read_door_control, "REPLY_SECONDS", 0.9)
+    ended: list[int] = []
+    with closing(_Worker([{"lease": [2, time.monotonic() + 60, 7], "state": 4}, None])) as worker:
+        link = read_door_control.Link(worker.path, oldest_window=lambda: None)
+        assert link.state is None
+        link.start(ended.append)
+        for wanted in (4, None):
+            until = time.monotonic() + 30
+            while link.state != wanted and time.monotonic() < until:
+                time.sleep(0.01)
+            assert link.state == wanted
+        assert link.lease is not None and ended == []
 
 
 def test_one_slow_answer_does_not_cost_the_next_reads_their_marks(tmp_path, monkeypatch) -> None:

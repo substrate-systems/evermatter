@@ -38,8 +38,11 @@ log = logging.getLogger(__name__)
 
 RENEW_SECONDS = 1.0
 QUEUE = 256
-#: How long the door waits for the worker's answer to one renewal. The lease it holds expires by itself.
+#: How long the door waits for the worker's answer on a link.
 REPLY_SECONDS = 5.0
+#: The same for a renewal of the lease. A whole worker can stand still for seconds, and a new door takes longer than that
+#: to start. The lease it holds expires by itself meanwhile, and a worker that died closes the link at once.
+RENEWAL_SECONDS = 20.0
 #: How long a door that leaves waits for room to say so. One that could not is checked as a killed one.
 GOODBYE_SECONDS = 0.1
 
@@ -224,9 +227,16 @@ class Link:
         self._marks_lock = threading.Lock()
         self._queue: queue.Queue[bytes] = queue.Queue(QUEUE)
         self.lease: read_gate.Lease | None = None
-        #: The number of the recall state that the worker sent last. None while it sends none.
-        self.state: int | None = None
+        #: The number of the recall state that the worker named last, and when that is too old (``state``).
+        self._state: tuple[int | None, float] = (None, 0.0)
         self.dropped = 0
+
+    @property
+    def state(self) -> int | None:
+        """The number of the recall state that the worker named last. None while it names none, and while its next answer
+        is late: what the door holds may be old by then."""
+        number, until = self._state
+        return number if time.monotonic() < until else None
 
     def _connect(self, link: str) -> socket.socket:
         """Connect to the worker of this release. Raises ``OSError`` while none listens and ``RuntimeError`` when
@@ -261,7 +271,7 @@ class Link:
                 try:
                     run()
                 except TimeoutError:
-                    log.warning("the worker took more than %.0f s to renew this door's lease", REPLY_SECONDS)
+                    log.warning("the worker took more than %.0f s to renew this door's lease", RENEWAL_SECONDS)
                     status = read_door.WORKER_SLOW
                 except (OSError, ValueError):
                     log.info("the worker ended this door's link")
@@ -272,13 +282,14 @@ class Link:
             threading.Thread(target=body, name=name, daemon=True).start()
 
     def _renew(self) -> None:
+        self._lease_sock.settimeout(RENEWAL_SECONDS)
         with self._lease_sock.makefile("rb") as lines:
             while True:
                 _send(self._lease_sock, {"oldest_window": self._oldest_window()})
                 granted = json.loads(lines.readline() or b"null")
                 if granted is None:
                     raise OSError("the worker closed the lease")
-                self.state = granted["state"]
+                self._state = granted["state"], time.monotonic() + RENEW_SECONDS + REPLY_SECONDS
                 self.lease = None if granted["lease"] is None else read_gate.Lease(*granted["lease"])
                 time.sleep(RENEW_SECONDS)
 
