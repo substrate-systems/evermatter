@@ -492,6 +492,7 @@ A command that takes a path from a restricted caller SHALL answer a path that a 
 
 - **WHEN** a restricted caller asks which files of an import are still unfiled
 - **THEN** the answer always says to keep the source folder until the owner's status says that nothing is left, whether a hidden file is there or not
+- **AND** an import that a restricted caller finished never offers to discard its folder, also to an owner who reads that import later
 - **AND** the owner's answer lists and counts each file that is left, also one that the access file excludes, because it can be the only copy
 
 #### Scenario: A guess sent beside the page that holds it

@@ -11,11 +11,20 @@ from conftest import FIXTURE_VAULT, initialize_vault_state_offline
 from test_adoption_consume import _adopt, _finish
 from test_app_export_import import _private_journal_folder as _private_journal_folder
 from test_app_export_import import vault as vault
-from test_derived_identifier_egress import KB, RULE_ID, SCOPE_ID, _reset
+from test_derived_identifier_egress import (
+    KB,
+    RULE_ID,
+    SCOPE_ID,
+    _call,
+    _materialize,
+    _reset,
+    _writer,
+)
+from test_derived_identifier_egress import granted_writer as granted_writer
 from test_kept_speech_adoption import _stage, _transcribed
 from test_kept_speech_adoption import long_transcripts as long_transcripts
 from test_kept_speech_adoption import owner as owner
-from test_takeout_sidecars import stage_takeout
+from test_takeout_sidecars import ALBUM, photo, sidecar, stage_takeout
 
 from evermatter import (
     adoption_run,
@@ -122,3 +131,31 @@ def test_the_owner_reads_of_an_excluded_file_that_a_finished_run_leaves(vault: P
         run = _adopt(vault, stage)[0]
         left = _finish(vault, run)["finish"]["residual"]
     assert left["unfiled"]["files"] == 1, left
+
+
+@pytest.mark.parametrize("hide", (True, False))
+@WAYS
+def test_an_import_by_a_restricted_caller_offers_no_discard(way: str, hide: bool, granted_writer: None, tmp_path: Path) -> None:  # noqa: F811
+    """Only the sidecars are left to see, and each was filed with its photo: nothing in the reply may say that the stage can go."""
+    shut = "box/shut.md"
+    # The writer's boundary pins the scopes that the vault begins with, so the rule is there before the stage.
+    ruled = f"_Imports/*/{shut}" if hide and way == "rule" else "Notes/Nowhere/**"
+    vault = _materialize(tmp_path / "vault", {}, "external", ruled)  # noqa: F811
+    members = {f"{ALBUM}/{name}": photo(name) for name in ("IMG_1.jpg", "IMG_2.jpg")}
+    members |= {f"{ALBUM}/{name}.json": sidecar(name, caption="Quay") for name in ("IMG_1.jpg", "IMG_2.jpg")}
+    import_id = stage_takeout(vault, {**members, shut: b"# Shut\n\nMarmalade.\n"})
+    if hide and way == "excluded":
+        (vault / KB / "_access.yaml").write_text(f"excluded:\n  - _Imports/{import_id}/{shut}\n", encoding="utf-8")
+    asked = {"path": f"_Imports/{import_id}"}
+    for _call_number in range(40):
+        reply = _call(vault, _writer("external"), "adoption_studio", action="file", response_detail="full", **asked)
+        if reply.get("filing") != "working":
+            break
+        asked = {"continuation": reply["continuation"]}
+    assert reply.get("filing") == "done", reply
+    with library_scope():
+        later = adoption_run.status(vault, run_id=reply["run_id"])
+    assert (vault / "_Imports" / import_id / shut).exists() is hide
+    for said in (reply, later):
+        assert "import_discard" not in json.dumps(said)
+        assert "only the owner's status says what is left" in json.dumps(said)

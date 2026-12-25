@@ -1519,8 +1519,9 @@ def _residual_actions(residual: dict | None, where: str = "finish.residual") -> 
         actions.append({"action": "review-residual", "status": "available",
                         "description": f"{summary} {residual['files']} files ({residual['bytes']} bytes) stay staged in {residual['folder']}; "
                                        f"{where}.by_reason says why. Review members that still need attention before discarding."})
-    actions.append({"action": "discard", "status": "available",
-                    "description": f"Only after the person agrees, and permanently: {residual['discard']}."})
+    if residual["discard"]:  # none for a caller whose view can leave staged files out
+        actions.append({"action": "discard", "status": "available",
+                        "description": f"Only after the person agrees, and permanently: {residual['discard']}."})
     return actions
 
 

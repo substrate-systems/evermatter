@@ -241,6 +241,10 @@ def stage_reasons(
     return [(path, size, why(path)) for path, size in files]
 
 
+#: What a restricted caller reads in every case: its view can leave staged files out.
+_PARTIAL_SUMMARY = "This listing can leave files out: only the owner's status says what is left, so the stage is not discarded from here."
+
+
 def residual(
     root: Path, run: dict, filed_statuses: tuple[str, ...], earlier_pages: tuple[dict, ...] = (), known: Mapping[str, str] | None = None,
 ) -> dict | None:
@@ -272,7 +276,8 @@ def residual(
     folder = f"{import_stage.STAGE_DIR}/{recorded_stage['stage']}"
     by_reason: dict[str, dict[str, int]] = {}
     # An unrestricted caller reads of every file that stays, an excluded one too: a discard deletes it.
-    left = import_stage.seen_files if egress.caller_restricted(root) else import_stage.staged_files
+    partial = egress.caller_restricted(root)
+    left = import_stage.seen_files if partial else import_stage.staged_files
     staged = left(root, recorded_stage["stage"])
     for _path, size, reason in stage_reasons(recorded_stage["stage"], staged, (run, *earlier_pages), filed_statuses, known):
         entry = by_reason.setdefault(reason, {"files": 0, "bytes": 0})
@@ -288,10 +293,13 @@ def residual(
         else f"delete the folder {folder} by hand; no Evermatter command discards a local import"
     )
     more_pages = bool((run.get("paging") or {}).get("more"))
+    summary = _summary(by_reason, unfiled)
+    if partial:
+        summary = f"{summary} {_PARTIAL_SUMMARY}" if files else _PARTIAL_SUMMARY
     report = {
         "folder": folder, "files": files, "bytes": sum(entry["bytes"] for entry in by_reason.values()),
-        "by_reason": by_reason, "unfiled": unfiled, "summary": _summary(by_reason, unfiled),
-        "more_pages": more_pages, "discard": route if files and not more_pages else None,
+        "by_reason": by_reason, "unfiled": unfiled, "summary": summary,
+        "more_pages": more_pages, "discard": route if files and not more_pages and not partial else None,
     }
     if "over_ceiling" in by_reason:
         from . import client_artifacts

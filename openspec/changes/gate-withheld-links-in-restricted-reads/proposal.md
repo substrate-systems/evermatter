@@ -202,6 +202,7 @@ The gate needs the census of the vault's files for an answer that holds a refere
 - A recall packet leaves out an item whose text links a page that a rule withholds, and a page history can leave out its kept revisions for such a link. This is older than this change. For a page that `_access.yaml` excludes, both answer as they do when no page has that name.
 - This change decides the files that an import scans, plans and copies. What an import derives from a file belongs to the whole import, not to one caller, and follows in a change of its own.
 - For a restricted caller the window budget counts only the unfiled files that they may see, so the figure can differ from the real room. The cell checks the free space again before it unpacks and before it files.
+- An import that a restricted caller finished keeps the counts that this caller could see. An owner who reads it later reads that it can leave files out; the listing of all imports counts every file.
 - An import run that another caller began shows a restricted caller the counts that it was scanned with, and no name, size or text.
 - A restricted caller does not see a kept revision from before a page moved, or of a folded recap, because the revision holds a path that no file has now.
 - A writer that files a page with the id of a withheld page is refused, because two pages with one id would break the links to both. The refusal gives no name or path, and it tells that a page with that id exists. This is older than this change, and the same for a rule and for `_access.yaml`.
