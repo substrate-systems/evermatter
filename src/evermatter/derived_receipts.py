@@ -1912,7 +1912,7 @@ def _pending_visibility_generation(connection: sqlite3.Connection) -> int:
 #: A search during a large import reads every waiting page, and each commit of the import calls for a new read.
 #: The checks depend on the row's own values and the managed root only, so an equal row passes them again. The
 #: rows are read from the store every time: this remembers no answer. It holds at most the pages that wait.
-_CHECKED_PENDING_ROWS: dict[str, tuple[tuple[str, kbdir.Managed], frozenset[tuple[Any, ...]]]] = {}
+_CHECKED_PENDING_ROWS: dict[str, tuple[tuple[str, tuple[str, ...]], frozenset[tuple[Any, ...]]]] = {}
 
 
 def _checked_pending_row(row: tuple[Any, ...], *, first_of_batch: bool) -> PendingVisibilityRow:
@@ -2015,7 +2015,7 @@ def snapshot_pending_visibility(
         rows = connection.execute(query + "ORDER BY " + order, parameters).fetchall()
         # A targeted read is small and belongs to a worker: it checks every row and remembers none.
         store = str(deferred_index.store_path(vault_root))
-        root_rule = (kbdir.kb_dirname(), kbdir.bound())
+        root_rule = kbdir.managed_state()
         held_rule, known = _CHECKED_PENDING_ROWS.get(store, (root_rule, frozenset()))
         if selected is not None or held_rule != root_rule:
             known = frozenset()
