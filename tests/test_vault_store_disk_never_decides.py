@@ -30,7 +30,11 @@ LOG = f"{KB}/Notes/Harbour log.md"
 ADA = f"{KB}/Entities/People/ada-harbour.md"
 SKILL = f"{KB}/_Skills/tide-reading/SKILL.md"
 INSIGHT = "---\ntitle: {0}\ntype: insight\nexomem_id: {1}\nstatus: active\n---\n# {0}\n\n{2}\n"
-NEW = "---\ntitle: {0}\ntype: insight\nstatus: active\n---\n# {0}\n\n{1}\n"
+NEW = (
+    "---\ntitle: {0}\ntype: insight\nstatus: active\n---\n# {0}\n\n{1}\n\n"
+    "## Observations\n- [operating constraint] Keep the harbour light on #light\n\n"
+    "## Relations\n- supports [[Knowledge Base/Notes/Insights/Tide clock]]\n"
+)
 PLAIN = "---\ntitle: Harbour log\ntype: note\n---\n# Harbour log\n\n{}\n"
 PAGES = {
     CLOCK: INSIGHT.format("Tide clock", "11111111-1111-4111-8111-111111111111", "The clock follows the tide."),
@@ -86,11 +90,11 @@ def test_a_file_that_no_page_owns_takes_no_path(harbour):
 
 
 def test_a_new_page_goes_to_the_folder_that_holds_pages(harbour):
-    for asked in ("Harbour", "harbour"):
+    for asked, name in (("Harbour", "Red buoy"), ("harbour", "Green buoy")):
         saved = commands.op_create_file(
-            harbour, path=f"{KB}/Notes/Insights/{asked}/Buoy {asked}.md", content=NEW.format(f"Buoy {asked}", "A buoy."),
+            harbour, path=f"{KB}/Notes/Insights/{asked}/{name}.md", content=NEW.format(name, "A buoy."),
         )
-        assert saved["path"] == f"{KB}/Notes/Insights/Harbour/Buoy {asked}.md"
+        assert saved["path"] == f"{KB}/Notes/Insights/Harbour/{name}.md"
         assert not [warning for warning in saved["warnings"] if "also exists as" in warning]
 
 
