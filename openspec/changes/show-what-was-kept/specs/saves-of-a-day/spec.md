@@ -2,7 +2,7 @@
 
 ### Requirement: The owner can ask what was kept in a range of days
 
-`inspect_memory` operation `saves.on_day` SHALL give what was kept and changed from one date to another, at most 31 days, in the owner's time zone, by default today. It SHALL read the operation log with its archives, and the transactions of rows. The reply SHALL lead with one sentence that counts notes, facts, files, rows and changed pages, each thing once, and the failed and waiting saves of the calling app. It SHALL then list at most 50 kept or changed items, newest first.
+`inspect_memory` operation `saves.on_day` SHALL give what was kept and changed from one date to another, at most 31 days, in the owner's time zone, by default today. It SHALL read the operation log with its archives, and the transactions of rows. The reply SHALL lead with one sentence that counts notes, facts, files, rows and changed pages, each thing once, and the calling app's saves that failed, wait or are not confirmed. It SHALL then list at most 50 kept or changed items, newest first.
 
 #### Scenario: A day with every kind of save
 
@@ -10,6 +10,11 @@
 - **THEN** the sentence counts each of them once
 - **AND** the items name the note, the fact by its present words and its page, the file, and the row with its collection
 - **AND** the failed save stands in the count, and the next call names the queued-write review
+
+#### Scenario: A failed save that landed later
+
+- **WHEN** a save failed and a later save of the same target landed, or a save landed and only its follow-up failed
+- **THEN** the reply does not count it as failed
 
 #### Scenario: A page changed five times
 
@@ -38,7 +43,7 @@
 
 ### Requirement: The saves of a day never claim more than their records
 
-The reply SHALL name a record that it could not read and give no count for it. It SHALL say that failed saves of other apps are not counted, that some logins leave no entry when such a login exists, and when the days are in UTC because no time zone is set. "Removed" SHALL be said only of what the log shows removed. The reply SHALL NOT say that something was never saved or did not reach the memory.
+The reply SHALL name a record that it could not read and give no count for it. It SHALL say that saves of other apps are not counted as failed, that files under raw protection are not listed, that some logins leave no entry when such a login exists, and when the days are in UTC because no time zone is set. "Removed" SHALL be said only of what the log or the row transactions show removed. The reply SHALL NOT say that something was never saved or did not reach the memory.
 
 #### Scenario: A fact added and removed
 
@@ -62,7 +67,7 @@ The reply SHALL name a record that it could not read and give no count for it. I
 
 ### Requirement: Each logged operation counts as kept, changed or neither
 
-One table beside the reader SHALL say whether an operation of the log counts as kept, as changed or as neither. An operation outside the table SHALL be counted as another change. Removals, moves and upkeep SHALL NOT count as saves. An item SHALL show the present title of a page that moved and the present words of a fact that was reworded.
+One table beside the reader SHALL say whether an operation of the log counts as kept, as changed or as neither. An operation outside the table SHALL be counted as another change. An entry with a bare date SHALL count for that date. Removals, moves and upkeep SHALL NOT count as saves. An item SHALL show the present title of a page that moved and the present words of a fact that was reworded.
 
 #### Scenario: An operation that the table does not name
 
@@ -81,7 +86,7 @@ One table beside the reader SHALL say whether an operation of the log counts as 
 
 ### Requirement: The saves of a day respect access and removal
 
-Only an unrestricted owner login SHALL receive the reply; every other login SHALL be refused, and the refusal SHALL name the queued-write review. A page or collection in an excluded folder SHALL be neither named nor counted. A page or row that is gone SHALL never be named. A failed save SHALL be counted without its title or reason. The log SHALL hold the head of a saved fact's short id and none of its words.
+Only an unrestricted owner login SHALL receive the reply; every other login SHALL be refused, and the refusal SHALL name the queued-write review. A page or collection in an excluded folder SHALL be neither named nor counted. A page or row that is gone SHALL never be named. A failed save SHALL be counted without its title or reason. The log SHALL hold the head of a fact's short id for its save, change and removal, and none of its words.
 
 #### Scenario: A page in a closed folder
 

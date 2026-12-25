@@ -34,9 +34,9 @@ The sentence costs some 200 characters in each search reply, for good. So a prot
 
 `inspect_memory(operation="saves.on_day", arguments={"from": "2026-12-24", "to": "2026-12-25"})`. Both are dates in the owner's time zone. Without them it is today, and `to` defaults to `from`. A range holds at most 31 days. When no time zone is set, the reply says that the days are in UTC.
 
-The queued-write review already lists the failed and waiting saves of the calling app, under its own rules on what each login may read. So this reply only counts them for these days, says that those of other apps are not counted, and names the review as the next call. It shows no title and no reason.
+The queued-write review already lists the failed and waiting saves of the calling app, under its own rules on what each login may read. So this reply only counts them, by the day on which the save was accepted, in three groups: failed, waiting and not confirmed. A save that landed, whatever its follow-up did, and a failed one that a later save answered are left out. The reply says that saves of other apps are not counted, and names the review as the next call. It shows no title and no reason.
 
-The reply leads with one sentence that counts things, not calls: `On 25 December: 3 notes, 12 facts, 2 files and 6 rows kept, 4 pages changed. 1 save of this app failed.` A page that was changed five times counts once. Then come at most 50 items, newest first, each with its time (or "time not recorded"), its kind and a name. More than ten rows of one collection stand as one item with their count, and so does an import. The reply says how many items it left out.
+The reply leads with one sentence that counts things, not calls: `On 25 December: 3 notes, 12 facts, 2 files and 6 rows kept, 4 pages changed. 1 save of this app failed.` A page that was changed five times counts once. Then come at most 50 items, newest first, each with its time (or "time not recorded"), its kind and a name. More than ten rows of one collection stand as one item with their count, and so do all entries of imports in the range, with their files summed. That item names no folder and its number covers the whole import, because an entry of an import names no single page. The reply says how many items it left out.
 
 What an entry counts as comes from one table beside the reader:
 
@@ -44,24 +44,24 @@ What an entry counts as comes from one table beside the reader:
 |---|---|
 | kept | `note`, `add`, `preserve`, `link` (a new page of a person or a thing), `create_file`, `adopt-copy` (an import, with its number of files), `observe` that adds a fact, a row that `record_memory` or `plan_memory` adds |
 | changed | `edit`, `multi_edit`, `replace`, `append_to_file`, `create_file (overwrite)`, `set_frontmatter_field`, `observe` that updates or replaces a fact, a row that `record_memory` or `plan_memory` changes |
-| not counted | moves, deletions, recoveries, folders, schema, maintenance, the other steps of an adoption, `observe` that removes or judges a fact |
+| not counted | a collection that is created or revised, moves, deletions, recoveries, folders, schema, maintenance, the other steps of an adoption, `observe` that removes or judges a fact |
 | "other changes", as one count | an operation that the table does not name |
 
-These are the log's own protocol names, not a vocabulary, so the table stands in code beside the reader. Every entry passes `prepend_log_entry`. In the test suite that function refuses a name that the table does not hold, whatever way the writer built it.
+These are the log's own protocol names, not a vocabulary, so the table stands in code beside the reader. Some writers build their entry with a helper of their own today, such as the one for a saved Source. They first move to `prepend_log_entry`, with the same bytes. In the test suite that function then refuses a name that the table does not hold, whatever way the writer built it.
 
 ### 4. A fact shows its present words
 
-Today the log entry of a fact holds a fixed phrase. From this change on it also holds the head of the unit's short id, the part before the dot. That part names the unit and stays when its words change. The list opens the page and shows the words that the fact has now. An older entry says "a fact" and the page. No words of a fact enter the log.
+Today the log entry of a fact holds a fixed phrase. From this change on every `observe` entry also holds, for a fact that is added, changed or removed alike, the head of the unit's short id, the part before the dot. That part names the unit and stays when its words change. The list opens the page and shows the words that the fact has now. An older entry says "a fact" and the page. No words of a fact enter the log.
 
 A page that moved is followed through the later `move_file` entries, whose bodies hold both paths.
 
-The item says "since removed", without a name, only when the log holds the removal of the fact or the deletion of the page. A fact can also move to another page, or lose its anchor in an edit, and the log does not say so. Then the item says "a fact, no longer found under" and the page. A page that is gone without an entry reads "a page that can no longer be found", without a name.
+The item says "since removed", without a name, only when the log or the row transactions hold the removal. A fact can also move to another page, or lose its anchor in an edit, and the log does not say so. Then the item says "a fact, no longer found under" and the page. A page that is gone without an entry reads "a page that can no longer be found", without a name.
 
 A row shows its present label. A row that is gone counts as removed.
 
 ### 5. Only the owner reads it, and closed folders stay closed
 
-A login reads it when it is the owner's and `egress.restricted_release_filter` gives it no filter. Every other login gets the refusal that names the queued-write review, which serves each caller its own saves. Each path passes `access.outside_excluded`, because the caller's view alone does not hide an excluded folder from the owner. An excluded page is not named and not counted. A failed save has no page to check, which is one more reason to give only its count.
+A login reads it when it is the owner's and `egress.caller_restricted` is false for it. The release filter itself is no such test: inside a read of the store it filters the owner too. Every other login gets the refusal that names the queued-write review, which serves each caller its own saves. Each path passes `access.outside_excluded`, because the caller's view alone does not hide an excluded folder from the owner. An excluded page is not named and not counted. A failed save has no page to check, which is one more reason to give only its count.
 
 ### 6. The reply states its own limits
 
