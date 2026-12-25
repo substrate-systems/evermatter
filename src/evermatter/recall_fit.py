@@ -784,11 +784,8 @@ def _lines_missing(cut: int, bound: int, subjects: str, pages: Sequence[str], *,
         return f"{said}; for {bound} {_STANCE_FULL}" if bound else f"{said}."
     said = f"{cut + bound} of the person's standing lines {'are' if many else 'is'} not in this reply."
     if cut:
-        if pages:
-            way = read + (f" for the first of {cut}" if cut > 1 else " for 1 of them" if bound else "")
-        else:
-            way = f"call {capabilities.active_spell_call('activate_context', {})[0]} again with max_chars {most}"
-            way += f" for {cut} of them" if bound else ""
+        way = read if pages else f"call {capabilities.active_spell_call('activate_context', {})[0]} again with max_chars {most}"
+        way += f" for the first of {cut}" if len(pages) > 1 else f" for {cut} of them" if bound else ""
         said += f" Before you write or decide for {'them' if many else 'it'}, {way} ({subjects})."
     if bound:
         rest = "They have" if many else "It has"

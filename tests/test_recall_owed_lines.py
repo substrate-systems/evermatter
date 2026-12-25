@@ -601,7 +601,7 @@ def test_the_rows_for_the_day_outlive_the_leads_and_the_owed_lines() -> None:
 
 @pytest.mark.parametrize("wishes", (WISHES, ()), ids=("a line is owed", "nothing is owed"))
 @pytest.mark.parametrize("words", (1, 40), ids=("ordinary rows", "long rows"))
-def test_no_later_lead_takes_the_room_of_a_row_that_fits(words: int, wishes: tuple[str, ...]) -> None:
+def test_no_later_lead_takes_the_room_of_the_next_row(words: int, wishes: tuple[str, ...]) -> None:
     """The rows left as one group, so a long group stayed away whole while leads after the third came back in its place."""
     block = _agenda(today=3, waiting=3, overdue=3, next_days=4)
     for part in agenda.PARTS:
@@ -621,6 +621,25 @@ def test_no_later_lead_takes_the_room_of_a_row_that_fits(words: int, wishes: tup
         assert recall_fit.text_chars({**reply, "agenda": one_more, "task_context": three}) > size, size
         seen += 1
     assert seen or words == 1
+
+
+def test_a_long_row_holds_back_the_shorter_rows_behind_it() -> None:
+    """A block stops at its first item that does not fit. So the rows behind it are counts, and later leads take the room."""
+    block = _agenda(today=1, waiting=3, overdue=1, next_days=4)
+    block["waiting"][1]["title"] += " and say the size" * 200
+    packet, others, seen = _packet(agenda=block), _later_rows(block), 0
+    for size, reply in _cuts(packet):
+        there = _later_rows(reply["agenda"])
+        assert there == others[:len(there)], size
+        if len(there) != 1 or _leads_of(reply) <= 3:
+            continue
+        # The row behind the long one would fit beside three leads.
+        behind = {**reply["agenda"], "waiting": [block["waiting"][0], block["waiting"][2]]}
+        three = {**reply["task_context"], "candidates": reply["task_context"]["candidates"][:3]}
+        assert recall_fit.text_chars({**reply, "agenda": behind, "task_context": three}) <= size, size
+        assert reply["agenda"]["cut"] == {"rows": 6} and reply["agenda"]["counts"]["waiting"] == 3, size
+        seen += 1
+    assert seen
 
 
 @pytest.mark.parametrize("names", ("Kitchen plan", "Kitchen plan and Garden plan", "Kitchen plan, Garden plan and Lamp plan"))
@@ -755,7 +774,10 @@ def test_the_sentence_names_only_the_causes_that_apply(cut: int, bound: int, who
 
 @pytest.mark.parametrize("cut, bound, pages, whole, short", (
     (4, 0, 1, "4 of the person's standing lines are not in this reply. Before you write or decide for them, open {page} with {read} "
-     "for the first of 4 (every chat).", "4 standing lines are missing: open {page} with {read}."),
+     "(every chat).", "4 standing lines are missing: open {page} with {read}."),
+    (4, 2, 1, "6 of the person's standing lines are not in this reply. Before you write or decide for them, open {page} with {read} "
+     "for 4 of them (every chat). The other 2 have no room: the list for every chat is full.",
+     "6 standing lines are missing: open {page} with {read}; for 2 the list for every chat is full."),
     (4, 0, 2, "4 of the person's standing lines are not in this reply. Before you write or decide for them, open {page} with {read} "
      "for the first of 4 (every chat).", "4 standing lines are missing: open {page} with {read} for the first."),
     (3, 2, 2, "5 of the person's standing lines are not in this reply. Before you write or decide for them, open {page} with {read} "
@@ -766,7 +788,7 @@ def test_the_sentence_names_only_the_causes_that_apply(cut: int, bound: int, who
      "3 standing lines are missing: open {page} with {read}; for 2 the list for every chat is full."),
 ))
 def test_at_the_largest_size_the_sentence_names_the_page_to_read(cut: int, bound: int, pages: int, whole: str, short: str) -> None:
-    """Where the lines stand on more pages than the one it names, no form says that this page holds them all."""
+    """Both forms say that the page is for the first of the lines exactly when the others stand on other pages."""
     named = {"page": HOUSE, "read": capabilities.active_spell_call(READ, {})[0]}
 
     said = [recall_fit._lines_missing(cut, bound, "every chat", [HOUSE, COOKING][:pages], short=form) for form in (False, True)]
