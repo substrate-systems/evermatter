@@ -207,8 +207,13 @@ def _empty_twins(root: Path, view: Any, projection: _Projection) -> list[str]:
         hollow = {name for name in subdirs if name not in held}
         if not hollow or not kbdir.is_in_managed_root(f"{parent}/_"):
             continue
+        # Only a name that a hollow folder could share is read: most folders have a hollow child and no twin.
+        shared = {vault.folder_lookalike_key(name) for name in hollow}
+        alike = [name for name in names if vault.folder_lookalike_key(name) in shared]
+        if not alike:
+            continue
         entries = _entries_reader(root, view, parent)
-        folders = [name for name in names if entries(name) is not None]
+        folders = [name for name in alike if entries(name) is not None]
         for group in sibling_groups([*folders, *sorted(hollow)], lambda _name: True, parent=parent):
             if not hollow.issuperset(group):
                 paths = [f"{parent}/{name}" if parent else name for name in group if name in hollow]

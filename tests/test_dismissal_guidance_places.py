@@ -379,7 +379,7 @@ def test_one_new_failure_with_room_is_named_with_its_refusal_and_its_redeem_call
 
     reply = _recall(server, vault, who, fits._small())  # noqa: SLF001
 
-    assert "Not saved earlier: Fresh notes." in reply["user_summary"] and "redeem" not in reply["user_summary"]
+    assert "Fresh notes" not in reply["user_summary"], "any conversation recalls, and an agent repeats that field"
     notice = reply["save_notice"]
     assert 'Earlier, "Fresh notes" was not saved. Use a declared status.' in notice
     assert "'done' is not one of the declared values" in notice

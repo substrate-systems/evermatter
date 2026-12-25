@@ -4253,7 +4253,7 @@ def test_a_send_that_waited_on_one_that_ended_unknown_does_not_save_again(tmp_pa
 
     def save() -> None:
         saving.set()
-        assert waiting.wait(30)
+        assert waiting.wait(_HOLD_SECONDS)
         unproved("the saver")
 
     def run_saver() -> None:
@@ -4264,7 +4264,7 @@ def test_a_send_that_waited_on_one_that_ended_unknown_does_not_save_again(tmp_pa
 
     def saver_takes_the_key() -> None:
         other.start()
-        assert saving.wait(30)
+        assert saving.wait(_OBSERVE_SECONDS)
 
     def hold() -> None:
         """The waiter's look at the intake holds nothing; the saver takes the key right after it."""
@@ -4287,7 +4287,7 @@ def test_a_send_that_waited_on_one_that_ended_unknown_does_not_save_again(tmp_pa
 
     with pytest.raises(OpError) as answered:
         waiter.run("key", "digest", lambda: saves.append("the waiter"), unknown_hold=hold)
-    other.join(30)
+    other.join(_OBSERVE_SECONDS)
 
     assert answered.value.code == "MUTATION_OUTCOME_UNKNOWN"
     assert saves[before:] == ["the saver"]
@@ -4316,7 +4316,7 @@ def test_two_resends_that_wait_for_one_sweep_do_not_both_save(tmp_path: Path) ->
 
     def waits_until_the_other_has_saved(*arguments: object, **options: object) -> object:
         waits.set()
-        assert ended.wait(30)
+        assert ended.wait(_HOLD_SECONDS)
         return wait(*arguments, **options)
 
     slower._wait_for_terminal = waits_until_the_other_has_saved  # type: ignore[method-assign]
@@ -4330,11 +4330,11 @@ def test_two_resends_that_wait_for_one_sweep_do_not_both_save(tmp_path: Path) ->
     waiting = threading.Thread(target=resend, daemon=True)
     with sweep.dead_claim(key, row) as holder:
         waiting.start()
-        assert waits.wait(30)
+        assert waits.wait(_OBSERVE_SECONDS)
         assert sweep.settle_dead_claim(key, holder, None)
     _saves_without_a_proof(faster, saves, "the faster resend", unknown_hold=lambda: None)
     ended.set()
-    waiting.join(30)
+    waiting.join(_OBSERVE_SECONDS)
 
     assert saves == ["the send that died", "the faster resend"]
     assert answers == ["MUTATION_OUTCOME_UNKNOWN"]
