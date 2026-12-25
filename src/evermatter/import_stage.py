@@ -519,7 +519,7 @@ def _ruled_out(vault_root: Path) -> Callable[[str], bool]:
     from .governance import egress
 
     indexable = access.outside_excluded(vault_root, None)
-    conceals = egress.browse_path_concealment(vault_root) if egress.caller_restricted(vault_root) else None
+    conceals = egress.browse_path_concealment(vault_root, undecided=True) if egress.caller_restricted(vault_root) else None
 
     def ruled_out(path: str) -> bool:
         if indexable is not None and not indexable(path):

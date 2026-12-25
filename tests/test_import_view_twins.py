@@ -27,7 +27,7 @@ from test_takeout_sidecars import ALBUM, photo, sidecar, stage_takeout
 
 from evermatter import adoption_run, export_expansion, import_stage, lexstore, request_budget
 from evermatter.collection_store import preview
-from evermatter.governance.principal import library_scope
+from evermatter.governance.principal import library_scope, request_scope
 from evermatter.vault_store import mode, projector
 
 pytestmark = pytest.mark.timeout(900)
@@ -330,6 +330,24 @@ def test_a_run_of_a_hidden_folder_reads_as_a_run_that_does_not_exist(tmp_path: P
         assert json.dumps(hidden).replace(run_id, "<run>") == json.dumps(absent).replace(guessed, "<run>"), action
     assert run_id not in json.dumps(_studio(vault, GUEST, "status"))
     assert _studio(vault, OWNER, "status", run_id=run_id)["phase"] == "selecting"
+
+
+def test_a_run_reads_as_one_that_does_not_exist_while_the_rules_cannot_be_read(tmp_path: Path) -> None:
+    vault = _stage(tmp_path, "rule", "folder")
+    run_id = _studio(vault, OWNER, "start", path=f"{STAGE}/chat")["run_id"]
+    guessed = f"{run_id[:-1]}{'0' if run_id[-1] != '0' else '1'}"
+    (vault / KB / "_Governance/scopes/broken.yaml").write_text("governance_version: [\n", encoding="utf-8")
+    _reset()
+    with request_scope(GUEST):
+        store = adoption_run.AdoptionRunStore(vault)
+        hidden, absent = (_refusal(vault, store, asked) for asked in (run_id, guessed))
+    assert hidden.replace(run_id, "<run>") == absent.replace(guessed, "<run>") and "RUN_NOT_FOUND" in absent
+
+
+def _refusal(vault: Path, store: adoption_run.AdoptionRunStore, run_id: str) -> str:
+    with pytest.raises(adoption_run.AdoptionRunError) as refused:
+        adoption_run.load_in_view(vault, store, run_id)
+    return str(refused.value)
 
 
 def test_an_owner_of_a_vault_without_rules_reads_with_no_view(tmp_path: Path) -> None:

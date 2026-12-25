@@ -13120,8 +13120,11 @@ def hidden_parents(vault_root: Path) -> Callable[[str], bool] | None:
     return None if released is None else functools.cache(lambda path: not released(path))
 
 
-def release_basis(vault_root: Path, *, purpose: str | None = None) -> ReleaseBasis:
-    """The basis for the caller bound to this context: the inputs `release_walk_filter` reads for it."""
+def release_basis(vault_root: Path, *, purpose: str | None = None, reads_pages: bool = True) -> ReleaseBasis:
+    """The basis for the caller bound to this context: the inputs `release_walk_filter` reads for it.
+
+    With `reads_pages` as False the bound writer's operation does not count, for a question to the rules about a path.
+    """
     root = Path(vault_root)
     who = effective_principal()
     compiled = policy_module.load(root)
@@ -13137,7 +13140,7 @@ def release_basis(vault_root: Path, *, purpose: str | None = None) -> ReleaseBas
         except (AuthorizationSessionDecisionUnavailable, connector_boundary.BoundaryUnavailable):
             withheld = True
     # `_decide_path` under a bound writer refuses another caller's operation, which a class decision would skip.
-    withheld = withheld or not _bound_operation_decides_as(root, compiled, who, declared_purpose)
+    withheld = withheld or (reads_pages and not _bound_operation_decides_as(root, compiled, who, declared_purpose))
     return ReleaseBasis(
         filtering, withheld, compiled, who, declared_purpose, bound, tombstones,
         "" if withheld else _grants_hash(compiled),
@@ -13148,19 +13151,25 @@ def release_basis(vault_root: Path, *, purpose: str | None = None) -> ReleaseBas
 _NO_FILE_HAS_THIS_NAME = "6f1d0c5e-any-file"
 
 
-def browse_path_concealment(vault_root: Path) -> Callable[[str, bool], bool]:
-    """Whether path evidence alone proves a folder or an unaddressable file is withheld."""
+def browse_path_concealment(vault_root: Path, *, undecided: bool = False) -> Callable[[str, bool], bool]:
+    """Whether path evidence alone proves a folder or an unaddressable file is withheld.
+
+    `undecided` is the answer where the rules cannot be read, and for a folder whose scopes cannot be read. A listing
+    keeps False, because it judges each file too. A caller that shows something for the folder alone passes True.
+    """
     basis: ReleaseBasis | None = None
 
     def concealed(path: str, directory: bool) -> bool:
         nonlocal basis
         if basis is None:
-            basis = release_basis(vault_root)
+            basis = release_basis(vault_root, reads_pages=False)
         if layout.at_former_place(path):
             return caller_restricted(vault_root, principal=basis.who)
         if _access_withholds(vault_root, path, basis.who):
             return True
-        if basis.withheld or basis.policy.empty:
+        if basis.withheld:
+            return undecided
+        if basis.policy.empty:
             return False
         try:
             if directory:
@@ -13175,7 +13184,7 @@ def browse_path_concealment(vault_root: Path) -> Callable[[str, bool], bool]:
                     vault_root, path, basis.policy, resolve_bytes=False,
                 ).scope_ids
         except membership_module.MembershipUnresolved:
-            return False
+            return undecided and directory
         return not basis.ceiling.admits(scopes) or decide(
             scopes, audience=basis.who.audience_id, purpose=basis.purpose, policy=basis.policy,
         ).level < RELEASE_FLOOR
