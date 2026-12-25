@@ -9,12 +9,11 @@ from test_vault_store_read_write import stored  # noqa: F401
 from evermatter.collection_store import connection
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance import principal
-from evermatter.vault_store import projector, write
+from evermatter.vault_store import projector, read, write
 
 FOLDER = "Knowledge Base/Notes/Insights"
 # A second note of one title gets a numbered file. A link by that title opens the first file, so the route keeps the second.
 KEPT, OTHER, LINKING = f"{FOLDER}/Tide table-2.md", f"{FOLDER}/Tide table.md", f"{FOLDER}/Harbour day.md"
-KEPT_LINK = f"[[{KEPT.removesuffix('.md')}]]"
 
 
 def _note(number: int, title: str, body: str) -> bytes:
@@ -24,8 +23,13 @@ def _note(number: int, title: str, body: str) -> bytes:
     ).encode()
 
 
-def test_two_notes_that_say_the_same_merge_into_one_and_the_other_stays_readable(stored, monkeypatch):  # noqa: F811
-    """The skill named a step that takes Sources and Evidence only, so an agent could not merge two equal notes."""
+def _stored(vault, page: str) -> bytes:  # noqa: F811
+    with read.snapshot(vault) as view:
+        return view.page(page).body
+
+
+def test_two_notes_that_say_the_same_become_one_and_come_apart_again(stored, monkeypatch):  # noqa: F811
+    """A step of the skill that an agent cannot carry out as it is written, or that leaves the way back unfound."""
     from test_consolidated_tools import _build, _tool
 
     pages = {
@@ -49,18 +53,20 @@ def test_two_notes_that_say_the_same_merge_into_one_and_the_other_stays_readable
         return reply
 
     archived = f"{FOLDER}/_archive/Tide table.md"
+    before = {page: _stored(stored, page) for page in pages}
     with principal.request_scope(principal.owner_principal(surface="mcp")):
-        call("add_observation", {"note": KEPT, "category": "rule", "text": "Add an hour in winter."})
-        inbound = call("inspect_memory", {"operation": "connections.inbound_links", "arguments": {"target": OTHER}})
-        assert "Harbour day" in str(inbound)
-        call("edit_note", {"action": "replace_text", "note": LINKING, "old_text": "[[Tide table]]",
-                           "new_text": KEPT_LINK, "why": "Merge."})
-        call("add_observation", {"note": OTHER, "category": "fact", "text": f"Merged into {KEPT_LINK}."})
-        call("manage_memory", {"operation": "files.move", "arguments": {"old_path": OTHER, "new_path": archived}})
-        call("edit_note", {"action": "set_fields", "note": archived, "fields": {"status": "archived"}, "why": "Merge."})
-        kept, other, linking = (call("read_page", {"page": page}) for page in (KEPT, archived, LINKING))
+        joined = call("manage_memory", {
+            "operation": "files.move", "arguments": {"old_path": OTHER, "new_path": archived, "merged_into": KEPT},
+        })
+        by_name, by_path, other = (call("read_page", {"page": page}) for page in ("Tide table", OTHER, archived))
 
-    assert "Add an hour in winter." in kept["body"]
-    assert other["frontmatter"]["status"] == "archived"
-    assert f"Merged into {KEPT_LINK}" in other["body"]
-    assert f"Plan it with {KEPT_LINK}" in linking["body"]
+        assert joined["user_summary"].startswith("\u201cTide table\u201d is now part of \u201cTide table\u201d. Nothing was deleted")
+        assert {by_name["path"], by_path["path"]} == {KEPT}
+        assert other["frontmatter"]["status"] == "archived" and "Add an hour in winter." in other["body"]
+        assert _stored(stored, LINKING) == before[LINKING]
+
+        # The way back starts from the old name alone, as a later session does it.
+        entry = by_name["frontmatter"]["merged_from"][-1]
+        call("manage_memory", {"operation": "files.move", "arguments": {"old_path": entry["archived"], "new_path": entry["path"]}})
+
+    assert {page: _stored(stored, page) for page in pages} == before

@@ -26,14 +26,15 @@ The user asks to merge or reconcile notes on a topic, find what is stale, or res
 3. Read each candidate with `read_page`, and its history with `inspect_memory(operation="review.evolution", arguments={...})` when it matters.
 4. Group the findings into keep, merge, supersede or leave alone.
 5. A changed conclusion: `supersede_note`. One outdated claim inside a note: `edit_note(action="supersede_observation", ...)`. A minor correction: `edit_note`.
-6. Two notes that say the same: keep one and archive the other, after the user agrees which one stays. In every link to the kept note, write its path without `.md`, never its title: equal notes often share a title, and a title link can then open the archived one.
-   1. Add to the kept note what only the other holds, its sources and links included (`edit_note`, `add_observation`).
-   2. List the pages that link to the other with `inspect_memory(operation="connections.inbound_links", arguments={"target": "<other note>"})`, and point their links at the kept note.
-   3. Link the other to the kept note with `add_observation(note="<other note>", category="fact", text="Merged into [[<kept note's path>]].")`.
-   4. Move the other into an `_archive` folder beside it with `manage_memory(operation="files.move", arguments={"old_path": ..., "new_path": ...})`, then set its status with `edit_note(action="set_fields", fields={"status": "archived"}, ...)`.
+6. Two pages about the same person, thing or statement: make them one page, after the user agrees which one stays. Both need the same type.
+   1. Add to the kept page what only the other holds, its sources and links included (`edit_note`, `add_observation`).
+   2. Join them with `manage_memory(operation="files.move", arguments={"old_path": "<other page>", "new_path": "<its folder>/_archive/<its file name>", "merged_into": "<kept page>"})`. This one call archives the other page and marks it, so set no status yourself.
+   3. Leave the links in other pages as they are. They lead to the kept page now, and so do the other page's names and memory id.
+   4. Tell the user the `outcome` of the answer, which also names each sensitivity class that a page got. Then check `list_review_items(queue="unlinked")` for the page you kept.
+
+   To take it back ("those are two different people"), read the page by its old name with `read_page`. That opens the kept page, whose `merged_from` field lists `archived` and `path` for each page that went into it. Move that page back with `manage_memory(operation="files.move", arguments={"old_path": "<archived>", "new_path": "<path>"})`: both pages get their own text again. Merges are taken back latest first. What you copied by hand in step 1 stays on the kept page, so remove it there.
 
    Do not use `supersede_note` here: it always writes a third note. Copies of one Source or Evidence file take another route: a `fold-duplicate` step in the curation flow (`curation.work_item`, `curation.propose`, preview, one confirmation, `curation.apply`). That step refuses notes.
-   Afterwards, check `list_review_items(queue="unlinked")` for the page you kept.
 7. Close the review items you resolved with `decide_review_item(review_item=..., decision=..., why=...)`.
 
 ## Output contract
