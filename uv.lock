@@ -1173,7 +1173,7 @@ requires-dist = [
     { name = "sentence-transformers", marker = "extra == 'embeddings'", specifier = ">=2.7" },
     { name = "sentence-transformers", marker = "extra == 'nli'", specifier = ">=3.0" },
     { name = "sentence-transformers", extras = ["onnx"], marker = "extra == 'reranker-onnx'", specifier = ">=5.5.1" },
-    { name = "snowballstemmer", specifier = ">=2.2" },
+    { name = "snowballstemmer", specifier = "==3.1.0" },
     { name = "speechbrain", marker = "extra == 'diarization'", specifier = ">=1.1" },
     { name = "sqlalchemy", specifier = ">=2.1.4,<3" },
     { name = "sqlite-vec", marker = "extra == 'embeddings'", specifier = ">=0.1.6" },
