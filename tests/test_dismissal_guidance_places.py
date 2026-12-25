@@ -509,18 +509,23 @@ def test_a_cloud_recall_without_a_notice_names_its_saves_in_the_block(
     monkeypatch.setattr(cloud_cell, "cloud_mode_enabled", lambda *_args: True)
     monkeypatch.setattr(write_intake_notice, "caller_counts", lambda *_args: None)
 
-    roomy = _recall(server, vault, who, fits._small())  # noqa: SLF001
+    roomy = _recall(server, vault, who, fits._small(agenda=None))  # noqa: SLF001
+    close = _recall(server, vault, who, fits._small())  # noqa: SLF001
     for number in range(5):
         _keep_as(vault, who, LONG.format(number), unknown=True)
     _end_every_grace(vault)
     tight = _recall(server, vault, who, fits._packet())  # noqa: SLF001
 
-    assert "save_notice" not in roomy and "save_notice" not in tight
+    assert not any("save_notice" in reply for reply in (roomy, close, tight))
     saves = {save["title"]: save for save in roomy["unsettled_writes"]["saves"]}
     assert "'done' is not one of the declared values" in saves["Fresh notes"]["refusal"]
     assert saves["Maybe lost notes"]["committed"] is None and saves["Maybe lost notes"]["next_step"]
+    # With the agenda too, the refusal and the last lead do not both fit: the refusal gives way, and only that.
+    assert len(close["task_context"]["candidates"]) == len(fits._small()["task_context"]["candidates"])  # noqa: SLF001
+    given = {save["title"]: save for save in close["unsettled_writes"]["saves"]}
+    assert given == {title: {key: value for key, value in save.items() if key != "refusal"} for title, save in saves.items()}
     assert tight["task_context"]["candidates"]
-    for reply in (roomy, tight):
+    for reply in (roomy, close, tight):
         summary = reply["unsettled_writes"]["summary"]
         assert "Check a save that is not confirmed with " in summary and REVIEW in summary
         # A Cloud caller cannot dismiss a save, so neither the offer nor the sentence in its place is there.
