@@ -794,7 +794,7 @@ class Read:
 #: because even a digest of a short text lets a reader of the file try guesses. Here the turn and speakers count as well.
 # nosemgrep: ep-word-set -- argument names that the tool schemas fix, not vocabulary.
 _ONLY_LENGTH = call_ledger._LENGTH_ONLY_ARG_NAMES | {"turn", "speakers"}  # noqa: SLF001
-#: The number of the store since which no row holds more of a request than ``named`` lets through.
+#: The number of a store that holds no request of another release, in no row and nowhere else in its files.
 _CLEAN = 1
 
 
@@ -802,9 +802,22 @@ def _length(value: Any) -> dict[str, int]:
     return {"bytes": len(json.dumps(value, ensure_ascii=False, default=str).encode("utf-8", "surrogatepass"))}
 
 
+def _of_what_was_said(name: Any) -> bool:
+    """Whether an argument or a filter's field holds it: ``speakers``, ``page.speakers``, ``page.frontmatter:/speakers``."""
+    parts = str(name).casefold().replace(":", ".").replace("/", ".").split(".")
+    return not _ONLY_LENGTH.isdisjoint(parts)
+
+
 def _without_what_was_said(value: Any) -> Any:
+    if isinstance(value, str) and value.lstrip()[:1] in ("{", "["):
+        # A client may send an object as its text.
+        with contextlib.suppress(ValueError, RecursionError):
+            return _without_what_was_said(json.loads(value))
     if isinstance(value, dict):
-        return {name: _length(one) if name in _ONLY_LENGTH else _without_what_was_said(one) for name, one in value.items()}
+        # A condition on records names its column beside the value.
+        cut = _of_what_was_said(value.get("column"))
+        return {name: _length(one) if _of_what_was_said(name) or cut and name == "value" else _without_what_was_said(one)
+                for name, one in value.items()}
     return [_without_what_was_said(one) for one in value] if isinstance(value, list) else value
 
 
@@ -847,12 +860,15 @@ class Shadow:
         self._forget_old_requests()
 
     def _forget_old_requests(self) -> None:
-        """Take the requests out of the rows of a release that kept them as they came."""
-        if self._connection.execute("PRAGMA user_version").fetchone()[0] >= _CLEAN:
+        """Take the requests out of the rows that another release wrote last. It may have kept them as they came."""
+        newest = self._connection.execute("SELECT release FROM reads ORDER BY id DESC LIMIT 1").fetchone()
+        clean = self._connection.execute("PRAGMA user_version").fetchone()[0] >= _CLEAN
+        if clean and newest in (None, (__version__,)):
             return
+        self._connection.execute("PRAGMA user_version = 0")
         with self._connection:
             self._connection.execute("UPDATE reads SET request = NULL, input = NULL WHERE coalesce(request, input) IS NOT NULL")
-        # A row that the earlier release deleted still stands in the free parts of the file, so the file is written anew.
+        # A row that an earlier release deleted still stands in the free parts of the file, so the file is written anew.
         self._connection.execute("VACUUM")
         # The old pages also stand in the log beside the file.
         if self._connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:

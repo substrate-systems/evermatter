@@ -1040,7 +1040,10 @@ def test_a_kept_request_holds_nothing_that_was_said_and_no_key(halves, vault):
     turn, person, speaker = "Kus on hõbehaigur?", "Ada Invented", "Bo Invented"
     key, token = "as1.invented-key-of-a-session", "gho_" + "4kT9" * 9
     arguments = {"turn": turn, "conversation": said, "authorization_session_credential": key, "purpose": f"Bearer {token}",
-                 "options": {"people": [person], "speakers": [speaker]}, "filters": {"speakers": {"eq": speaker}},
+                 "options": {"people": [person], "speakers": [speaker]},
+                 "filters": {"$and": [{"page.speakers": {"$contains": speaker}}, {"page.frontmatter:/Speakers": speaker}]},
+                 "where": [{"column": "speakers", "op": "eq", "value": speaker}],
+                 "sent_as_text": json.dumps({"page.speakers": {"$contains": speaker}}),
                  "workspace": {"path": "/harbour"}}
     halves.answer = lambda attempt: mcp({**REPLY, "status": "draft"})
     asyncio.run(halves.read(arguments=arguments))
@@ -1058,8 +1061,9 @@ def test_a_kept_request_holds_nothing_that_was_said_and_no_key(halves, vault):
     assert not found
 
 
-def test_a_store_of_an_earlier_release_forgets_its_requests(vault):
-    """Catches a request that an earlier release kept as it came, and that stays in the file or in the log beside it."""
+def test_a_store_of_an_earlier_release_forgets_its_requests(vault, monkeypatch):
+    """Catches a request that an earlier release kept as it came, and that stays in the file or in the log beside it, also
+    when that release ran again after a rollback."""
     said, gone, digest = "The heron left the harbour at dusk", "The seal came back at dawn", "0123456789abcdef"
     row, deleted = (Read("read_memory", compared=Compared("differs", ("truth",)), input=digest,
                          request=f'["read_memory", {{"turn": "{text}"}}]') for text in (said, gone))
@@ -1080,7 +1084,12 @@ def test_a_store_of_an_earlier_release_forgets_its_requests(vault):
         assert not held(store)
         store.keep([row], [])
     with closing(Shadow(vault)) as store:
-        assert store._connection.execute("SELECT count(request) FROM reads").fetchall() == [(1,)], "a store is cleaned once"
+        assert store._connection.execute("SELECT count(request) FROM reads").fetchall() == [(1,)], "its own requests stay"
+        with monkeypatch.context() as rolled_back:
+            rolled_back.setattr(read_door_shadow, "__version__", "0.0.1")
+            store.keep([row], [])
+    with closing(Shadow(vault)) as store:
+        assert not held(store)
 
 
 @pytest.mark.parametrize(("setting", "digest"), [("EVERMATTER_DISABLE_QUERY_LOG", True), ("EVERMATTER_CLOUD_CELL", False)])
