@@ -10,7 +10,7 @@ One commit archives the merged page, sets its status and `superseded_by`, gives 
 |---|---|
 | `id`, `title`, `path`, `paths` | the merged page's addresses; `paths` are its earlier paths, also those from a relayout record |
 | `operation`, `by`, `at` | the merge, which call made it, and when |
-| `archived`, `hashes` | the archive path, and the hashes of both pages as the merge wrote them, the kept page without this field |
+| `archived`, `hash` | the archive path, and the hash of the archived page as the merge wrote it |
 | `prior` | the merged page's status and `superseded_by` before the merge |
 | `added` | what the merge put on the kept page outside its block (section 2); in part A, aliases |
 | `anchors` | for each fact whose anchor or derived reference differs on the kept page: the old one, and the new one or nothing |
@@ -38,7 +38,7 @@ Of two claims in one row, the older wins. In row 3 a claim wins, and the file-na
 
 **Reads follow, writes do not.** A write with either id of the merged page is refused and names the kept page, as for prior paths today. An undo must not find edits that somebody meant for the other page. Two answers that change nothing accept the id: the undo call (section 2), and "they are one page" for a merge of the two.
 
-**Who can read.** A merge puts each page's name on the other. So every merge gives both pages the sensitivity classes of both, and the reply names each added class. If different people or connections could then read the two pages, the merge is refused. The check reads both pages as the commit would write them, at their new paths. A caller who may not see both gets the ordinary "not found" and no offer.
+**Who can read.** A merge puts each page's name on the other. So every merge gives both pages the sensitivity classes of both, and the reply names each added class. If different people or connections could then read the two pages, the merge is refused. The check reads both pages as the commit would write them, at their new paths. A caller who may not see both gets the ordinary "not found".
 
 **Refused before any write:** pages of different types, Sources, Evidence, a profile page, a page that changed on disk. Each refusal says what to change.
 
@@ -46,9 +46,10 @@ Of two claims in one row, the older wins. In row 3 a claim wins, and the file-na
 
 **Name check.** It ignores a page outside the scanned corpus. The name index keeps such pages for the egress guard. A merged page is no recall anchor while the kept page is live.
 
-**The way back.** An undo restores exactly what stood before the merge, apart from sensitivity classes and text written later. So only the latest merge that the kept page took part in, as kept or as merged page, can be undone. For an earlier one the answer names the later ones and gives the undo call of the latest, marked as a step towards the earlier one: both undo calls take `towards`, the id of the page that the person wants back. A later merge whose archived page is gone cannot be undone, so the earlier ones cannot either; the answer says so.
+**The way back.** An undo restores exactly what stood before the merge, apart from sensitivity classes, an id that the merge gave, and text written later. So only the latest merge that the kept page took part in, as kept or as merged page, can be undone. For an earlier one the answer names the later ones and gives the undo call of the latest. If the archived page of the merge or of a later one is gone, nothing changes and the answer says so.
 
-- If the archived page was edited, the edited text returns, without the notice and with `prior`, and the reply says so. An id that the merge gave stays, because the answer "two people" binds it.
+- If the archived page was edited, the edited text returns, without the notice and with `prior`, and the reply says so.
+- An id that the merge gave stays. Replies have shown it since, so another page may cite it, and an undo changes no other page.
 - An undo takes no sensitivity class away: each page comes out of it with the classes of both. So no later text and no copied line loses its protection. The reply names each class that a page did not have before the merge, and how to remove it. *Refused:* work out which class can go. Three attempts each left a path on which text lost its protection.
 
 After a hand merge, `files.move` brings the page back. Its preflight refuses a page from `_archive` today. It will judge one as a page that enters the corpus, as recovery from the trash does. Text that was copied by hand stays, and the reply says so. For a page that `curation.merge` archived, `files.move` refuses and gives the ready `curation.revert` call.
@@ -59,11 +60,11 @@ A kept page that is merged itself passes its entries on, with `anchors` brought 
 
 ## 2. One call merges, one call undoes (part B)
 
-`curation.merge(pages, keep, expected_fingerprint, why)`. Without a fingerprint it changes nothing and returns the question and the ready call. An offer already holds that call, so one yes needs one call. The question says to skip it when the person has already said that the two are one. The step kind `merge-notes` and its inverse are private to the server.
+`curation.merge(pages, keep, expected_fingerprint, why)`. Without a fingerprint it changes nothing and returns the ready call and one question: "Shall I merge Bryony into Bryony Vale? Nothing is deleted, and the old page can be brought back." The answer says to skip the question when the person has already said that the two are one. The step kind `merge-notes` and its inverse are private to the server.
 
-**The fingerprint** binds what the question said: the two ids (the path of a page without one), titles and types, and whether the pair is recorded as two people. *Refused:* bind the text. Another write often follows the offer, and the person would be asked twice. The step still checks exact bytes when it commits.
+**The fingerprint** binds what the question said: the two ids (the path of a page without one), titles and types. *Refused:* bind the text. Another write often comes between the question and the yes, and the person would be asked twice. The step still checks exact bytes when it commits.
 
-**Which page stays.** The page with more inbound links, because fewer links then go through a claim; then the one with more dated facts; then the older. The offer names it, and the person can choose the other. Its title stays.
+**Which page stays.** The page with more inbound links, because fewer links then go through a claim; then the one with more dated facts; then the older. The question names it, and the person can choose the other. Its title stays.
 
 **What moves over.** New text goes into one block at the end of the kept page, under the heading `From "Bryony", merged 2026-12-29`. Nothing is woven into other sections.
 
@@ -86,43 +87,11 @@ A result above the page size limit is refused. The merge is one commit, so a cra
 
 A later chat no longer has the undo call. `curation.revert` therefore also takes the merged page, by its old id, short id, name or path, and returns the ready call.
 
-If a file has taken the old path, the page returns under a numbered name. If the archived page itself is gone, the undo says so and changes nothing.
+If a file has taken the old path, the page returns under a numbered name.
 
-## 3. Evermatter notices (part C)
+## 3. A question before a second page (part C)
 
-**Before a second page.** `create_entity` asks when an active page of the same type has a name that contains the new name, or is contained in it, in whole words. It returns the existing `identity_decision` answer with at most five candidates. The assistant usually knows the answer. "Bryony Hale" beside "Bryony Vale" is not asked.
-
-**Two pages that exist.** A pair needs one name, or an alias, that contains the other. A name that fits two longer names gives no item at all.
-
-| What joins the pair | Goes to | What the item carries |
-|---|---|---|
-| The name, and one e-mail address, phone number or `@handle` that both pages hold and no third entity page holds | the person | `say`, one question, and the ready merge call |
-| Only the name | the assistant | `check`, a call that returns both pages, and as a hint a line that mentions or links the other page |
-
-A mention never goes to the person: "cousin of Bryony Vale" on the page "Bryony" names a second person. The assistant reads both pages and asks only when they describe one person.
-
-An old "Bryony" beside "Bryony Vale" is often the second row: nothing that code can see joins the pages. **Without the assistant's check such a pair is not solved.** "Found nothing" closes the check until the pages share a contact value.
-
-A typed relation between the pages, such as "knows", stops both rows. Names come from the vault and contact values are recognised by form, so no word list enters the code. *Refused:* similarity of meaning. Two colleagues have similar pages.
-
-**The answer.** "No, two people" closes both rows for good, and so does an undo. An undo that is only a step towards an earlier merge records no answer, and its reply gives the call that merges that pair again. "Not now" or no answer silences the offer for 30 days. The person can still ask for the merge.
-
-**Where it shows.** The review family `page_merge` holds one item per pair, listed under both pages; a dated item comes first. A write carries it in `structure_suggestion` and then drops `entity_candidate`. A recall carries it in `relevant_due_refs`. These places build, copy or cut the item and need the new fields:
-
-| Place | Today |
-|---|---|
-| `due_state.for_activation`, `read_engine_recall_day._due_rows` | build six fixed fields |
-| `recall/day/due.rs` in the Rust engine | copies them, and records only one page as released |
-| `recall_summary.DUE_ITEM_KEEP` | drops every other field |
-| `mutation_terminal._structure_suggestion_kind_projection` | drops a kind that it does not know |
-| `due_state.filter_relevant_refs` | checks only the anchor |
-| the recall hook, `relevant_due_handling` | explain a dated item, not an offer |
-
-An item is served only when the caller may see both pages, and both are recorded as released.
-
-`say` is the whole question: "Bryony and Bryony Vale look like the same person. Shall I merge them into Bryony Vale? Nothing is deleted, and the old page can be brought back." That is true for the hand merge too, so part C can ship before part B. Until then the item's call opens the merge skill for the two pages, and the person sees no difference.
-
-**When to stay silent.** The server cannot see a crisis or an unattended session. The rule travels with the offer: once per conversation, never in a crisis, never in an agent-only session. `structural_suggestions: off` turns the offer off.
+`create_entity` asks when an active page of the same type has a name that contains the new name, or is contained in it, in whole words. It returns the existing `identity_decision` answer with at most five candidates. The assistant usually knows the answer and asks the person only when it cannot tell. `distinct` creates the page, as today. "Bryony Hale" beside "Bryony Vale" is not asked.
 
 ## 4. Python and Rust (part A)
 
@@ -142,17 +111,19 @@ For a memory id with no row, `read.rs` answers "not found" itself; it may hand a
 |---|---|
 | Read by an unknown id or name | one indexed lookup for each form of the name |
 | Page created | at most 21 keyed lookups (the first six words of a name) and one name range of 20 rows |
-| Entity page written | the same, five candidate pages and eight contact values; after the commit, and a failure does not harm the write |
 | Merge or undo | two pages, one commit |
 
-The name check reads every entity file today; in store mode it will use the name index. The due-state rebuild finds the pairs that exist before the release, in slices, in the background.
+The name check reads every entity file today; in store mode it will use the name index.
 
-`OWNER_SCHEMA_VERSION` does not rise: the tables are the same, and no page holds `merged_from` before the first merge. An older build that derives a kept page drops its claim rows; the audit finds such a page and derives it again. `due_state.SCHEMA_VERSION` rises by one, as for each new family.
+`OWNER_SCHEMA_VERSION` does not rise: the tables are the same, and no page holds `merged_from` before the first merge. An older build that derives a kept page drops its claim rows; the audit finds such a page and derives it again.
 
-The real-assistant check (C3) runs on a subscription and costs no metered money.
+The real-assistant check (D) runs on a subscription and costs no metered money.
 
-## 6. Risks and open points
+## 6. Risks
 
 - Every reader of `prior_paths` must accept the new keys. Task A.2 checks each one.
 - `relocate-pages-in-one-curation-call` is still open and changes the same lane. The deltas here only add requirements, so the order of the two archives does not matter.
-- Not known yet: how many pairs with only a shared name a real vault holds. Task C2.1 counts them before the rest of C2 is built.
+
+## 7. Later
+
+This change does not find pairs of pages that exist already. That needs its own rules for whom to ask, the person or the assistant, and when to stay silent. The merge does not depend on it: whoever knows that two pages are one can merge them.

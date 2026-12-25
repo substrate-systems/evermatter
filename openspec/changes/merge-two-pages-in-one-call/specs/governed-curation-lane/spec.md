@@ -13,7 +13,7 @@ The merge step and its inverse SHALL run in the curation lane as private step ki
 
 `curation.merge` SHALL seal and apply its plan in the same call when the caller's fingerprint equals the one of the current question. A different fingerprint SHALL refuse, change nothing and return the current question. Each step SHALL check the exact bytes of its pages when it commits.
 
-#### Scenario: The pair is now recorded as two people
+#### Scenario: A page was renamed in between
 
-- **WHEN** a typed relation "knows" was added between the two pages after the offer, and the offered call is sent
-- **THEN** the call refuses, changes nothing and returns a question that names the relation
+- **WHEN** one of the two pages gets another title after the question, and the ready call is sent
+- **THEN** the call refuses, changes nothing and returns a question with the new title

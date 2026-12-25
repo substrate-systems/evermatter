@@ -9,6 +9,11 @@ When an active entity page of the same type has a name that contains the new nam
 - **WHEN** the assistant creates the person "Bryony" and the page "Bryony Vale" exists
 - **THEN** nothing is written, and the answer names "Bryony Vale" and says how to add the fact there
 
+#### Scenario: A relative with the short name
+
+- **WHEN** the person tells about Bryony, a cousin of Bryony Vale, and the assistant answers the decision with `distinct`
+- **THEN** a second page "Bryony" is created
+
 #### Scenario: Another person with the same first name
 
 - **WHEN** the assistant creates "Bryony Hale" and the page "Bryony Vale" exists
@@ -29,16 +34,11 @@ When an accepted `distinct` creates an entity whose path a live page reserves, t
 - **THEN** a page with the title "Bryony" is created under a numbered file name
 - **AND** the old path still leads to "Bryony Vale"
 
-### Requirement: The person's own answer at creation is remembered
+### Requirement: The search for a known name is bounded
 
-An identity decision with the outcome `distinct` SHALL accept a mark that the person said so. With the mark, the new page and each candidate SHALL be recorded as different, as a no to a merge offer is. Without it, the decision SHALL let only this creation pass.
+The search before a creation SHALL read keyed name lookups and one bounded range of names, whatever the size of the vault. It SHALL NOT read every entity page.
 
-#### Scenario: The person says that they are two people
+#### Scenario: A creation in a large vault
 
-- **WHEN** the person says that "Bryony" is not "Bryony Vale", and the assistant creates the page with that mark
-- **THEN** the pair is never offered as one page
-
-#### Scenario: The assistant decides alone
-
-- **WHEN** the assistant creates "Bryony" as distinct without the mark, and both pages later gain the same handle
-- **THEN** the pair is offered once
+- **WHEN** an entity is created in a vault of 100,000 pages
+- **THEN** the search reads no more rows than its limits allow

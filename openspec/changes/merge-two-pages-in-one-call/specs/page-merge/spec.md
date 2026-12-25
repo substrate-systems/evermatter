@@ -22,7 +22,7 @@ A merge SHALL keep one page and move the other to an `_archive` folder beside it
 
 ### Requirement: Only a merge writes the merge record
 
-The `merged_from` entry SHALL hold the merged page's id and title, each path that it claimed, also by a relayout record, and its archive path. It SHALL hold all that the undo needs: the merge's call and time, the prior fields, the hashes of both pages, what was added, and the changed anchors. Only a merge and its undo SHALL write it. Every other writer SHALL refuse a caller-supplied change with `LINEAGE_PROTECTED`. A vault overlay SHALL NOT declare the field.
+The `merged_from` entry SHALL hold the merged page's id and title, each path that it claimed, also by a relayout record, and its archive path. It SHALL hold all that the undo needs: the merge's call and time, the prior fields, the hash of the archived page, what was added, and the changed anchors. Only a merge and its undo SHALL write it. Every other writer SHALL refuse a caller-supplied change with `LINEAGE_PROTECTED`. A vault overlay SHALL NOT declare the field.
 
 #### Scenario: A forged entry
 
@@ -31,7 +31,7 @@ The `merged_from` entry SHALL hold the merged page's id and title, each path tha
 
 ### Requirement: A merge shows no page to a new reader
 
-No merge, by `files.move` too, SHALL put a page's title, alias, path or id where somebody who may not see that page can read it. Both pages SHALL get the sensitivity classes of both, and the reply SHALL name each added class. The merge SHALL be refused when different people or connections could then read the two pages, judged as the commit would write them. A caller who may not see both pages SHALL get the answer that a missing page gets, and no offer.
+No merge, by `files.move` too, SHALL put a page's title, alias, path or id where somebody who may not see that page can read it. Both pages SHALL get the sensitivity classes of both, and the reply SHALL name each added class. The merge SHALL be refused when different people or connections could then read the two pages, judged as the commit would write them. A caller who may not see both pages SHALL get the answer that a missing page gets.
 
 #### Scenario: One page is shared
 
@@ -134,7 +134,7 @@ When a kept page is merged into a third page, the third page SHALL take over eac
 
 ### Requirement: Merges are undone in reverse order
 
-An undo SHALL restore exactly what stood before the merge, apart from sensitivity classes and text written later. Only the latest merge that the kept page took part in, as kept or as merged page, SHALL be undone. The undo of an earlier one SHALL change nothing, name the later merges and give the undo call of the latest, marked as a step towards the earlier one.
+An undo SHALL restore exactly what stood before the merge, apart from sensitivity classes, an id that the merge gave, and text written later. Only the latest merge that the kept page took part in, as kept or as merged page, SHALL be undone. The undo of an earlier one SHALL change nothing, name the later merges and give the undo call of the latest. When the archived page of the merge or of a later one is gone, the undo SHALL change nothing and say so.
 
 #### Scenario: Two pages were merged into one
 
@@ -147,19 +147,19 @@ An undo SHALL restore exactly what stood before the merge, apart from sensitivit
 - **THEN** the old addresses of "Bryony" lead to "Bryony Vale", and "B. Vale" claims neither page
 - **AND** the first merge can now be undone
 
-### Requirement: An undo on the way to an earlier merge is no answer
+#### Scenario: The archived page of a later merge is gone
 
-An undo that is marked as a step towards an earlier merge SHALL record no answer about its pair. Its reply SHALL give the ready call that merges the pair again. When a later merge cannot be undone because its archived page is gone, the undo of an earlier one SHALL say so and change nothing.
+- **WHEN** "Bryony" and then "B. Vale" were merged into "Bryony Vale", the archived page "B. Vale" was deleted, and the undo of the first merge is asked
+- **THEN** nothing changes, and the answer says that "B. Vale" is gone and that "Bryony" therefore cannot be brought back
 
-#### Scenario: Only the first merge was wrong
+#### Scenario: The merge gave an id
 
-- **WHEN** "Bryony" was merged into "Bryony Vale", that page into "B. Vale", and the person wants "Bryony" back
-- **THEN** both undos run in reverse order, and only the pair "Bryony" and "Bryony Vale" is recorded as two people
-- **AND** the first reply gives the call that merges "Bryony Vale" and "B. Vale" again
+- **WHEN** "Bryony Vale" got its memory id from the merge, another page then linked that id, and the merge is undone
+- **THEN** the link still opens "Bryony Vale"
 
-### Requirement: An undo brings the merged page back
+### Requirement: An archived page returns with its later edits
 
-The merged page SHALL return with the bytes that it had before the merge, apart from its sensitivity classes and an id that the merge gave. When the archived page was edited since, the edited text SHALL return without the notice and with its prior fields, and the reply SHALL say so.
+When the archived page was edited since the merge, the undo SHALL bring back the edited text, without the notice and with its prior fields, and the reply SHALL say so.
 
 #### Scenario: The archived page was edited
 
@@ -182,21 +182,21 @@ After an undo, each of the two pages SHALL hold the sensitivity classes that eit
 
 ### Requirement: One call merges two pages
 
-`curation.merge` SHALL take two pages, the page to keep, a fingerprint and a reason. Without a fingerprint it SHALL change nothing and return the ready call and the question, to be skipped when the person already said that the pages are one. With the current fingerprint it SHALL do the whole merge. The fingerprint SHALL bind the two memory ids, or the path of a page without one, the titles, the types and whether the pair is recorded as two people. It SHALL NOT bind the text of the pages.
+`curation.merge` SHALL take two pages, the page to keep, a fingerprint and a reason. Without a fingerprint it SHALL change nothing and return the ready call and the question, to be skipped when the person already said that the pages are one. With the current fingerprint it SHALL do the whole merge. The fingerprint SHALL bind the two memory ids, or the path of a page without one, the titles and the types. It SHALL NOT bind the text of the pages.
 
 #### Scenario: One yes
 
-- **WHEN** the person answers yes to an offer and the assistant sends its call
+- **WHEN** the person answers yes to the question and the assistant sends the ready call
 - **THEN** that one call merges the pages and answers with the result and a ready undo call
 
 #### Scenario: The person says it unprompted
 
-- **WHEN** the person says that "Bryony" and "Bryony Vale" are the same, and no offer was made
+- **WHEN** the person says that "Bryony" and "Bryony Vale" are the same
 - **THEN** the assistant sends the ready call of the first answer without a question
 
-#### Scenario: A page is edited between the offer and the yes
+#### Scenario: A page is edited between the question and the yes
 
-- **WHEN** a fact is added to one of the two pages after the offer, and the assistant then sends the offered call
+- **WHEN** a fact is added to one of the two pages after the question, and the assistant then sends the ready call
 - **THEN** the merge runs and the kept page holds the new fact
 
 ### Requirement: The better-connected page is kept unless the person chooses
@@ -205,7 +205,7 @@ After an undo, each of the two pages SHALL hold the sensitivity classes that eit
 
 #### Scenario: The person chooses the other page
 
-- **WHEN** the offer keeps "Bryony Vale" and the person asks to keep "Bryony"
+- **WHEN** the question keeps "Bryony Vale" and the person asks to keep "Bryony"
 - **THEN** the same call with `keep` naming "Bryony" keeps that page, and "Bryony Vale" becomes its alias
 
 ### Requirement: Merged text stands in one block
@@ -244,7 +244,7 @@ When the pages hold different values for one field, the kept page's value SHALL 
 
 ### Requirement: One call undoes a merge
 
-`curation.revert` SHALL undo a merge in one call. The merged page SHALL return to its old path or, when a file has taken that path, to a numbered name. The kept page SHALL lose the block. A fact added to the kept page since the merge SHALL stay, and the reply SHALL list it. When the archived page itself is gone, the undo SHALL change nothing and say so.
+`curation.revert` SHALL undo a merge in one call. The merged page SHALL return to its old path or, when a file has taken that path, to a numbered name. The kept page SHALL lose the block. A fact added to the kept page since the merge SHALL stay, and the reply SHALL list it.
 
 #### Scenario: An undo two weeks later
 
@@ -276,96 +276,11 @@ An undo SHALL leave a copied line on the kept page when the line was edited sinc
 - **WHEN** a new address on "Bryony Vale" replaced an address that the merge copied, and the merge is undone
 - **THEN** both addresses stay on "Bryony Vale", and the reply names the copied one
 
-### Requirement: A merge reply leads with a plain sentence
+### Requirement: A merge reply leads with plain text
 
-The reply of a merge and of its undo SHALL start with a sentence that the assistant can repeat as it is. The sentence SHALL name both pages and say that nothing was deleted. Run ids and fingerprints SHALL stand in the diagnostics part.
+The question of a merge, its reply and the reply of its undo SHALL each start with plain text that the assistant can repeat as it is. The text SHALL name both pages and say that nothing is deleted. Run ids and fingerprints SHALL stand in the diagnostics part.
 
 #### Scenario: The merge is done
 
 - **WHEN** a merge completes
 - **THEN** the first field of the reply says that "Bryony" is now part of "Bryony Vale", gives any two values that are both kept, and says that the old page can be brought back
-
-### Requirement: Only a shared contact value brings an offer to the person
-
-Two active pages of one entity type SHALL be offered as one to the person only when a name or alias of one contains a name of the other in whole words, and both hold one e-mail address, phone number or handle that no third entity page holds. A mention or a link SHALL NOT bring an offer. A name that fits two longer names SHALL bring neither an offer nor a check. A typed relation between the pages SHALL prevent both.
-
-#### Scenario: A short name and a full name
-
-- **WHEN** the page "Bryony" holds the handle `@bvale`, "Bryony Vale" holds it too, and no other entity page does
-- **THEN** the two pages are offered as one
-
-#### Scenario: Two people with one first name
-
-- **WHEN** the pages are "Bryony Vale" and "Bryony Hale"
-- **THEN** no offer is made
-
-#### Scenario: Two longer names
-
-- **WHEN** the pages are "Bryony", "Bryony Vale" and "Bryony Hale"
-- **THEN** "Bryony" is in no offer and in no check, whatever it shares with either
-
-### Requirement: A pair that only a name joins goes to the assistant
-
-When a name joins a pair and no shared contact value does, the item SHALL go to the assistant and not to the person. It SHALL carry a call that returns both pages and, as a hint, a line that mentions or links the other page. It SHALL say to ask the person only when both pages describe one person. When the assistant answers that it found nothing, the item SHALL stay closed until the pages share a contact value.
-
-#### Scenario: Only the first name is shared
-
-- **WHEN** the pages are "Bryony" and "Bryony Vale", no other name contains "Bryony", and nothing else joins the pages
-- **THEN** the item asks the assistant to read both pages and holds no sentence for the person
-
-#### Scenario: One page names the other as a relative
-
-- **WHEN** the page "Bryony" says "cousin of Bryony Vale"
-- **THEN** the item goes to the assistant with that line as a hint, and holds no sentence for the person
-
-#### Scenario: The assistant finds nothing
-
-- **WHEN** the assistant answers that it found nothing, and both pages later gain the same handle
-- **THEN** the pair is offered to the person once
-
-### Requirement: The search for a second page is bounded
-
-The search SHALL read keyed name lookups, at most five candidate pages and at most eight contact values, whatever the size of the vault. It SHALL run after the commit of a write, and its failure SHALL NOT change the result of the write. A request SHALL NOT scan the vault for pairs. Pairs that existed before the feature SHALL be found by background work in slices.
-
-#### Scenario: A write in a large vault
-
-- **WHEN** an entity page is written in a vault of 100,000 pages
-- **THEN** the search reads no more rows than its limits allow
-
-### Requirement: A no is remembered
-
-When the person says that the two pages are two people, the pair SHALL NOT be offered or checked again, whatever is written on either page. The undo of a merge SHALL count as that answer, unless it is only a step towards an earlier merge. The decision SHALL bind the two pages as the review item does. An answer of not now, or no answer, SHALL silence the offer for 30 days. A merge that the person asks for by name SHALL still run.
-
-#### Scenario: Two people
-
-- **WHEN** the person says that "Bryony" and "Bryony Vale" are two people, and both pages later gain the same handle
-- **THEN** no offer is made
-
-#### Scenario: A merge was undone
-
-- **WHEN** a merge is undone
-- **THEN** the pair is not offered again
-
-### Requirement: The offer is one plain question, asked once
-
-An offer SHALL carry one sentence that names both pages, says which one is kept, and says that nothing is deleted and that the old page can be brought back. It SHALL also carry the ready call. A reply SHALL carry at most one offer and, beside it, no other question about who a page is. The offer SHALL say to ask once per conversation, and never in a crisis or an agent-only session.
-
-#### Scenario: A write touches one of the pages
-
-- **WHEN** the assistant adds a fact to "Bryony" while the pair is open
-- **THEN** the reply carries the offer once and no `entity_candidate`
-
-#### Scenario: Suggestions are off
-
-- **WHEN** `structural_suggestions` is `off`
-- **THEN** no reply carries the offer
-
-### Requirement: A recall carries the whole offer
-
-When a recall reaches one page of an open pair and no dated item is due there, `relevant_due_refs` SHALL carry the item with its sentence or check and its ready call, in the compact reply as well. Python and the native read engine SHALL give the same item. The item SHALL be served only when the caller may see both pages, and both SHALL be recorded as released.
-
-#### Scenario: A recall reaches one of the pages
-
-- **WHEN** a recall reaches "Bryony Vale" while the pair is open
-- **THEN** the item holds the question and a call that can be sent as it is
-- **AND** the release record names "Bryony" and "Bryony Vale"
