@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
 from . import (
+    access,
     call_spans,
     cli_ops,
     corpus_aware,
@@ -431,9 +432,12 @@ def admit_source_destination(vault_root: Path, prepared: PreparedSourceMetadata,
         inbox = connector_boundary.inbox_destination(vault_root, folder.relative_to(vault_root).as_posix(), leaf)
         if inbox is not None:
             folder = vault_root / inbox
-        connector_boundary.require_create(vault_root, (folder / leaf).relative_to(vault_root).as_posix())
+        planned = (folder / leaf).relative_to(vault_root).as_posix()
+        connector_boundary.require_create(vault_root, planned)
     except ValueError as error:
         raise AddError(code="WRITE_REFUSED", missing=[], reason="target is unavailable") from error
+    if (protected := access.writable_reason(vault_root, planned)) is not None:
+        raise AddError(code="READONLY_PROTECTED", missing=[], reason=protected)
     return folder
 
 

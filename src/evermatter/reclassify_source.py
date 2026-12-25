@@ -1463,7 +1463,17 @@ def _referrer_outcome(
                 "path": rel,
                 "reason": "the source links itself by its path, and its own bytes cannot change",
             })
-        occupied = store_read.holds_file(vault_root, destination)
+        # Before the answer about what the destination holds, as the move that commits this
+        # refuses it.
+        protected = [
+            {"code": "READONLY_PROTECTED", "path": path, "reason": reason}
+            for path in (rel, destination)
+            if (reason := access.writable_reason(vault_root, path)) is not None
+        ]
+        refusals.extend(protected)
+        # The view of a managed preview reads the page, so it is asked only about a file that
+        # is there.
+        occupied = not protected and store_read.holds_file(vault_root, destination)
         if occupied and (visible is None or visible(destination)):
             refusals.append({
                 "code": "DEST_EXISTS",
@@ -1869,6 +1879,8 @@ def revert(
     _refuse_episode_kind(current_kind, kind)
     from .vault_store import read as store_read
 
+    if (protected := access.writable_reason_among(vault_root, (rel, destination))) is not None:
+        raise ReclassifyError("READONLY_PROTECTED", protected)
     # The store's answer where it serves the path: a store move leaves the file it vacated.
     if destination != rel and store_read.holds_file(vault_root, destination):
         raise ReclassifyError(

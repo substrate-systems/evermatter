@@ -1273,6 +1273,7 @@ _COMMAND_PATH_ROLES = MappingProxyType(
         ),
         "suggest_relations": _roles(("path", "source", "path-or-ref")),
         "overview": _roles(("path", "source", "path")),
+        "manage_faces": _roles(("page", "source", "path")),
         "adopt": _roles(
             ("path", "external-source", "external-path"),
             ("manifest_path", "external-selector", "external-path"),

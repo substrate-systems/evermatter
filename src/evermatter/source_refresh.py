@@ -886,7 +886,8 @@ def _preserve(vault_root: Path, row: connected_sources.Provider, account: str, d
         return stored.path
     artifact, _protected = preserve.evidence_artifact(vault_root, scope=EVIDENCE_SCOPE, category=row.key,
                                                       filename=filename)
-    if preserve.taken_name_refusal(vault_root, artifact) is not None:
+    taken = preserve.taken_name_refusal(vault_root, artifact)
+    if taken is not None and taken.code == "ARTIFACT_EXISTS":  # The save below refuses a protected folder itself.
         # A hand edit or a sync conflict changed the file; Evidence is append-only, so only the person can free the name.
         where = artifact.relative_to(vault_root).as_posix()
         raise _refuse("ARTIFACT_EXISTS",

@@ -4884,6 +4884,7 @@ def test_every_command_and_finite_selector_has_total_path_role_metadata() -> Non
         "graph_context": {"path", "unit_ref"},
         "suggest_relations": {"path"},
         "overview": {"path"},
+        "manage_faces": {"page"},
         "adopt": {"path", "manifest_path", "selected_paths"},
         "provenance_report": {"path"},
         "propose_compilation": {"sources"},
