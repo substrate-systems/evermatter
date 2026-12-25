@@ -153,7 +153,7 @@ A passage that holds any word of the topic SHALL count, and rarer words SHALL we
 
 - **WHEN** the topic holds "of", and nearly every passage of the videos read holds it too
 - **THEN** a passage that holds only "of" does not count
-- **AND** that also holds when nobody said the other word of the topic
+- **AND** when nobody said the other word of the topic, the reply gives no passage and says that the videos do hold "of"
 
 ### Requirement: The Owner's Override Turns The Search Off
 
@@ -203,11 +203,11 @@ After a bounded run of withheld videos, or at the first rate limit, the server S
 
 ### Requirement: One Video Is Tried After A Refusal
 
-For a bounded time after a stop, a call SHALL ask for one video, and for the others only when the site gives captions for it. A stop at a run that holds only videos which were already withheld within the hour SHALL NOT start that time, because removed videos are withheld as well.
+For a bounded time after a stop, a call SHALL ask for one video, and for the others only when the site gives captions for it. A video that the site gives only to some people, by its own mark, SHALL be passed over, and the next one asked. A stop at a run that holds only videos which were already withheld within the hour SHALL NOT start that time, because removed videos are withheld as well.
 
 #### Scenario: The site still refuses
 
-- **WHEN** a call in that time asks for one video and gets no captions, or a failure
+- **WHEN** a call in that time asks for one video and gets no captions, or a failure, and the video does not explain itself
 - **THEN** the other videos are not asked in that call
 
 #### Scenario: The same removed videos again

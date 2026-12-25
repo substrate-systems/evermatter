@@ -875,6 +875,10 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
         summary = f"None of the {len(videos)} videos found could be read now, so this says nothing about what they hold."
     elif ranking.passages:
         summary = f"Read {count} video{plural} and found {len(ranking.passages)} passages. Nothing was saved, and it cost nothing."
+    elif ranking.too_common:
+        said = ", ".join(f'"{word}"' for word in ranking.too_common)
+        summary = (f"Most passages of the {count} videos read hold {said}, and none holds another word of the topic, so none was "
+                   "chosen. Nothing was saved, and it cost nothing.")
     else:
         summary = f"No passage in the {count} video{plural} read holds a word of the topic. Nothing was saved, and it cost nothing."
     reply: dict[str, Any] = {
@@ -893,14 +897,16 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
         reply["words_not_said"] = ranking.not_said
     if ranking.too_common:
         reply["words_too_common"] = ranking.too_common
-    if reading.refused or (reading.ended and count):
+    causes = Counter(failure.cause for failure in reading.failed.values())
+    if reading.ended and not reading.refused:
+        reply["next_step"] = ("answer from what was read; for the others, " if count else "") + _NEXT[causes.most_common(1)[0][0]]
+    elif reading.refused:
         reply["next_step"] = (
             "answer from what was read; the site does not give the others now, so try those in ten minutes at the earliest"
             if count else "the site gives this server no captions now: try again in ten minutes at the earliest")
     elif any("time of this call" in entry["reason"] for entry in unread):
         reply["next_step"] = "call again with the same arguments to read the rest"
     elif not count:
-        causes = Counter(failure.cause for failure in reading.failed.values())
         withheld = any(value.state == WITHHELD for value in reading.kept.values())
         reply["next_step"] = (
             _NEXT[causes.most_common(1)[0][0]] if causes else

@@ -395,7 +395,7 @@ def test_after_a_refused_run_the_next_call_tries_one_video_before_it_asks_for_mo
 
 @pytest.mark.parametrize(("first", "advice"), [
     (media_text.ReadFailed("server_error"), "try again later"), (media_text.ReadFailed("timeout"), "try again in a moment"),
-    ("none", "ten minutes"), ("withheld", "ten minutes")])
+    ("none", "ten minutes"), ("withheld", "ten minutes"), (media_text.ReadFailed("rate_limited"), "ten minutes")])
 def test_after_a_refusal_the_others_wait_until_the_site_gives_captions(vault, site, first, advice):
     """A first video that failed, or had no captions, opened the way for all the others of the call."""
     site.lists(1, 2, 3)
@@ -407,6 +407,33 @@ def test_after_a_refusal_the_others_wait_until_the_site_gives_captions(vault, si
     reply = _find(vault, topic="pegs", read=True)
 
     assert set(site.read) == {_id(11)} and reply["videos_read"] == 0 and advice in reply["next_step"]
+
+
+def test_a_failure_in_the_ten_minutes_keeps_its_own_advice_when_words_are_kept(vault, site):
+    """An offline server was told that the site refuses it, because one video had been read before."""
+    site.lists(12)
+    site.videos = {_id(12): _speech((0, "The pegs held."))}
+    _find(vault, topic="pegs", read=True)
+    site.lists(1, 2, 3)
+    _find(vault, topic="pegs", read=True)
+    site.lists(11, 12)
+    site.videos[_id(11)] = media_text.ReadFailed("no_network")
+
+    step = _find(vault, topic="pegs", read=True)["next_step"]
+
+    assert "answer from what was read" in step and "offline" in step and "ten minutes" not in step
+
+
+def test_a_rate_limit_starts_the_ten_minutes(vault, site):
+    site.lists(1)
+    site.videos = {_id(1): media_text.ReadFailed("rate_limited")}
+    _find(vault, topic="pegs", read=True)
+    site.read.clear()
+    site.lists(*range(11, 21))
+
+    _find(vault, topic="pegs", read=True)
+
+    assert set(site.read) == {_id(11)}
 
 
 def test_a_members_video_in_the_ten_minutes_lets_the_next_one_be_asked(vault, site):
@@ -546,7 +573,9 @@ def test_filler_words_alone_make_no_passage_when_the_real_word_was_not_said(vaul
     reply = _find(vault, topic="price of", read=True)
 
     assert reply["passages"] == [] and (reply["words_not_said"], reply["words_too_common"]) == (["price"], ["of"])
-    assert "No passage" in reply["user_summary"] and "another word" in reply["next_step"]
+    # The videos do hold "of", so the headline does not deny every word of the topic.
+    assert 'hold "of"' in reply["user_summary"] and "No passage" not in reply["user_summary"]
+    assert "another word" in reply["next_step"]
 
 
 def test_one_video_gives_at_most_three_passages_that_do_not_overlap():

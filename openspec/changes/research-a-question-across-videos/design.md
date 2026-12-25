@@ -163,7 +163,7 @@ Today the child sets `ignore_no_formats_error`, and yt-dlp then turns the site's
 - When no video could be read, `next_step` follows the cause that the child reported, and never suggests that the maker used another word. For videos without captions it says to look for other videos.
 - For ten minutes after such an end, a call asks for one video first, and for the others only when the site gives captions for that one. A video that explains itself is passed over, and the next one is asked. Any other answer ends the asking of the call, and a failure keeps its own advice. A site that refuses an address refuses it for a while, and more requests can keep the refusal going.
 
-Every reply with `read=true` states how many videos were read, the dates that they span, and each video that was not read with its reason. When no passage holds a word of the topic, the reply says "no passage in the N videos read", never that nothing was said.
+Every reply with `read=true` states how many videos were read, the dates that they span, and each video that was not read with its reason. When no passage holds a word of the topic, the reply says "no passage in the N videos read", never that nothing was said. When the passages hold only words that are too common to count, it names those words instead.
 
 `save_source` keeps its outcomes on every path. A withheld video is still filed as `saved_link_only` with its details, and its comments job still opens. The mark changes only the reason, which says that the video could not be read now. A save reads once, as today.
 
