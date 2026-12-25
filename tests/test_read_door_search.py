@@ -286,6 +286,17 @@ def test_the_status_says_what_a_caller_would_wait_with_the_door_on(shadow):  # n
     assert found["budget_2000"] == {"p50": 1500, "p95": 1500}
 
 
+def test_a_copy_without_a_place_says_nothing_of_a_caller_who_has_one(shadow):  # noqa: F811
+    """Catches a page read that looks slow with the door on because its copy came while a search's copy ran. The caller of
+    a search shares that place, so there it counts."""
+    for name in ("read_memory", "ask_memory"):
+        shadow.keep([Read(name, compared=read_door_shadow.Compared("same"), input="a", worker_ms=1000, door_ms=100),
+                     Read(name, reason="slots", input="b", worker_ms=1000, door_ms=10)], [])
+    found = shadow.summary()
+    assert found["read_memory"]["if_on_ms"]["budget_1000"]["p95"] == 100
+    assert found["ask_memory"]["if_on_ms"]["budget_2000"]["p95"] == 1010
+
+
 def test_a_copy_counts_as_served_only_within_the_time_that_a_live_engine_gets(shadow):  # noqa: F811
     """Catches a budget that looks long enough because a copy's engine may answer in the time that a live read keeps for
     the release and the receipt, and a budget in the list that leaves a live engine nothing."""

@@ -610,12 +610,16 @@ def _forget(root: Path) -> None:
         page_admission,
         policy,
     )
+    from .read_door_process import DOOR
 
     policy.forget(root)
     membership.clear_memo()
     page_admission.forget_scopes(root)
     admission_memo.forget(root)
-    egress.forget_decisions()
+    if DOOR.listing in (None, "walks"):  # no folder times to trust here, so the vault is listed for each read
+        egress.clear_decision_memo()
+    else:
+        egress.forget_decisions()
     connector_boundary.forget()
 
 

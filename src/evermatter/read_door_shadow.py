@@ -1042,10 +1042,12 @@ class Shadow:
                 "worker_ms, door_ms, timings",
                 f"AND (reason IS NULL OR reason = '{SAMPLED}') ORDER BY id DESC LIMIT {_TIMED_ROWS}")),
             # A sample holds only replies that the door served, so its reads would show the waits too short.
+            # Copies share one place in the door. The caller of a page read or a records query never waits for that one.
             "if_on_ms": self._waits(values[0], rows(
                 "reason IS NULL, worker_ms, door_ms, timings",
                 f"AND worker_ms IS NOT NULL AND door_ms IS NOT NULL AND reason IS NOT '{SAMPLED}'"
-                f" ORDER BY id DESC LIMIT {_TIMED_ROWS}")),
+                + ("" if values[0] in read_door.BUDGETS_MS else " AND reason IS NOT 'slots'")
+                + f" ORDER BY id DESC LIMIT {_TIMED_ROWS}")),
         }
 
     @staticmethod

@@ -27,6 +27,7 @@ from evermatter import (
     commands,
     connected_sources,
     foreground_priority,
+    listing_cache,
     memory_refs,
     read_door,
     read_door_control,
@@ -411,8 +412,27 @@ def test_the_steps_of_one_read_share_a_reader_that_closes_with_the_read(ask, doo
     assert collection_runtime.reader_pool(vault, path) is None
 
 
-def test_a_file_that_comes_moves_or_goes_between_two_reads_is_known_to_the_later_one(door, vault):
+@pytest.mark.parametrize(("listing", "sees"), [("warmed", False), ("walks", True), (None, True)],
+                         ids=["control: kept", "walks", "unknown"])
+def test_a_door_trusts_the_times_of_folders_only_where_the_engine_does(door, vault, monkeypatch, listing, sees):
+    """Catches a door that misses a new file on a file system that does not move the times of its folder."""
+    monkeypatch.setattr(DOOR, "listing", listing)
+    monkeypatch.setattr(listing_cache, "_CENSUS_RACY_NS", -10**18)
+    monkeypatch.setattr(listing_cache, "_directory_stamp", lambda _folder: (1, 1, 1, 1))
+    known = []
+
+    def look():
+        known.append(bool(artifact_census.vault_listing(vault).files_named("late-arrival.md")))
+
+    assert door(meanwhile=look)[0] == "served"
+    (vault / PAGE).with_name("late-arrival.md").write_text(TEXT, encoding="utf-8")
+    assert door(meanwhile=look)[0] == "served"
+    assert known == [False, sees]
+
+
+def test_a_file_that_comes_moves_or_goes_between_two_reads_is_known_to_the_later_one(door, vault, monkeypatch):
     """Catches a door that decides a read by the vault's file names as an earlier read listed them."""
+    monkeypatch.setattr(DOOR, "listing", "warmed")
     late, moved = ((vault / PAGE).with_name(name) for name in ("late-arrival.md", "moved-arrival.md"))
     known = []
 
