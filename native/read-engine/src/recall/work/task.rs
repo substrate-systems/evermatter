@@ -343,10 +343,7 @@ impl Task {
         // Every order of the first query's near pages with every order of the second's.
         let mut orders: Vec<Vec<Vec<String>>> = vec![Vec::new()];
         for query in queries {
-            let these = match (query.near, &recall.meaning) {
-                (Some(reading), Some(meaning)) => reading.orders(recall, meaning, depth)?,
-                _ => vec![Vec::new()],
-            };
+            let these = query.near.map_or_else(|| Ok(vec![Vec::new()]), |reading| reading.orders(depth))?;
             orders = orders
                 .iter()
                 .flat_map(|before| {

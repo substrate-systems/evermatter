@@ -1,7 +1,7 @@
 //! The pages that the turn's vector leads to (`working_set._resident_vector_paths`), and whether a recording that a
 //! page cites would say more (`recall_recording.choose`).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 
 use rusqlite::{params_from_iter, OptionalExtension};
@@ -13,6 +13,7 @@ use crate::recall::catalogue::World;
 use crate::recall::leads::Meaning;
 use crate::recall::Recall;
 use crate::resident::matrix::{Matrix, ROUNDING};
+use crate::search::graph::arrangements;
 use crate::search::links::Links;
 use crate::search::semantic::listed;
 use crate::search::ties::NEAR;
@@ -21,8 +22,6 @@ use super::ordering::selects;
 
 /// More orders of pages that score alike than this cost more than Python's own answer.
 const ORDERS: usize = 24;
-/// Four vectors that score alike already stand in more orders than that.
-const ALIKE: usize = 4;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,8 +41,6 @@ struct Near {
     path: String,
     /// The score of its best row.
     score: f32,
-    /// Its rows that may be the best one: the worker's rounding decides between them.
-    best: Vec<usize>,
 }
 
 /// What the turn's vector says of the pages (`recall_recording.Reading`): each one that beats chance, best first,
@@ -74,26 +71,21 @@ impl Reading {
         };
         let cleared = recall.frame.leads.band().cleared_over(&mut scores, &rows)?;
         let judged = cleared.is_some();
-        let mut pages: HashMap<Arc<str>, Vec<(usize, f32)>> = HashMap::new();
+        let mut pages: HashMap<Arc<str>, f32> = HashMap::new();
         for (at, score) in cleared.unwrap_or_default() {
-            pages.entry(meaning.matrix.row(at, score).path).or_default().push((at, score));
+            let best = pages.entry(meaning.matrix.row(at, score).path).or_insert(score);
+            *best = best.max(score);
         }
-        let mut pages: Vec<Near> = pages
-            .into_iter()
-            .map(|(path, rows)| {
-                let score = rows.iter().map(|(_, score)| *score).fold(f32::NEG_INFINITY, f32::max);
-                let best = rows.into_iter().filter(|(_, other)| score - other <= NEAR).map(|(at, _)| at).collect();
-                Near { path: path.to_string(), score, best }
-            })
-            .collect();
+        let mut pages: Vec<Near> =
+            pages.into_iter().map(|(path, score)| Near { path: path.to_string(), score }).collect();
         pages.sort_unstable_by(|one, other| other.score.total_cmp(&one.score).then_with(|| one.path.cmp(&other.path)));
         let (leads, beside) = pages.into_iter().partition(|page| world.carriers.contains_key(page.path.as_str()));
         Ok(Some(Reading { leads, beside, judged }))
     }
 
     /// The best `most` pages that may lead, in every order in which the worker may hold them.
-    pub fn orders(&self, recall: &Recall, meaning: &Meaning, most: usize) -> Result<Vec<Vec<&str>>, Reason> {
-        orders(&self.leads, most, &mut |at| meaning.stored(at, recall.control))
+    pub fn orders(&self, most: usize) -> Result<Vec<Vec<&str>>, Reason> {
+        orders(&self.leads, most)
     }
 
     /// How many of the pages that may lead score higher, at least and at most.
@@ -103,13 +95,9 @@ impl Reading {
     }
 }
 
-/// The worker's scores and these may differ in the last bits, so two vectors that score alike here may stand either way
-/// there, or score the same. One vector has one score, whichever pages hold it, and pages of one score go by path.
-fn orders<'a>(
-    ranked: &'a [Near],
-    most: usize,
-    stored: &mut dyn FnMut(usize) -> Result<Vec<u8>, Reason>,
-) -> Result<Vec<Vec<&'a str>>, Reason> {
+/// The worker's scores and these may differ in the last bits, so pages that score alike here may stand either way there.
+/// So may two pages with one vector: the worker's sum for a row depends on the place of that row.
+fn orders(ranked: &[Near], most: usize) -> Result<Vec<Vec<&str>>, Reason> {
     let mut orders: Vec<Vec<&str>> = vec![Vec::new()];
     let mut at = 0;
     while at < ranked.len().min(most) {
@@ -117,59 +105,23 @@ fn orders<'a>(
         while end < ranked.len() && ranked[end - 1].score - ranked[end].score <= NEAR {
             end += 1;
         }
-        // The pages by the vectors that may give them their score.
-        let mut kinds: Vec<(BTreeSet<Vec<u8>>, Vec<&str>)> = Vec::new();
-        for page in &ranked[at..end] {
-            let of = match end - at {
-                1 => BTreeSet::new(),
-                _ => page.best.iter().map(|at| stored(*at)).collect::<Result<_, _>>()?,
-            };
-            match kinds.iter().position(|(known, _)| *known == of) {
-                Some(kind) => kinds[kind].1.push(&page.path),
-                None if kinds.len() == ALIKE => return Err(Reason::VectorLane),
-                None => kinds.push((of, vec![&page.path])),
-            }
+        let alike: Vec<usize> = (at..end).collect();
+        let room = alike.len().min(most - at);
+        let more = |ways: usize, taken: usize| Some(ways * (alike.len() - taken)).filter(|ways| *ways <= ORDERS);
+        if (0..room).try_fold(orders.len(), more).is_none() {
+            return Err(Reason::VectorLane);
         }
-        let all: Vec<usize> = (0..kinds.len()).collect();
         let mut longer = Vec::new();
         for order in &orders {
-            for standing in standings(&all) {
+            for standing in arrangements(&alike, room) {
                 let mut order = order.clone();
-                for level in standing {
-                    let mut pages: Vec<&str> = level.iter().flat_map(|kind| &kinds[*kind].1).copied().collect();
-                    pages.sort_unstable();
-                    order.extend(pages);
-                }
-                order.truncate(most);
-                if !longer.contains(&order) {
-                    longer.push(order);
-                }
+                order.extend(standing.into_iter().map(|at| ranked[at].path.as_str()));
+                longer.push(order);
             }
-        }
-        if longer.len() > ORDERS {
-            return Err(Reason::VectorLane);
         }
         (orders, at) = (longer, end);
     }
     Ok(orders)
-}
-
-/// Every way to rank these when some of them may share a place.
-fn standings(all: &[usize]) -> Vec<Vec<Vec<usize>>> {
-    if all.is_empty() {
-        return vec![Vec::new()];
-    }
-    let mut found = Vec::new();
-    for chosen in 1..1usize << all.len() {
-        let part = |first: bool| -> Vec<usize> {
-            all.iter().enumerate().filter(|(at, _)| (chosen >> at & 1 == 1) == first).map(|(_, one)| *one).collect()
-        };
-        for mut standing in standings(&part(false)) {
-            standing.insert(0, part(true));
-            found.push(standing);
-        }
-    }
-    found
 }
 
 /// The places of the rows of the pages that may lead. They stay the same until a commit.
@@ -356,36 +308,27 @@ const FILE: &str = "file:";
 mod tests {
     use super::*;
 
-    /// Two vectors whose scores differ in a last bit stand either way in the worker, so an answer that hangs on one order
-    /// alone may not be the worker's. Copies of one text go by path in both.
+    /// Two scores that differ in a last bit stand either way in the worker, copies of one text too, so an answer that hangs
+    /// on one order alone may not be the worker's.
     #[test]
     fn pages_that_score_alike_stand_in_each_order_that_the_worker_may_give_them() {
-        // Each page with its score and the vectors of its best rows.
-        let orders = |pages: &[(&str, f32, &[usize])], most: usize| {
-            let ranked: Vec<Near> = pages
-                .iter()
-                .map(|(path, score, best)| Near { path: (*path).to_owned(), score: *score, best: best.to_vec() })
-                .collect();
-            let found = orders(&ranked, most, &mut |at| Ok(vec![at as u8]))?;
-            let mut found: Vec<String> = found.iter().map(|order| order.concat()).collect();
+        let orders = |pages: &[(&str, f32)], most: usize| {
+            let ranked: Vec<Near> =
+                pages.iter().map(|(path, score)| Near { path: (*path).to_owned(), score: *score }).collect();
+            let mut found: Vec<String> = orders(&ranked, most)?.iter().map(|order| order.concat()).collect();
             found.sort_unstable();
             Ok(found.join(" "))
         };
         let is = |orders: &str| Ok::<_, Reason>(orders.to_owned());
-        assert_eq!(orders(&[("a", 0.9, &[1]), ("b", 0.8, &[2]), ("c", 0.7, &[3])], 2), is("ab"));
-        assert_eq!(orders(&[("a", 0.9, &[1]), ("b", 0.8, &[2]), ("c", 0.8, &[3])], 3), is("abc acb"));
+        assert_eq!(orders(&[("a", 0.9), ("b", 0.8), ("c", 0.7)], 2), is("ab"));
+        assert_eq!(orders(&[("a", 0.9), ("b", 0.8), ("c", 0.8)], 3), is("abc acb"));
         // The pair stands across the cut, so either of them may be the last one.
-        assert_eq!(orders(&[("a", 0.9, &[1]), ("b", 0.8, &[2]), ("c", 0.8, &[3])], 2), is("ab ac"));
-        let one: Vec<(&str, f32, &[usize])> = ["a", "b", "c", "d", "e", "f"].map(|path| (path, 0.8, &[1][..])).to_vec();
-        assert_eq!(orders(&one, 5), is("abcde"));
-        // Two copies stand before or after another text, or around it when all three score the same.
-        assert_eq!(orders(&[("a", 0.8, &[1]), ("b", 0.8, &[2]), ("c", 0.8, &[1])], 3), is("abc acb bac"));
-        // A page with a second row that scores alike may score higher than the page that shares its first one.
-        assert_eq!(orders(&[("a", 0.8, &[1]), ("b", 0.8, &[1, 2])], 2), is("ab ba"));
-        let apart: Vec<(&str, f32, &[usize])> =
-            vec![("a", 0.8, &[1]), ("b", 0.8, &[2]), ("c", 0.8, &[3]), ("d", 0.8, &[4]), ("e", 0.8, &[5])];
-        assert_eq!(orders(&apart, 5), Err(Reason::VectorLane));
+        assert_eq!(orders(&[("a", 0.9), ("b", 0.8), ("c", 0.8)], 2), is("ab ac"));
+        assert_eq!(orders(&[("a", 0.9), ("b", 0.9), ("c", 0.8), ("d", 0.8)], 4), is("abcd abdc bacd badc"));
+        let alike = ["a", "b", "c", "d", "e"].map(|path| (path, 0.8));
+        assert_eq!(orders(&alike, 5), Err(Reason::VectorLane));
+        assert_eq!(orders(&alike, 1), is("a b c d e"));
         // Those after the cut turn nothing.
-        assert_eq!(orders(&[&[("z", 0.9, &[6][..])], &apart[..]].concat(), 1), is("z"));
+        assert_eq!(orders(&[&[("z", 0.9)], &alike[..]].concat(), 1), is("z"));
     }
 }

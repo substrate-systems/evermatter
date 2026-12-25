@@ -5,7 +5,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 
 use crate::encoder::Encoder;
@@ -151,14 +151,6 @@ impl<'a> Meaning<'a> {
         row.first().map(|row| row.score).ok_or(Reason::StoreError)
     }
 
-    /// The vector of one row as it is stored.
-    pub fn stored(&self, at: usize, control: &Control) -> Result<Vec<u8>, Reason> {
-        let row = self.matrix.row(at, 0.0);
-        self.sidecar
-            .prepare_cached("SELECT vector FROM chunks WHERE file_path = ? AND chunk_idx = ?")
-            .and_then(|mut statement| statement.query_row(params![&*row.path, row.chunk], |found| found.get(0)))
-            .map_err(|_| control.stop_reason().unwrap_or(Reason::StoreError))
-    }
 }
 
 /// What the leads are read from. All of it is one state of the vault.
@@ -523,23 +515,18 @@ impl Basis<'_> {
         let Some(cleared) = self.rules.band.cleared(&mut scores)? else {
             return Ok(Vec::new());
         };
-        let mut pages: BTreeMap<usize, Vec<(usize, f32)>> = BTreeMap::new();
+        // Each page by its best row.
+        let mut pages: BTreeMap<usize, f32> = BTreeMap::new();
         for (at, score) in cleared {
             let path = meaning.matrix.row(at, score).path;
             if let Some(rank) = window.iter().position(|(known, _)| **known == *path) {
-                pages.entry(rank).or_default().push((at, score));
+                let best = pages.entry(rank).or_insert(score);
+                *best = best.max(score);
             }
         }
-        // Each page by its best row, and its rows that may be the best one: the worker's rounding decides between them.
-        let mut best: Vec<(usize, f32, Vec<usize>)> = pages
-            .into_iter()
-            .map(|(rank, rows)| {
-                let most = rows.iter().map(|(_, score)| *score).fold(f32::NEG_INFINITY, f32::max);
-                (rank, most, rows.into_iter().filter(|(_, score)| most - score <= 2.0 * NEAR).map(|(at, _)| at).collect())
-            })
-            .collect();
+        let mut best: Vec<(usize, f32)> = pages.into_iter().collect();
         best.sort_by(|one, other| other.1.total_cmp(&one.1).then(one.0.cmp(&other.0)));
-        let mut listed: Vec<(usize, f32, Vec<usize>)> = Vec::new();
+        let mut listed: Vec<(usize, f32)> = Vec::new();
         for page in best {
             if listed.len() > reach.most_pages() {
                 break;
@@ -548,15 +535,12 @@ impl Basis<'_> {
                 listed.push(page);
             }
         }
-        // Two pages that score alike can stand in either order, unless one vector gives both their score.
-        let vectors = |rows: &[usize]| rows.iter().map(|at| meaning.stored(*at, control)).collect::<Result<BTreeSet<_>, _>>();
-        for pair in listed.windows(2) {
-            if pair[0].1 - pair[1].1 <= 2.0 * NEAR && vectors(&pair[0].2)? != vectors(&pair[1].2)? {
-                return Err(Reason::VectorLane);
-            }
+        // Two pages that score alike can stand in either order, copies of one text too.
+        if listed.windows(2).any(|pair| pair[0].1 - pair[1].1 <= 2.0 * NEAR) {
+            return Err(Reason::VectorLane);
         }
         listed.truncate(reach.most_pages());
-        Ok(listed.into_iter().map(|(rank, ..)| window[rank].0.clone()).collect())
+        Ok(listed.into_iter().map(|(rank, _)| window[rank].0.clone()).collect())
     }
 }
 

@@ -64,8 +64,10 @@ Each task closes when its piece's own change archives. That change holds the pie
   linked name, Python shows the title of that file in an excerpt and the engine shows the name as written. A recall can
   also give another reason for a related page, or name a successor that Python leaves out. The page lookups of reads 4
   hold the rule already. Tests: one search excerpt, one related page and one replaced lead of a recall.
-- [ ] 4.7 Before 4.4 or 5.6 turns a command on: hand a search or a recall back when the order of two rows with one
-  stored vector changes its reply. The engine orders such copies by path, and the worker orders them otherwise.
+- [x] 4.7 Before 4.4 or 5.6 turns a command on: hand a search or a recall back when the order of two rows with one
+  stored vector changes its reply. The engine ordered such copies by path, and the worker orders them otherwise.
+  - Proof: a search and a recall over two pages with one text, in `native/test_vector_search_parity.py` and
+    `native/test_recall_work_parity.py`, are Python's or are handed back.
 
 ## 5. Reads 3, recall (design D10)
 

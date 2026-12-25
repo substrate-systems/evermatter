@@ -34,6 +34,7 @@ REPOSITORY = Path(__file__).resolve().parents[1]
 for entry in (REPOSITORY, REPOSITORY / "native"):
     sys.path.insert(0, str(entry))
 
+import test_vector_search_parity  # noqa: E402
 from _public_call import public_call  # noqa: E402
 from test_managed_collections_migration import loopback_coordinator  # noqa: E402
 from test_read_page_parity import (  # noqa: E402
@@ -48,7 +49,7 @@ from test_read_page_parity import (  # noqa: E402
 )
 from test_search_parity import BENCHMARK, serving, settled  # noqa: E402
 from test_vector_search_parity import embedded, install_encoder  # noqa: E402
-from test_working_set_carry import seed_ordinary_notes  # noqa: E402
+from test_working_set_carry import _ORDINARY_NOTES, seed_ordinary_notes  # noqa: E402
 from test_working_set_index import _seed_structure  # noqa: E402
 
 from benchmarks.read_conformance import cases, fixtures  # noqa: E402
@@ -595,6 +596,16 @@ def test_the_engine_adds_each_part_of_a_recall_as_python_does(
 ):
     """The few anchors of this vault do not tell chance, and then neither side reads the turn for them."""
     if meaning:
+        # The encoder knows the number of each ordinary note. Else all of them had one vector, and Python answered each
+        # turn that is near to them.
+        plain = test_vector_search_parity.tokenizer_json
+
+        def numbered():
+            spec = plain()
+            spec["model"]["vocab"] += [(f"\u2581{at:05}", -2.0) for at in range(_ORDINARY_NOTES)]
+            return spec
+
+        monkeypatch.setattr(test_vector_search_parity, "tokenizer_json", numbered)
         install_encoder(tmp_path / "model", monkeypatch)
     if meaning == "ready":
         # Python ranks by the vectors that it has while its pass over the pages is not done, as after each start.

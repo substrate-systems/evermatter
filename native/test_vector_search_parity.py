@@ -380,24 +380,20 @@ def test_the_engine_ranks_by_vectors_as_python_does(vault_root, owners_searches,
         for query in SEARCHES:
             args = {"query": query, "detail": "full"}
             reply = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
-            if reply.reason != "vector_lane" and not copies & {hit["path"] for hit in reply.reply["hits"]}:
+            if reply.reason != "vector_lane":
                 await compared(client, engine_client, vault_root, log, args)
                 served += 1
         assert served > len(SEARCHES) // 2
-        # A vault can hold one text twice. The worker ranks the copies in either order, the engine by path, and all else
-        # is the same. Refused, each such search would wait for the worker, however often it is asked.
+        # A vault can hold one text twice. The worker ranks the copies in either order, so a hit of one cannot state its
+        # place. Where the status of each alone decides which one leads, the reply is the worker's.
         args = {"query": "lantern pilot", "detail": "full", "limit": len(texts)}
         reply = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
-        assert (reply.status, reply.reason) == ("served", None)
-        oracle = await python_search(client, args)
-        ours, theirs = ([hit["signals"].pop("vector_rank") for hit in hits if hit["path"] in copies]
-                        for hits in (reply.reply["hits"], oracle["hits"]))
-        assert (reply.reply, ours) == (oracle, sorted(theirs)) and len(ours) == 2
+        assert reply.reason == "vector_lane", reply
         row = await compared(client, engine_client, vault_root, log, {"query": "lantern pilot", "limit": len(texts)})
         alike = {hit["path"] for hit in row["top_k"] if "vector_rank" not in hit["signals"]}
         assert copies <= alike, "the search shows both copies"
-        # The graph starts from one of the two copies, and the worker can take the other one than the engine. Neither
-        # leads to a page that the lanes lack, so the reply is the same. A short list shows one copy alone.
+        # The graph starts from one of the two copies, and it is not known which one the worker takes. Neither leads to a
+        # page that the lanes lack, so the reply is the same. A short list shows one copy alone.
         with monkeypatch.context() as patch:
             seeded(patch, 1)
             await compared(client, engine_client, vault_root, log, {"query": "lantern pilot", "limit": 4})
@@ -409,6 +405,46 @@ def test_the_engine_ranks_by_vectors_as_python_does(vault_root, owners_searches,
         await compared(client, engine_client, vault_root, log, {"query": "lantern pilot"})
         await embedded(vault_root)
         await compared(client, engine_client, vault_root, log, {"query": "lantern pilot"})
+
+    owners_searches(scenario)
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_two_copies_of_one_text_stand_as_python_ranks_them_or_the_search_goes_back(vault_root, owners_searches):  # noqa: F811
+    """Catches an engine that ranks copies by their paths. The worker does not give one vector one score in each row, so
+    which copy leads there depends on where the rows lie, and page one would show the two the other way round."""
+    rng = random.Random(5)
+
+    def slip(title: str, words: int = 60) -> str:
+        said = " ".join(rng.choices(WORDS, k=words))
+        return f"---\ntype: insight\ntitle: {title}\nupdated: 2025-02-01\n---\n\n# {title}\n\n{said}.\n"
+
+    texts, twin = {f"{INSIGHTS}/Slip {at}.md": slip(f"Slip {at}") for at in range(12)}, slip("Twin")
+    twins = {f"{INSIGHTS}/copy {name}/Twin.md": twin for name in "ab"}
+
+    async def scenario(client, engine_client, _log):
+        for path, text in (texts | twins).items():
+            await asyncio.to_thread(save, vault_root, path, text)
+        await settled(vault_root, [*texts, *twins])
+        await embedded(vault_root)
+        await warmed(client, engine_client, vault_root)
+        served, back, wrong = 0, 0, []
+        for query in (*WORDS, "lantern pilot rope", "harbor tide", "stone wall survey census", "winter anchor kelp"):
+            for limit in (1, 3, 10, 40):
+                args = {"query": query, "limit": limit}
+                reply = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
+                oracle = await python_search(client, args)
+                if reply.status == "served":
+                    served += 1
+                    if reply.reply != oracle:
+                        wrong.append(args)
+                    continue
+                back += 1
+                assert reply.reason == "vector_lane", (args, reply.reason)
+                # Only the copies are alike, so a search that shows neither of them waits for nobody.
+                assert any(hit["title"] == "Twin" for hit in oracle["hits"]), args
+        assert not wrong, f"{len(wrong)} of {served} served searches differ: {wrong[:4]}"
+        assert served and back, (served, back)
 
     owners_searches(scenario)
 
