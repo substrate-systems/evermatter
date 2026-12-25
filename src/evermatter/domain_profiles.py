@@ -16,13 +16,14 @@ import os
 import re
 import threading
 from collections import OrderedDict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 from . import (
+    access,
     activation,
     activation_conventions,
     context_catalogue,
@@ -569,6 +570,14 @@ def compile_session_profile(
         catalogue.close()
 
 
+def session_pages(root: Path, caller: Any) -> Callable[[str], bool]:
+    """Whether a path is a page for this caller: what it may see, outside the `excluded` folders.
+
+    No caller, the owner too, has a page in such a folder, although the catalogue may still hold its entry.
+    """
+    return access.outside_excluded(root, caller.sees) or caller.sees
+
+
 def _session_profile(
     root: Path, caller: Any, catalogue: Any, subjects: Sequence[Any], unlisted: bool, today: date,
 ) -> SessionProfile:
@@ -578,8 +587,10 @@ def _session_profile(
         return SessionProfile(session_reply(SESSION_UNAVAILABLE))
     pending = set(catalogue.pending())
     by_domain: dict[str, list[ProfilePage]] = {}
+    shown = session_pages(root, caller)
     for page in profile_pages(root, caller, catalogue, taxonomy, with_pending=True):
-        by_domain.setdefault(page.domain, []).append(page)
+        if shown(page.path):
+            by_domain.setdefault(page.domain, []).append(page)
     waiting = {domain for domain, pages in by_domain.items() if any(page.path in pending for page in pages)}
     topics = dict.fromkeys(topic for subject in subjects for topic in subject.topics)
     products = [d for d in vocabulary_resolution.resolve_topics(taxonomy, tuple(topics)).resolved if d in by_domain]
@@ -659,7 +670,7 @@ def _unknown_pages(root: Path, caller: Any, catalogue: Any, pending: set[str], u
     behind = context_catalogue.unfolded(root, catalogue) if unlisted else pending
     if behind is None:
         return True  # the catalogue is behind by pages that nothing can name
-    return any(caller.sees(path) for path in catalogue.paths_without_entry(behind))
+    return any(map(session_pages(root, caller), catalogue.paths_without_entry(behind)))
 
 
 def _define_once(meanings: Sequence[dict[str, Any]], room: int) -> list[dict[str, Any]]:
