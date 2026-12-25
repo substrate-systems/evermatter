@@ -588,6 +588,16 @@ def replaced_identities(root: Path) -> frozenset[str]:
     return replaced
 
 
+def receipts_stamp(root: Path) -> tuple[tuple[int, ...] | None, frozenset[str]]:
+    """What tells a reader that a Source was replaced since it looked: the folder of the receipts, and the ids that they
+    name. Only the ids tell of a receipt that landed within one tick of the file system's clock."""
+    try:
+        now = receipt_root(Path(root)).stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None, frozenset()
+    return (now.st_dev, now.st_ino, now.st_mtime_ns, now.st_ctime_ns), replaced_identities(root)
+
+
 def silence(root: Path) -> Silence:
     """The Sources of this vault that no reply may name or quote, because a successor replaced them.
 

@@ -1,0 +1,80 @@
+"""What the frames of recalls keep from one request to the next."""
+
+from __future__ import annotations
+
+import dataclasses
+from pathlib import Path
+
+import pytest
+from _vault_backend import (
+    _BACKEND,
+    _lease_environment,
+    initialize_backend,
+    prepare_vault,
+    write_page,
+)
+from _vault_backend import coordinator_url as coordinator_url
+
+from evermatter import capabilities, read_engine_recall_state, read_engine_recall_steady
+from evermatter.governance.principal import library_scope
+
+SCHEMA = "Knowledge Base/_Schema"
+
+
+@pytest.fixture
+def store_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, coordinator_url: str) -> Path:  # noqa: F811
+    for key, value in _lease_environment(tmp_path, coordinator_url).items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    token = _BACKEND.set("store")
+    vault = tmp_path / "vault"
+    try:
+        initialize_backend(vault)
+        page = vault / "Knowledge Base" / "Notes" / "kiln.md"
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text("---\ntype: note\n---\n\n# Kiln\n\nBisque firing.\n", encoding="utf-8")
+        prepare_vault(vault)
+        yield vault
+    finally:
+        _BACKEND.reset(token)
+
+
+def test_a_frame_holds_what_the_vault_the_settings_and_the_surface_say_now(
+    store_vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches a frame that keeps a registry's, a setting's or another surface's words, so that recalls follow them
+    until the service restarts."""
+    surface = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product", tier2_enabled=True,
+        product_commands=("activate_context", "read_memory", "search_memory"))
+
+    def built() -> dict:
+        with library_scope(), capabilities.active_surface(surface):
+            return read_engine_recall_state.recall_frame_state(store_vault, {"turn": "kiln firing"})
+
+    def steady(state: dict) -> list:
+        parts = state["parts"]
+        return [state["placement"], state["leads"], state["map"], parts["positions"], parts["skills"], parts["packet"]]
+
+    # More of them than one read lists.
+    for at in range(40):
+        write_page(store_vault, f"{SCHEMA}/history/source-taxonomy/{at:02}.yaml", b"schema_version: 1\n")
+    seen = [built()]
+    write_page(store_vault, f"{SCHEMA}/history/source-taxonomy/40.yaml", b"schema_version: 1\n")
+    assert built()["placement"] is seen[0]["placement"], "nothing was kept, or a file that no registry reads counts"
+    write_page(store_vault, f"{SCHEMA}/activation-conventions.yaml",
+               b"schema_version: 1\nbudgets:\n  positions_max_chars: 1300\n")
+    seen.append(built())
+    write_page(store_vault, f"{SCHEMA}/source-taxonomy.yaml",
+               b"schema_version: 1\ndomains:\n  pottery: {label: Pottery}\n")
+    seen.append(built())
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_SKILLS", "off")
+    seen.append(built())
+    surface = dataclasses.replace(surface, tool_shape="public")
+    seen.append(built())
+    kept = [steady(state) for state in (*seen, built())]
+    changes = ("convention", "registry", "setting", "surface")
+    lost = [change for change, before, after in zip(changes, kept, kept[1:-1], strict=False) if before == after]
+    assert not lost, "a change did not reach the frame"
+    monkeypatch.setattr(read_engine_recall_steady, "_basis", lambda _root, _pages: None)
+    assert steady(built()) == kept[-1] == kept[-2]

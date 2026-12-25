@@ -52,6 +52,8 @@ FAILED_APPLY_REBUILD_SECONDS = 60.0
 SAVE_INTERVAL_SECONDS = 10.0
 #: How long a request worker waits for its own items before it marks its due block. An allowance.
 REPLY_WAIT_SECONDS = 0.1
+#: How long a recall's question waits for a save's items (`published`), of the 150 ms that the read engine allows.
+SETTLE_SECONDS = 0.05
 #: How long a clean stop waits for the queue to drain.
 STOP_SECONDS = 5.0
 
@@ -181,7 +183,7 @@ def published_points(vault_root: Path | str) -> tuple[Points | None, bool] | Non
     projection.notice_replacement()
     with projection.lock:
         current = projection.loaded and projection.published is not None and not projection.lost
-        return projection.points if current else None, bool(projection.items) or projection.done < projection.taken
+        return projection.reaches if current else None, bool(projection.items) or projection.done < projection.taken
 
 
 def refresh(vault_root: Path | str) -> None:
@@ -189,6 +191,29 @@ def refresh(vault_root: Path | str) -> None:
     projection = _held(vault_root)
     if projection is not None:
         projection.request_rebuild()
+
+
+def published(vault_root: Path | str) -> tuple[dict[str, Any], Points] | None:
+    """The payload that in-process readers read, with the points that it covers.
+
+    None when no queue holds one, or when it may miss a commit. It waits up to ``SETTLE_SECONDS`` for a commit
+    whose items are not in the payload yet. A vault that has no payload yet, such as a new one, gets it from a
+    rebuild in the background that this starts: a read door serves no recall of a page before one exists.
+    """
+    projection = _held(vault_root)
+    if projection is None:
+        return None
+    projection.notice_replacement()
+    settled = projection.settled(time.monotonic() + SETTLE_SECONDS)
+    with projection.lock:
+        covered = settled or projection.reaches
+        if not projection.lost and projection.published is not None and covered is not None:
+            return projection.published, covered
+        # A lost one has its rebuild already. One that the drainer has not read from its file yet needs none.
+        missing = projection.loaded and projection.published is None and not projection.lost
+    if missing:
+        projection.request_rebuild(inline=False)
+    return None
 
 
 def lost(vault_root: Path | str) -> bool:
@@ -491,6 +516,8 @@ class _Projection:
         self.failed: deque[int] = deque(maxlen=1024)
         self.loaded = False
         self.published: dict[str, Any] | None = None
+        #: The points that the published payload covers, None while it misses an update.
+        self.reaches: Points | None = None
         self.version = 0
         #: Set by `start`: the covered points to keep and whether a lost update waits.
         self.check: tuple[Points | None, bool] = (None, False)
@@ -506,8 +533,6 @@ class _Projection:
         self.file_token: Any = None
         # Shared under `lock`.
         self.lost = False
-        #: The covered points of ``published``.
-        self.points: Points | None = None
         #: The covered points before the first lost item, which saves keep until a rebuild publishes.
         self.pin: Points | None = None
         self.lost_count = 0
@@ -580,6 +605,34 @@ class _Projection:
 
     # -- readers -----------------------------------------------------------------------
 
+    def settled(self, until: float) -> Points | None:
+        """The store's points now, once every item of the commits up to them is in the published payload.
+
+        A save that changes nothing due appends no item, a row of a collection for one, so the points of the last
+        item stay behind it. `stop` moves the covered points to the store's own by the same rule. None when a turn
+        of the store thread or an item outlasts ``until``. An item that a request worker appends after its commit's
+        turn can still be missing, as it is for every reader in the worker.
+        """
+        from .collection_store import runtime
+
+        points = _snapshot_points(self.root)
+        with self.lock:
+            if self.reaches == points and self.done == self.next_seq:
+                return points
+        # On the store thread a commit appends its items within its own turn.
+        while not runtime.between_turns(self.root):
+            if time.monotonic() >= until:
+                return None
+            time.sleep(0.001)
+        with self.lock:
+            target = self.next_seq
+            while self.done < target:
+                remaining = until - time.monotonic()
+                if remaining <= 0 or self.stopping:
+                    return None
+                self.lock.wait(remaining)
+        return points
+
     def notice_replacement(self) -> None:
         """Wake the saver when the projection file is not the one this process last read or wrote.
 
@@ -615,7 +668,7 @@ class _Projection:
             covered, gap = self.check
             with self.lock:
                 self.current = self.published = payload
-                self.covered = self.points = covered
+                self.covered = self.reaches = covered
                 self.loaded = True
                 self.version += 1
                 self.lock.notify_all()
@@ -771,7 +824,7 @@ class _Projection:
                 self.published = self.current
                 self.version += 1
             # A payload that misses an update covers no point until its rebuild publishes.
-            self.points = None if self.lost else self.covered
+            self.reaches = None if self.lost else self.covered
             # A reply reads the published payload, so it waits for this point, not for the take.
             self.done = self.taken
             if self.published is not None:
@@ -804,8 +857,11 @@ class _Projection:
 
     # -- the rebuild -------------------------------------------------------------------
 
-    def request_rebuild(self) -> None:
-        """Start the rebuild, unless it runs: then it builds again for a loss that its build does not answer."""
+    def request_rebuild(self, *, inline: bool = True) -> None:
+        """Start the rebuild, unless it runs: then it builds again for a loss that its build does not answer.
+
+        A caller that never waits for it, whatever the mode, says ``inline=False``.
+        """
         from . import due_state
         from .request_budget import ReadBudgetExhausted
 
@@ -815,7 +871,7 @@ class _Projection:
             self.rebuilding = self.keep = True
         with due_state._SCHEDULE_LOCK:
             due_state._WARMING.add(str(self.root))
-        if _sync() and self._may_wait():
+        if inline and _sync() and self._may_wait():
             # The suite asks for background work inline (`due_state._schedule_reconcile`).
             answered = True
             try:

@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 
@@ -40,13 +41,16 @@ pub struct Control {
     door: Option<RawFd>,
     /// A test's own clock: how many looks at it are left before the deadline. A release build never has one.
     looks: Option<AtomicI64>,
+    /// The gate's state, for a window that no request waits for. Such a window can last for minutes, so it makes
+    /// way as soon as the worker announces a transition.
+    gate: Option<PathBuf>,
 }
 
 /// The number in the file that this variable names is a test's own clock, so the machine's speed decides nothing.
 const LOOKS: &str = "EVERMATTER_READ_ENGINE_LOOKS";
 
 impl Control {
-    pub fn new(deadline: Instant, door: Option<RawFd>) -> Control {
+    fn new(deadline: Instant, door: Option<RawFd>, gate: Option<PathBuf>) -> Control {
         let given = std::env::var_os(LOOKS).filter(|_| cfg!(debug_assertions));
         let looks = given.and_then(|file| std::fs::read_to_string(file).ok()?.trim().parse().ok());
         Control {
@@ -54,7 +58,21 @@ impl Control {
             cancelled: AtomicBool::new(false),
             door,
             looks: looks.map(AtomicI64::new),
+            gate,
         }
+    }
+
+    /// A control with a deadline alone.
+    #[cfg(test)]
+    pub fn until(deadline: Instant) -> Control {
+        Control::new(deadline, None, None)
+    }
+
+    /// A control whose time ends after `looks` looks at the clock.
+    #[cfg(test)]
+    pub fn after(looks: i64) -> Control {
+        let looks = Some(AtomicI64::new(looks));
+        Control { looks, ..Control::until(Instant::now() + Duration::from_secs(60)) }
     }
 
     /// Whether the deadline is over: the check between rows, whose short statements end before SQLite calls the
@@ -77,6 +95,8 @@ impl Control {
             Some(Reason::Deadline)
         } else if self.door.is_some_and(hung_up) {
             Some(Reason::DoorGone)
+        } else if self.gate.as_deref().is_some_and(|state| gate_state(state).is_none_or(|state| !state.open)) {
+            Some(Reason::StoreClosed)
         } else {
             None
         }
@@ -106,6 +126,10 @@ struct GateState {
     instance_id: Option<String>,
 }
 
+fn gate_state(path: &Path) -> Option<GateState> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
 /// The engine's own shared hold on the worker's gate for one window (design D12, D2a point 3). It never waits:
 /// a transition that holds the gate, or has announced itself, leaves the window to Python.
 fn hold_gate(store: &StoreRef) -> Result<File, Reason> {
@@ -118,8 +142,7 @@ fn hold_gate(store: &StoreRef) -> Result<File, Reason> {
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
         return Err(Reason::StoreClosed);
     }
-    let raw = std::fs::read(&store.gate.state).map_err(|_| Reason::StoreClosed)?;
-    let state: GateState = serde_json::from_slice(&raw).map_err(|_| Reason::StoreClosed)?;
+    let state = gate_state(&store.gate.state).ok_or(Reason::StoreClosed)?;
     if !state.open {
         return Err(Reason::StoreClosed);
     }
@@ -144,6 +167,30 @@ fn current_stop() -> bool {
             .as_ref()
             .is_some_and(|control| control.stop_reason().is_some())
     })
+}
+
+/// The SQL function that a statement asks for each row when one row can take long. SQLite calls the progress handler
+/// only between its steps, and all the work of `bm25` on a row is one step.
+pub const IN_TIME: &str = "evermatter_in_time";
+
+/// Give the connection `IN_TIME`: true, or an error that ends the statement once the time is over.
+pub fn add_clock(connection: &Connection) -> rusqlite::Result<()> {
+    // It is not declared deterministic, so SQLite asks it again for each row.
+    connection.create_scalar_function(IN_TIME, 1, FunctionFlags::SQLITE_UTF8, |_| {
+        match CURRENT.with(|current| current.borrow().as_ref().is_some_and(|control| control.late())) {
+            true => Err(rusqlite::Error::UserFunctionError("the time is over".into())),
+            false => Ok(true),
+        }
+    })
+}
+
+/// Does `work` with the clock of `control`, as a window does.
+#[cfg(test)]
+pub fn during<T>(control: Control, work: impl FnOnce() -> T) -> T {
+    CURRENT.with(|current| *current.borrow_mut() = Some(Arc::new(control)));
+    let done = work();
+    CURRENT.with(|current| *current.borrow_mut() = None);
+    done
 }
 
 struct Pooled {
@@ -257,7 +304,7 @@ impl Store {
         deadline: Instant,
         door: Option<RawFd>,
     ) -> Result<Window, Reason> {
-        let control = Arc::new(Control::new(deadline, door));
+        let control = Arc::new(Control::new(deadline, door, door.is_none().then(|| store.gate.state.clone())));
         let (key, generation) = {
             let mut state = self.lock();
             if state.open.is_none() {
@@ -355,6 +402,7 @@ fn open_read_only(path: &Path) -> rusqlite::Result<Connection> {
     )?;
     connection.pragma_update(None, "query_only", true)?;
     connection.progress_handler(PROGRESS_STEPS, Some(current_stop))?;
+    add_clock(&connection)?;
     // A WAL reader waits only on recovery or a checkpoint's header swap; it waits within its own deadline.
     connection.busy_handler(Some(|_attempt: i32| {
         if current_stop() {
@@ -436,6 +484,12 @@ impl Window {
                 |row| row.get(0),
             )
             .map_err(fail)
+    }
+
+    /// A connection that `read` opened before, for work that needs two of them at once.
+    pub fn opened(&self, name: &Path) -> Result<&Connection, Reason> {
+        let held = self.held.iter().find(|(held, _)| held == name);
+        held.map(|(_, pooled)| &pooled.connection).ok_or(Reason::StoreError)
     }
 
     /// The connection for one of the request's files, inside this window's read transaction.
@@ -526,12 +580,12 @@ mod tests {
         store.reopen(1);
         let fixture = Fixture { dir, store };
         std::fs::write(fixture.dir.join("read-gate.lock"), b"").unwrap();
-        gate_state(&fixture, true);
+        write_gate(&fixture, true);
         fixture
     }
 
     /// The gate state the worker would write for the fixture's store.
-    fn gate_state(fixture: &Fixture, open: bool) {
+    fn write_gate(fixture: &Fixture, open: bool) {
         std::fs::write(
             fixture.dir.join("read-gate.json"),
             format!(r#"{{"epoch":1,"store_id":"s-1","instance_id":"i-1","fencing_token":1,"open":{open}}}"#),
@@ -653,13 +707,13 @@ mod tests {
                 .begin(&store_ref(&fixture, "i-1"), soon(), None)
                 .err()
         };
-        gate_state(&fixture, false);
+        write_gate(&fixture, false);
         assert_eq!(
             begin(),
             Some(Reason::StoreClosed),
             "a transition announced itself"
         );
-        gate_state(&fixture, true);
+        write_gate(&fixture, true);
         // A separate open of the lock file, as the worker holds it: flock locks belong to open file descriptions.
         let worker = File::open(fixture.dir.join("read-gate.lock")).unwrap();
         assert_eq!(unsafe { libc::flock(worker.as_raw_fd(), libc::LOCK_EX) }, 0);

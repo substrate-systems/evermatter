@@ -1312,28 +1312,56 @@ def ensure_index(
         registry_changed = (
             index.project_registry_hash() != project_keys.load_project_registry(root).content_hash
         )
+        # The slot's own jobs follow a build, and a plan that it could not read whole stays behind. If they asked for the
+        # next build, or waited for it, the slot would build without end and no map would be made. A recall asks.
+        plans = frozenset() if _in_slot(root) else _plans_behind(index)
         moved = (
             registry_changed
             or (freshness_stamp and index.freshness_stamp() != freshness_stamp)
             or _store_readable_again(root, index)
+            # A build that could not read the store's collections is asked for again only once it can.
+            or (plans and not index.store_unread())
         )
+        # Plans that could not be compared are told as behind: nothing says that they stand as the index has them.
+        plans_lag = plans is None or (
+            bool(plans) and (visible is None or not view_lag.plans_only_withheld(root, index, plans, visible)))
     if moved:
         built_at = index.freshness_stamp()
         # A managed refresh never lands inside the request, so its reader's lag is decided before it is scheduled:
         # a reader that answers warming on the lag has nothing to serve until that build lands.
         lags = None
         if visible is not None and _managed():
-            lags = _view_lags(root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
+            lags = plans_lag or _view_lags(
+                root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
         with call_spans.span("working_set.readiness.refresh"):
             refreshed = refresh_index(index, freshness_stamp=freshness_stamp, cold=abstains_on_lag and bool(lags))
         if not refreshed and visible is not None:
             if lags is None:
-                lags = _view_lags(root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
+                lags = plans_lag or _view_lags(
+                    root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
             return READY, index, lags
-        return READY, index, not refreshed
+        return READY, index, not refreshed or plans is None
     if _managed():
         _schedule_reembed(root, index, freshness_stamp=freshness_stamp)
-    return READY, index, False
+    return READY, index, plans_lag
+
+
+def _in_slot(root: Path) -> bool:
+    """Whether this thread is the one that runs the vault's background builds."""
+    with _CACHE_LOCK:
+        return _BUILDS.get(root.absolute()) is threading.current_thread()
+
+
+def _plans_behind(index: working_set_index.WorkingSetIndex) -> frozenset[str] | None:
+    """The Planning collections whose items the catalogue has not followed yet (`WorkingSetIndex.plans_behind`).
+
+    None when they could not be compared. That is no lag that a pass repairs, so it asks for none.
+    """
+    try:
+        return index.plans_behind()
+    except Exception:  # noqa: BLE001 - the reply then says that it may be behind, and names no item it cannot compare
+        log.warning("the Planning collections could not be compared with the activation index", exc_info=True)
+        return None
 
 
 def _store_readable_again(root: Path, index: working_set_index.WorkingSetIndex) -> bool:

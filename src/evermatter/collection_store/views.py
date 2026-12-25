@@ -12,7 +12,7 @@ import threading
 import unicodedata
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -233,6 +233,7 @@ class PublicationBatch:
         self.source_manifests = {}
         self.foreign_discovered = False
         self.business_started = False
+        self.plans_moved = False  # a transaction of a Planning collection is in it
         self.deferred_create = None
         # path -> digests of bytes the store adopted or preserved, so displacing them loses nothing.
         self.accepted = {}
@@ -794,12 +795,14 @@ class PublicationBatch:
                             if not plan.native_input(publication.path, None, "offline", raw, version):
                                 raise held_fs.HeldFsError("INPUT_CHANGED", "projection target lacks its admitted native observation")
                         aside_path = str(Path(publication.path).parent / aside)
-                        if os.name == "nt":
-                            fs.rename(file, parent, aside).require()
-                        else:
-                            fs.link(file, parent, aside).require()
-                        # The aside exists from here until `_record` registers it below.
+                        # The aside can exist from here, also when the call fails, until `_record` registers it below.
                         self.unrecorded.add(aside_path)
+                        made = fs.rename(file, parent, aside) if os.name == "nt" else fs.link(file, parent, aside)
+                        if not made.ok:
+                            with suppress(Exception):  # a name that cannot be observed may be the aside
+                                if not reserved_paths._name_holds(fs, parent, aside, file.identity):
+                                    self.unrecorded.discard(aside_path)
+                        made.require()
                         if os.name != "nt":
                             fs.unlink(file).require()
                     with fs.file(parent, aside).require() as file:

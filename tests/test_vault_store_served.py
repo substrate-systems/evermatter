@@ -2543,6 +2543,24 @@ def test_a_background_rebuild_of_the_projection_gives_way_to_a_request(stored, m
     assert units[0][1] >= request_ended
 
 
+def test_a_read_door_gets_the_list_of_what_is_due_that_its_vault_never_had(stored, monkeypatch):
+    """Defect: a new vault has no list until a sweep builds one, and its recalls asked for none. Until then the read
+    door handed each recall back to the worker."""
+    from test_collection_store_s1_gate import _until
+
+    from evermatter import due_state_queue
+
+    worker_writes(monkeypatch)
+    records_due_state(monkeypatch)
+    with store_thread(stored):
+        _until(lambda: due_state_queue.serves(stored) and not due_state_queue.lost(stored), seconds=30)
+        projection = due_state_queue._held(stored)
+        with projection.lock:
+            projection.published = None
+        assert due_state_queue.published(stored) is None, "the first recall does not wait for the list"
+        _until(lambda: due_state_queue.published(stored) is not None, seconds=30)
+
+
 def test_a_save_keeps_the_projection_update_that_another_process_saved(stored, monkeypatch):
     """Defect: on the S1 arm the service's next save overwrites a due-state update that another
     process committed and saved to the projection file while the service held the projection in

@@ -28,7 +28,9 @@ from evermatter import (
     commands,
     context_catalogue,
     context_views,
+    epistemic_graph,
     freshness,
+    graph_sync,
     readiness,
     schema,
     working_set,
@@ -221,10 +223,11 @@ def _change_all(served: Served) -> None:
 UNSAID = ("Quillon Harrow", "Repairs the marmalade barometer", DELETED, MOVED, OLD, WHEEL, WHEEL_TALK, BELLOWS)
 #: What the map no longer says of the two pages that retired. The views that list retired pages keep them.
 RETIRED = ("Paints the ferry signs", "Mends every lantern on the pier")
+NEWS = "What is new at the Tidewater Mill and the Lime Kiln?"
 #: The session overview, a turn that names each changed page, and one that names nothing here.
 TURNS = (
     "", "What does Quillon Harrow do?", "What does Isolde Fennimore do?", "What does Barnaby Thistlewood do?",
-    "What does Ottoline Crabtree do?", "What is new at the Tidewater Mill and the Lime Kiln?",
+    "What does Ottoline Crabtree do?", NEWS,
     "How did my last sourdough bake turn out?",
 )
 
@@ -415,6 +418,47 @@ def test_a_changed_page_is_read_again_once_and_past_the_bound_it_is_left_out(ser
     assert said[1] == said[2] and said[1][0] == {REWRITTEN: NEW, MOVED: NEW} and said[1][1].startswith("Not shown: 0.")
 
 
+@pytest.mark.parametrize("served", ["store"], indirect=True)
+def test_a_page_whose_file_is_written_after_the_commit_has_not_changed(served, monkeypatch):
+    """The store gives a page the time of its file once that is written. Every page of a large save then read as
+    changed, and a recall left out all of them but the few that it could read again."""
+    served.warm()
+    _freeze(monkeypatch)
+    for module in (working_set_index, context_views):
+        monkeypatch.setattr(module, "READ_AGAIN_MAX", 0)
+    signed = working_set_index.page_signatures(served.root, PAGES)
+
+    served.write_files()
+    _set(served, REWRITTEN, "summary", NEW)
+
+    now = working_set_index.page_signatures(served.root, PAGES)
+    assert not [rel for rel in PAGES if now[rel] == signed[rel]], "control: each page has the time of its file"
+    shown = _recall(served.root, "")["map"]
+    assert {item.get("path") for item in shown["items"]} >= {DELETED, MOVED, SUPERSEDED, PROJECT, MILL, KILN}
+    assert shown["overflow"].startswith("Not shown: 1."), "only the page that did change is left out"
+
+
+def test_a_save_leaves_the_names_of_the_other_pages_known(served, monkeypatch):
+    """The index signed a page of the store in one way and a recall in another. So after each save every page read as
+    changed, and until the index followed, a turn found only the few that the recall could read again."""
+    served.warm()
+    _freeze(monkeypatch)
+    monkeypatch.setattr(working_set_index, "READ_AGAIN_MAX", 0)
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "anchors")
+
+    def known(turn: str) -> set[str]:
+        """The pages that the index names for a turn. A search may still find the others, as a plain page."""
+        return {item["path"] for item in _recall(served.root, turn)["anchors"] if item["kind"] != "page"}
+
+    asked = "What does Ottoline Crabtree do?"
+    assert REWRITTEN in known(asked), "control: the index names the page"
+
+    _set(served, REWRITTEN, "summary", NEW)
+
+    assert REWRITTEN not in known(asked), "control: a recall compares the pages, and may read none again"
+    assert DELETED in known("What does Quillon Harrow do?")
+
+
 def test_a_rewritten_recap_is_shown_in_its_new_text(served, monkeypatch):
     """Whoever saves where the work stands and asks at once in a new conversation is told where it stood before."""
     served.warm()  # a process that has just started refuses a save
@@ -464,6 +508,12 @@ def test_a_recall_abstains_when_the_pages_cannot_be_compared(served, monkeypatch
     packet = _recall(served.root, TURNS[1])
 
     assert not packet["anchors"] and "Quillon Harrow" not in str(packet)
+
+
+def _wait_for_the_graph(root: Path) -> None:
+    """The graph follows a change of the pages in a thread of its own, and a recall in that time has no connections."""
+    graph_sync.await_active_rebuild(root)
+    assert epistemic_graph.EpistemicGraphIndex(root).available()
 
 
 def _replies(root: Path, monkeypatch, caller) -> dict[tuple[str, str], object]:
@@ -526,15 +576,20 @@ def test_a_change_of_a_withheld_page_changes_no_word_that_a_restricted_caller_he
     with monkeypatch.context() as held:
         _freeze(held)
         _change_what_the_caller_sees(served)
+        _wait_for_the_graph(served.root)
         without = _replies(served.root, held, caller)
+        pointers = without["anchors", NEWS]["pointers"]
+        assert WHEEL in [pointer["title"] for pointer in pointers if pointer["role"] == "connections"], "control"
 
         _set(served, KILN, "summary", "Burns nothing now")
+        # No wait here: whether the graph that follows this change takes a connection away is the question.
         said = _replies(served.root, held, caller)
 
     assert not (apart := _apart(without, said)), apart
     assert _names_withheld(said) == []
     assert said["maps", ""]["abstention"]["reason"] == "index_warming", "this caller is never served the older map"
     served.warm()
+    _wait_for_the_graph(served.root)
     later = {("maps", turn): _recall(served.root, turn, caller) for turn in ("", *TURNS_OF_CHANGED, f"What does {RETITLED} do?")}
     listed = _status(later["maps", ""]["map"]["items"])
     assert listed[REWRITTEN][0].startswith(RETITLED) and not listed.keys() & {SUPERSEDED, PROJECT}

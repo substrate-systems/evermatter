@@ -12,13 +12,20 @@ import asyncio
 import dataclasses
 import datetime as dt
 import functools
+import io
 import json
+import time
 from pathlib import Path
 
 import pytest
 from _public_call import public_call
 from fastmcp import Client
 from test_collection_claims import _write_observation
+from test_collection_store_derived import DAYS, DERIVED, _archive
+from test_collection_store_derived import PATH as SAMPLED
+from test_collection_store_derived import TEXT as SAMPLED_TEXT
+from test_collection_store_import_exports import SAMPLES
+from test_collection_store_service import imported
 from test_governance_egress import write_rule, write_scope
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_read_engine import PATIENT, built_engine, engine, release, runtime_dir  # noqa: F401
@@ -42,6 +49,7 @@ from evermatter import (
     read_engine_client,
     record_currency,
     records,
+    server_transfer,
     structured_collections,
 )
 from evermatter import server as server_module
@@ -881,6 +889,36 @@ def test_the_list_of_collections_is_pythons_list(ask, vault_root, tmp_path, monk
         # The door's time ended before it had compared the notes with the rows.
         late = {"change": lambda state: {**state, "list": {**state["list"], "unreflected": None}}}
         assert await asker.agree({}, **late) == "deadline"
+
+    ask(scenario)
+
+
+def import_days(root: Path) -> None:
+    """Fill the derived collection as its owner does: upload an archive of three days, and import its files."""
+    data = _archive(DAYS)
+    with request_scope(owner_principal(surface="mcp")):
+        kept, _ = server_transfer._preserve_members_under_guard(  # noqa: SLF001
+            root, scope="harbor", category="export", filename="days.zip", stream=io.BytesIO(data), max_bytes=len(data),
+            verified="upload")
+    job = imported(root, collection=DERIVED, mode="start", source_ref=kept["path"], format="json-document",
+                   members="samples/*", mapping=SAMPLES)
+    given_up = time.monotonic() + 120
+    while (state := imported(root, collection=DERIVED, mode="status", continuation=job["continuation"]))["state"] != "complete":
+        assert time.monotonic() < given_up, state
+        time.sleep(0.1)
+
+
+def test_the_list_counts_the_rows_of_a_derived_collection_as_python_does(ask, vault_root):  # noqa: F811
+    """Catches a collection that imports fill and that reads as empty in the list: its rows lie in a file of their own, not
+    beside the rows of every other collection."""
+    async def scenario(client, asker):
+        await collection(client, SAMPLED, SAMPLED_TEXT, [])
+        await published(vault_root)
+        committed = lambda listed: [row["committed"] for row in listed["collections"]]  # noqa: E731
+        assert committed(await asker.compare({}, "before the first import")) == [0]
+        await asyncio.to_thread(import_days, vault_root)
+        assert committed(await asker.compare({}, "three days of four rows")) == [12]
+        assert await asker.agree({"collection": DERIVED}) == "collection_shape", "Python answers a query of it"
 
     ask(scenario)
 

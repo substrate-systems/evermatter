@@ -4581,8 +4581,19 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
         # a save keeps today's busy refusal and full wait, so only its caller retries it.
         return None
     control = {key: kwargs[key] for key in control_names if key in kwargs}
+    claimed = arguments
+    if command.name == "edit_memory":
+        from .edit_operations import normalize_edit_surface_arguments
+
+        try:
+            claimed = normalize_edit_surface_arguments(arguments)
+        except ValueError:
+            return None  # the dispatcher refuses this edit by name, before any effect
     try:
         origin = writer_lease.replay_origin(command, injected, {**jsonable, **control})
+        # The dispatcher claims an edit in its normalised form, so the look at that claim takes this form too. The
+        # queue's own rows keep the identity of the JSON as it came.
+        identity = writer_lease.replay_origin(command, injected, {**claimed, **control})
     except Exception:  # noqa: BLE001 - a call whose identity cannot be derived runs as before
         if eligible:
             raise _scoped_retry_unavailable() from None
@@ -4609,8 +4620,8 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
         ),
         arguments=jsonable,
         claim_only=claim_only,
-        early_origin=origin if eligible else None,
-        identity=origin,
+        early_origin=identity if eligible else None,
+        identity=identity,
         receipt_only=not queues,
         source_schema=injected[1] if source_mode != "off" and eligible else None,
         source_mode=source_mode if eligible else "off",
