@@ -10,13 +10,14 @@ The same reply also cuts the list of the person's own skills down to a count. Th
 - The profiles stand beside the size that the caller asked for, last in the reply, and the fit no longer takes them away.
 - A profile that is still cut says how many lines are missing.
 - When the skills' descriptions do not fit, the reply names the skills.
+- Every connector reply begins with its summary, its limits and the next step, so that a client that cuts a long reply keeps them.
 
 ## Capabilities
 
 ### Modified Capabilities
 
 - `domain-profiles`: a connector recall of the default size or more has its own profile budget.
-- `context-activation`: profiles and skill names stand beside the caller's size.
+- `context-activation`: profiles and skill names stand beside the caller's size, and a connector reply begins with its outcome.
 - `vault-skills`: a short reply names the skills that it does not describe.
 
 ## Impact

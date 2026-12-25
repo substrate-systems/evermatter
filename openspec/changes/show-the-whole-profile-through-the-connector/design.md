@@ -38,9 +38,9 @@ Full detail, the CLI, REST and the hooks keep the ordinary budgets. So does a ca
 
 The fit no longer counts or cuts the profiles of such a recall. Their own budget bounds them. The packet already works this way, and now the reply does too. The text of `max_chars` in the tool says it in a few words. The whole reply can then be as long as `max_chars` and the profiles together. In JSON the profiles take more characters than the budget counts, up to about one and a half times.
 
-The key `domain_profiles` stands last in the text that the server sends, after the leads, `continuity`, `user_summary` and `limits`. The transport adds the save notice, the unsettled saves and the reporting detail after the tool has returned. For such a recall it puts them before the profiles, because nothing else tells the person that a save failed.
+The key `domain_profiles` stands last in the text that the server sends, after every other key. The transport adds the save notice, the unsettled saves and the reporting detail after the tool has returned. For such a recall it puts them before the profiles, because nothing else tells the person that a save failed.
 
-Inside the block, `profiles` is the last key, after `omitted`, the definitions and `about`. A profile with lines states how many lines it shows before them. A client that cuts a long reply then loses the end of the profiles and nothing else, and the assistant can see that lines are missing and read the page. Every other reply keeps the order of its keys.
+Inside the block, `profiles` is the last key, after `omitted`, the definitions and `about`. A profile with lines states how many lines it shows before them. A client that cuts a long reply then loses the end of the profiles and nothing else, and the assistant can see that lines are missing and read the page. Every other reply changes its order only as decision 7 says.
 
 ### 4. The missing count travels
 
@@ -56,7 +56,11 @@ The server knows what a conversation holds only from the token. Some clients do 
 
 A client with hooks has the profile from its session start and gets it once more from its first own recall. The request carries nothing that tells the two apart.
 
-### 7. Proof
+### 7. A connector reply begins with its outcome
+
+`user_summary`, `limits` and `next_action` stood late in the reply, in the order in which the packet is built. A client that cuts a long reply then loses them, and its model goes to look for them with other tools. They now stand first in every connector reply, in that order, in full detail too. Only the order changes. The packets of REST, the CLI and the hooks keep theirs, because a program reads them by key.
+
+### 8. Proof
 
 Free tests, on both engines where recall has two:
 
@@ -69,7 +73,9 @@ Free tests, on both engines where recall has two:
 - The other parts of the packet are equal with the larger and the ordinary budgets, with three exceptions: the registers follow the profiles that are served, `continuity` holds their generations, and `budget.serialized_chars` counts their text.
 - In the text that the server sends, the profiles stand last, also beside a save notice, unsettled saves and the reporting detail.
 - A line whose category sends the recall back to Python gives the same reply.
-- Full detail, REST and hook packets are unchanged, byte for byte.
+- REST and hook packets are unchanged, byte for byte. A reply in full detail holds the same fields and values.
+- A short reply, a default one and one in full detail begin with the summary, the limits and the next step.
+- A reply that drops the names of lists for room keeps its profiles whole.
 - More skills than fit: every name up to the bound, and a count.
 
 A real assistant with the connector alone, on a made-up product whose deciding goal stands last: three runs. The answer must weigh that goal in each. No run without the change is needed: the old reply cannot hold the line, which a free test shows.
