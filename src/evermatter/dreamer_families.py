@@ -463,7 +463,7 @@ def _identity_wait(vault_root: Path) -> str:
     """Why exact relation refs are unavailable: a cold cache, or a stale one."""
     from . import semantic_contract
 
-    if semantic_contract.current_reference_identity_snapshot(vault_root) is None:
+    if semantic_contract.graph_identity_snapshot(vault_root) is None:
         return "identity_cache_cold"
     return "identity_unavailable"
 

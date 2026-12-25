@@ -27,6 +27,7 @@ from evermatter import (
     graph_drain,
     relation_queue,
     review_pass,
+    semantic_contract,
     sensed_model,
     upkeep,
 )
@@ -325,7 +326,7 @@ def test_a_stale_review_pass_drops_a_deleted_page_and_names_an_edited_one(
 
 
 def test_a_page_with_an_id_gets_its_link_proposal(stored, writer):  # noqa: F811
-    """No reference identity snapshot exists in store mode, so such a page was held for ever."""
+    """Such a page needs the resident corpus, which names its id: it waits for the warm-up, and then gets its link."""
     pages = {
         fx.SOURCE_ONE: fx.source("Field report one"),
         fx.ENTITY: fx.with_id(fx.entity(), fx.ENTITY),
@@ -349,6 +350,8 @@ def test_a_page_with_an_id_gets_its_link_proposal(stored, writer):  # noqa: F811
         commit(writer, puts=(write.PagePut(rel, text.encode()),))
     derivation.drain(stored, writer)
 
+    assert run(stored)[-1].stop_reason == "deferred"
+    semantic_contract.warm_corpus_context(stored)
     assert run(stored)[-1].stop_reason in {"drained", "idle"}
 
     store = dreamer_store.DreamerStore(stored)
