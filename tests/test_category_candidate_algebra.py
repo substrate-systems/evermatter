@@ -35,6 +35,7 @@ from evermatter import (
     freshness,
     lexstore,
     semantic_index,
+    semantic_index,
     structured_filters,
 )
 
@@ -834,6 +835,44 @@ def test_vector_unit_exact_candidates_are_post_filtered_before_limit(
     assert [hit.parent_path for hit in hits] == [
         "Knowledge Base/Notes/a-active-vector.md"
     ]
+
+
+@needs_fts5
+@pytest.mark.parametrize("mode", ["hybrid", "vector"])
+def test_a_statement_without_a_vector_leaves_its_category_the_search_by_meaning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """Only this fails when one statement that has no vector yet turns the search by meaning off for its whole category."""
+    pages = [
+        _write_page(tmp_path, f"Knowledge Base/Notes/{name}.md", f"- [constraint] {text} ^{name}")
+        for name, text in (("far", "blue kettles"), ("near", "a boat needs a dry dock"), ("fresh", "the harbour closes at nine"))
+    ]
+    _seed_live_freshness(tmp_path, pages)
+    lexstore.ensure_fresh(tmp_path)
+    cosines = {"far": 0.2, "near": 0.9}
+    states = {page.stem: semantic_index.build_parent_index_state(tmp_path, page) for page in pages}
+    ranked = [
+        embedding_index.SemanticUnitVectorHit(
+            unit_ref=states[name].document.units[0].unit_ref,
+            parent_path=f"Knowledge Base/Notes/{name}.md",
+            parent_generation=states[name].parent_generation,
+            parent_source_hash=states[name].parent_source_hash,
+            parser_version=states[name].parser_version,
+            cosine=cosine,
+        )
+        for name, cosine in sorted(cosines.items(), key=lambda item: -item[1])
+    ]
+    monkeypatch.setattr(find_module, "_vector_unit_candidates", lambda *_a, **_k: (ranked, {"status": "participated"}, "kb"))
+    failed: list[str] = []
+
+    hits = find_module.find(
+        tmp_path, query="harbour", scope="kb-only", mode=mode, graph=False, rerank=False, result_level="unit",
+        filters={"unit.category": {"$eq": "constraint"}}, limit=5, failed_out=failed,
+    )
+
+    found = [Path(hit.parent_path).stem for hit in hits]
+    assert sorted(found) == ["far", "fresh", "near"] and found.index("near") < found.index("far")
+    assert failed == []
 
 
 @needs_fts5

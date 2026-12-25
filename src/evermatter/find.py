@@ -4815,6 +4815,8 @@ def _find_semantic_units(
     vector_records: dict[str, tuple[Any, Any, int]] = {}
     vector_selected: set[str] = set()
     vector_stale: list[str] = []
+    # Whether an exact filter admits statements that have no vector, such as one saved a moment ago.
+    vectors_missing = False
     vector_profile: dict[str, Any] = {
         "status": "non_applicable",
         "reason": "requested_mode_keyword",
@@ -4898,14 +4900,15 @@ def _find_semantic_units(
                         vector_hits = [*vector_hits[:window], *(hit for hit in crowded if hit.unit_ref not in seen)]
                         # The lane ranked only the members among the newest proposed rows.
                         partial = partial or members_capped
-                if (
+                vectors_missing = (
                     vector_allowed_refs is not None
                     and {hit.unit_ref for hit in vector_hits} != vector_allowed_refs
-                ):
-                    # A partial embedding window cannot prove an exact filtered miss:
-                    # an omitted exact ref may be the first one to survive canonical
-                    # page/unit post-filters. Fall back to the complete catalog seed.
-                    vector_hits = []
+                )
+                if vectors_missing and vector_hits:
+                    # The catalogue holds each admitted statement, so none is lost: this lane ranks those that
+                    # have a vector, and the lexical ranking still finds the others by their words.
+                    vector_profile = {**vector_profile, "coverage": "incomplete"}
+                elif vectors_missing:
                     vector_profile = {
                         "status": "failed",
                         "reason": "incomplete_exact_candidates",
@@ -4947,8 +4950,8 @@ def _find_semantic_units(
     # Pure vector mode keeps lexical rows cold unless the vector lane could not
     # produce a trustworthy ranking. This avoids reparsing the same candidate
     # parents twice while preserving the deterministic lexical fallback.
-    if mode == "vector" and not vector_hits:
-        # The lexical rows stand in for the vector lane, with their scan's bound.
+    if mode == "vector" and (vectors_missing or not vector_hits):
+        # The lexical rows stand in for the vector lane, or for the vectors that it lacks, with their scan's bound.
         partial = partial or lexical_capped
         if indexed:
             records.update(select(indexed))
@@ -5044,6 +5047,8 @@ def _find_semantic_units(
         final_ranking = _preferred_ranking(scores)
     elif mode == "vector" or not lexical_ranking:
         final_ranking = _preferred_ranking(vector_scores)
+        if vectors_missing:
+            final_ranking += [ref for ref in _preferred_ranking(scores) if ref not in vector_scores]
     else:
         from . import fusion
 
