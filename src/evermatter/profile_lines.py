@@ -45,11 +45,10 @@ log = logging.getLogger(__name__)
 #: The list is advice, so a failed or stopped read says so and never refuses the preview.
 _READ_FAILED = (Exception, request_budget.ReadBudgetExhausted)
 
-#: What one preview lists. A profile is one short page, so an ordinary profile fits whole: the characters are twice
-#: the shipped budget of one served profile (`budgets.domain_profile_max_chars`). A line is listed whole or counted as
-#: left out.
-MAX_LINES = 20
-MAX_CHARS = 2400
+#: What one preview lists. A long profile fits whole, because the line that already says it can stand anywhere on the
+#: page and in other words, so no order puts it first. A line is listed whole or counted as left out.
+MAX_LINES = 80
+MAX_CHARS = 8000
 
 #: How many pages that the catalogue has not read yet one preview reads itself, such as a profile saved a moment ago.
 MAX_UNFOLDED_PAGES = 32

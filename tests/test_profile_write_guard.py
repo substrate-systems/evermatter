@@ -348,7 +348,7 @@ def test_a_new_profile_line_is_previewed_beside_the_lines_of_its_category(pages:
 
 @pytest.mark.parametrize("status", ["active", "draft"])
 def test_the_lines_of_other_categories_are_listed_only_while_the_category_has_none(pages: Path, status: str) -> None:
-    comfort = [f"Comfort number {number}." for number in range(23)]
+    comfort = [f"Comfort number {number}." for number in range(83)]
     other = "".join(f"- [comfort] {text}\n" for text in comfort)
     _live(pages, PROFILE, other, status=status)
 
@@ -357,7 +357,7 @@ def test_the_lines_of_other_categories_are_listed_only_while_the_category_has_no
     if status == "draft":
         assert "existing_lines" not in preview and "not active" in preview["next_action"]
     else:
-        assert _listed(preview) == comfort[:20]
+        assert _listed(preview) == comfort[:80]
         assert preview["next_action"].startswith(
             "No line of this category was found on this page, but it has lines of other categories, in `existing_lines`. "
             "If one of them already says this, change that line instead of adding another. Left out of this list: 3."
@@ -459,7 +459,7 @@ def test_a_superseded_profile_line_is_not_listed(pages: Path) -> None:
 
 @pytest.mark.parametrize(
     ("lines", "shown", "left_out"),
-    [([f"Rule number {number}." for number in range(23)], 20, 3), ([f"{number} " + "word " * 200 for number in range(3)], 2, 1)],
+    [([f"Rule number {number}." for number in range(83)], 80, 3), ([f"{number} " + "word " * 700 for number in range(3)], 2, 1)],
     ids=["by lines", "by characters"],
 )
 def test_a_preview_says_how_many_existing_lines_it_leaves_out(pages: Path, lines: list[str], shown: int, left_out: int) -> None:
