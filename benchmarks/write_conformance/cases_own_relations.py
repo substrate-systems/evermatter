@@ -85,10 +85,10 @@ BRINGING: dict[str, dict[str, Any]] = {
 _BILL, _BOARD = "Tar bill of the pier", "Notice board of the pier"
 
 
-def _bringing() -> list[Step]:
+def _adding(relations: dict[str, dict[str, Any]]) -> list[Step]:
     (look, asked), (save, given) = registered(0)
     return [Step(look, asked, READ), Step(save, lambda replies: {**given, "arguments": {
-        **given["arguments"], "proposal": {"upsert": BRINGING}, "expected_hash": replies[0]["content_hash"]}}, READ)]
+        **given["arguments"], "proposal": {"upsert": relations}, "expected_hash": replies[0]["content_hash"]}}, READ)]
 
 
 def _moved(relation: str) -> list[Step]:
@@ -105,13 +105,56 @@ def _moved(relation: str) -> list[Step]:
     ]
 
 
+#: What a relation can do beyond its meaning (`relation_registry.RELATION_BEHAVIOURS`), but for the one by which a note
+#: replaces another one: `OTHERS` has such a relation.
+BEHAVIOURS = (
+    "associative", "bears_on", "corrects", "earlier_than_target", "fallback", "inherits_sensitivity", "later_than_target",
+    "lifts", "membership", "names_assessed_claim", "names_subject", "opposes", "plain_link", "settles", "sources",
+)
+#: A relation of the vault for each of them, and one below each of two shipped relations that no other case has as a parent.
+DOING: dict[str, dict[str, Any]] = {
+    **{f"harbor.as_{behaviour}": {"parent": "supports", "description": f"Does what {behaviour} says",
+                                   "attributes": {"behaviours": [behaviour]}} for behaviour in BEHAVIOURS},
+    "harbor.under_cites": {"parent": "cites", "description": "Quotes a line of another page"},
+    "harbor.under_blocks": {"parent": "blocks", "description": "Keeps another page from its end"},
+}
+_LEDGER, _SHED, _ASKED = "Rope ledger of the pier", "Rope shed of the pier", "Rope that nobody paid"
+_ALL_THREE = "Note that settles and quotes a ledger"
+_THREE = ("harbor.as_settles", "harbor.under_cites", "harbor.as_inherits_sensitivity")
+
+
+def _doing(relation: str) -> Step:
+    title = f"Note by {relation.partition('.')[2]}".replace("_", " ")
+    return _create(title, f"Rope was bought.\n\n## Observations\n- [finding] Two coils came #harbor\n\n## Relations\n"
+                   f"- {relation} [[{_LEDGER}]]\n- supports [[{_SHED}]]", linked=True, detail="full")
+
+
 #: The shipped relation comes first: a step that differs there too is no fault of the vault's own relations.
 CLASSED: tuple[Case, ...] = (
     Case("create_note/own_relation_class", (
-        *_bringing(),
+        *_adding(BRINGING),
         _create(_BILL, "What the tar cost.\n\n## Observations\n- [finding] The tar was paid #harbor", sensitivity=["financial"]),
         _create(_BOARD, "What hangs there.\n\n## Observations\n- [finding] The board is wet #harbor"),
         *(step for relation in ("derived_from", *BRINGING) for step in _moved(relation)),
         _read(_BILL),
+    )),
+    Case("create_note/own_relation_behaviours", (
+        *_adding(DOING),
+        _create(_LEDGER, "What the rope cost.\n\n## Observations\n- [finding] The rope was paid #harbor",
+                sensitivity=["financial"]),
+        _create(_SHED, "What lies there.\n\n## Observations\n- [finding] The shed is dry #harbor"),
+        _create(_ASKED, "Still open.\n\n## Observations\n- [question] Who pays for the rope #harbor ^who"),
+        *(_doing(relation) for relation in DOING),
+        _create(_ALL_THREE, "Rope was bought.\n\n## Observations\n- [finding] Two coils came #harbor\n\n## Relations\n"
+                + "\n".join(f"- {relation} [[{_LEDGER}]]" for relation in _THREE), linked=True, detail="full"),
+        _observe(_ALL_THREE, "A third coil came", detail="full"),
+        *(_edit(_ALL_THREE, "replace_text", old_text=f"- {relation} [[{_LEDGER}]]", new_text=f"- supports [[{page}]]",
+                detail="full") for relation, page in zip(_THREE, (_LEDGER, _SHED, _ASKED), strict=True)),
+        _edit(_ALL_THREE, "replace_text", old_text=f"- supports [[{_LEDGER}]]", new_text="- supports [[Dockside mooring checklist]]",
+              detail="full"),
+        _create("Note that settles a question", f"Settled.\n\n## Decision\n- category: decision\n"
+                f"- relations: harbor.as_settles: [[{_ASKED}#who]]\n\nThe harbor pays\n\n## Relations\n"
+                f"- harbor.as_settles [[{_ASKED}]]", linked=True, detail="full"),
+        _read(_ALL_THREE), _read(_ASKED, "units"), _read(_LEDGER),
     )),
 )

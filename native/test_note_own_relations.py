@@ -34,6 +34,7 @@ from test_note_plans import (
     shown,
 )
 from write_conformance import cli, served
+from write_conformance.cases import Case
 from write_conformance.cases_own_relations import CASES, CLASSED, OTHERS, registered
 
 __all__ = ["binary"]  # a fixture of that module
@@ -150,12 +151,12 @@ def test_the_service_stores_and_answers_the_case_as_python_does(
     served_alike(CASES, layout, tmp_path, capsys)
 
 
+@pytest.mark.parametrize("case", CLASSED, ids=lambda case: case.id.partition("/")[2])
 @pytest.mark.parametrize("layout", plans.LAYOUTS)
 @pytest.mark.skipif(served.BINARY not in os.environ, reason=f"{served.BINARY} names no engine")
-def test_a_class_that_a_relation_brings_comes_and_goes_as_in_python(layout: str, tmp_path: Path) -> None:
+def test_a_class_that_a_relation_brings_comes_and_goes_as_in_python(layout: str, case: Case, tmp_path: Path) -> None:
     """Catches a page that takes no class by a relation of the vault, or keeps or loses it another way than in Python once
     its line says another relation or names another page. It names each step that differs, what of it, and both values."""
-    (case,) = CLASSED
     found = cli.run_fixture(case.fixture, layout, [case.id], cli.SERVED, tmp_path)
     steps = [f"{step.name} {step.tool}, made by {'Python: ' + step.python_made if step.python_made else 'the engine'}"
              for step in found.steps]
