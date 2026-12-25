@@ -1,20 +1,20 @@
 ## ADDED Requirements
 
-### Requirement: An empty search says what it does not prove
+### Requirement: A search reply says what a miss does not settle
 
-When `search_memory` finds nothing, its `user_summary` SHALL say that this does not prove that the thing was never saved, and SHALL name what the search did not read: the rows of collections, words inside pictures, or the part outside a narrower scope or filter. It SHALL name nothing that was read. `next_action` SHALL name the call that lists the saves of a day. The read engine SHALL give the same words.
+Every reply of the public `search_memory` SHALL carry `if_none_fits`: when no hit answers the question, the assistant says that it did not find it and that this does not settle whether it was saved, and never says that the person did not tell it. Both search engines SHALL give it. Where the caller may use `saves.on_day`, the field SHALL name it.
 
-#### Scenario: Nothing found in the whole memory
+#### Scenario: Hits that do not answer
 
-- **WHEN** a search without filters over the whole memory has no hit
-- **THEN** `user_summary` starts "Found no matches in your notes." and says that lists were not searched
+- **WHEN** a search returns pages near the question
+- **THEN** the reply holds the hits, its unchanged summary and `if_none_fits`
 
-#### Scenario: Nothing found in a part
+#### Scenario: No hit
 
-- **WHEN** a search with a filter has no hit
-- **THEN** `user_summary` says that only a part was searched
+- **WHEN** a search returns nothing
+- **THEN** the reply holds `if_none_fits` too
 
-#### Scenario: Something found
+#### Scenario: A caller who cannot list saves
 
-- **WHEN** a search has a hit
-- **THEN** its sentence is unchanged
+- **WHEN** a login that `saves.on_day` refuses searches
+- **THEN** the field does not name that operation

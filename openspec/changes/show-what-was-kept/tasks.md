@@ -1,22 +1,24 @@
 ## 1. The sentence after a save
 
-- [ ] 1.1 Quote the unit of a committed or replayed observation, add and update, with tests on the MCP reply, REST and a replay.
-- [ ] 1.2 Test that a withheld page, a waiting save and an unknown outcome carry no quote.
-- [ ] 1.3 Real assistant: the words reach the person in at least 9 of 10 saves, connector alone and with hooks.
+- [ ] 1.1 Quote the unit of a stored observation, with tests on the MCP reply for a new, corrected, replaced and repeated fact, a preview and a restricted login.
+- [ ] 1.2 Real assistant: proof 1.
 
-## 2. An empty search
+## 2. A search whose hits do not fit
 
-- [ ] 2.1 Word the sentence from what the search read; the read engine gives the same words, and one test compares them.
-- [ ] 2.2 `next_action` names `saves.on_day` and `query_records`, once part 3 is released.
+- [ ] 2.1 Real assistant, old against new: proof 2. Without a gain, take decision 2 out of this change.
+- [ ] 2.2 Add the field on the public tool, with a test on both engines.
+- [ ] 2.3 Name `saves.on_day` in it once part 3 is in.
 
 ## 3. The saves of a day
 
-- [ ] 3.1 Read the log with its archives, the row transactions and the intake for one day.
-- [ ] 3.2 Add the operation with its reply, limits and refusals.
-- [ ] 3.3 Test closed folders, removed pages, other callers, archives, both vault kinds and a record that cannot be read.
-- [ ] 3.4 Measure the reply on a large made-up memory.
+- [ ] 3.1 Write the unit's short id into the log entry of a saved fact.
+- [ ] 3.2 Read the log, the row transactions and the queued-write review for a range of days, with the table of operations and its test.
+- [ ] 3.3 Add the operation with its reply, limits and refusals, in memories kept in files and in the store.
+- [ ] 3.4 Test closed folders, removed facts, pages and rows, moved pages, other logins, archives, bare dates, the time zone and a record that cannot be read.
+- [ ] 3.5 Measure the reply on a large made-up memory.
+- [ ] 3.6 Real assistant: proof 3.
 
-## 4. Proof
+## 4. Delivery
 
-- [ ] 4.1 Run the twelve questions of the design before and after, and record the outcome.
+- [ ] 4.1 A user note for each part that a person notices.
 - [ ] 4.2 After the release, read back each part in an app with the connector alone.
