@@ -7,6 +7,7 @@
 - [x] 1.5 Skills by name (decision 5).
 - [x] 1.6 The description of `max_chars`, within the size budget of the tools.
 - [x] 1.7 A connector reply begins with `user_summary`, `limits` and `next_action` (decision 7).
+- [x] 1.8 The text of a recall reply is written in lines (decision 7).
 
 ## 2. Proof and delivery
 
@@ -15,4 +16,4 @@
 - [ ] 2.3 Three runs with a real assistant, and the time comparison.
 - [x] 2.4 One user note. Tick task 6.4 of `print-the-whole-profile-at-session-start`.
 - [ ] 2.5 Strict gate, public-artifact gate, blind review with a pass for isolation.
-- [ ] 2.6 After the release, read back one first recall in a chat app, whole and not cut by the app.
+- [ ] 2.6 After the release, read back one first recall through the connector, whole, in a client without hooks.

@@ -690,3 +690,20 @@ def test_every_key_of_a_real_packet_is_classified(activation_vault):
                 if item_key not in recall_summary.ITEM_KEEP and item_key not in ITEM_DIAGNOSTICS
             ]
     assert not bad, "unclassified packet keys: " + ", ".join(bad)
+
+
+def test_a_recall_is_written_in_lines_and_a_cut_keeps_its_outcome(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a reply in one single line, which an app that cuts at a line end loses whole."""
+    from fastmcp import Client
+
+    mcp = _surface_server(monkeypatch)
+
+    async def invoke():
+        async with Client(mcp) as client:
+            return await client.call_tool("recall_context", {"turn": "What did I decide about the shed?"})
+
+    result = asyncio.run(invoke())
+    text = result.content[0].text
+    assert json.loads(text) == result.structured_content
+    assert text.startswith('{"user_summary":') and "\n" in text
+    assert max(map(len, text.splitlines())) < len(text) / 2

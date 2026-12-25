@@ -14,6 +14,7 @@ every state; `limits` or `user_summary` say what that means for the agent.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import Any
 
@@ -162,6 +163,27 @@ TOP_LEVEL_KEEP = frozenset(
 
 #: The fields that lead a reply, in this order.
 _FIRST = ("user_summary", "limits", "next_action")
+
+def in_lines(reply: Mapping[str, Any]) -> str:
+    """`reply` as JSON text with a line end after each field, and after each item of a list inside a field.
+
+    A chat app can cut a long reply at a line end. JSON in one line would then be lost whole.
+    """
+
+    def compact(value: Any) -> str:
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+    def rows(value: Any) -> str:
+        if isinstance(value, list) and value:
+            return "[" + ",\n".join(map(compact, value)) + "]"
+        if isinstance(value, dict) and value:
+            return "{" + ",\n".join(
+                f"{compact(key)}:{rows(item) if isinstance(item, list) else compact(item)}" for key, item in value.items()
+            ) + "}"
+        return compact(value)
+
+    return "{" + ",\n".join(f"{compact(key)}:{rows(item)}" for key, item in reply.items()) + "}"
+
 
 #: Block-level keys kept per block; every other field a full reply carries
 #: under `diagnostics.blocks.<name>.fields`.

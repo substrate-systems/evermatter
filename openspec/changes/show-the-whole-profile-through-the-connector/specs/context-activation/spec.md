@@ -37,8 +37,13 @@ The JSON text of a default `activate_context` reply SHALL be at most the clamped
 
 ### Requirement: A connector reply to a recall begins with its outcome
 
-Every connector reply to `activate_context`, in full detail too, SHALL begin with `user_summary`, `limits` and `next_action`, in this order, each where the reply has it. The packets of REST, the CLI and the hooks SHALL keep the order of their fields.
+Every connector reply to `activate_context`, in full detail too, SHALL begin with `user_summary`, `limits` and `next_action`, in this order, each where the reply has it. The packets of REST, the CLI and the hooks SHALL keep the order of their fields. The reply's text SHALL have a line end after each field.
 
 #### Scenario: A client that cuts a long reply
 - **WHEN** a client shows its model only the first part of a long reply
 - **THEN** that part begins with the summary, the limits and the next step
+
+#### Scenario: A client that cuts at a line end
+
+- **WHEN** a client cuts the text of a long reply at the end of a line
+- **THEN** the lines before the cut keep the outcome and the fields that came first

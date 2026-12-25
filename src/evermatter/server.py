@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import inspect
+import json
 import logging
 import os
 import time
@@ -249,6 +250,26 @@ class ReadViewEchoMiddleware(Middleware):
             return result
         return ToolResult(content=result.content, structured_content=result.structured_content,
                           meta={**(result.meta or {}), read_view.META_KEY: view})
+
+
+class RecallLinesMiddleware(Middleware):
+    """Write the text of a recall's reply in several lines, so an app that cuts it at a line end loses the tail only."""
+
+    async def on_call_tool(self, context, call_next):
+        from .recall_summary import in_lines
+
+        result = await call_next(context)
+        content = getattr(result, "content", None)
+        if context.message.name not in ("recall_context", "activate_context") or not content or len(content) != 1:
+            return result
+        block = content[0]
+        try:
+            reply = json.loads(block.text)
+        except (AttributeError, ValueError):
+            return result
+        if not isinstance(reply, dict):
+            return result
+        return result.model_copy(update={"content": [block.model_copy(update={"text": in_lines(reply)})]})
 
 
 def _refuse_read_view(error_type: type[Exception], operation: str) -> None:
@@ -1450,6 +1471,8 @@ def build_server(
     # The SDK stamps this identity on every tool result; a flat query page leaves room for it.
     record_page.reserve_result_stamp(mcp._mcp_server.server_info_stamp)
     mcp.add_middleware(RefusalFloorMiddleware())
+    # Outside every part that writes the reply again.
+    mcp.add_middleware(RecallLinesMiddleware())
     stopped_reads = StoppedReadMiddleware()
     mcp.add_middleware(stopped_reads)
 

@@ -60,6 +60,8 @@ A client with hooks has the profile from its session start and gets it once more
 
 `user_summary`, `limits` and `next_action` stood late in the reply, in the order in which the packet is built. A client that cuts a long reply then loses them. They now stand first in every connector reply, in that order, in full detail too. Only the order changes. The packets of REST, the CLI and the hooks keep theirs, because a program reads them by key.
 
+The text of the reply also has a line end after each field, and after each item of a list inside a field. A chat app that cuts a long reply at a line end would lose a reply in one single line whole. The values stay the same, and the structured form does not change.
+
 ### 8. Proof
 
 Free tests, on both engines where recall has two:
