@@ -725,6 +725,24 @@ def test_a_cut_page_that_the_scrub_changed_is_cut_by_the_worker(ask):
     assert ask("record_memory", {"action": "find_title", "title": "Gannet"}, titled)[0] == "scrubbed"
 
 
+@pytest.mark.parametrize(("listing", "way"), [("warmed", "served"), ("none", "names_unlisted"), (None, "names_unlisted")],
+                         ids=["control: kept", "none", "unknown"])
+def test_rows_whose_text_may_name_files_are_the_workers_where_the_door_lists_the_vault_for_each_read(
+    ask, vault, monkeypatch, listing, way,
+):
+    """Catches a door that makes a table of all files of the vault to release one row. The worker keeps that table, so
+    in a large vault it answers sooner."""
+    monkeypatch.setattr(DOOR, "listing", listing)
+    _deny_unrelated_folder_to_owner(vault)  # Without a rule the release step looks nothing up.
+    walk, tables = artifact_census._walk_census, []
+    monkeypatch.setattr(artifact_census, "_walk_census", lambda *args, **how: (tables.append(args), walk(*args, **how))[1])
+    rows = lambda row: {"collection_id": CID, "rows": [row], "truncated": False}  # noqa: E731
+    assert ask("record_memory", QUERY, rows({"berth": "Terns nest here.", "prompt_text": ""}))[0] == "served"
+    assert tables == [], "control: no text of this row is looked up"
+    assert ask("record_memory", QUERY, rows({"prompt_text": "Terns nest here."}))[0] == way
+    assert len(tables) == (listing == "warmed")
+
+
 def test_a_connected_collection_says_on_which_page_its_coverage_is(ask, vault, monkeypatch):
     """Catches rows of a connected source that leave without word of what is missing."""
     provider = next(row for row in connected_sources.rows() if row.role == "source")

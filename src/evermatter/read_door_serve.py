@@ -258,6 +258,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
     from .collection_store import ownership
     from .command_surface import mcp_request_id
     from .governance import companions, egress, receipts
+    from .read_door_process import DOOR
     from .working_set_heat import _observed_client
 
     started = time.monotonic()
@@ -273,6 +274,10 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
         answer = _ask(attempt, held, command, root, arguments, started)
         if recall:
             read_door_recall.told_once(attempt, root, answer, arguments.get("session"))
+        if records and DOOR.listing != "warmed" and any(egress._artifact_texts(answer.reply, False)):  # noqa: SLF001
+            # The release step looks up the names in such text, and `_forget` has dropped the door's table of all files.
+            # The worker keeps its own.
+            raise Pass("names_unlisted")
         filtering = time.monotonic()
         paths = list(dict.fromkeys(record["path"] for record in answer.records))
         # What the caller would see of a page that must not leave. A search names many pages, and shows some beside a hit.

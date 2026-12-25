@@ -969,4 +969,5 @@ def test_with_the_defaults_a_service_runs_and_writes_nothing_for_a_door(tmp_path
         # The manager starts an engine again that a busy machine kept from its answers.
         service.until(lambda: all(name in programs(service) for name in (read_door_supervisor.MODULE, "evermatter-read")), 60)
         pages = handed_back(service, "vault_layout", lambda: page_of(service, page))
+        assert service.door()["door"]["listing"] not in (None, "warmed"), "the door hands records with such text back"
         assert pages["answered"]["count"] == 0, pages
