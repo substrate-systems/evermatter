@@ -1,8 +1,9 @@
 """What a lookup asks of the read door beyond what every read does (design D10 of ``move-the-evermatter-core-to-rust``).
 
 The lookups are the rare reads (``read_door.LOOKUPS``): a folder, a dataset, how a page is connected, which Sources hold a
-web address, what a review finds, a note prepared from its Sources, the files of a folder and the trash, a vocabulary
-registry, and the map. The engine answers them as the command's own function does, and takes that function's arguments.
+web address, what a review finds, what one of its items rests on, a note prepared from its Sources, the files of a folder
+and the trash, a vocabulary registry, what an audit finds, what a plan of a curation holds, and the map. The engine answers
+them as the command's own function does, and takes that function's arguments.
 
 Some of what a lookup says is of no single page: the name of a folder, a count over a tree, that nothing was found. No
 record can stand for it. The engine serves a lookup only to an owner who reads the whole vault, so the vault's governance
@@ -13,6 +14,7 @@ a record (``read_door_names``).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -27,6 +29,7 @@ from . import (
     read_engine_queue_state,
     read_engine_review_item_state,
     review_state,
+    upkeep,
 )
 from .read_door_serve import _OPERATIONS, Pass, _defaults
 from .vocabulary import registry_specs
@@ -50,6 +53,12 @@ _AUDIT = "audit"
 _RANKED = ("unprocessed-sources", "stale", "activation", *read_engine_queue_state.AUDITED)  # nosemgrep: ep-word-set -- this tool's own mode names
 #: The settings of the review, and one item of it.
 _SETTINGS, _ITEM = read_engine_review_item_state.DISPOSITIONS, read_engine_review_item_state.ITEM
+#: What such an item rests on, which ``review_item_context`` answers. That command has no mode, and the engine tells it by
+#: this word.
+_CONTEXT = read_engine_review_item_state.CONTEXT
+#: How much of a context the caller wants. The context of what the background worker proposes takes the first two alone.
+_PROPOSAL_LIMITS = ("max_body_chars", "max_related_pages")  # nosemgrep: ep-word-set -- this tool's own argument names
+_LIMITS = (*_PROPOSAL_LIMITS, "max_graph_nodes", "max_graph_edges", "max_history", "max_evolution_versions")  # nosemgrep: ep-word-set -- this tool's own argument names
 #: What each of the modes takes that pass a call with any other argument. ``review_memory`` turns some arguments away and
 #: resolves others before it comes to the mode, so an argument that a mode does not take can still decide the reply.
 _TAKES: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-dict -- this tool's own mode and argument names
@@ -62,6 +71,11 @@ _TAKES: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-dict -- this tool's
 #: The modes of ``review_memory`` that the engine answers as a review. The held files, a note to prepare and an audit
 #: have an operation of their own.
 _REVIEWS = ("provenance", _HISTORY, _UPKEEP, *_RANKED, _SETTINGS, _ITEM)  # nosemgrep: ep-word-set -- this tool's own mode names
+#: The mode of ``maintain_memory`` that carries out a plan over pages, and what each of its actions takes that only reads.
+_CURATION = "curation"
+_CURATED = {"work-item": ("refs", "paths"), "status": ("run_id",), "preview": ("run_id",)}  # nosemgrep: ep-word-dict -- this tool's own action and argument names
+#: The name of a run (``curation.CurationStore.run_dir``).
+_RUN = re.compile(r"cur-[0-9]{8}-[0-9a-f]{12}")
 #: What ``manage_memory_file`` does when no operation is named, and what else of it reads.
 _LIST = "list"
 _LISTS = (_LIST, "trash-list")  # nosemgrep: ep-word-set -- this tool's own operation names
@@ -88,6 +102,8 @@ def question(command: str, given: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             return _review(given)
         if given.get("mode") not in _REVIEWS:
             raise Pass("args_unported")
+    elif command == "review_item_context":
+        return _OPERATIONS[command][0], {"mode": _CONTEXT, **_opened(given)}
     elif command == "manage_memory_file":
         # The engine tells a list from the trash and from the held files by this word.
         given = {**given, "operation": given.get("operation", _LIST)}
@@ -97,14 +113,44 @@ def question(command: str, given: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             given.get("operation") not in _REGISTRY or given.get("subject") not in registry_specs()):
         # Without a subject the tool answers about a contract, which is no registry.
         raise Pass("args_unported")
+    elif command == "maintain_memory":
+        return _maintained(given)
     return _OPERATIONS[command][0], given
+
+
+def _chosen(command: str, given: dict[str, Any]) -> dict[str, Any]:
+    """What the caller ``given`` beside the tool's own defaults."""
+    defaults = _defaults(command)
+    return {name: value for name, value in given.items() if name not in defaults or value != defaults[name]}
+
+
+def _opened(given: dict[str, Any]) -> dict[str, Any]:
+    """The arguments of a context that the engine gives: of a finding, or of what the background worker proposes. Python
+    answers for the items of the vocabulary, of an adoption, of a promotion and of a pack, and words each refusal."""
+    given = _chosen("review_item_context", given)
+    if not given.keys() <= {"ref", "expected_fingerprint", *_LIMITS}:
+        raise Pass("args_unported")
+    ref, limits = given.get("ref"), {name: given[name] for name in _LIMITS if name in given}
+    if not isinstance(ref, str) or not isinstance(given.get("expected_fingerprint", ""), str) or not all(
+            type(limit) is int and limit >= 0 for limit in limits.values()):
+        raise Pass("args_unported")
+    try:
+        if upkeep.is_upkeep_ref(ref):
+            upkeep.parse_upkeep_ref(ref)
+            if not limits.keys() <= set(_PROPOSAL_LIMITS):
+                raise Pass("args_unported")
+        else:
+            # Each other kind of item has a name of its own in front of its id.
+            review_state.parse_review_ref(ref)
+    except ValueError:
+        raise Pass("args_unported") from None
+    return given
 
 
 def _review(given: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """The question of a review whose mode says which arguments it takes. The door asks it twice, once with the tool's
     defaults among the arguments, and these change nothing."""
-    defaults = _defaults("review_memory")
-    given = {name: value for name, value in given.items() if name not in defaults or value != defaults[name]}
+    given = _chosen("review_memory", given)
     mode = given.pop("mode")
     if not given.keys() <= set(_TAKES[mode]):
         raise Pass("args_unported")
@@ -121,6 +167,37 @@ def _review(given: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         raise Pass("args_unported")
     # ``compile_source`` asks the same, and the engine tells it from the links of a page by the missing operation.
     return ("suggest", given) if mode == _COMPILATION else ("review", {"mode": mode, **given})
+
+
+def _maintained(given: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The question of ``maintain_memory``, which audits where nobody names a mode. Most of its modes write, or plan a write,
+    and it turns some arguments away before it comes to the mode, so any other call passes."""
+    given = _chosen("maintain_memory", given)
+    mode = given.pop("mode", _defaults("maintain_memory")["mode"])
+    if mode == _CURATION:
+        return _CURATION, {"mode": mode, **_curated(given)}
+    if mode != _AUDIT or not given.keys() <= set(_TAKES[_AUDIT]):
+        raise Pass("args_unported")
+    return "audit", _audited(given)
+
+
+def _curated(given: dict[str, Any]) -> dict[str, Any]:
+    """The arguments of a read of a curation: the pages for a plan, or a run. Python opens the pages of a review item, and
+    words each refusal."""
+    from . import curation
+
+    action = given.get("curation_action")
+    if action not in _CURATED or not given.keys() <= {"curation_action", *_CURATED[action]}:
+        raise Pass("args_unported")
+    if "run_id" in _CURATED[action]:
+        known = isinstance(given.get("run_id"), str) and _RUN.fullmatch(given["run_id"])
+    else:
+        named = [given[name] for name in _CURATED[action] if name in given]
+        known = (all(isinstance(names, list) and all(isinstance(name, str) for name in names) for names in named)
+                 and 1 <= sum(map(len, named)) <= curation.MAX_WORK_ITEM_PAGES)
+    if not known:
+        raise Pass("args_unported")
+    return given
 
 
 def _window(days: Any) -> bool:
@@ -156,6 +233,7 @@ def frame_state(operation: str, args: dict[str, Any], root: Path) -> tuple[dict[
         read_engine_audit_fields_state,
         read_engine_browse_state,
         read_engine_connect_state,
+        read_engine_curation_state,
         read_engine_dataset_state,
         read_engine_graph_context_state,
         read_engine_lists_state,
@@ -189,6 +267,7 @@ def frame_state(operation: str, args: dict[str, Any], root: Path) -> tuple[dict[
             root, *((args["categories"],) if audited is None else (audited, read_engine_queue_state.queue_day()))),
         "queue": lambda: read_engine_queue_state.queue_frame_state(root, args["mode"]),
         "graph_context": lambda: read_engine_graph_context_state.graph_context_frame_state(root),
+        _CURATION: lambda: read_engine_curation_state.curation_frame_state(root),
         "relation_suggest": lambda: read_engine_relation_suggest_state.relation_suggest_frame_state(root),
     }
     wanted = [operation]
@@ -203,7 +282,7 @@ def frame_state(operation: str, args: dict[str, Any], root: Path) -> tuple[dict[
         wanted += ["queue"] if audited is None else ["queue", "audit"]
     searches = operation in _SEARCHING or args.get("mode") in (_HISTORY, *_RANKED)
     try:
-        if args.get("mode") in (_SETTINGS, _ITEM):
+        if args.get("mode") in (_SETTINGS, _ITEM, _CONTEXT):
             return read_engine_review_item_state.frame_state(root, args["mode"], args.get("ref"))
         search, files = read_door_search.frame_state(root) if searches else (None, [])
         state = {part: parts[part]() for part in wanted}

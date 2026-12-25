@@ -57,8 +57,8 @@ TRUTH_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own closed 
     "cited_by", "evidence", "parent_ref", "source", "source_anchor", "source_hash", "source_span", "source_versions",
     "sources",
     # Whether it is still current.
-    "as_of", "changed_since", "check_by", "expired", "lifecycle", "row_ages", "stale", "state", "status", "superseded",
-    "superseded_by", "supersedes", "supersession",
+    "as_of", "binding_health", "blockers", "changed_since", "check_by", "expired", "lifecycle", "phase", "row_ages",
+    "stale", "state", "status", "superseded", "superseded_by", "supersedes", "supersession",
     # How sure it is.
     "ambiguous", "contradictions", "held", "inferred", "tension", "verdict",
     # What the read did not cover.
@@ -78,8 +78,8 @@ _FIELDS = frozenset({  # nosemgrep: ep-word-set -- the protocol's and Evermatter
     "signals", "skill", "skills",
 })
 # The fields of the lookups' replies that no type declares: a folder's overview, the connections of a page, the Sources
-# that hold a web address, what a review finds, a note prepared from its Sources, the trash and the held files, a vocabulary
-# registry, and the map.
+# that hold a web address, what a review finds, what one of its items rests on, a note prepared from its Sources, the trash
+# and the held files, a vocabulary registry, what a plan of a curation holds, and the map.
 _LOOKUP_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own closed reply schema
     "binary", "bytes", "children_omitted", "counts", "depth", "dirs", "files_direct", "files_recursive", "frontmatter_pct",
     "junk", "kb", "largest", "markdown", "max_depth_seen", "md_links", "modified", "name_patterns", "oldest_unmodified",
@@ -126,6 +126,8 @@ _LOOKUP_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own close
     "relation_identity", "instance", "definition_key", "family", "presentation_role", "vocabulary", "eligible_nodes",
     "eligible_edges", "observed_nodes", "observed_edges", "drawn_nodes", "drawn_edges", "ranking_complete", "stage",
     "limit", "notice", "lag", "degraded",
+    "availability", "body_chars", "evolution", "expected_fingerprint", "mtime", "readings_note", "related", "shown_edges",
+    "shown_nodes", "truncated_edges", "truncated_nodes",
     "key", "max_comments", "omitted_candidate_count", "reporting_detail", "vault_id",
     "arguments", "authored", "canonical", "category_key", "category_raw", "form", "immediate_replacement", "inverse", "match",
     "object", "occurrence_key", "parent_generation", "predecessors", "requested_relation", "terms",
@@ -187,6 +189,23 @@ _LOOKUP_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own close
     "returned_family_cue_count", "returned_incompatible_component_count", "returned_origin_count",
     "returned_page_count", "returned_resolved_entity_ref_count", "returned_type_cue_count", "role",
     "role_or_membership_language", "shared_tokens", "strength", "type_cue_count", "type_cues", "unresolved_type_cues",
+    # What a page's header can hold, the pages for a plan, a run, and a plan with the arguments of its steps.
+    "absent", "active_step", "affiliation", "allow_curated", "allowed", "append_only", "attempt", "binding_manifest",
+    "blocker_count", "bridge_of", "bridge_scope", "by_kind", "chained", "committed_steps", "compensation_classes",
+    "concluded", "connections", "corrected_in_place", "create_missing", "created", "decision_status",
+    "deferred_to_next_batch", "destination", "disclosed", "draft_hash", "draft_id", "draft_token", "duration", "editor",
+    "edits", "effect_after", "effect_before", "entities", "error_code", "evermatter_id", "evidence_file", "exomem_id",
+    "expected_absent", "facets", "failed_step", "heading", "host", "hypothesis", "identity_decision", "keeps",
+    "language", "license", "medium", "mentions_unchecked", "moves", "n", "new_body", "new_path", "new_string",
+    "note_type", "old_path", "old_string", "operation_id", "ordinal", "other_citers", "overwrite", "ownership_question",
+    "pattern_type", "plan_fingerprint", "plan_id", "postcondition", "preimage", "prepared", "preview_digest",
+    "project_category", "project_folders", "promotion_reason", "published", "receipts", "recorded", "recovery",
+    "referrers", "referrers_rewritten", "registers_project", "registry_ids", "registry_scope", "relation_disposition",
+    "relation_review_hash", "relation_review_reason", "relationship", "rename_after", "renames", "replace_all", "repo",
+    "required", "restore", "result_digest", "retryable", "row_key", "run_id", "schemas", "section_position", "slug",
+    "sources_gaining_key", "sources_keeping_old_key", "sources_losing_key", "sources_unchecked", "step_id",
+    "step_schemas", "store_rows", "take", "transition_token", "unchanged", "used_in", "validate_only",
+    "vocabulary_decision", "why_in_kb",
 })
 
 
@@ -197,6 +216,7 @@ def _names() -> frozenset[str]:
     from . import (
         activation,
         commands,
+        curation,
         find_types,
         list_directory,
         query_data,
@@ -217,8 +237,9 @@ def _names() -> frozenset[str]:
     made = (record_formats.RecordQueryResult, record_page.PageInfo, find_types.Hit, list_directory.ListDirectoryResult,
             list_directory.DirectoryEntry, list_directory.SkippedEntry, query_data.QueryDataResult,
             query_data.ColumnProfile, traversal_profiles.TraversalProfile)
-    # A report of an audit has a field for each of its checks, and a review one for each family of findings.
-    own = read_engine_audit_state.served_categories() | review_state.registered_families() | set(activation.ACTIVATION_CATEGORIES)
+    # A report of an audit has a field for each of its checks, a review one for each family of findings, and a curation one for
+    # each kind of step.
+    own = set(curation.STEP_KINDS) | read_engine_audit_state.served_categories() | review_state.registered_families() | set(activation.ACTIVATION_CATEGORIES)
     return (TRUTH_FIELDS | _FIELDS | _LOOKUP_FIELDS | own).union(
         *packet,
         # What a registry can say of its entries, as each registry declares it.

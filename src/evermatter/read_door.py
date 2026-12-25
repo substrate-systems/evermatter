@@ -27,11 +27,13 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
-#: The rare reads: a folder, a dataset, how one page is connected, which Sources hold a web address, what a review finds,
-#: a note prepared from its Sources, the files of a folder and the trash, a vocabulary registry, and the map. No public tool is one of them alone, so the public read tool carries them, each as
-#: an operation of its own (``Routes``).
+#: The rare reads: a folder, a dataset, how one page is connected, which Sources hold a web address, what a review or an
+#: audit finds, what an item of a review rests on, a note prepared from its Sources, the files of a folder and the trash, a
+#: vocabulary registry, what a plan of a curation holds, and the map. No public tool is one of them alone, so the public read tool carries them, each as an
+#: operation of its own (``Routes``).
 LOOKUPS = ("browse_memory", "query_dataset", "connect_memory", "inspect_source_url",  # nosemgrep: ep-word-set -- the commands this protocol ports
-           "review_memory", "compile_source", "manage_memory_file", "schema_memory", "viewer_map")
+           "review_memory", "review_item_context", "compile_source", "manage_memory_file", "schema_memory", "maintain_memory",
+           "viewer_map")
 #: The one of them that says what a folder holds, also of the files beside the store (``read_door_shadow.Held``).
 FOLDER = "browse_memory"
 #: The commands a door can serve, each with its own switch (``switch``).

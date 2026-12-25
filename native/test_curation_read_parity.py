@@ -15,6 +15,7 @@ import importlib
 import json
 import os
 import random
+import shutil
 import sqlite3
 import sys
 import unicodedata
@@ -51,6 +52,7 @@ from evermatter import (  # noqa: E402
     envelope,
     init,
     ownership_review,
+    read_door_names,
     read_engine_client,
     read_engine_curation_state,
     review_state,
@@ -94,7 +96,17 @@ class Side(reviews.Side):
         request = self.frame()
         for name, change in frame.items():
             request[name] = change(request[name])
-        return self.engine.request("curation", {"mode": "curation", **args}, **request)
+        self.answered = self.engine.request("curation", {"mode": "curation", **args}, **request)
+        return self.answered
+
+    async def same(self, args: dict, refusals: tuple[str, ...] = (), formed: bool = True) -> dict | None:
+        """As for a review, whose command this is not: the form is the one of ``maintain_memory``."""
+        whole = await super().same(args, refusals, formed)
+        if whole is not None:
+            asked = {"mode": "curation", **args}
+            self.passed = read_door_names.unrecorded("maintain_memory", asked, self.answered.reply, self.answered.records)
+            assert not (formed and self.passed), (args, self.recorded, json.dumps(whole))
+        return whole
 
     async def left(self, args: dict, reason: str, code: str) -> None:
         """Python answers this call with an error, and the engine leaves it to Python."""
@@ -397,6 +409,27 @@ def test_a_run_that_goes_on_during_the_call_goes_back(side, engine):  # noqa: F8
     assert side.told["served"] == 3
 
 
+def test_a_run_that_another_process_carries_out_during_the_call_goes_back(side, engine):  # noqa: F811
+    """Catches a status that has the receipts of one moment and the state of another."""
+    async def scenario():
+        async with serving() as client:
+            await side.opened(client)
+            sealed = await side.propose(note("a", "chisel"))
+            folder, before, after = side.files(sealed), side.root.parent / "before", side.root.parent / "after"
+            shutil.copytree(folder, before)
+            await side.apply(sealed)
+            folder.rename(after)
+            shutil.copytree(before, folder)
+            assert (await side.same(status(sealed)))["phase"] == "proposed"
+            served = await interrupted(
+                side, engine[0], status(sealed), lambda: shutil.copytree(after, folder, dirs_exist_ok=True))
+            assert (served.status, served.reason) == ("not_served", "page_unported"), served
+            assert (await side.same(status(sealed)))["phase"] == "completed"
+
+    asyncio.run(scenario())
+    assert side.told["served"] == 2
+
+
 # --- What became of a run ----------------------------------------------------------------------
 
 
@@ -523,7 +556,8 @@ def test_a_plan_that_accepts_a_relation_reads_the_same(side):
                 "expected_fingerprint": "a" * 24})
             binding = plan["binding_manifest"][0]
             binding.update(kind="accept-relation", effect_after=[{"path": source, "exists": True}], prepared={"candidate": {
-                "from": source, "to": target, "relation_type": "supports", "method": "frontmatter", "evidence": "sources"}})
+                "from": source, "to": target, "relation_type": "supports", "method": "frontmatter_sources",
+                "evidence": {"source_path": source, "field": "sources"}}})
             binding["postcondition"]["content_hash"] = None
             reseal(side, sealed, plan)
             shown = await side.same(preview(sealed))

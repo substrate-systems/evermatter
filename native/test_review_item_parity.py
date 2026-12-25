@@ -52,6 +52,7 @@ from evermatter import (  # noqa: E402
     due_state,
     due_state_queue,
     init,
+    read_door_names,
     read_engine_client,
     read_engine_review_item_state,
     review_state,
@@ -88,7 +89,16 @@ class Side(upkeeps.Side):
 
     def ask(self, args: dict, **frame) -> read_engine_client.EngineReply:
         self.asked = args
-        return super().ask(args, **frame)
+        self.answered = super().ask(args, **frame)
+        return self.answered
+
+    async def same(self, args: dict, refusals: tuple[str, ...] = (), formed: bool = True) -> dict | None:
+        """As for the other reviews. The door knows the context by its command, whose arguments name no mode."""
+        whole = await super().same(args, refusals, formed)
+        if whole is not None and args.get("mode") == CONTEXT:
+            self.passed = read_door_names.unrecorded("review_item_context", args, self.answered.reply, self.answered.records)
+            assert not (formed and self.passed), (args, self.recorded, whole)
+        return whole
 
     def framed(self, args: dict) -> dict:
         self.asked = args
@@ -780,7 +790,10 @@ def test_each_form_of_a_header_reads_as_python_reads_it(side):
                 await side.write({TRAY: tray(front.replace("{managed}", side.managed))})
                 asked = {"mode": CONTEXT, "ref": await item_on(side)}
                 if reason is None:
-                    whole = await side.same(asked)
+                    # No form knows a field that a page's author named, so the worker gives such a header.
+                    nested = name == "nested values"
+                    whole = await side.same(asked, formed=not nested)
+                    assert side.passed == nested, name
                     assert whole["target"]["path"] == side.path(TRAY), name
                 elif reason == "yaml":
                     # Such a header is one that the engine may leave to Python.

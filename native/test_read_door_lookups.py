@@ -1,6 +1,6 @@
 """The rare reads through the read door, in a real managed service: folders, datasets, connections, Sources by address,
 reviews of tags, of a page's history and of the worker's proposals, notes prepared from their Sources, the trash, vocabulary
-registries, and the map.
+registries, what an item of a review rests on, the reads of the maintenance, and the map.
 
 Run it as the page-read parity test: ``PYTHONPATH=tests pytest -p conftest native/test_read_door_lookups.py``.
 """
@@ -44,21 +44,25 @@ from evermatter import (
     audit,
     command_surface,
     commands,
+    curation,
     dreamer_store,
     due_state,
     kbdir,
     original_fixity,
     read_door,
+    read_door_lookups,
     read_door_serve,
     read_engine_client,
+    read_engine_curation_state,
     read_engine_review_item_state,
     read_gate,
     reply_judge,
     runtime_state,
     writer_lease,
 )
-from evermatter.governance import principal
+from evermatter.governance import policy, principal
 from evermatter.read_door_process import DOOR
+from evermatter.vault_store import media as store_media
 
 pytestmark = pytest.mark.timeout(1500, method="signal")
 
@@ -111,6 +115,15 @@ def service(tmp_path_factory, built_engine):  # noqa: F811
         due = lambda: said(found.post_mcp("list_review_items", {"categories": ["prediction_window"]}, found.owner))["items"]  # noqa: E731
         found.until(lambda: [one["path"] for one in due()] == [dated["path"]], 120)
         found.item, found.dated = due()[0]["ref"], dated["path"]
+        # A plan that makes one note and gives another one a new name. Nobody carries it out.
+        found.to_come = f"{folder_of(found.linked['path'])}/Waiting policy.md"
+        found.run_id = found.mcp("manage_memory", {"operation": "curation.propose", "arguments": {"plan": {
+            "version": 1, "title": "The policies", "steps": [
+                {"step_id": "note", "kind": "create-note", "args": {
+                    "title": "Queue policy", "content": "## Observations\n\n- [finding] A queue is kept short. ^queue\n",
+                    "relation_disposition": "reviewed_none", "relation_review_reason": "None fits."}},
+                {"step_id": "name", "kind": "move", "args": {"old_path": found.linked["path"], "new_path": found.to_come}}]}}},
+            found.owner)["run_id"]
         assert found.run(RECONCILE) >= 1
         yield found
 
@@ -211,6 +224,29 @@ def lookups(service) -> dict:
         "no such item": (
             "review_memory", "due_state_behind", lookup(service, "review.item", ref="evermatter://review/deadbeefdeadbeefdeadbeef")),
         "a reference that is none": ("review_memory", "not_ported", lookup(service, "review.item", ref="Weir policy")),
+        "what an item rests on": ("review_item_context", "served", lookup(service, "review.item_context", ref=service.item)),
+        **{f"what an item rests on with {limit} at 1": (
+            "review_item_context", "served", lookup(service, "review.item_context", ref=service.item, **{limit: 1}))
+           for limit in read_door_lookups._LIMITS},
+        "an item that changed since": ("review_item_context", "due_state_behind", lookup(
+            service, "review.item_context", ref=service.item, expected_fingerprint="0" * 24)),
+        "what no item rests on": ("review_item_context", "due_state_behind", lookup(
+            service, "review.item_context", ref="evermatter://review/deadbeefdeadbeefdeadbeef")),
+        "what a word of the vocabulary rests on": ("review_item_context", "args_unported", lookup(
+            service, "review.item_context", ref="evermatter://review/vocabulary/deadbeefdeadbeefdeadbeef")),
+        # The engine leaves an audit to Python where a page is that of a protected file, whichever check is asked for.
+        "an audit beside a protected file": ("maintain_memory", "name_unresolved", lookup(
+            service, "maintenance.audit", categories=["prediction_window"])),
+        "an audit of everything": ("maintain_memory", "args_unported", lookup(service, "maintenance.audit")),
+        "the jobs of the maintenance": ("maintain_memory", "args_unported", lookup(service, "maintenance.job")),
+        "a page for a plan": ("maintain_memory", "served", lookup(service, "curation.work_item", paths=[service.page["path"]])),
+        "two pages for a plan": ("maintain_memory", "served", lookup(
+            service, "curation.work_item", paths=[service.page["path"], service.linked["path"]])),
+        "no page for a plan": ("maintain_memory", "args_unported", lookup(service, "curation.work_item")),
+        "a run": ("maintain_memory", "served", lookup(service, "curation.status", run_id=service.run_id)),
+        "a plan": ("maintain_memory", "served", lookup(service, "curation.preview", run_id=service.run_id)),
+        "no such run": ("maintain_memory", "name_unresolved", lookup(service, "curation.status", run_id="cur-20260101-000000000000")),
+        "no such plan": ("maintain_memory", "name_unresolved", lookup(service, "curation.preview", run_id="cur-20260101-000000000000")),
         "an upkeep list without a worker": ("review_memory", "index_missing", lambda: service.post_mcp(
             "list_review_items", {"queue": "upkeep"}, service.owner)),
         "a note to prepare": ("compile_source", "served", lookup(service, "sources.compile", sources=[service.source])),
@@ -297,7 +333,8 @@ def compared_all(service) -> None:
     counts: list = []
 
     def rests() -> bool:
-        found = [service.shadow(command) for command in read_door.LOOKUPS]
+        # A command that nobody called yet stands not there.
+        found = service.door()["door"]["shadow"].values()
         counts.append([(one["answered"], one["compared"], one["this_release"]) for one in found])
         time.sleep(2)  # the manager asks the door for its counts once a second
         return len(counts) > 2 and counts[-1] == counts[-2] == counts[-3]
@@ -363,6 +400,9 @@ def test_a_lookup_through_the_door_is_the_workers_reply(service):
     assert service.source in told["an address"][2] and service.source.removesuffix(".md") in told["a note to prepare"][2]
     assert service.linked["path"] in told["tags"][2] and service.linked["path"] not in told["no such tag"][2]
     assert service.linked["path"] in told["links for a draft"][2]
+    assert service.dated in told["what an item rests on"][2] and "Weir policy" in told["an audit beside a protected file"][2]
+    assert service.linked["path"] in told["two pages for a plan"][2] and service.linked["path"] not in told["a page for a plan"][2]
+    assert service.run_id in told["a run"][2] and service.to_come in told["a plan"][2]
     for name in ("the graph of a page", "the context of a page", "the map"):
         assert service.linked["path"] in told[name][2], name
     assert service.page["path"] in told["relations for a draft"][2] and "Worn" in told["the trash"][2]
@@ -373,7 +413,8 @@ def test_a_lookup_through_the_door_is_the_workers_reply(service):
     # The test before puts in differences on purpose, and the counts of a release outlive a start.
     wrong = {command: service.shadow(command)["this_release"]["differs"]["count"] for command in read_door.LOOKUPS}
     for name in ("a folder of files", "a dataset", "what links a page", "an address", "links for a draft", "tags",
-                 "a note to prepare", "the context of a page", "files", "a registry", "the map", "an item of a review"):
+                 "a note to prepare", "the context of a page", "files", "a registry", "the map", "an item of a review",
+                 "what an item rests on", "two pages for a plan", "a run", "a plan"):
         command, _, call = lookups(service)[name]
         found = compared(service, command, call, "same", "differs")["this_release"]
         assert found["sampled"] >= 1 and found["differs"]["count"] == wrong[command], (
@@ -396,11 +437,15 @@ def test_what_the_owner_closes_leaves_every_lookup_at_once(service):
         "files": service.page["path"],
         "the map": service.linked["path"],
         "an item of a review": service.dated,
+        "what an item rests on": service.dated,
+        "two pages for a plan": service.linked["path"],
+        "a plan": service.linked["path"],
     }
     # What the rows of links decide. Of the links to a page and of an address, the last two tests ask what the worker says.
     # The worker finds an item in its file of due entries, and its own reply still names the page once it is closed.
+    # So does its reply about a plan, and the one about the pages for a plan, which the caller names.
     linked = ("what links a page", "the context of a page", "the map")
-    own = ("what links a page", "an address", "an item of a review")
+    own = ("what links a page", "an address", "an item of a review", "two pages for a plan", "a plan")
     before = {}
     for name, word in shown.items():
         found, way = pages.in_time(service, ways(service)[name][1])
@@ -443,6 +488,28 @@ def test_what_the_owner_closes_leaves_every_lookup_at_once(service):
     if late:
         pytest.fail(json.dumps(late, indent=1))
     assert not named, named  # last, so that one of them hides nothing else of this test
+
+
+def test_an_audit_through_the_door_is_the_workers_reply_until_the_owner_closes_its_page(tmp_path, built_engine):  # noqa: F811
+    """Catches an audit of the public tool that never gets a reply of the engine, and one that names a closed page. Its
+    service has no protected file, beside which the engine makes no audit."""
+    with store_mode_service(tmp_path, built_engine) as service:
+        service.running()
+        service.owner = service.token()
+        dated = pages.created(service, "Weir policy", "Read it at noon\n\n## Prediction\n\n- id: rim\n- check_by: 2026-01-09\n\nThe weir holds.")
+        calls = {name: ("served", lookup(service, "maintenance.audit", categories=["prediction_window"], **more))
+                 for name, more in {"an audit": {}, "a full audit": {"detail": "full"}}.items()}
+        told = same_from_both(service, calls, ON)
+        assert all(dated["path"] in reply[2] for reply in told.values())
+        service.running(**SHADOW)
+        found = compared(service, "maintain_memory", calls["an audit"][1], "same", "differs")
+        assert found["differs"]["count"] == 0, found
+        service.running(**ON)
+        audited = calls["an audit"][1]
+        assert pages.in_time(service, audited)[1] == "served"
+        with closed(service, dated["path"]):
+            reply, way = pages.in_time(service, audited)
+            assert way != "served" and dated["path"] not in reply.text, way
 
 
 class WorkersOwnReply(AssertionError):
@@ -578,11 +645,11 @@ def test_the_public_tools_ask_for_no_audit_and_no_note_as_a_review(service):
 class Flow:
     """The door's own flow over one vault with the real engine, and the worker's reply to the same call."""
 
-    def __init__(self, vault, monkeypatch) -> None:
+    def __init__(self, vault, monkeypatch, command: str) -> None:
         self.root = vault.root
-        monkeypatch.setenv("EVERMATTER_READ_DOOR_REVIEW_MEMORY", "on")
+        monkeypatch.setenv(f"EVERMATTER_READ_DOOR_{command.upper()}", "on")
         monkeypatch.setattr(read_door_serve, "RECEIPT_SECONDS", 60)
-        self.command = next(one for one in commands.product_commands_for("mcp") if one.name == "review_memory")
+        self.command = next(one for one in commands.product_commands_for("mcp") if one.name == command)
         self.asked: list[dict] = []
         self.meanwhile = lambda: None
 
@@ -601,7 +668,7 @@ class Flow:
         """The owner's call of the surface: with a budget, as each call of the public tools has, or without one."""
         with principal.request_scope(principal.owner_principal(surface="mcp")):
             if budget:
-                with command_surface.mcp_request_context("a1", tool="review_memory", arguments=arguments):
+                with command_surface.mcp_request_context("a1", tool=self.command.name, arguments=arguments):
                     yield
             else:
                 yield
@@ -624,7 +691,7 @@ class Flow:
             return json.dumps(writer_lease.invoke_command(self.command, self.root, **self.every(arguments)), ensure_ascii=False)
 
     def every(self, arguments: dict) -> dict:
-        return {**read_door_serve._defaults("review_memory"), **arguments}
+        return {**read_door_serve._defaults(self.command.name), **arguments}
 
     def both(self, arguments: dict, expected: str = "served", *, budget: bool = True) -> dict | None:
         """The reply that the door serves and the worker gives too, or None where the call goes the ``expected`` way."""
@@ -652,8 +719,8 @@ def audit_of(*categories, **more) -> dict:
     return {"mode": "audit", "categories": list(categories), **more}
 
 
-def flowing(side, monkeypatch, scenario) -> None:  # noqa: F811
-    """Run ``scenario`` with the flow over a vault that holds ``GAUGES``."""
+def flowing(side, monkeypatch, scenario, command: str = "review_memory") -> None:  # noqa: F811
+    """Run ``scenario`` with the flow of this command over a vault that holds ``GAUGES``."""
     async def run() -> None:
         async with serving() as client:
             await side.opened(client)
@@ -663,7 +730,7 @@ def flowing(side, monkeypatch, scenario) -> None:  # noqa: F811
                 if read_engine_review_item_state._stored(side.root)["written"]:
                     break
                 await asyncio.sleep(0.1)
-            await asyncio.to_thread(scenario, Flow(side, monkeypatch))
+            await asyncio.to_thread(scenario, Flow(side, monkeypatch, command))
 
     asyncio.run(run())
 
@@ -722,18 +789,124 @@ def test_a_note_to_prepare_and_an_item_through_the_doors_flow_are_the_workers_re
     flowing(side, monkeypatch, scenario)
 
 
-@pytest.mark.parametrize("call", [audit_of("unfinished_experiments"), {"mode": "compilation", "sources": ["Gauge manual"]}],
-                         ids=["an audit", "a note to prepare"])
-def test_a_page_withheld_while_the_real_engine_reads_never_leaves(side, monkeypatch, call):  # noqa: F811
-    """Catches a reply that was read before the owner closed a folder, and that leaves after it."""
+def item_of(side) -> dict:  # noqa: F811
+    """The one dated claim of ``GAUGES`` that waits for a review."""
+    entries = due_state.load(side.root)["categories"]["prediction_window"]
+    (ref,) = [entry["ref"] for bucket in entries.values() for entry in due_state._unbucket(bucket)]
+    return {"ref": ref}
+
+
+def plan_of(side) -> dict:  # noqa: F811
+    """A plan that gives a page a new name, which its service has sealed and nobody has carried out."""
+    steps = [{"step_id": "name", "kind": "move", "args": {
+        "old_path": side.path("Notes/Weir.md"), "new_path": side.path("Notes/Old weir.md")}}]
+    return store_media.on_store_thread(
+        side.root, lambda: curation.propose(side.root, {"version": 1, "title": "The weir", "steps": steps}))
+
+
+def read_of(action: str, **more) -> dict:
+    return {"mode": "curation", "curation_action": action, **more}
+
+
+def test_an_audit_of_the_maintenance_through_the_doors_flow_is_the_workers_reply(side, monkeypatch):  # noqa: F811
+    """Catches an audit that is another one without its mode, and a call that writes and gets as far as the engine."""
     def scenario(flow: Flow) -> None:
-        rules = kbdir.managed_root(side.root) / access.ACCESS_FILENAME
-        flow.both(call)
-        flow.meanwhile = lambda: rules.write_text('excluded: ["Notes", "Sources"]\n', encoding="utf-8")
-        way, reply = flow.door(call)
+        call = {"categories": ["unfinished_experiments", "prediction_window"]}
+        bare = flow.both(call)
+        assert {one["category"] for one in bare["findings"]} == set(call["categories"])
+        assert "metadata" in bare and flow.both({"mode": "audit", **call}) == bare
+        assert flow.asked[-1]["operation"] == "audit" and flow.asked[-1]["args"] == call
+        assert flow.both({**call, "detail": "full", "legacy_sample_limit": 1})["detail"] == "full"
+        assert "metadata" not in flow.both(call, budget=False), "control"
+        asked = len(flow.asked)
+        run = plan_of(side)
+        for write in ({"mode": "reconcile"}, {"mode": "fix", "dry_run": False}, {"mode": "held-resolve"}, read_of("propose", plan={}),
+                      read_of("apply", run_id=run["run_id"], plan_id=run["plan_id"], why="It is time."), read_of("resume", run_id="a1")):
+            assert flow.door(write) == ("not_a_read", ""), write
+        for plan in ({"mode": "fix"}, {"mode": "tag-variants"}, {"mode": "reconcile", "dry_run": True}, {}):
+            assert flow.door(plan) == ("args_unported", ""), plan
+        assert len(flow.asked) == asked, "each of them is known before the engine works"
+
+    flowing(side, monkeypatch, scenario, "maintain_memory")
+
+
+def test_a_curation_through_the_doors_flow_is_the_workers_reply(side, monkeypatch):  # noqa: F811
+    """Catches a preview without the question that the command adds to it, and a run that the door still tells of as it was
+    before it went on."""
+    def scenario(flow: Flow) -> None:
+        weir, old = side.path("Notes/Weir.md"), side.path("Notes/Old weir.md")
+        assert flow.both(read_of("work-item", paths=[weir]))["pages"][0]["path"] == weir
+        run = plan_of(side)
+        named = {"run_id": run["run_id"]}
+        fresh = flow.both(read_of("preview", **named))
+        assert (fresh["binding_health"], fresh["plan_fingerprint"]) == ("current", run["plan_fingerprint"])
+        assert fresh["binding_manifest"][0]["prepared"]["destination"] == old
+        assert flow.both(read_of("status", **named))["phase"] == "proposed"
+        kept = read_engine_curation_state.curation_frame_state
+
+        def goes_on(root) -> dict:
+            """The run goes on after the door made what it tells the engine, and before the engine reads."""
+            state = kept(root)
+            if curation.status(side.root, **named)["phase"] == "proposed":
+                store_media.on_store_thread(side.root, lambda: curation.apply(
+                    side.root, run_id=run["run_id"], plan_id=run["plan_id"], expected_plan_fingerprint=run["plan_fingerprint"],
+                    why="It is time."))
+            return state
+
+        monkeypatch.setattr(read_engine_curation_state, "curation_frame_state", goes_on)
+        way, reply = flow.door(read_of("status", **named))
+        assert curation.status(side.root, **named)["phase"] == "completed", "control"
+        assert way == "served" and json.loads(reply)["phase"] == "completed", (way, reply)
+        done = flow.both(read_of("status", **named))
+        assert done["phase"] == "completed" and done["receipts"][0]["effect"]["path"] == old
+        assert flow.both(read_of("preview", **named))["binding_health"] == "stale"
+
+    flowing(side, monkeypatch, scenario, "maintain_memory")
+
+
+def test_the_context_of_an_item_through_the_doors_flow_is_the_workers_reply(side, monkeypatch):  # noqa: F811
+    """Catches a context whose Source, whose links or whose page no record names, and one for another version of its item."""
+    def scenario(flow: Flow) -> None:
+        call = item_of(side)
+        whole = flow.both(call)
+        assert whole["target"]["path"] == side.path("Notes/Weir.md") and whole["graph"]["available"]
+        assert flow.both({**call, "expected_fingerprint": whole["item"]["fingerprint"]}) == whole
+        assert len(flow.both({**call, "max_body_chars": 1})["target"]["body"]) == 1
+        asked = len(flow.asked)
+        for passed in ({"ref": "Weir"}, {**call, "continuation": "a"}, {**call, "max_history": -1}):
+            flow.both(passed, "args_unported")
+        assert len(flow.asked) == asked
+
+    flowing(side, monkeypatch, scenario, "review_item_context")
+
+
+@pytest.mark.parametrize("rule", ["access", "governance"])
+@pytest.mark.parametrize(("command", "call"), [
+    ("review_memory", lambda _side: audit_of("unfinished_experiments")),
+    ("review_memory", lambda _side: {"mode": "compilation", "sources": ["Gauge manual"]}),
+    ("review_item_context", item_of),
+    ("maintain_memory", lambda _side: {"categories": ["unfinished_experiments"]}),
+    ("maintain_memory", lambda vault: read_of("work-item", paths=[vault.path("Notes/Weir.md")])),
+    ("maintain_memory", lambda vault: read_of("status", run_id=plan_of(vault)["run_id"])),
+    ("maintain_memory", lambda vault: read_of("preview", run_id=plan_of(vault)["run_id"])),
+], ids=["an audit", "a note to prepare", "what an item rests on", "an audit of the maintenance", "a page for a plan", "a run", "a plan"])
+def test_a_page_withheld_while_the_real_engine_reads_never_leaves(side, monkeypatch, command, call, rule):  # noqa: F811
+    """Catches a reply that was read before the owner closed a folder or wrote a policy, and that leaves after it."""
+    def scenario(flow: Flow) -> None:
+        rules = kbdir.managed_root(side.root) / access.ACCESS_FILENAME if rule == "access" else (
+            policy.governance_root(side.root) / "rules" / "notes.yaml")
+        asked = call(side)
+        flow.both(asked)
+
+        def closes() -> None:
+            rules.parent.mkdir(parents=True, exist_ok=True)
+            rules.write_text('excluded: ["Notes", "Sources"]\n', encoding="utf-8")
+
+        flow.meanwhile = closes
+        way, reply = flow.door(asked)
         assert (way, reply) == ("governance_moved", "") or way == "withheld", way
         flow.meanwhile = lambda: None
-        assert flow.door(call)[0] != "served", "nor by the next call"
+        assert flow.door(asked)[0] != "served", "nor by the next call"
         rules.unlink()
 
-    flowing(side, monkeypatch, scenario)
+    flowing(side, monkeypatch, scenario, command)

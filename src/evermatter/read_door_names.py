@@ -274,6 +274,58 @@ _PROPOSED = {
     # The relations to choose from are the registry's, and the two other calls name the item alone.
     "route": {"tool": _PLAIN, "args": _arguments, "choose": _WHOLE},
     "context_route": _WHOLE, "dispose": _WHOLE}
+#: One version of a page in its history.
+_VERSION = {"path": _FILE, **_plain("title status date"), "claims": _plain("title type lede sections outline"),
+            "transition": _plain("reason date")}
+
+
+def _history_of(version: dict[str, Any]) -> list[dict[str, Any]]:
+    """How a page changed, with this form for each of its versions."""
+    return [{"chain_id": _FILE, "topic_anchor": _FILE, "span": _plain("from to n_versions"), "versions": [version]}]
+
+
+#: A page beside an item of the background worker, with the start of its text. One that is gone is only named.
+_SIDE = {"path": _FILE, **_plain("ref title content_hash excerpt truncated missing")}
+#: What a finding rests on (``review_context.assemble``). A reference is an id, or the path of the page beside it.
+_FOUND = {
+    "item": _ITEM,
+    "target": {
+        "path": _FILE, **_plain("ref title type status body body_truncated body_chars content_hash mtime readings_note"),
+        # The few fields of the page's header that the reply shows. What they name is the word of this page, and each page
+        # that the vault has for it stands in ``provenance`` or ``evolution``.
+        "frontmatter": _plain("type status created updated tags project projects sources evidence evidences evidence_paths"
+                              " evidence_file supersedes superseded_by exomem_id evermatter_id")},
+    "related": {"items": [{"path": _FILE, **_plain("ref title type status excerpt")}], **_EXTENT, **_plain("available shown")},
+    # What the header names, by the path that it stands for. One that the vault has not is named by its path too.
+    "provenance": {**_plain("available"), **dict.fromkeys(("sources", "evidence"), [{"path": _FILE, **_plain("ref exists")}])},
+    "graph": {
+        # A cut says a number and no page.
+        **_plain("available reason shown_nodes shown_edges truncated_nodes truncated_edges truncation"),
+        "nodes": [{"node_key": _PLACE, "path": _FILE, **_plain("kind anchor title line_start line_end ref")}],
+        # The words of a relation are those of the page at ``source_path``.
+        "edges": [{"src_key": _PLACE, "dst_key": _PLACE, "source_path": _FILE, **_plain(
+            "edge_key relation_type relation_label raw_relation origin source_anchor source_ref")}]},
+    # The lines of the log about the page of the item.
+    "history": {"items": [_plain("date op summary")], **_plain("available shown total truncated")},
+    "evolution": {
+        "target_path": _FILE, "timelines": _history_of({**_VERSION, **_plain("ref")}),
+        # A cut of a timeline names it by its ``chain_id``.
+        **_plain("available reason query truncation")},
+    "availability": _plain("target related provenance graph history evolution"),
+    # The cuts of all the parts.
+    "truncation": _PLAIN,
+}
+#: The two sides of what the background worker proposes (``upkeep.context``).
+_PROPOSAL = {
+    **_plain("mode mutated ref fingerprint expected_fingerprint permission"), "item": _PROPOSED, "subject": _SIDE,
+    "evidence": [{**_SIDE, **_plain("role")}], "route": _PROPOSED["route"]}
+
+
+def _opened(reply: Any) -> dict[str, Any]:
+    """What an item rests on. Only the reply about a proposal says its mode."""
+    return _PROPOSAL if isinstance(reply, Mapping) and reply.get("mode") == _UPKEEP else _FOUND
+
+
 #: The commands whose replies differ by their operation, with the operation of a call that names none.
 _OPERATIONS = {  # nosemgrep: ep-word-dict -- the tools' own names and defaults
     "connect_memory": "suggest-links", "manage_memory_file": "list", "schema_memory": None}
@@ -348,14 +400,11 @@ FORMS: dict[str, Any] = {  # nosemgrep: ep-word-set, ep-word-dict -- the replies
         "findings": [{"path": _FILE, "tags": _WHOLE, **_plain("line_number row_text")}],
         # A history.
         "target_path": _FILE,
-        "timelines": [{
-            "chain_id": _FILE, "topic_anchor": _FILE, "span": _plain("from to n_versions"),
-            "versions": [{
-                "path": _FILE, **_plain("title status date"), "claims": _plain("title type lede sections outline"),
-                "transition": _plain("reason date")}]}],
+        "timelines": _history_of(_VERSION),
         # A cut of a timeline names it by its ``chain_id``.
         **_plain("query truncation"),
     },
+    "review_item_context": _opened,
     "compile_source": {
         **_plain("suggested_note_type suggested_title outline_scope candidate_status outline_markdown warnings"),
         "suggested_sources": [_LINKED],
@@ -435,10 +484,112 @@ FORMS: dict[str, Any] = {  # nosemgrep: ep-word-set, ep-word-dict -- the replies
 }
 
 
+def _cited(value: Any) -> Any:
+    """What an argument of a step names in a field that can cite pages. A path is a file. A link, a title and a reference are
+    words of the plan, as they are in a page."""
+    if isinstance(value, list):
+        return [_cited]
+    return _FILE if isinstance(value, str) and value.lower().endswith(".md") else _PLAIN
+
+
+def _fields(values: Any) -> dict[str, Any]:
+    """The fields that a move writes into the header of its page, by the names that the owner gave them."""
+    return dict.fromkeys(values, _cited) if isinstance(values, Mapping) else {}
+
+
+def _folders(values: Any) -> dict[str, Any]:
+    """The folder of each project that a move registers. A folder is of no single page."""
+    return dict.fromkeys(values, _PLAIN) if isinstance(values, Mapping) else {}
+
+
+def _renamed(part: Any) -> Any:
+    """An old path, a new one, and what else in the old folder begins with the old name. The last names files beside the page
+    and has no record, so a reply with one is the worker's."""
+    return None if isinstance(part, list) else _FILE
+
+
+#: A page that a step finds or leaves, or that is not there.
+_BOUND = {"path": _FILE, **_plain("content_hash absent exists")}
+#: The arguments of a step (``curation._ARG_FIELDS``), of the kinds that the engine reads. The text for a page is of the page
+#: that the step names.
+_STEP = {
+    **dict.fromkeys(("path", "old_path", "new_path"), _FILE), "referrers": [_FILE],
+    **_plain("title name summary slug content why reason tags status project projects project_category domain note_type"
+             " severity pattern_type started duration hypothesis n concluded medium recorded published host editor bridge_scope"
+             " bridge_review relation_disposition relation_review_reason vocabulary_decision identity_decision allow_curated"
+             " promotion_reason entity_type registry_scope facets affiliation aliases decided decision_status language license"
+             " relationship repo why_in_kb ref expected_hash expected_fingerprint"),
+    **dict.fromkeys(("sources", "bridge_of", "connections", "used_in"), _cited),
+    "operation": {
+        **_plain("kind field validate_only transition_token relation_disposition relation_review_hash relation_review_reason"
+                 " expected_hash new_body tags old_string new_string replace_all heading section_position create_missing"
+                 " allow_curated row_key take overwrite revision"),
+        "value": _cited, "edits": [_plain("old_string new_string replace_all")]},
+    "fields": _fields, "project_folders": _folders,
+}
+#: What a step was prepared to do. Its texts are of the page at its ``path``.
+_PREPARED = {
+    "destination": _FILE, "candidate": _related, "rename_after": [_BOUND], "moves": [[_FILE]], "renames": [[_renamed]],
+    "pages": [{"path": _FILE, **_plain("before_hash after_hash append_only restore")}],
+    "referrers": [{"path": _FILE, **_plain("outcome code")}],
+    **_plain("draft_id draft_hash draft_token relation_disposition relation_review_reason relation_review_hash transition_token"
+             " pointer restore store_rows preview_digest mentions_unchecked"),
+}
+
+
+def _sampled(row: Any) -> dict[str, Any]:
+    """A group in the summary of a plan that Evermatter derived: how many rows it has, and the first of them."""
+    return {**_plain("count truncated"), "shown": [row]}
+
+
+#: What a read of a curation gives (``curation.work_item``, ``status`` and ``preview``), by its action.
+#:
+#: A plan names pages that it will make. The engine sends a record for each path of a page that the reply shows, and one whose
+#: page is not there says revision 0 (``curation::plan::shown``). So a page to come is one with such a record, whose place the
+#: rules of its folder decide, and a page that is only named has none, for which the reply never leaves.
+_CURATED = {
+    "work-item": {
+        **_plain("action mutated"),
+        "pages": [{"path": _FILE, **_plain("content content_hash chars truncated")}],
+        "truncation": {"pages": [_FILE], **_plain("disclosed")},
+        # The registries by their names, each with a hash, and what each kind of step takes. The worker sent both.
+        "registry_ids": _WHOLE, "step_schemas": _WHOLE},
+    "status": {
+        **_plain("action mutated run_id plan_id plan_fingerprint phase committed_steps failed_step retryable next_action recovery"
+                 " active_step error_code"),
+        "receipts": [{
+            **_plain("version attempt ordinal step_id operation_id outcome result_digest error_code retryable"),
+            "effect": {**dict.fromkeys(("path", "old_path", "new_path"), _FILE), **_plain("kind ref")}}]},
+    "preview": {
+        **_plain("action mutated run_id plan_id plan_fingerprint title binding_health warnings compensation_classes blocker_count"),
+        "actions": [{**_plain("step_id kind"), "args": _STEP}],
+        "binding_manifest": [{
+            # The old text of the page is at ``preimage``.
+            "path": _FILE, **_plain("ordinal step_id kind before_hash expected_absent preimage"), "prepared": _PREPARED,
+            "postcondition": _BOUND, "effect_before": [_BOUND], "effect_after": [_BOUND], "chained": _ByFile(_PLAIN)}],
+        "blockers": [{"path": _FILE, **_plain("code reason registry")}],
+        "ownership_question": {**_plain("kind question"), "steps": [_plain("step_id project")]},
+        # What the owner approved of a plan that Evermatter derived.
+        "summary": {
+            **_plain("steps referrers_rewritten warnings"),
+            # How many steps there are of each kind.
+            "by_kind": _WHOLE, "moves": _sampled({"from": _FILE, "to": _FILE}),
+            **dict.fromkeys(("corrected_in_place", "sources_gaining_key", "unchanged", "deferred_to_next_batch"), _sampled(_FILE)),
+            "sources_losing_key": _sampled({"path": _FILE, **_plain("key")}),
+            "sources_keeping_old_key": _sampled({"path": _FILE, **_plain("keeps other_citers")}),
+            "refused": _sampled({"page": _FILE, **_plain("code reason")}),
+            "sources_unchecked": _sampled({"page": _FILE, **_plain("reason")}),
+            "registers_project": _plain("key note")}},
+}
+
+
 def _form(command: str, arguments: Mapping[str, Any]) -> Any:
     """What the fields of the reply to this call name, or None for a reply that nobody declared yet."""
     if command == "review_memory" and arguments.get("mode") in _MODES:
         return FORMS[_MODES[arguments["mode"]]]
+    if command == "maintain_memory":
+        # An audit is what the command does where nobody names a mode, and no other of its modes than these two is asked.
+        return _CURATED.get(arguments.get("curation_action")) if arguments.get("mode") == "curation" else FORMS["audit"]
     return FORMS.get(arguments.get("operation", _OPERATIONS[command]) if command in _OPERATIONS else command)
 
 

@@ -58,9 +58,11 @@ _OPERATIONS: dict[str, tuple[str, dict[str, Any]]] = {  # nosemgrep: ep-word-set
     "connect_memory": ("connect", {"operation": "resolve-entity", "name": "evermatter-door-warm-up"}),
     "inspect_source_url": ("address", {"url": "https://evermatter.invalid/door-warm-up"}),
     "review_memory": ("review", {"mode": "evolution", "path": "evermatter-door-warm-up"}),
+    "review_item_context": ("review", {"ref": f"evermatter://review/{'0' * 24}"}),
     "compile_source": ("suggest", {"sources": ["evermatter-door-warm-up"]}),
     "manage_memory_file": ("lists", {"operation": "list", "path": "evermatter-door-warm-up"}),
     "schema_memory": ("registry_reads", {"operation": "history", "subject": "relations"}),
+    "maintain_memory": ("curation", {"mode": "curation", "curation_action": "status", "run_id": "cur-20000101-000000000000"}),
     "viewer_map": ("map", {"max_nodes": 1}),
 }
 #: A name that no page has. The engine has to list the vault's folders before it can say so.
