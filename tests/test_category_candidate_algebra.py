@@ -26,18 +26,18 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
-from evermatter import find as find_module
 from evermatter import (
     commands,
     embedding_index,
     freshness,
     lexstore,
     semantic_index,
-    semantic_index,
     structured_filters,
 )
+from evermatter import find as find_module
 
 needs_fts5 = pytest.mark.skipif(
     not lexstore.fts5_available(), reason="this SQLite build lacks FTS5"
@@ -837,42 +837,182 @@ def test_vector_unit_exact_candidates_are_post_filtered_before_limit(
     ]
 
 
+def _save_constraints(root: Path, monkeypatch: pytest.MonkeyPatch, pages: dict[str, dict[str, tuple[str, float | None]]]) -> None:
+    """Save pages of `[constraint]` statements, each with its text and the cosine of its vector to any query, if it has one."""
+    from evermatter import embeddings
+
+    index = embeddings.get_embedding_index(root)
+    paths = []
+    for page, statements in pages.items():
+        lines = [f"- [constraint] {text} ^{anchor}" for anchor, (text, _cosine) in statements.items()]
+        paths.append(_write_page(root, f"Knowledge Base/Notes/{page}.md", "\n".join(lines)))
+        cosines = [cosine for _text, cosine in statements.values() if cosine is not None]
+        if cosines:
+            vectors = np.zeros((len(cosines), embedding_index.VECTOR_DIM), dtype=np.float32)
+            vectors[:, 0] = cosines
+            vectors[:, 1] = np.sqrt(1.0 - vectors[:, 0] ** 2)
+            index.upsert_semantic_units(semantic_index.build_parent_index_state(root, paths[-1]), vectors, 1.0)
+    _seed_live_freshness(root, paths)
+    lexstore.ensure_fresh(root)
+    find_module.clear_cache()
+    query_vector = np.zeros((1, embedding_index.VECTOR_DIM), dtype=np.float32)
+    query_vector[0, 0] = 1.0
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setattr(embeddings, "embed_texts", lambda _texts, *, is_query: query_vector)
+
+
+def _constraints(root: Path, query: str, mode: str, limit: int) -> tuple[list[str], list[str], list[str]]:
+    """The anchors that a search of the category finds, its failed lanes and its partial-coverage markers."""
+    failed: list[str] = []
+    partial: list[str] = []
+    hits = find_module.find(
+        root, query=query, scope="kb-only", mode=mode, graph=False, rerank=False, result_level="unit",
+        categories=["constraint"], limit=limit, failed_out=failed, partial_coverage_out=partial,
+    )
+    return [hit.source_anchor for hit in hits], failed, partial
+
+
 @needs_fts5
 @pytest.mark.parametrize("mode", ["hybrid", "vector"])
 def test_a_statement_without_a_vector_leaves_its_category_the_search_by_meaning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
     """Only this fails when one statement that has no vector yet turns the search by meaning off for its whole category."""
-    pages = [
-        _write_page(tmp_path, f"Knowledge Base/Notes/{name}.md", f"- [constraint] {text} ^{name}")
-        for name, text in (("far", "blue kettles"), ("near", "a boat needs a dry dock"), ("fresh", "the harbour closes at nine"))
-    ]
-    _seed_live_freshness(tmp_path, pages)
-    lexstore.ensure_fresh(tmp_path)
-    cosines = {"far": 0.2, "near": 0.9}
-    states = {page.stem: semantic_index.build_parent_index_state(tmp_path, page) for page in pages}
-    ranked = [
-        embedding_index.SemanticUnitVectorHit(
-            unit_ref=states[name].document.units[0].unit_ref,
-            parent_path=f"Knowledge Base/Notes/{name}.md",
-            parent_generation=states[name].parent_generation,
-            parent_source_hash=states[name].parent_source_hash,
-            parser_version=states[name].parser_version,
-            cosine=cosine,
-        )
-        for name, cosine in sorted(cosines.items(), key=lambda item: -item[1])
-    ]
-    monkeypatch.setattr(find_module, "_vector_unit_candidates", lambda *_a, **_k: (ranked, {"status": "participated"}, "kb"))
-    failed: list[str] = []
+    _save_constraints(tmp_path, monkeypatch, {
+        "far": {"far": ("blue kettles", 0.2)},
+        "near": {"near": ("a boat needs a dry dock", 0.9)},
+        "fresh": {"fresh": ("the harbour closes at nine", None)},
+    })
 
-    hits = find_module.find(
-        tmp_path, query="harbour", scope="kb-only", mode=mode, graph=False, rerank=False, result_level="unit",
-        filters={"unit.category": {"$eq": "constraint"}}, limit=5, failed_out=failed,
+    found, failed, partial = _constraints(tmp_path, "harbour", mode, 5)
+
+    assert found == ["fresh", "near", "far"]
+    assert (failed, partial) == ([], [find_module.STATEMENTS_WITHOUT_VECTOR])
+
+
+@needs_fts5
+@pytest.mark.parametrize(
+    ("mode", "query", "others", "limit"),
+    [
+        ("hybrid", "when does the harbour gate close", 16, 15),
+        # Each statement holds this word, so there is nothing better to rank by.
+        ("hybrid", "the", 16, 15),
+        ("vector", "harbour gate", 30, 5),
+        ("vector", "harbour gate", 30, 10),
+        ("vector", "harbour gate", 30, 20),
+    ],
+)
+def test_a_statement_without_a_vector_keeps_the_place_that_its_words_give_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, query: str, others: int, limit: int
+) -> None:
+    """Only this fails when the statements that have both scores push out the one that answers and has no vector yet."""
+    pages = {
+        f"crane-{number:02d}": {
+            f"crane-{number:02d}": (f"the crane number {number} is checked in week {number}", 0.6 - number / 100)
+        }
+        for number in range(others)
+    }
+    _save_constraints(tmp_path, monkeypatch, {**pages, "fresh": {"fresh": ("the harbour gate closes at nine", None)}})
+
+    found, failed, _partial = _constraints(tmp_path, query, mode, limit)
+
+    assert found[:2] == ["fresh", "crane-00"]
+    assert (len(found), failed) == (limit, [])
+
+
+@needs_fts5
+@pytest.mark.parametrize("mode", ["hybrid", "vector"])
+def test_an_everyday_word_puts_no_statement_without_a_vector_before_the_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """Only this fails when a statement without a vector that shares just "the" with the question takes the first place."""
+    pages = {
+        f"crane-{number:02d}": {f"crane-{number:02d}": (f"the crane number {number} is checked in week {number}", 0.1)}
+        for number in range(8)
+    }
+    _save_constraints(tmp_path, monkeypatch, {
+        **pages,
+        "answer": {"answer": ("the harbour shuts at nine in the evening", 0.9)},
+        "fresh": {"fresh": ("the kettle", None)},
+    })
+
+    found, failed, _partial = _constraints(tmp_path, "until when can boats enter the port", mode, 5)
+
+    assert found[0] == "answer" and failed == []
+
+
+@needs_fts5
+@pytest.mark.parametrize("mode", ["hybrid", "vector"])
+def test_a_statement_added_to_a_page_leaves_the_vectors_of_its_unchanged_statements(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """Only this fails when a page that changed after its vectors were made turns the search by meaning off."""
+    before = {"near": ("a boat needs a dry dock", 0.9), "edited": ("blue kettles", 0.8), "far": ("a red lamp", 0.2)}
+    _save_constraints(tmp_path, monkeypatch, {"harbour": before})
+    # The page is saved again, with one statement more and one with new words; its vectors are still the older ones.
+    after = {**before, "edited": ("green kettles", None), "fresh": ("the gate closes at nine", None)}
+    _save_constraints(tmp_path, monkeypatch, {"harbour": {name: (text, None) for name, (text, _cosine) in after.items()}})
+
+    found, failed, partial = _constraints(tmp_path, "vessel repairs", mode, 5)
+
+    assert found == ["near", "far"]
+    assert (failed, partial) == ([], [find_module.STATEMENTS_WITHOUT_VECTOR])
+
+
+@needs_fts5
+@pytest.mark.parametrize("result_level", ["unit", "mixed"])
+def test_every_door_says_when_a_statement_could_be_matched_by_its_words_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result_level: str
+) -> None:
+    """Only this fails when a reply built on incomplete vectors reads as a complete one, also when it comes from the cache."""
+    pages = {"near": {"near": ("a boat needs a dry dock", 0.9)}, "fresh": {"fresh": ("the harbour closes at nine", None)}}
+    _save_constraints(tmp_path, monkeypatch, pages)
+    request = {
+        "query": "vessel repairs", "scope": "kb-only", "graph": False, "rerank": False,
+        "result_level": result_level, "filters": {"unit.category": {"$eq": "constraint"}},
+    }
+
+    for _call in ("computed", "cached"):
+        assert commands.op_find(tmp_path, **request)["partial_coverage"] == [find_module.STATEMENTS_WITHOUT_VECTOR]
+        reply = commands.op_ask_memory(tmp_path, **request)
+        assert reply["notice"] == commands._SEARCH_NOTICE_WORDS_ONLY and "partial_coverage" not in reply
+
+    _save_constraints(tmp_path, monkeypatch, {**pages, "fresh": {"fresh": ("the harbour closes at nine", 0.1)}})
+    assert "notice" not in commands.op_ask_memory(tmp_path, **request)
+
+
+@needs_fts5
+@pytest.mark.parametrize("mode", ["hybrid", "vector"])
+def test_an_explained_search_shows_the_rank_that_stands_in_for_a_missing_vector(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """Only this fails when the evidence of a statement without a vector claims one, or does not add up to its place."""
+    _save_constraints(tmp_path, monkeypatch, {
+        "near": {"near": ("a boat needs a dry dock", 0.9)},
+        "far": {"far": ("blue kettles", 0.2)},
+        "fresh": {"fresh": ("the harbour closes at nine", None)},
+    })
+
+    reply = commands.op_ask_memory(
+        tmp_path, query="harbour", mode=mode, scope="kb-only", graph=False, rerank=False, result_level="unit",
+        categories=["constraint"], explain=True,
     )
 
-    found = [Path(hit.parent_path).stem for hit in hits]
-    assert sorted(found) == ["far", "fresh", "near"] and found.index("near") < found.index("far")
-    assert failed == []
+    lanes = reply["retrieval_profile"]["lanes"]
+    assert (lanes["bm25"]["status"], lanes["vector"]["coverage"]) == ("participated", "incomplete")
+    first = reply["hits"][0]["ranking_explanation"]
+    assert set(first["lanes"]) == {"bm25"} and first["lanes"]["bm25"]["rank"] == 1
+    keys = [hit["ranking_explanation"]["final_sort_tuple"] for hit in reply["hits"]]
+    if mode == "vector":
+        assert keys == [[1, 1], [1, 4], [2, 4]]
+    else:
+        fusion = first["fusion"]
+        assert fusion["vector_stand_in_rank"] == 1
+        assert fusion["rrf_sum"] == pytest.approx(
+            first["lanes"]["bm25"]["rrf_contribution"] + fusion["vector_stand_in_contribution"], abs=2e-6
+        )
+        assert keys == sorted(keys, key=lambda key: -key[0])
 
 
 @needs_fts5

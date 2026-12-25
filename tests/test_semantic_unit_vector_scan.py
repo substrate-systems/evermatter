@@ -198,7 +198,8 @@ def test_unit_vector_search_returns_what_the_full_scan_returned(
                     validate=validate,
                 )
                 case = (allowed_refs is not None, allowed_parents is not None, k, validate)
-                assert actual == expected, case
+                # The stored rows that the full scan reads hold no fingerprint.
+                assert [hit._replace(fingerprint=None) for hit in actual] == expected, case
                 compared += bool(expected)
     # Guard against a fixture where every case is trivially empty.
     assert compared >= 24

@@ -277,5 +277,5 @@ def test_in_process_unit_rung_matches_the_catalogue_for_cjk_and_folded_queries(
             key for hit in hits for key, text in contents.items() if text in hit.content
         }
         assert indexed == expected, query
-        assert find_module._unit_text_match_refs(records, query) == expected, query
+        assert set(find_module._query_words_held(records, query)) == expected, query
         assert set(find_module._python_unit_scores(records, query)) == expected, query
