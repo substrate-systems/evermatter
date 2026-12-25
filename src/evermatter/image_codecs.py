@@ -12,6 +12,33 @@ from typing import BinaryIO
 # TIFF tags the DNG and EXIF specifications fix.
 _DNG_VERSION = 50706
 _DATE_TIME = 0x0132
+# The formats that libheif decodes, by file extension.
+_HEIF_EXTS = frozenset({".heic", ".heif"})
+#: The oldest libheif that a Cloud cell decodes with. A cell reads each saved photo unasked, so it takes
+#: only a release with the maker's current security fixes. When this fires wrongly, a cell keeps
+#: iPhone photos unread and unshown; the files stay downloadable, and a newer decoder ends the wait.
+_CLOUD_MIN_LIBHEIF = (1, 23, 7)
+
+
+def withheld_decoder(suffix: str) -> str | None:
+    """Why this server does not decode files with this suffix, or None when it does."""
+    if suffix.lower() not in _HEIF_EXTS:
+        return None
+    from . import cloud_cell
+
+    if not (cloud_cell.cloud_mode_enabled() or cloud_cell.hosted_mode_enabled()):
+        return None
+    try:
+        import pi_heif
+    except ImportError:
+        return None  # `open_image` names the missing codec
+    try:
+        version = tuple(int(part) for part in pi_heif.libheif_version().split("."))
+    except ValueError:
+        version = ()
+    if version >= _CLOUD_MIN_LIBHEIF:
+        return None
+    return "this version of Evermatter Cloud does not open HEIC photos"
 
 
 def open_image(path: Path | BinaryIO, *, suffix: str | None = None, max_pixels: int | None = None):
@@ -28,13 +55,15 @@ def open_image(path: Path | BinaryIO, *, suffix: str | None = None, max_pixels: 
     from .media_types import RAW_EXTS
 
     extension = (suffix if suffix is not None else Path(path).suffix).lower()
+    if (withheld := withheld_decoder(extension)) is not None:
+        raise ImportError(withheld)
     # LibRaw chooses its parser from the bytes, and also decodes headerless sensor dumps by their
     # length, so only a DNG, which a TIFF directory declares, may reach it. A phone or photo export
     # often saves its JPEG rendering under a raw extension: those bytes take the decoders below.
     if extension in RAW_EXTS and _is_dng(path):
         return _open_raw(path, max_pixels)
     # Pillow reads the registry's other formats without an extra codec.
-    if extension in (".heic", ".heif"):
+    if extension in _HEIF_EXTS:
         try:
             from pi_heif import register_heif_opener
         except ImportError as error:
