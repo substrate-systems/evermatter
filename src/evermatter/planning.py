@@ -365,6 +365,69 @@ def _missing_parent_rule(
     return rule, f"with lifecycle archived and a finished status ({finished}) it needs none"
 
 
+def _parent_refusal_rule(
+    planning_values: PlanningValues, values: Mapping[str, Any], parents: Sequence[str],
+    stored: Mapping[str, Any] | None,
+) -> str:
+    """What the refusal of a committed item without a parent says beside its base, in whole reasons.
+
+    The inbox comes first, because there the item stays the promise that the person made.
+    """
+    rule, *way = _missing_parent_rule(planning_values, values, parents)
+    room = collections.REFUSAL_MESSAGE_MAX_BYTES - len(f"{_RELATION_REFUSAL}; ".encode())
+    for reason in (
+        *_inbox_reason(planning_values, values, stored), *_commitment_cause(planning_values, values, stored), *way,
+    ):
+        if len(f"{rule}; {reason}".encode()) <= room:
+            rule = f"{rule}; {reason}"
+    return rule
+
+
+def inbox_way(
+    planning_values: PlanningValues, values: Mapping[str, Any], stored: Mapping[str, Any] | None = None,
+) -> tuple[str, tuple[str, ...]] | None:
+    """The horizon and up to two open statuses with which an item of these values stands without a parent, or None."""
+    horizon = next((name for name in planning_values.values("horizon") if _in_inbox({"horizon": name})), None)
+    if horizon is None:
+        return None
+    statuses = tuple(
+        name for name in planning_values.values("status") if planning_values.planning_class(name) == "open"
+        and not _status_needs(planning_values, {**values, "horizon": horizon, "status": name}, {}, stored)
+    )
+    return (horizon, statuses[:2]) if statuses else None
+
+
+def _inbox_reason(
+    planning_values: PlanningValues, values: Mapping[str, Any], stored: Mapping[str, Any] | None,
+) -> tuple[str, ...]:
+    """The way into the inbox for an open item. One that is finished does not open again for want of a parent."""
+    try:
+        if planning_values.planning_class(values.get("status")) != "open":
+            return ()
+        way = inbox_way(planning_values, values, stored)
+    except (Unavailable, CollectionError):
+        return ()
+    return (f"with horizon {way[0]} and status {' or '.join(way[1])} it needs none",) if way else ()
+
+
+def _commitment_cause(
+    planning_values: PlanningValues, values: Mapping[str, Any], stored: Mapping[str, Any] | None,
+) -> tuple[str, ...]:
+    """That an edit made the item committed, when its other fields stand with the commitment that is stored.
+
+    An add gets no such reason: another commitment would store a promise as something that nobody agreed.
+    """
+    if stored is None:
+        return ()
+    before = {**values, COMMITMENT_FIELD: stored.get(COMMITMENT_FIELD)}
+    try:
+        lands = not _committed(before) and not _status_needs(planning_values, before, {}, stored)
+    except (Unavailable, CollectionError):
+        return ()
+    cause = f"{COMMITMENT_FIELD} {values.get(COMMITMENT_FIELD)} needs a parent here"
+    return (f"{cause}; without that field the change saves",) if lands else ()
+
+
 def _governed(
     planning_values: PlanningValues,
     values: Mapping[str, Any],
@@ -531,7 +594,7 @@ def new_item_parent_refusal(
     except Unavailable:
         return None
     parents = () if definition is None else tuple(definition.attributes.get("parents") or ())
-    return _rule_refusal(True, "; ".join(_missing_parent_rule(planning_values, values, parents))) if parents else None
+    return _rule_refusal(True, _parent_refusal_rule(planning_values, values, parents, None)) if parents else None
 
 
 def _governed_refusal(
@@ -2459,8 +2522,8 @@ def validate_hierarchy(
                 _rule_error(own, _item_parent_rule(write, key, values, allowed, own))
         elif parent is None:
             if required_parent:
-                _rule_error(
-                    own, "; ".join(_missing_parent_rule(_kind_values(write, key, values), values, allowed)) if own else "")
+                _rule_error(own, _parent_refusal_rule(
+                    _kind_values(write, key, values), values, allowed, write.stored) if own else "")
         else:
             target = plans.get(parent)
             if (
