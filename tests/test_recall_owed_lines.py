@@ -567,10 +567,19 @@ def test_the_rows_for_the_day_outlive_the_leads_and_the_owed_lines() -> None:
         assert block["cut"] == {"rows": 7 if day else 10}, size
         assert plans not in reply["limits"], size
         if day:
-            assert any("Kitchen plan" in limit and "today" in limit for limit in reply["limits"]), size
+            assert "The agenda shows only items of Kitchen plan for today or overdue, and counts for the rest." in reply["limits"], size
             assert block["plans"] == ["Kitchen plan"]
         seen.add((day, bool(lines)))
     assert {(True, True), (False, False)} <= seen, seen
+
+
+@pytest.mark.parametrize("names", ("Kitchen plan", "Kitchen plan and Garden plan", "Kitchen plan, Garden plan and Lamp plan"))
+def test_the_sentence_on_the_rows_for_the_day_reads_right_with_one_plan_and_with_several(names: str) -> None:
+    packet = _packet(agenda=_agenda(today=2, overdue=1, next_days=5), limits=None)
+    packet["limits"] = [recall_summary._LIMIT_PLANNING_AGENDA.replace("<names>", names)]
+    said = {limit for _, reply in _cuts(packet) if "today" in reply["agenda"] and "next_days" not in reply["agenda"]
+            for limit in reply["limits"] if "agenda" in limit}
+    assert said == {f"The agenda shows only items of {names} for today or overdue, and counts for the rest."}
 
 
 def test_a_skill_of_the_turn_costs_the_agenda_no_row() -> None:

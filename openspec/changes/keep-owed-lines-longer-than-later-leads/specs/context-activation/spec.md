@@ -212,7 +212,7 @@ In a cut reply that lacks owed lines, or that owes a stance whose own bound left
 
 ### Requirement: The count costs no first lead and no rule
 
-The sentence on missing standing lines SHALL take its short form before the second lead goes, and in any case once the agenda gave up its rows for the day. It SHALL leave before a rule in force goes, and SHALL be absent in the shortest status. Where it is absent, `omitted` alone SHALL name a block that was cut.
+The sentence on missing standing lines SHALL take its short form before the second lead goes, and in any case once the agenda gave up its rows for the day. The whole form SHALL NOT come back into freed room. It SHALL leave before a rule in force goes, and SHALL be absent in the shortest status. Where it is absent, `omitted` alone SHALL name a block that was cut.
 
 #### Scenario: The shortest status
 
@@ -242,7 +242,7 @@ The fit SHALL take the steps in their order and SHALL stop at the first one afte
 
 ### Requirement: What the turn reached outlives what rides on every call
 
-A reply that is too long SHALL give up its parts in the order of the scenario "The complete order", each only when the reply is still too long without all parts before it. A list SHALL shorten from its end, never inside an item, and rows by whole collections. A stance line and a profile entry SHALL go whole. Freed room SHALL go back in the reverse order, a block's items from the front, a lead's second reference never, so owed lines SHALL come back before a lead after the third.
+A reply that is too long SHALL give up its parts in the order of the scenario "The complete order", each only when the reply is still too long without all parts before it. A list SHALL shorten from its end, never inside an item, rows by whole collections, a stance line and a profile entry whole. Freed room SHALL go back in the reverse order, a block's items from the front, a lead's second reference never. Only the shortest status SHALL depart from that, as its scenario says.
 
 #### Scenario: The complete order
 
@@ -293,6 +293,12 @@ A reply that is too long SHALL give up its parts in the order of the scenario "T
 
 - **WHEN** the reply gives up a long profile entry and a stance line that was given up now fits
 - **THEN** the third lead comes back first where it fits, then the stance line, and only then a lead after the third
+
+#### Scenario: The shortest status gives its room to a find
+
+- **WHEN** the reply has the shortest status and freed room goes back
+- **THEN** a block of rows comes back first when the reply with it is no longer than the reply without it
+- **AND** when the reply would still hold nothing that the turn reached, all that the turn reached comes back before any owed line
 
 #### Scenario: Later leads yield to an owed line
 
@@ -347,7 +353,7 @@ A cut reply SHALL place the first lead before the owner's approaches for the tas
 
 ### Requirement: A fitted reply keeps its status
 
-A fitted reply SHALL keep `user_summary` with the vault's name, `limits`, `next_action`, `later_turns`, `store`, the abstention, the continuity token, the caller's unsettled saves, an order to discard held skills, and the agenda's rows for `today` and `overdue`, its counts and unchecked coverage. Only when a find, the first lead or a rule would otherwise get no room MAY it shorten: first those rows go, then `user_summary`, `limits` and `next_action` become a short sentence each.
+A fitted reply SHALL keep `user_summary` with the vault's name, `limits`, `next_action`, `later_turns`, `store`, the abstention, the continuity token, the caller's unsettled saves, an order to discard held skills, and the agenda's `today` and `overdue` rows, counts and unchecked coverage. It MAY shorten only to fit a find, the first lead or a rule: first those rows go, then `user_summary`, `limits` and `next_action` take a short form. For the second lead, only the sentence on missing lines MAY.
 
 #### Scenario: The words of the status are short
 

@@ -9,7 +9,7 @@ The default connector reply has a fixed size. When it is too long, the fit drops
 ## What Changes
 
 - **Owed lines outlive the later leads.** Lines of the stance and of the domain profiles are *owed* when the released packet holds them. In a reply that is too long they go after everything except the fields that no step cuts, the rules in force, the first two leads with the owner's approaches, and the choices and pages that the message names. The leads after the third go before them. The third lead goes before the touched profile and the first half of the stance.
-- **The order of giving up is one complete list**, with every block and level, and the freed room goes back in the reverse order.
+- **The order of giving up is one complete list**, with every block and level, and the freed room goes back in the reverse order. In the shortest status, a short block of rows and the finds of a reply that would hold none come back before the owed lines, so that no small size becomes a refusal or loses a rule.
 - **The day's agenda items stay.** The rows for today and the overdue ones outlive the owed lines and the second and third lead. The other agenda rows become counts before an owed line goes.
 - **The stance and the profiles share the room.** The lines beyond the first half of the stance's own bound go first, then the third lead, then the profile entries, then the first half. A caller that returns its token gets the rest of the stance on its next call.
 - **A lead in a cut reply holds one reference.** It has two today, for the same page. The first step of the order drops the path where the page's own reference opens the page for this caller.
@@ -37,11 +37,11 @@ None.
 
 ## Impact
 
-- `src/evermatter/recall_fit.py`: the order, new levels for the leads, their references, the agenda and the definitions, one level per profile entry and stance line, the short wording, and the search in the order of the steps. `recall_summary.py` keeps the stance's number, and gains the limit sentence in two forms.
-- `src/evermatter/command_surface.py`: two more inputs of the fit from the vault, half of the stance's bound and the leads whose own reference opens. The served-context row is still written from the packet with both references.
+- `src/evermatter/recall_fit.py`: the order, new levels for the leads, their references, the agenda and the definitions, one level per profile entry and stance line, the short wording, the sentence on missing lines in two forms, and the search in the order of the steps. `recall_summary.py` keeps the stance's number.
+- `src/evermatter/command_surface.py`: two more inputs of the fit from the vault, half of the stance's bound and the leads whose own reference opens. The served-context row is still written from the packet with both references. `governance/egress.py` answers that look-up in one batch, and `read_door_shadow.py` treats the two forms of a block as equal.
 - `src/evermatter/read_next_action.py`: the sentence on opening a lead, for leads that hold `ref` alone.
-- `src/evermatter/domain_profiles.py`: the short framing beside the long one.
-- `src/evermatter/_hooks/evermatter_retrieve_nudge.py`: the order of `_SHED_ORDER`, the comment that explains it, and the fields that leave the token.
+- `src/evermatter/domain_profiles.py`: the short framing beside the long one, and one function that words a line for the reply and the hook.
+- `src/evermatter/_hooks/evermatter_retrieve_nudge.py`: the order of `_SHED_ORDER`, the comment that explains it, and the fields that leave the token. `scripts/refresh-skill-contract.py` copies the wording of a line into it.
 - The continuity token's fields, the stored formats and the tool arguments do not change. The default reply's `stance.items` and the `lines` of a profile may hold page items with `lines`, a lead may lack `read_ref`, and the profiles block may lack its definitions, only in a cut reply.
 - No model runs on the server and no optional capability is added. The release waits for a proof with a model: of the recorded chats that broke a wish, the new version breaks at least two fewer than the old.
 - Cost: a caller that returns no continuity token gets the owed lines on every call, so each of its replies pays the stance's size per call, in room that later leads had before.

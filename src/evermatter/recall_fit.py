@@ -122,7 +122,7 @@ _LIMIT_RULES = "Rules in force may exist that this reply does not show: look wit
 _RULES_USE = "Rules in force on the pages this turn reached: apply only one that settles the question, and name its title and date."
 _RULES_UNCHECKED = " Say that a later change to a rule may not be shown."
 _LIMIT_AGENDA_COUNTS = "The agenda shows only counts for <names>."
-_LIMIT_AGENDA_DAY = "The agenda shows only what <names> hold for today or have overdue, and counts for the rest."
+_LIMIT_AGENDA_DAY = "The agenda shows only items of <names> for today or overdue, and counts for the rest."
 _SHORT_LEADS = "Memory found <n>."
 _SHORT_LIMIT = "More may still be in memory."
 #: The same after a recall that was incomplete, where the fit itself cut no rows.

@@ -80,7 +80,14 @@ So an owed line goes after everything except (a) the status, (b) the rules in fo
 
 The approaches keep their place between the first and the second lead, and they do not count as leads. "The first two leads" are therefore the first lead, the approaches and the second.
 
-**Putting back.** The freed room goes back in the reverse order. A block's items come back from the front, and a block stops at its first item that does not fit. So after the second lead come the first half of the stance, the owed profile entries, the third lead, the rest of the stance, the definitions, the agenda's other rows, the leads after the third, the positions, the rows, and so on up the list. A part can come back where the one before it is too long for the room: a reply without room for a whole profile entry may hold the third lead, or more of the stance. Only the second reference of a lead does not come back.
+**Putting back.** The freed room goes back in the reverse order. A block's items come back from the front, and a block stops at its first item that does not fit. So after the second lead come the first half of the stance, the owed profile entries, the third lead, the rest of the stance, the definitions, the agenda's other rows, the leads after the third, the positions, the rows, and so on up the list. A part can come back where the one before it is too long for the room: a reply without room for a whole profile entry may hold the third lead, or more of the stance. Two things do not come back: the second reference of a lead, and the whole form of the sentence on missing lines once it took its short form (decision 6). The room of that form goes to the lines that it is about.
+
+**In the shortest status two things come back earlier.** A reply takes that status to make room for a find, a lead or a rule. The plain reverse order gave this room to the owed lines first: in the comparison of proof 7 some small sizes then became a refusal, or lost a rule that the old version held. So in that status only:
+
+- A block of rows comes back first when the reply with it is no longer than the reply without it. A cut block of rows costs the sentence that sends the agent to `query_records`, and a short block can be shorter than that.
+- When the reply would still hold nothing that the turn reached, all that the turn reached comes back before any owed line.
+
+The two longer forms of the status keep the plain reverse order, which is the order that was measured.
 
 **The search** takes the first step after which the reply fits, and tries the steps in their order. Today it halves the range, which is right only while each step makes the reply shorter. The sentence of decision 6 can be longer than the line that it reports, so a reply can grow by one step. The list is short, so trying the steps in order costs little.
 
@@ -117,7 +124,7 @@ The status has three forms, as today:
 
 The fit takes the longest form with which the reply holds the most of three things: something that the turn reached, the first lead, a rule in force. No owed line joins that comparison, because step 21 already gives owed lines the room of the other rows. One thing leaves it: today one of the turn's own skills can also cost the agenda its rows. That would let a skill, which goes at step 15, take the day's items, so it no longer counts here.
 
-The sentence that says which of a plan's items the agenda shows gets a third wording for an agenda that holds only the day's rows.
+The sentence that says which of a plan's items the agenda shows gets a third wording for an agenda that holds only the day's rows: "The agenda shows only items of <names> for today or overdue, and counts for the rest."
 
 An owed line is not something that the turn reached. A reply that holds the stance and nothing of what the recall found stays the refusal `RECALL_NEEDS_ROOM`.
 
@@ -192,7 +199,7 @@ Once the agenda gave up its rows for the day, the sentence is short:
 
 In the shortest status there is no sentence. `omitted` names the block, and `stance.omitted` holds the number while a part of the block is there.
 
-The sentence counts lines, those of whole entries included, and a single line takes the singular. It names a subject by the entry's label, and stance lines as "every chat". When the reply already had the largest size, the remedy for the cut is `read_page` with the page of the first line that was given up. For the second cause it names no page, because the packet does not say which page the lines stand on.
+The sentence counts lines, those of whole entries included, and a single line takes the singular. It names a subject by the entry's label, and stance lines as "every chat". When the reply already had the largest size, the remedy for the cut is `read_page` with the page of the first line that was given up. The other lines can stand on other pages, so with more than one line it says "open <page> with read_page for the first of 4". For the second cause it names no page, because the packet does not say which page the lines stand on.
 
 **The sentence costs no first lead and no rule.** It takes its short form before the second lead goes (step 27). The shortest status is the form that a reply falls back to so that the first lead or a rule fits, and it is as long as today. In a packet with rules and no lead, the whole status wins as soon as one rule fits, and the sentence could then push out a second rule. So before a rule in force goes (step 30), the sentence takes its short form and then leaves. No size loses a first lead or a rule that it holds today.
 
@@ -239,6 +246,8 @@ Today the stance goes second, directly after the agenda. It moves to directly be
 
 From now on the hook takes the field of a standing block out of the token before it saves it, when the packet held lines of that block and the hook did not show all of them. That is the rule that the service applies to a cut reply. These fields are not signed, and the hook already holds the token as text, so it needs no request for this. When it cannot decode the token it keeps the previous one, as it does for a map that it could not show. The names of the fields stand in the hook a second time, because it runs alone; a test ties them to the service's.
 
+The hook's own record of a held stance follows the same rule: a stance that was shown in part removes the record that an earlier whole one left. To know which lines it showed, the hook words a line exactly as the service does. `scripts/refresh-skill-contract.py` copies that one function into the generated part of the hook, and the check of that part finds a copy that is out of date.
+
 Two blocks keep their present rule. A map at its floor counts as shown, as "The hook acknowledges a map only after it reached the agent" says. The skills list is exempt: it gives way first by design, it is the longest block, and sent again whole on a prompt it could fill the client's limit alone. The closing line of a cut context says that `recall_context` serves it all.
 
 ### 10. One reference per lead
@@ -265,11 +274,11 @@ A lead carries `ref`, the page's own reference, and `read_ref`, its path. For mo
 
 ## How it is proven
 
-The data are 29 recorded look-ups and the recorded chats of an invented person, on a store made for each case. "Old" is the version before this change on the same store. Each limit is set before the run, and no limit is changed after it. The one exception is named under "3 came first".
+The data are 29 recorded look-ups and the recorded chats of an invented person, with the lines of each case put into the packet. "Old" is the cut of the version before this change, on the same released packet. Each limit is set before the run, and no limit is changed after it. The one exception is named under "3 came first".
 
 | | What | Limit |
 |---|---|---|
-| 0 | The baseline, run again with the positions block readable | none; every comparison below uses this baseline |
+| 0 | The baseline: the packet of each recorded look-up, put together from a reply of the old version in which positions were readable, with the standing lines of the case, cut by the old version | none; every comparison below uses this baseline |
 | 1 | Arrival: the person's three wishes stand on the global profile | all three whole in every look-up without a token; asked again with the token, the block is `unchanged` and no lead is lost |
 | 2 | Leads, a small store with three stance lines | no reply under 4 leads, unless the packet itself holds fewer; mean loss of leads at most 25 % |
 | 3 | A full stance and a touched profile of three lines, first call without a token | the profile whole in at least 25 of 29; the first half of the stance whole in 29 of 29; everything that is missing counted in `limits` in 29 of 29; no reply under 2 leads, unless the packet itself holds fewer. The mean loss of leads is reported |
@@ -280,9 +289,11 @@ The data are 29 recorded look-ups and the recorded chats of an invented person, 
 | 8 | The packets of each read engine, any port of the fit, and the hooks, on the cases of 1 to 6 | the same limits; for the hooks, the order and the token of decision 9 |
 | 9 | With a model: the recorded chats whose text broke a wish, the three wishes on the global profile, old and new, three draws each, scored blind | new has at least two broken chats fewer than old, and in 3 of 3 draws of every chat of new the wishes are in the context of the chat that writes |
 
+**What the baseline is not.** No store with these standing lines was served by the old version, and what a recorded reply had already lost is put back at an assumed size. This change leaves the packet as it is, so both versions cut the same one, and the comparison shows what the cut does and nothing else. Only proof 9 shows that a running engine serves the lines of a stored page and that they arrive in a chat.
+
 **The sizes of 3.** The stance: lines of 110 characters each, as many as its shipped bound of 1,600 characters holds, counted as that bound counts them. The profile: one page, three lines of 110 characters each, with one category.
 
-**3 came first, and chose the order.** A script computed 3 and 4 on the recorded replies, with the order, wording and sentence, before anything was built. The first order kept both references of a lead, the definitions and the third lead longer than a touched profile. It missed the limit for the whole profile, because these three took its room, and one reference per lead alone did not close the gap. The order of decision 2 meets every limit for the lines. The floor of leads on a first call that owes a profile went from three to two with that decision, because the new order gives up the third lead there. On a call that owes no profile it stays three. An order that kept three leads there too also met the limits for the lines in the script, but with nothing to spare: the kept count of the definitions or a somewhat longer status already takes it below them. Which of the two orders to take was a rule fixed before they were measured. The build itself runs 3 and 4 again, and a missed limit stops it.
+**3 came first, and chose the order.** A script computed 3 and 4 on the recorded replies, with the order, wording and sentence, before anything was built. The first order kept both references of a lead, the definitions and the third lead longer than a touched profile. It missed the limit for the whole profile, because these three took its room, and one reference per lead alone did not close the gap. The order of decision 2 meets every limit for the lines. The floor of leads on a call that owes a profile went from three to two with that decision, because the new order gives up the third lead there. That is the first call, and also a later one that touches a new subject; the proofs measure the first. On a call that owes no profile it stays three. An order that kept three leads there too also met the limits for the lines in the script, but with nothing to spare: the kept count of the definitions or a status that is 300 characters longer already takes the first call below them. The order of decision 2 keeps the first call within its limits with those 300 characters. On the second call it has no such room either: the whole stance then does not arrive in every look-up, with either order. Which of the two orders to take was a rule fixed before they were measured. The build itself runs 3 and 4 again, and a missed limit stops it.
 
 **9 decides the release.** A chat is broken when any of its three draws breaks a wish. The result is reported for each chat, not as an average. A difference of one can be chance in so few chats, so it counts as not shown. If the gain is not shown, or old breaks fewer than two, the release goes back for a decision. A chat of old needs no further draw once it is broken; new always gets three. The cost is stated before the run. Without this proof there is no release: the other proofs show that a line arrives, not that it is followed, and no model has read the short wording yet.
 
@@ -291,8 +302,8 @@ The data are 29 recorded look-ups and the recorded chats of an invented person, 
 - **Fewer later leads for a caller that returns no token**, on every call. → The first two stay, the leads give up their path and the owed lines a reference each, and `limits` says how to ask for more. Proofs 2 to 4 hold the size of the loss.
 - **A long approach can take the room of the stance**, on the turn where a wish about writing matters most. → The reply counts the lines that are missing and says how to get them. Proof 6 shows how often.
 - **A long day takes the room of standing lines.** The rows for `today` and `overdue` are at most twelve with the others. → The order puts the first half of the stance next, and the count says what is missing.
-- **With a long agenda in the reply, a full stance and a touched profile can still lack a stance line on the second call.** The first call gave up the profile, so it is owed again beside the stance. → The reply counts the line.
-- **One more read of the vault for each cut reply**, to learn which references open. → It is one batch, and a reply that fits needs none.
+- **With a long agenda or a longer status in the reply, a full stance and a touched profile can still lack a stance line on the second call.** The first call gave up the profile, so it is owed again beside the stance. → The reply counts the line.
+- **One more read of the vault for each cut reply**, to learn which references open. In a vault of files, a process that holds no projection of the pages' identities looks through the whole vault for it once. → It is one batch for each reply that must be cut, a reply that fits needs none, and a read that fails leaves both references.
 - **A caller without a token sees only the first half of a full stance beside a profile**, on every call. → `limits` says so each time, and a call with the largest size brings more.
 - **A conversation that touches a new subject with every message** has a new profile owed each time, so the later lines of a full stance can wait for several calls. → The same.
 - **One given-up profile entry makes all profiles owed again.** → As today. The reply says what is missing, and the stance has a field of its own.
