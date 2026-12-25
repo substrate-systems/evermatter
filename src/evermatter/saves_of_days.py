@@ -278,11 +278,15 @@ def read_log(vault_root: Path, days: Days) -> LogReading:
 
 
 def _oldest_first(files: list[list[dict[str, Any]] | None]) -> Iterator[dict[str, Any]]:
-    """Every entry, from the oldest file to the live log. An archive's name tells no order, its newest entry does."""
+    """Every entry, from the oldest file to the live log. An archive's name tells no order, its newest entry does.
+
+    New entries stand on top, but at the end of a log that has no line of dashes under its head.
+    """
     live, *archives = [entries or [] for entries in files]
     archives.sort(key=lambda entries: max((entry["date"] for entry in entries), default=""))
     for entries in (*archives, live):
-        yield from reversed(entries)
+        times = [entry["date"] for entry in entries if "T" in entry["date"]]
+        yield from entries if times and times[0] < times[-1] else reversed(entries)
 
 
 def _read_fact(tracks: _Tracks, entry: Mapping[str, Any], stamp: Stamp, inside: bool) -> str | None:

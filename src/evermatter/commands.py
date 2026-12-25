@@ -18033,6 +18033,23 @@ def op_inspect_name_drift(
     return name_drift_module.listing(vault_root, cursor=cursor, limit=limit)
 
 
+def op_inspect_saved_days(
+    vault_root: Path,
+    from_day: Annotated[str | None, Field(max_length=10)] = None,
+    to_day: Annotated[str | None, Field(max_length=10)] = None,
+) -> dict:
+    """List what this memory kept and changed on some days: notes, facts, files, rows and changed pages.
+
+    Answers "what did you keep today?" and "did you save X last week?". The first and the last day are dates in the
+    owner's time zone, at most 31 days; without them it is today. outcome is the sentence to repeat: it counts each
+    thing once, and this app's saves that failed, wait or are not confirmed. items lists the newest 50 by their
+    present names, and limits says what the records do not show. Only an owner login without limits may ask.
+    """
+    from . import saves_of_days_reply
+
+    return saves_of_days_reply.reply(vault_root, from_day, to_day)
+
+
 def op_inspect_capture_erasure_policy(
     vault_root: Path,
     system: Annotated[str, Field(min_length=1)],
@@ -18532,6 +18549,7 @@ _SIMPLE_ACTION_DEFS: dict[str, dict] = {
             "prepare_note",
             "coordination_status",
             "inspect_name_drift",
+            "inspect_saved_days",
         ],
     },
     "connect": {
@@ -19953,6 +19971,7 @@ _SPEC: tuple[tuple, ...] = (
     ("inspect_captured_sources", op_inspect_captured_sources, 1, False, False, None, _MCRC),
     ("inspect_source_url", op_inspect_source_url, 1, False, False, None, _MCRC),
     ("inspect_name_drift", op_inspect_name_drift, 1, False, False, None, _MCRC),
+    ("inspect_saved_days", op_inspect_saved_days, 1, False, False, None, _MCRC),
     ("bootstrap", op_bootstrap, 1, False, False, None, _MCRC),
     ("search", op_search, 1, False, False, "query", _MCRC),
     ("fetch", op_fetch, 1, False, False, "id", _MCRC),
@@ -20092,6 +20111,16 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         ("inspect_name_drift",),
         {
             "public_title": "Inspect stale file names",
+            "surface": "advanced",
+            "actions": ("review",),
+            "first_run_safe": True,
+        },
+    ),
+    (
+        "inspect_saved_days", op_inspect_saved_days, 1, False, False, None, _MCRC,
+        ("inspect_saved_days",),
+        {
+            "public_title": "List what was kept on some days",
             "surface": "advanced",
             "actions": ("review",),
             "first_run_safe": True,

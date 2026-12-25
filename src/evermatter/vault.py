@@ -13527,7 +13527,8 @@ def operation_log_files(vault_root: Path) -> Iterator[list[dict[str, Any]] | Non
             return view.bodies(relative_posix(path, vault_root) for path in paths)
 
     bodies = store_read.from_store(vault_root, relative_posix(paths[0], vault_root), stored_bodies)
-    parser = MarkdownIt("commonmark")
+    # Only the blocks of an entry are read, and the text inside them is most of the time of a parse.
+    parser = MarkdownIt("commonmark").disable("inline")
     for path in paths:
         try:
             rel = relative_posix(path, vault_root)

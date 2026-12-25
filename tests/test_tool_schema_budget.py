@@ -200,7 +200,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # file with the skill's upload block and that a skill expecting a command in the reply is out of date, about 110 B; the save
 # tools' `upload` field and `download_files` changed by a few bytes. Rebased onto main of 2026-12-22, the merged wire is
 # 43,254 bytes. Round the total and the upload_files ceiling up to the next 10 bytes.
-TOTAL_BUDGET = 43_260
+# The read door names `saves.on_day` for "what did you keep today?" and "did you save X last week?" on 2026-12-25
+# (show-what-was-kept), because no opening rule of the connector does, 136 B. Round the total and the inspect_memory
+# ceiling up to the next 10 bytes.
+TOTAL_BUDGET = 43_400
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -222,7 +225,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
     # `pack.list` and `pack.preview` share the read door (add-domain-packs).
-    "inspect_memory": 2520,
+    "inspect_memory": 2660,
     "list_review_items": 800,
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).

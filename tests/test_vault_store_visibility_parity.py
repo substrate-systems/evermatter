@@ -120,6 +120,7 @@ LINEAGE_REFUSALS: dict[str, str] = {
         "maintain_memory:collections-store-adopt-local", "maintain_memory:collections-store-export",
     ), "COLLECTION_STORE_OWNER_REQUIRED"),
     **dict.fromkeys(("maintain_memory:curation:preview", "maintain_memory:curation:status"), "CURATION_RUN_NOT_FOUND"),
+    "inspect_saved_days": "SAVED_DAYS_OWNER_ONLY",
     "manage_faces:status": "FACES_OWNER_ONLY",
     **dict.fromkeys(("manage_packs:list", "manage_packs:preview"), "PACK_OWNER_ONLY"),
     "observe_transfer": "CLOUD_GATEWAY_REQUIRED",

@@ -72,7 +72,7 @@ _AREAS: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed area names o
     "observe_memory": "observations", "bootstrap": "instructions",
     "inspect_captured_sources": "sources",
     "transfer_artifact": "uploads",
-    "inspect_name_drift": "maintenance",
+    "inspect_name_drift": "maintenance", "inspect_saved_days": "saves",
     "inspect_source_url": "sources",
     "inspect_capture_erasure_policy": "sources",
     "reserve_source_capture": "sources", "settle_source_capture": "sources", "erase_captured_source": "sources",
@@ -941,7 +941,9 @@ def door_schema(door: str, operations: Sequence[DoorOp]) -> dict[str, Any]:
 
 _DOOR_TEXT = {
     "read": ("Inspect memory",
-             "Read what no other tool covers, such as files, schema, sharing rules, imports, connections, media, collections and plans. read_instructions gives an operation's arguments."),
+             "Read what no other tool covers, such as files, schema, sharing rules, imports, connections, media, collections and plans. "
+             "For \"what did you keep today?\" or \"did you save X last week?\" run saves.on_day; its arguments from and to are dates. "
+             "read_instructions gives an operation's arguments."),
     "write": ("Manage memory",
               "Change files (a skill's page and its reference files), schema, sharing, imports, repairs, "
               "connections, media, or collection "

@@ -41,6 +41,7 @@ has the same name as the write, call it first: it previews the write.
 | Audit, fix links, reconcile out-of-band edits, add ids, add capture metadata, convert originals | `maintenance.audit`, `maintenance.fix`, `maintenance.reconcile`, `maintenance.backfill_ids`, `maintenance.capture_metadata`, `maintenance.convert_originals` | A remote write runs as a job: [vault care](vault-care.md) |
 | Rename structured item files, merge tag variants, move or export a collection store | `maintenance.structured_files`, `maintenance.tag_variants`, `maintenance.adopt_local`, `maintenance.export` | [vault care](vault-care.md), [Planning and Records](planning-records.md) |
 | Find pages whose names drifted from their titles | `inspect_memory(operation="maintenance.name_drift")` | |
+| List what was kept and changed on a day | `inspect_memory(operation="saves.on_day", arguments={"from": "<date>", "to": "<date>"})` | For "what did you keep today?" and "did you save X last week?". Without dates it is today; one call covers at most 31 days. Repeat `outcome` as it stands. Before you say that something is not in the list, read `limits`. Owner only |
 | Resolve a held item | `inspect_memory(operation="review.held")`, then `maintenance.held_resolve` | |
 | Read or change the saved engagement level | `memory_settings` with no arguments; `change` or `reset` | Change it only on the user's explicit request ([engagement](engagement.md)) |
 | See who holds the writer | `inspect_memory(operation="writer.status")` | Read-only |

@@ -169,7 +169,7 @@ class _Pages:
         if not path.endswith(".md"):
             return Path(path).name
         frontmatter, body = self._parsed(path)
-        return vault.resolve_display_title(frontmatter, body, path)
+        return " ".join(vault.resolve_display_title(frontmatter, body, path).split())
 
     def facts(self, path: str) -> dict[str, str]:
         """The words of each fact of a page, by the head of its short id. Raises ValueError when they cannot be read."""

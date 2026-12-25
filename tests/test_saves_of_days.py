@@ -131,6 +131,17 @@ def test_a_day_counts_each_thing_once_and_lists_it_newest_first(memory: Memory) 
     assert "next_call" not in said and "not_listed" not in said
 
 
+def test_a_new_person_is_kept_and_not_changed(memory: Memory) -> None:
+    memory.page("Entities/People/Example Person")
+    memory.entry("2026-12-24T08:00:00Z", "link", "Entities/People/Example Person")
+    memory.serve()
+
+    said = memory.ask()
+
+    assert said["outcome"] == "On 24 December: 1 note kept."
+    assert [_shown(item) for item in said["items"]] == [("kept", "note", "Example Person", None)]
+
+
 def test_a_source_is_a_file_when_it_holds_one_and_its_revision_a_changed_page(memory: Memory) -> None:
     memory.page("Sources/Sessions/talk", title="A talk")
     memory.page("Sources/Documents/plan", title="The plan", extra="evidence_file: plan.pdf\n")
