@@ -305,7 +305,7 @@ A process SHALL count a mutation lock as taken only while the file it locked is 
 
 ### Requirement: Idle Mutation Lock Files Go At A Second Look
 
-The serving process SHALL remove the files of a lock name only while it holds that name's locks, only after seven days without a change, and only at a second look at least one day after the look that marked the name. An open between the two looks that goes on to hold the lock SHALL cancel the removal. It SHALL never remove a lock name that it takes itself for the vault it serves. On Windows it SHALL remove none.
+The serving process SHALL remove the files of a lock name only while it holds that name's locks, only after seven days without a change, and only at a second look at least one day after the look that marked the name. An open that has written into the file before the second look SHALL cancel the removal. It SHALL never remove a lock name that it takes itself for the vault it serves. On Windows it SHALL remove none.
 
 #### Scenario: A marked name is opened before the second look
 
@@ -313,7 +313,7 @@ The serving process SHALL remove the files of a lock name only while it holds th
 - **THEN** a second look one day later removes the untouched name with all its files
 - **AND** it keeps the name that was opened, whose holder holds alone
 
-#### Scenario: A process of an older release stands still between its open and its first write
+#### Scenario: A process of an older release stands still between its open and its lock
 
 - **WHEN** a process of a release that does not check whether the file is in place opened a marked name, and has neither written into the file nor locked it since the mark
 - **THEN** the second look can remove the file, and the lock that this process then takes excludes nobody

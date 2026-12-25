@@ -754,11 +754,35 @@ def test_a_sweep_beside_holds_that_come_and_go_never_gives_two_holders(tmp_path:
     context = multiprocessing.get_context("spawn")
     enough = context.Event()
     processes = [context.Process(target=_come_and_go, args=(str(tmp_path), 200, enough)) for _ in range(3)]
-    processes += [context.Process(target=_sweep_always, args=(str(tmp_path), 100, enough)) for _ in range(2)]
+    processes.append(context.Process(target=_sweep_always, args=(str(tmp_path), 200, enough)))
     for process in processes:
         process.start()
     _finish(processes)
     assert _Occupied(tmp_path).count() == 0
+
+
+@posix_only
+def test_a_look_that_locks_a_removed_file_leaves_the_new_holder_alone(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another sweeper took the file between the open and the lock of this one, and a process holds the new file."""
+    idle = VaultMutationCoordinator(folder / "state", "cell-idle")
+    idle.lock_path.parent.mkdir(parents=True, exist_ok=True)
+    idle.lock_path.write_bytes(b"")
+    monkeypatch.setattr(mutation_lock_sweep, "_due", lambda *_args: mutation_lock_sweep._Due.REMOVE)
+    real_try, holders = mutation_lock._try_os_lock, []
+
+    def replaced(handle):
+        if not holders:
+            idle.lock_path.unlink()
+            holders.append(mutation_lock._open_lock_handle(idle.lock_path))
+            assert real_try(holders[0])
+        return real_try(handle)
+
+    monkeypatch.setattr(mutation_lock, "_try_os_lock", replaced)
+    assert not mutation_lock_sweep.look_at(idle.lock_path)
+    with holders[0] as holder:
+        assert os.path.samestat(os.fstat(holder.fileno()), idle.lock_path.stat())
 
 
 @posix_only
