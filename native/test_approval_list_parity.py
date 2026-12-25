@@ -703,7 +703,8 @@ def _parked(bench, monkeypatch, rel: str, text: str) -> None:
     assert underived(bench.root, rel)
 
 
-@pytest.mark.parametrize("folder", [f"{INSIGHTS}/_archive", "Knowledge Base/_trash", "Knowledge Base/_Schema"])
+@pytest.mark.parametrize("folder", [f"{INSIGHTS}/_archive", "Knowledge Base/_trash", "Knowledge Base/_Schema",
+                                    "Knowledge Base/a\\_trash"])
 def test_a_waiting_copy_where_the_scan_does_not_look_leaves_the_approval_alone(bench, monkeypatch, folder):
     _parked(bench, monkeypatch, f"{folder}/Release steps.md", page(1))
     _parked(bench, monkeypatch, f"{folder}/Lone steps.md", page(2, "Lone steps"))

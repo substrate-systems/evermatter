@@ -60,7 +60,8 @@ def served_cases() -> list[Any]:
         return Step("read_page", {"page": title}, READ)
 
     pages = {"No last line end": SOUND + "\nThe end", "Left out ending": SOUND,
-             "Taken name": f"{SOUND}\n## Decision\n- id: lamp\n\nHang the lamp\n"}
+             "Taken name": f"{SOUND}\n## Decision\n- id: lamp\n\nHang the lamp\n",
+             "Lone return": SOUND + "\nThe oak\ris dry.\n\n## After"}
     puts = [Edit(title, new=written(title, text)) for title, text in pages.items()]
     puts.append(Edit("Blank in the tags", new=written("Blank in the tags", SOUND, "sources:\ntags:\n- harbor\n\n- quay side")))
     return [
@@ -76,6 +77,7 @@ def served_cases() -> list[Any]:
                       looked("Left out ending"))),
         Case("name", (edit("Taken name", "replace_text", "DUPLICATE_SEMANTIC_ANCHOR", old_text="Hang the lamp", new_text="Hang the lamp ^plank"),
                       looked("Taken name"))),
+        Case("lone return", (edit("Lone return", "replace_section", heading="After", new_text="Words."), looked("Lone return"))),
     ]
 
 
@@ -140,6 +142,15 @@ def test_a_field_is_set_only_where_the_path_names_a_file(twins) -> None:
     python, engine = (twins[side]["path", 1]["says"] for side in ("python", "engine"))
     assert engine == python
     assert twins["told"]["path", 1] == twins["told"]["path", 2] == []
+
+
+def test_a_section_behind_a_lone_carriage_return_is_replaced(twins) -> None:
+    """A person replaces the last section of a page that has a carriage return inside a line. The reader of the headings
+    ends a line there, and an edit of the lines does not, so Python makes the save. Catches an engine that ends, and every
+    save with it, or that replaces other lines."""
+    assert twins["engine"]["lone return", 0]["python_made"] == "page_unported"
+    assert twins["python"]["lone return", 0]["says"] == twins["engine"]["lone return", 0]["says"] == "saved"
+    assert twins["told"]["lone return", 0] == twins["told"]["lone return", 1] == []
 
 
 def main(given: list[str]) -> int:

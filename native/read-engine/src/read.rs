@@ -1295,10 +1295,11 @@ impl Reader<'_> {
     /// skips holds none, whatever its bytes say (`memory_refs.is_scanned_page`).
     fn claimed(&self, path: &str) -> Result<Option<String>, Reason> {
         // The scan also skips two kinds of scratch folder that the frame does not name; the store holds no page there.
+        // It ends a folder's name at a backslash too (`vault.in_excluded_scan_dir`).
         let ScanSkip { names, prefixes } = &self.state.scan_skip;
         let skipped = |part: &str| names.iter().any(|name| name == part) || prefixes.iter().any(|start| part.starts_with(start));
         let page = path.starts_with(&self.state.vault.managed_prefix) && crate::derive::inputs::is_markdown(path);
-        if !page || path.split('/').any(skipped) {
+        if !page || path.split(['/', '\\']).any(skipped) {
             return Ok(None);
         }
         match self.page(path)? {

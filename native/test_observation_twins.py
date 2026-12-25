@@ -77,11 +77,8 @@ def own_words(layout: str) -> list[Case]:
             about(place(layout, "Old bench"), "The bench creaks", REPLACED))),
         # The reader of the headings ends a line there, and an edit of the lines does not.
         Case("lone return", (
-            putting(lambda: [(place(layout, title), page(title, "The rope\ris dry.\n\n## After"))
-                             for title in ("Rope shelf", "Cord shelf")]),
-            about(place(layout, "Rope shelf"), "The rope is dry", kind="hypothesis", as_of="2026-03-04"),
-            Step("edit_note", {"note": place(layout, "Cord shelf"), "action": "replace_section", "heading": "After",
-                               "new_text": "Words.", "why": "A shelf.", "unlinked_reason": ALONE}, SAVED))),
+            putting(lambda: [(place(layout, "Rope shelf"), page("Rope shelf", "The rope\ris dry.\n\n## After"))]),
+            about(place(layout, "Rope shelf"), "The rope is dry", kind="hypothesis", as_of="2026-03-04"))),
         Case("own words", (
             putting(lambda: [("_Schema/semantic-language-registry.yaml", OWN_WORDS.encode())]),
             Step("read_page", {"page": QUIET}, READ))),
@@ -346,11 +343,10 @@ def test_a_page_that_another_one_replaced_gets_no_remark(own) -> None:
     assert (python["says"], engine["says"], engine["python_made"]) == (REPLACED, REPLACED, "page_unported")
 
 
-@pytest.mark.parametrize("number", [1, 2], ids=["a new remark", "a new section"])
-def test_a_page_with_a_carriage_return_inside_a_line_goes_back_to_python(own, number: int) -> None:
+def test_a_remark_on_a_page_with_a_carriage_return_inside_a_line_goes_back_to_python(own) -> None:
     """Catches an engine that ends, and every save and read with it, because it looks for the line of a heading behind the
     last one that it knows."""
-    python, engine = own["reference"]["lone return", number], own["candidate"]["lone return", number]
+    python, engine = own["reference"]["lone return", 1], own["candidate"]["lone return", 1]
     assert (python["says"], engine["says"], engine["python_made"]) == (SAVED, SAVED, "page_unported")
 
 
