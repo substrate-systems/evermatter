@@ -2296,7 +2296,8 @@ def _stop_event(data: dict) -> _StopEvent | None:
     `terminationReason` is `NO_TOOL_CALL`. A subagent's Stop, a cancel, a limit, an error, a conversation of another
     connection and a client without `rootConversationId` get nothing. Its `lastUserInput` is the latest prompt of the conversation. A server or a
     helper in the background keeps `fullyIdle` false, so only a log that shows no message waits for it: such a turn
-    could not be told from the next Stop of the same one. Grok Build counts only `reason` `end_turn`.
+    could not be told from the next Stop of the same one. Grok Build counts only `reason` `end_turn`, and never a
+    helper's Stop, which `subagentType` names: a helper reports to the turn that started it.
     """
     client = _hook_client()
     if client == "antigravity":
@@ -2315,7 +2316,7 @@ def _stop_event(data: dict) -> _StopEvent | None:
             return None
         typed = _typed_prompt(data.get("lastUserInput")) and (turn is None or turn.is_new())
         return _StopEvent(root, data.get("continuationActive") is True, typed, turn)
-    if client == "grok" and data.get("reason") != "end_turn":
+    if client == "grok" and (data.get("reason") != "end_turn" or data.get("subagentType")):
         return None
     session_id = str(data.get("session_id") or data.get("sessionId") or "")
     return _StopEvent(session_id, bool(data.get("stop_hook_active") or data.get("stopHookActive")), None)
