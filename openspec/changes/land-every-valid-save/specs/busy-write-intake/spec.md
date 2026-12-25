@@ -145,9 +145,9 @@ A save or recall reply's `unsettled_writes` block SHALL leave out of its saves, 
 
 #### Scenario: An old failure leaves the list
 
-- **WHEN** a login's kept save failed eight days ago and another failed six days ago
+- **WHEN** a login's kept save failed eight days ago and another is inside its naming window
 - **THEN** its next save reply's `unsettled_writes` lists and counts only the newer one
-- **AND** its `user_summary` names only the newer one and ends with the sentence about older ones
+- **AND** its `user_summary` names only the newer one, and the block's own summary ends with the sentence about older ones
 
 #### Scenario: A list of old saves alone goes quiet
 

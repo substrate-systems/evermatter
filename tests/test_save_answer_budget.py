@@ -113,6 +113,30 @@ def test_a_covered_save_that_cannot_start_inside_the_budget_answers_busy_keeps_i
     assert _pages_titled(vault, "Queued save 50") == []
 
 
+def test_a_busy_answer_reads_a_missed_claim_again_and_keeps_the_input(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a refusal asks for the claim when the budget's wait is spent, so one missed read of a loaded process left
+    a first send with an unknown outcome, and its input was not kept."""
+    writer, holder = managers
+    read, attempts = writer.idempotency.claim_state, []
+
+    def late(origin):
+        attempts.append(origin)
+        if len(attempts) < 3:
+            raise TimeoutError("invented: the read took too long")
+        return read(origin)
+
+    monkeypatch.setattr(writer.idempotency, "claim_state", late)
+    kwargs = _remember_kwargs(vault, 58)
+    with _Hold(holder, vault), pytest.raises(OpError) as busy:
+        _send(_command("remember"), vault, kwargs)
+
+    assert len(attempts) == 3
+    assert _reply(busy.value, kwargs)["message"].startswith("Not saved: Evermatter is busy. Your input is kept.")
+    assert [row["arguments"]["title"] for row in _kept_rows(vault)] == ["Queued save 58"]
+
+
 def test_a_cloud_cell_answers_busy_within_the_budget_with_its_input_kept_and_no_receipt(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -325,6 +349,8 @@ def test_a_resend_waits_for_the_earlier_claim_until_the_ceiling_then_answers_not
     """Defect: the resend waited the claim's own 5 s, past the ceiling, before it learned there was a receipt."""
     caller, retry = test_write_intake._remote_owner(tmp_path, monkeypatch)  # noqa: SLF001
     first, release, replies = _first_claim_held(vault, managers, caller, retry, monkeypatch)
+    resends: list[bool] = []
+    monkeypatch.setattr(write_intake, "note_resend", lambda: resends.append(True))
     try:
         started = time.monotonic()
         receipt = _send(_command("observe_memory"), vault, _PENDING_SAVE, principal=caller, scope=retry)
@@ -333,6 +359,7 @@ def test_a_resend_waits_for_the_earlier_claim_until_the_ceiling_then_answers_not
         release.set()
         first.join(10)
 
+    assert resends  # so its reply lists no earlier choices, which could be this save's own
     assert 1.4 <= elapsed < 3.0  # the ceiling C of 1.5 s from entry, with room for a loaded machine
     assert receipt["user_summary"].startswith("Not confirmed yet:")
     ref = receipt["queued_write"]["ref"]

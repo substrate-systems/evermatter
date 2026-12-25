@@ -43,7 +43,9 @@ def folder_advice(vault_root: Path, rel: str, *, replacing: str | None = None) -
     if parent == ".":
         return ()
     try:
-        steered = vault.respell_new_path(vault_root, parent, replacing=replacing, leaf_is_folder=True)
+        steered = vault.respell_new_path(
+            vault_root, parent, replacing=replacing, leaf_is_folder=True, holds_outside_files=True
+        )
     except Exception as error:  # noqa: BLE001 - advice never refuses the person's import
         log.debug("folder name advice unavailable for %s (%s)", rel, type(error).__name__)
         return ()

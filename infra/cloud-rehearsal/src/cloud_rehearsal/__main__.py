@@ -165,10 +165,14 @@ def _parser() -> argparse.ArgumentParser:
     )
     run_parser.add_argument(
         "--catalogue-prewarm", action="store_true",
-        help="rehearse the pre-upgrade catalogue build on one cell: a completed build, an unfinished one and a node "
-        "without room for it, each ended by a release that changes the catalogue identity; runs after provisioning "
-        "(partial proof; never gates a node)",
+        help="rehearse the pre-upgrade catalogue build on one cell with one set of scenarios, each ended by a release "
+        "that changes the catalogue identity; runs after provisioning (partial proof; never gates a node)",
     )
+    run_parser.add_argument("--catalogue-prewarm-scenarios", choices=list(catalogue_prewarm.SCENARIO_SETS), default="upgrade",
+                            help="with --catalogue-prewarm: the scenario set. upgrade: a completed build, an unfinished one "
+                            "and a node without room for it. memory-limit: a completed build, one near its memory limit and "
+                            "one killed at it. vault-size: a completed build, then one with large pages of links and open "
+                            "brackets in the vault")
     run_parser.add_argument("--catalogue-prewarm-notes", type=int, default=catalogue_prewarm.DEFAULT_NOTES,
                             help="with --catalogue-prewarm: the number of notes in the cell's vault, which sets how long "
                             "the build takes")
@@ -507,6 +511,7 @@ async def _run(args: argparse.Namespace) -> int:
                           notes=args.original_fixity_notes) if args.original_fixity else None,
                       catalogue_prewarm=catalogue_prewarm.CataloguePlan(
                           notes=args.catalogue_prewarm_notes, images=catalogue_images,
+                          scenarios=args.catalogue_prewarm_scenarios,
                           settings=prewarm_settings) if prewarm_settings else None)
         with stage(report, "release"):
             # The owner's first release: cell_image through Substrate's own route. The release mode sends it as

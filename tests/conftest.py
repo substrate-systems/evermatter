@@ -491,12 +491,13 @@ def pytest_runtest_makereport(item, call):  # noqa: ANN001, ANN201
 
 @pytest.fixture
 def lineage_read_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep general lineage correctness checks independent of _VERIFY_SECONDS."""
+    """Keep general lineage correctness checks independent of the save allowance."""
     from evermatter import image_lineage
 
     # The scheduled latency job runs the same workflow under the actual save allowance.
     if not os.environ.get("EVERMATTER_MEASURE_LINEAGE"):
-        monkeypatch.setattr(image_lineage, "_VERIFY_SECONDS", 5.0)
+        monkeypatch.setattr(image_lineage, "_READ_SECONDS", 5.0)
+        monkeypatch.setattr(image_lineage, "_RECHECK_SECONDS", 5.0)
 
 
 @pytest.fixture
@@ -536,15 +537,22 @@ def _intake_bounds_off_the_runner_clock():
     """A functional intake test must not depend on how loaded the runner is.
 
     The kept write, the save notice's count read, its wait for another reply's count read and its
-    refresh bound, a receipt's snapshot, a reply's read of earlier saves and a declared refusal's
-    check each stop at a wall-clock bound of a few tens to a few hundred milliseconds, and each miss
-    is a designed fail-open answer (`kept: unavailable`, an unknown notice, an unavailable receipt,
-    earlier saves unknown, a save queued instead of refused at once). A loaded test runner
+    refresh bound, a receipt's snapshot, a reply's read of earlier saves, a declared refusal's
+    check and the read of a call's own claim each stop at a wall-clock bound of a few tens to a few
+    hundred milliseconds, and each miss is a designed answer (`kept: unavailable`, an unknown notice,
+    an unavailable receipt, earlier saves unknown, a save queued instead of refused at once, a
+    retryable answer that ran nothing, a redeem that sends nothing and says it is busy). A loaded test runner
     misses them while the test asserts the success path. The session widens them; a test of a miss
     forces it (a store fault, a held lock, a bound of 0) or sets the shipped bound from the yielded
     values, so a miss is never left to the clock.
     """
-    from evermatter import commands, write_intake, write_intake_kept, write_intake_notice
+    from evermatter import (
+        commands,
+        write_intake,
+        write_intake_kept,
+        write_intake_notice,
+        writer_lease,
+    )
 
     shipped = {
         "kept_write": write_intake_kept.WRITE_BOUND_SECONDS,
@@ -554,6 +562,7 @@ def _intake_bounds_off_the_runner_clock():
         "receipt_snapshot": write_intake._RECEIPT_SNAPSHOT_SECONDS,
         "unsettled_read": write_intake._UNSETTLED_READ_SECONDS,
         "declared_refusal": commands._DECLARED_REFUSAL_SECONDS,
+        "claim_read": writer_lease._FOREGROUND_CLAIM_READ_SECONDS,
     }
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(write_intake_kept, "WRITE_BOUND_SECONDS", 5.0)
@@ -563,6 +572,7 @@ def _intake_bounds_off_the_runner_clock():
         patch.setattr(write_intake, "_RECEIPT_SNAPSHOT_SECONDS", 5.0)
         patch.setattr(write_intake, "_UNSETTLED_READ_SECONDS", 5.0)
         patch.setattr(commands, "_DECLARED_REFUSAL_SECONDS", 5.0)
+        patch.setattr(writer_lease, "_FOREGROUND_CLAIM_READ_SECONDS", 5.0)
         yield shipped
 
 
@@ -573,6 +583,24 @@ def _fresh_settings_conflict_record(monkeypatch):
     monkeypatch.setattr(env_compat_module, "_reported", set())
     # No snapshot: a test's own environment is the one the process "inherited".
     monkeypatch.setattr(env_compat_module, "_inherited", None)
+
+
+@pytest.fixture(autouse=True)
+def _no_declared_folder(monkeypatch):
+    """A command or server that a test starts in this process says what it is; the next test begins as neither."""
+    from evermatter import folder_settings
+
+    monkeypatch.setattr(folder_settings, "_http_server", False)
+    monkeypatch.setattr(folder_settings, "_named_vault", None)
+
+
+@pytest.fixture(autouse=True)
+def _no_installed_service_env(monkeypatch, tmp_path_factory):
+    """No test reads the `service.env` of a service installed on this machine; one that needs a file names its own."""
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(tmp_path_factory.getbasetemp() / "no-installed-service.env"))
+    # A command run in this process sets this for its own lifetime; here the lifetime is the test's.
+    monkeypatch.setenv("FASTMCP_ENV_FILE", "")
+    monkeypatch.delenv("FASTMCP_ENV_FILE")
 
 
 @pytest.fixture(autouse=True)
@@ -1185,6 +1213,9 @@ _VAULT_WALKING_THREAD_NAMES = frozenset(
         "exomem-link-index-warm",
         # The title resolver build that a budgeted page lookup waits for (`find.await_query_resolver_build`).
         "exomem-query-resolver-warm",
+        # The statement matrix load, which outlives a search that stopped waiting for it at its deadline
+        # (`EmbeddingIndex._await_unit_load`).
+        "exomem-unit-matrix-load",
         # Not a vault walk by design, but its readiness probe can reach one
         # (`available()` -> `_disk_vault_freshness`), and it stops only when
         # its runtime stops it: one still alive here leaked from its test.
@@ -1328,6 +1359,10 @@ def _disable_embeddings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
     delete this env var via their own monkeypatch.
     """
     monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    # The query, read and activation journals keep the suite out of the operator's log directory. They once
+    # followed the embeddings switch for this, which also silenced every lexical-only install; a test that
+    # reads a journal deletes this variable itself.
+    monkeypatch.setenv("EVERMATTER_DISABLE_QUERY_LOG", "1")
     # Isolate compute-mode resolution from the developer's real ~/.exomem/config.json
     # and any ambient EVERMATTER_MODE/EVERMATTER_DEVICE — the suite must resolve to the
     # `normal` default deterministically (device selection now consults mode.py).
@@ -1349,6 +1384,8 @@ def _disable_embeddings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
         # An operator's exported dreamer setting would start a background
         # worker in every runtime fixture; dreamer tests set it themselves.
         "EVERMATTER_DREAMER",
+        # A session that runs the tests says here how it was started; a headless one switches the Stop hook off.
+        "CLAUDE_CODE_ENTRYPOINT",
     ):
         monkeypatch.delenv(_var, raising=False)
     monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")

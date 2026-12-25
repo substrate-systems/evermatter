@@ -11,9 +11,7 @@ import json
 import logging
 import math
 import os
-import re
 import secrets
-import shlex
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -45,6 +43,8 @@ RESUMABLE_PREFIX = "exomem-upload-resumable:"
 #: Lanes a ticket may name. The import lane is a ticket's alone: bearer tokens and `evermatter attach` stay on the two lanes.
 HANDOFF_LANES = (*upload_tokens.UPLOAD_LANES, held_uploads.IMPORT_LANE)
 _TICKET_BYTES = 32
+#: The wire format fixes a ticket's nonce at 256 bits, as this many lowercase hexadecimal characters.
+NONCE_CHARS = 2 * _TICKET_BYTES
 STORE_DIRNAME = "upload-handoffs"
 # A downgraded worker can only look up a nonce in the legacy store.
 _SOURCE_TICKET_STORE = "source-upload-handoffs"
@@ -107,9 +107,8 @@ def parse_ticket(value: object, *, resumable: bool = False) -> str | None:
     if not isinstance(value, str) or not value.startswith(prefix):
         return None
     nonce = value[len(prefix):]
-    # The wire format fixes 256 bits as 64 lowercase hexadecimal characters.
     try:
-        if len(nonce) == 2 * _TICKET_BYTES and bytes.fromhex(nonce).hex() == nonce:
+        if len(nonce) == NONCE_CHARS and bytes.fromhex(nonce).hex() == nonce:
             return nonce
     except ValueError:
         pass
@@ -404,7 +403,7 @@ def wait_for_save(vault_root: Path, name: str, *, code: str, reason: str) -> Non
         # Pinning publishes kept before the parts session can publish its retry.
         if record.get("state") not in (*_UNSETTLED, "kept"):
             return None
-        action = "run the same send line" if record.get("save_bound") is True else "run the `check` step"
+        action = "send the file again with the same upload values"
         retry = (f"To retry the save, {action}. The server keeps every byte until the upload expires, "
                  "including after a restart." if upload_sessions.retries_itself(code) else
                  f"Once the cause is resolved, {action} to retry the save. The server keeps every byte "
@@ -735,24 +734,30 @@ def _public_call(command: str) -> tuple[str, dict]:
     return operation_entries.spell_call(command, {}, "public")
 
 
-def _send_step(endpoint: str, lane: str, what: str, placeholder: str, *, filename: str | None = None) -> dict:
-    """The one send line of every ticket lane, with the token and the file left for the agent to fill in.
+#: Where the packaged block lives, named for an agent that has not loaded the skill: a place to read, never a command.
+_BLOCK_PLACE = "the upload block in the Evermatter skill's upload-block reference; load the skill first if it is not loaded"
 
-    The token stays out of the line: an egress scrubber rewrites a bearer value in reply text, and a
-    rewritten header cannot pass the upload route. Double quotes let a shell variable stand for it.
+
+def _send_step(what: str, *, lane: bool = True) -> dict:
+    """The send step of every ticket lane: the packaged upload block sends the file, and no text here is a command.
+
+    The block's arguments are the reply's `send` values and the caller's own words: the file's path and, for a call
+    to a tool that takes a lane, the lane and the file's name that the caller asked for. No lane or name of the reply is named,
+    so no server text reaches the caller's shell as a word of the run command. A save-bound ticket (`lane` false) takes
+    no lane. The step names where the block lives, because an agent that has not loaded the skill otherwise writes its
+    own send.
     """
-    literal = "" if filename is None else f" --form-string {shlex.quote('filename=' + filename)}"
+    words = ("`send.url`, `send.ticket`, the file's path, and the lane and file name that you asked for in this call"
+             if lane else "`send.url`, `send.ticket` and the file's path, and no lane or file name")
     return {
         "step": "send",
-        "text": (f"Send {what} once, as multipart form fields. Replace <token> with this reply's `token` "
-                 f"and {placeholder} with its path. A send that keeps nothing leaves this upload usable for up to "
-                 f"{MAX_SENDS} sends; a send that fails after the file arrives uses it up."),
-        "shell": (f'curl -sS -H "Authorization: Bearer <token>" -F lane={lane} -F hold=1 '
-                  f"-F 'file=@{placeholder}'{literal} {shlex.quote(endpoint)}"),
+        "text": (f"Send {what} once with {_BLOCK_PLACE}. Give it {words}. "
+                 f"A send that keeps nothing leaves this upload usable for up to {MAX_SENDS} sends; a send that "
+                 f"fails after the file arrives uses it up. Tell the person only the outcome that the block prints."),
     }
 
 
-#: The sentences the sender and the served lines print; the first one a failure leads with. A failure before any
+#: The sentences the served sender prints; the first one a failure leads with. A failure before any
 #: byte of the file is sent leads with `_NOT_KEPT` and its reason in the person's terms, so the agent can repeat it
 #: as it stands; the personal line fills it with printf, so its reasons are kept apart from it. It says "this time"
 #: because a rerun can fail after an earlier run kept the file, and a plain "Not kept" would deny that save.
@@ -762,9 +767,6 @@ _NO_REACH = "this sandbox could not reach Evermatter"
 _REFUSED = "Evermatter refused this send"
 #: The personal line checks the sender's digest before it runs it, so every personal send needs one of the two.
 _NO_DIGEST = "this sandbox has no sha256sum or shasum"
-_NO_CURL = "this sandbox has no curl"
-#: Any other failure of the sandbox's request, such as a proxy that inspects TLS: neither the network nor a refusal.
-_UNFINISHED = "this sandbox could not complete its request to Evermatter"
 _SENT_FILE = _NOT_KEPT % _FILE_UNREADABLE
 _SENT_CHANGED = _NOT_KEPT % "the file changed after its upload began"
 _SENT_FOLDER = _NOT_KEPT % "this sandbox could not open a private folder for the upload"
@@ -859,31 +861,6 @@ def _sh(text: str) -> str:
     return "'" + text.replace("'", "'\\''") + "'"
 
 
-def _shell_path(path: str) -> str:
-    """The path as one single-quoted shell word that the egress scrubber leaves unchanged.
-
-    The scrubber rewrites a run of `_ENTROPY_MIN_LEN` token characters that looks random, so an empty
-    quoted string splits every such run; the shell joins the pieces back into the same path.
-    """
-    from .governance.scrubber import _ENTROPY_MIN_LEN, TOKEN_CHARACTER
-
-    pieces, run = [], 0
-    for character in path:
-        if character == "'":
-            pieces.append("'\\''")
-            run = 0
-            continue
-        if re.fullmatch(TOKEN_CHARACTER, character):
-            if run == _ENTROPY_MIN_LEN - 1:
-                pieces.append("''")
-                run = 0
-            run += 1
-        else:
-            run = 0
-        pieces.append(character)
-    return "'" + "".join(pieces) + "'"
-
-
 def personal_base(base_url: str | None = None) -> str:
     """The personal server's public base URL, the one source for its send routes and its sender."""
     return (base_url if base_url is not None else os.environ.get("EVERMATTER_BASE_URL", "")).rstrip("/")
@@ -938,136 +915,32 @@ def render_sender(*, cloud: bool = False) -> str:
     return script
 
 
-def _sender_line(endpoint: str, path: str, credential: str, *, cloud: bool) -> str:
-    """Fetch the sender, and run it on the file only when the fetch succeeded and its SHA-256 is the sender's.
-
-    Piping the fetch into a shell would run an empty script after a failed fetch and half a script after
-    a cut one. The pinned digest keeps a page or a sender this server did not render from running with the
-    ticket. The line runs in a subshell, as the inline Cloud line does: its `exit` and its variables stay out of
-    an agent's persistent shell. A failure prints `_NOT_KEPT` with its reason, then curl's exit code and the status
-    read as diagnostics, and `! printf` fails the line.
-
-    The Cloud form first runs the copy a cut run kept in the upload's folder, once its digest matches: the gateway
-    refuses a fetch once the 900-second handoff has ended, while the session lives on. Otherwise it fetches with the
-    ticket, which curl reads from standard input, and passes the bytes as S for the sender to keep.
-    """
-    base = endpoint.removesuffix("/upload")
-    digest = hashlib.sha256(render_sender(cloud=cloud).encode("utf-8")).hexdigest()
-    # The case reads curl's exit and the fetched file's digest together: 0 with the pinned digest runs it (both
-    # tools print "<digest>  -"), 0 with no digest is a sandbox with no hash tool, 127 is a shell with no curl,
-    # and 6, 7, 28, 35 and 56 (a proxy that refuses the tunnel) got no answer from the server. Only an HTTP
-    # refusal (22 under -f) or a page that is not this sender is Evermatter's refusal: any other exit, such as 60
-    # behind a proxy that inspects TLS, is the sandbox's request failing. curl's `2>&1` costs 7 characters fewer
-    # than `2>/dev/null` in the 850-character personal line: `-s` prints nothing to stderr, and a shell's "not
-    # found" that lands in the fetched text fails the digest, so it never runs.
-    report = _sh(_NOT_KEPT + r"\ndiagnostics: curl exit %s\n%s\n")
-    hashed = 'h=$(printf %s "$s"|(sha256sum||shasum -a 256)2>/dev/null)||h=;'
-    if cloud:
-        # The sender names this folder from the same ticket: the prefix and SHA-256 of the whole ticket string.
-        kept = f'"${{TMPDIR:-/tmp}}"/{UPLOAD_FOLDER}{hashlib.sha256(credential.encode()).hexdigest()}/{KEPT_SENDER}'
-        # The fetch writes its status after a `#`: a refusal's status picks the gateway's own sentence (as 22/429),
-        # and the `#` comes off the sender's bytes before they are hashed.
-        fetch = (f"T={_sh(credential)};k(){{ {hashed}}};s=$(cat {kept} 2>/dev/null);k;case $h in {digest}*);;*)"
-                 f"s=$(printf 'Authorization: Bearer %s\\n' \"$T\"|curl -fsm60 -w'#%{{http_code}}' -H@- "
-                 f"\"$b\"{SENDER_PATH} 2>&1)||x=$?;c=${{s##*#}};s=${{s%#*}};[ $x = 22 ]&&x=22/$c;k;esac;")
-        run = f'S=$s T=$T sh -c "$s" s {_shell_path(path)} "$b"'
-    else:
-        fetch = f's=$(curl -fsm60 "$b"{SENDER_PATH} 2>&1)||x=$?;{hashed}'
-        run = f'T={_sh(credential)} sh -c "$s" s {_shell_path(path)} "$b"'
-    return (f"(b={_sh(base)};x=0;{fetch}case $x/$h in "
-            f"0/{digest}*){run};exit;;"
-            f"0/)m={_sh(_NO_DIGEST)};;127/*)m={_sh(_NO_CURL)};;[67]/*|28/*|35/*|56/*)m={_sh(_NO_REACH)};;"
-            # On Cloud a gateway answer that is no refusal of the ticket or file, such as busy, takes its sentence from
-            # the Cloud lines' one table; the refusals read as Evermatter's refusal below.
-            + (_gateway_arms(lambda status, _: f"22/{status}/*", lambda answer: f"m={_sh(answer.sentence.rstrip('.'))}",
-                             carried=False) if cloud else "")
-            + f"0/*|22/*)m={_sh(_REFUSED)};;*)m={_sh(_UNFINISHED)};esac;"
-            f"! printf {report} \"$m\" $x {_sh(_READ_STATUS)})")
-
-
-def _cloud_line(endpoint: str, path: str, cap: int, credential: str) -> str:
-    """The inline Cloud line: one request with the file, its outcome first, the gateway's own answers in sentences.
-
-    Only a cell whose session switch is off serves it; a session cell serves the sender line. The subshell lets
-    the line `exit` without closing the agent's shell. The gateway validates the answer and relays the cell's
-    upload verdict. A client without header write-out reads status.
-    """
-    over = _NOT_KEPT % f"the file is $s bytes, over Evermatter Cloud's limit of {cap:,} bytes"
-    # curl reads `"` and `\` inside a quoted form value as escapes; only a path holding one pays for the sed.
-    escape = any(character in path for character in '"\\')
-    quoted = r"""q=$(printf %s "$f"|sed 's/[\\"]/\\&/g');""" if escape else ""
-    return (
-        f"(T={_sh(credential)};f={_shell_path(path)};j={_sh(_READ_STATUS)};"
-        # `$s` stays unquoted in the test, so a `wc` that pads its count still compares as a number.
-        f"[ -f \"$f\" ]&&s=$(wc -c 2>/dev/null<\"$f\")||{{ echo {_sh(_SENT_FILE)};echo \"$j\";exit 1;}};"
-        f'[ $s -le {cap} ]||{{ echo "{over}";exit 1;}};{quoted}'
-        r"""x=0;r=$(printf 'Authorization: Bearer %s\n' "$T"|curl -sm600 -H@- """
-        # A `-w` value that starts with `@` names a file to read the format from, so the marker leads with `#`.
-        f'-F"file=@\\"${"q" if escape else "f"}\\"" -w\'#%{{http_code}}/%header{{{upload_sessions.STATE_HEADER}}}\' '
-        f'{shlex.quote(endpoint)} 2>/dev/null)||{{ x=$?;r=;}};'
-        "b=${r%#*};"
-        f"n={_sh(SENT_UNKNOWN)} e=1 k=1;case $x/${{r##*#}} in "
-        f"0/201/{upload_sessions.STATE_SAVED})n={_sh(_CLOUD_SAVED)} e=0 k=;;"
-        f"0/201/{upload_sessions.STATE_ALREADY_SAVED})n={_sh(_CLOUD_ALREADY_SAVED)} e=0 k=;;"
-        f"0/202/{upload_sessions.STATE_HELD}|0/202/{upload_sessions.STATE_KEPT})n={_sh(_CLOUD_RETAINED)};;"
-        f"[67]/*|35/*)n={_sh(_SENT_NETWORK)} k=;;"
-        + _gateway_arms(lambda status, _: f"0/{status}/*",
-                        lambda answer: f"n={_sh(answer.sentence)}" + ("" if answer.status_read else " k="))
-        + "esac;"
-        'echo "$n";[ -z "$k" ]||echo "$j";printf \'diagnostics: %s\\n\' "$b";exit "$e")'
-    )
-
-
-#: What the agent does with a bound upload's line. Only the sender resumes a cut send; the inline Cloud line
-#: sends the whole file again, and a ticket that a save already spent is refused, so it never saves twice.
-_RUN = ("Run `shell` exactly as given in sh or bash, allowing it a long timeout. If your client blocks the shell "
-        "command before it runs on a first send, answer only: 'I couldn't save the file because this client blocked "
-        "the upload.' "
-        "Otherwise the shell's first line is the outcome. If it says the outcome is not known, or a previous "
-        'attempt may have saved the file, read inspect_memory operation="uploads.status" with diagnostics.status '
-        "before you answer or follow a recovery step; its `outcome` is then the outcome. "
-        "When the file is still available, save it with the step that diagnostics `next` names. Tell the person "
-        "only the final outcome and any refusal reason. After you read the status or save the held file, never "
-        "repeat the first line or say that an earlier attempt was lost. Leave out the steps, the command, its "
-        "output, and the file's hash and size. If the first line says the upload was not sent and diagnostics "
-        f"`reason` says this upload is used, {_SAVE_ONCE_MORE} and run its line. If "
-        "that line is refused too, tell the person the file was not sent.")
-#: The Cloud gateway relays a cell's refusal reason only in the JSON body, which a Cloud line prints in diagnostics.
-_REASON_IN_DIAGNOSTICS = (" The JSON in diagnostics may have a more specific refusal reason in its `outcome`; "
-                          "use that reason if the save remains refused.")
-_RESUMES = " If the line is cut, run it again; it resumes."
-_RUN_SENDER = _RUN + _RESUMES
-_RUN_CLOUD_SENDER = _RUN + _REASON_IN_DIAGNOSTICS + _RESUMES
-_RUN_CLOUD = (_RUN + _REASON_IN_DIAGNOSTICS + " If the line is cut, run it once more. It sends the "
-              "whole file again, and an upload already saved is refused, so it is never saved twice.")
-
-
 def _bound_reply(
-    lane: str, endpoint: str, filename: str, path: str, status: str, cap: int, ttl: int, *,
-    credential: str, cloud: bool,
+    lane: str, endpoint: str, filename: str, status: str, cap: int, ttl: int, *, credential: str, cloud: bool,
 ) -> dict:
-    """A bound upload's reply: the plain outcome first, the run instruction and line in `send`, the rest in diagnostics.
+    """A bound upload's reply: the plain outcome first, the upload values in `send`, the rest in diagnostics.
 
-    A personal server and a Cloud cell that serves sessions serve the sender line; any other Cloud cell serves the
-    inline one-request line, because it has no sender route and no session to send parts to.
+    `send` holds the two values the packaged upload block needs and no command: the skill's own text writes the
+    command, and a server text never does. A personal server and a Cloud cell that serves sessions take a file
+    above one request's cap in parts, up to a session's cap; any other Cloud cell takes one request.
     """
-    inline = cloud and not cloud_origin.upload_sessions_enabled()
-    if inline:
-        line, run = _cloud_line(endpoint, path, cap, credential), _RUN_CLOUD
-    else:
-        line = _sender_line(endpoint, path, credential, cloud=cloud)
-        run = _RUN_CLOUD_SENDER if cloud else _RUN_SENDER
-        # The sender sends a file above one request's cap in parts, up to a session's cap.
+    if not cloud or cloud_origin.upload_sessions_enabled():
         cap = max(cap, upload_sessions.max_bytes_from_env())
     return {
         "outcome": outcome_sentence("The file is not kept yet."),
-        "send": {"run": run, "shell": line},
+        "send": _send(endpoint, credential),
+        "next": [_send_step("the file", lane=False)],
         "diagnostics": {
             "status": status, "lane": lane, "upload_url": endpoint, "ttl_seconds": ttl, "max_bytes": cap,
             "filename": filename, "hold": True, "committed": False,
             "handoff_status": "handoff_prepared", "if_transfer_fails": TRANSFER_FAILURE,
         },
     }
+
+
+def _send(endpoint: str, ticket: str) -> dict:
+    """The values an upload reply hands the agent: the ticket's own address and the ticket."""
+    return {"url": endpoint, "ticket": ticket}
 
 
 def _attachment_step(saved_to: dict | None) -> dict:
@@ -1104,9 +977,9 @@ def _outcome(lane: str, saved_to: dict | None, resumable: bool, resumable_hold: 
 
 #: What a destination upload's terminal and waiting states mean, repeated where the reply names them.
 _STATUS_ENDINGS = (
-    "`saved` means the file is kept; cite it. `held` means the bytes are held until `hold_until`; run the redeem "
-    "step that `next` names. `waiting` means the server retries the save; run `check` again. `unknown` means the "
-    "save may have landed; check whether the file is already kept before resending."
+    "`saved` means the file is kept; cite it. `held` means the bytes are held until `hold_until`; the "
+    "`save` step that `next` names keeps them. `waiting` means the server retries the save; read this status again. "
+    "`unknown` means the save may have landed; check whether the file is already kept before resending."
 )
 
 
@@ -1118,49 +991,41 @@ def _status_step(name: str) -> dict:
                      + _STATUS_ENDINGS)}
 
 
-def _import_steps(token: str, endpoint: str, *, filename: str | None = None) -> list[dict]:
+def _import_steps(token: str) -> list[dict]:
     """The two steps after an import ticket: send the archive, then repeat `imports.file` with the token."""
     return [
-        _send_step(endpoint, held_uploads.IMPORT_LANE, "the tar or zip", "<archive>", filename=filename),
+        _send_step("the tar or zip"),
         {"step": "import", "tool": "manage_memory",
          "arguments": {"operation": "imports.file", "arguments": {"upload": token}},
          "text": "Repeat this call until `filing` is `done`; a call that is cut short resumes where it stopped."},
     ]
 
 
-def _destination_steps(endpoint: str, page_url: str | None, *, filename: str | None = None) -> list[dict]:
+def _destination_steps(has_page: bool) -> list[dict]:
     """The steps after an evidence ticket that names its destination: the send saves the file, so nothing follows it."""
-    steps = [{**_send_step(endpoint, "evidence", "the file", "<file>", filename=filename),
-              "text": "From a shell, send the file once; the server saves it as Evidence on arrival and returns "
-                      "its stored_path, hash and `cite` wikilink. Replace <token> with this reply's `token` and <file> with "
-                      "its path. A send that keeps nothing leaves this upload usable for up to "
-                      f"{MAX_SENDS} sends; a send that fails after the file arrives uses it up."}]
-    if page_url is not None:
-        steps.append({"step": "page", "url": page_url,
-                      "text": "With no shell or no network, give the person this link. They open it on the device that holds the "
-                              "file, pick the file, and the server saves it as Evidence. The link works once, "
-                              "for this upload's lifetime."})
+    step = _send_step("the file")
+    steps = [{**step, "text": step["text"] + " The server saves the file as Evidence on arrival and returns its "
+                                              "stored_path, hash and `cite` wikilink."}]
+    if has_page:
+        steps.append({"step": "page",
+                      "text": "With no shell or no network, give the person this reply's `page` link. They open it on "
+                              "the device that holds the file, pick the file, and the server saves it as Evidence. "
+                              "The link works once, for this upload's lifetime."})
     return steps
 
 
-def _file_steps(endpoint: str, lane: str, *, filename: str | None = None) -> list[dict]:
+def _file_steps(lane: str) -> list[dict]:
     """The two steps after a source or evidence ticket: send the file once, then save the held handle."""
     from . import operation_entries
 
     # The public tool that carries the command which commits this lane's hold; it raises when none does.
     tool, _ = operation_entries.spell_call(held_uploads.LANE_COMMANDS[lane], {}, "public")
     return [
-        _send_step(endpoint, lane, "the file", "<file>", filename=filename),
+        _send_step("the file"),
         {"step": "save", "tool": tool,
          "text": "Pass the `file` that the send returns in `files`. Check each saved row's `hash` against "
                  "expected_sha256 before you tell the person it is saved."},
     ]
-
-
-#: What a rerun of the open step says while the upload it opened in that directory is still open.
-ALREADY_OPEN = "An upload of this file is already open here: run the send line to finish it."
-#: What that rerun says once the open upload has every byte, so only its commit and the check line remain.
-ALL_SENT = "That upload already has all its bytes: run the check line."
 
 
 #: The gateway's own refusal that ends a kept Cloud upload, with its two codes: an ended login on a 401, and on a
@@ -1173,12 +1038,6 @@ _TERMINAL_REFUSALS = {401: SESSION_AUTHORITY_ENDED, 404: upload_sessions.SESSION
 #: The statuses after which a rerun can get another answer: those that HTTP defines as "try later" (RFC 9110,
 #: RFC 6585), and the 409 of a session that is busy or committing. Any other refusal repeats on every rerun.
 _RETRY_STATUSES = "408|409|423|425|429|5??"
-#: What a Cloud open line says when that refusal ends its kept upload. The line has just deleted the files that its
-#: send and check lines read, and a Cloud upload in parts keeps no status, so it names the remedy itself.
-SESSION_ENDED = ("The upload open here has ended, so this line opens no new one, and its send and check lines no "
-                 "longer work. The file may have been saved: look for it in Evermatter, and if it is not there, ask "
-                 "upload_files for a new handoff.")
-
 
 def _ended_test(read: str, status: str) -> str:
     """Shell that succeeds only when the gateway's own refusal ends a kept Cloud upload (design D9).
@@ -1194,151 +1053,10 @@ def _ended_test(read: str, status: str) -> str:
             f'case "{status}/${{a:-$b}}" in {pairs}) true;; *) false;; esac')
 
 
-def _session_steps(
-    endpoint: str, *, lane: str, size: int, digest: str, filename: str | None, last: str, arrival: str,
-    end_states: str = "", destination: dict | None = None, hold: bool = False, cloud: bool = False,
-) -> list[dict]:
-    """The curl steps that send a file in parts through an upload session, for a client with only a shell.
-
-    As in `_send_step`, the token stays out of the lines: the agent fills it in. The open line keeps the
-    session's location and secret in private files under `.evermatter-upload/` in the current directory, and
-    the send and check lines read them from there, so the agent never copies them (a Cloud secret runs to about
-    1,600 characters).
-    Run again, the send step asks the server where it stopped and resumes there. `last` says what the
-    committed state's `receipt` is, and `arrival` what the server does when the last part arrives.
-    `destination` and `hold` are what the ticket carries about where the file goes.
-    """
-    base = endpoint.removesuffix("/upload")
-    tus = f"-H 'Tus-Resumable: {upload_sessions.TUS_VERSION}'"
-    # Behind an HTTPS egress proxy, a header dump starts with the proxy's own `200 Connection established` block:
-    # every curl whose headers a line reads drops that block, and a status a line branches on comes from `-w`.
-    headers_only = "--suppress-connect-headers"
-    # Everything the ticket fixes about the upload names its file, so a rerun resumes only the same upload:
-    # the same bytes for another server, destination, lane or name get a session of their own.
-    ticket = {"target": base, "lane": lane, "destination": destination, "hold": hold, "filename": filename,
-              "sha256": digest}
-    # The files that hold a live secret sit in one directory that only the agent's user can open, and its
-    # `.gitignore` keeps a `git add .` in the agent's working tree from committing them.
-    store = ".evermatter-upload"
-    kept = f"{store}/{hashlib.sha256(json.dumps(ticket, sort_keys=True).encode()).hexdigest()[:16]}"
-
-    # `h NAME...` prints the first of the named headers from a header dump on its input: the name matches in any
-    # case, and a trailing CR is dropped.
-    reader = ("h() { awk -v want=\" $* \" '{ n = index($0, \":\"); k = tolower(substr($0, 1, n - 1)); "
-              "v = substr($0, n + 1); sub(/^ */, \"\", v); sub(/\\r$/, \"\", v) } "
-              "n && index(want, \" \" k \" \") { print v; exit }'; }; ")
-    secret_names = " ".join(name.lower() for name in wire_headers.spellings(upload_sessions.SECRET_HEADER))
-    # Each line that needs the session reads it from the kept files, or says how to get one and stops.
-    session = (f'{reader}f={kept}; [ -f "$f" ] && [ -f "$f.h" ] && l=$(h location < "$f") '
-               '&& [ -n "$l" ] || { echo \'No upload is open in this directory: run the open '
-               'step first, here.\' >&2; exit 1; }; ')
-    # curl reads the secret's header from its file (`-H @file`, curl 7.55), so the secret never sits in a
-    # process's arguments, which every local user can list.
-    secret = '-H @"$f.h"'
-    url = shlex.quote(base) + '"$l"'
-
-    def encoded(word: str) -> str:
-        # The shell encodes each value: the reply's egress scrubber takes a long base64 run for a credential.
-        return f"$(printf %s {word} | base64 | tr -d '\\n')"
-
-    name = encoded(shlex.quote(filename) if filename is not None else "\"$(basename '<file>')\"")
-    # A part that does not move the offset was refused: show the server's answer and stop with an error.
-    stop = "{ printf '%s\\n' \"$r\" >&2; exit 1; }"
-    arrival = f" {arrival}" if arrival else ""
-    end_states = f" {end_states}" if end_states else ""
-    keep_open = ('echo "The server cannot say yet whether the upload open here is still open (HTTP $c): '
-                 'run this line again in a minute." >&2; exit 1')
-    closed = "401|404|410) ;; "
-    if cloud:
-        # A gateway that cannot reach the session might still answer 401, 404 or 410: retry rather than name a new
-        # handoff. Only its own refusal proves that a kept Cloud secret cannot work again. Its ticket was spent at
-        # the open, so the line then drops the kept files and opens nothing.
-        ended = _ended_test('printf %s "$r" | h {}', "$c")
-        terminal = "|".join(map(str, _TERMINAL_REFUSALS))
-        closed = (f'{terminal}) if {ended}; then rm -f "$f" "$f.h"; echo {shlex.quote(SESSION_ENDED)} >&2; exit 1; '
-                  f"fi; {keep_open};; ")
-    fill = "Replace <token> with this reply's `token`" + (" and <file> with the file's path" if filename is None else "")
-    if lane in upload_tokens.UPLOAD_LANES:
-        # The lanes that `evermatter attach` sends; it refuses an import ticket.
-        instead = (" With the evermatter command on this machine, "
-                   "`evermatter attach <file> --handoff-file <this reply as JSON>` runs every step instead.")
-    elif lane == held_uploads.IMPORT_LANE:
-        instead = " On the server's own machine, `evermatter import <folder>` copies a folder in instead."
-    else:
-        instead = ""
-    return [
-        {"step": "open",
-         "text": (f"From a POSIX shell, open the upload once. {fill}. The line prints the server's HTTP status, and "
-                  f"keeps the upload's location and secret under {store}/ in the current directory, which only "
-                  "you can read: run the send and check lines in the same directory. While that upload is open, "
-                  "running this line again sends nothing and points to the send line, which finishes it, or to the "
-                  "check line once every byte has arrived. "
-                  "A refusal with `handoff_spent` used up this upload, so ask upload_files again; any other "
-                  f"refusal leaves it unspent, so fix what its `reason` names and open again.{arrival}{instead}"),
-         # A rerun after an interruption resumes: while the kept upload still answers, the line spends no token.
-         # Only 401, 404 or 410 drop the kept files: 404 and 410 say the upload is gone, and a 401 refuses the kept
-         # secret itself, so it can never work again. On Cloud only the gateway's own refusal that ends the upload
-         # drops them, and opens nothing; a bare 401, 404 or 410 may be the gateway's. Every other answer keeps
-         # them, because a live upload's secret cannot be recovered once its file is gone.
-         # Only the statuses that HTTP defines as "try later" (RFC 9110, RFC 6585), and the 409 of a session that is
-         # busy or committing, say to run the line again. Any other refusal repeats on every rerun, so it names a
-         # new handoff run from another directory, where no kept upload stands in its way.
-         "shell": (f"({reader}umask 077; d={store}; f={kept}; "
-                   'mkdir -p "$d" && chmod 700 "$d" && { [ -f "$d/.gitignore" ] || echo \'*\' > "$d/.gitignore"; } '
-                   "|| exit 1; "
-                   f'if [ -f "$f" ]; then l=$(h location < "$f"); '
-                   'if [ -n "$l" ] && [ -f "$f.h" ]; then '
-                   f"r=$(curl -sS -I {headers_only} -w '%{{http_code}}' {tus} {secret} {url}) || exit 1; "
-                   "c=$(printf '%s\\n' \"$r\" | tail -n 1); "
-                   'o=$(printf %s "$r" | h upload-offset); n=$(printf %s "$r" | h upload-length); '
-                   f'case "$c" in 2??) if [ -n "$o" ] && [ "$o" = "$n" ]; then echo {shlex.quote(ALL_SENT)}; '
-                   f"else echo {shlex.quote(ALREADY_OPEN)}; fi; exit 0;; {closed}"
-                   f"{_RETRY_STATUSES}) {keep_open};; "
-                   "*) echo \"The server refuses the upload open here (HTTP $c), and running this line again gets "
-                   "the same answer: ask upload_files for a new handoff and run its lines from another directory.\" "
-                   ">&2; exit 1;; esac; fi; "
-                   'rm -f "$f" "$f.h"; fi; '
-                   f"b=$(curl -sS {headers_only} -D \"$f.new\" -X POST -H \"Authorization: Bearer <token>\" "
-                   f"{tus} -H 'Upload-Length: {size}' "
-                   f'-H "Upload-Metadata: filename {name},sha256 {encoded(digest)}" '
-                   f"{shlex.quote(base + upload_sessions.SESSIONS_PATH)}) || exit 1; head -n 1 \"$f.new\"; "
-                   '[ -z "$b" ] || printf \'%s\\n\' "$b"; '
-                   # The printf is a shell builtin, so the secret reaches its header file without entering argv.
-                   f'if [ -n "$(h location < "$f.new")" ] && s=$(h {secret_names} < "$f.new") && [ -n "$s" ]; then '
-                   f'printf \'%s: %s\\n\' {upload_sessions.SECRET_HEADER} "$s" > "$f.h" && mv "$f.new" "$f"; '
-                   'else rm -f "$f.new"; fi)')},
-        {"step": "send",
-         "text": (f"Send the file in parts of {upload_sessions.PART_BYTES:,} bytes, from the directory where the open "
-                  "ran. Replace <file> with its path. After an interruption, run the same line "
-                  "again: it asks where the upload stopped and goes on from there. When the server refuses a part, "
-                  "the line prints its HTTP status and answer and exits with an error."),
-         "shell": (f"({session}r=$(curl -sS -I {headers_only} {tus} {secret} {url}); "
-                   'o=$(printf %s "$r" | h upload-offset); '
-                   f'while [ -n "$o" ] && [ "$o" -lt {size} ]; do p=$o; '
-                   f"r=$(tail -c +$((o + 1)) '<file>' | head -c {upload_sessions.PART_BYTES} | curl -sS {headers_only} -D - "
-                   f'-X PATCH {tus} {secret} -H "Upload-Offset: $o" -H \'Content-Type: application/offset+octet-stream\' '
-                   f"--data-binary @- {url}); o=$(printf %s \"$r\" | h upload-offset); "
-                   f'[ "${{o:-$p}}" -gt "$p" ] || {stop}; done; '
-                   f'[ "${{o:-0}}" -eq {size} ] || {stop}; echo "sent $o of {size} bytes")')},
-        {"step": "check",
-         "text": ("Read the upload's state, from the directory where the open ran. Repeat it every few seconds until "
-                  f"`state` is `committed`; then its `receipt` {last}. A `failed` state names why in `code` and "
-                  f"`reason`. A `receiving` state whose `offset` stays below `length` is still waiting for parts: run "
-                  "the send line again, which prints why the server refuses a part. Once the state is `committed` or "
-                  f"`failed`, the line deletes the upload's files under {store}/.{end_states}"),
-         # The agent's shell may have no JSON parser. The state's own key and its closed tokens are matched with
-         # spaces removed; a quote inside a JSON string is escaped, so a string value cannot match.
-         "shell": (f"({session}r=$(curl -sS {tus} {secret} {url}) || exit 1; printf '%s\\n' \"$r\"; "
-                   "case $(printf %s \"$r\" | tr -d ' ') in "
-                   f"*'\"state\":\"{upload_sessions.COMMITTED}\"'*|*'\"state\":\"{upload_sessions.FAILED}\"'*) "
-                   "rm -f \"$f\" \"$f.h\";; esac)")},
-    ]
-
-
 def over_ticket(maximum: int, who: principal.RequestPrincipal, *, bound: bool = False) -> str:
     """Why a send was larger than its ticket, and how to send that file instead.
 
-    `bound` marks a save-bound ticket, whose served line sends a larger file in parts on a personal server.
+    `bound` marks a save-bound ticket, whose upload block sends a larger file in parts on a personal server.
     """
     if cloud_cell.is_cloud_issuer_family(who.issuer_family):
         if bound:
@@ -1347,7 +1065,7 @@ def over_ticket(maximum: int, who: principal.RequestPrincipal, *, bound: bool = 
         return f"the upload exceeds this ticket's {maximum:,} bytes"
     if bound:
         return (f"one request takes a file of at most {maximum:,} bytes; "
-                "run the served line as given, and it sends a larger file in parts")
+                "the upload block sends a larger file in parts")
     return (f"the upload exceeds this ticket's {maximum:,} bytes. Ask upload_files again with the file's size_bytes "
             "and filename, and a larger file is sent in parts")
 
@@ -1408,7 +1126,7 @@ def prepare_upload(
 
     A `save` (`{"command", "arguments"}`, the validated arguments of one save call) binds the ticket to that
     save: the arrival runs the same command the caller ran, under the ticket's principal. A bound ticket
-    declares no size: its served line sends the file at `path` itself, by one request or, on a personal
+    declares no size: the packaged upload block sends the file at `path`, by one request or, on a personal
     server, in parts through `/upload/sessions`, which accepts the same ticket. A Cloud cell takes one request.
     """
     async def prepare():
@@ -1439,10 +1157,10 @@ def prepare_upload(
         who = replace(principal.effective_principal(), administrative_ingress=False)
         cloud = cloud_cell.is_cloud_issuer_family(who.issuer_family)
         if cloud and lane == held_uploads.IMPORT_LANE:
-            # A Cloud cell takes an import as an encrypted archive from `evermatter cloud import`; this unpacker is not on that path.
+            # A Cloud cell takes an import as an encrypted archive from the person's own computer; this unpacker is not on that path.
             raise ValueError(
                 "UPLOAD_LANE_UNAVAILABLE: lane import is for a personal server. "
-                "A folder reaches Evermatter Cloud with `evermatter cloud import <folder>` on the person's computer")
+                "A folder reaches Evermatter Cloud through the skill's import steps, on the person's computer")
         if who.client_binding is None or who.origin_session is None:
             if cloud:
                 raise ValueError("UPLOAD_HANDOFF_UNAVAILABLE: this Evermatter Cloud request has no verified gateway origin")
@@ -1453,7 +1171,7 @@ def prepare_upload(
         if size_bytes is not None and (type(size_bytes) is not int or size_bytes < 0):
             raise ValueError("INVALID_UPLOAD_HANDOFF: size_bytes must be a nonnegative file size")
         # The literal name must fit one shell command when the handoff names it. A bound call names it
-        # without size_bytes: the served line measures the file itself.
+        # without size_bytes: the upload block measures the file itself.
         if filename is not None and ((size_bytes is None and bound_save is None)
                                      or not filename
                                      or filename != held_uploads.upload_filename(filename)
@@ -1501,8 +1219,8 @@ def prepare_upload(
             if expected is None and bound_save is None:
                 raise ValueError(
                     f"INVALID_UPLOAD_HANDOFF: the send page takes a file of at most {limit:,} bytes. A larger file is "
-                    "sent in parts, which needs its expected_sha256: send it from a sandbox with expected_sha256, or "
-                    "the person runs `evermatter attach <file> --scope <scope> --category <category>` on the server")
+                    "sent in parts, and parts need the file's SHA-256: ask again with expected_sha256 for a file of "
+                    "this size")
             limit = size_bytes
         # The name decides whether a one-shot upload charges the allowance; a resumable session names its file
         # at creation, where the allowance is checked again before any byte.
@@ -1567,46 +1285,41 @@ def prepare_upload(
         else:
             token = (RESUMABLE_PREFIX if resumable else TOKEN_PREFIX) + secret
         # Name the next step before writing a ticket.
+        page_url = None
         if bound_save is not None:
-            # A bound reply carries its own outcome and one served line.
+            # A bound reply carries its own outcome and its `send` values.
             steps = []
         elif resumable:
             # A file above one request is kept by a background commit as its last part arrives. Only a hold that a
             # later call names keeps it waiting: imports.file, or a save that takes fields this ticket does not carry.
             arrival = ""
             if saved_to is not None:
-                last = "carries the save's receipt; the `status` step says which ending it reached"
-                arrival = ("The server saves the file as its last part arrives: read the `status` step until it says "
+                arrival = (" The server saves the file as its last part arrives: read the `status` step until it says "
                            "`saved`, with the stored file's hash; a `waiting` status's `reason` says why the save waits. "
                            + _STATUS_ENDINGS)
-            elif lane == held_uploads.IMPORT_LANE:
-                last = "says the archive is held for the import step"
-            elif resumable_hold:
-                last = "holds the `file` handle for the save step"
-                arrival = ("The save step after it copies and checks the whole file, so it can take a while: wait "
+            elif resumable_hold and lane != held_uploads.IMPORT_LANE:
+                arrival = (" The save step after it copies and checks the whole file, so it can take a while: wait "
                            "for its receipt." + (" Ask upload_files with `scope` and `category` instead, and the "
                                                  "file is saved as its last part arrives." if lane == "evidence" else ""))
-            else:
-                last = "names the kept Source"
-                arrival = "The server keeps the Source as its last part arrives."
-            steps = _session_steps(endpoint, lane=lane, size=size_bytes, digest=expected, filename=filename, last=last,
-                                   arrival=arrival, end_states=_STATUS_ENDINGS if saved_to is not None else "",
-                                   destination=saved_to, hold=resumable_hold, cloud=route is not None)
+            elif lane != held_uploads.IMPORT_LANE:
+                arrival = " The server keeps the Source as its last part arrives."
+            send = _send_step("the file")
+            steps = [{**send, "text": send["text"] + arrival}]
             if lane == held_uploads.IMPORT_LANE:
-                steps.append(_import_steps(token, endpoint)[1])
+                steps.append(_import_steps(token)[1])
             elif resumable_hold and saved_to is None:
-                steps.append({**_file_steps(endpoint, lane)[1],
-                              "text": "Pass the committed receipt's `file` in `files`. The save copies and checks the "
+                steps.append({**_file_steps(lane)[1],
+                              "text": "Pass the `file` that the send returns in `files`. The save copies and checks the "
                                       "whole file and can take a while: wait for its receipt. Check each saved row's "
                                       "`hash` against expected_sha256 before you tell the person it is saved."})
         elif saved_to is not None:
             # A Cloud cell's byte route sits behind the gateway, which serves no page, so only a personal server offers one.
             page_url = None if route is not None else page_endpoint(endpoint) + "#" + token
-            steps = _destination_steps(endpoint, page_url, filename=filename)
+            steps = _destination_steps(page_url is not None)
         elif lane == held_uploads.IMPORT_LANE:
-            steps = _import_steps(token, endpoint, filename=filename)
+            steps = _import_steps(token)
         else:
-            steps = _file_steps(endpoint, lane, filename=filename)
+            steps = _file_steps(lane)
         store = private_state.store(vault_root, _SOURCE_TICKET_STORE if resumable else STORE_DIRNAME)
         with FileLock(store / ".lock"):
             now = _now()
@@ -1651,12 +1364,14 @@ def prepare_upload(
                 "ticket_expires": expires, "state": "not_received", "save_bound": bound_save is not None,
             })
         if bound_save is not None:
-            reply = _bound_reply(lane, endpoint, filename, path, name, limit, ttl, credential=token, cloud=cloud)
+            reply = _bound_reply(lane, endpoint, filename, name, limit, ttl, credential=token, cloud=cloud)
             if destination_warnings:
                 reply["warnings"] = destination_warnings
             return reply
         return {
-            "token": token, "upload_url": endpoint,
+            # `token` and `upload_url` stay for `evermatter attach --handoff-file`, which reads this reply as its descriptor.
+            "token": token, "upload_url": endpoint, "send": _send(endpoint, token),
+            **({"page": page_url} if page_url is not None else {}),
             "ttl_seconds": ttl, "hold": resumable_hold or not resumable, "lane": lane,
             "expected_sha256": expected, "max_bytes": limit,
             **({"filename": filename} if filename is not None and not resumable else {}),
@@ -1760,49 +1475,27 @@ def prepare_batch(
 
 
 def _batch_reply(issued: list[dict], lane: str) -> dict:
-    """One reply for a batch: each ticket as its own handoff descriptor, then the steps that send them all."""
+    """One reply for a batch: each ticket as its own handoff descriptor, then the step that sends them all."""
     first = issued[0]
     # Each reply's steps are the closed set this module builds (send, page, save), each at most once,
     # so they are indexed by their own step token.
     by_step = [{step["step"]: step for step in reply["next"]} for reply in issued]
     in_parts = any("resumable" in reply for reply in issued)  # nosemgrep: ep-lexical-intent -- a reply dict key test, not text.
     tickets = []
-    for reply, steps_of in zip(issued, by_step, strict=True):
+    for reply in issued:
         shared = ("outcome", "if_transfer_fails") if in_parts else _SHARED_REPLY_PARTS
-        ticket = {key: value for key, value in reply.items() if key not in shared}
-        page = steps_of.get("page")
-        tickets.append({**ticket, **({"page": page["url"]} if page is not None else {})})
-    sends = [steps_of["send"] for steps_of in by_step]
+        tickets.append({key: value for key, value in reply.items() if key not in shared})
     count = len(issued)
-    cli = "evermatter attach " + " ".join(f"<file {number}>" for number in range(1, count + 1)) \
-        + " --handoff-file handoff.json --root <dir>"
-    if in_parts:
-        steps = [
-            first["next"][0],
-            {"step": "send",
-             "text": (f"Send each file with the steps of its ticket in `tickets`, in the order of `uploads`. "
-                      "A ticket with `resumable` sends its file in parts through its `open`, `send` and `check` "
-                      "lines; any other ticket sends once with its own `send` line. With the CLI, save this reply "
-                      "as handoff.json and run `cli` with the files in the same order. Each upload works on its "
-                      f"own: a send that keeps nothing leaves its upload usable for up to {MAX_SENDS} sends; "
-                      "a send that fails after its file arrives uses up only that upload."),
-             "cli": cli},
-        ]
-    else:
-        shell = " ; ".join(
-            send["shell"].replace("<token>", f"<token {number}>").replace("<file>", f"<file {number}>")
-            for number, send in enumerate(sends, start=1))
-        steps = [
-            first["next"][0],
-            {"step": "send",
-             "text": (f"Send the {count} files once each, in the order of `uploads`. In `shell`, replace <token N> with "
-                      f"the `token` of uploads[N-1] and <file N> with that file's path. With the CLI, save this reply as "
-                      f"handoff.json and run `cli` with the files in the same order. Each upload works on its own: "
-                      f"a send that keeps nothing leaves its upload usable for up to {MAX_SENDS} sends; a send that "
-                      "fails after its file arrives uses up only that upload."),
-             "shell": shell, "cli": cli},
-            *([by_step[0]["save"]] if "save" in by_step[0] else []),
-        ]
+    steps = [
+        first["next"][0],
+        {"step": "send",
+         "text": (f"Send the {count} files once each with the skill's upload block, in the order of `uploads`. Give it "
+                  f"the `send.url` and `send.ticket` of that file's ticket in `tickets`, the file's path, and the "
+                  f"lane and file name that you asked for in this call. A file above one request goes in parts, "
+                  f"which the block does by itself. Each upload works on its own: a send that keeps nothing leaves its upload usable for "
+                  f"up to {MAX_SENDS} sends; a send that fails after its file arrives uses up only that upload.")},
+        *([by_step[0]["save"]] if not in_parts and "save" in by_step[0] else []),
+    ]
     saved = "saves_to" in first
     return {
         "outcome": (f"These {count} files are not kept yet; "

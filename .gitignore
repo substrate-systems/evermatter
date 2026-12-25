@@ -1,4 +1,6 @@
 .uvbin/
+/native/*/target/
+/native/*/THIRD-PARTY.txt
 .venv/
 .venv-*/
 .substrate-test-contract/

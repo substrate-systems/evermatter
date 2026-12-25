@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
-from . import context_refs, memory_refs, semantic_units
+from . import access, context_refs, memory_refs, semantic_units, source_corrections
 from . import find as find_module
 from . import get_page as get_page_module
 from .vault import FrontmatterError, kb_root, parse_frontmatter
@@ -77,6 +77,8 @@ def evidence_version(content: str, *, excluding: Collection[str] = ()) -> str:
 MAX_ORIGIN_BYTES = 16 * 1024
 MAX_ORIGIN_ASSESSMENT_INPUTS = 8
 MAX_ORIGIN_BINDINGS = 32
+#: The word that opens a carrier. Text without it holds none.
+ORIGIN_MARK = "exomem-origin"
 _ORIGIN_HASH_RE = re.compile(r"[0-9a-f]{64}")
 _ORIGIN_COMMENT_RE = re.compile(r"<!--(?P<body>.*?)(?P<end>-->|\Z)", re.DOTALL)
 # A reserved opener is found directly, never through another comment's span:
@@ -552,7 +554,7 @@ def parse_origin(
     """Read designated comments only; raw captures opt out with ``managed=False``."""
     if not managed:
         return OriginDocument("absent")
-    if "<!--" not in content or "exomem-origin" not in content.lower():
+    if "<!--" not in content or ORIGIN_MARK not in content.lower():
         return OriginDocument("absent")
     from .markdown_regions import code_spans, outside
 
@@ -594,7 +596,7 @@ def parse_origin(
 
 def parse_owned_origin(content: str, *, owner_path: str) -> OriginDocument:
     """Identify managed attribution using its real owner, not a claimed page type."""
-    if "<!--" not in content or "exomem-origin" not in content.lower():
+    if "<!--" not in content or ORIGIN_MARK not in content.lower():
         return OriginDocument("absent")
     from . import source_closure
 
@@ -622,7 +624,7 @@ def reserved_spans(content: str) -> tuple[tuple[int, int], ...]:
     multi-line carrier under an indented first line, or inline code closed by a
     backtick inside the payload), the span still runs to that `-->`.
     """
-    if "<!--" not in content or "exomem-origin" not in content.lower():
+    if "<!--" not in content or ORIGIN_MARK not in content.lower():
         return ()
     code = _code_regions(content)
     starts = [start for start, _end in code]
@@ -657,7 +659,7 @@ def _code_regions(content: str) -> tuple[tuple[int, int], ...]:
 
 def withheld_spans(content: str, *, owner_path: str) -> tuple[tuple[int, int], ...]:
     """The spans a restricted reader never sees; raw captures keep every byte."""
-    if "<!--" not in content or "exomem-origin" not in content.lower():
+    if "<!--" not in content or ORIGIN_MARK not in content.lower():
         return ()
     from . import source_closure
 
@@ -790,13 +792,25 @@ def scan_provenance(
     """Scan note bodies for provenance tags. Read-only; no index/sidecar.
 
     Filter by `tag` ("key" or "key:value" shorthand), or explicit `key`/`value`.
-    Restrict to one file with `path` (else the whole managed root is walked).
+    Restrict to one file with `path` (else the whole managed root is walked). A replaced
+    Source gives no finding; a scan of it reads the page that speaks for it. A page that the access
+    rules exclude gives none.
     Line numbers are body-relative (provenance never lives in frontmatter).
     """
     key_f, value_f = _resolve_filter(tag, key, value)
 
+    replaced = source_corrections.silence(vault_root)
     if path is not None:
         res = get_page_module.get_page(vault_root, path=path)
+        if replaced.covers(res.path):
+            try:
+                speaking = source_corrections.speaking_path(vault_root, res.path)
+            except source_corrections.SourceCorrectionUnavailable:
+                # In the words for a missing page, so a caller cannot tell that a withheld one exists.
+                raise get_page_module.GetError(
+                    code="NOT_FOUND", reason=f"file does not exist: {get_page_module.missing_path_for(path)}"
+                ) from None
+            res = get_page_module.get_page(vault_root, path=speaking)
         return _scan_body(res.path, res.body, key_f, value_f)
 
     findings: list[ProvenanceFinding] = []
@@ -806,7 +820,7 @@ def scan_provenance(
         except OSError:
             continue
         page = find_module._parse_page(p, mtime, vault_root)
-        if page is None:
+        if page is None or replaced.covers_page(page) or not access.is_indexable(vault_root, page.rel_path):
             continue
         findings.extend(_scan_body(page.rel_path, page.body, key_f, value_f))
     findings.sort(key=lambda f: (f.path, f.line_number))

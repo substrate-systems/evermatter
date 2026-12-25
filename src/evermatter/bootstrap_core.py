@@ -70,11 +70,11 @@ SECTIONS: dict[str, tuple[tuple[str, ...], str]] = {
     ),
     "diagnostics_reading": (
         ("performance_profiles", "server", "latency", "store"),
-        "reading timings; recall-latency breaches; compute policy, tool-surface and store identity in full",
+        "reading timings; slow commands; compute policy, tool-surface and store identity in full",
     ),
 }
 
-#: What the core says about recall latency, and only while a breach is active (absent, so
+#: What the core says about a recall breach when no item is open, and only while it lasts (absent, so
 #: 0 bytes, when healthy). The full block, with its spans and figures, is in the
 #: `diagnostics_reading` section and in a session profile.
 LATENCY_POINTER = "breach; section=diagnostics_reading"

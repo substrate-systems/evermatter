@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from dataclasses import replace as dataclass_replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -39,12 +40,15 @@ from .capacity import (
     CapacityObservation,
     LocalCapacityObservation,
     NodeCapacity,
+    PodReservation,
     SharedWorkerPolicy,
     compute_local_capacity,
     compute_node_capacity,
     compute_shared_capacity,
+    limit_to_schedulable,
+    quantity,
 )
-from .catalogue_build import BuildConfig
+from .catalogue_build import UNFINISHED_OUTCOMES, BuildConfig
 from .decide import (
     DEFAULT_RECONCILE_CONFIG,
     ReconcileConfig,
@@ -96,10 +100,14 @@ from .manifests import (
     ARTIFACT_BROKER_POD_LABEL_VALUE,
     BACKUP_JOB_NAME,
     CANDIDATE_SINCE_ANNOTATION,
+    CATALOGUE_BUILD_CANCELLED_ANNOTATION,
+    CATALOGUE_BUILD_OUTCOME_ANNOTATION,
     CLONE_CLAIM_NAME,
     GATEWAY_NAMESPACE,
     IMAGE_VIEW_RAISE_MIB,
+    JOB_CPU_REQUEST,
     JOB_EGRESS_POLICY,
+    JOB_MEMORY_REQUEST,
     RENDER_VERSION,
     RESTORE_POINT_RETENTION,
     SNAPSHOT_ID_RE,
@@ -486,6 +494,10 @@ class LoopMemory:
     catalogue_cancellation_invalid: set[str] = field(default_factory=set)
     orphan_scan_at: datetime | None = None
     volume_checked_at: dict[str, datetime] = field(default_factory=dict)
+    # The nodes whose places memory, CPU or the pod limit last held below their disks; logged on change.
+    short_nodes: dict[str, int] = field(default_factory=dict)
+    # The node where each cell's serving pod was last seen. A restarted cellctl does not know it.
+    serving_nodes: dict[str, str] = field(default_factory=dict)
     # A volume confirmed absent stays absent: its id is never reused.
     volumes_absent: set[str] = field(default_factory=set)
     refusals: dict[str, RefusalPark] = field(default_factory=dict)
@@ -1708,12 +1720,8 @@ def _rollout_annotation_items(observation: ClusterObservation) -> tuple[tuple[st
 
         items.append((CATALOGUE_BUILD_JOB_ANNOTATION, observation.catalogue_build_job))
     if observation.catalogue_build_outcome:
-        from .manifests import CATALOGUE_BUILD_OUTCOME_ANNOTATION
-
         items.append((CATALOGUE_BUILD_OUTCOME_ANNOTATION, observation.catalogue_build_outcome))
     if observation.catalogue_build_cancelled:
-        from .manifests import CATALOGUE_BUILD_CANCELLED_ANNOTATION
-
         items.append((CATALOGUE_BUILD_CANCELLED_ANNOTATION, observation.catalogue_build_cancelled))
     if observation.statefulset_upgrade_window:
         items.append((UPGRADE_WINDOW_ANNOTATION, observation.statefulset_upgrade_window))
@@ -1769,6 +1777,9 @@ async def _sync_rollout_annotations(
         behind = is_candidate(row, observation, cell_image) or _active_hold(row, observation) in ("upgrade", "restore")
         if behind and observation.statefulset_candidate_since is None:
             changes[CANDIDATE_SINCE_ANNOTATION] = now.isoformat()
+            if observation.catalogue_build_outcome is not None:
+                # The last upgrade's outcome says nothing about this one, which may get no build at all.
+                changes[CATALOGUE_BUILD_OUTCOME_ANNOTATION] = None
         elif not behind and observation.statefulset_candidate_since is not None:
             changes[CANDIDATE_SINCE_ANNOTATION] = None
         if recompute(row, observation):
@@ -1804,6 +1815,8 @@ async def _sync_rollout_annotations(
         fields: dict[str, object] = {}
         if CANDIDATE_SINCE_ANNOTATION in changes:
             fields["statefulset_candidate_since"] = now if changes[CANDIDATE_SINCE_ANNOTATION] else None
+        if CATALOGUE_BUILD_OUTCOME_ANNOTATION in changes:
+            fields["catalogue_build_outcome"] = None
         if UPGRADE_WINDOW_ANNOTATION in changes:
             fields["statefulset_upgrade_window"] = changes[UPGRADE_WINDOW_ANNOTATION]
             fields["statefulset_upgrade_window_at"] = changes[UPGRADE_WINDOW_AT_ANNOTATION]
@@ -1837,11 +1850,31 @@ def _catalogue_cancellations(
     return key, set(prior.get("jobs", ())) if prior.get("window") == key else set()
 
 
-async def _cancel_catalogue_builds(cluster: ClusterGateway, cell_id: str, observation: ClusterObservation,
-                                  now: datetime, *, jobs: set[str] | None = None) -> ClusterObservation:
-    from .manifests import CATALOGUE_BUILD_CANCELLED_ANNOTATION, CATALOGUE_BUILD_OUTCOME_ANNOTATION
+def _log_missing_build(cell_id: str, outcome: str) -> None:
+    logger.warning("cellctl: cell %s has no finished catalogue build (%s); an upgrade to a release that needs a new "
+                   "catalogue builds it while the cell is stopped", cell_id, outcome)
 
-    outcome = observation.catalogue_build_outcome if jobs is None else "cancelled"
+
+async def _record_held_slot(cluster: ClusterGateway, cell_id: str, observation: ClusterObservation,
+                            now: datetime) -> ClusterObservation:
+    """warm-cell-catalogue D4: record, once per window, that another cell held the node's build slot. The attempt does
+    not wait for the slot, so this can be the upgrade's only trace of the build it goes without."""
+    window, cancelled = _catalogue_cancellations(observation, now, cell_id=cell_id)
+    record = json.dumps({"window": window, "jobs": sorted(cancelled)}, sort_keys=True)
+    if (observation.catalogue_build_outcome, observation.catalogue_build_cancelled) == ("slot-held", record):
+        return observation
+    await asyncio.to_thread(cluster.patch_statefulset_annotations, namespace_name(cell_id), {
+        CATALOGUE_BUILD_CANCELLED_ANNOTATION: record, CATALOGUE_BUILD_OUTCOME_ANNOTATION: "slot-held",
+    })
+    _log_missing_build(cell_id, "slot-held")
+    return dataclass_replace(observation, catalogue_build_cancelled=record, catalogue_build_outcome="slot-held")
+
+
+async def _cancel_catalogue_builds(cluster: ClusterGateway, cell_id: str, observation: ClusterObservation,
+                                  now: datetime, *, jobs: set[str] | None = None,
+                                  unfinished: str = "cut-short") -> ClusterObservation:
+    """End a cell's builds, or only `jobs`. `unfinished` is the outcome of a build that this ends while it runs; the
+    default is the cell's own stop. A build that had already ended keeps its outcome."""
     if jobs is None:
         jobs = {job.name for job in observation.catalogue_builds or ()}
         if observation.catalogue_build_job:
@@ -1849,10 +1882,14 @@ async def _cancel_catalogue_builds(cluster: ClusterGateway, cell_id: str, observ
     if not jobs:
         return observation
     window, cancelled = _catalogue_cancellations(observation, now, cell_id=cell_id)
+    outcome = observation.catalogue_build_outcome
+    if outcome is None or outcome in UNFINISHED_OUTCOMES:
+        outcome = ("unplaced" if any(job.waiting for job in observation.catalogue_builds or () if job.name in jobs)
+                   else unfinished)
+    if jobs - cancelled and outcome != "succeeded":
+        _log_missing_build(cell_id, outcome)
     record = json.dumps({"window": window, "jobs": sorted(cancelled | jobs)}, sort_keys=True)
     # Persist before deletion: a crash between these operations must not re-create a cancelled build.
-    if outcome not in ("succeeded", "failed"):  # Closed Job outcomes from the controller protocol.
-        outcome = "cancelled"
     # A deleted owner has no metadata record left to preserve before deleting its Job.
     if observation.statefulset_exists:
         await asyncio.to_thread(cluster.patch_statefulset_annotations, namespace_name(cell_id), {
@@ -1904,7 +1941,6 @@ async def _sync_catalogue_builds(
     """Build outside attempts; reserve one slot per node, and retain deletion evidence until the stop."""
     from .manifests import (
         CATALOGUE_BUILD_JOB_ANNOTATION,
-        CATALOGUE_BUILD_OUTCOME_ANNOTATION,
         catalogue_build_name,
         render_catalogue_build_job,
         render_network_policies,
@@ -1949,11 +1985,11 @@ async def _sync_catalogue_builds(
                 blocked.add(row.cell_id)
                 continue
             family = obs.catalogue_builds
+            lost = None
             if obs.catalogue_build_job and not family:
-                # Closed Job outcomes from the controller protocol.
-                outcome = obs.catalogue_build_outcome if obs.catalogue_build_outcome in (
-                    "succeeded", "failed", "cancelled"
-                ) else "unavailable"
+                outcome = obs.catalogue_build_outcome
+                if outcome is None or outcome in UNFINISHED_OUTCOMES:
+                    lost, outcome = obs.catalogue_build_job, "unavailable"
                 await asyncio.to_thread(cluster.patch_statefulset_annotations, namespace, {
                     CATALOGUE_BUILD_JOB_ANNOTATION: None, CATALOGUE_BUILD_OUTCOME_ANNOTATION: outcome,
                 })
@@ -1971,18 +2007,23 @@ async def _sync_catalogue_builds(
                         and not row.tenant_locked and obs.pod_exists and obs.pod_ready and not obs.pod_terminating
                         and obs.pod_node is not None and _active_hold(row, obs) is None
                         and is_candidate(row, obs, cell_image))
+            if lost and lost not in cancelled and not eligible:  # An eligible cell gets its build again below.
+                _log_missing_build(row.cell_id, "unavailable")
             target = target_image(row, cell_image)
-            obsolete = any(not eligible or job.image != target or (
-                job.created_at is not None and config is not None
-                and (now - job.created_at).total_seconds() >= config.timeout_seconds
-                and not (job.succeeded or job.failed)) for job in family)
-            if obsolete:
-                obs = await _cancel_catalogue_builds(cluster, row.cell_id, obs, now)
-            elif family:
+            if family and family[-1].name not in cancelled:  # A cancelled one has its outcome; its pods only end.
                 obs = dataclass_replace(obs, catalogue_build_outcome=family[-1].outcome)
+            obsolete = any(not eligible or job.image != target for job in family)
+            overdue = config is not None and any(
+                job.created_at is not None and (now - job.created_at).total_seconds() >= config.timeout_seconds
+                and not (job.succeeded or job.failed) for job in family)
+            if obsolete or overdue:
+                obs = await _cancel_catalogue_builds(cluster, row.cell_id, obs, now,
+                                                     unfinished="cancelled" if obsolete else "timed-out")
             updated[row.cell_id] = obs
-            if (not eligible or not allow_schedule or family or obs.pod_node in occupied
-                    or catalogue_build_name(target) in cancelled):
+            if not eligible or not allow_schedule or family or catalogue_build_name(target) in cancelled:
+                continue
+            if obs.pod_node in occupied:
+                updated[row.cell_id] = await _record_held_slot(cluster, row.cell_id, obs, now)
                 continue
             resources, placement = cluster_config.workload_for_cell(row.cell_id)
             # No image_releases: the catalogue build Job carries no Evermatter setting name to choose a prefix for.
@@ -2014,7 +2055,10 @@ async def _sync_catalogue_builds(
             logger.warning("cellctl: catalogue build failed for cell %s: %s", row.cell_id, _describe_error(error))
             failed = updated[row.cell_id]
             if failed.catalogue_build_job or failed.catalogue_builds:
-                updated[row.cell_id] = dataclass_replace(failed, catalogue_builds=None)
+                outcome = failed.catalogue_build_outcome
+                updated[row.cell_id] = dataclass_replace(
+                    failed, catalogue_builds=None,
+                    catalogue_build_outcome="unavailable" if outcome in UNFINISHED_OUTCOMES else outcome)
                 failed_cells.add(row.cell_id)
     if created:
         try:
@@ -2064,8 +2108,11 @@ async def _due_cells(
     for cell, hour in open_cells.items():
         idle_fields = cell_readiness.traffic_idle(answers[cell]) if cell in answers else None
         idle = Idle(*idle_fields) if idle_fields is not None else None
-        if is_due(hour, now, idle, window_config,
-                  build_running=any(job.running for job in (observations[cell].catalogue_builds or ()))):
+        builds = observations[cell].catalogue_builds
+        # A failed census hides a build that may still run; a build this pass could not create or delete is "unavailable".
+        building = (observations[cell].catalogue_build_outcome in UNFINISHED_OUTCOMES if builds is None
+                    else any(job.defers_attempt(now) for job in builds))
+        if is_due(hour, now, idle, window_config, build_running=building):
             due.add(cell)
     return frozenset(due)
 
@@ -2079,7 +2126,7 @@ async def _rollout_alerts(
     now: datetime,
     memory: LoopMemory,
 ) -> None:
-    """automate-cloud-releases D8: four content-free transitions through the alert
+    """automate-cloud-releases D8: content-free transitions through the alert
     receiver, with the affected cells by id in this log. Only a pass that observed
     every cell calls this, so a blind pass resolves nothing. Neither cellctl nor the
     workflow clears a pause: cloud-rollout-paused follows the row."""
@@ -2099,6 +2146,8 @@ async def _rollout_alerts(
         alerts.ROLLOUT_HELD_ALERT: held,
         alerts.ROLLOUT_STALLED_ALERT: stalled,
         alerts.ROLLOUT_CANARY_WAITING_ALERT: canary_waiting,
+        alerts.CATALOGUE_BUILD_MISSED_ALERT: ([] if cluster_config.catalogue_prewarm is None
+                                              else alerts.unbuilt_cells(rows, observations)),
     }
     for alert, cells in firing.items():
         if cells != memory.rollout_logged.get(alert, []):
@@ -2889,10 +2938,82 @@ async def reconcile_once(
                                 if node in observation.reserved_nodes else value)
             if not value.limit_known:
                 logger.warning("cellctl: node %s has no known attachments limit; publishing 0 cell_slots", node)
+    if not cluster_config.shared_worker:
+        # A free disk place is no place while the scheduler has no room for the cell that would take it.
+        # A new cell has no entry of its own yet, so it takes what the fleet defaults select.
+        new_cell, _placement = cluster_config.workload_for_cell("")
+        # `row.node` is where a cell first ran, and a restart may move it, so the last pod seen decides.
+        memory.serving_nodes = {
+            cell_id: node for cell_id, node in (memory.serving_nodes | {
+                pod.cell_id: pod.node for pod in observation.pods if pod.cell_id and pod.node and not pod.job
+            }).items() if cell_id in committed and node in observation.nodes}
+        home_nodes = memory.serving_nodes | {
+            cell_id: seen.pv_node for cell_id, seen in observations.items() if seen.pv_node in observation.nodes}
+        limited = limit_to_schedulable(
+            capacities, dataclass_replace(
+                observation, pods=_as_configured(cluster_config, observation.pods, home_nodes, committed)),
+            committed=committed, resources=new_cell, reserve=_maintenance_reserve(cluster_config))
+        short = {node: value.cell_slots for node, value in limited.items()
+                 if value.cell_slots < capacities[node].cell_slots}
+        if short != memory.short_nodes:
+            memory.short_nodes = short
+            logger.info("cellctl: memory, CPU or the pod limit holds fewer cells than the disks on: %s",
+                        ", ".join(f"{node} ({slots} of {capacities[node].cell_slots})"
+                                  for node, slots in sorted(short.items())) or "no node")
+        capacities = limited
     # D9: capacity is published on every pass, so admission's five-minute
     # freshness bound holds at the idle cadence too.
     await db.write_capacity_snapshot(connection, capacities=capacities, observed_at=now)
     return fast
+
+
+def _maintenance_reserve(cluster_config: ClusterConfig) -> tuple[Decimal, Decimal, Decimal]:
+    """The CPU, memory and pods that maintenance beside serving cells may request at once on one node:
+    a cell Job, or every hourly backup that local storage runs at once, and one catalogue build."""
+
+    storage = cluster_config.storage
+    jobs = storage.local.backup_concurrency_per_node if storage.domain_is_local else 1
+    cpu, memory, pods = quantity(JOB_CPU_REQUEST) * jobs, quantity(JOB_MEMORY_REQUEST) * jobs, Decimal(jobs)
+    if cluster_config.catalogue_prewarm is not None:
+        cpu += quantity(cluster_config.catalogue_prewarm.resources.cpu_request)
+        memory += quantity(cluster_config.catalogue_prewarm.resources.memory_request)
+        pods += 1
+    return cpu, memory, pods
+
+
+def _as_configured(
+    cluster_config: ClusterConfig, pods: tuple[PodReservation, ...], home_nodes: Mapping[str, str],
+    committed: frozenset[str],
+) -> tuple[PodReservation, ...]:
+    """`pods`, with each committed cell at the larger of what it asks for now and at its next start.
+
+    A backup or an upgrade stops a cell for a while, and a raise that the operator selected
+    waits for the cell's own hour. That room must not be offered to somebody else meanwhile.
+    A stopped cell counts on its home node, or on every node that could take it when that is
+    unknown. Its Job on that node runs in the same room.
+    """
+
+    result = []
+    serving = {pod.cell_id for pod in pods if not pod.job}
+    stopped = committed - serving - frozenset(cluster_config.dedicated_cell_ids)
+    beside: dict[str, list[PodReservation]] = {}
+    for pod in pods:
+        if pod.cell_id in stopped and pod.node is not None and pod.node == home_nodes.get(pod.cell_id):
+            beside.setdefault(pod.cell_id, []).append(pod)
+        elif pod.cell_id in committed and not pod.job:
+            resources, _placement = cluster_config.workload_for_cell(pod.cell_id)
+            result.append(dataclass_replace(pod, cpu=max(pod.cpu, quantity(resources.cpu_request)),
+                                            memory=max(pod.memory, quantity(resources.memory_request))))
+        else:
+            result.append(pod)
+    for cell_id in sorted(stopped):
+        resources, _placement = cluster_config.workload_for_cell(cell_id)
+        jobs = beside.get(cell_id, [])
+        result.append(PodReservation(
+            node=home_nodes.get(cell_id), cell_id=cell_id,
+            cpu=max(quantity(resources.cpu_request), sum((job.cpu for job in jobs), Decimal(0))),
+            memory=max(quantity(resources.memory_request), sum((job.memory for job in jobs), Decimal(0)))))
+    return tuple(result)
 
 
 def _storage_room(
@@ -3845,7 +3966,7 @@ def _log_upgrade_step(cell_id: str, observation: ClusterObservation, decision: D
     step = (decision.hold_kind, decision.upgrade_phase, decision.replicas, decision.image,
             decision.target_applied_at is not None, observation.pod_ready, decision.run_backup_job, restore,
             decision.create_snapshot or decision.create_clone, error, observation.target_rebuild_evidence,
-            (observation.target_pod_restarts or 0) > 0)
+            observation.target_pod_restarts or 0)
     if memory.upgrade_steps.get(cell_id) == step:
         return
     memory.upgrade_steps[cell_id] = step
@@ -4433,6 +4554,12 @@ async def _reconcile_row(
         else:
             retry_after = observation.statefulset_backup_retry_after
             retry_minutes = observation.statefulset_backup_retry_minutes
+        # automate-cloud-releases D10: a new liveness timing alone would replace a serving pod at its next apply, and
+        # an hourly backup applies outside the cell's window. The live timing stays while a replica runs on this image
+        # and digest; an upgrade, a stop or a digest re-apply replaces the pod anyway and brings the new timing. The
+        # digest is itself a pod-template annotation, so each of its inputs replaces the pod, the storage size too.
+        keeps_pod = (bool(observation.statefulset_replicas) and decision.image == observation.statefulset_image
+                     and render_digest == observation.statefulset_render_digest)
         resources, placement = cluster_config.workload_for_cell(row.cell_id)
         local_volume = cluster_config.storage.is_local(storage_class)
         media_fields: dict[str, object] = {}
@@ -4497,6 +4624,7 @@ async def _reconcile_row(
             render_digest=render_digest,
             render_digest_applied_at=digest_applied_at.isoformat() if digest_applied_at else None,
             row_generation=row.generation,
+            liveness_timing=observation.statefulset_liveness_timing if keeps_pod else None,
             job_egress_except=cluster_config.job_egress_except,
             artifact_broker_url=cluster_config.artifact_broker_for_cell(row.cell_id),
             media_slot_url=cluster_config.media_slot_for_cell(row.cell_id),

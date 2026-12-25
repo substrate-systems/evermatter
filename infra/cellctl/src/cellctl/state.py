@@ -379,6 +379,8 @@ class ClusterObservation:
     statefulset_backup_retry_after: datetime | None = None
     statefulset_backup_retry_minutes: int | None = None
     statefulset_render_digest: str | None = None
+    # The live pod template's liveness timing, under its manifest keys; None without a StatefulSet or a probe.
+    statefulset_liveness_timing: dict[str, int] | None = None
     # The applied template's EXOMEM_MEDIA_ENGINES: which media engines the
     # cell currently renders, for decisions that must not flap back.
     statefulset_media_engines: str | None = None

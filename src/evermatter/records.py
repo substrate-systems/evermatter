@@ -34,7 +34,7 @@ from . import (
 )
 from . import structured_collections as collections
 from .collection_profiles import profile_for
-from .collection_store import link_declarations, reference_declarations
+from .collection_store import link_declarations, reference_declarations, unit_declarations
 from .kbdir import managed_join
 
 log = logging.getLogger(__name__)
@@ -91,7 +91,7 @@ _EXPORT_CHECKPOINT_DOMAIN = b"exomem-collection-store-export-checkpoint:v1\0"
 #: never what the comparison looks at.
 _ROUND_TRIP_PROBE_KEY = "00000000-0000-4000-8000-000000000000"
 _MAX_RECEIVED_KEY_CHARS = 256
-_HELD_TYPE = "held-record"
+_HELD_TYPE = record_formats.HELD_TYPE
 _HELD_DIRECTORY = "Held"
 #: Tagged form for the floats strict JSON cannot spell, restored on resume.
 _HELD_FLOAT_TAG = "__float__"
@@ -378,7 +378,7 @@ def append_record(
         if resumed is None:
             item = overrides
         else:
-            item = _apply_held_overrides(_held_mapping(resumed.candidate, "item"), overrides)
+            item = _held_item(root, manifest, _held_mapping(resumed.candidate, "item"), overrides)
             _refuse_excluded_authored_names(item)
         body = _resumed_body(resumed, body)
         _validate_body(body)
@@ -1089,6 +1089,8 @@ def _validate_artifact_delivery(
 
     evidence_page = str(delivery["evidence_page"])
     try:
+        if vault.excluded_path(root, evidence_page):
+            raise vault.VaultPathError("NOT_FOUND", vault.missing_path_reason(evidence_page))
         page_path, page_rel = vault.resolve_under_vault(
             root, evidence_page, must_exist=True, must_be_file=True
         )
@@ -1245,10 +1247,24 @@ def bulk_row_shape_refusal(
         return _bulk_reject(
             index,
             "INVALID_BULK_ROW",
+            f"{_bulk_row_shape_defect(raw, keys)}; "
             f'each row is an object {{"item": {{<field>: <value>}}}} with optional {optional}; '
             "a source is required on the row or once for the batch",
         )
     return None
+
+
+def _bulk_row_shape_defect(raw: object, keys: Collection[str]) -> str:
+    """What is wrong with this one row's shape, naming its own keys, so the caller knows what to move."""
+    if not isinstance(raw, Mapping):
+        return "the row is not an object"
+    others = sorted(str(key) for key in set(raw) - set(keys))
+    shown = ", ".join(f"`{key}`" for key in others[:5]) + (f" and {len(others) - 5} more" if len(others) > 5 else "")
+    if "item" not in raw:
+        return f'the row has no "item": put its fields ({shown}) inside "item"' if others else 'the row has no "item"'
+    if not isinstance(raw.get("item"), Mapping):
+        return 'the row\'s "item" is not an object of fields'
+    return f'the row has {shown} beside "item": put item fields inside "item"'
 
 
 def bulk_row_reference(raw: Mapping[str, Any], source: object) -> object:
@@ -1272,9 +1288,28 @@ def bulk_argument_refusals(rows: Sequence[object], source: object) -> list[dict[
         refusal = bulk_row_shape_refusal(index, raw, _BULK_STORE_ROW_KEYS)
         if refusal is None and bulk_row_reference(raw, source) is None:  # type: ignore[arg-type]
             refusal = bulk_source_required(index)
+        elif refusal is not None and source is None and not (isinstance(raw, Mapping) and raw.get("source")):
+            # Name the second fix too, so the corrected call is not refused again for it.
+            refusal["message"] += "; this row and the batch have no source: send `source` once for the batch"
         if refusal is not None:
             refusals.append(refusal)
     return refusals
+
+
+def hidden_reference_refused() -> collections.CollectionError:
+    """The refusal of a collection write that puts the marker over a reference the writer cannot open."""
+    from .governance import connector_boundary
+
+    return collections.CollectionError("WRITE_REFUSED", connector_boundary.HIDDEN_REFERENCE_REFUSAL,
+                                       {"remediation": connector_boundary.HIDDEN_REFERENCE_REMEDY})
+
+
+def require_manifest_references_kept(root: Path, stored: str, proposed: str) -> None:
+    """Refuse a manifest text that puts the marker over a reference, as a write of its page is refused."""
+    from .governance import connector_boundary
+
+    if connector_boundary.page_overwrites_hidden_references(root, stored, proposed):
+        raise hidden_reference_refused()
 
 
 def _bulk_error_row(index: int, error: collections.CollectionError, **extra: Any) -> dict[str, Any]:
@@ -2073,35 +2108,62 @@ def _validate_append_body(manifest, body) -> None:
             )
 
 
-def file_save_value_refusal(root, manifest, action, arguments):
-    """Check a plain file-backed Records write as far as its row-value validation."""
+def file_save_value_refusal(root, manifest, action, arguments, *, declared=None):
+    """Check a file-backed Records write as far as its row-value validation.
+
+    A held candidate that the write resumes, and the fields that an update deletes, are merged as the write merges
+    them (`append_record`, `update_record`). `declared` is the manifest that the write will meet, parsed in memory,
+    when the save declares fields first: the values are judged under it, and the stored row and held candidate are
+    read under the manifest in the file.
+    """
     _validate_why(arguments.get("why"))
     hold = _validate_hold(True if arguments.get("hold") is None else arguments["hold"])
-    manifest, _, _ = _load_guarded_manifest(root, manifest)
+    held_id = _validate_held_reference(arguments.get("held"))
+    stored, _, _ = _load_guarded_manifest(root, manifest)
+    manifest = stored if declared is None else declared
     body = arguments.get("body")
     if action == "append":
         if manifest.storage.strategy == "dataset":
             return None
+        item = arguments["item"]
         # The append reaches the key and value checks before it considers the body.
-        values, _ = coerce_supplied(manifest, arguments["item"])
+        values, _ = coerce_supplied(manifest, {} if item is None and held_id is not None else item)
         _refuse_excluded_authored_names(values)
         values = _registered_classes(root, manifest, values)
         if key := arguments.get("item_key"):
             _validate_item_key(key, manifest=manifest, candidate=values)
-        deferred = _validate_append_values(manifest, values, hold=hold)
+        if held_id is None:
+            deferred = _validate_append_values(manifest, values, hold=hold)
+            _validate_append_body(manifest, body)
+            return deferred
         _validate_append_body(manifest, body)
-        return deferred
+        resumed = _load_held_candidate(root, stored, held_id)
+        values = _held_item(root, manifest, _held_mapping(resumed.candidate, "item"), values)
+        _refuse_excluded_authored_names(values)
+        _validate_append_body(manifest, _resumed_body(resumed, body))
+        try:
+            _validate_values(manifest, values)
+        except collections.CollectionError as error:
+            return error
+        return None
+    deleted = tuple(arguments.get("delete_fields") or ())
+    require_declared_deletions(manifest, deleted)
     if body is not None:
         _validate_body(body)
-    changes = arguments["changes"]
-    key = _validate_update_item_key(root, manifest, arguments.get("item_key"), changes)
+    changes = {} if arguments["changes"] is None else arguments["changes"]
+    key = _validate_update_item_key(root, stored, arguments.get("item_key"), changes)
     _refuse_excluded_authored_names(changes)
+    if held_id is not None:
+        resumed = _load_held_candidate(root, stored, held_id)
+        changes, deleted = resumed_update_fields(
+            _held_mapping(resumed.candidate, "changes"), _held_delete_fields(resumed), changes, deleted)
+        _refuse_excluded_authored_names(changes)
     if (arguments.get("refresh_presentation") is True
             and manifest.record_presentation is None and manifest.item_presentation is None):
         return None
-    record_governance.require_mutation_visibility(root, manifest)
+    record_governance.require_mutation_visibility(root, stored)
     changes, _ = coerce_supplied(manifest, changes)
-    target = _file_update_target(root, manifest, key, changes, (),
+    target = _file_update_target(root, stored, key, changes, deleted,
                                  arguments.get("expected_container_hash"), arguments.get("expected_item_version"))
     try:
         _validate_values(manifest, target.values, written=target.changes)
@@ -2167,9 +2229,9 @@ def update_record(
         if resumed is None:
             changes = overrides
         else:
-            changes = _apply_held_overrides(_held_mapping(resumed.candidate, "changes"), overrides)
+            changes, delete_fields = resumed_update_fields(
+                _held_mapping(resumed.candidate, "changes"), _held_delete_fields(resumed), overrides, delete_fields)
             _refuse_excluded_authored_names(changes)
-            delete_fields = delete_fields or _held_delete_fields(resumed)
             body = _resumed_update_body(resumed, body)
         if refresh_presentation and (
             manifest.record_presentation is None and manifest.item_presentation is None
@@ -2810,6 +2872,11 @@ def _validate_collection_revision_for_profile(
     current_guard.recheck(root)
     # The commit's own continuity check, at the commit's place before the manifest is validated.
     _lifecycle_audit_chain(root, current, revise=True)
+    from .query_engine import sql_views
+
+    # The commit's own keep of each SQL view whose statement is withheld from the writer (`_lifecycle_mutation`).
+    manifest_text = sql_views.kept_text(root, sql_views.withheld_views(root, None, current), current, manifest_text)
+    require_manifest_references_kept(root, current_text, manifest_text)
     proposed = _validate_revision_manifest(
         root,
         current,
@@ -3123,6 +3190,13 @@ def _lifecycle_mutation(
         chain = _lifecycle_audit_chain(root, current, revise=action == "revise")
         if action == "revise":
             assert manifest_text is not None
+            from .query_engine import sql_views
+
+            # A file collection has no store release to read, so only a writer from whom nothing is withheld sees,
+            # and changes, a SQL view's statement.
+            manifest_text = sql_views.kept_text(
+                root, sql_views.withheld_views(root, None, current), current, manifest_text)
+            require_manifest_references_kept(root, current_text, manifest_text)
             proposed = _validate_revision_manifest(
                 root,
                 current,
@@ -3724,6 +3798,7 @@ def require_valid_manifest(
     record_formats.validate_storage_contract(manifest)
     reference_declarations.require_sources(manifest)
     link_declarations.require_relations(root, manifest, current, registry=relations)
+    unit_declarations.require_units(root, manifest, current)
 
 
 def _normalized_manifest_contract(
@@ -3753,7 +3828,9 @@ def _normalized_manifest_contract(
                 "type": spec.type,
                 "required": spec.required,
                 **({"enum": list(spec.enum)} if spec.enum else {}),
-                **({"units": list(spec.units)} if spec.units else {}),
+                **({"unit": spec.unit} if spec.unit is not None else {}),
+                # One unit key, so an agent never reads two: `unit` is what writes follow, `units` only text.
+                **({"units": list(spec.units)} if spec.units and spec.unit is None else {}),
                 **({"link_kind": spec.link_kind} if spec.link_kind is not None else {}),
                 **({"relation": spec.relation} if spec.relation is not None else {}),
                 **({"offset": spec.offset} if spec.offset is not None else {}),
@@ -5183,6 +5260,38 @@ def _refuse_excluded_authored_names(names: object) -> None:
     raise collections.CollectionError(vault.EXCLUDED_FIELD_CODE, reason, details={"field": field})
 
 
+def require_declared_deletions(manifest: collections.CollectionManifest, delete_fields: Iterable[str]) -> None:
+    """Refuse a deletion of a name that the collection does not declare or that it requires.
+
+    The one check of every route: the file leaf, the store's update input and a busy save's snapshot check
+    (`record_memory.value_refusal`), so a name that the commit refuses is refused at the call, queue or not. Each
+    name echoed back came from the caller, so the listing is bounded, and `field` is left out when a name is too long
+    to quote whole.
+    """
+    names = list(delete_fields)
+    fields = manifest.schema.fields
+    unknown = [name for name in names if name not in fields]
+    if unknown:
+        optional = [name for name, spec in fields.items() if not spec.required]
+        raise collections.CollectionError(
+            "INVALID_RECORD_CHANGES",
+            f"delete_fields names fields the collection does not declare: {collections.listed_within(unknown)}",
+            {**_quotable_field(unknown[0]),
+             "remediation": "Name only declared optional fields: " + collections.listed_within(optional)})
+    if required := [name for name in names if fields[name].required]:
+        raise collections.CollectionError(
+            "INVALID_RECORD_CHANGES",
+            f"delete_fields names required fields: {collections.listed_within(required)}",
+            {"field": required[0],
+             "remediation": f"A required field cannot be deleted: make {required[0]} optional with a revise first,"
+                            " then delete it."})
+
+
+def _quotable_field(name: str) -> dict[str, str]:
+    """`{"field": name}`, or nothing when `name` is past the listing budget a refusal echoes."""
+    return {"field": name} if len(name.encode("utf-8")) <= collections.LISTED_BUDGET else {}
+
+
 def _refuse_store_only_features(manifest: collections.CollectionManifest) -> None:
     """A file collection is one view per row; summary rows, row references and a class floor live only in a store collection."""
     if (refusal := store_only_refusal(manifest)) is not None:
@@ -5191,6 +5300,16 @@ def _refuse_store_only_features(manifest: collections.CollectionManifest) -> Non
 
 def store_only_refusal(manifest: collections.CollectionManifest) -> collections.CollectionError | None:
     """The refusal a file collection gives for a feature that only a store collection has, or None when it has none."""
+    if manifest.sql_views:
+        name = next(iter(manifest.sql_views))
+        return collections.CollectionError(
+            "INVALID_SAVED_VIEW",
+            "governed SQL reads only a store collection, so a file collection holds no saved SQL view",
+            {"field": f"views.{name}", "received": manifest.storage.strategy,
+             "expected": "a collection whose rows live in the store",
+             "remediation": f"Remove views.{name}. Save a SQL view with records.save_view on a collection whose rows "
+                            "live in the store, or save a JSON view here."},
+        )
     if manifest.sensitivity:
         return collections.CollectionError(
             "INVALID_COLLECTION_MANIFEST",
@@ -5899,6 +6018,22 @@ def resume_with(action: str, held_id: str, issues: Sequence[Mapping[str, Any]]) 
     return resume
 
 
+def _held_item(
+    root: Path, manifest: collections.CollectionManifest, held: Mapping[str, Any], overrides: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The item of a held add with this caller's overrides.
+
+    Another caller may have held it. Its page takes its file name from the held fields that this
+    caller leaves as they are, so each of those must be one that the caller reads in full.
+    """
+    from .governance import egress
+
+    kept = {name: value for name, value in held.items() if name not in overrides}
+    if collections.names_hidden_text(manifest, kept, egress.title_hider(root)):
+        raise collections.CollectionError(collections.HIDDEN_NAME, collections.HIDDEN_NAME_REASON)
+    return _apply_held_overrides(held, overrides)
+
+
 def _apply_held_overrides(
     base: Mapping[str, Any], overrides: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -5910,6 +6045,19 @@ def _apply_held_overrides(
         else:
             merged[name] = value
     return merged
+
+
+def resumed_update_fields(
+    held_changes: Mapping[str, Any], held_deletions: Iterable[str],
+    changes: Mapping[str, Any], delete_fields: Iterable[str],
+) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """The changes and deletions of a resumed update, where the call's own names win over the held candidate's.
+
+    A field that the call deletes loses the held value, and a field that the call sets is no longer deleted.
+    """
+    own = tuple(delete_fields)
+    merged = _apply_held_overrides({name: value for name, value in held_changes.items() if name not in own}, changes)
+    return merged, own or tuple(name for name in held_deletions if name not in merged)
 
 
 def _held_mapping(candidate: Mapping[str, Any], name: str) -> dict[str, Any]:
@@ -6128,6 +6276,10 @@ def _expect_hash(expected: str | None, actual: str, kind: str) -> None:
 
 
 def _publication_error(error: Exception) -> collections.CollectionError:
+    from .governance import connector_boundary
+
+    if isinstance(error, connector_boundary.HiddenReferenceRefused):
+        return hidden_reference_refused()
     if isinstance(error, vault.PathGuardError):
         if error.code in {"BATCH_RESIDUE_LIMIT", "BATCH_RESIDUE_UNSAFE"}:
             return collections.CollectionError(
@@ -6584,7 +6736,7 @@ def _due_state_carrier(
     *,
     path: str,
     key: str,
-    values: Mapping[str, Any],
+    values: Mapping[str, Any] | None,
     previous: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """The advisory block this structured write may carry (design D7).
@@ -6600,6 +6752,8 @@ def _due_state_carrier(
     the receipt is composed; the projection is derived state that no other writer
     is waiting on, and holding the writer lease across it made 31-40% of the lock
     hold time an advisory nobody had asked for.
+
+    ``values`` None is a retracted Records row.
 
     A failure here is never allowed to fail the commit: the bytes are already
     written, and an advisory count is not worth a receipt.
@@ -6779,6 +6933,7 @@ def _result(
     outcome: str,
     audit_correlation: str | None,
     timeline: Mapping[str, Any] | None = None,
+    named_item_hash: str | None = None,
 ) -> dict[str, Any]:
     profile = profile_for(manifest.semantic_profile)
     if profile.name == "planning":
@@ -6801,4 +6956,6 @@ def _result(
         "audit_correlation": audit_correlation,
         # A Records write says when it took effect and where each field it changed landed.
         **({"timeline": dict(timeline)} if timeline is not None and profile.name == "records" else {}),
+        # An edit named at an older version and applied to `before_item_hash` keeps the version its caller named.
+        **({"named_item_hash": named_item_hash} if named_item_hash is not None else {}),
     }

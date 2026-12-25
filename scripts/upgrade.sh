@@ -30,6 +30,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 . "$SCRIPT_DIR/_service-common.sh"
+# When this script starts in the checkout, its doctor commands read the .env there, also from a release environment.
+export EVERMATTER_FOLDER_ENV="$REPO_ROOT"
+# A release environment takes no uv from the folder it runs in, so the pinned one of this checkout is named.
+UPGRADE_UV="$(evermatter_process_setting EVERMATTER_UV)"
+if [[ -z "$UPGRADE_UV" && -x "$REPO_ROOT/.uvbin/uv" ]]; then
+    UPGRADE_UV="$REPO_ROOT/.uvbin/uv"
+    evermatter_export_setting EVERMATTER_UV "$UPGRADE_UV"
+fi
 
 LABEL="$(evermatter_label)"
 SERVICE_NAME="$(evermatter_service_name)"
@@ -46,6 +54,7 @@ CLI_SYNC="auto"
 UNIT_FILE=""
 # The descriptor of the unit-name lock that managed_hold_unit_names takes.
 MANAGED_UNIT_LOCK_FD=""
+SERVICE_PYTHON_STATUS=""   # evermatter_fetch_service_python's status, once it ran
 UNATTENDED=0
 REFRESH_LAUNCHER=0
 # The unattended run re-executes this script inside a transient unit with the same arguments.
@@ -164,7 +173,7 @@ refresh_recall_canary() {
     if [[ -x "$python" ]] && (cd "$REPO_ROOT" && "$python" -I -m exomem.canary_systemd upgrade); then
         return 0
     fi
-    echo "upgrade: the recall canary was not moved to $release; retry with: cd $(printf '%q' "$REPO_ROOT") && $(printf '%q' "$python") -I -m exomem.canary_systemd upgrade (the doctor's recall.canary check names the observer's release and the serving release)" >&2
+    echo "upgrade: the recall canary was not moved to $release; retry with: cd $(printf '%q' "$REPO_ROOT") && ${UPGRADE_UV:+EVERMATTER_UV=$(printf '%q' "$UPGRADE_UV") }$(printf '%q' "$python") -I -m exomem.canary_systemd upgrade (the doctor's recall.canary check names the observer's release and the serving release)" >&2
 }
 
 # The steps a managed switch owes the installation once a release serves: the
@@ -308,6 +317,11 @@ managed_change_operator() (
     evermatter_assert_no_launcher_recovery "$VENV_PYTHON" "$RUNTIME_DIR" \
         || die "finish the launcher refresh with: $(unattended_resume_command)"
     protocol="$("$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" capability)" || return 1
+    # An operator leaves out the staging steps that it predates: a Python with a fixed SQLite, or the read engine.
+    # The newest of these steps answers for all of them.
+    if [[ "$protocol" == supported ]] && ! "$VENV_PYTHON" -I -c 'import exomem.read_engine_install' 2>/dev/null; then
+        protocol=legacy
+    fi
     cd "$REPO_ROOT" || return 1
     case "$protocol" in
         supported) exec "$VENV_PYTHON" -m exomem.service_upgrade "$@" ;;
@@ -481,6 +495,8 @@ else
     die "service must be running with a capturable worker for first entry; use --resume-stopped-transition only after a failed transition left it proven stopped"
 fi
 
+evermatter_fetch_service_python "$VENV_PYTHON" || SERVICE_PYTHON_STATUS=$?
+
 TRANSITION_BEGAN=0
 TRANSITION_SUCCEEDED=0
 cleanup_transition() {
@@ -565,6 +581,7 @@ TARGET="$(evermatter_resolve_target_version "$VENV_PYTHON" "$REQUIREMENT" "$BEFO
 [[ -z "$TARGET" && -n "$PACKAGE_VERSION" ]] && TARGET="$PACKAGE_VERSION"
 echo "  target:    ${TARGET:-unresolved}"
 
+[[ "$SERVICE_PYTHON_STATUS" != 1 ]] || evermatter_move_service_venv "$VENV_PYTHON"
 echo "Installing $REQUIREMENT into the service venv..."
 uv pip install --upgrade --refresh-package exomem --python "$VENV_PYTHON" "$REQUIREMENT" --compile-bytecode
 
@@ -668,4 +685,6 @@ evermatter_clear_transition_receipt \
     "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
     "$MANAGED_STATE_ROOT" "$VAULT" "$PORT"
 TRANSITION_SUCCEEDED=1
+# This unit has no launcher that starts an engine, so the fetch waits until the service is back.
+evermatter_add_read_engine "$VENV_PYTHON"
 refresh_recall_canary "$VENV_PYTHON" "$SERVED"

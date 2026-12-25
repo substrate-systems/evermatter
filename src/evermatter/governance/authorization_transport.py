@@ -706,13 +706,14 @@ def start_exact_observation_worker() -> None:
             _exact_observation_worker = worker
 
 
-def submit_exact_observation(observation: Callable[[], None]) -> None:
-    """Queue receipt diagnostics without keeping the transport or a request worker busy."""
+def submit_exact_observation(observation: Callable[[], None]) -> bool:
+    """Queue diagnostics without keeping the transport or a request worker busy; whether there was room."""
     try:
         _EXACT_OBSERVATIONS.put_nowait(observation)
     except Full:
         # A stalled sink may lose samples, but must never hold a receipt or the event loop.
-        pass
+        return False
+    return True
 
 
 def connector_release_view(
@@ -1032,13 +1033,15 @@ class AuthorizationSessionMiddleware(Middleware):
                                if self.surface_descriptor is not None else nullcontext())
                     with surface:
                         return tool.convert_result(agent_refusal_result(
-                            error_dict(error), error, context.message.name, arguments, arguments, write=True,
+                            error_dict(error), error, context.message.name, arguments, arguments,
+                            write=not delivery.lists_receipts,
                         ))
                 except (AuthorizationContextUnavailable, connector_boundary.BoundaryUnavailable, write_intake._ReceiptUnavailable):
                     # The result stays withheld, so the reply names no receipt reference: the release
                     # check that failed is what guards it.
                     tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
-                    writes = not (tool.annotations is not None and tool.annotations.read_only_hint)
+                    writes = not (delivery.lists_receipts
+                                  or tool.annotations is not None and tool.annotations.read_only_hint)
                     surface = (capabilities.active_surface(self.surface_descriptor)
                                if self.surface_descriptor is not None else nullcontext())
                     with surface:

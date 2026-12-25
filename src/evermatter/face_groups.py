@@ -33,7 +33,7 @@ import math
 import secrets
 import sqlite3
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from functools import cache
@@ -43,7 +43,7 @@ from typing import Any
 
 import numpy as np
 
-from . import face_store, media_models, media_types
+from . import access, face_store, media_models, media_types
 
 log = logging.getLogger(__name__)
 
@@ -800,12 +800,20 @@ def counts(vault_root: Path) -> Counts:
     return Counts(int(faces), int(named) + int(unnamed), int(people_count), int(pages))
 
 
-def _samples(index: sqlite3.Connection, group_ids: Sequence[int], per_group: int) -> dict[int, list[Sample]]:
-    """Up to `per_group` faces of each group, in page order, in one statement over the group index."""
+def _samples(
+    index: sqlite3.Connection, group_ids: Sequence[int], per_group: int, indexable: Callable[[str], bool] | None = None
+) -> dict[int, list[Sample]]:
+    """Up to `per_group` faces of each group, in page order, in one statement over the group index.
+
+    `indexable` leaves out the pictures in an `excluded` folder."""
     found: dict[int, list[Sample]] = {group_id: [] for group_id in group_ids}
+    visible = ""
+    if indexable is not None:
+        index.create_function("exomem_face_page_open", 1, lambda page: int(indexable(page)))
+        visible = "AND exomem_face_page_open(page) "
     rows = index.execute(
         "SELECT g.value, f.id, f.page, f.frame_ts, f.x, f.y, f.width, f.height FROM json_each(?) g "
-        "JOIN faces f ON f.id IN (SELECT id FROM faces WHERE group_id = g.value ORDER BY page LIMIT ?) "
+        "JOIN faces f ON f.id IN (SELECT id FROM faces WHERE group_id = g.value " + visible + "ORDER BY page LIMIT ?) "
         "ORDER BY g.key, f.page, f.id",
         (json.dumps(list(group_ids)), per_group),
     )
@@ -845,12 +853,16 @@ def groups_by_size(
         rows = sorted(rows, key=lambda row: (-int(row[1]), int(row[0])))[:limit]
         if not rows:
             return []
-        samples = _samples(index, [int(row[0]) for row in rows], per_group)
+        samples = _samples(index, [int(row[0]) for row in rows], per_group, access.indexable_filter(vault_root)[1])
     return [Group(int(group_id), int(size), person, tuple(samples[int(group_id)])) for group_id, size, person in rows]
 
 
 def page_faces(vault_root: Path, page: str) -> list[tuple[Sample, int | None, str | None]]:
-    """The faces on one picture with each face's group and person, in frame and position order."""
+    """The faces on one picture with each face's group and person, in frame and position order.
+
+    A picture in an `excluded` folder has none, like one that does not exist."""
+    if access.refuse_if_excluded(vault_root, page):
+        return []
     people_file, index_file = face_store.people_path(vault_root), face_store.index_path(vault_root)
     if not index_file.is_file():
         return []

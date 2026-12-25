@@ -17,12 +17,12 @@ We log ONLY paths + the per-hit `signals` dict, never excerpts or bodies — tha
 the bloat trap.
 
 Everything here is best-effort: any failure is swallowed so logging can NEVER
-break a tool call. No-op when `EVERMATTER_DISABLE_EMBEDDINGS` (so the test suite stays
-clean), `EVERMATTER_DISABLE_QUERY_LOG` (an explicit ops opt-out) is set, or
-`privacy_log.content_private_logging_enabled()` is true (hosted or cloud
-cell mode, design D1.2) -- checked here, in code, so a hosted or cloud cell
-never journals query text or note paths even if the manifest forgets to set
-the disable env vars.
+break a tool call. No-op when `EVERMATTER_DISABLE_QUERY_LOG` (an explicit opt-out; the
+test suite sets it) is set, or `privacy_log.content_private_logging_enabled()` is true
+(hosted or cloud cell mode, design D1.2) -- checked here, in code, so a hosted or cloud
+cell never journals query text or note paths even if the manifest forgets to set the
+disable env vars. A lexical-only install (`EVERMATTER_DISABLE_EMBEDDINGS`) journals like
+any other: the embeddings switch decides which models load, never whether a read is logged.
 
 Additive correlation fields (`request_id`, `ts_utc`, `outcome`, `error_code`,
 `duration_ms`) ride alongside the original fields on every record — `ts`
@@ -39,10 +39,13 @@ import json
 import logging
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from . import read_door
 from .logging_config import resolve_log_dir
 
 log = logging.getLogger(__name__)
@@ -99,14 +102,24 @@ def _target(default_path: Path, filename: str) -> Path:
     return default_path
 
 
+#: Set while a find call runs only to count what another search left out: its hits are shown to nobody.
+_UNLOGGED: ContextVar[bool] = ContextVar("evermatter_query_log_unlogged", default=False)
+
+
+@contextmanager
+def unlogged() -> Iterator[None]:
+    """Keep the find calls made inside out of the query log, for an internal probe whose hits nobody sees."""
+    token = _UNLOGGED.set(True)
+    try:
+        yield
+    finally:
+        _UNLOGGED.reset(token)
+
+
 def _disabled() -> bool:
     from .privacy_log import content_private_logging_enabled
 
-    return bool(
-        os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS")
-        or os.environ.get("EVERMATTER_DISABLE_QUERY_LOG")
-        or content_private_logging_enabled()
-    )
+    return bool(os.environ.get("EVERMATTER_DISABLE_QUERY_LOG") or content_private_logging_enabled())
 
 
 def _jsonl_max_bytes() -> int:
@@ -200,7 +213,7 @@ def log_find_call(
     diagnostics) carries total/cache/per-stage milliseconds ONLY — the
     paths-and-signals-never-content rule above applies to it too.
     """
-    if _disabled():
+    if _UNLOGGED.get():
         return
     try:
         top_k = []
@@ -213,26 +226,44 @@ def log_find_call(
                     "signals": d.get("signals", {}),
                 }
             )
-        record = {
-            "ts": _now_iso(),
-            "query": query,
-            "mode": mode,
-            "scope": scope,
-            "filters": {"types": types, "projects": projects, "tags": tags},
-            "limit": limit,
-            "rerank": rerank,
-            "prefer_compiled": prefer_compiled,
-            "prefer_used": prefer_used,
-            "graph": graph,
-            "n_results": len(hits),
-            "top_k": top_k,
-            **_correlation_fields(outcome=outcome, error_code=error_code, duration_ms=duration_ms),
-        }
-        if timing_summary:
-            record["timings"] = timing_summary
-        _append(_target(QUERIES_PATH, "queries.jsonl"), record)
+        log_search(
+            timing_summary=timing_summary, outcome=outcome, error_code=error_code, duration_ms=duration_ms,
+            query=query,
+            mode=mode,
+            scope=scope,
+            filters={"types": types, "projects": projects, "tags": tags},
+            limit=limit,
+            rerank=rerank,
+            prefer_compiled=prefer_compiled,
+            prefer_used=prefer_used,
+            graph=graph,
+            n_results=len(hits),
+            top_k=top_k,
+        )
     except Exception as e:  # noqa: BLE001
         log.debug("log_find_call failed: %s", e)
+
+
+def log_search(
+    *,
+    timing_summary: dict | None = None,
+    outcome: str = "success",
+    error_code: str | None = None,
+    duration_ms: float | None = None,
+    **row: Any,
+) -> None:
+    """Append the row of one search, from this process's own find() or from a read door that answered it. Best-effort."""
+    again = read_door.left_to_record("query_log", **row)
+    if again or _disabled():
+        return
+    record = {
+        "ts": _now_iso(),
+        **row,
+        **_correlation_fields(outcome=outcome, error_code=error_code, duration_ms=duration_ms),
+    }
+    if timing_summary:
+        record["timings"] = timing_summary
+    _append(_target(QUERIES_PATH, "queries.jsonl"), record)
 
 
 def log_write_call(
@@ -279,7 +310,10 @@ def log_get_call(
     stronger recency signal than a find-surfacing). Logs ONLY the canonical
     path, never the body.
     """
-    if _disabled():
+    again = read_door.left_to_record(
+        "query_log", tool="get", read_path=read_path, frontmatter_only=frontmatter_only,
+        include_history=include_history)
+    if again or _disabled():
         return
     try:
         _append(
@@ -415,23 +449,64 @@ def log_activation_call(
     title text, the continuity token, the raw session, or any identity beyond
     a hash. Nothing in `usage` reads this file.
     """
+    if read_door.left_to_record("query_log", tool="activate_context", trigger=trigger):
+        return
+    keep_activation(
+        activation_watch(packet, client=client, outcome=outcome, duration_ms=duration_ms, spans=spans),
+        None if _disabled() else activation_row(
+            vault_root, packet=packet, client=client, session=session, outcome=outcome, error_code=error_code,
+            duration_ms=duration_ms, conversation=conversation, spans=spans, leaf_budget=leaf_budget, trigger=trigger,
+            task_context_guard=task_context_guard))
+
+
+def keep_activation(watch: dict[str, Any] | None, row: dict[str, Any] | None) -> None:
+    """Keep what `activation_watch` and `activation_row` say of one recall. The read door makes both, and its worker
+    keeps them."""
+    from . import latency_watch
+
     # Observe even when the host-local content log is disabled. No disk read or write.
     try:
-        from . import command_surface, latency_watch
-
-        latency_watch.observe(
-            tool="activate_context", client=command_surface.mcp_caller_identity().get("client_name")
-            or (declared_client(client) if declared_client(client) != "invalid" else None),
-            deep=False, total_ms=duration_ms, surface="activation", spans=spans,
-            outcome=outcome or ("abstained" if packet and packet.get("abstained") else "ok"),
-            correlated=bool(command_surface.peek_request_id()),
-        )
+        if watch is None:
+            latency_watch.current().record_failure()
+        else:
+            latency_watch.observe(**watch)
     except Exception:  # noqa: BLE001 - observation cannot change activation
-        from . import latency_watch
-
         latency_watch.current().record_failure()
-    if _disabled():
+    if row is None or _disabled():
         return
+    try:
+        _append(_target(ACTIVATIONS_PATH, "activations.jsonl"), row)
+    except Exception as e:  # noqa: BLE001
+        log.debug("log_activation_call failed: %s", e)
+
+
+def activation_watch(
+    packet: Mapping[str, Any] | None, *, client: object = None, outcome: str | None = None,
+    duration_ms: float | None = None, spans: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """What the latency watch observes of a recall in this context. None when the caller cannot be read."""
+    try:
+        from . import command_surface
+
+        return {
+            "tool": "activate_context", "client": command_surface.mcp_caller_identity().get("client_name")
+            or (declared_client(client) if declared_client(client) != "invalid" else None),
+            "deep": False, "total_ms": duration_ms, "surface": "activation", "spans": spans,
+            "outcome": outcome or ("abstained" if packet and packet.get("abstained") else "ok"),
+            "correlated": bool(command_surface.peek_request_id()),
+        }
+    except Exception:  # noqa: BLE001 - observation cannot change activation
+        return None
+
+
+def activation_row(
+    vault_root: Path, *, packet: Mapping[str, Any] | None, client: object = None, session: object = None,
+    outcome: str | None = None, error_code: str | None = None, duration_ms: float | None = None,
+    conversation: Mapping[str, Any] | None = None, spans: list[dict[str, Any]] | None = None,
+    leaf_budget: Mapping[str, object] | None = None, trigger: str | None = None,
+    task_context_guard: Mapping[str, object] | None = None,
+) -> dict[str, Any] | None:
+    """The row that `log_activation_call` describes, made in the context of the call. None when it cannot be made."""
     try:
         from . import activation_result, command_surface, privacy_log, request_budget
         from .governance.principal import OWNER_AUDIENCE, effective_principal
@@ -502,6 +577,7 @@ def log_activation_call(
                 for anchor in (body.get("anchors") or ())
                 if isinstance(anchor, Mapping) and anchor.get("status") == "resolved"
             ][:_ACTIVATION_ANCHORS_MAX]
-        _append(_target(ACTIVATIONS_PATH, "activations.jsonl"), record)
+        return record
     except Exception as e:  # noqa: BLE001
-        log.debug("log_activation_call failed: %s", e)
+        log.debug("activation_row failed: %s", e)
+        return None

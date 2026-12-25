@@ -206,6 +206,18 @@ SKILLS_INSTRUCTION = (
     "it, tell me before you go on."
 )
 
+#: The decision-point request in the person's own words, for the instruction file setup writes. It is the
+#: one hookless carrier that reaches a coding agent's first turn and every later one, which a tool description
+#: does not (the agent reads that only when it considers the tool).
+DECISION_INSTRUCTION = (
+    "I record my decisions in Evermatter so that you do not have to ask me again. Before you ask me to "
+    "choose, present a plan, move the work to a new phase or stop, recall what Evermatter holds on that "
+    "decision. When one of my decisions settles a routine choice that can be undone, and I have not said "
+    "I am reconsidering it, apply it and tell me which decision you applied and its date. When what you "
+    "plan goes against one, tell me before you act. Always ask me about spending money, changing "
+    "production systems, steps that cannot be undone and anything made public."
+)
+
 #: The activation carrier, at `balanced` and `maximal` only.
 #:
 #: Where the host exposes a prompt lifecycle, the retrieve hook injects the
@@ -228,6 +240,19 @@ SKILLS_INSTRUCTION = (
 ACTIVATION_CARRIER_LINE = (
     "Before a substantive turn with no prior context, call `recall_context` "
     "with the request. Follow `next_action` when present."
+)
+
+
+#: The sentence that makes an agent consult standing decisions at its decision points: before it asks the
+#: person to choose, presents a plan, changes phase or stops. The agent judges whether a decision settles the
+#: choice and whether the choice is a reserved class; no word list decides either. The `recall_context` tool
+#: description carries it, which every MCP client lists, and a test keeps the two in step. The bootstrap does not:
+#: the populated core at `balanced` has no room for it under its hard ceiling, and agents rarely read the bootstrap
+#: mid-session. `DECISION_INSTRUCTION` says the same to the agent in the person's own words.
+STANDING_DECISION_LINE = (
+    "Before you ask the person to choose, present a plan, change phase or stop, recall with that decision "
+    "as the turn. Apply and cite a standing decision that settles a routine choice, say so before acting "
+    "against one, and always ask about money, production, irreversible or public steps."
 )
 
 
@@ -647,15 +672,17 @@ _HOOK_PRESETS: dict[str, dict[str, str]] = {
 
 
 #: The Stop hook's episode-ask cadence per level: (substantive turns since the
-#: session's last `episode_memory` record, seconds between asks), or None for
-#: never. Hooks trigger and agents author: the ask names the session's key and
-#: only a successful record resets the count. Mirrored in
-#: `_hooks/evermatter_capture_nudge.py`, which cannot import this module.
-EPISODE_ASK_PRESETS: dict[str, tuple[int, int] | None] = {
+#: session's last `episode_memory` record, seconds between asks, typed-turn cap), or
+#: None for never. Hooks trigger and agents author: the ask names the session's key and
+#: only a successful record resets the count. A level with a cap also asks without a
+#: landing, counting typed person turns; each ask answered without a record doubles the
+#: turns needed, up to the cap. A level with no cap (None) keeps the landing rule.
+#: Mirrored in `_hooks/evermatter_capture_nudge.py`, which cannot import this module.
+EPISODE_ASK_PRESETS: dict[str, tuple[int, int, int | None] | None] = {
     "off": None,
-    "light": (12, 3600),
-    "balanced": (6, 1200),
-    "maximal": (3, 600),
+    "light": (12, 3600, None),
+    "balanced": (6, 1200, None),
+    "maximal": (3, 600, 24),
 }
 
 
@@ -907,6 +934,26 @@ def effective_capture(authored_capture: dict[str, str], prominence_level: str) -
     }
 
 
+def link_lead(link_acceptance: str) -> str:
+    """The vault's setting for queued relations as one sentence. No tool refuses an acceptance, so each carrier states it."""
+    from . import envelope
+
+    return f"link_acceptance is {link_acceptance}: {envelope.LINK_ACCEPTANCE_MEANING[link_acceptance]}."
+
+
+def capture_lead(disposition: str) -> dict[str, str]:
+    """The `capture_policy` block in its shortest form: the disposition, what it means and, where it holds back, its precedence.
+
+    The whole block under `off`. A reply without room for the rest carries it at every other disposition, with `link_lead`.
+    """
+    from . import envelope
+
+    meaning = f"proactive_capture is {disposition}: {envelope.PROACTIVE_CAPTURE_MEANING[disposition]}."
+    if disposition != "silent":
+        meaning = f"{meaning} {_SETTING_PRECEDENCE}"
+    return {"disposition": disposition, "say": meaning}
+
+
 def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
     """The activation `capture_policy` block: the live capture authority in plain words.
 
@@ -918,18 +965,13 @@ def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
     `link_acceptance` is required: the queue route is only right for the vault's own setting,
     never a default.
     """
-    from . import envelope
-
-    meaning = f"proactive_capture is {disposition}: {envelope.PROACTIVE_CAPTURE_MEANING[disposition]}."
-    if disposition != "silent":
-        meaning = f"{meaning} {_SETTING_PRECEDENCE}"
+    lead = capture_lead(disposition)
     if disposition == "off":
-        return {"disposition": disposition, "say": meaning}
-    link = f"link_acceptance is {link_acceptance}: {envelope.LINK_ACCEPTANCE_MEANING[link_acceptance]}."
+        return lead
     return {
         "disposition": disposition,
         "link_acceptance": link_acceptance,
-        "say": f"{meaning} {link} {_CORRECTION_CAPTURE} {_BASELINE_CAPTURE} {_EPISTEMIC_CAPTURE} {_ADOPTION_TRIGGER} {_ORIGINAL_CAPTURE} {_DELIVERY_CAPTURE}",
+        "say": f"{lead['say']} {link_lead(link_acceptance)} {_CORRECTION_CAPTURE} {_BASELINE_CAPTURE} {_EPISTEMIC_CAPTURE} {_ADOPTION_TRIGGER} {_ORIGINAL_CAPTURE} {_DELIVERY_CAPTURE}",
         CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_PLANNING_CAPTURE}",
     }
 
@@ -987,6 +1029,11 @@ def hook_cadence(surface: str | None) -> dict | None:
     identity receives that identity's level. The block names the MCP activation mode, so an agent does
     not promise more than the hooks can do; the bootstrap core has no room for the identity limit.
 
+    The hooks in a plugin for a remote account make no fetch and take no level from that config file. They
+    keep the level that this server's reply to the agent carried, for a day. The server cannot tell which of
+    the two kinds a client runs, so the block states both. The remote line names tools, and it is a string
+    of its own because `_filter_bootstrap_payload` drops each string that names a tool the surface lacks.
+
     Gated on the CODING context rather than a two-name allowlist. The hookless
     set is the thing actually known here -- a web connector has no filesystem to
     install a hook into -- and everything else is a client that may well run
@@ -1003,17 +1050,18 @@ def _hook_cadence_for_context(context: str) -> dict | None:
     if context != CODING_CONTEXT:
         return None
     return {
-        # The bootstrap core sits within bytes of its ceiling, so this stays one terse block.
-        "reads": (
-            "environment, then the saved level (hooks in MCP activation mode), then this machine's config"
+        # The bootstrap core sits within bytes of its ceiling, so this stays one terse block: one line for each
+        # kind of install, what its hooks read in order of precedence and then what changes it.
+        #
+        # The parenthesis after the CLI is deliberate. Without it an agent reads the CLI as THE way to set the
+        # level and starts telling users to run it for everything, which would undo the identity-scoped
+        # preference the agent-accessible control exists to offer.
+        "local_install": (
+            "environment, saved level (MCP activation mode only), then client config, set by evermatter "
+            "prominence <level> (hook cadence only; saved preference still decides what is served)"
         ),
-        # Scoped deliberately. Without the parenthesis an agent reads the CLI as
-        # THE way to set the level and starts telling users to run it for
-        # everything, which would undo the identity-scoped preference the
-        # agent-accessible control exists to offer.
-        "change_with": (
-            "evermatter prominence <level> on the hook machine "
-            "(hook cadence only, below a saved level; a saved preference still decides what is served)"
+        "remote_account": (
+            "environment, then last read_instructions level, for a day; memory_settings changes it"
         ),
     }
 
@@ -1041,12 +1089,19 @@ def configuration_route(plain_settings: bool) -> str:
 def user_instruction(level: str) -> str:
     """The text setup places in a client's instruction file at ``level``.
 
-    The skills instruction at every level; the learning instruction after it only where
-    the level's capture gate lets the agent save on its own judgment.
+    The skills instruction at every level; the decision instruction where the level recalls
+    unprompted; the learning instruction after them only where the level's capture gate lets
+    the agent save on its own judgment.
     """
+    parts = [SKILLS_INSTRUCTION]
+    # A level recalls unprompted exactly where its recall contract carries the activation line. At `off` and `light`
+    # the person asked for recall only on request, so their own instruction file does not ask for more. The recall
+    # tool's description is the same at every level; there the level's contract says when the agent recalls.
+    if ACTIVATION_CARRIER_LINE in CONTRACTS[normalize(level) or level].recall:
+        parts.append(DECISION_INSTRUCTION)
     if any(rule["proactive_permitted"] for rule in capture_gate(level).values()):
-        return f"{SKILLS_INSTRUCTION}\n\n{LEARNING_INSTRUCTION}"
-    return SKILLS_INSTRUCTION
+        parts.append(LEARNING_INSTRUCTION)
+    return "\n\n".join(parts)
 
 
 def custom_instructions_route() -> str:

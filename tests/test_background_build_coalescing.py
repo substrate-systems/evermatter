@@ -3,11 +3,14 @@
 Every save and request may ask the vault's one background slot for a build. What only these checks
 catch: a burst that runs a build per trigger, a shutdown held up by a build that is only waiting, a
 waiting build that records the first trigger's freshness key so the next request finds the index or
-catalogue stale again, and a cold index that waits out the gap although its requests have nothing to serve.
+catalogue stale again, a cold index that waits out the gap although its requests have nothing to serve,
+and a write whose rebuild waits for a recall, which is then answered from before the write.
 """
 
 from __future__ import annotations
 
+import logging
+import os
 import threading
 import time
 from itertools import pairwise
@@ -15,11 +18,27 @@ from pathlib import Path
 
 import pytest
 from test_context_catalogue import _built, _page, _seed
+from test_relation_endpoints import _served
 
-from evermatter import context_catalogue, readiness, working_set_index, working_set_runtime
+from evermatter import (
+    add,
+    commands,
+    context_catalogue,
+    context_views,
+    foreground_priority,
+    freshness,
+    readiness,
+    schema,
+    working_set_index,
+    working_set_runtime,
+)
+from evermatter.governance import principal
+from evermatter.vault import walk_vault_md
+from evermatter.writer_lease import invoke_command
 
 #: Short enough to keep the burst test quick, long enough to tell apart from the scheduling noise.
 WINDOW = 0.5
+OWNER = principal.owner_principal(surface="library")
 
 
 @pytest.fixture
@@ -297,3 +316,239 @@ def test_a_coalesced_catalogue_fold_records_the_newest_key_a_save_brought(vault:
     working_set_runtime.join_builds(vault)
 
     assert context_catalogue.ContextCatalogue(vault).freshness_stamp() == "third-save"
+
+
+#: A Records collection no recall has seen: the owner map lists it only once it is built from the write.
+COLLECTION = "Sourdough bakes"
+
+
+def _activate(root: Path) -> dict:
+    """The owner's next activation packet, as a recall reads it."""
+    command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
+    with principal.request_scope(OWNER):
+        return invoke_command(command, root, turn="How did my last sourdough bake turn out?", max_chars=8000)
+
+
+def _listed_collections(packet: dict) -> set[str]:
+    return {item["title"] for item in packet["map"]["items"] if item["kind"] == "collection"}
+
+
+def _bake(call, day: str) -> dict:
+    return call("add_record", {
+        "collection": COLLECTION,
+        "item": {"loaf": "country loaf", "bake_date": day, "hydration_pct": 75},
+        "why": "The person bakes most weeks and compares loaves.",
+        "new_collection": {"natural_key": ["loaf", "bake_date"]},
+    })
+
+
+@pytest.fixture
+def served(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, builds):
+    """A vault served in a managed runtime as the service serves it, its index current and the owner's map held."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    root, call = _served(tmp_path, monkeypatch)
+    builds(WINDOW, root)
+    working_set_runtime.reset_caches_for_tests()
+    context_catalogue.reset_behind_for_tests()
+    with context_views._OWNER_MAPS_LOCK:
+        context_views._OWNER_MAPS.clear()
+    # The service's file watcher keeps this registry live; each write below publishes to it.
+    pages = [(str(page), freshness.stat_signature(page)) for page in walk_vault_md(root)]
+    freshness.seed(root, "vault", pages)
+    freshness.seed(root, "kb", [entry for entry in pages if Path(entry[0]).is_relative_to(root / "Knowledge Base")])
+    readiness.manage_runtime()
+    try:
+        for _turn in range(8):  # the first recalls build the index, the catalogue and then the map in the background
+            warm = _activate(root)
+            working_set_runtime.join_builds(root)
+            if context_views._OWNER_MAPS and not warm["map"]["stale"] and "index_stale" not in warm["generation"]:
+                break
+        assert not warm["map"]["stale"] and "index_stale" not in warm["generation"], warm["generation"]
+        assert COLLECTION not in _listed_collections(warm)
+        yield root, call
+    finally:
+        readiness.unmanage_runtime()
+
+
+def test_a_write_reaches_the_next_recall_with_no_recall_in_between(served) -> None:
+    """Only a recall used to ask for the rebuild a write needs, and that recall was answered from before the write.
+
+    So a person who saved and came back later was told the save was not there.
+    """
+    root, call = served
+
+    _bake(call, "2026-03-02")
+    working_set_runtime.join_builds(root)  # whatever the write scheduled has run; no recall asked for anything
+
+    after = _activate(root)
+    assert COLLECTION in _listed_collections(after)
+    assert not after["map"]["stale"] and "index_stale" not in after["generation"], after["generation"]
+
+
+def test_a_burst_of_writes_runs_one_index_build_per_window(served, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, call = served
+    window = 4 * WINDOW  # wider than the burst, so every write after the first finds the build still pending
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, str(window))
+    starts: list[float] = []
+    build = working_set_runtime._warm_index
+
+    def counted(*args) -> None:
+        starts.append(time.monotonic())
+        build(*args)
+
+    monkeypatch.setattr(working_set_runtime, "_warm_index", counted)
+    writes = 5
+    for day in range(1, writes + 1):
+        _bake(call, f"2026-03-{day:02d}")
+    working_set_runtime.join_builds(root)
+
+    assert 1 <= len(starts) < writes, starts
+    gaps = [later - earlier for earlier, later in pairwise(starts)]
+    assert not gaps or min(gaps) >= 0.9 * window, gaps
+
+
+def test_a_build_that_moves_only_the_freshness_key_rebuilds_no_owner_map(served, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pass after each index build rebuilt every family's owner map, though the build changed nothing a map lists.
+
+    In a store vault every commit moves the freshness key, so a run of record saves kept the vault's one build
+    slot busy with map rebuilds while recalls queued behind it.
+    """
+    root, _call = served
+    before = _built_from(root)
+    builds: list[str] = []
+    owner_map = context_views._owner_map
+
+    def counted(*args, **kwargs):
+        builds.append(kwargs["freshness_key"])
+        return owner_map(*args, **kwargs)
+
+    monkeypatch.setattr(context_views, "_owner_map", counted)
+    page = next(path for path in walk_vault_md(root) if path.is_relative_to(root / "Knowledge Base"))
+    later = page.stat().st_mtime_ns + 5_000_000_000
+    os.utime(page, ns=(later, later))  # the key moves; no row a map lists does
+    pages = [(str(path), freshness.stat_signature(path)) for path in walk_vault_md(root)]
+    freshness.seed(root, "kb", [entry for entry in pages if Path(entry[0]).is_relative_to(root / "Knowledge Base")])
+    working_set_runtime.schedule_after_write(root)
+    working_set_runtime.join_builds(root)
+
+    after = _built_from(root)
+    assert after[0] != before[0], "the index build did not record the moved key"
+    assert after[1:] == before[1:], "the build changed what the map reads"
+    assert builds == []
+
+
+@pytest.mark.parametrize("door", ["note", "source", "evidence", "episode", "library"])
+def test_the_build_after_a_save_records_the_key_of_that_save(served, monkeypatch: pytest.MonkeyPatch, door: str) -> None:
+    """Defect: the save asked for the build before the registry of live files held the save.
+
+    A build that started at once recorded the key from before the save, so the next recall found the index stale
+    again and answered without the page. The stand-in reads the key as a build that starts at once does.
+    """
+    root, call = served
+    recorded: list[str] = []
+    monkeypatch.setattr(
+        working_set_runtime, "_schedule_build",
+        lambda vault_root, **_kwargs: recorded.append(working_set_runtime._live_stamp(Path(vault_root))),
+    )
+    before = working_set_runtime._live_stamp(root)
+    text = "The harbour ferry leaves at noon."
+    if door == "library":
+        add.add(root, schema.load_source_schema(root), source_type="session", title="Ferry talk", content=text)
+    elif door == "source":
+        call("save_source", {"title": "Ferry talk", "source_kind": "session", "content": text})
+    elif door == "evidence":
+        call("save_evidence", {"scope": "harbour", "category": "timetables", "name": "ferry.md", "text": text})
+    elif door == "episode":
+        call("save_episode", {"summary": text, "subject": "harbour ferry", "decided": ["Take the noon ferry."]})
+    else:
+        call("create_note", {
+            "title": "Ferry times", "unlinked_reason": "no related page yet",
+            "content": f"# Ferry times\n\n## Observations\n\n- [finding] {text} #harbour\n"})
+
+    after = working_set_runtime._live_stamp(root)
+    assert after != before
+    assert recorded and recorded[-1] == after
+
+
+def test_a_map_refresh_that_finds_the_index_behind_is_published_after_the_index_build(
+    served, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refresh that found the index behind skipped, and the pass after the index build only rebuilt held maps.
+
+    So a family with no map yet got none until its next request, which then had nothing to serve.
+    """
+    root, call = served
+    with context_views._OWNER_MAPS_LOCK:
+        family, asker = next((f, a) for f, a in context_views._ASKERS.items() if f[0] == root.absolute())
+        context_views._OWNER_MAPS.clear()  # a family with no map held, as a new caller has
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, str(6 * WINDOW))  # the write's index build waits
+    _bake(call, "2026-03-02")
+    with principal.request_scope(asker.who):
+        key = working_set_runtime._live_stamp(root)
+        context_views._schedule_refresh(root, asker.caller, asker.purpose, key, asker.map_chars, family, cold=True)
+    working_set_runtime.join_builds(root)
+
+    with context_views._OWNER_MAPS_LOCK:
+        held = context_views._OWNER_MAPS.get(family)
+    assert held is not None
+    assert held[1].freshness_key == key
+
+
+def test_a_map_pass_a_request_cancels_publishes_the_map_on_the_next_pass(
+    served, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pass took the families it owed off the queue first, so a request that cancelled it lost their rebuild."""
+    root, _call = served
+    with context_views._OWNER_MAPS_LOCK:
+        family, asker = next((f, a) for f, a in context_views._ASKERS.items() if f[0] == root.absolute())
+        context_views._OWNER_MAPS.clear()
+    refresh = context_views._refresh_logged
+    calls = []
+
+    def cancel_once(*args) -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            raise foreground_priority.BulkCancelled()  # a request arrived: the pass yields its slot
+        refresh(*args)
+
+    monkeypatch.setattr(context_views, "_refresh_logged", cancel_once)
+    with principal.request_scope(asker.who):
+        key = working_set_runtime._live_stamp(root)
+        context_views._schedule_refresh(root, asker.caller, asker.purpose, key, asker.map_chars, family, cold=True)
+    working_set_runtime.join_builds(root)
+    assert calls and family not in context_views._OWNER_MAPS
+
+    context_views.follow_index_build(root)
+    working_set_runtime.join_builds(root)
+    assert family in context_views._OWNER_MAPS
+
+
+def _built_from(root: Path) -> tuple:
+    """The index's freshness key and generation, and the catalogue's token."""
+    index = working_set_index.WorkingSetIndex(root)
+    catalogue = context_catalogue.ContextCatalogue(root)
+    try:
+        return index.freshness_stamp(), index.token()[1], catalogue.token()
+    finally:
+        index.close()
+        catalogue.close()
+
+
+def test_each_background_build_logs_its_wait_its_run_and_its_end(
+    tmp_path: Path, builds, caplog: pytest.LogCaptureFixture,
+) -> None:
+    builds(WINDOW, tmp_path)
+    caplog.set_level(logging.INFO, logger=working_set_runtime.log.name)
+
+    def fails() -> None:
+        raise RuntimeError("the build failed")
+
+    for job in (lambda: time.sleep(0.2), fails):  # the second waits out the first one's window
+        working_set_runtime._schedule_build(tmp_path, job=job, label="probe")
+        working_set_runtime.join_builds(tmp_path)
+
+    lines = [record for record in caplog.records if record.msg.startswith("background build of the")]
+    assert [(line.args[0], line.args[3]) for line in lines] == [("probe", "done"), ("probe", "failed")]
+    assert lines[0].args[2] >= 0.2 > lines[0].args[1]
+    assert lines[1].args[1] >= 0.8 * WINDOW
+    assert str(tmp_path) not in "".join(line.getMessage() for line in lines)

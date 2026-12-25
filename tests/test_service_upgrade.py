@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 import uuid
 import zipfile
 from base64 import urlsafe_b64encode
@@ -374,6 +375,85 @@ def test_operator_waits_out_a_store_migration_within_its_stated_bound(
     assert polls == 5
 
 
+@pytest.mark.parametrize("late_polls", [0, 2])
+def test_a_late_answer_to_an_accepted_upgrade_is_not_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, late_polls: int
+) -> None:
+    """Defect: a busy service took the upgrade and answered after the client stopped reading. The updater reported a
+    failed install, and skipped the hook refresh, while the new release went live."""
+    from evermatter import service_upgrade
+
+    _fake_clock(monkeypatch, service_upgrade)
+    monkeypatch.setattr(service_upgrade, "_transition_budget", lambda _status=None: 60.0)
+    target = {"python": sys.executable, "version": "9.9.9"}
+    old = {"python": "/old/python", "version": "9.9.8"}
+    ready = {"ok": True, "phase": "ready", "active": target, "transition": "new",
+             "last_transition": {"transition": "new", "ok": True, "active": target}}
+    warming = {"ok": True, "phase": "upgrading", "active": old, "transition": "new", "last_transition": None}
+    answers = [TimeoutError("timed out")] * late_polls + [
+        {"ok": True, "phase": "ready", "active": old, "transition": "old", "last_transition": None},
+        warming, warming, TimeoutError("timed out"), ready]
+    sent = []
+
+    def control(_runtime_dir, request):
+        sent.append(request["command"])
+        if request["command"] == "upgrade":
+            raise TimeoutError("timed out")
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(service_upgrade, "control", control)
+    accepted = service_upgrade._request_transition(tmp_path, {"command": "upgrade"}, previous="old")
+
+    assert service_upgrade._wait_for_target(tmp_path, target, accepted) == ready
+    assert sent.count("upgrade") == 1
+
+
+def test_a_late_answer_to_an_accepted_resume_names_its_transition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Defect: a resume that a busy service took, and answered late, was reported as failed while it ran."""
+    from evermatter import managed_runtime, service_upgrade
+
+    _fake_clock(monkeypatch, service_upgrade)
+    runtime = tmp_path / "managed"
+    runtime.mkdir(mode=0o700)
+    monkeypatch.setattr(managed_runtime, "launcher_recovery_required", lambda _runtime: False)
+    resumed = False
+
+    def control(_runtime_dir, request):
+        nonlocal resumed
+        if request["command"] == "resume":
+            resumed = True
+            raise TimeoutError("timed out")
+        return {"ok": True, "phase": "upgrading" if resumed else "unavailable", "transition": "new" if resumed else "old"}
+
+    monkeypatch.setattr(service_upgrade, "control", control)
+
+    assert service_upgrade.main(["--runtime-dir", str(runtime), "--resume"]) == 0
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["accepted"] is True and answer["transition"] == "new"
+
+
+def test_an_upgrade_that_the_service_never_took_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from evermatter import service_upgrade
+
+    _fake_clock(monkeypatch, service_upgrade)
+
+    def control(_runtime_dir, request):
+        if request["command"] == "upgrade":
+            raise TimeoutError("timed out")
+        return {"ok": True, "phase": "ready", "transition": "old", "last_transition": None}
+
+    monkeypatch.setattr(service_upgrade, "control", control)
+    with pytest.raises(RuntimeError, match="did not confirm that it accepted the request"):
+        service_upgrade._request_transition(tmp_path, {"command": "upgrade"}, previous="old")
+
+
 def test_operator_reports_store_migration_progress_on_stderr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -493,6 +573,57 @@ def _staging_uv(tmp_path: Path, *, install_exit: int = 0) -> Path:
     return fake_uv
 
 
+@pytest.mark.parametrize(
+    ("sqlite", "uv_has_python", "expected"),
+    [((3, 50, 4), True, ["service"]), ((3, 50, 4), False, ["service", "launcher"]),
+     ((3, 53, 1), True, ["launcher"]), (None, True, ["launcher"])],
+)
+def test_a_release_leaves_a_launcher_python_whose_sqlite_is_too_old(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, sqlite, uv_has_python: bool, expected: list[str]
+) -> None:
+    """Staging on the launcher's Python would carry the old SQLite into every release, a download into uv's shared
+    directory would change other programs' Python, and a uv that cannot download must not stop the upgrade."""
+    from evermatter import service_python, service_upgrade
+
+    requests = []
+
+    def run_uv(command: list[str], env: dict[str, str] | None = None) -> None:
+        asked = "service" if service_python.REQUEST in command else "launcher"
+        assert (env or {}).get("UV_PYTHON_INSTALL_DIR") == (str(tmp_path / ".venv-python") if asked == "service" else None)
+        assert ("--managed-python" in command) == (asked == "service")
+        requests.append(asked)
+        if asked == "service" and not uv_has_python:
+            raise RuntimeError("release staging failed (uv exit 2)")
+
+    monkeypatch.setattr(service_python, "sqlite_of", lambda _python: sqlite)
+    monkeypatch.setattr(service_upgrade, "_run_uv", run_uv)
+    service_upgrade._create_environment("uv", tmp_path / "launcher", tmp_path / "release", tmp_path)
+    assert requests == expected
+    assert ("keeps the launcher's Python" in capsys.readouterr().err) == (len(expected) == 2)
+
+
+def test_a_uv_that_takes_too_long_stops_no_upgrade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    """Catches a download that hangs and ends the upgrade, or leaves a directory in which no release can be built."""
+    from evermatter import service_python, service_upgrade
+
+    uv = tmp_path / "uv"
+    uv.write_text(
+        "#!/bin/sh\n"
+        "for last; do :; done\n"
+        "case \"$*\" in\n"
+        "  *--managed-python*) mkdir -p \"$5\"; touch \"$5/half\"; exec sleep 60;;\n"
+        "  venv*) rmdir \"$last\" && mkdir \"$last\";;\n"
+        "  *) exec sleep 60;;\n"
+        "esac\n")
+    uv.chmod(0o700)
+    monkeypatch.setattr(service_upgrade, "_UV_SECONDS", 1)
+    monkeypatch.setattr(service_python, "sqlite_of", lambda _python: (3, 50, 4))
+    service_upgrade._create_environment(str(uv), tmp_path / "launcher", tmp_path / "release", tmp_path)
+    assert (tmp_path / "release").is_dir() and not (tmp_path / "release" / "half").exists()
+    said = capsys.readouterr().err
+    assert "keeps the launcher's Python: release staging failed (uv took more than 1 seconds)" in said
+
+
 def _old_release(releases: Path) -> Path:
     release = releases / uuid.uuid4().hex
     (release / "bin").mkdir(parents=True)
@@ -538,6 +669,37 @@ def test_verified_promotion_keeps_only_serving_rollback_and_recorded_releases(tm
     assert set(retention["removed"]) == stale
     assert 2 * 8192 <= retention["bytes_freed"] < 1 << 20
     assert retention["failures"] == []
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_a_staged_release_fetches_its_read_engine_and_goes_on_without_it(tmp_path: Path, exit_code: int) -> None:
+    """Catches a fetch that fails the upgrade, comes after the handoff, or prints into the answer of the operator."""
+    uv = _staging_uv(tmp_path)
+    uv.write_text(uv.read_text(encoding="utf-8").replace(
+        "#!/bin/sh\n" + _NO_RELEASE_LOCK,
+        "#!/bin/sh\n"
+        f'case "$*" in *read_engine_install) echo fetched; echo "$*" > "{tmp_path}/fetch"; exit {exit_code};; esac\n'
+        + _NO_RELEASE_LOCK), encoding="utf-8")
+    requests, thread = _control(tmp_path)
+    result = _operator(tmp_path, "--package-version", "0.2.0", "--profile", "lean", env={"EVERMATTER_UV": str(uv)})
+    thread.join(3)
+
+    assert result.returncode == 0, result.stderr
+    assert [request["command"] for request in requests] == ["status", "upgrade"]
+    assert json.loads(result.stdout)["ok"] is True and "fetched" in result.stderr
+    assert (tmp_path / "fetch").read_text(encoding="utf-8") == "-I -m evermatter.read_engine_install\n"
+
+
+def test_a_read_engine_step_that_hangs_ends_in_the_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd) -> None:
+    from evermatter import service_upgrade
+
+    python = tmp_path / "python"
+    python.write_text("#!/bin/sh\nexec sleep 60\n", encoding="utf-8")
+    python.chmod(0o700)
+    monkeypatch.setattr(service_upgrade, "READ_ENGINE_SECONDS", 0.2)
+    service_upgrade._add_read_engine(python)
+    service_upgrade._add_read_engine(tmp_path / "gone")
+    assert capfd.readouterr().err.count("goes on without the read engine") == 2
 
 
 def test_failed_staging_leaves_no_release_directory(tmp_path: Path) -> None:
@@ -832,6 +994,34 @@ def test_uv_stderr_tail_scrubs_token_only_url_userinfo() -> None:
     tail = service_upgrade._uv_stderr_tail(b"error: https://hunter2hunter2@pypi.example.com/simple/")
     assert "hunter2hunter2" not in tail
     assert "pypi.example.com/simple/" in tail
+
+
+@pytest.mark.parametrize(
+    "login", ["user:inven/ted-word", "user:inven@ted-word", "me@example.org:inven/ted-word", "inven/ted-word", "inven?ted#word"]
+)
+def test_uv_stderr_tail_scrubs_a_url_login_that_is_not_escaped(login: str) -> None:
+    from evermatter import service_upgrade
+
+    tail = service_upgrade._uv_stderr_tail(f"error: https://{login}@index.example/simple does not answer".encode())
+    assert "inven" not in tail and "ted" not in tail and "word" not in tail
+    assert tail.startswith("error: https://") and tail.endswith("@index.example/simple does not answer")
+
+
+def test_uv_stderr_tail_looks_at_each_word_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a failed upgrade that hangs on one long word with many schemes and no login."""
+    from evermatter import service_upgrade
+
+    monkeypatch.setattr(service_upgrade, "scrub_text", lambda text: (text, 0))
+    began = time.process_time()
+    assert service_upgrade._uv_stderr_tail(b"a://" * 16_000)
+    assert time.process_time() - began < 1
+
+
+def test_uv_stderr_tail_keeps_a_line_without_a_login() -> None:
+    from evermatter import service_upgrade
+
+    line = "tried https://a.example/simple, then https://b.example/simple; ask help@example.org about example-pkg @ 1.0"
+    assert service_upgrade._uv_stderr_tail(line.encode()) == line
 
 
 def test_uv_stderr_tail_scrubs_labelled_password_assignments() -> None:

@@ -102,6 +102,8 @@ from . import (
     owner_relation_review,
     page_ids,
     published_admission,
+    session_emission,
+    source_corrections,
 )
 from . import promotions as promotions_module
 from . import review_state as review_state_module
@@ -167,7 +169,8 @@ OWNER_RELATION_MISSING = owner_relation_review.CATEGORY
 
 #: The families served to the owner only, because each count or row moves with a page that a restricted
 #: caller may not see. Such a caller gets the item from its own audit, which reads the page as absent.
-OWNER_QUEUES: tuple[str, ...] = (EPISODE_BACKLOG, NAME_DRIFT, OWNER_RELATION_MISSING)
+#: A broken `supersedes` chain has no such item: the audit resolves it over every page.
+OWNER_QUEUES: tuple[str, ...] = (EPISODE_BACKLOG, NAME_DRIFT, OWNER_RELATION_MISSING, "supersession_integrity")
 
 #: The four due-state categories, in the tiebreak preference the attention surface
 #: already uses. `prediction_window` leads because it fires on a date a human wrote
@@ -304,12 +307,14 @@ _EMISSION_LOCK = threading.Lock()
 _UNPERSISTED_LOCK = threading.Lock()
 _SCHEDULE_LOCK = threading.Lock()
 
-#: Emission governance state, keyed by (session, audience, vault). In memory by
-#: design: it is per-conversation presentation state, not a durable fact about the
-#: vault, and persisting it would make a server restart change what an agent is
-#: told. The vault is in the key because one process can serve several.
+#: Emission governance state, keyed by (session, audience, vault, scope). It is
+#: per-conversation presentation state, not a durable fact about the vault, so it
+#: lives in memory, or, for a worker with a read door beside it, in the
+#: vault's shared file (`session_emission`), which the manager forgets when the
+#: service starts: a restart of the service changes what an agent is told, a
+#: restart of the worker does not. The vault is in the key because one process can
+#: serve several.
 _EMISSION: dict[tuple[str, str, str, str], str] = {}
-_EMISSION_CAP = 512
 
 #: Projections for vaults whose state file could not be written (a read-only KB
 #: directory, a mount that refuses the replace). Without this, every read surface
@@ -1408,6 +1413,21 @@ def recompute(
         now = now.replace(tzinfo=dt.UTC)
     now = now.astimezone(dt.UTC) if now is not None else dt.datetime.now(dt.UTC)
     today = today or now.date()
+    # Both indexes before the findings. The pass reads its collections one after another, and a delta replayed on
+    # its result learns from these which group or plan a row was in. An index newer than the findings names only the
+    # row's new group, so the finding of the old one would stay.
+    #
+    # The write path may not walk the vault to learn what is bound to what
+    # (4.7): a full pass already resolves every binding, so it publishes the
+    # answer here for the deltas to consult. Maintained, never authoritative
+    # -- a delta that resolves a binding this index does not have yet adds
+    # it, and the next reconcile rebuilds the whole thing.
+    bindings = audit_module.outcome_binding_index(Path(vault_root))
+    # The row/group index the structured delta maintains between reconciles:
+    # a write may not re-read Records (see `apply_record_write_delta`), so the full
+    # pass persists what the delta needs to recompute only the groups its
+    # row leaves and joins.
+    recurrence = audit_module.recurrence_index(Path(vault_root))
     report = audit_module.audit(
         Path(vault_root),
         categories=sorted(PROJECTION_CATEGORIES),
@@ -1418,10 +1438,8 @@ def recompute(
         source_context=False,
     )
     from . import artifact_role_review, artifact_role_state
-    role_marker = (
-        artifact_role_state.persist(Path(vault_root), report.role_state)
-        if report.role_state else None
-    )
+    from .collection_store import runtime as store_runtime
+
     grouped = _entries_from_findings(
         vault_root,
         [f for f in report.findings if f.category not in artifact_role_review.FAMILIES],
@@ -1433,22 +1451,20 @@ def recompute(
             path: _bucket(entries, today, now=now)
             for path, entries in sorted(pages.items())
         }
+    claims = _recompute_claims(Path(vault_root))
+    # Last, because it writes a store of its own: a pass that the collection store refused writes no part of its result.
+    store_runtime.require_whole_pass()
+    role_marker = (
+        artifact_role_state.persist(Path(vault_root), report.role_state)
+        if report.role_state else None
+    )
     return {
         "version": SCHEMA_VERSION,
         "computed_on": today.isoformat(),
         "categories": categories,
-        # The write path may not walk the vault to learn what is bound to what
-        # (4.7): a full pass already resolved every binding, so it publishes the
-        # answer here for the deltas to consult. Maintained, never authoritative
-        # -- a delta that resolves a binding this index does not have yet adds
-        # it, and the next reconcile rebuilds the whole thing.
-        "bindings": audit_module.outcome_binding_index(Path(vault_root)),
-        "claims": _recompute_claims(Path(vault_root)),
-        # The row/group index the structured delta maintains between reconciles:
-        # a write may not re-read Records (see `apply_record_write_delta`), so the full
-        # pass persists what the delta needs to recompute only the groups its
-        # row leaves and joins.
-        "recurrence": audit_module.recurrence_index(Path(vault_root)),
+        "bindings": bindings,
+        "claims": claims,
+        "recurrence": recurrence,
         "role_state": role_marker,
         # Where each collection's bounded backfill scan resumes, keyed by its
         # collection id and claims signal. Carried by deltas, rebuilt only here.
@@ -1537,6 +1553,7 @@ def _recompute_claims(
     """Rebuild a claims census, filtering supports before an audience-scoped read."""
     from . import record_formats
     from . import structured_collections as collections_module
+    from .collection_store import ownership
 
     claims: dict[str, dict[str, Any]] = {}
     discovered, _unreadable = collections_module.discover_served(
@@ -1546,7 +1563,9 @@ def _recompute_claims(
         if (
             manifest.semantic_profile != "records"
             or (authorize_path is not None and not authorize_path(manifest.path))
+            # A collection in the store has no source file to release, bound or not.
             or (selected_writer(vault_root, manifest) is None and authorize_path is not None
+                and ownership.current(vault_root).selected(vault_root, manifest) is None
                 and not authorize_path(manifest.storage.source))
         ):
             continue
@@ -1560,10 +1579,58 @@ def _recompute_claims(
     return claims
 
 
+def released_targets(
+    vault_root: Path, claims: Mapping[str, dict[str, Any]], *, authorize_path: Any
+) -> tuple[list[Any], dict[str, Any]]:
+    """`routing_targets` over a census's ``claims``, with the manifests that it read for them, by path.
+
+    A full pass that no request binds to the store cannot load a store collection's manifest or decide its rows
+    outside a read of the store. It takes one slice for each such collection (`runtime.read_slice`), so no borrow of
+    the store lasts for all of them. A collection that the store does not answer for has no target here.
+    """
+    from . import record_formats, request_budget
+    from . import structured_collections as collections_module
+    from .collection_store import ownership
+    from .collection_store import runtime as store_runtime
+
+    root = Path(vault_root)
+    if bound_writer(root) is not None:
+        return routing_targets(root, payload={"claims": claims}, authorize_path=authorize_path), {}
+    proof = ownership.current(root)
+    stored = [path for path in sorted(claims) if proof.selected(root, path) is not None]
+    manifests: dict[str, Any] = {}
+    targets = routing_targets(
+        root, payload={"claims": {path: row for path, row in claims.items() if path not in stored}},
+        authorize_path=authorize_path,
+    )
+
+    def read(path: str) -> list[Any]:
+        row = claims[path]
+        manifest = collections_module.load_manifest(root, root / path)
+        if str(manifest.manifest_version.hash) != row["manifest_hash"]:
+            # The manifest changed after the census. Its old row is no target, and the change's own delta
+            # recomputes no page, so the collection's findings would wait for the next full pass.
+            snapshot = record_formats.load_adapter(root, manifest, authorize_path=authorize_path).read()
+            row = _claim_projection_row(manifest, snapshot)
+        manifests[path] = manifest
+        return routing_targets(
+            root, payload={"claims": {path: row}}, authorize_path=authorize_path, projected=True,
+            manifests={path: manifest},
+        )
+
+    for path in stored:
+        request_budget.checkpoint()
+        try:
+            targets += store_runtime.read_slice(root, lambda path=path: read(path))
+        except (collections_module.CollectionError, OSError, ValueError):
+            log.debug("due-state pass could not read the claims of a store collection", exc_info=True)
+    return sorted(targets, key=lambda target: str(target.collection)), manifests
+
+
 def _observed_claim_counts(
     manifest: Any, items: list[dict[str, Any]]
 ) -> dict[str, dict[str, int]]:
-    from . import collection_claims
+    from . import collection_claims, record_governance
 
     counts: dict[str, dict[str, int]] = {}
     for item in items:
@@ -1586,6 +1653,8 @@ def _observed_claim_counts(
             else:
                 continue
             field_counts = counts.setdefault(name, {})
+            if spec.type == "string" and len(field_counts) > record_governance.MAX_DERIVED_VALUES:
+                continue  # `effective_claims` derives nothing from such a field, and free text is dear to normalise.
             seen: set[tuple[str, ...]] = set()
             for value in candidates:
                 if type(value) not in {str, int, float, bool}:
@@ -1616,11 +1685,16 @@ def routing_visibility(
 
     root = Path(vault_root)
     writer = bound_writer(root)
-    keep = (
-        writer._operation.allows_file
-        if writer is not None
-        else authorize_path or egress_module.release_walk_filter(root, principal=principal, purpose=purpose)
-    )
+    if writer is not None:
+
+        def allowed(path: str) -> bool:
+            # The writer's operation exists only inside its authorization scope, and a route's caller
+            # asks after that scope closed. Inside one, the snapshot joins it.
+            with writer.read_snapshot():
+                return writer._operation.allows_file(path)
+
+        return allowed
+    keep = authorize_path or egress_module.release_walk_filter(root, principal=principal, purpose=purpose)
     return keep if keep is not None else (lambda _path: True)
 
 
@@ -1635,6 +1709,7 @@ def routing_targets(
     projected: bool = False,
     require_visible_claims: bool = False,
     manifests: Mapping[str, Any] | None = None,
+    page_facets: Mapping[str, Iterable[object]] | None = None,
 ) -> list[Any]:
     """Recompose routing targets after filtering every supporting item.
 
@@ -1643,9 +1718,13 @@ def routing_targets(
     of a save: its deltas keep each collection's row, where a rebuild rereads every collection on every
     save. A store vault with no claims projection yet still gets the rebuild, so it never gets no route.
     `require_visible_claims` raises where a fault would otherwise skip a collection this caller may
-    read, so a save's reply can mark its route unknown instead of reporting no route.
+    read, so a save's reply can mark its route unknown instead of reporting no route. For the same
+    caller it stops between collections once the advice's allowance is spent (`AdviceSkipped`).
     `manifests` are manifests by path that this caller's read already released; the others load here.
+    `page_facets` keeps only the collections that `route_page` can name for a page with these facets.
+    Deciding and normalising the items of every other collection made a save's cost grow with the vault.
     """
+    from . import collection_claims, write_advice
     from . import structured_collections as collections_module
     from .collection_store import ownership
 
@@ -1663,9 +1742,11 @@ def routing_targets(
         if require_visible_claims:
             raise
         return []
+    checkpoint = write_advice.stop_at_deadline if require_visible_claims else (lambda: None)
     released = manifests or {}
     manifests = {}
     for manifest_path, row in rows.items():
+        checkpoint()
         if type(manifest_path) is not str or not isinstance(row, Mapping):
             continue
         if manifest_path in released:
@@ -1677,6 +1758,12 @@ def routing_targets(
             if require_visible_claims and keep(manifest_path) and (root / manifest_path).exists():
                 raise
             continue
+    if page_facets is not None:
+        observed = collection_claims.normalize_match(page_facets)
+        manifests = {
+            path: manifest for path, manifest in manifests.items()
+            if collection_claims.held_predicates(collection_claims.normalize_match(manifest.claim_match), observed)
+        }
     # Naming the pages lets the store decide every store-owned one in one request, not one per page.
     # Only a page under a collection placement can be store-owned, and routing each other page costs time.
     named: list[str] = []
@@ -1692,21 +1779,20 @@ def routing_targets(
                 if ownership.relevant(path)
             )
     with published_admission.deciding(named):
-        return _routing_targets(root, rows, manifests, keep)
+        return _routing_targets(root, rows, manifests, keep, checkpoint)
 
 
 def _routing_targets(
-    root: Path, rows: Mapping[str, Any], manifests: Mapping[str, Any], keep: Any
+    root: Path, rows: Mapping[str, Any], manifests: Mapping[str, Any], keep: Any, checkpoint: Callable[[], None]
 ) -> list[Any]:
     from . import collection_claims, record_governance
 
     targets: list[collection_claims.RoutingTarget] = []
-    for manifest_path, row in sorted(rows.items()):
-        if type(manifest_path) is not str or not isinstance(row, Mapping) or not keep(manifest_path):
+    for manifest_path in sorted(manifests):
+        checkpoint()
+        if not keep(manifest_path):
             continue
-        manifest = manifests.get(manifest_path)
-        if manifest is None:
-            continue
+        manifest, row = manifests[manifest_path], rows[manifest_path]
         writer = selected_writer(root, manifest)
         if (
             manifest.semantic_profile != "records"
@@ -1860,11 +1946,14 @@ def _collection_observation_coverages(
     authorize_path: Any,
     now: dt.datetime | None = None,
     manifests: Mapping[str, CollectionManifest] | None = None,
+    out_of_time: Callable[[], bool] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Share immutable projection data and lazy routing within one canonical read operation.
 
     ``manifests`` are the caller's already loaded manifests by path, read under this same
     scope; the version hash of each is compared with its claim instead of loading it again.
+    ``out_of_time`` is asked before each collection and each observation. Once it answers True,
+    every collection not yet compared answers `_unmeasured`, with `measured` False.
     """
     paths = tuple(manifest_paths)
     if not paths:
@@ -1886,13 +1975,28 @@ def _collection_observation_coverages(
     routing = _routing_snapshot(vault_root, payload, keep, manifests=manifests)
     entries = _observation_entries_by_collection(payload, frozenset(paths))
     page_exists = _page_exists_memo(Path(vault_root))
-    return {
-        path: _observation_coverage(
-            vault_root, path, payload, keep, routing, effective_now, manifests,
-            page_exists=page_exists, entries=entries.get(path, ()),
-        )
-        for path in paths
-    }
+    coverages: dict[str, dict[str, Any]] = {}
+    for path in paths:
+        if out_of_time is not None and out_of_time():
+            coverages[path] = _unmeasured()
+            continue
+        try:
+            coverages[path] = _observation_coverage(
+                vault_root, path, payload, keep, routing, effective_now, manifests,
+                page_exists=page_exists, entries=entries.get(path, ()), out_of_time=out_of_time,
+            )
+        except _OutOfTime:
+            coverages[path] = _unmeasured()
+    return coverages
+
+
+def _unmeasured() -> dict[str, Any]:
+    """The coverage of a collection that a read ran out of time to compare: its lists prove nothing."""
+    return {"complete": False, "unreflected": [], "pending": [], "measured": False}
+
+
+class _OutOfTime(Exception):
+    """A collection's comparison stopped part-way, so none of it is reported."""
 
 
 @canonical_read
@@ -1957,11 +2061,12 @@ def _observation_entries_by_collection(
 
 def _observation_coverage(
     vault_root, manifest_path, payload, authorize_path, routing, effective_now, manifests,
-    *, page_exists, entries,
+    *, page_exists, entries, out_of_time=None,
 ):
     """Compose one collection using the batch's current operation and decoded projection.
 
-    `entries` are this collection's stored observation entries.
+    `entries` are this collection's stored observation entries. `out_of_time` raises `_OutOfTime`
+    between entries once it answers True.
     """
     categories = payload.get("categories")
     claims = payload.get("claims")
@@ -1996,6 +2101,8 @@ def _observation_coverage(
         return _reflection_keys(Path(vault_root), manifest_path, entries)
 
     for entry in entries:
+        if out_of_time is not None and out_of_time():
+            raise _OutOfTime
         finding = _visible_observation(vault_root, entry, authorize_path, routing, page_exists, reflection_keys)
         if finding is None or (due := _due_since(finding)) is None:
             continue
@@ -3017,16 +3124,21 @@ def apply_observation_write_delta(
         )
 
 
+def _is_row(entry: Mapping[str, Any], path: str, key: str) -> bool:
+    """Whether a stored entry is this Records row. An older bulk write stored a log's row under ``<log>#<key>``."""
+    return str(entry.get("key") or "") == str(key) and str(entry.get("path") or "") in (str(path), f"{path}#{key}")
+
+
 def _settle_observations_for_record(
     pages: dict[str, Any],
     manifest: Any,
     path: str,
     key: str,
-    values: Mapping[str, Any],
+    values: Mapping[str, Any] | None,
     today: dt.date,
     affected_paths: set[str] | None = None,
 ) -> None:
-    """Refresh one record's reflection support without rescanning Records."""
+    """Refresh one record's reflection support without rescanning Records. A retracted record supports nothing."""
     from . import audit as audit_module
 
     for page_path in list(pages):
@@ -3048,13 +3160,9 @@ def _settle_observations_for_record(
             reflectors = [
                 dict(record)
                 for record in component.get("reflecting_records") or ()
-                if isinstance(record, Mapping)
-                and not (
-                    str(record.get("path") or "") == str(path)
-                    and str(record.get("key") or "") == str(key)
-                )
+                if isinstance(record, Mapping) and not _is_row(record, path, key)
             ]
-            support = audit_module._record_observation_support(
+            support = None if values is None else audit_module._record_observation_support(
                 manifest,
                 values,
                 page_path=str(component.get("page_path") or ""),
@@ -3244,7 +3352,7 @@ def _apply_recurrence_delta(
     *,
     path: str,
     key: str,
-    values: Mapping[str, Any],
+    values: Mapping[str, Any] | None,
     today: dt.date,
     affected_paths: set[str] | None,
 ) -> dict[str, Any] | None:
@@ -3254,6 +3362,7 @@ def _apply_recurrence_delta(
     write, from the persisted index: it never re-reads the collection. A missing
     index row or a manifest hash the index predates leaves the whole family
     untouched -- stale until reconcile, the same answer the claims census gives.
+    A retracted row (``values`` None) belongs to no group after the write.
     """
     from . import audit as audit_module
     from . import recurrence as recurrence_module
@@ -3271,29 +3380,16 @@ def _apply_recurrence_delta(
     binding = recurrence_module.parse_binding(manifest)
     if not isinstance(binding, recurrence_module.Binding):
         return None
-    rows = [
-        dict(row)
-        for row in index_row.get("rows") or []
-        if isinstance(row, Mapping)
-        and not (
-            str(row.get("path") or "") == str(path) and str(row.get("key") or "") == str(key)
-        )
-    ]
-    old = next(
-        (
-            row
-            for row in index_row.get("rows") or []
-            if isinstance(row, Mapping)
-            and str(row.get("path") or "") == str(path)
-            and str(row.get("key") or "") == str(key)
-        ),
-        None,
-    )
+    stored = [row for row in index_row.get("rows") or [] if isinstance(row, Mapping)]
+    rows = [dict(row) for row in stored if not _is_row(row, path, key)]
+    old_groups = {
+        str(group) for row in stored if _is_row(row, path, key) for group in row.get("groups") or ()
+    }
     # The write path borrows the resident resolver and never builds one (the
     # projection's no-read rule). A link value only a resolver can decide is
     # therefore undecidable here: leave the family untouched -- stale until
     # reconcile -- rather than count the row unlinked.
-    link_values = [str(value) for value in binding.link.values(values)]
+    link_values = [] if values is None else [str(value) for value in binding.link.values(values)]
     if link_values and any(
         audit_module._link_needs_resolver(vault_root, value) for value in link_values
     ):
@@ -3301,16 +3397,18 @@ def _apply_recurrence_delta(
 
         if find_module.borrow_query_resolver(vault_root, schedule_rebuild=False) is None:
             return None
-    resolve = audit_module._linked_page_reader(vault_root)
-    new_facts = recurrence_module.row_facts(
-        binding, path=str(path), key=str(key), values=values, resolve=resolve
-    )
-    rows.append(new_facts.to_dict())
+    new_groups: set[str] = set()
+    if values is not None:
+        resolve = audit_module._linked_page_reader(vault_root)
+        new_facts = recurrence_module.row_facts(
+            binding, path=str(path), key=str(key), values=values, resolve=resolve
+        )
+        rows.append(new_facts.to_dict())
+        new_groups = set(new_facts.groups)
     index_row["rows"] = rows
     index_row.pop("unlinked", None)
-    old_groups = set(str(group) for group in (old or {}).get("groups") or ())
     group_info = dict(index_row.get("groups") or {})
-    for group in sorted(set(new_facts.groups) - old_groups):
+    for group in sorted(new_groups - old_groups):
         if group not in group_info:
             frontmatter = audit_module._page_frontmatter(vault_root, group)
             group_info[group] = {
@@ -3327,7 +3425,7 @@ def _apply_recurrence_delta(
         group: info for group, info in group_info.items() if group in referenced
     }
     pages = dict(categories.get(_RECURRENCE_FAMILY) or {})
-    for group in sorted(old_groups | set(new_facts.groups)):
+    for group in sorted(old_groups | new_groups):
         members = [row for row in rows if group in (row.get("groups") or ())]
         info = group_info.get(group) or {}
         component = recurrence_module.component_for(
@@ -3506,7 +3604,7 @@ def apply_record_write_delta(
     *,
     path: str,
     key: str,
-    values: Mapping[str, Any],
+    values: Mapping[str, Any] | None,
     previous: Mapping[str, Any] | None = None,
     today: dt.date | None = None,
     affected_paths: set[str] | None = None,
@@ -3519,12 +3617,16 @@ def apply_record_write_delta(
     snapshot -- and edits only the entries for the items whose join key matches
     the record's new value, or (on an update) its previous one.
 
+    ``values`` None is a retracted record: it leaves each place where its ``path``, ``key`` and
+    ``previous`` values had put it.
+
     What it deliberately does NOT do: discover collections, re-read the Records
     collection to recount, or ask the release plane about anything. Those three
     were 33 s of a 100-item append between them, and none of them is needed to
     know what one record just did.
     """
     from . import audit as audit_module
+    from . import due_state_queue
 
     today = today or dt.date.today()
     # A cheap existence probe, not a parse: the only question before the lock is
@@ -3539,30 +3641,31 @@ def apply_record_write_delta(
         claims = dict(current.get("claims") or {})
         claim_row = claims.get(str(manifest.path))
         if (
-            not isinstance(claim_row, Mapping)
-            or claim_row.get("manifest_stable_hash")
-            != str(manifest.manifest_stable_hash)
+            isinstance(claim_row, Mapping)
+            and claim_row.get("manifest_stable_hash")
+            == str(manifest.manifest_stable_hash)
         ):
-            claim_row = _claim_projection_row(manifest, None)
-        else:
             claim_row = dict(claim_row)
             claim_row["manifest_hash"] = str(manifest.manifest_version.hash)
+        elif isinstance(claim_row, Mapping) and due_state_queue.read_past(vault_root):
+            # A rebuild read this row after a later revision of the manifest, so the row is the newer of the two. It
+            # keeps its manifest and its other items, as it does when this write applies before that revision.
+            claim_row = dict(claim_row)
+        else:
+            claim_row = _claim_projection_row(manifest, None)
         items = [
             dict(item)
             for item in claim_row.get("items") or []
-            if isinstance(item, Mapping)
-            and not (
-                str(item.get("path") or "") == str(path)
-                and str(item.get("key") or "") == str(key)
-            )
+            if isinstance(item, Mapping) and not _is_row(item, path, key)
         ]
-        items.append(
-            {
-                "path": str(path),
-                "key": str(key),
-                "values": _claim_values(manifest, values),
-            }
-        )
+        if values is not None:
+            items.append(
+                {
+                    "path": str(path),
+                    "key": str(key),
+                    "values": _claim_values(manifest, values),
+                }
+            )
         claim_row["items"] = items
         claims[str(manifest.path)] = claim_row
         categories = dict(current.get("categories") or {})
@@ -3626,7 +3729,7 @@ def apply_record_write_delta(
             join = dict(row.get("join") or {})
             record_fields = list(join)
             plan_fields = [join[name] for name in record_fields]
-            new_key = audit_module.join_key(record_fields, values)
+            new_key = audit_module.join_key(record_fields, values) if values is not None else None
             old_key = (
                 audit_module.join_key(record_fields, previous) if previous is not None else None
             )
@@ -3653,11 +3756,10 @@ def apply_record_write_delta(
                 existing = _find_outcome_entry(
                     pages, item.source.path, item.identity.key, records_path
                 )
-                joined = set(_stored_joined(existing))
+                joined = {pair for pair in _stored_joined(existing)
+                          if not _is_row({"path": pair[0], "key": pair[1]}, path, key)}
                 if item_key == new_key:
                     joined.add((str(path), str(key)))
-                else:
-                    joined.discard((str(path), str(key)))
                 _put_outcome_entry(
                     pages,
                     item.source.path,
@@ -3846,7 +3948,7 @@ def block_for_structured_write(
     *,
     path: str,
     key: str,
-    values: Mapping[str, Any],
+    values: Mapping[str, Any] | None,
     previous: Mapping[str, Any] | None = None,
     today: dt.date | None = None,
 ) -> dict[str, Any] | None:
@@ -4080,18 +4182,19 @@ def recurrence_advisory(
 
 
 def recurrence_view(
-    vault_root: Path, sees: Any = None
+    vault_root: Path, sees: Any = None, *, payload: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Every recurrence group's served summary, for the recall packet.
 
-    Reads the projection only. `sees(path)` filters rows and group pages under
+    Reads the projection only, this process's own unless `payload` gives one. `sees(path)` filters rows and group pages under
     the caller's disclosure exactly as `_survivors_only` does: a withheld row
     contributes nothing, and a recomposed group below its threshold is absent.
     """
     from . import audit as audit_module
 
     keep = sees or (lambda _path: True)
-    payload = _load_shared(vault_root)
+    if payload is None:
+        payload = _load_shared(vault_root)
     if payload is None:
         return []
     out: list[dict[str, Any]] = []
@@ -4490,6 +4593,9 @@ def served_entries(
         vault_root, today=today, now=now, principal=principal, purpose=purpose,
         paths=paths, recover=recover, payload=payload,
     )
+    # The projection may still hold an item on a Source that a correction replaced since it was written.
+    if replaced := source_corrections.silence(vault_root):
+        rows = [row for row in rows if not replaced.covers(str(row.get("path") or ""))]
     return rows if include_triaged else [row for row in rows if not row.get(TRIAGED)]
 
 
@@ -5849,17 +5955,35 @@ def _digest(payload: dict[str, Any]) -> str:
     )
 
 
-def _remember_emission(key: tuple[str, str, str, str], digest: str) -> bool:
+def _remember_in_process(key: tuple[str, str, str, str], digest: str) -> bool:
     """Record `digest` for `key` under `_EMISSION_LOCK`; False when it already held it."""
     if _EMISSION.get(key) == digest:
         return False
-    if len(_EMISSION) >= _EMISSION_CAP:
+    if len(_EMISSION) >= session_emission.EMISSION_CAP:
         # Bounded rather than unbounded: a long-lived server must not
         # accumulate one entry per session it has ever seen. Evicting the
         # oldest costs at worst one extra emission for a stale session.
         _EMISSION.pop(next(iter(_EMISSION)), None)
     _EMISSION[key] = digest
     return True
+
+
+def _remember_emission(key: tuple[str, str, str, str], digest: str, vault_root: Path | None) -> bool:
+    """Record `digest` for `key`; False when it already held it."""
+    shared = session_emission.shared(vault_root)
+    if shared is not None:
+        return shared.remember(key, digest)
+    with _EMISSION_LOCK:
+        return _remember_in_process(key, digest)
+
+
+def _told(key: tuple[str, str, str, str], vault_root: Path | None) -> str | None:
+    """What the ledger last recorded for `key`."""
+    shared = session_emission.shared(vault_root)
+    if shared is not None:
+        return shared.get(key)
+    with _EMISSION_LOCK:
+        return _EMISSION.get(key)
 
 
 def acknowledged(scope: str, *, vault_root: Path, session: str | None = None) -> str | None:
@@ -5869,8 +5993,7 @@ def acknowledged(scope: str, *, vault_root: Path, session: str | None = None) ->
     ledger: the value is the carrier's own, and `scope` keeps it apart from the
     due-state digests.
     """
-    with _EMISSION_LOCK:
-        return _EMISSION.get((*emission_key(vault_root, session=session), scope))
+    return _told((*emission_key(vault_root, session=session), scope), vault_root)
 
 
 def claim(
@@ -5879,13 +6002,38 @@ def claim(
     """Replace the carrier's value only while the ledger still holds what it read.
 
     A late delivery cannot overwrite a claim another reply recorded after its
-    preparation. A claim changes only the in-process ledger.
+    preparation. Beside a read door the ledger is a file that the door also
+    claims against; a claim never waits on it, and a file another process
+    holds is a lost claim.
     """
     key = (*emission_key(vault_root, session=session), scope)
+    shared = session_emission.shared(vault_root)
+    if shared is not None:
+        return shared.claim(key, value, previous)
     with _EMISSION_LOCK:
-        if _EMISSION.get(key) != previous:
+        return _EMISSION.get(key) == previous and _remember_in_process(key, value)
+
+
+def release(
+    scope: str, value: str, *, previous: str | None, vault_root: Path, session: str | None = None,
+) -> bool:
+    """Give a won claim back, so that the conversation is told again.
+
+    For a claim whose delivery then did not happen. It puts `previous` back only
+    while the ledger still holds `value`; another reply's later claim stands.
+    """
+    key = (*emission_key(vault_root, session=session), scope)
+    shared = session_emission.shared(vault_root)
+    if shared is not None:
+        return shared.release(key, value, previous)
+    with _EMISSION_LOCK:
+        if _EMISSION.get(key) != value:
             return False
-        return _remember_emission(key, value)
+        if previous is None:
+            del _EMISSION[key]
+        else:
+            _EMISSION[key] = previous
+        return True
 
 
 def would_emit(payload: dict[str, Any] | None, *, vault_root: Path | None = None) -> bool:
@@ -5902,9 +6050,8 @@ def would_emit(payload: dict[str, Any] | None, *, vault_root: Path | None = None
         # Inside a batch the answer is always "not now": the leaf's terminal
         # decides once, after the scope exits.
         return False
-    with _EMISSION_LOCK:
-        key = (*emission_key(vault_root), str(payload.get("scope") or ""))
-        return _EMISSION.get(key) != _digest(payload)
+    key = (*emission_key(vault_root), str(payload.get("scope") or ""))
+    return _told(key, vault_root) != _digest(payload)
 
 
 def mark_emitted(payload: dict[str, Any] | None, *, vault_root: Path | None = None) -> None:
@@ -5923,9 +6070,8 @@ def mark_emitted(payload: dict[str, Any] | None, *, vault_root: Path | None = No
         return
     key = (*emission_key(vault_root), str(payload.get("scope") or ""))
     digest = _digest(payload)
-    with _EMISSION_LOCK:
-        if not _remember_emission(key, digest):
-            return
+    if not _remember_emission(key, digest, vault_root):
+        return
     # Outside the lock: the ledger write reads and replaces the projection file,
     # and `_remember_unpersisted` takes this same non-reentrant lock.
     _record_emission(vault_root, digest, due_total=int(payload.get("total") or 0))
@@ -5958,6 +6104,7 @@ def reset_emission_state() -> None:
     """Forget what has been emitted. For tests and for a deliberate session reset."""
     with _EMISSION_LOCK:
         _EMISSION.clear()
+    session_emission.reset()
     with _UNPERSISTED_LOCK:
         _UNPERSISTED.clear()
     _BATCH_PATHS.set(None)

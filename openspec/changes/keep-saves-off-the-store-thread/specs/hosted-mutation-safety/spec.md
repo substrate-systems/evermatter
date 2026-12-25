@@ -347,6 +347,18 @@ With `EXOMEM_STORE_WRITE_WORKER` on, the due-state projection SHALL record the c
 - **THEN** coverage reads `complete: false`
 - **AND** due-state reads carry the incomplete mark
 
+#### Scenario: A create waits for the rebuild
+
+- **WHEN** a collection create waits for the store's readers while the due-state rebuild builds
+- **THEN** the create waits for at most one slice of the rebuild
+- **AND** no store snapshot stays open for the whole rebuild
+
+#### Scenario: The rebuild could not read the whole store
+
+- **WHEN** the store refuses a slice of the rebuild for too long, or a collection is imported, exported or moved to another folder while the rebuild builds
+- **THEN** the rebuild publishes nothing, and the incomplete mark stays
+- **AND** the rebuild starts again
+
 ### Requirement: Store-Thread Occupancy Is Recorded Per Take
 
 The collection store SHALL record each request it takes and each background tick: request id, execution mode, call site, seconds on the store thread and the thread's CPU seconds. Timing SHALL start at the take, so queue wait stays separate. It SHALL also export the WAL frames that open snapshots hold and the publications it refused. A record SHALL hold no vault content.

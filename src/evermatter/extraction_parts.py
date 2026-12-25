@@ -22,8 +22,9 @@ leaves the field behind breaks nothing.
 
 from __future__ import annotations
 
+import bisect
 import json
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -697,6 +698,53 @@ def without_spans(text: str, start: int, end: int, spans: Iterable[tuple[int, in
     return provenance.remove_carriers(text[start:end], clipped) if clipped else text[start:end]
 
 
+#: How much of its neighbours a part is judged with. A reference that a page boundary cuts is far shorter.
+_JOIN_CHARS = 4096
+
+
+def part_between(vault_root: Path, page: Path, first: str, number: int, count: int) -> tuple[str, int]:
+    """The text of part `number` with the end of the part before it and the start of the part after it, and where the
+    part starts in that. `first` is the text on the Source page. A neighbour that cannot be read is left out."""
+
+    def text_of(wanted: int) -> str:
+        if not 1 <= wanted <= count:
+            return ""
+        try:
+            return first if wanted == 1 else _part_text(vault_root, page, wanted)
+        except OSError:
+            return ""
+
+    before = text_of(number - 1)[-_JOIN_CHARS:]
+    return before + text_of(number) + text_of(number + 1)[:_JOIN_CHARS], len(before)
+
+
+def _shown(
+    text: str, start: int, end: int, carriers: Iterable[tuple[int, int]], marked: Sequence[tuple[int, int]], marker: str,
+) -> str:
+    """`text[start:end]` without `carriers` and with `marker` in place of each span of `marked`, which is disjoint and
+    ordered. Both are positions in all of `text`, and a window that starts or ends inside a span shows its marker."""
+    pieces: list[str] = []
+    moved: list[tuple[int, int, int, int]] = []
+    length = at = 0
+    for low, high in marked:
+        pieces += (text[at:low], marker)
+        length += low - at
+        moved.append((low, high, length, length + len(marker)))
+        length, at = length + len(marker), high
+
+    def position(stored: int, last: bool) -> int:
+        index = bisect.bisect_right(moved, stored, key=lambda span: span[0]) - 1
+        if index < 0:
+            return stored
+        low, high, shown_low, shown_high = moved[index]
+        if stored >= high:
+            return shown_high + stored - high
+        return shown_high if last and stored > low else shown_low
+
+    return without_spans("".join((*pieces, text[at:])), position(start, False), position(end, True),
+                         [(position(low, False), position(high, True)) for low, high in carriers])
+
+
 def read_window(
     vault_root: Path,
     page: Path,
@@ -705,6 +753,8 @@ def read_window(
     offset: int,
     *,
     withhold: Callable[[str], Iterable[tuple[int, int]]] = lambda _text: (),
+    hidden: Callable[[str], Iterable[tuple[int, int]]] | None = None,
+    marker: str = "",
 ) -> Window:
     """The window of the extracted text of `page` that starts at character `offset`.
 
@@ -713,7 +763,9 @@ def read_window(
     wrong one. A window stays inside one part and ends at a paragraph or line break;
     `next_offset` is always past `offset`, and walking it from 0 to None returns the text of
     every part, in order, exactly. `withhold` gives the spans of a part's text that the caller
-    is not shown; they leave the window's text, never its positions. Raises `ValueError` for
+    is not shown; they leave the window's text, never its positions. `hidden` gives the spans that
+    the caller reads as `marker`, decided over the whole part and the text next to it before the
+    window is cut, so no offset shows a part of one. Raises `ValueError` for
     an `offset` outside the text and `OSError` for a part needed to reach it that is missing or
     changes during the read. A missing later part leaves the total unknown.
     """
@@ -736,7 +788,16 @@ def read_window(
     local = offset - bounds[number - 1]
     end = _window_end(text, local)
     reached = bounds[number - 1] + end
-    shown = without_spans(text, local, end, withhold(text))
+    marked: list[tuple[int, int]] = []
+    if hidden is not None:
+        joined, begin = part_between(vault_root, page, first, number, count)
+        if joined[begin : begin + len(text)] != text:
+            raise OSError(f"part {number} changed while it was read")
+        marked = [
+            (max(low - begin, 0), min(high - begin, len(text)))
+            for low, high in hidden(joined) if high > begin and low < begin + len(text)
+        ]
+    shown = _shown(text, local, end, withhold(text), marked, marker)
     next_offset = reached if incomplete or reached < total else None
     return Window(shown, offset, next_offset, None if incomplete else total, number, count)
 

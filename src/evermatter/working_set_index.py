@@ -42,6 +42,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, S
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +53,7 @@ from . import (
     note_types,
     request_budget,
     sidecar_store,
+    source_corrections,
     vault,
 )
 from .collection_store.preview import (
@@ -155,8 +157,11 @@ log = logging.getLogger(__name__)
 #: v15 (`fix/recall-plan-anchor-row-release`) stores the canonical row ref of a plan anchor whose row lives in the
 #: collection store in `anchor_rows`: recall releases that anchor through the store's row decision, so an older
 #: sidecar holds no identity and must rebuild once.
-# Refresh project membership even when the page bytes have not changed.
-SCHEMA_VERSION = 16
+#: v16 refreshes project membership even when the page bytes have not changed.
+#: v17 names a plan anchor by its collection and the item's own key instead of its title, and signs it with the item's
+#: version: in an older sidecar two items that differ only in capitals are one, and a recall that trails the index
+#: leaves out each item with a page of its own, so it must rebuild once.
+SCHEMA_VERSION = 17
 SIDECAR_NAME = ".working-set.sqlite"
 DISABLE_ENV = "EVERMATTER_DISABLE_WORKING_SET"
 _TRUE = frozenset({"1", "true", "yes", "on"})
@@ -171,6 +176,8 @@ ANCHOR_KINDS: tuple[str, ...] = (
     "plan",
     "project",
 )
+#: The kind of an anchor that names one Planning item.
+PLAN_ANCHOR_KIND = "plan"  # nosemgrep: ep-word-literal -- a closed anchor kind that ANCHOR_KINDS declares
 #: The kind of an anchor that the project registry declares. It has no page of its own.
 PROJECT_ANCHOR_KIND = "project"
 #: The kind of an anchor that names one thing: the referents stage's kind.
@@ -185,6 +192,12 @@ MAX_ANCHORS = 2000
 #: vectorless until a later pass, which costs them `vector_band`, not a request.
 INLINE_VECTOR_ENCODE_LIMIT = 64
 MAX_PLAN_ITEMS = 200
+#: Items that one read of a plan asks for. A reply holds 64 KiB, about this many with the fields below.
+PLAN_PAGE_ITEMS = 50
+# nosemgrep: ep-word-set -- the Planning core fields that `_plan_candidate` reads
+PLAN_ANCHOR_FIELDS = ("title", "kind", "tags", "status", "lifecycle")
+#: Changed pages that one request reads again while an index or a map trails the vault. Each costs one page read.
+READ_AGAIN_MAX = 32
 MAX_LINKS_PER_ANCHOR = 40
 #: Inbound wikilinks kept past `MAX_LINKS_PER_ANCHOR`, under a relation of
 #: their own. They corroborate nothing (`AnchorRow.neighbourhood` leaves them
@@ -849,6 +862,8 @@ class AnchorRow:
     #: store and has no page of its own; empty otherwise. `ref` and `anchor_id` keep their shape: this only names
     #: the row whose release decides the anchor.
     row_ref: str = ""
+    #: The signature of the page or the manifest that this row was built from (`_Candidate.source_signature`).
+    source_signature: str = ""
 
     @property
     def neighbourhood(self) -> frozenset[str]:
@@ -1166,6 +1181,46 @@ def _source_signature(path: Path, stored: tuple[Any, ...] | None = None) -> str:
     return f"{int(stat.st_mtime_ns)}:{int(stat.st_size)}"
 
 
+def _stored_identity(meta: Any) -> tuple[int, str]:
+    """What the index signs a page of the store by: its revision and hash.
+
+    Not its time: the projector moves that after a commit without a change-log row, so a patched listing holds the old
+    one, and nothing derived here reads it.
+    """
+    return meta.revision, meta.sha256
+
+
+def page_signatures(
+    vault_root: Path, paths: Iterable[str], *,
+    identity: Callable[[Any], tuple[Any, ...]] | None = None,
+) -> dict[str, str]:
+    """Each page's signature now; empty for a page that the vault no longer has.
+
+    `identity` says what signs a page that the store holds. The index signs it by `_stored_identity`, and the context
+    catalogue by the default, `find_corpus._stored_signature`. A signature compares only with one of the same kind. One
+    read answers for all those pages, at the request's own snapshot. A page that a file answers for costs one stat.
+    """
+    from .vault_store import read
+
+    root = Path(vault_root)
+    wanted = list(dict.fromkeys(paths))
+    served: Mapping[str, bool] = {}
+    metas: Mapping[str, Any] = {}
+    if wanted and find_corpus.store_serves(root):
+        served = read.serves_many(root, wanted)
+        with read.snapshot(root) as view:
+            metas = view.page_metas(rel for rel in wanted if served[rel])
+    signed = identity or find_corpus._stored_signature  # noqa: SLF001 - the store's page signature
+    out: dict[str, str] = {}
+    for rel in wanted:
+        if served.get(rel):
+            meta = metas.get(rel)
+            out[rel] = "" if meta is None else _source_signature(root / rel, signed(meta))
+        else:
+            out[rel] = _source_signature(root / rel)
+    return out
+
+
 @dataclass(frozen=True, slots=True)
 class _PageEntry:
     """What one walked page contributes to a build, derived from its bytes,
@@ -1316,10 +1371,11 @@ def _page_entry(
     )
     # A carrier is attribution, not a link (`provenance.without_carriers`),
     # exactly as in the inbound-link index: its links are never an edge.
+    body_links = vault.iter_wikilinks(_WIKILINK, provenance.without_carriers(page.body))
     links = tuple(
         dict.fromkeys(
             normalize(match)
-            for match in _WIKILINK.findall(provenance.without_carriers(page.body))
+            for match in [found.group(1) for found in body_links]
             + list(_strings(frontmatter.get("relations")))
             + list(_strings(frontmatter.get("links")))
             if normalize(match)
@@ -1622,14 +1678,13 @@ def _corpus_items(
 ) -> Iterator[tuple[str, Path | None, tuple[int, str] | None]]:
     """`corpus` in its order as `(vault-relative path, path, stored identity)`.
 
-    A stored page comes with no path, made only when the page is read again, and with its identity:
-    its revision and hash, as the page cache keys a stored page. Not its mtime: the projector moves
-    that after a commit without a change-log row, so a patched listing holds the old one, and
-    nothing derived here reads it. A file comes with its path and no identity.
+    A stored page comes with no path, made only when the page is read again, and with its identity
+    (`_stored_identity`), as the page cache keys a stored page. A file comes with its path and no
+    identity.
     """
     if isinstance(corpus, find_corpus.StoreCorpus):
         for meta in corpus.pages:
-            yield meta.path, None, (meta.revision, meta.sha256)
+            yield meta.path, None, _stored_identity(meta)
         paths: Iterable[Path] = corpus.other_paths()
     else:
         paths = corpus
@@ -1848,6 +1903,32 @@ def _page_anchor_kind(
     return None
 
 
+def _collection_candidate(manifest: Any, rel: str, source_signature: str) -> _Candidate:
+    """The anchor of one Records collection, from its manifest: its title, status, fields and claims."""
+    fields = tuple(getattr(getattr(manifest, "schema", None), "fields", {}) or ())
+    claims = tuple(
+        dict.fromkeys(
+            normalize(value)
+            for values in (getattr(manifest, "claims", None) or {}).values()
+            for value in _strings(values)
+        )
+    )
+    title = str(getattr(manifest, "title", "") or Path(rel).parent.name).strip()
+    return _Candidate(
+        anchor_id=rel,
+        path=rel,
+        ref=None,
+        title=title,
+        kind="collection",
+        lifecycle=normalize(getattr(manifest, "lifecycle", "active") or "active"),
+        signature=_signature(title, "", extra=(*fields, *claims)),
+        aliases=(),
+        terms=terms_of(" ".join((title, *fields, *claims))),
+        categories=("fact",),
+        source_signature=source_signature,
+    )
+
+
 @canonical_read(receipt_boundary=QUERY_RECEIPT_BOUNDARY)
 def _collection_candidates(
     vault_root: Path, *, carried: Callable[[Collection[str]], list[_Candidate]] | None = None
@@ -1871,7 +1952,11 @@ def _collection_candidates(
     published. A store that is rolled back serves no collection, so its
     collections leave recall, as they do without a store. Whenever a build
     could not read collections that a store owns, it says so (`_note_store_unread`),
-    and the first request after a writer is admitted builds again.
+    and the first request after a writer is admitted builds again. A Planning
+    collection of the store whose own query failed keeps its anchors too, and
+    is noted (`_note_plans_failed`), so it stays one that the index is behind.
+    So does one with an item whose page is not written yet: recall leaves such
+    an item out until its page is there.
     """
     from .cli_ops import OpError
     from .collection_store import capability
@@ -1900,41 +1985,26 @@ def _collection_candidates(
     unread = bool(unreachable) and not capability.records_summary_disabled(Path(vault_root))
     records: list[_Candidate] = []
     plans: list[_Candidate] = []
+    failed: list[str] = []
     for manifest, rel, stored in discovered:
-        absolute = Path(vault_root) / rel
-        fields = tuple(getattr(getattr(manifest, "schema", None), "fields", {}) or ())
-        claims = tuple(
-            dict.fromkeys(
-                normalize(value)
-                for values in (getattr(manifest, "claims", None) or {}).values()
-                for value in _strings(values)
-            )
-        )
-        title = str(getattr(manifest, "title", "") or absolute.parent.name).strip()
         profile = str(getattr(manifest, "semantic_profile", "") or "")
         if profile == "records":
-            records.append(
-                _Candidate(
-                    anchor_id=rel,
-                    path=rel,
-                    ref=None,
-                    title=title,
-                    kind="collection",
-                    lifecycle=normalize(getattr(manifest, "lifecycle", "active") or "active"),
-                    signature=_signature(title, "", extra=(*fields, *claims)),
-                    aliases=(),
-                    terms=terms_of(" ".join((title, *fields, *claims))),
-                    categories=("fact",),
-                    source_signature=stored or _source_signature(absolute),
-                )
-            )
+            records.append(_collection_candidate(manifest, rel, stored or _source_signature(Path(vault_root) / rel)))
         elif profile == "planning":
             if stored is None:
-                plans.extend(_planning_candidates(vault_root, manifest, rel))
+                found = _planning_candidates(vault_root, manifest, rel, lambda work: work())
+                plans.extend(found[0] if found is not None else ())
                 continue
             try:
-                plans.extend(store_runtime.read_served(
-                    vault_root, functools.partial(_planning_candidates, vault_root, manifest, rel)))
+                found = _planning_candidates(
+                    vault_root, manifest, rel, functools.partial(store_runtime.read_served, vault_root))
+                if found is None:
+                    carry.append(rel)
+                    failed.append(rel)
+                    continue
+                plans.extend(found[0])
+                if not found[1]:
+                    failed.append(rel)
             except (CollectionStoreError, OpError):
                 log.debug("activation index: a store Planning collection could not be read now", exc_info=True)
                 carry.append(rel)
@@ -1942,6 +2012,7 @@ def _collection_candidates(
     for candidate in carried(carry) if carried is not None and carry else ():
         (records if candidate.kind == "collection" else plans).append(candidate)
     _note_store_unread(unread)
+    _note_plans_failed(failed)
     return records, plans
 
 
@@ -1985,25 +2056,118 @@ def _held_store_manifests(vault_root: Path, paths: Collection[str]) -> tuple[Any
     return found if {str(manifest.path) for manifest in found} == set(paths) else None
 
 
-def _planning_candidates(vault_root: Path, manifest: Any, rel: str) -> list[_Candidate]:
+def _planning_candidates(
+    vault_root: Path, manifest: Any, rel: str, read: Callable[[Callable[[], Any]], Any],
+) -> tuple[list[_Candidate], bool] | None:
+    """The anchors of one Planning collection's active items, or None when they could not be read; and whether every
+    item that has a page of its own has it in the vault by now.
+
+    `read` runs one short read of the collection. The store's own work waits for each, so no read holds more than a
+    page of the items.
+    """
+    pages = read(functools.partial(_planning_item_pages, vault_root, manifest))
+    # Before the items are read, so a page that changes meanwhile leaves its row behind and never ahead.
+    signed = page_signatures(vault_root, (page for page in pages.values() if page != rel))
+    rows = _planning_rows(vault_root, manifest, rel, read)
+    if rows is None:
+        return None
+    found = read(functools.partial(_plan_candidates, vault_root, manifest, rel, rows, pages, signed))
+    return found, all(signed.get(candidate.ref or "", "there") for candidate in found)
+
+
+def _planning_rows(
+    vault_root: Path, manifest: Any, rel: str, read: Callable[[Callable[[], Any]], Any],
+) -> list[Any] | None:
+    """`MAX_PLAN_ITEMS` active items of a Planning collection at most, or None when they could not be read.
+
+    A finished item stays active until somebody archives it. So where the bound cuts a plan, its open items come first.
+    A plan that changes between two reads ends the read: its commit asks for the next pass.
+    """
+    from . import planning_values
+
+    found = _planning_pages(vault_root, manifest, rel, read)
+    if found is None:
+        return None
+    rows, total = found
+    if total <= len(rows):
+        return rows
+    classes = planning_values.PlanningValues(Path(vault_root), server_side=True)
+    if any(classes.planning_class(row.get("status")) not in (None, "open") for row in rows):
+        finished = [status for name in planning_values.CLASSES if name != "open"
+                    for status in classes.status_values(planning_class=name)]
+        still_open = _planning_pages(vault_root, manifest, rel, read, [
+            {"column": "status", "op": "nin", "value": finished}])
+        if still_open is None:
+            return None
+        named = {row["plan_id"] for row in still_open[0]}
+        rows = [*still_open[0], *(row for row in rows if row["plan_id"] not in named)][:MAX_PLAN_ITEMS]
+    log.warning("activation index: recall names the first %d of the %d active items of %s, the open ones before the "
+                "finished", len(rows), total, rel)
+    return rows
+
+
+def _planning_pages(
+    vault_root: Path, manifest: Any, rel: str, read: Callable[[Callable[[], Any]], Any],
+    filters: list[dict[str, Any]] | None = None,
+) -> tuple[list[Any], int] | None:
+    """The first `MAX_PLAN_ITEMS` active items of a Planning collection that pass `filters`, and how many do; or None
+    when they could not be read. An item that no reply can hold ends the list and the count."""
     from . import planning
 
-    try:
-        result = planning.query(
-            Path(vault_root),
-            manifest,
-            lifecycle="active",
-            limit=MAX_PLAN_ITEMS,
-        )
-    except Exception:  # noqa: BLE001 - a planning lane that cannot read costs its anchors only
-        log.debug("activation index: planning query failed for %s", rel, exc_info=True)
-        return []
-    rows = result.get("rows") if isinstance(result, Mapping) else None
-    if not isinstance(rows, list):
-        return []
-    item_pages = _planning_item_pages(vault_root, manifest)
+    columns = [name for name in PLAN_ANCHOR_FIELDS if name in manifest.schema.fields]
+    rows: list[Any] = []
+    size, after = PLAN_PAGE_ITEMS, None
+
+    def page() -> Any:
+        try:
+            return planning.query(Path(vault_root), manifest, lifecycle="active", columns=columns, filters=filters,
+                                  limit=min(size, MAX_PLAN_ITEMS - len(rows)), continuation=after)
+        except Exception as error:  # noqa: BLE001 - a planning lane that cannot read costs its anchors only
+            return error  # not raised: what `read` raises says that the store is busy, and nothing of the plan
+
+    while len(rows) < MAX_PLAN_ITEMS:
+        found = read(page)
+        if getattr(found, "code", "") == "PLAN_RESPONSE_TOO_LARGE":
+            if size > 1:
+                size //= 2
+                continue
+            # No later pass reads it either, so it must not count as behind: each recall would ask for a pass.
+            log.warning("activation index: an item of %s is more than one reply holds, so recall names neither it "
+                        "nor the items after it", rel)
+            return rows, len(rows)
+        if isinstance(found, Exception):
+            log.warning("activation index: planning query failed for %s", rel, exc_info=found)
+            return None
+        rows.extend(found["rows"])
+        after = found["continuation"]
+        if after is None:
+            return rows, len(rows)
+    return rows, found["total_matched"]
+
+
+def plan_anchor_id(path: str, plan_id: str) -> str:
+    """The id of the anchor of one Planning item: its collection's manifest, and the item's own key.
+
+    Not its title: two items can differ only in capitals, and a title changes while the item stays the same.
+    """
+    return f"plan:{path}#{plan_id}"
+
+
+def _plan_candidates(
+    vault_root: Path, manifest: Any, rel: str, rows: Iterable[Any], item_pages: Mapping[str, str],
+    signed: Mapping[str, str],
+) -> list[_Candidate]:
+    """The anchors of these rows of one Planning collection.
+
+    `item_pages` is the page of each item that has one of its own (`_planning_item_pages`), and `signed` the signature
+    of each of them.
+    """
+    from . import planning_values
+
     writer = selected_writer(vault_root, manifest)
     signature = manifest.manifest_version.hash if writer is not None else _source_signature(Path(vault_root) / rel)
+    classes = planning_values.PlanningValues(Path(vault_root), server_side=True)
+    by_page = not find_corpus.store_serves(Path(vault_root))
     out: list[_Candidate] = []
     for row in rows:
         values = row.get("values") if isinstance(row, Mapping) else None
@@ -2012,33 +2176,54 @@ def _planning_candidates(vault_root: Path, manifest: Any, rel: str) -> list[_Can
         title = str(values.get("title") or "").strip()
         if not title:
             continue
-        item_path = str(row.get("path") or "") if isinstance(row, Mapping) else ""
+        # In a flat row, `path` is a field of the item's own and says nothing about its page.
+        item_path = str(row.get("path") or "") if row is not values else ""
         # The item's own page is what the anchor REPORTS (task 6.12): a turn
         # about one intended item is served that item, never the manifest it
         # is filed under. The collection stays the anchor's `path`, its home:
         # items filed together are complementary, and naming the collection
         # still selects every item in it.
-        item_page = item_pages.get(str(values.get("plan_id") or "")) or None
-        kind_field = str(values.get("kind") or "").strip()
-        tags = _strings(values.get("tags"))
+        plan_id = str(values.get("plan_id") or "")
+        item_page = item_pages.get(plan_id) or None
+        # What `_plans_now` compares: the store's version of the item, or in a vault of files the item's own page.
+        if by_page and item_page in signed:
+            version = signed[item_page]
+        else:
+            version = row.get("item_version", "") if writer is not None else normalize(title)
         out.append(
-            _Candidate(
-                anchor_id=f"plan:{rel}#{normalize(title)}",
+            _plan_candidate(
+                values, title, classes,
+                anchor_id=plan_anchor_id(rel, plan_id),
                 path=item_path or rel,
                 ref=item_page,
                 row_ref=_store_row_ref(manifest, values) if writer is not None and item_page in (None, rel) else "",
-                title=title,
-                kind="plan",
-                lifecycle=normalize(values.get("lifecycle") or "active") or "active",
-                signature=_signature(title, "", extra=(kind_field, *tags)),
-                aliases=(),
-                terms=terms_of(" ".join((title, kind_field, *tags))),
-                categories=("action",),
-                source_signature=(f"{signature}:{row.get('item_version', '')}" if writer is not None
-                                  else f"{signature}:{normalize(title)}"),
+                source_signature=f"{signature}:{version}",
             )
         )
     return out
+
+
+def _plan_candidate(values: Mapping[str, Any], title: str, classes: Any, **identity: Any) -> _Candidate:
+    """The anchor of one Planning item, from its values.
+
+    An item that is done or dropped keeps `lifecycle: active` until somebody archives it. Its anchor is archived at
+    once, so nothing lists the item as an open plan, and a turn that names it still finds it.
+    """
+    kind_field = str(values.get("kind") or "").strip()
+    tags = _strings(values.get("tags"))
+    lifecycle = normalize(values.get("lifecycle") or "active") or "active"
+    if classes.planning_class(values.get("status")) not in (None, "open"):
+        lifecycle = "archived"  # nosemgrep: ep-word-literal -- lifecycle is Planning's fixed set, not a vocabulary
+    return _Candidate(
+        **identity,
+        title=title,
+        kind=PLAN_ANCHOR_KIND,
+        lifecycle=lifecycle,
+        signature=_signature(title, "", extra=(kind_field, *tags)),
+        aliases=(),
+        terms=terms_of(" ".join((title, kind_field, *tags))),
+        categories=("action",),
+    )
 
 
 def _store_row_ref(manifest: Any, values: Mapping[str, Any]) -> str:
@@ -2214,8 +2399,12 @@ def _resolve_links(
     outbound: Mapping[str, tuple[str, ...]],
     names: Mapping[str, Sequence[str]],
     anchor_paths: Mapping[str, str],
+    replaced: source_corrections.Silence = source_corrections.NOTHING_REPLACED,
 ) -> dict[str, list[tuple[str, str, str]]]:
     """Turn wikilink names into edges between the pages the index knows.
+
+    A page that a correction replaced gets no edge: no reply may name it, and
+    it would use up a place under the cap that a page that speaks could have.
 
     Both directions are recorded. An anchor's neighbourhood is what corroborates
     it and what bounds its lanes, and a hub that is linked TO but links nowhere
@@ -2239,10 +2428,12 @@ def _resolve_links(
                 spill.append(extra)
 
     for source_rel, targets in outbound.items():
+        if replaced.covers(source_rel):
+            continue
         source_anchor = anchor_paths.get(source_rel)
         for name in targets:
             for target_rel in names.get(name) or ():
-                if target_rel == source_rel:
+                if target_rel == source_rel or replaced.covers(target_rel):
                     continue
                 if source_anchor is not None:
                     _add(source_anchor, target_rel, "outbound")
@@ -2552,16 +2743,34 @@ def records_manifests(
     )
 
 
-#: Whether THIS update's discovery could not read collections that a store owns. A box like `_PENDING_MANIFESTS`
-#: and for the same reason; `_write` records it beside the freshness stamp (`store_unread`).
-_STORE_UNREAD: ContextVar[list[bool] | None] = ContextVar("exomem_working_set_store_unread", default=None)
+@dataclass
+class _Discovery:
+    """What one update found out about the collections of the store, for its write to record beside the stamp."""
+
+    #: Whether it could not read collections that a store owns (`store_unread`).
+    store_unread: bool = False
+    #: `record_governance.stored_plan_heads` from before the update read any collection, or None when it is unknown.
+    plan_heads: Mapping[str, str] | None = None
+    #: The Planning collections of the store that it could not read whole, by manifest path.
+    plans_failed: tuple[str, ...] = ()
+
+
+#: THIS update's discovery. A box like `_PENDING_MANIFESTS` and for the same reason.
+_DISCOVERY: ContextVar[_Discovery | None] = ContextVar("exomem_working_set_discovery", default=None)
 
 
 def _note_store_unread(unread: bool) -> None:
     """Hold whether this update's discovery missed store collections until its write records it."""
-    box = _STORE_UNREAD.get()
-    if box is not None:
-        box[0] = unread
+    found = _DISCOVERY.get()
+    if found is not None:
+        found.store_unread = unread
+
+
+def _note_plans_failed(paths: Sequence[str]) -> None:
+    """Hold the Planning collections that this update could not read whole until its write records it."""
+    found = _DISCOVERY.get()
+    if found is not None:
+        found.plans_failed = tuple(paths)
 
 
 def _note_discovered_manifests(manifests: Sequence[Any] | None) -> None:
@@ -2624,24 +2833,61 @@ _CATALOGUE_TABLES: tuple[str, ...] = (*(table for table, _columns in _ANCHOR_TAB
 _AnchorRows = tuple[frozenset[Any], ...]
 
 
-def _record_store_unread(conn: sqlite3.Connection, unread: bool) -> None:
-    """Record, inside the caller's transaction, whether this build missed store collections (`store_unread`)."""
-    if unread:
+def _record_discovery(conn: sqlite3.Connection, found: _Discovery) -> None:
+    """Record, inside the caller's transaction, whether this build missed store collections (`store_unread`), and the
+    state of each Planning collection that it read (`plans_behind`). A build that missed some carried the rows of
+    before, so the states of before stand too. So does the state of one that it could not read whole, with the
+    time since when the index is behind it."""
+    if found.store_unread:
         conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('store_unread', '1')")
-    else:
-        conn.execute("DELETE FROM index_meta WHERE key = 'store_unread'")
+        return
+    conn.execute("DELETE FROM index_meta WHERE key = 'store_unread'")
+    if found.plan_heads is not None:
+        heads = dict(found.plan_heads)
+        if found.plans_failed:
+            row = conn.execute("SELECT value FROM index_meta WHERE key = 'plan_heads'").fetchone()
+            before = json.loads(row[0]) if row else {}
+            heads = {path: head for path, head in heads.items() if path not in found.plans_failed}
+            heads |= {path: before[path] for path in found.plans_failed if path in before}
+        conn.execute(
+            "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('plan_heads', ?)",
+            (json.dumps(heads, sort_keys=True),),
+        )
+        row = conn.execute("SELECT value FROM index_meta WHERE key = 'plans_behind_since'").fetchone()
+        since, now = json.loads(row[0]) if row else {}, datetime.now(UTC).isoformat(timespec="seconds")
+        behind = {path: since.get(path, now) for path in sorted(found.plans_failed)
+                  if heads.get(path) != found.plan_heads.get(path)}
+        conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('plans_behind_since', ?)",
+                     (json.dumps(behind),))
 
 
-def _begin_discovery() -> list[bool]:
-    """Install this update's own box for what its discovery finds, and return the unread flag's box.
+def plans_behind_since(vault_root: Path) -> dict[str, str]:
+    """The Planning collections that the builds since this time could not read whole, by manifest path. For the
+    owner's doctor alone: no reply may name one, for its caller may not be allowed to know of it."""
+    if not (path := sidecar_path(vault_root)).is_file():
+        return {}
+    with closing(sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True)) as conn:
+        row = conn.execute("SELECT value FROM index_meta WHERE key = 'plans_behind_since'").fetchone()
+    return json.loads(row[0]) if row else {}
+
+
+def _begin_discovery(vault_root: Path) -> _Discovery:
+    """Install this update's own box for what its discovery finds, and return it.
 
     Read at every publish point of the update. A fresh one per update is what keeps two concurrent updates
     of one vault out of each other's way, so it is never reset: the next update replaces it.
     """
+    from . import record_governance
+
     _PENDING_MANIFESTS.set([None])
-    unread_box = [False]
-    _STORE_UNREAD.set(unread_box)
-    return unread_box
+    found = _Discovery()
+    try:
+        # Before any item is read, so a commit during the build leaves the index behind and never ahead.
+        found.plan_heads = record_governance.stored_plan_heads(vault_root)
+    except Exception:  # noqa: BLE001 - the recorded states then stand, and a request asks for another build
+        log.debug("activation index: the Planning collections' states are unavailable", exc_info=True)
+    _DISCOVERY.set(found)
+    return found
 
 
 def _anchor_rows(
@@ -2835,6 +3081,8 @@ class WorkingSetIndex:
         self.vault_root = Path(vault_root)
         self._path: Path | None = None
         self._conn: sqlite3.Connection | None = None
+        #: What `follow_the_vault` found of the anchors whose page moved, by id: the row now, or None.
+        self._moved: dict[str, AnchorRow | None] = {}
 
     # -- lifecycle ---------------------------------------------------------- #
 
@@ -3123,6 +3371,33 @@ class WorkingSetIndex:
             return False
         return bool(row and row[0])
 
+    def plan_heads(self) -> dict[str, str] | None:
+        """The history entry at which the last build read each Planning collection of the store, by manifest path; None
+        while no build has read any."""
+        conn = self._connect()
+        row = None if conn is None else conn.execute(
+            "SELECT value FROM index_meta WHERE key = 'plan_heads'").fetchone()
+        return json.loads(row[0]) if row else None
+
+    def plans_behind(self) -> frozenset[str]:
+        """The manifests of the Planning collections in the store that have a commit since the last build read them.
+
+        A commit to a collection moves no freshness key, so an index at the current key can still name an item as it
+        was, name one that is gone, or lack a new one. While no build has read any, each one that holds an item is
+        named: nothing tells which of its items the index has, and as what. A state that cannot be read raises, for
+        that is no answer either.
+        """
+        from . import record_governance
+
+        now = record_governance.stored_plan_heads(self.vault_root)
+        if now is None or self._connect() is None:
+            return frozenset()
+        read = self.plan_heads()
+        if read is None and self.store_unread():
+            return record_governance.stored_plans_with_items(self.vault_root)
+        read = read or {}
+        return frozenset(path for path in now.keys() | read.keys() if now.get(path) != read.get(path))
+
     def project_registry_hash(self) -> str:
         """Effective project registry this generation's anchors were built from."""
         conn = self._connect()
@@ -3256,8 +3531,148 @@ class WorkingSetIndex:
         except sqlite3.Error:
             return None
 
+    def follow_the_vault(self, asked: Callable[[str], bool] | None = None, *, collections: bool = False) -> None:
+        """From here on `anchors` of this reader gives each page, or each that `asked` admits, as the vault has it now.
+
+        A request may read an index that the background build has yet to bring to the vault. One read at the request's
+        own snapshot compares the signature of every page here. A page that is gone, or is no anchor any more, has no
+        row. A changed page and a changed manifest are read again, `READ_AGAIN_MAX` of them at most, and give the row
+        its title, status and names; its links trail until the build. What was not read again has no row either. A
+        restricted caller's own filter is its `asked`, so no page it may not see takes one of its reads.
+
+        With `collections`, only they are compared: an index at a store's freshness key has every page as it is, but
+        that key covers no collection's manifest. The Planning items are always compared (`follow_the_plans`).
+        """
+        from . import record_governance
+
+        rows = [
+            row for row in self._anchor_rows()
+            if row.anchor_id == row.path and (row.kind == "collection" or not collections)
+            and (asked is None or asked(row.path))
+        ]
+        # A manifest that the store holds is signed by its hash (`_collection_candidates`).
+        stored = record_governance.stored_manifest_hashes(self.vault_root)
+        now = page_signatures(
+            self.vault_root, (row.path for row in rows if row.path not in stored), identity=_stored_identity)
+        self._moved = {}
+        read = 0
+        for row in rows:
+            signature = stored[row.path] if row.path in stored else now[row.path]
+            if row.source_signature == signature:
+                continue
+            candidate = None
+            if signature and read < READ_AGAIN_MAX:
+                candidate = self._candidate_now(row, signature)
+                read += 1
+            self._moved[row.anchor_id] = None if candidate is None else replace(
+                row, ref=candidate.ref, title=candidate.title, kind=candidate.kind, lifecycle=candidate.lifecycle,
+                signature=candidate.signature, terms=candidate.terms, categories=candidate.categories,
+                aliases=candidate.aliases,
+                entity_type=candidate.entity_type, relationship=candidate.relationship,
+                source_signature=candidate.source_signature,
+            )
+        try:
+            self._moved |= self._plans_now()
+        except Exception:  # noqa: BLE001 - what cannot be compared is left out, and the pages still answer
+            log.warning("the Planning items could not be compared with the vault, so recall names none", exc_info=True)
+            self._moved |= {row.anchor_id: None for row in self._anchor_rows() if row.kind == PLAN_ANCHOR_KIND}
+
+    def follow_the_plans(self, asked: Collection[str] | None = None) -> None:
+        """From here on `anchors` of this reader gives each Planning item as it is now, by the store.
+
+        An item that changed has its title and state of now. One that is gone or archived has no row. A new one has
+        none until the build. In a vault of files, one whose own page changed has none until then either; of these
+        only the anchors `asked` are looked at. Raises when the items cannot be compared.
+        """
+        self._moved = self._plans_now(asked)
+
+    def _plans_now(self, asked: Collection[str] | None = None) -> dict[str, AnchorRow | None]:
+        """The rows of the Planning items that changed since the last build, by anchor id; None for one to leave out."""
+        from . import planning_values, record_governance, structured_collections
+
+        moved: dict[str, AnchorRow | None] = {}
+        if not find_corpus.store_serves(self.vault_root):
+            paged = [
+                row for row in self._anchor_rows()
+                if row.kind == PLAN_ANCHOR_KIND and row.ref and (asked is None or row.anchor_id in asked)
+                and not row.anchor_id.startswith(plan_anchor_id(row.ref, ""))  # that one's page is the plan's own
+            ]
+            now = page_signatures(self.vault_root, (row.ref for row in paged))
+            return {row.anchor_id: None for row in paged if not row.source_signature.endswith(f":{now[row.ref]}")}
+        classes = planning_values.PlanningValues(self.vault_root, server_side=True)
+        for path in sorted(self.plans_behind()):
+            named = []
+            for row in self._anchor_rows():
+                if row.kind == PLAN_ANCHOR_KIND and row.anchor_id.startswith(plan_anchor_id(path, "")):
+                    item = structured_collections.parse_plan_ref(row.row_ref) if row.row_ref else None
+                    named.append((row, item[1] if item is not None else row.ref or ""))
+            now = record_governance.stored_plan_items(
+                self.vault_root, path, {name: row.source_signature.rpartition(":")[2] for row, name in named})
+            for row, name in named:
+                version, values = now.get(name, ("", None))
+                if version and values is None:
+                    continue  # the item is as the build read it
+                title = str((values or {}).get("title") or "").strip()
+                # Only a build reads the links of a title as the caller may see them.
+                # nosemgrep: ep-word-literal -- lifecycle is Planning's fixed set, not a vocabulary
+                if values is None or not title or "[[" in title or values.get("lifecycle") != "active":
+                    moved[row.anchor_id] = None
+                    continue
+                candidate = _plan_candidate(
+                    values, title, classes, anchor_id=row.anchor_id, path=row.path, ref=row.ref, row_ref=row.row_ref,
+                    source_signature=f"{row.source_signature.rpartition(':')[0]}:{version}",
+                )
+                moved[row.anchor_id] = replace(
+                    row, title=candidate.title, lifecycle=candidate.lifecycle, signature=candidate.signature,
+                    terms=candidate.terms, source_signature=candidate.source_signature,
+                )
+        return moved
+
+    def _candidate_now(self, row: AnchorRow, signature: str) -> _Candidate | None:
+        """What the page or manifest of `row` makes as it reads now; None when it is no anchor or cannot be read."""
+        from . import (
+            activation_conventions,
+            recall_policy,
+            record_governance,
+            structured_collections,
+        )
+        from .cli_ops import OpError
+        from .collection_store.connection import CollectionStoreError
+
+        if row.kind == "collection":
+            try:
+                manifest, _text = record_governance.manifest_now(self.vault_root, row.path)
+            except (structured_collections.CollectionError, CollectionStoreError, OpError, OSError):
+                return None
+            if str(getattr(manifest, "semantic_profile", "") or "") != "records":
+                return None
+            return _collection_candidate(manifest, row.path, signature)
+        path = self.vault_root / row.path
+        page = None if recall_policy.is_structured_only_path(self.vault_root, row.path) else find_corpus.CACHE.get(
+            path, self.vault_root)
+        if page is None:
+            return None
+        conventions = activation_conventions.load_conventions(self.vault_root).conventions
+        entry = _page_entry(
+            path, row.path, page, conventions=conventions,
+            filler=activation_conventions.shipped_conventions().conventions.referential_filler,
+        ).anchor
+        if entry is None:
+            return None
+        (candidate,), _owners = _finalize_anchor_aliases([entry], stopwords=conventions.stopwords)
+        # Only a build, which sees every anchor, can admit a name that it derives from a title.
+        aliases = tuple(name for name in candidate.aliases if name in entry["aliases"] or name in row.aliases)
+        return replace(candidate, aliases=aliases, source_signature=signature)
+
     def anchors(self) -> tuple[AnchorRow, ...]:
-        """Every anchor row, copy-on-write cached on the sidecar's write token."""
+        """Every anchor row, each as `follow_the_vault` found it if this reader was told to follow."""
+        rows = self._anchor_rows()
+        if not self._moved:
+            return rows
+        return tuple(now for row in rows if (now := self._moved.get(row.anchor_id, row)) is not None)
+
+    def _anchor_rows(self) -> tuple[AnchorRow, ...]:
+        """Every stored anchor row, copy-on-write cached on the sidecar's write token."""
         conn = self._connect()
         if conn is None:
             return ()
@@ -3319,8 +3734,8 @@ class WorkingSetIndex:
             str(row[0]) for row in conn.execute("SELECT path FROM anchors")
         )
         out: list[AnchorRow] = []
-        for anchor_id, path, ref, title, kind, lifecycle, signature in conn.execute(
-            "SELECT anchor_id, path, ref, title, kind, lifecycle, signature FROM anchors "
+        for anchor_id, path, ref, title, kind, lifecycle, signature, source_signature in conn.execute(
+            "SELECT anchor_id, path, ref, title, kind, lifecycle, signature, source_signature FROM anchors "
             "ORDER BY anchor_id"
         ):
             out.append(
@@ -3345,6 +3760,7 @@ class WorkingSetIndex:
                     entity_type=str(entity_types.get(anchor_id) or ""),
                     relationship=str(relationships.get(anchor_id) or ""),
                     row_ref=str(row_refs.get(anchor_id) or ""),
+                    source_signature=source_signature,
                 )
             )
         return tuple(out)
@@ -3499,7 +3915,7 @@ class WorkingSetIndex:
             )
             if carried is not None:
                 return carried
-        unread_box = _begin_discovery()
+        found = _begin_discovery(self.vault_root)
         observed: dict[str, Any] = {}
         # Shared inputs derive from the owner; external serves apply caller authorization.
         with principal.owner_local_producer(self.vault_root, "working_set_index"):
@@ -3530,7 +3946,7 @@ class WorkingSetIndex:
                         "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('freshness_key', ?)",
                         (freshness_stamp,),
                     )
-                _record_store_unread(conn, unread_box[0])
+                _record_discovery(conn, found)
                 generation = sidecar_store.bump_meta(conn, "generation")
                 vector_token = sidecar_store.read_meta_token(conn)
                 conn.commit()
@@ -3548,7 +3964,7 @@ class WorkingSetIndex:
             _publish_pending_manifests(self.vault_root, generation, token=vector_token)
             return {"anchors": base.anchor_count, "generation": generation, "vectors": len(plan.rows)}
         if not changed:
-            unchanged_token, report = self._settle_unchanged(conn, base, freshness_stamp, unread_box[0])
+            unchanged_token, report = self._settle_unchanged(conn, base, freshness_stamp, found)
             if unchanged_token == base.token:
                 self._remember_build(unchanged_token, observed, plan, candidates)
             else:
@@ -3575,7 +3991,7 @@ class WorkingSetIndex:
                     "('freshness_key', ?)",
                     (freshness_stamp,),
                 )
-            _record_store_unread(conn, unread_box[0])
+            _record_discovery(conn, found)
             conn.execute(
                 "INSERT OR REPLACE INTO index_meta (key, value) VALUES "
                 "('learned_alias_rejected', ?)",
@@ -3652,14 +4068,14 @@ class WorkingSetIndex:
                 _BUILT.popitem(last=False)
 
     def _settle_unchanged(
-        self, conn: sqlite3.Connection, base: _AppliedCatalogue, freshness_stamp: str | None, store_unread: bool
+        self, conn: sqlite3.Connection, base: _AppliedCatalogue, freshness_stamp: str | None, found: _Discovery
     ) -> tuple[tuple[int, int, int], dict[str, Any]]:
         """Record the freshness key of an update that found the catalogue as `base` left it, and publish.
 
         The vault did not move, so the rows and the generation must not either; only the stamp advances, so
         the next request stops asking. Returns the sidecar's token after it and the update's report.
         """
-        self._stamp(conn, freshness_stamp, store_unread=store_unread)
+        self._stamp(conn, freshness_stamp, found)
         token = sidecar_store.read_meta_token(conn)
         if token == base.token:
             self._keep_applied(base)
@@ -3679,8 +4095,8 @@ class WorkingSetIndex:
     ) -> dict[str, Any] | None:
         """The report of an update that read nothing again because nothing it reads has moved, else None.
 
-        In store mode every commit moves the store revision the freshness key is made of, yet most of them
-        (a record appended, a view reconciled) change no knowledge-base page, and a build that finds the
+        In store mode most commits that move the store revision, which the freshness key is made of, change
+        no knowledge-base page, and a collection commit itself moves no revision. A build that finds the
         rows as they are costs a walk of the whole corpus. This update asks the change log which pages
         commits named since the last write (`_patched_listing`) and, when it names none this walk lists,
         checks the rest of what that write read (`_BuildInputs`) and only stamps the new key. It leaves the
@@ -3711,14 +4127,14 @@ class WorkingSetIndex:
         if patched is None or patched[2]:
             return None
         listing = patched[0]
-        unread_box = _begin_discovery()
+        found = _begin_discovery(root)
         with principal.owner_local_producer(root, "working_set_index"):
             collections = _collection_candidates(root, carried=self._carried_candidates)
         foreground_priority.check_cancelled()
         # The same sidecar still: another writer's commit during the reads above is not covered by them.
         if collections != held.collections or sidecar_store.read_meta_token(conn) != token:
             return None
-        settled, report = self._settle_unchanged(conn, base, freshness_stamp, unread_box[0])
+        settled, report = self._settle_unchanged(conn, base, freshness_stamp, found)
         if settled != token:
             self._forget_build()
             return report
@@ -3825,7 +4241,7 @@ class WorkingSetIndex:
 
     def _carried_rows(self, conn: sqlite3.Connection, manifest_paths: Collection[str]) -> list[_Candidate]:
         wanted = set(manifest_paths)
-        prefixes = tuple(f"plan:{path}#" for path in wanted)
+        prefixes = tuple(plan_anchor_id(path, "") for path in wanted)
         rows = [
             row for row in conn.execute(
                 "SELECT anchor_id, path, ref, title, kind, lifecycle, signature, source_signature FROM anchors "
@@ -4057,8 +4473,8 @@ class WorkingSetIndex:
                 (plan.fingerprint,),
             )
 
-    def _stamp(self, conn: sqlite3.Connection, freshness_stamp: str | None, *, store_unread: bool) -> None:
-        """Record the freshness key and whether the build missed store collections, without touching the
+    def _stamp(self, conn: sqlite3.Connection, freshness_stamp: str | None, found: _Discovery) -> None:
+        """Record the freshness key and what the build found of the store's collections, without touching the
         write generation."""
         try:
             if freshness_stamp is not None:
@@ -4067,7 +4483,7 @@ class WorkingSetIndex:
                     "('freshness_key', ?)",
                     (freshness_stamp,),
                 )
-            _record_store_unread(conn, store_unread)
+            _record_discovery(conn, found)
             conn.commit()
         except sqlite3.Error:
             log.debug("activation index freshness stamp could not be written", exc_info=True)
@@ -4117,7 +4533,7 @@ class WorkingSetIndex:
         # over anchor identities only — page entries are not `_Candidate`s yet.
         # Deduped with `dict.fromkeys` BEFORE the slice (review round 4,
         # MINOR): every anchor id here is built from a distinct page path,
-        # collection path, `plan:<rel>#<title>` key or project key, so a
+        # collection path, `plan:<rel>#<plan id>` key or project key, so a
         # collision is not expected — but the slice below assumes it, and an
         # undeduped list would let a duplicate id consume two cap "positions"
         # while contributing only one distinct anchor, silently starving a
@@ -4149,7 +4565,10 @@ class WorkingSetIndex:
             for candidate in candidates
             if candidate.path
         }
-        edges = _resolve_links(outbound, names, anchor_paths)
+        # Only the pages that an index names: to look for the others would read every page of the vault,
+        # and a reply drops those by itself (`Silence.covers`).
+        replaced = replace(source_corrections.silence(self.vault_root), unplaced=frozenset())
+        edges = _resolve_links(outbound, names, anchor_paths, replaced)
         # A project anchor's member links, merged the same way a page's own
         # wikilink edges are: only for an anchor that survived the cap (the
         # same guard `_resolve_links` gets for free from `anchor_paths`

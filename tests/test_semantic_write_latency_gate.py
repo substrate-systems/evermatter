@@ -739,3 +739,26 @@ def test_the_file_watcher_switch_does_not_gate_admission(tmp_path, monkeypatch) 
         # `test_server_runtime.py::test_disable_warmup_preserves_unverified_lazy_runtime_admission`
         # right after this node and it read `unavailable` instead of `unverified`.
         module.readiness.reset()
+
+
+def test_the_immediate_searches_run_as_a_callers_request_does(tmp_path, monkeypatch) -> None:
+    """Every dispatched command holds background builds back; an unmarked search would time their contention."""
+    from types import SimpleNamespace
+
+    from evermatter import foreground_priority
+
+    module = load_module()
+    page = tmp_path / "page.md"
+    page.write_text("---\ntitle: page\n---\n\nbody\n", encoding="utf-8")
+    marked = {}
+
+    def search(_root, *, query, mode, **_kwargs):
+        marked[mode] = foreground_priority.in_flight()
+        return [SimpleNamespace(path="page.md", excerpt=f"{query} body")]
+
+    monkeypatch.setattr(module.find, "find", search)
+
+    module._immediate_reads(tmp_path, "page.md", 3)
+
+    assert marked == {"keyword": 1, "hybrid": 1}
+    assert foreground_priority.in_flight() == 0

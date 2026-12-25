@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    access,
     held_fs,
     media_bindings,
     media_types,
@@ -57,6 +58,7 @@ from .vault import (
     in_curated_tree,
     kb_root,
     kept_name_refusal,
+    missing_path_reason,
     parse_frontmatter,
     plan_log_entry,
     resolve_under_vault,
@@ -209,9 +211,15 @@ def _delete_file_local(
                 if path_withheld(vault_root, logical):
                     raise DeleteFileError("NOT_FOUND", f"path does not exist: {logical}")
                 raise DeleteFileError(*refusal)
-            abs_path, rel_path = resolve_under_vault(
-                vault_root, physical or path, must_exist=True, must_be_file=True, refuse_withheld=True
-            )
+            try:
+                abs_path, rel_path = resolve_under_vault(
+                    vault_root, physical or path, must_exist=True, must_be_file=True, refuse_withheld=True
+                )
+            except VaultPathError as e:
+                if e.code != "NOT_FOUND":
+                    raise
+                # The spelling on disk would tell that the file exists.
+                raise VaultPathError(e.code, missing_path_reason(path)) from None
         else:
             abs_path, rel_path = store_targets.resolve_existing(vault_root, path)
     except VaultPathError as e:
@@ -224,13 +232,10 @@ def _delete_file_local(
             evicted_original = originals.original_state(vault_root, abs_path)
         except (VaultPathError, reserved_paths.ReservedPathLeafError):
             raise DeleteFileError(code=e.code, reason=e.reason) from None
-        from .governance import egress
-
-        visible = egress.restricted_release_filter(vault_root)
         # A store records every evicted original it holds; only a digest-addressed one has no record.
         addressed = originals.digest_addressed(vault_root, abs_path, snapshot=evicted_original) is not None
         if (not addressed and (store_writer is not None or evicted_original.state != "evicted")) or (
-            visible is not None and not visible(rel_path)
+            not originals.caller_may_see(vault_root, rel_path)
         ):
             raise DeleteFileError(code=e.code, reason=e.reason) from e
     if store_writer is not None and evicted_original is None:
@@ -279,6 +284,9 @@ def _delete_file_local(
     except lifecycle.LifecycleError as error:
         raise DeleteFileError(code=error.code, reason=error.reason, details=error.details) from error
 
+    if (protected := access.writable_reason_among(vault_root, filing_paths)) is not None:
+        raise DeleteFileError("READONLY_PROTECTED", protected)
+
     # Trash items can't be re-trashed.
     below = managed_split(rel_path)
     if below is not None and below.split("/")[0] == TRASH_SUBPATH:
@@ -295,11 +303,14 @@ def _delete_file_local(
     append_only = in_append_only_tree(rel_path)
     # A fold is the only caller past this refusal: it proves identical bytes remain held elsewhere.
     if append_only and _fold is None:
+        from . import source_corrections
+
+        route = source_corrections.leave_out_route(vault_root, rel_path)
         raise DeleteFileError(
             code="APPEND_ONLY",
             reason=(
                 f"{rel_path} is in {append_only}/ which is append-only "
-                f"(SKILL.md rule 2). Deletions are forbidden — supersede instead."
+                f"(SKILL.md rule 2). Deletions are forbidden{f'. {route}' if route else ' — supersede instead.'}"
             ),
         )
 
@@ -1157,11 +1168,11 @@ def _trash_companion(
 def _make_json_safe(obj):
     """Convert a frontmatter dict into something json.dumps can handle.
 
-    YAML loads date/datetime as native types; JSON doesn't serialize those
-    without a custom encoder. We coerce to ISO strings recursively.
+    YAML loads date/datetime as native types, also as the key of a mapping; JSON doesn't
+    serialize those without a custom encoder. We coerce to ISO strings recursively.
     """
     if isinstance(obj, dict):
-        return {k: _make_json_safe(v) for k, v in obj.items()}
+        return {str(_make_json_safe(k)): _make_json_safe(v) for k, v in obj.items()}
     if isinstance(obj, list):
         return [_make_json_safe(v) for v in obj]
     if isinstance(obj, (dt.date, dt.datetime)):

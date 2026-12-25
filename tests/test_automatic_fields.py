@@ -163,35 +163,34 @@ def test_an_unknown_field_next_to_another_refusal_carries_no_new_fields_retry(bu
 
 
 def test_an_automatic_collection_at_the_field_bound_refuses_one_more_field(file_vault):
-    # The twelfth field is the last one a silent capture adds to a collection the agent made; the thirteenth is the owner's revise.
-    file_create(file_vault, "Ledger", automatic=True)
-    for name in range(automatic_collection.MAX_FIELDS - 3):
-        commands.op_record_memory(
-            file_vault, "append", collection="Ledger", item={"title": f"row{name}", f"extra{name}": "x"}, why=WHY,
-            new_fields=[f"extra{name}"],
-        )
-    assert len(declared(file_vault)) == automatic_collection.MAX_FIELDS - 1
-    assert append(file_vault, item={"title": "twelfth", "last": "x"}, new_fields=["last"])["added_fields"] == {
+    # The last field within the bound is the last one a silent capture adds to a collection the agent made; one more is the owner's revise.
+    commands.op_record_memory(
+        file_vault, "create", manifest_path=manifest_path().replace("Work", "Ledger"), why=WHY, automatic=True,
+        manifest_text=records_manifest("Ledger", fields=automatic_collection.MAX_FIELDS - 1),
+    )
+    assert append(file_vault, item={"title": "at the bound", "last": "x"}, new_fields=["last"])["added_fields"] == {
         "last": "string"
     }
 
     with pytest.raises(OpError) as refused:
-        append(file_vault, item={"title": "thirteenth", "one_more": "x"}, new_fields=["one_more"])
+        append(file_vault, item={"title": "past the bound", "one_more": "x"}, new_fields=["one_more"])
 
     error = refused.value.as_public_dict()
     assert error["code"] == "AUTOMATIC_FIELDS_REFUSED" and error["bound"] == "fields"
     assert error["maximum"] == automatic_collection.MAX_FIELDS
     assert "one_more" not in declared(file_vault)
-    assert "thirteenth" not in {row["title"] for row in rows(file_vault)}
+    assert "past the bound" not in {row["title"] for row in rows(file_vault)}
+    # The refusal says how the row can still land now, so a correction it carried is not lost.
+    assert "save the rest of the row now without the new fields" in error["message"]
 
 
 def test_a_guessed_field_beside_imported_ones_counts_against_the_bound(file_vault):
-    """Eleven guessed fields and three that a saved import fills: the twelfth guess is added, the thirteenth refused."""
-    names = ["title", *(f"f{n}" for n in range(1, 14))]
+    """Three fields that a saved import fills do not count: the guess that reaches the bound is added, the next refused."""
+    names = ["title", *(f"f{n}" for n in range(1, automatic_collection.MAX_FIELDS + 2))]
     mapping = {"format": "csv", "mapping": {"fields": {name: name for name in names[-3:]}}}
     commands.op_record_memory(
         file_vault, "create", manifest_path=manifest_path().replace("Work", "Ledger"), why=WHY, automatic=True,
-        manifest_text=records_manifest("Ledger", fields=14).replace(
+        manifest_text=records_manifest("Ledger", fields=automatic_collection.MAX_FIELDS + 2).replace(
             "\n---\n", f"\nimports: {json.dumps({'export': mapping})}\n---\n", 1),
     )
 
@@ -306,6 +305,87 @@ def test_a_declared_field_adds_nothing_and_its_value_is_judged_by_the_row(file_v
     assert again["operation"] == "append" and "added_fields" not in again and "automatic" not in again
     # The row's own validation refuses a value the declared type does not take, and the field stays as declared.
     assert refused.value.code == "SCHEMA_FIELD_TYPE" and declared(file_vault)["f1"] == "string"
+
+
+@pytest.mark.parametrize("action", ["append", "update"])
+def test_a_row_its_save_refuses_declares_no_field_on_a_file_vault(file_vault, action):
+    """Defect: the fields committed before the row, so a row that its save then refused still declared them, and the
+    save was not reported as that refusal."""
+    file_create(file_vault, "Ledger")
+    commands.op_record_memory(file_vault, "append", collection="Ledger", item={"title": "first"}, why=WHY)
+    before = rows(file_vault)
+
+    def save(values, **arguments):
+        if action == "append":
+            return append(file_vault, item={"title": "second", **values}, **arguments)
+        return commands.op_record_memory(file_vault, "update", collection="Ledger", item_id=before[0]["id"],
+                                         changes=values, why=WHY, **arguments)
+
+    with pytest.raises(OpError) as refused:
+        save({"f1": True, "outside_claim": "x"}, new_fields=["outside_claim"])
+    assert "outside_claim" not in declared(file_vault)
+    assert rows(file_vault) == before
+    with pytest.raises(OpError) as committed:
+        save({"f1": True})
+
+    assert refused.value.code == committed.value.code == "SCHEMA_FIELD_TYPE"
+    assert refused.value.message == committed.value.message
+
+
+@pytest.mark.parametrize("action", ["append", "update"])
+def test_a_held_resume_its_save_refuses_declares_no_field_on_a_file_vault(file_vault, action):
+    """Defect: the check before the fields skipped a resumed held candidate, so a resume that its save refused
+    declared its fields first."""
+    file_create(file_vault, "Ledger")
+    commands.op_record_memory(file_vault, "append", collection="Ledger", item={"title": "first"}, why=WHY)
+    before = rows(file_vault)
+
+    def save(values, **arguments):
+        if action == "append":
+            return append(file_vault, item={"title": "second", **values}, **arguments)
+        return commands.op_record_memory(file_vault, "update", collection="Ledger", item_id=before[0]["id"],
+                                         changes=values, why=WHY, **arguments)
+
+    with pytest.raises(OpError) as holding:
+        save({"f1": True})
+    held = holding.value.details["held"]["held_id"]
+    with pytest.raises(OpError) as refused:
+        save({"outside_claim": "x"}, held=held, new_fields=["outside_claim"])
+
+    assert (refused.value.code, refused.value.message) == (holding.value.code, holding.value.message)
+    assert "outside_claim" not in declared(file_vault)
+    assert rows(file_vault) == before
+    saved = save({"f1": "fixed", "outside_claim": "x"}, held=held, new_fields=["outside_claim"])
+    assert saved["added_fields"] == {"outside_claim": "string"}
+    assert {row["title"]: row.get("outside_claim") for row in rows(file_vault)}[
+        "second" if action == "append" else "first"] == "x"
+
+
+def test_an_edit_that_deletes_a_field_is_checked_as_its_save_merges_it_on_a_file_vault(file_vault):
+    """Defect: the check before the fields skipped an edit that deletes a field, so an edit that its save refused
+    declared its fields first."""
+    commands.op_record_memory(file_vault, "create", manifest_path=manifest_path().replace("Work", "Ledger"),
+                              manifest_text=records_manifest("Ledger", fields=3), why=WHY)
+    commands.op_record_memory(file_vault, "append", collection="Ledger", item={"title": "first", "f2": "two"}, why=WHY)
+    before = rows(file_vault)
+
+    def edit(changes, deleted, **arguments):
+        return commands.op_record_memory(file_vault, "update", collection="Ledger", item_id=rows(file_vault)[0]["id"],
+                                         changes=changes, delete_fields=deleted, why=WHY, **arguments)
+
+    for changes, deleted in (({"f1": True}, ["f2"]), ({"f1": "one"}, ["unknown"])):
+        with pytest.raises(OpError) as refused:
+            edit({**changes, "outside_claim": "x"}, deleted, new_fields=["outside_claim"])
+        assert "outside_claim" not in declared(file_vault)
+        assert rows(file_vault) == before
+        with pytest.raises(OpError) as committed:
+            edit(changes, deleted)
+        assert (refused.value.code, refused.value.message) == (committed.value.code, committed.value.message)
+
+    saved = edit({"outside_claim": "x"}, ["f2"], new_fields=["outside_claim"])
+    assert saved["added_fields"] == {"outside_claim": "string"}
+    (row,) = rows(file_vault)
+    assert row.get("outside_claim") == "x" and row.get("f2") is None
 
 
 def test_a_field_typed_from_a_whole_number_takes_a_later_fraction(file_vault):

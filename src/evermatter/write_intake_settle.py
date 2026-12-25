@@ -208,6 +208,7 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
     from .governance.principal import effective_principal
 
     intake_id = _intake_id(ref)
+    write_intake.touched(intake_id)
     _check_arguments(decision, outcome, why)
     if settles_immediately(decision, outcome):
         return _settle_now(Path(vault_root), intake_id, outcome, why)
@@ -587,10 +588,15 @@ def _preview_target(vault_root: Path, row: Any) -> dict[str, Any] | None:
     if not isinstance(values, Mapping) or not values:
         return None
     budget = request_budget.RequestBudget(seconds=write_intake_kept.WRITE_BOUND_SECONDS)
-    checkpoint = request_budget.ReadCheckpoint(budget, bound_store_reads=True)
+    checkpoint = request_budget.ReadCheckpoint(
+        budget, bound_store_reads=True, parent=request_budget.current_checkpoint(),
+    )
     try:
         with request_budget.checking(checkpoint):
             target = write_intake_target.find_row(vault_root, custody, leaf, list(values))
+    except request_budget.ReadBudgetExhausted:
+        request_budget.checkpoint()  # the caller's own deadline still ends the call
+        return None
     except Exception:  # noqa: BLE001 - a target that cannot be read is shown as unknown
         return None
     if target is None:
@@ -630,6 +636,7 @@ def settle(vault_root: Path, ref: Any, outcome: Any) -> dict[str, Any]:
     from . import write_intake
 
     intake_id = _intake_id(ref)
+    write_intake.touched(intake_id)
     if outcome not in (LANDED, NOT_LANDED):
         raise OpError(
             "INVALID_ARGUMENT",

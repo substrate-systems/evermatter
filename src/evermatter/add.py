@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
 from . import (
+    access,
     call_spans,
     cli_ops,
     corpus_aware,
@@ -431,9 +432,12 @@ def admit_source_destination(vault_root: Path, prepared: PreparedSourceMetadata,
         inbox = connector_boundary.inbox_destination(vault_root, folder.relative_to(vault_root).as_posix(), leaf)
         if inbox is not None:
             folder = vault_root / inbox
-        connector_boundary.require_create(vault_root, (folder / leaf).relative_to(vault_root).as_posix())
+        planned = (folder / leaf).relative_to(vault_root).as_posix()
+        connector_boundary.require_create(vault_root, planned)
     except ValueError as error:
         raise AddError(code="WRITE_REFUSED", missing=[], reason="target is unavailable") from error
+    if (protected := access.writable_reason(vault_root, planned)) is not None:
+        raise AddError(code="READONLY_PROTECTED", missing=[], reason=protected)
     return folder
 
 
@@ -521,6 +525,18 @@ def prepare_source_metadata(
                                   episode_lines, filename_slug, slug_warnings)
 
 
+def plan_projects(vault_root: Path, projects: Sequence[str] | None) -> tuple[list[str], project_keys.ProjectKeyPlan]:
+    """The project keys of a Source, each once, and the plan that registers the new ones.
+
+    The save and the step that issues its upload both ask here, so no file is sent for a key that the save refuses.
+    """
+    keys = list(dict.fromkeys(projects or ()))
+    try:
+        return keys, project_keys.plan_project_keys(vault_root, keys)
+    except project_keys.InvalidProjectKeyError as error:
+        raise AddError(code="INVALID_SOURCE", missing=["projects"], reason=str(error)) from error
+
+
 def add(
     vault_root: Path,
     source_schema: schema.SourceSchema,
@@ -603,7 +619,8 @@ def add(
     claimed URL (`document_identity`), kept on the page as read. `ingested_into` seeds the page's backlinks, which a
     metadata-only correction carries over from its predecessor.
 
-    `correction` is the call's correction, or the `CorrectionPlan` a caller already prepared for it. Preparing scans
+    `correction` is the call's correction, or the `CorrectionPlan` a caller already prepared for it. The text that
+    replaces a conversation recap is filed as a recap of that conversation. Preparing scans
     every canonical Source, so a caller that read the predecessor first passes its plan; the plan's guards still fail
     the commit when the predecessor page or its receipt changed since.
 
@@ -625,6 +642,23 @@ def add(
         correction if isinstance(correction, source_corrections.CorrectionPlan)
         else source_corrections.prepare_correction(vault_root, correction) if correction is not None else None
     )
+    recap_warnings: list[str] = []
+    if correction_plan is not None and artifact is None and not raw_protection and extra_frontmatter is None:
+        from . import episode_capture
+
+        recap = episode_capture.replacement(
+            correction_plan.old_path, parse_frontmatter(correction_plan.old_source)[0],
+            title=title, content=content, when=dt.datetime.now(dt.UTC),
+        )
+        if recap is not None:
+            # Filed as the recorder files it, so the conversation keeps its place and its next recap lands here.
+            if domain or slug or (source_type or "").strip() not in ("", source_taxonomy.EPISODE_KIND):
+                recap_warnings.append(
+                    "This replaces a conversation recap, so it is filed as one: its kind, domain and file name are the "
+                    "recap's, not the ones in this call."
+                )
+            source_type, domain = source_taxonomy.EPISODE_KIND, None
+            slug, extra_frontmatter = recap
     if expected_sha256 is not None:
         source_capture.validate_sha256(expected_sha256)
         if artifact is None:
@@ -798,12 +832,13 @@ def add(
             vault_root, sha256=duplicates.text_payload_sha256(content), lane=duplicates.SOURCES, protected=False
         )
         if lookup.hit is not None:
-            return _reused_capture(
-                vault_root, lookup.hit,
-                declared_sensitivity=classification.classes if sensitivity is not None else None, title=title, kind=kind.key, url=url, tags=_clean_tags(tags), why_captured=why_captured,
+            return _reused_capture(vault_root, lookup.hit, _fields_not_applied(
+                lookup.hit, declared_sensitivity=classification.classes if sensitivity is not None else None,
+                title=title, kind=kind.key, url=url, tags=_clean_tags(tags), why_captured=why_captured,
                 domain=domain_resolution.key if domain_resolution else None,
-                projects=list(dict.fromkeys(projects or ())),
-            )
+                projects=list(dict.fromkeys(projects or ())), document_form=_form_key(vault_root, document_form),
+                custody_only=custody_only,
+            ))
         duplicate_unavailable = not lookup.available
         if url and url.strip():
             same_url = _same_url_advisory(duplicates.same_url_sources(vault_root, url))
@@ -835,8 +870,7 @@ def add(
             missing=["domain"],
             reason="domain vocabulary changed while the capture resolved it; retry the capture",
         )
-    project_keys_clean = list(dict.fromkeys(projects or ()))
-    project_plan = project_keys.plan_project_keys(vault_root, project_keys_clean)
+    project_keys_clean, project_plan = plan_projects(vault_root, projects)
     try:
         form_plan = document_forms.plan(vault_root, document_form)
     except vocabulary_registry.RegistryError as error:
@@ -1056,7 +1090,9 @@ def add(
         dated=True,
         date_prefix=name_prefix,
     )
-    warnings: list[str] = list(slug_warnings) + ([adjusted] if adjusted else []) + tag_warnings + identity_warnings
+    warnings: list[str] = (
+        recap_warnings + list(slug_warnings) + ([adjusted] if adjusted else []) + tag_warnings + identity_warnings
+    )
     # Vocabulary notices are plain per-write warnings, not dismissible advisories:
     # "registered 'field-notebook'" reports what the write did, so routing it
     # through the suppression channel would let a dismissal hide a fact.
@@ -1449,36 +1485,106 @@ def correction_carry(old_source: str) -> dict[str, object]:
     return carried
 
 
-def _reused_capture(
-    vault_root: Path, hit: duplicates.Duplicate, *, declared_sensitivity: Sequence[str] | None, title: str, kind: str,
+def _fields_not_applied(
+    hit: duplicates.Duplicate, *, declared_sensitivity: Sequence[str] | None, title: str | None, kind: str,
     url: str | None, tags: list[str], why_captured: str | None, domain: str | None, projects: list[str],
-) -> AddResult:
-    """The result of a capture whose text `hit` already holds: nothing is written or merged.
+    document_form: str | None, custody_only: bool | None,
+) -> list[dict[str, object]]:
+    """The `{field, provided, kept}` rows of the caller-provided fields that the earlier Source `hit` holds otherwise.
 
-    A caller-provided field whose value differs from the earlier Source's is named in `fields_not_applied`
-    with both values, so the caller can see what the earlier Source did not take.
+    A field the caller omitted, or that equals the kept value, is not listed. Lists compare as sets.
     """
     kept = hit.payload.frontmatter
     why = "\n".join(why_captured.strip().splitlines()) if why_captured and why_captured.strip() else None
-    provided_url = url.strip() if url and url.strip() else None
-    differences = [
+    provided_url, kept_url = url.strip() if url and url.strip() else None, kept.get("url")
+    return [
         {"field": field_name, "provided": provided, "kept": stored}
         for field_name, provided, stored in (
-            ("title", title.strip(), kept.get("title")),
+            ("title", None if title is None else title.strip(), kept.get("title")),
             ("source_kind", kind, kept.get("source_type")),
-            ("url", provided_url, kept.get("url")),
+            ("url", provided_url, kept_url.strip() if isinstance(kept_url, str) else kept_url),
             ("tags", tags or None, kept.get("tags") or None),
             ("why_captured", why, stored_why(hit.payload.text)),
             ("domain", domain, kept.get("domain")),
             ("projects", projects or None, kept.get("projects")),
             ("sensitivity", None if declared_sensitivity is None else list(declared_sensitivity),
              kept.get("sensitivity") or None),
+            ("document_form", document_form, kept.get("document_form")),
+            ("custody_only", custody_only, kept.get("custody_only") is True),
         )
-        # A field the caller omitted, or that equals the kept value, is not listed. Lists compare as sets.
         if provided is not None and (
             sorted(provided) != sorted(map(str, stored or [])) if isinstance(provided, list) else provided != stored
         )
     ]
+
+
+def _form_key(vault_root: Path, supplied: str | None) -> str | None:
+    """The key that a new page would record for `supplied`; a form that does not resolve compares as it was sent."""
+    try:
+        return document_forms.plan(vault_root, supplied).key
+    except vocabulary_registry.RegistryError:
+        return supplied
+
+
+def fields_left_out(
+    vault_root: Path, hit: duplicates.Duplicate, *, title: str | None, source_type: str, domain: str | None = None,
+    url: str | None = None, tags: list[str] | None = None, why_captured: str | None = None,
+    projects: list[str] | None = None, sensitivity: Sequence[str] | None = None, document_form: str | None = None,
+    link: Mapping[str, str] | None = None, discussion: str | None = None, custody_only: bool | None = None,
+    **_unworded: object,
+) -> tuple[dict[str, str | None], ...]:
+    """What the caller says about a file that the earlier Source `hit` of these bytes does not hold, as text values.
+
+    Kind, domain and classes resolve as a new capture resolves them. One that does not resolve compares as it was
+    sent, so the hand-over stays a reuse and names it. `_unworded` holds the settings of the capture, which no page keeps.
+    """
+    kind, topic, classes = source_type, domain, sensitivity
+    try:
+        if domain is not None:
+            binding = vocabulary_resolution.resolve_source_domain(vault_root, kind=source_type, domain=domain)
+            kind, topic = binding.kind.key, binding.domain.key
+        else:
+            kind = source_taxonomy.load_taxonomy(vault_root).resolve_kind_for_write(source_type).key
+        if sensitivity is not None:
+            classes = sensitivity_classes.classify_capture(vault_root, sensitivity).classes
+    except (source_taxonomy.TaxonomyError, vocabulary_resolution.VocabularyResolutionError,
+            sensitivity_classes.SensitivityError) as error:
+        log.debug("a reused file's metadata compares as it was sent: %s", error)
+    rows = _fields_not_applied(
+        hit, declared_sensitivity=classes, title=title, kind=kind, url=url, tags=_clean_tags(tags),
+        why_captured=why_captured, domain=topic, projects=list(dict.fromkeys(projects or ())),
+        document_form=_form_key(vault_root, document_form), custody_only=custody_only,
+    )
+    kept = hit.payload.frontmatter
+    if link:
+        post = [value for name, value in link_record.frontmatter_values(
+            link, page_fields.provenance_fields(vault_root)).items() if str(kept.get(name)) != value]
+        words = link_record.description_block(link)
+        if words is not None and words not in hit.payload.text:
+            post.append(words)
+        if post:
+            rows.append({"field": "link", "provided": post, "kept": None})
+    if discussion is not None and discussion != kept.get(link_record.DISCUSSION_FIELD):
+        rows.append({"field": "discussion", "provided": discussion, "kept": kept.get(link_record.DISCUSSION_FIELD)})
+
+    def worded(value: object) -> str | None:
+        if isinstance(value, (list, tuple)):
+            return ", ".join(map(str, value)) or "none"
+        return None if value is None else str(value)
+
+    return tuple({"field": str(row["field"]), "provided": worded(row["provided"]), "kept": worded(row["kept"])}
+                 for row in rows)
+
+
+def _reused_capture(
+    vault_root: Path, hit: duplicates.Duplicate, differences: list[dict[str, object]],
+) -> AddResult:
+    """The result of a capture whose text `hit` already holds: nothing is written or merged.
+
+    `differences` (`_fields_not_applied`) names what the earlier Source did not take, with both values, so the
+    caller can see it.
+    """
+    kept = hit.payload.frontmatter
     return AddResult(
         path=hit.path, ref=hit.ref, warnings=[], capture_outcome="reused",
         duplicate_of={
@@ -2041,7 +2147,10 @@ def _render_source(
     lines.append(f"title: {yaml_scalar(title.strip())}")
     lines.append(f"source_type: {source_type}")
     if domain:
+        # `domain` places the Source and `find_types` reads it; `topics` is what the capture and recall settings
+        # read (`vocabulary_topics.page_domain_origins`). Dropping either leaves a reader with no domain.
         lines.append(f"domain: {domain}")
+        lines.append("topics: " + yaml_flow_list([domain]))
     if projects:
         lines.append("projects: " + yaml_flow_list(projects))
     lines.append(f"captured: {date_iso}")

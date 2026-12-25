@@ -175,6 +175,43 @@ def authorizer(tables, denied: list, selects: list | None = None, reads: list | 
     return decide
 
 
+def view_authorizer(name: str, denied: list):
+    """The authorizer of one saved view's ``CREATE TEMP VIEW``: that view and the temp schema rows it writes.
+
+    Creating a view compiles none of its body, so the body's reads and calls meet the statement's own authorizer
+    when a statement reads the view; anything else the create attempts is denied and named.
+    """
+    allow, deny = sqlite3.SQLITE_OK, sqlite3.SQLITE_DENY
+    schema = (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_READ)
+
+    def decide(action, first, second, database, _source):
+        if action == sqlite3.SQLITE_CREATE_TEMP_VIEW and first == name:
+            return allow
+        if action in schema and first == "sqlite_temp_master" and database == "temp":
+            return allow
+        denied.append(construct(action, first, second))
+        return deny
+    return decide
+
+
+def create_view(conn: sqlite3.Connection, name: str, body: str, limits, denied: list) -> None:
+    """Create the temporary view ``name`` over ``body`` under ``limits`` and `view_authorizer`.
+
+    The body is the caller's text and keeps the statement bound on its length; the prefix and the view's name are
+    this module's, so the length bound grows by exactly their bytes for this one create.
+    """
+    prefix = f"CREATE TEMP VIEW {quote(name)} AS "
+    apply_limits(conn, limits)
+    bound = dict(limits)[sqlite3.SQLITE_LIMIT_SQL_LENGTH]
+    conn.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, bound + len(prefix.encode("utf-8", "surrogatepass")))
+    conn.set_authorizer(view_authorizer(name, denied))
+    try:
+        conn.execute(prefix + body).close()
+    finally:
+        conn.set_authorizer(None)
+        conn.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, bound)
+
+
 def _common_table(name) -> bool:
     """Whether a read of rows alone (``count(*)``) names a common table expression of the statement.
 

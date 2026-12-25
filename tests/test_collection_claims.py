@@ -626,6 +626,33 @@ def test_one_item_cannot_establish_recurrence_with_duplicate_tag_aliases(
     assert "licence" not in target.claims
 
 
+@pytest.mark.parametrize("providers, claimed", [(12, True), (13, False)])
+def test_a_text_field_with_more_values_than_a_vocabulary_claims_none_of_them(
+    tmp_path: Path, providers: int, claimed: bool
+) -> None:
+    """Counting stops early for free text. Stopped a value too soon, free text would read as a short vocabulary
+    and its words would route pages here, and a vocabulary of just the allowed size would lose a claim."""
+    manifest = collections.load_manifest(tmp_path, _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS))
+    names = [f"provider{chr(ord('a') + index // 2) * 3}" for index in range(2 * providers)]
+    payload = {
+        "claims": {
+            manifest.path: {
+                "manifest_hash": manifest.manifest_version.hash,
+                "complete": True,
+                "items": [
+                    {"path": f"Knowledge Base/Records/Accounts/Entries/{index}.md", "values": {"provider": name}}
+                    for index, name in enumerate(names)
+                ],
+            }
+        }
+    }
+
+    target = due_state.routing_targets(tmp_path, payload=payload)[0]
+
+    assert (set(names) <= target.claims) is claimed
+    assert target.claims.isdisjoint(names) is not claimed
+
+
 def test_compiled_page_routing_uses_title_page_tags_and_unit_tags(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1042,6 +1069,62 @@ def test_record_delta_settles_only_its_claimed_observation_family(
         for row in due_state.served_entries(tmp_path, now=now)
         if row["category"] == "unreflected_observations"
     ]
+
+
+def test_a_retracted_record_no_longer_reflects_its_observation(tmp_path: Path) -> None:
+    """Defect: the row left its collection, and the observation that only it logged stayed settled."""
+    manifest = collections.load_manifest(tmp_path, _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS))
+    path, page_ref = _write_observation(tmp_path)
+    now = dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC)
+    due_state.reconcile(tmp_path, now=now)
+    before = due_state.load(tmp_path)
+    row = {"path": "Knowledge Base/Records/Accounts/Entries/a.md", "key": "22222222-2222-4222-8222-222222222229"}
+    values = {"account": "account-alpha", "effective_on": "2026-09-03", "status": "active",
+              "provider": "Provider Alpha", "tags": ["subscriptions"], "sources": [page_ref]}
+
+    def reflecting():
+        entry = due_state.load(tmp_path)["categories"]["unreflected_observations"][path]["open"][0]
+        return entry["component"].get("reflecting_records") or []
+
+    due_state.apply_record_write_delta(tmp_path, manifest, **row, values=values, today=now.date())
+    assert len(reflecting()) == 1
+    due_state.apply_record_write_delta(tmp_path, manifest, **row, values=None, previous=values, today=now.date())
+
+    assert reflecting() == []
+    assert due_state.load(tmp_path)["claims"][str(manifest.path)] == before["claims"][str(manifest.path)]
+
+
+@pytest.mark.parametrize("then", ["an update", "a retraction", "a rebuild"])
+def test_a_log_row_held_under_its_former_bulk_path_is_replaced_by_its_next_write(tmp_path: Path, then: str) -> None:
+    """Defect: an earlier bulk write recorded a log's row under `Log.md#<key>`. A later write of the row names the log
+    alone, so it left that entry beside its own."""
+    manifest = collections.load_manifest(tmp_path, _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS))
+    path, page_ref = _write_observation(tmp_path)
+    now = dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC)
+    due_state.reconcile(tmp_path, now=now)
+    log, key = "Knowledge Base/Records/Accounts/Log.md", "22222222-2222-4222-8222-222222222229"
+    values = {"account": "account-alpha", "effective_on": "2026-09-03", "status": "active",
+              "provider": "Provider Alpha", "tags": ["subscriptions"], "sources": [page_ref]}
+    other = {"path": f"{log}#another", "key": "another", "values": values}
+    due_state.apply_record_write_delta(tmp_path, manifest, **other, today=now.date())
+    due_state.apply_record_write_delta(tmp_path, manifest, path=f"{log}#{key}", key=key, values=values,
+                                       today=now.date())
+
+    def held():
+        payload = due_state.load(tmp_path)
+        entry = payload["categories"]["unreflected_observations"][path]["open"][0]
+        return [sorted(row["path"] for row in rows) for rows in (
+            payload["claims"][str(manifest.path)]["items"], entry["component"].get("reflecting_records") or [])]
+
+    assert held() == [[f"{log}#{key}", other["path"]]] * 2
+    if then == "a rebuild":
+        due_state.reconcile(tmp_path, now=now)
+        assert held() == [[], []]  # no row is in the collection itself
+        return
+    due_state.apply_record_write_delta(tmp_path, manifest, path=log, key=key, today=now.date(), previous=values,
+                                       values=values if then == "an update" else None)
+
+    assert held() == [([log] if then == "an update" else []) + [other["path"]]] * 2
 
 
 def test_record_delta_does_not_settle_on_one_natural_key_token(
@@ -1819,6 +1902,60 @@ def test_collection_coverage_lists_recent_observation_as_pending(tmp_path: Path)
     assert coverage["pending"] == 1
     assert coverage["pending_refs"] == [page_ref]
     assert coverage["state"] == "complete"
+
+
+def test_a_listing_whose_page_comparison_runs_out_of_time_answers_and_names_what_it_did_not_measure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: the listing compared every collection with pages and checked no deadline, so a slow comparison
+    ran far past the read's deadline and the read then failed as timed out. It now stops in time and names the
+    collections it did not compare, whose counts stay null rather than 0."""
+    import time
+
+    from evermatter import request_budget
+
+    first = _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS)
+    second = tmp_path / "Knowledge Base/Records/Renewals/_collection.md"
+    second.parent.mkdir(parents=True)
+    second.write_text(
+        first.read_text(encoding="utf-8")
+        .replace("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222")
+        .replace("Account status ledger", "Renewal ledger"),
+        encoding="utf-8",
+    )
+    (second.parent / "Entries").mkdir()
+    # A collection that declares no `claims.match` is never compared, so running out of time says nothing of it.
+    undeclared = tmp_path / "Knowledge Base/Records/Visits/_collection.md"
+    undeclared.parent.mkdir(parents=True)
+    undeclared.write_text(
+        _manifest()
+        .replace("11111111-1111-4111-8111-111111111111", "33333333-3333-4333-8333-333333333333")
+        .replace("Account status ledger", "Visit ledger"),
+        encoding="utf-8",
+    )
+    (undeclared.parent / "Entries").mkdir()
+    _write_observation(tmp_path)
+    due_state.reconcile(tmp_path, now=dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC))
+    real = due_state._observation_coverage
+
+    def slow(*args, **kwargs):
+        time.sleep(1.5)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(due_state, "_observation_coverage", slow)
+    token = request_budget.set_current(request_budget.RequestBudget(seconds=2.0))
+    started = time.monotonic()
+    try:
+        inventory = record_governance.inventory_collections(tmp_path)
+    finally:
+        request_budget.reset_current(token)
+
+    assert time.monotonic() - started < 2.0
+    unknown = [row["collection_id"] for row in inventory["collections"] if row["unreflected"] is None]
+    unmeasured = [identity for identity in unknown if identity != "33333333-3333-4333-8333-333333333333"]
+    assert (len(unmeasured), len(unknown), len(inventory["collections"])) == (1, 2, 3)
+    assert inventory["coverage_not_measured"]["collection_ids"] == unmeasured
+    assert "ran out of time" in inventory["coverage_not_measured"]["next_action"]
 
 
 def test_stale_claims_projection_makes_coverage_unknown(tmp_path: Path) -> None:

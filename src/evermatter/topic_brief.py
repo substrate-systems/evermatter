@@ -43,6 +43,7 @@ from . import (
     semantic_contract,
     semantic_language_registry,
     semantic_units,
+    source_corrections,
     state_paths,
     traversal_profiles,
     vault,
@@ -153,6 +154,7 @@ class _Graph:
         self.caller = caller
         self.view = epistemic_graph.GraphView(
             root, conn, keep=caller.visible, reads_placeholders=False, governed=governed,
+            replaced=source_corrections.silence(root),
         )
         #: For a restricted store caller, the cut that a read of pages' nodes takes before it counts them.
         self.released = self.view.released

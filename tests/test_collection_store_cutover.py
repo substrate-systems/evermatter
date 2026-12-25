@@ -735,7 +735,8 @@ def test_a_host_that_loses_its_state_after_the_cutover_restores_every_row_from_t
         try:
             restored[SAMPLES_PATH] = contents(root, SAMPLES_PATH)
         except OpError as error:
-            if error.code != "QUERY_REBUILDING":
+            # Both ask for the same read again; the second one before the file records its rebuild.
+            if error.code not in ("QUERY_REBUILDING", "QUERY_BUSY"):
                 raise
             return False
         return True

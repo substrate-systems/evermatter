@@ -34,7 +34,7 @@ def prepare(
     prove: Callable[[str, bytes, bytes, list[LinkEdit], list[PointerEdit]], None],
     history: dict,
 ) -> dict:
-    """Record each part directory's identity and the exact bytes expected after its move."""
+    """Record each part directory and the exact bytes expected after its move."""
     links: dict[str, list[LinkEdit]] = defaultdict(list)
     pointers: dict[str, list[PointerEdit]] = defaultdict(list)
     for link in draft.collection_links.edits:
@@ -53,10 +53,9 @@ def prepare(
                 raise OpError("RELAYOUT_PART_PATH", f"Restore the source page of {old} before relayout.")
             old_folder, new_folder = previous.parent.as_posix(), PurePosixPath(new).parent.as_posix()
             if old_folder not in parts:
-                witness = disk_entries.capture_path(fs, old_folder, new_folder, directory=True)
-                if witness is None:
+                if disk_entries.capture_path(fs, old_folder, new_folder, directory=True) is None:
                     raise OpError("RELAYOUT_PART_PATH", f"Restore the extraction folder at {old_folder} before relayout.")
-                parts[old_folder] = {"target": new_folder, "witness": witness, "pages": {}}
+                parts[old_folder] = {"target": new_folder, "pages": {}}
             found = disk_entries.observe_page(fs, old)
             assert found.body is not None
             restore = restored_scalars(history, draft.restored_from.get(old))
@@ -89,10 +88,8 @@ def _require_entries(fs: held_fs.HeldFilesystem, folder: str, pages: Collection[
 
 
 def finish(root: Path, parts: dict, check: Callable[[], None]) -> None:
-    """Move each part folder once, then publish its planned page edits."""
-    disk_entries.move_paths(root, (
-        (old, move["target"], True, tuple(move["witness"])) for old, move in parts.items()
-    ), check)
+    """Move each part folder once, then publish its planned page edits, whose digests prove the folder's content."""
+    disk_entries.move_paths(root, ((old, move["target"], True, ()) for old, move in parts.items()), check)
     with held_fs.acquire(projector.anchor(root)).require() as fs:
         for move in parts.values():
             _require_entries(fs, move["target"], move["pages"].keys())
@@ -105,9 +102,7 @@ def verify(root: Path, parts: dict) -> int:
     checked = 0
     with held_fs.acquire(projector.anchor(root)).require() as fs:
         for old, move in parts.items():
-            installed = disk_entries.capture_path(fs, move["target"], old, directory=True)
-            if installed != tuple(move["witness"]):
-                raise OpError("RELAYOUT_PART_PATH", f"Restore the extraction folder at {move['target']}.")
+            disk_entries.require_installed(fs, old, move["target"], True, ())
             _require_entries(fs, move["target"], move["pages"].keys())
             for leaf, change in move["pages"].items():
                 path = f'{move["target"]}/{leaf}'

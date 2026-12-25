@@ -425,7 +425,7 @@ def _hold_a(root, server, captured, audit, material, digest, request_id, _bounda
                         pending = authority.pending_create(writer.connection)
                         if pending is not None and pending["request_id"] == request_id:
                             # From this import's intent's commit, admission belongs to its finish (`finish`).
-                            runtime._admitted_token = None
+                            runtime.withdraw_admission()
                             runtime._served_finish = request_id
                             server.pending_create = [{"collection_id": manifest.collection_id,
                                                       "manifest_path": manifest.path}]

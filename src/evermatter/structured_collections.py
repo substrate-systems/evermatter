@@ -338,6 +338,8 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
             },
             "items": {"$ref": "#/$defs/field"},
             "units": {"type": "array", "items": {"type": "string"}},
+            # A number or integer field's canonical measurement unit: a `measurement-units` registry key.
+            "unit": {"type": "string"},
             "link_kind": {"type": "string"},
             "description": {"type": "string"},
             # A `link` field's relation names a registry relation whose origins include
@@ -686,9 +688,28 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
             "aggregate_forms": aggregate_forms,
             "sort_directions": ["asc", "desc"],
             "limit": {"minimum": 1, "maximum": 1_000},
+            "sql": _sql_view_contract(),
         },
         "json_schema": manifest_schema,
         "examples": _manifest_authoring_examples(store=store),
+    }
+
+
+def _sql_view_contract() -> dict[str, Any]:
+    """How a saved SQL view is declared, saved and selected."""
+    from . import capabilities
+    from .query_engine import sql_views as sql_view_forms
+
+    return {
+        "definition_keys": sorted(sql_view_forms.KEYS),
+        "save": f"{capabilities.active_call_text(profile_for('records').tool, {'action': 'save_view'})} with "
+                "collection, name, sql and description compiles the statement under your access and writes the view "
+                "with the collections, columns and saved views it reads; it needs collections.sql_queries",
+        "name": f"an identifier of at most {sql_view_forms.NAME_CHARACTERS} characters",
+        "relations": "the statement names each collection as ref:<collection id> and each view as "
+                     "<view>@ref:<collection id>, never by title",
+        "select": "<view>@<collection title> or <view>@ref:<collection id> as a relation in a SQL statement, or "
+                  "options.view on a query of its collection",
     }
 
 
@@ -1311,6 +1332,9 @@ class FieldSpec:
     properties: Mapping[str, FieldSpec] = field(default_factory=lambda: MappingProxyType({}))
     depends_on: tuple[str, ...] = ()
     references: FieldReference | None = None
+    #: A top-level number or integer field's canonical unit: a `measurement-units` registry key. A write converts to
+    #: it (`measurement_units`); create and revise check the key against the registry, parsing only fixes its shape.
+    unit: str | None = None
     #: What the author says the field means, as written. A reader shows it beside the value (a ledger's
     #: amount says which sign means what); it never changes what a value is, so it is no part of equality.
     description: str | None = field(default=None, compare=False)
@@ -1628,6 +1652,8 @@ class CollectionManifest:
     views: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     normalized_views: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     view_diagnostics: tuple[CollectionDiagnostic, ...] = ()
+    #: The saved SQL views (`query_engine.sql_views`), apart from `views`, whose every reader expects a JSON view.
+    sql_views: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     governance: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     links: CollectionLinks = field(default_factory=CollectionLinks)
     record_presentation: RecordPresentation | None = None
@@ -2050,9 +2076,13 @@ def discover_served(
     so a caller reports them unevaluated instead of silent.
     """
     from .collection_store import runtime as store_runtime
+    from .governance import artifact_census
+
+    # The walk of the managed folder comes first, so that the slice holds the store only for its own rows.
+    listing = artifact_census.vault_listing(Path(vault_root))
 
     def sweep():
-        return discover_collections_with_errors(Path(vault_root), authorize_path=authorize_path)
+        return discover_collections_with_errors(Path(vault_root), authorize_path=authorize_path, listing=listing)
 
     try:
         return store_runtime.read_slice(vault_root, sweep)
@@ -2532,6 +2562,25 @@ def item_key_stored_bytes(manifest: CollectionManifest, key: str) -> int:
     return len(uuid.UUID(key).bytes)
 
 
+#: Why no item page is named after stored fields that the caller does not read in full. It names no item.
+HIDDEN_NAME = "ITEM_NAME_NOT_READABLE"
+HIDDEN_NAME_REASON = (
+    "you may not read every part of an item's name fields, and a file name made from them would show the rest; "
+    "a caller who reads them whole can do this"
+)
+
+
+def names_hidden_text(
+    manifest: CollectionManifest, values: Mapping[str, Any], hides_part_of: Callable[[str | None], bool]
+) -> bool:
+    """Whether the filename recipe names this row after a text that the caller does not read in full
+    (`egress.title_hider`)."""
+    recipe = manifest.item_filename
+    return recipe is not None and any(
+        isinstance(value := values.get(name), str) and hides_part_of(value) for name in recipe.fields
+    )
+
+
 def render_item_path(
     manifest: CollectionManifest,
     values: Mapping[str, Any],
@@ -2822,7 +2871,7 @@ def _manifest_from_frontmatter(
     if profile == "records":
         _require_records_reader_version(frontmatter, records_reader_version)
     templates = _parse_templates(root, manifest_rel, frontmatter.get("templates", []), managed)
-    views, normalized_views, view_diagnostics = _parse_saved_views(
+    views, normalized_views, view_diagnostics, sql_views = _parse_saved_views(
         frontmatter.get("views", {}), schema, storage, profile, planning_values, child_tables
     )
     claims = _parse_claims(frontmatter.get("claims"))
@@ -2876,6 +2925,7 @@ def _manifest_from_frontmatter(
         views=views,
         normalized_views=normalized_views,
         view_diagnostics=view_diagnostics,
+        sql_views=sql_views,
         governance=_freeze_mapping(frontmatter.get("governance", {}), "governance"),
         links=links,
         record_presentation=presentation,
@@ -2980,13 +3030,13 @@ def resolve_saved_view(
             # A reason is free text that can name any field of the view, and the view never parsed,
             # so its names cannot be checked against `readable`: only a caller who reads every field sees it.
             if readable is not None:
-                raise _saved_view_not_found()
+                raise saved_view_not_found()
             raise CollectionError(diagnostic.code, diagnostic.reason)
     definition = manifest.normalized_views.get(name)
     if definition is None:
         definition = manifest.views.get(name)
     if definition is None:
-        raise _saved_view_not_found()
+        raise saved_view_not_found()
     if not isinstance(definition, Mapping):  # Defensive: manifests normalize this on load.
         raise CollectionError("INVALID_SAVED_VIEW", "saved view definition is invalid")
     plain_definition = _plain_json_value(definition)
@@ -2997,7 +3047,7 @@ def resolve_saved_view(
             _normalize_saved_view_against(readable, plain_definition)
         except CollectionError:
             # The view resolved against the whole manifest, so only a withheld name can fail here.
-            raise _saved_view_not_found() from None
+            raise saved_view_not_found() from None
     canonical = json.dumps(
         {
             "collection_id": manifest.collection_id,
@@ -3017,7 +3067,13 @@ def resolve_saved_view(
     )
 
 
-def _saved_view_not_found() -> CollectionError:
+#: The refusal of `limit` beside a JSON view: only a SQL view run by name takes it.
+JSON_VIEW_LIMIT = ("view excludes shaping fields: limit; a JSON view pages with continuation at the limit its own "
+                   "query sets, and only a SQL view takes limit")
+
+
+def saved_view_not_found() -> CollectionError:
+    """The reply for a saved view the caller cannot read, the same as for one that does not exist."""
     return CollectionError("SAVED_VIEW_NOT_FOUND", "saved view was not found")
 
 
@@ -3044,7 +3100,13 @@ def _parse_saved_views(
     semantic_profile: str,
     planning_values: PlanningValues,
     child_tables: tuple[RecordPresentationTable, ...] = (),
-) -> tuple[Mapping[str, Any], Mapping[str, Any], tuple[CollectionDiagnostic, ...]]:
+) -> tuple[Mapping[str, Any], Mapping[str, Any], tuple[CollectionDiagnostic, ...], Mapping[str, Any]]:
+    """The JSON views, their normalized forms and every view's diagnostics, then the SQL views.
+
+    The limit on saved views counts both kinds, which share the `views` mapping and its names.
+    """
+    from .query_engine import sql_views as sql_view_forms
+
     views = _mapping(value, "views")
     if len(views) > _MAX_SAVED_VIEWS:
         raise CollectionError("INVALID_SAVED_VIEW", "too many saved views")
@@ -3052,9 +3114,21 @@ def _parse_saved_views(
     child_shapes = _saved_view_child_shapes(storage, child_tables)
     accepted: dict[str, Any] = {}
     normalized: dict[str, Any] = {}
+    sql: dict[str, Any] = {}
     diagnostics: list[CollectionDiagnostic] = []
     for name, definition in views.items():
         location = f"views.{name}" if type(name) is str else "views"
+        if sql_view_forms.is_sql_view(definition):
+            try:
+                parsed = sql_view_forms.parse(name, definition)
+                if any(name.casefold() == other.casefold() for other in sql):
+                    # SQL reads a name without its case, so two such views would be one relation.
+                    raise CollectionError("INVALID_SAVED_VIEW",
+                                          "another saved SQL view has this name in another case")
+                sql[name] = parsed
+            except CollectionError as error:
+                diagnostics.append(CollectionDiagnostic(error.code, error.reason, location))
+            continue
         try:
             if (
                 type(name) is not str
@@ -3078,6 +3152,7 @@ def _parse_saved_views(
         _freeze_mapping(accepted, "views"),
         _freeze_mapping(normalized, "views"),
         tuple(diagnostics),
+        MappingProxyType(sql),
     )
 
 
@@ -4142,13 +4217,22 @@ def _parse_field_spec(value: object, depth: int = 0, at: str = "item_schema.fiel
         raise CollectionError("INVALID_ITEM_SCHEMA", "properties must declare bounded object fields")
     if any(not isinstance(name, str) or not name or len(name.encode()) > 128 for name in properties):
         raise CollectionError("INVALID_ITEM_SCHEMA", "invalid object property")
+    unit = raw.get("unit")
+    if unit is not None and (type(unit) is not str or not unit.strip() or depth or kind not in UNIT_FIELD_TYPES):
+        raise CollectionError(
+            "INVALID_ITEM_SCHEMA",
+            "unit is a measurement-units registry key, and only a top-level number or integer field declares it",
+            {"field": f"{at}.unit", "received": unit if not depth and kind in UNIT_FIELD_TYPES else f"a {kind} field",
+             "expected": "a top-level number or integer field with unit: <measurement-units key>",
+             "example": "mass: {type: number, unit: gram}"},
+        )
     dependencies = raw.get("depends_on", [])
     if not isinstance(dependencies, list) or len(dependencies) > _MAX_SCHEMA_FIELDS or any(not isinstance(name, str) or not name for name in dependencies):
         raise CollectionError("INVALID_ITEM_SCHEMA", "depends_on must name declared fields")
     return FieldSpec(kind, required, enum, items, tuple(units_raw), link_kind, relation, offset, classification,
                      MappingProxyType({name: _parse_field_spec(spec, depth + 1, f"{at}.properties.{name}")
                                        for name, spec in properties.items()}),
-                     tuple(dependencies), references=_parse_field_reference(raw.get("references"), at),
+                     tuple(dependencies), references=_parse_field_reference(raw.get("references"), at), unit=unit,
                      # Free text that field declarations have always accepted unread; a non-string stays unread.
                      description=description if type(description := raw.get("description")) is str else None)
 
@@ -4186,6 +4270,10 @@ def _parse_field_reference(value: object, at: str) -> FieldReference | None:
         )
     return FieldReference(target, key)
 
+
+#: The field types whose values are numbers, the only ones a measurement unit applies to.
+# nosemgrep: ep-word-set -- the manifest schema's closed field types fix which fields hold numbers
+UNIT_FIELD_TYPES = frozenset({"number", "integer"})
 
 #: The natural-key field types whose values one text value can match, which fixes what a reference may target.
 # nosemgrep: ep-word-set -- the manifest schema's closed field types fix which natural keys one text value can match

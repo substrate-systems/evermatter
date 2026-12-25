@@ -261,6 +261,9 @@ class PublicSurface:
                     raise wire_refusal.refusal(
                         name, error, tool=tool, tools=self.tools, note_type=body.get("type"),
                     ) from None
+                if blank := _blank_required_title(tool, wire):
+                    selected = _selected_call(tool, wire, commands, translate=True)
+                    raise _blank_title_refusal(name, tool, blank)
                 try:
                     command_name, leaf = tool.translate(wire, _CONTEXT)
                 except Refusal as refusal:
@@ -522,6 +525,31 @@ def _ops_of(command: str):
     return operation_entries.register_operations(command)
 
 
+#: The one required text field of a typed save whose blank value the writers refuse after the call is kept
+#: (`INVALID_NOTE`, `INVALID_SOURCE`). A blank value says no more than an absent one, so it is refused the same way.
+_TITLE = "title"
+
+
+def _blank_required_title(tool: WireTool, wire: Mapping[str, Any]) -> list[str]:
+    """`[title]` when the tool requires a `title` and the call sent it empty or whitespace only."""
+    field = tool.model.model_fields.get(_TITLE)
+    value = wire.get(_TITLE)
+    return [_TITLE] if field is not None and field.is_required() and isinstance(value, str) and not value.strip() else []
+
+
+def _blank_title_refusal(name: str, tool: WireTool, blank: list[str]) -> Any:
+    """`MISSING_ARGUMENT` naming each blank required field, as the refusal of an absent one does."""
+    from .cli_ops import OpError
+
+    refusal = OpError(
+        "MISSING_ARGUMENT",
+        f"{name}: {wire_refusal.names(blank)} {'is' if len(blank) == 1 else 'are'} required, and the call sent it empty.",
+    )
+    refusal.remediation = None
+    refusal.writes = tool.effect == "write"
+    return refusal
+
+
 def _selected_call(
     tool: WireTool, call: Mapping[str, Any], commands: Sequence[Any], *, translate: bool,
 ) -> tuple[Any, dict[str, Any]] | None:
@@ -631,14 +659,14 @@ def _door_call(
 
 _IMPORT_GUIDE = (
     "Send a folder to a personal server as one archive, in three steps, from a client that can run a shell command or has a networked sandbox. "
-    "A client with neither cannot: give the person `evermatter import <folder>`. Evermatter Cloud refuses lane `import`; its folders go through `evermatter cloud import <folder>`. "
-    "1. From the folder's parent, pack the folder as one archive, such as `tar -czf folder.tgz folder`, and take its SHA-256, "
+    "A client with neither cannot: tell the person to stage the folder with the skill's import steps. Evermatter Cloud refuses lane `import`; its folders go through the skill's Cloud import steps. "
+    "1. From the folder's parent, pack the folder as one tar or zip archive, and take its SHA-256, "
     "exact size in bytes and file name. "
-    "2. Call upload_files with lane `import`, that expected_sha256, `size_bytes` and `filename`, then run the `shell` line of "
-    "the reply's `next` send step, with `<token>` and `<archive>` filled in, to send the archive. "
-    "A larger archive gets `open`, `send` and `check` steps instead: run their `shell` lines in order. "
-    "The token is a secret: never show it to the person. "
-    "3. Call manage_memory with operation `imports.file` and arguments `{\"upload\": \"<token>\"}`, using the token of step 2, "
+    "2. Call upload_files with lane `import`, that expected_sha256, `size_bytes` and `filename`, then send the archive "
+    "with the skill's upload block, giving it the reply's `send.url` and `send.ticket`, the archive's path, lane `import` and its file name. "
+    "The block sends a larger archive in parts by itself. "
+    "The ticket is a secret: never show it to the person. "
+    "3. Call manage_memory with operation `imports.file` and arguments `{\"upload\": \"<ticket>\"}`, using the ticket of step 2, "
     "and repeat it until `filing` is `done`. A repeat, or a call that was cut short, carries on the same import and unpacks nothing again. "
     "A refused archive names the member and leaves nothing unpacked."
 )
@@ -647,17 +675,19 @@ _FILE_GUIDE = (
     "save_source (an original, with a title) or save_evidence (proof, with scope and category) — no upload needed. "
     "Keep one file on your disk in two steps; several files at once and an archive import keep the upload_files "
     "steps below. Call save_source or save_evidence "
-    "with `upload={path}`, the file's absolute path, and the save's usual arguments, then run `send.shell` "
-    "from the reply exactly as given, in sh or bash. The line sends the file, in parts when it is large, and the file is "
-    "saved on arrival with the call's arguments. Follow `send.run` to report the final outcome and any refusal reason. "
+    "with `upload={path}`, the file's absolute path, and the save's usual arguments, then send the file with the "
+    "skill's upload block, giving it the reply's `send.url` and `send.ticket` and the file's path. The block sends the file, "
+    "in parts when it is large, and the file is saved on arrival with the call's arguments. It prints the server's answer: "
+    "repeat that answer's `outcome` to the person. A skill that expects a command in the reply is out of date: the plugin needs an update. "
+    "If your client blocks the shell before the block runs, answer only: 'I couldn't save the file because this client blocked the upload.' "
     "If the outcome is unknown or an earlier attempt may have saved the file, read `inspect_memory` operation "
-    "`uploads.status` with the reply's `diagnostics.status` before you answer. Leave out the steps, the command, "
+    "`uploads.status` with the reply's `diagnostics.status` before you answer. Leave out the steps "
     "and the file's hash and size. "
     "Do not measure or hash the file yourself. "
-    "The line carries a secret: never show it to the person. "
+    "The ticket is a secret: never show it to the person. "
     "Only when an older server refuses the `upload` argument, keep it in steps instead: call upload_files with "
     "`expected_sha256`, `size_bytes`, `filename`, and lane `source` (an original) or `evidence` (proof), send "
-    "the bytes with the reply's send line or `evermatter attach <file> --handoff-file <json>`, then call "
+    "the bytes with the skill's upload block and the reply's `send` values, then call "
     "save_source or save_evidence with the returned `file` handle in `files`. A file larger than one request "
     "is sent in parts. "
     "The save's receipt proves the file is kept: check its `hash` against the file's digest before you tell "

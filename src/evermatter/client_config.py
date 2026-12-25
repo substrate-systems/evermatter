@@ -52,6 +52,11 @@ TOOL_PREFIX_RENAMES = {
     LEGACY_TOOL_PREFIX: TOOL_PREFIX,
     LEGACY_PLUGIN_TOOL_PREFIX: PLUGIN_TOOL_PREFIX,
 }
+#: The `PostToolUse` matcher of the tool-result hook: a regular expression over the tool name, which Claude
+#: Code and Codex both read as one. It names both server keys at every prefix above, so a connector's
+#: own capitalised name and a plugin's prefix match. The hook script decides again by tool name; this
+#: only keeps it from starting for another server's tools.
+TOOL_RESULT_MATCHER = "mcp__.*(?:[Ee]vermatter|[Ee]xomem).*"
 #: What a user does after a client renames a URL server, which signs the user out once: Claude
 #: Code and Codex both store the sign-in under the server key. `evermatter setup --migrate` prints
 #: the step for each URL registration it renames. The plugin's notice hook holds the Claude Code

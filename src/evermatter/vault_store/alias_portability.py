@@ -10,7 +10,7 @@ from pathlib import Path
 from sqlite3 import Connection, IntegrityError
 from urllib.parse import unquote
 
-from .. import context_refs, memory_refs, semantic_units, vault
+from .. import context_refs, memory_refs, semantic_units, source_corrections, vault
 from ..cli_ops import OpError
 from ..governance import trusted_views
 from . import derive, projection, read
@@ -172,7 +172,10 @@ def rewrite_before_projection(root: Path, writer, *, why: str, export_aliased: b
     ready = []
     blocked = []
     with read.snapshot(root, join_request=False) as snapshot:
-        view = epistemic_graph.GraphView(root, snapshot.connection)
+        # Every stored page goes back to the file owner, so a replaced one is rewritten like the others.
+        view = epistemic_graph.GraphView(
+            root, snapshot.connection, replaced=source_corrections.READS_REPLACED_PAGES,
+        )
         # The offline owner's snapshot is a guarded reader: it reads both tables whole through their trusted sources.
         reviews = trusted_views.source(snapshot.connection, "store_unit_referrer_reviews")
         links = trusted_views.source(snapshot.connection, "graph_unit_links_by_authored")

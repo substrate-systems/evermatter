@@ -20,7 +20,13 @@ from pathlib import Path
 from textwrap import dedent
 
 import pytest
-from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item, setup_ledger_collection
+from lifecycle_fixtures import PLANNING_PATH, seed_vault
+from record_fixtures import (
+    LEDGER_COLLECTION_PATH,
+    LEDGER_MANIFEST_TEXT,
+    ledger_item,
+    setup_ledger_collection,
+)
 from test_records_bulk_upsert import EVIDENCE, _evidence, _hash
 from test_write_intake import (
     _Hold,
@@ -161,13 +167,31 @@ def test_a_redeem_applies_an_edit_to_its_unchanged_record(
     assert _rows(vault) == [("applied", 1, 0)]
 
 
-@pytest.mark.parametrize("read_failed", [False, True])
 def test_a_record_key_redeem_requires_the_version_seen_when_the_edit_was_kept(
-    vault: Path, monkeypatch, read_failed: bool,
+    vault: Path, monkeypatch,
 ) -> None:
-    """A new id cannot authorize an edit kept without a version or kept on an older version.
+    """A new id cannot authorize an edit kept on an older version."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    added = _add_ledger_row(mcp)
+    ref = _keep_ledger_edit(mcp, _ledger_rows(mcp)["quarterly-note"]["record_id"])
+    current = _mcp_call(mcp, "edit_record", _ledger_edit(added["id"], 50))
 
-    With no version recorded, nothing shows that the row changed, so the reply says it is unverified.
+    overrides = {"record": current["id"], "options": None}
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))["error"]
+
+    assert error["code"] == "KEPT_SAVE_TARGET_CHANGED"
+    assert error["kept"]["current_values"] == {"word_count": 50}
+    assert _ledger_rows(mcp)["quarterly-note"]["id"] == current["id"]
+    assert _rows(vault) == [("kept", 1, 1)]
+
+
+def test_a_record_key_redeem_whose_keep_read_no_version_is_held_to_the_filled_id(
+    vault: Path, monkeypatch,
+) -> None:
+    """Defect: a key-named edit whose keep-time read failed could never be redeemed, whatever id the agent filled in.
+
+    The filled id states the version, and the leaf's guard holds the edit to it inside the commit.
     """
     setup_ledger_collection(vault)
     mcp = _mcp(monkeypatch)
@@ -178,18 +202,143 @@ def test_a_record_key_redeem_requires_the_version_seen_when_the_edit_was_kept(
         raise OSError("the keep-time read failed")
 
     with monkeypatch.context() as patch:
-        if read_failed:
-            patch.setattr(write_intake_target, "find_row", unreadable)
+        patch.setattr(write_intake_target, "find_row", unreadable)
         ref = _keep_ledger_edit(mcp, record_key)
-    current = added if read_failed else _mcp_call(mcp, "edit_record", _ledger_edit(added["id"], 50))
-    count = 42 if read_failed else 50
 
-    overrides = {"record": current["id"], "options": None}
-    error = _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))["error"]
+    saved = _mcp_call(mcp, "manage_memory", _redeem(ref, {"record": added["id"], "options": None}))
 
-    assert error["code"] == ("KEPT_SAVE_TARGET_UNVERIFIED" if read_failed else "KEPT_SAVE_TARGET_CHANGED")
-    assert error["kept"]["current_values"] == {"word_count": count}
-    assert _ledger_rows(mcp)["quarterly-note"]["id"] == current["id"]
+    assert saved["redeemed"] == {"ref": ref, "state": "applied"}
+    assert _ledger_rows(mcp)["quarterly-note"]["word_count"] == 60
+    assert _rows(vault) == [("applied", 1, 0)]
+
+
+def test_a_kept_record_edit_is_not_redeemed_as_a_retraction(vault: Path, monkeypatch) -> None:
+    """Defect: overrides that name the row's other action ran the kept change of one field as a retraction of the
+    whole row, and marked the kept save as applied."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    added = _add_ledger_row(mcp)
+    with request_scope(local_owner_principal(surface="mcp")), pytest.raises((ValueError, OpError)):
+        writer_lease.invoke_command(
+            _command("record_memory"), vault, implicit_idempotency_scope="principal:grouped", action="update",
+            collection=LEDGER_COLLECTION_PATH, item_id=added["id"], changes={"word_count": 60},
+            why="Correct the count", effective_at="not a date")
+    before = _ledger_rows(mcp)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        ((row, form),) = conn.execute("SELECT id, argument_form FROM intake").fetchall()
+    assert form == "leaf"
+
+    reply = _mcp_call(mcp, "manage_memory", _redeem(
+        write_intake.ref_for(row), {"action": "retract", "changes": None, "effective_at": None}))
+
+    assert "Overrides must keep the original collection edit operation" in reply["error"]["message"], reply
+    assert _ledger_rows(mcp) == before
+    ((state, _attempts, input_kept),) = _rows(vault)
+    assert (state, input_kept) == ("kept", 1)
+
+
+def _inbox_item(mcp) -> tuple[dict, str]:
+    """One plan item with the shipped defaults: its add reply, and its plan id."""
+    added = _mcp_call(mcp, "add_plan_item", {
+        "collection": PLANNING_PATH, "item": {"title": "Return the ladder"}, "why": "keep it"})
+    return added, added["plan_id"]
+
+
+def _plan_row(mcp) -> dict:
+    reply = _mcp_call(mcp, "query_plan_items", {"collection": PLANNING_PATH, "options": {"lifecycle": "all"}})
+    return next(row for row in reply["rows"] if "ladder" in row["title"])
+
+
+@pytest.mark.parametrize("by_key", [False, True], ids=["row-id", "key"])
+@pytest.mark.parametrize(("moved", "field", "value"), [
+    ({"changes": {"title": "Return both ladders"}}, "title", "Return both ladders"),
+    ({"status": "cancelled"}, "status", "cancelled"),
+], ids=["changes", "status"])
+def test_a_plan_edit_refused_at_the_door_is_redeemed_with_the_corrected_field(
+    vault: Path, monkeypatch, moved: dict, field: str, value: str, by_key: bool,
+) -> None:
+    """Defect: a plan edit has two routes, so the kept call's own operation read as unknown, and its redeem was
+    refused for changing the operation though its overrides only repaired the refused field."""
+    mcp = _mcp(monkeypatch)
+    seed_vault(vault)
+    added, plan_id = _inbox_item(mcp)
+    refused = _mcp_call(mcp, "edit_plan_item", {
+        "collection": PLANNING_PATH, "plan_item": plan_id if by_key else added["id"], "why": "it changed",
+        **moved, "colour": "green"})["error"]
+    if by_key:
+        assert "set `plan_item` to the row's current id" in refused["message"]
+
+    saved = _mcp_call(mcp, "manage_memory", _redeem(
+        refused["kept"]["ref"], {"colour": None, "plan_item": added["id"]}))
+
+    assert "error" not in saved, saved["error"]["message"]
+    assert saved["redeemed"]["state"] == "applied"
+    assert _plan_row(mcp)[field] == value
+
+
+def test_a_refused_status_move_is_redeemed_with_the_changes_that_it_lacked(vault: Path, monkeypatch) -> None:
+    """The refusal names the fields that the status needs, so a redeem that adds them repairs the kept move."""
+    mcp = _mcp(monkeypatch)
+    seed_vault(vault)
+    added, _ = _inbox_item(mcp)
+    refused = _mcp_call(mcp, "edit_plan_item", {
+        "collection": PLANNING_PATH, "plan_item": added["id"], "why": "it is back", "status": "completed"})["error"]
+    assert refused["code"] == "INVALID_PLAN"
+
+    saved = _mcp_call(mcp, "manage_memory", _redeem(refused["kept"]["ref"], {
+        "changes": {"commitment": "committed", "horizon": "week", "lifecycle": "archived"}}))
+
+    assert "error" not in saved, saved["error"]["message"]
+    assert saved["redeemed"]["state"] == "applied"
+    assert (_plan_row(mcp)["status"], _plan_row(mcp)["lifecycle"]) == ("completed", "archived")
+
+
+@pytest.mark.parametrize("by_id", [False, True], ids=["title", "page-id"])
+def test_a_refused_page_edit_is_redeemed_with_the_corrected_text(vault: Path, monkeypatch, by_id: bool) -> None:
+    """Defect: an edit of a page has several routes, so its redeem was refused for changing the operation."""
+    mcp = _mcp(monkeypatch)
+    created = _mcp_call(mcp, "create_note", {
+        "title": "Ladder", "content": "# Ladder\n\n## Observations\n\n- [finding] It leans on the shed. #shed\n",
+        "unlinked_reason": "a page of its own"})
+    assert "error" not in created, created
+    refused = _mcp_call(mcp, "edit_note", {
+        "note": created["id"] if by_id else "Ladder", "action": "replace_text", "old_text": "No such line.",
+        "new_text": "Tamlin borrowed it.", "why": "it was lent", "unlinked_reason": "a page of its own"})["error"]
+
+    saved = _mcp_call(mcp, "manage_memory", _redeem(refused["kept"]["ref"], {"old_text": "It leans on the shed."}))
+
+    assert "error" not in saved, saved["error"]["message"]
+    assert saved["redeemed"]["state"] == "applied"
+    assert "Tamlin borrowed it." in _mcp_call(mcp, "read_page", {"page": "Ladder"})["body"]
+
+
+def test_a_superseded_record_key_edit_whose_keep_read_no_version_is_not_redeemed_over_the_later_save(
+    vault: Path, monkeypatch,
+) -> None:
+    """Defect: the row's current id let a superseded edit with no recorded version overwrite the later save.
+
+    A later save is known to have written the row, and no recorded version shows which values came after the keep.
+    """
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    added = _add_ledger_row(mcp)
+    record_key = _ledger_rows(mcp)["quarterly-note"]["record_id"]
+
+    def unreadable(*_args, **_kwargs):
+        raise OSError("the keep-time read failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(write_intake_target, "find_row", unreadable)
+        ref = _keep_ledger_edit(mcp, record_key)
+    newer = _mcp_call(mcp, "edit_record", _ledger_edit(added["id"], 50))
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        assert conn.execute("SELECT superseded_at IS NOT NULL FROM intake").fetchall() == [(1,)]
+
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, {"record": newer["id"], "options": None}))["error"]
+
+    assert error["code"] == "KEPT_SAVE_TARGET_UNVERIFIED"
+    assert error["kept"]["current_values"] == {"word_count": 50}
+    assert _ledger_rows(mcp)["quarterly-note"]["word_count"] == 50
     assert _rows(vault) == [("kept", 1, 1)]
 
 
@@ -274,26 +423,67 @@ def test_a_redeem_on_another_record_runs_a_new_edit_and_leaves_the_original_kept
     assert _ledger_rows(mcp)["quarterly-note"]["word_count"] == 60
 
 
-def test_a_redeem_cannot_choose_another_record_when_the_kept_target_was_unreadable(
+def test_a_redeem_of_an_edit_kept_with_no_row_runs_as_a_new_edit_in_another_collection(
     vault: Path, monkeypatch,
 ) -> None:
-    """An unknown old target must not authorize dispatch against an unverified new target."""
+    """Defect: an edit kept with no row recorded only its collection, and a redeem naming a row of another
+    collection wrote there as the kept save, closing the kept row with nothing written where it was meant."""
+    setup_ledger_collection(vault)
+    other = "Knowledge Base/Records/Archive/_collection.md"
+    (vault / other).parent.joinpath("Entries").mkdir(parents=True)
+    (vault / other).write_text(LEDGER_MANIFEST_TEXT.replace(
+        "5e9d1e2f-8f0a-4b6c-9d21-6f0f4a2b7c31", "0c3b9a51-7d4e-4f2a-8e61-2b5d9c7f1a04"), encoding="utf-8")
+    mcp = _mcp(monkeypatch)
+    _add_ledger_row(mcp)
+    elsewhere = _mcp_call(mcp, "add_record", {"collection": other, "item": ledger_item(), "why": "Log an entry"})
+    ref = _mcp_call(mcp, "edit_record", {
+        "collection": LEDGER_COLLECTION_PATH, "changes": {"word_count": 60}, "why": "Correct the count",
+        "options": {"colour": "green"},
+    })["error"]["kept"]["ref"]
+
+    reply = _mcp_call(mcp, "manage_memory", _redeem(ref, {"collection": other, "record": elsewhere["id"], "options": None}))
+
+    assert reply["redeemed"] == {"ref": ref, "state": "kept"}
+    assert _ledger_rows(mcp)["quarterly-note"]["word_count"] == 42
+    assert [(state, kept_arguments) for state, _attempts, kept_arguments in _rows(vault)] == [("kept", 1)]
+
+
+@pytest.mark.parametrize("still_unreadable", [False, True], ids=["read-at-redeem", "unreadable-at-redeem"])
+def test_a_redeem_cannot_choose_another_record_when_the_kept_target_was_unreadable(
+    vault: Path, monkeypatch, still_unreadable: bool,
+) -> None:
+    """An unknown old target must not let a redeem that names another record close the kept row.
+
+    The kept call names its record by key alone, and its keep reads nothing, so no version refuses the
+    other record's id. The redeem reads the kept call's key again: a readable one makes the call a new edit of the
+    other record, and the kept row stays. One still unreadable cannot tell the rows apart, so nothing runs.
+    """
     setup_ledger_collection(vault)
     mcp = _mcp(monkeypatch)
     first = _add_ledger_row(mcp)
     second = _add_ledger_row(mcp, slug="another-note")
+    real_key = write_intake_target.key
     with monkeypatch.context() as patch:
-        patch.setattr(write_intake_target, "key", lambda *_args, **_kwargs: None)
-        ref = _keep_ledger_edit(mcp, first["id"])
+        # No share of the keep's bound is left for reads, so the keep records no target and no version.
+        patch.setattr(kept, "_KEY_SHARE", 0.0)
+        ref = _keep_ledger_edit(mcp, _ledger_rows(mcp)["quarterly-note"]["record_id"])
 
     overrides = {"record": second["id"], "options": None}
-    refused = _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))
+    with monkeypatch.context() as patch:
+        if still_unreadable:
+            # Only the merged call names the other record's id; every other key read fails.
+            patch.setattr(write_intake_target, "key", lambda root, custody, leaf, *args, **kwargs: (
+                real_key(root, custody, leaf, *args, **kwargs) if leaf.get("item_id") == second["id"] else None))
+        reply = _mcp_call(mcp, "manage_memory", _redeem(ref, overrides))
 
-    assert refused["error"]["kept"]["ref"] == ref
     rows = _ledger_rows(mcp)
     assert rows["quarterly-note"]["id"] == first["id"]
-    assert rows["another-note"]["id"] == second["id"]
-    assert _rows(vault) == [("kept", 1, 1)]
+    if still_unreadable:
+        assert reply["error"]["code"] == "KEPT_SAVE_TARGET_UNVERIFIED"
+        assert rows["another-note"]["id"] == second["id"]
+    else:
+        assert rows["another-note"]["word_count"] == 60
+    assert [(state, kept_arguments) for state, _attempts, kept_arguments in _rows(vault)] == [("kept", 1)]
 
 
 def test_a_changed_record_redeem_omits_a_value_blocked_by_egress(vault: Path, monkeypatch) -> None:
@@ -511,6 +701,21 @@ def test_a_redeem_refused_with_overrides_records_only_the_declared_fields(
     assert saved["overrides_not_kept"]
 
 
+def test_a_redeem_refused_for_an_override_that_is_no_field_names_that_key(vault: Path, monkeypatch) -> None:
+    """Defect: a redeem whose override keys were none of the tool's fields stored "The save was refused. Correct the
+    input" and named nothing, so the next agent resent the same wrong key."""
+    mcp, ref = _kept_record(vault, monkeypatch)
+    reply = _mcp_call(mcp, "manage_memory", _redeem(ref, {"colour_choice": "green", "a key with words": "x"}))
+    assert reply["error"]["code"] == "INVALID_ARGUMENT"
+
+    with request_scope(local_owner_principal(surface="mcp")):
+        stored = write_intake.read(vault, ref=ref)["queued_write"]["error"]
+
+    assert "`colour_choice`" in stored["message"] and "not a field of add_record" in stored["message"]
+    assert "1 other key" in stored["message"] and "words" not in str(stored) and "green" not in str(stored)
+    assert stored["overrides_unknown"] == ["colour_choice"] and stored["remediation"]
+
+
 def test_a_refused_redeem_does_not_store_a_validator_escaped_override(vault, monkeypatch):
     """Observation validation renders invalid tags with repr, which can retain an escaped override."""
     from test_observe_memory import PAGE, _page_source, _write_page
@@ -665,6 +870,8 @@ _REDEEM_THEN_DIE = dedent(
     from evermatter.governance.principal import local_owner_principal, request_scope
 
     root, cut, ref, overrides = Path(sys.argv[1]), sys.argv[2], sys.argv[3], json.loads(sys.argv[4])
+    # As `_intake_bounds_off_the_runner_clock` does for the test process: a slow runner must not refuse this redeem.
+    writer_lease._FOREGROUND_CLAIM_READ_SECONDS = 5.0
 
     def die(*_args, **_kwargs):
         os._exit(70)

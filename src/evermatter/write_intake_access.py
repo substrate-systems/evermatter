@@ -51,8 +51,9 @@ _ISSUER_RELEASE_SECONDS = 0.25
 _ISSUER_SLOT_WAIT_SECONDS = 0.25
 # A save's login check gets longer for each step: the save waits on the store anyway, and a busy host
 # made the status-read allowance refuse valid logins' saves. One issuer check of an exact receipt read gets
-# this long too: a busy host must not leave a sender unable to read the receipt of a save that it made.
-# A list read and every other check keep `_ISSUER_RELEASE_SECONDS`.
+# this long too: a busy host must not leave a sender unable to read the receipt of a save that it made. So does each
+# check of a list read, the one route to the name of an older failed save. A read of the counts alone and every other
+# check keep `_ISSUER_RELEASE_SECONDS`.
 _ISSUER_ADMISSION_SECONDS = 2.0
 _ISSUER_RELEASE_CAPACITY = 4
 _ISSUER_RELEASE_CLIENT_CAPACITY = 2
@@ -120,10 +121,14 @@ class _IssuerReleaseSlot:
 
 
 class _ReferenceIssuerReservation:
-    """Keep exact lookup and issuer work under one slot through release or refusal."""
+    """Keep exact lookup and issuer work under one slot through release or refusal.
 
-    def __init__(self, slot: _IssuerReleaseSlot) -> None:
+    `patient` gives each of its checks `_ISSUER_ADMISSION_SECONDS`.
+    """
+
+    def __init__(self, slot: _IssuerReleaseSlot, *, patient: bool = False) -> None:
         self.slot = slot
+        self.patient = patient or slot.exact
         self._lock = threading.Lock()
         self._checking = self._closed = False
 
@@ -239,9 +244,9 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool =
         return auth_sessions.OriginLogin.NOT_VALID
     slot = (reservation if reservation is not None
             else _IssuerReleaseSlot(login, admission=admission, exact=exact, notice=notice))
-    # An exact read names a save its sender made, so each of its checks gets `_ISSUER_ADMISSION_SECONDS`.
-    exact_read = exact or reservation is not None and reservation.slot.exact
-    check = _ISSUER_ADMISSION_SECONDS if admission or exact_read else _ISSUER_RELEASE_SECONDS
+    # A read that names saves, exact or a list, gets `_ISSUER_ADMISSION_SECONDS` for each of its checks.
+    patient = exact or reservation is not None and reservation.patient
+    check = _ISSUER_ADMISSION_SECONDS if admission or patient else _ISSUER_RELEASE_SECONDS
     # A reservation already belongs to this request, so only a check without one waits for a slot.
     wait = 0.0 if reservation is not None else _ISSUER_ADMISSION_SECONDS if admission else _ISSUER_SLOT_WAIT_SECONDS
     seconds = wait + check
@@ -274,7 +279,9 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool =
     return state
 
 
-def reserve_receipt_reader(principal: RequestPrincipal) -> _ReferenceIssuerReservation | None:
+def reserve_receipt_reader(
+    principal: RequestPrincipal, *, patient: bool = False,
+) -> _ReferenceIssuerReservation | None:
     """Claim one slot for all proofs on an authenticated receipt read."""
     login = _release_login(principal)
     slot = _IssuerReleaseSlot(login) if login is not None else None
@@ -283,7 +290,7 @@ def reserve_receipt_reader(principal: RequestPrincipal) -> _ReferenceIssuerReser
         seconds = min(seconds, budget.remaining())
     if slot is None or not slot.acquire(timeout=seconds):
         return None
-    return _ReferenceIssuerReservation(slot)
+    return _ReferenceIssuerReservation(slot, patient=patient)
 
 
 @contextmanager

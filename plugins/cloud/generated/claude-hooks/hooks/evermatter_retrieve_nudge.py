@@ -64,12 +64,14 @@ task-control silence still apply. Working-set transport failure
 requests the same native activation. Explicit `--client`, `--hook-home` and
 `--activation-mode` arguments override ambient inference for installed profiles.
 
+Two `SessionStart` entries run this script in native activation. `--session-start` fetches that session context
+once, with a longer budget. `--session-profile` asks `/api/session_profile` for the whole profile of the session's
+product and prints it on its own, so neither a late packet nor the client's text cap can cost the agent the profile.
+
 Hybrid, not keyword: keyword mode is an all-tokens-present gate over the raw
 whitespace-split query, so a real prompt — a pasted ticket, a sentence with a
 colon or a comma, a harness notification — never passes it, and the stub block
-was silently empty on every substantive prompt (measured 2026-09-11: 0 hits for
-a 3 KB ticket prompt and for "deploy notes: rollback"; 3 relevant hits in
-hybrid mode for the same prompt, ~1.5 s over REST, ~2.4 s via the CLI). The log
+was silently empty on every substantive prompt, where hybrid mode finds pages. The log
 line names the lane that answered and the hit count so that fall-through is
 visible instead of indistinguishable from success.
 
@@ -141,10 +143,13 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterable, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, NamedTuple
+
+if os.name == "nt":  # program lookup leaves out the working directory
+    os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
 
 REMINDER = (
     "[Evermatter retrieval check] If this prompt may touch prior knowledge and recent context "
@@ -181,9 +186,20 @@ _SESSION_TIMEOUT = "timeout"
 _SESSION_NONE = "none"
 _SESSION_SKIPPED = "skipped"
 _SESSION_CADENCE = "cadence"
-_MCP_ACTIVATION_HEAD = (
-    "[Evermatter activation] Use the Evermatter context you already hold or that was injected; do not recall again for a subject it covers. If you lack Evermatter's current rules, call read_instructions. When this turn raises a subject from the user's life or work that your context does not cover, call recall_context through Evermatter's own tools in this app before answering, with turn set to the user's request on the first call, then use what it returns. Advice on the user's own case needs that recall; a general question does not. If no Evermatter tools are offered, only an authenticate tool is, or a call fails authorization, Evermatter is disconnected: tell the user nothing is saved and to reconnect it in the app's connector settings."
+# The activation text is built from these sentences, so the per-level texts below and the level-neutral rule
+# (`MCP_ACTIVATION_RULE`) each state a sentence once.
+_MCP_REUSE = (
+    "Use the Evermatter context you already hold or that was injected; do not recall again for a subject it covers."
 )
+_MCP_RULES = "If you lack Evermatter's current rules, call read_instructions."
+_MCP_RECALL = (
+    "When this turn raises a subject from the user's life or work that your context does not cover, call recall_context through Evermatter's own tools in this app before answering, with turn set to the user's request on the first call, then use what it returns. Advice on the user's own case needs that recall; a general question does not."
+)
+_MCP_DISCONNECTED = (
+    "If no Evermatter tools are offered, only an authenticate tool is, or a call fails authorization, Evermatter is disconnected: tell the user nothing is saved and to reconnect it in the app's connector settings."
+)
+_MCP_ACTIVATION_BODY = " ".join((_MCP_REUSE, _MCP_RULES, _MCP_RECALL, _MCP_DISCONNECTED))
+_MCP_ACTIVATION_HEAD = "[Evermatter activation] " + _MCP_ACTIVATION_BODY
 # light: clear relevance or advice on the user's own case (as in the server
 # instructions), so `light` omits this sentence.
 _MCP_REPO_TASK = (
@@ -202,6 +218,31 @@ _MCP_CAPTURE = (
 )
 # The balanced/maximal text; `light` uses `_mcp_activation_text()`.
 _MCP_ACTIVATION = " ".join((_MCP_ACTIVATION_HEAD, _MCP_REPO_TASK, _MCP_CAPTURE, _MCP_ACTIVATION_TAIL))
+# The level-neutral text, for a turn where no hook knows the person's level: it takes the level from
+# `read_instructions` and never instructs more than that level allows. A plugin edition of a remote account
+# serves it until a tool result has brought the level, and the Antigravity edition's always-on rule is it,
+# fixed when the plugin is built. Public because the plugin build generates that rule from it, so the rule
+# and the hook texts cannot drift.
+MCP_ACTIVATION_RULE = " ".join(
+    (
+        "[Evermatter activation] The user's saved level, in the `engagement` block that read_instructions "
+        "returns, sets how far you recall and save without being asked.",
+        "Before your first Evermatter recall or save in a conversation, call read_instructions and follow that level.",
+        "Until a call has returned a level (on a first turn, after a compaction, or when the call fails), "
+        "recall and save nothing unasked.",
+        "At `off`, recall only when the user asks and save nothing unasked; ignore the rest of this text.",
+        "From `light` up:",
+        _MCP_ACTIVATION_BODY,
+        _MCP_ACTIVATION_TAIL,
+        "At `light`, recall only for a subject that is the user's own case, and save only when asked.",
+        "At `balanced` and `maximal`, also:",
+        _MCP_REPO_TASK + _MCP_CAPTURE,
+    )
+)
+# Where that rule stands before every model call, a hook adds only the level, once it is known and when it changes.
+LEVEL_LINE = (
+    "[Evermatter activation] The user's level is {level}. Follow it as you would the level that read_instructions returns."
+)
 _STUB_MODE = "stub"
 _OFF_MODE = "off"
 #: Session context is standing material for the whole conversation. Its header must not claim this turn was
@@ -228,8 +269,9 @@ _WORKING_SET_MAX_CHARS = 6000
 HOOK_CONTEXT_MAX_CHARS = 10_000
 # Room kept for the lines `main` appends after the prompt's context (the deferred capture reminder, the stale-hooks line).
 _HOOK_CONTEXT_EXTRAS_CHARS = 800
-# The order in which session-context parts give way to the client's cap, after the skills (`_format_session_context`).
-_SHED_ORDER = ("agenda", "stance", "map", "upkeep", "registers", "profiles")  # nosemgrep: ep-word-set -- the hook's own render parts, a closed set of `_format_session_context`.
+# The order in which session-context parts give way to the client's cap, after the skills' descriptions
+# (`_format_session_context`). "skills" is what stays of them then: their names.
+_SHED_ORDER = ("agenda", "stance", "map", "upkeep", "skills", "registers", "profiles")  # nosemgrep: ep-word-set -- the hook's own render parts, a closed set of `_format_session_context`.
 _CONTEXT_CUT_LINE = "- more session context was left out to fit this context; recall_context serves it all."
 # The server sends at most 700 characters of new vocabulary; the rendered block never exceeds this.
 _VOCABULARY_DELTA_MAX_CHARS = 900
@@ -330,8 +372,7 @@ _ACTIVATION_TEMP_STALE_SECONDS = 60.0
 # Recall mode for the inject lane. See the module docstring for why this is not
 # "keyword".
 INJECT_MODE = "hybrid"
-# Hybrid recall embeds the prompt server-side; the old 2 s keyword budget was
-# measured too tight for it (1.5 s warm on a laptop CPU lane).
+# Hybrid recall embeds the prompt server-side, so it needs more than a keyword budget.
 REST_TIMEOUT_SECONDS = 4.0
 CLI_TIMEOUT_SECONDS = 5.0
 # One wall-clock budget shared by both rungs, under the 10 s hook timeout that
@@ -350,14 +391,22 @@ SESSION_CONTEXT_BUDGET_SECONDS = 0.8
 SESSION_TIMEOUTS_BEFORE_BACKOFF = 2
 SESSION_FIRST_PAUSE_SECONDS = 60.0
 SESSION_BACKOFF_SECONDS = 600.0
+# The service's own activation budget for a recall. This script never imports the package, so it mirrors
+# `request_budget.ACTIVATION_DOOR_BUDGET_SECONDS`; `tests/test_native_session_context.py` pins the two together.
+ACTIVATION_DOOR_BUDGET_SECONDS = 6.0
 # The same fetch at `SessionStart` (`--session-start`) waits far longer: Claude Code holds the first prompt until a
 # synchronous SessionStart hook ends, and the fetch runs while the person types. Codex runs the hook after the first
 # prompt is submitted, so there that prompt waits for it. The value is the service's own
-# activation budget (`request_budget.ACTIVATION_DOOR_BUDGET_SECONDS`, 6 s) plus a second for discovery and transport,
+# activation budget plus a second for discovery and transport,
 # so the hook never abandons an answer the service delivers in its budget. It stays under `INJECT_BUDGET_SECONDS`.
-SESSION_START_BUDGET_SECONDS = 7.0
+SESSION_START_BUDGET_SECONDS = ACTIVATION_DOOR_BUDGET_SECONDS + 1.0
 # No back-off: the service's door bounds its answer near its own budget, so this budget caps a slow service, and a
 # shorter budget after a timeout would miss nearly every later fetch and keep the delivery off.
+
+#: What `--session-profile` prints when the service serves no profile. Neither line gives a reason: the service does not
+#: say whether something is hidden from this caller, and the hook must not guess.
+_NO_PROFILE_LINE = "- profiles: No profile was found for this folder's work."
+_UNREAD_PROFILE_LINE = "- profiles: The profile for this folder's work could not be read."
 
 # Local mirror of extract.py::_env_flag's truthy-parse convention. This script
 # deliberately never imports evermatter (see module docstring), so the helper is
@@ -664,16 +713,20 @@ def _canonical_level(value):
 
 
 def _stored_cadence() -> dict | None:
-    """The saved level this hook home's session fetch last carried, or None. Never raises."""
+    """The level that the service last gave this hook home, or None. Never raises."""
     try:
-        stored = _state_core().stored_hook_cadence(_hook_home())
+        stored = _state_core().stored_hook_cadence(_hook_home(), account=_account_level)
     except Exception:  # noqa: BLE001 - a partial hook update must keep the hook usable
         return None
     level = _canonical_level(stored.get("level")) if stored else None
     return {"level": level, "source": stored["source"]} if level else None
 
 
-def _prominence() -> str:
+#: Whether this process runs for a plugin edition of a remote account (`--account-level`), set by each `main`.
+_account_level = False
+
+
+def _prominence() -> str | None:
     """Active level: `EVERMATTER_PROMINENCE` env -> stored saved level -> config file -> balanced.
 
     The stored level is the person's saved involvement, which the retrieve hook's session fetch
@@ -683,6 +736,11 @@ def _prominence() -> str:
     Defaults to `balanced` rather than auto-detecting a surface: if this hook is
     running at all, the client supports hooks, which is exactly the case that wants
     the hook-backed default.
+
+    With `--account-level` the level is the account's alone: this machine's config file describes a local
+    vault, and a guess could push someone who saved `off` or `light`. A level that the account's server reported
+    counts although nobody saved it (its default, its own configuration). With no stored level the answer is then
+    None, "not known", and the prompt gets the text that takes the level from `read_instructions`.
     """
     from_env = _canonical_level(os.environ.get("EVERMATTER_PROMINENCE"))
     if from_env:
@@ -690,6 +748,8 @@ def _prominence() -> str:
     stored = _stored_cadence()
     if stored:
         return stored["level"]
+    if _account_level:
+        return None
     try:
         data = json.loads(_config_path().read_text("utf-8"))
         from_config = _canonical_level(data.get("prominence")) if isinstance(data, dict) else None
@@ -712,22 +772,25 @@ def _record_hook_cadence(block) -> None:
         core = _state_core()
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
         return
-    if block.get("source") == core.HOOK_CADENCE_NONE:
-        # The service says no saved level is in force: the stored one stops outranking the config file.
-        document = {"source": core.HOOK_CADENCE_NONE, "received_at": int(time.time())}
-    elif block.get("source") in core.HOOK_CADENCE_SOURCES and _canonical_level(block.get("level")):
-        document = {"level": _canonical_level(block.get("level")), "source": block["source"], "received_at": int(time.time())}
-    else:
-        return
     try:
-        core.write_nudge_file(core.hook_cadence_path(_hook_home()), json.dumps(document).encode("utf-8"))
+        if block.get("source") == core.HOOK_CADENCE_NONE:
+            # The service says no saved level is in force: the stored one stops outranking the config file.
+            document = {"source": core.HOOK_CADENCE_NONE, "received_at": int(time.time())}
+            core.write_nudge_file(core.hook_cadence_path(_hook_home()), json.dumps(document).encode("utf-8"))
+        elif block.get("source") in core.HOOK_CADENCE_SOURCES and _canonical_level(block.get("level")):
+            core.save_hook_cadence(_hook_home(), _canonical_level(block.get("level")), block["source"])
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
         pass
 
 
+#: The clients whose hook scripts run these hooks. Each mirror of `resolve_home` in
+#: `evermatter_continuation_checkpoint.py` reads the same four.
+_CLIENTS = ("claude", "codex", "antigravity", "grok")  # nosemgrep: ep-word-set -- the clients that run these hooks, a closed set that each edition's command names.
+
+
 def _hook_client() -> str:
     explicit = os.environ.get("EVERMATTER_HOOK_CLIENT", "").strip().lower()
-    if explicit in {"claude", "codex"}:
+    if explicit in _CLIENTS:
         return explicit
     try:
         parts = {p.lower() for p in Path(__file__).resolve().parts}
@@ -749,8 +812,13 @@ def _hook_home() -> Path:
     shared = env.get("EVERMATTER_HOOK_HOME")
     if shared:
         return Path(shared).expanduser()
-    if _hook_client() == "codex":
+    client = _hook_client()
+    if client == "codex":
         return Path(env.get("CODEX_HOME") or (Path.home() / ".codex")).expanduser()
+    if client == "antigravity":
+        return Path.home() / ".gemini" / "evermatter-hooks"
+    if client == "grok":
+        return Path.home() / ".grok" / "evermatter-hooks"
     return Path(env.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")).expanduser()
 
 
@@ -874,11 +942,12 @@ def _deferred_capture_reminder(data: object) -> str:
             age = time.time() - marker.stat().st_mtime
         except OSError:
             return ""  # nothing is waiting, the usual case
+        reason = _state_core().read_nudge_file(marker, 16_384).decode("utf-8")
         # Deleted before anything is delivered, so a marker that cannot be deleted is not repeated.
         _state_core().unlink_nudge_file(marker)
         if age > _DEFERRED_REMINDER_MAX_AGE_SEC:
             return ""
-        return _capture_hook().deferred_reminder()
+        return _capture_hook().deferred_reminder(reason)
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
         return ""
 
@@ -1110,7 +1179,10 @@ def _stale_hooks_line(data: object, deadline: float) -> str:
 
 
 def _mcp_activation_text() -> str:
-    if _prominence() == "light":
+    level = _prominence()
+    if level is None:
+        return MCP_ACTIVATION_RULE
+    if level == "light":
         return " ".join((_MCP_ACTIVATION_HEAD, _MCP_ACTIVATION_TAIL))
     return _MCP_ACTIVATION
 
@@ -1144,6 +1216,21 @@ def _log(prompt: str, lane: str = "off", hits: int = 0, session: str = "", *, ev
         row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {event} | lane={lane} hits={max(0, int(hits))}{outcome}\n"
         _state_core().write_nudge_file(logp, row.encode("utf-8"), append=True)
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
+        pass
+
+
+def _log_session_profile(outcome: str, counts: dict, ready_ms: int | None) -> None:
+    """One `session profile` row: how the entry ended and what it showed of the first product. Metadata only, as `_log`.
+
+    A count that was not read is `null`, never 0: a reader of the log must not take an unread profile for an empty one.
+    """
+    try:
+        fields = {**{name: counts.get(name) for name in ("shown", "live", "unreadable")}, "ready_ms": ready_ms}  # nosemgrep: ep-word-set -- the row's closed count fields.
+        # A malformed count reads as unread: it must not cost the row.
+        written = " ".join(f"{name}={value if type(value) is int else 'null'}" for name, value in fields.items())
+        row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} session profile | outcome={outcome} {written}\n"
+        _state_core().write_nudge_file(_hook_home() / "evermatter-retrieve-nudge.log", row.encode("utf-8"), append=True)
+    except Exception:  # noqa: BLE001 - hook must never break a session start
         pass
 
 
@@ -1310,8 +1397,8 @@ def _gather_with_lane(rest_call, cli_call):
     Both rungs draw on one wall-clock budget (`INJECT_BUDGET_SECONDS`). The
     CLI rung's `subprocess.run(timeout=)` is a wall-clock bound already; the
     REST rung's opener timeout (`Lane.post`) is only a per-socket-operation timeout, so a
-    server that dribbles a byte every few seconds would never trip it (measured
-    52 s against an 8 s budget). The REST rung therefore runs on a daemon thread
+    server that dribbles a byte every few seconds would never trip it
+    and could hold the hook far past its budget. The REST rung therefore runs on a daemon thread
     joined against the remaining budget: past the deadline the rung counts as
     failed and the ladder moves on, while the abandoned request dies with the
     hook process."""
@@ -1384,6 +1471,89 @@ def _gather_packet_with_lane(
 #: (`hook_cadence_carrier.HEADER`). The service reads it on the REST door alone, so an agent's own recall never gets it.
 _SESSION_FETCH_HEADERS = {"x-evermatter-hook-session": "1"}
 _CADENCE_HEADERS = {**_SESSION_FETCH_HEADERS, "x-evermatter-hook-cadence-only": "1"}
+#: Names this fetch and tells how earlier ones ended (`hook_cadence_carrier.FETCH_HEADER`), so the service learns from
+#: the next request what only the hook saw. An older service ignores it.
+_FETCH_HEADER = "x-evermatter-hook-fetch"
+_FETCH_ENDS_MAX_BYTES = 32_768
+#: The ends that a file written anew takes along. About half a file, so that one written anew has room again.
+_FETCH_ENDS_KEPT = 300
+#: The ends that one request tells, and the age after which an end is told no more.
+_FETCH_ENDS_TOLD, _FETCH_ENDS_SECONDS = 16, 86400
+_FETCH_END = re.compile(r"[a-z]+\.[0-9a-f]{16}\.[a-z_]+\.[0-9]{1,6}")  # `KIND.ID.END.MS`
+_FETCH_TIME = re.compile(r"[0-9]{1,11}")  # the epoch second behind it
+
+
+def _fetch_ends_path() -> Path:
+    """One file per hook home, so the next fetch of any session tells the ends of all of them."""
+    return _state_core().hook_cadence_path(_hook_home()).with_name("fetch_ends")
+
+
+def _fetch_ends() -> dict[str, int] | None:
+    """How the fetches of the last day ended that no service has heard of (`_FETCH_END`), with the time of each,
+    oldest first; None for a file that cannot be read. The file is a log: a line with a `-` takes back the end that a
+    service has heard of since. A damaged line is left out, so it reaches no header and costs no other end."""
+    found: dict[str, int] = {}
+    try:
+        raw = _state_core().read_nudge_file(_fetch_ends_path(), _FETCH_ENDS_MAX_BYTES, private=True)
+        for line in raw.decode("ascii", "replace").split():
+            end, _, at = line.rpartition(".")
+            if line.startswith("-"):
+                found.pop(line[1:], None)
+            elif _FETCH_TIME.fullmatch(at) and _FETCH_END.fullmatch(end):
+                found[end] = int(at)
+        now = time.time()
+        return {end: at for end, at in found.items() if 0 <= now - at <= _FETCH_ENDS_SECONDS}
+    except FileNotFoundError:
+        return {}
+    except Exception:  # noqa: BLE001 - hook must never break prompt submission
+        return None
+
+
+class _SessionFetch:
+    """A session fetch that the next one tells the service of: a random name, the ends of earlier ones that its own
+    request tells, and its end (`hook_cadence_carrier.FETCH_ENDS`)."""
+
+    def __init__(self, kind: str) -> None:
+        self.name = f"{kind}.{secrets.token_hex(8)}"
+        self.told: list[str] = []
+        #: None while the fetch has sent nothing. Such a fetch has no end, but for the pause that held it back.
+        self.end: str | None = None
+        self.waited_ms = 0
+
+    def header(self) -> str:
+        ends, now = _fetch_ends() or {}, int(time.time())
+        self.told = list(ends)[-_FETCH_ENDS_TOLD:]
+        return ",".join((self.name, *(f"{end}.{max(now - ends[end], 0)}" for end in self.told)))
+
+    def returned(self, gathered: tuple[dict | None, str] | None, started: float) -> None:
+        """Note how the request of this fetch came back; `None` is a timeout, and the lane `none` no request."""
+        self.waited_ms = min(int((time.monotonic() - started) * 1000), 999_999)
+        self.end = "gave_up" if gathered is None else None if gathered[1] == "none" else (
+            "failed" if gathered[0] is None else "arrived")
+
+    def keep(self, *, context: bool = True) -> None:
+        """Keep the end for the next fetch to tell, and take back the ends that this one told when it was answered.
+        `context` says whether the agent has the context that the fetch was for. Never raises.
+
+        Each fetch only adds to the file, so sessions that fetch at the same time lose nothing. A long file is written
+        anew, and so is one that cannot be read, or no end would be told any more. An end that is lost there stays
+        unknown to the service, which never takes it for one that arrived."""
+        if self.end is None:
+            return
+        try:
+            path, heard = _fetch_ends_path(), self.told if self.end == "arrived" else []
+            end = "no_context" if self.end == "arrived" and not context else self.end
+            kept = _fetch_ends()
+            if kept is None:  # another session may have replaced the file during that read
+                kept = _fetch_ends()
+            anew = kept is None or path.exists() and path.stat().st_size > _FETCH_ENDS_MAX_BYTES // 2
+            left = [(told, at) for told, at in (kept or {}).items() if told not in heard][-_FETCH_ENDS_KEPT:]
+            lines = [f"{told}.{at}" for told, at in left] if anew else [f"-{told}" for told in heard]
+            lines.append(f"{self.name}.{end}.{self.waited_ms}.{int(time.time())}")
+            _state_core().write_nudge_file(
+                path, "".join(f"{line}\n" for line in lines).encode("ascii"), append=not anew)
+        except Exception:  # noqa: BLE001 - hook must never break prompt submission
+            pass
 
 
 def _session_context_packet(
@@ -1395,6 +1565,7 @@ def _session_context_packet(
     *,
     cadence_only: bool = False,
     transcript_path: str = "",
+    fetch: str = "",
 ) -> tuple[dict | None, str]:
     """Native activation's session-context request, from credential discovery to the answer.
 
@@ -1407,22 +1578,24 @@ def _session_context_packet(
     fields (`repository` and `workspace`), within the same deadline.
 
     `transcript_path` names where the session worked, so the request carries the repositories it touched
-    (`attribution`); without one it carries the working folder's alone.
+    (`attribution`); without one it carries the working folder's alone. `fetch` is the value of `_FETCH_HEADER`.
     """
+    lane = None
     try:
         lane = next(iter(_credentialed_lanes()), None)
         if lane is None:
             return None, "none"
         touched = _touched_repository_keys(cwd, _transcript_directories(transcript_path)) if transcript_path else ()
         sent = _attribution_with_native_skills(attribution(session_id, cwd, touched))
+        headers = _CADENCE_HEADERS if cadence_only else _SESSION_FETCH_HEADERS
         packet = _fetch_packet_via_rest(
             "", lane, continuity, deadline - time.monotonic(), sent,
-            max_chars=max_chars, retry=False, headers=_CADENCE_HEADERS if cadence_only else _SESSION_FETCH_HEADERS,
+            max_chars=max_chars, retry=False, headers={**headers, **({_FETCH_HEADER: fetch} if fetch else {})},
             **_local_origin(lane),
         )
         return packet, lane.name
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
-        return None, "none"
+        return None, lane.name if lane else "none"
 
 
 #: The label the server derives a session's episode key from, per hook client.
@@ -2490,6 +2663,61 @@ def _session_timeouts_path(session_id: str) -> Path | None:
         return None
 
 
+def _printed_profiles_path(session_id: str) -> Path:
+    """Where `--session-profile` records the domains it printed, for the `--session-start` entry of the same start.
+
+    A record is read only by its time, so an old one does no harm. The checkpoint hook removes it when
+    the client reports the end of the session, which Codex does not.
+    """
+    return activation_token_path(_hook_home(), _hook_client(), session_id).with_suffix(".printed-profiles")
+
+
+def _record_printed_profiles(session_id: str, domains: list[str]) -> None:
+    if session_id and domains:
+        _write_activation_value(
+            _printed_profiles_path(session_id), json.dumps({"at": time.time(), "domains": domains}),
+        )
+
+
+def _printed_profiles(session_id: str, since: float) -> frozenset[str]:
+    """The domains whose profile the other entry printed after `since`; empty when that cannot be told."""
+    try:
+        record = json.loads(_read_activation_value(_printed_profiles_path(session_id)))
+        # A time ahead of the clock says nothing about this start: the clock was set back since.
+        if since <= float(record["at"]) <= time.time():
+            return frozenset(str(domain) for domain in record["domains"])
+    except Exception:  # noqa: BLE001 - an unreadable record only shows the profile twice
+        pass
+    return frozenset()
+
+
+def _without_profiles(block: object, domains: frozenset[str]) -> object:
+    """The packet's profiles block without `domains`, and without the definitions that only their lines used."""
+    if not domains or not isinstance(block, dict):
+        return block
+    kept = {
+        name: [entry for entry in block.get(name) or () if not isinstance(entry, dict) or entry.get("domain") not in domains]
+        for name in ("profiles", "omitted")
+    }
+    lines = [
+        line for entry in kept["profiles"] if isinstance(entry, dict)
+        for line in entry.get("lines") or () if isinstance(line, dict)
+    ]
+    used = {str(key) for line in lines for key in line.get("categories") or ()}
+    refs = {str(line.get("ref") or "") for line in lines}
+    definitions = []
+    for item in block.get("category_definitions") or ():
+        if not isinstance(item, dict) or str(item.get("category")) not in used:
+            continue
+        if item.get("refs"):
+            item = {**item, "refs": [ref for ref in item["refs"] if ref in refs]}
+            if not item["refs"]:
+                continue
+        definitions.append(item)
+    dropped = block.get("definitions_omitted") if used else 0
+    return {**block, **kept, "category_definitions": definitions, "definitions_omitted": dropped}
+
+
 def _read_session_timeouts(path: Path | None) -> tuple[int, float]:
     """The run of session-context timeouts as (count, epoch second of the last), or (0, 0.0) with none recorded."""
     if path is None:
@@ -3279,6 +3507,8 @@ def _subject_records_lines(block: object) -> tuple[list[str], int]:
         text = text or (
             f"{anchor.get('title') or anchor.get('ref') or ''} in {collection.get('title') or ''}: "
             f"{entry.get('reason') or ''}")
+        # A stub with no numbers still counts its saved views.
+        text += _views_and_units_text(entry)
         state = str(entry.get("state") or "")
         lines.append(_packet_line("tally" if state == "ready" else f"tally ({state})", text,
                                   str(collection.get("ref") or "")))
@@ -3589,6 +3819,43 @@ def _record_row_text(row: dict) -> str:
     return f"{label}: {values}{facts}" if values else f"{label}{facts}"
 
 
+def _views_and_units_text(entry: dict) -> str:
+    """An entry's saved views, each with the call that runs it, and the unit of each value it serves.
+
+    A description is the collection's own text, so it is JSON-quoted, as a row's string value is. An entry short of
+    room serves its views without descriptions, or by name with one call, so each part is shown only when present.
+    """
+    views = [view for view in entry.get("views") or () if isinstance(view, dict)]
+    text = ""
+    if views:
+        text += " Saved views: " + " | ".join(
+            str(view.get("name") or "")
+            + (f" ({json.dumps(str(view['description']), ensure_ascii=False)})" if view.get("description") else "")
+            + (f": {view['call']}" if view.get("call") else "") for view in views) + "."
+    if type(entry.get("views_left")) is int and entry["views_left"] > 0:
+        left = entry["views_left"]
+        text += f" {left} {'more ' if views else ''}saved {'view' if left == 1 else 'views'} not shown."
+    units = entry.get("units") if isinstance(entry.get("units"), dict) else {}
+    if units:
+        text += " Units: " + ", ".join(f"{name} {symbol}" for name, symbol in units.items()) + "."
+    unknown = entry.get("unresolved_units") if isinstance(entry.get("unresolved_units"), dict) else {}
+    if unknown:
+        text += " Units the vocabulary no longer holds: " + ", ".join(
+            f"{name} ({key})" for name, key in unknown.items()) + "."
+    return text
+
+
+def _rows_heading(entry: dict, shown: int) -> str:
+    """What the shown rows have in common. Rows that hold words of the message come before the newest ones."""
+    matched = entry.get("matched") if isinstance(entry.get("matched"), dict) else {}
+    first = matched.get("rows")
+    if type(first) is not int or first < 1:
+        return "Rows, newest first"
+    if shown <= first:
+        return "Rows that hold words of this message"
+    return f"Rows, first {first} that {'holds' if first == 1 else 'hold'} words of this message, then the newest"
+
+
 def _records_lines(block: object) -> tuple[list[str], int]:
     """The packet's current rows, one whole line per collection, and the collections no line names.
 
@@ -3608,10 +3875,14 @@ def _records_lines(block: object) -> tuple[list[str], int]:
         rows = [row for row in entry.get("rows") or () if isinstance(row, dict)]
         text = str(entry.get("summary") or "")
         if rows:
-            text += " Rows, newest first: " + " | ".join(_record_row_text(row) for row in rows) + "."
+            text += f" {_rows_heading(entry, len(rows))}: " + " | ".join(_record_row_text(row) for row in rows) + "."
         left = entry.get("left_out") if isinstance(entry.get("left_out"), dict) else {}
-        if left:
+        if entry.get("reached_by") == "words":
+            # Nobody counted this list: its summary says how many rows hold the words, and that any others were not read.
+            text += f" Not shown here: {left['fields']} fields." if left.get("fields") else ""
+        elif left:
             text += f" Not shown here: {left.get('rows', 0)} rows, {left.get('fields', 0)} fields."
+        text += _views_and_units_text(entry)
         state = str(entry.get("state") or "")
         lines.append(_packet_line("records" if state == "ready" else f"records ({state})", text,
                                   str(collection.get("ref") or "")))
@@ -3895,6 +4166,33 @@ def _skill_names_line(block: dict) -> str:
     return f"- {advice} {text}"
 
 
+#: The most that the skills' names take from a session context that is over the client's limit.
+_SKILLS_NAMES_FLOOR = 600
+
+
+def _skill_names_only(block: object) -> str:
+    """The skills of a listing by name alone, for a context with no room for their lines; `""` when it lists none.
+
+    Collections stay out: there are many, and recall finds one by its subject.
+    """
+    if not isinstance(block, dict) or block.get("state") not in ("ready", "behind"):
+        return ""
+    named = block.get("names")
+    listed = [item.get("name") for item in block.get("items") or () if isinstance(item, dict) and item.get("kind") != "collection"]
+    names = [" ".join(str(name).split()) for name in (*listed, *((named.get("skill") or ()) if isinstance(named, dict) else ())) if name]
+    kept, used = [], 0
+    for name in names:
+        used += _client_size(name) + 2
+        if used > _SKILLS_NAMES_FLOOR:
+            break
+        kept.append(name)
+    if not kept:
+        return ""
+    rest = f"; and {len(names) - len(kept)} more" if len(kept) < len(names) else ""
+    advice = " ".join(str(block.get("advice") or "").split()) or _SKILLS_FALLBACK_ADVICE
+    return f"{_SKILLS_FRAME}{advice}\n- skills, by name: {'; '.join(kept)}{rest}. A name works in place of a ref."
+
+
 def _format_skills_block(block: object) -> str:
     """The skills and collections the service lists, whole lines under one framing line, then the turn's unlisted items.
 
@@ -3939,21 +4237,36 @@ def _whole_lines(lines: list[str], max_chars: int) -> list[str]:
     return kept
 
 
-def _format_domain_profiles_block(block: object) -> str:
+def _profile_gap_line(entry: dict) -> str:
+    """How many lines of a profile the recall packet left out, with the pages that hold them; `""` when none is missing."""
+    missing = entry.get("omitted")
+    if type(missing) is not int or missing <= 0:
+        return ""
+    shown = [line for line in entry.get("lines") or () if isinstance(line, dict)]
+    pages = dict.fromkeys(str(line.get("ref") or "").partition("#")[0] for line in shown)
+    label = str(entry.get("label") or entry.get("domain") or "")
+    text = f"{len(shown)} of {len(shown) + missing} lines are shown here; read_page has the other {missing}"
+    return " ".join([_packet_line(f"profile {label}", text, ""), *(f"[{page}]" for page in pages if page)])
+
+
+def _format_domain_profiles_block(block: object, *, count_gaps: bool = False) -> str:
     """The profiles the service sends this turn, whole lines under the block's own framing, then those it left out.
 
     The framing is the block's `about`, as the positions block's is; an older service sends none, and the label
     stands bare. A profile the caller holds (`unchanged`) renders nothing. A profile that did not fit is named with its read
     route so the agent can pull it on demand. The block has its own bound beside the working set's, so it takes
-    nothing from the map's room.
+    nothing from the map's room. `count_gaps` leads each profile that lost lines with how many are missing and where
+    they are: the session start asks for it, because nothing else there says that a profile is not whole.
     """
     if not isinstance(block, dict) or block.get("state") != "ready":
         return ""
-    lines, left_out = [], []
+    lines, left_out, gaps = [], [], []
     for entry in block.get("profiles") or ():
         if not isinstance(entry, dict) or entry.get("state") != "ready":
             continue
         label = str(entry.get("label") or entry.get("domain") or "")
+        if count_gaps and (gap := _profile_gap_line(entry)):
+            gaps.append(gap)
         for item in entry.get("lines") or ():
             lines.append(item_line(label, item))
     pieces = [
@@ -3977,7 +4290,7 @@ def _format_domain_profiles_block(block: object) -> str:
         if isinstance(entry, dict) and entry.get("ref"):
             label = str(entry.get("label") or entry.get("domain") or "")
             left_out.append(_packet_line(f"profile {label}", "not shown; read it with read_page", str(entry["ref"])))
-    body = [*_whole_lines(lines, _PROFILES_MAX_CHARS), *_whole_lines(left_out, _PROFILES_MAX_CHARS)]
+    body = [*gaps, *_whole_lines(lines, _PROFILES_MAX_CHARS), *_whole_lines(left_out, _PROFILES_MAX_CHARS)]
     about = " ".join(str(block.get("about") or "").split())
     return "\n".join([f"- profiles: {about}" if about else "- profiles:", *body]) if body else ""
 
@@ -4296,6 +4609,7 @@ def _map_is_held(block: dict, last_generation: str) -> bool:
 
 def _format_session_context(
     packet: dict, max_chars: int, last_generation: str, last_stance: str = "", *, client_max_chars: int | None = None,
+    count_profile_gaps: bool = False,
 ) -> tuple[str, bool, bool, bool]:
     """The blocks of an empty-turn packet that the caller does not already hold, under the session-context header.
 
@@ -4322,12 +4636,13 @@ def _format_session_context(
     stance_text, stance_complete = ("", True) if _stance_is_held(stance, last_stance) else _format_stance_block(stance, last_stance)
     held = _map_is_held(block, last_generation)
     map_text, complete = ("", True) if held else _format_map_block(block, room - 1, last_generation, turn_activated=False)
-    profiles_text = _format_domain_profiles_block(packet.get("domain_profiles"))
+    profiles_text = _format_domain_profiles_block(packet.get("domain_profiles"), count_gaps=count_profile_gaps)
     registers_text = _format_domain_registers_block(packet.get("domain_registers"))
     # The goals lead and the skills close: the client shows only a short preview of a context over its limit, so
     # what the agent must see comes first. Over the limit the parts give way in a fixed order (`_SHED_ORDER`): the
-    # skills, the longest and the one recall also lists; the agenda, which renders again each turn; the stance; the
-    # map, down to its floor, which still counts as seen; the upkeep; and last the registers and the goals. Each step
+    # skills' descriptions, the longest part; the agenda, which renders again each turn; the stance; the map, down
+    # to its floor, which still counts as seen; the upkeep; the skills' names, without which an agent cannot know
+    # that a skill exists; and last the registers and the goals. Each step
     # re-measures every part still shown, and a context that lost any part closes with one line.
     parts = {
         "profiles": profiles_text, "registers": registers_text, "stance": stance_text, "agenda": agenda_text,
@@ -4341,7 +4656,7 @@ def _format_session_context(
             return sum(_client_size(text) + 1 for name, text in (("", _SESSION_CONTEXT_HEADER), *parts.items()) if text and name != without)
 
         if shown() > client_max_chars:
-            parts["skills"] = ""
+            parts["skills"] = _skill_names_only(packet.get("skills"))
             for name in _SHED_ORDER:
                 if shown() <= budget:
                     break
@@ -4354,7 +4669,12 @@ def _format_session_context(
                     parts[name] = _without_lone_move(parts[name])
                 if name == "stance" and parts["stance"] != whole["stance"]:
                     stance_complete = False
-            parts["skills"] = _fit_lines(whole["skills"], budget - shown() - 1)
+            if parts["skills"]:
+                # The descriptions come back as far as they fit, below the names.
+                items = "\n".join(_skill_lines(packet["skills"].get("items")))
+                parts["skills"] = "\n".join(filter(None, (parts["skills"], _fit_lines(items, budget - shown() - 1))))
+            else:
+                parts["skills"] = _fit_lines(whole["skills"], budget - shown() - 1)
     body = [text for text in parts.values() if text]  # `parts` is built in render order
     if parts != whole:
         body.append(_CONTEXT_CUT_LINE)
@@ -5484,12 +5804,12 @@ def _repository_switch_context(data: dict) -> str:
             os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE")
             or data.get("agent_id") is not None
             or _inject_mode() != _MCP_MODE
-            or _PROMINENCE_PRESETS[_prominence()] is None
+            or _PROMINENCE_PRESETS.get(_prominence()) is None
             or not _entered_another_repository(data)
         ):
             return ""
-        fetched = _fetch_context(str(data.get("session_id") or ""), data, "", session_only=True)
-        if _PROMINENCE_PRESETS[_prominence()] is None:  # the fetch can store the person's saved `off`
+        fetched = _fetch_context(str(data.get("session_id") or ""), data, "", session_only=True, kind="switch")
+        if _PROMINENCE_PRESETS.get(_prominence()) is None:  # the fetch can store the person's saved `off`
             return ""
         return "\n".join(text for text in (fetched.policy_text, fetched.block) if text)
     except Exception:  # noqa: BLE001 - hook must never break a tool call
@@ -5595,7 +5915,7 @@ def _refresh_main(args, data: object, deadline: float) -> bool:
     if (
         result["status"] in {"evidence_observed", "association_cleared"}
         and guidance
-        and _prominence() != "off"
+        and _PROMINENCE_PRESETS.get(_prominence()) is not None
     ):
         context += "\n" + _REFRESH_GAP_GUIDANCE
     if event == "UserPromptSubmit":
@@ -5637,18 +5957,22 @@ def _cadence_refresh_due() -> bool:
 
 def _bounded_session_fetch(
     session_id: str, cwd: str, continuity: str, max_chars: int, started: float, timeouts_path, timeouts,
-    *, refresh_off: bool = False, budget: float | None = None, transcript_path: str = "",
+    *, told: _SessionFetch, refresh_off: bool = False, budget: float | None = None, transcript_path: str = "",
 ) -> tuple[dict | None, str] | None:
     """The session-context request joined against its budget, and its outcome recorded. `None` is a timeout.
+
+    `told` is the fetch as the service hears of it. The caller keeps its end.
 
     `budget` defaults to the prompt budget; a `None` `timeouts_path` records nothing. `transcript_path` is the
     session's transcript, read for the repositories the session touched (`_session_context_packet`)."""
     deadline = started + (SESSION_CONTEXT_BUDGET_SECONDS if budget is None else budget)
     request = (session_id, cwd, continuity, max_chars, deadline)
+    header = told.header()
 
     def fetch():
         cadence_only = refresh_off or (timeouts[0] > 0 and _cadence_refresh_due())
-        return _session_context_packet(*request, cadence_only=cadence_only, transcript_path=transcript_path)
+        return _session_context_packet(
+            *request, cadence_only=cadence_only, transcript_path=transcript_path, fetch=header)
 
     gathered = _bounded(fetch, deadline - time.monotonic())
     # A worker can return as the join expires. Neither a late packet nor a socket timeout is an on-time answer.
@@ -5656,10 +5980,11 @@ def _bounded_session_fetch(
         gathered = None
     # Written here, on the prompt's thread: the worker may still run past the deadline and writes nothing.
     _record_session_fetch(timeouts_path, timeouts, timed_out=gathered is None)
+    told.returned(gathered, started)
     return gathered
 
 
-def _refresh_saved_cadence(session_id: str, data: dict) -> None:
+def _refresh_saved_cadence(session_id: str, data: dict, *, always: bool = False) -> None:
     """Under `off`, still ask the service for the saved level, so a person who turns involvement back up is heard.
 
     Only when `off` came from a stored saved level (no operator environment says it) and the hook runs native
@@ -5667,13 +5992,17 @@ def _refresh_saved_cadence(session_id: str, data: dict) -> None:
     the agent never saw: the packet is read for its `hook_cadence` and discarded. At most once per
     `_OFF_REFRESH_SECONDS` for the hook home, and it shares the session fetch's own backoff, so an unreachable
     service costs no more than it does at any other level. Never raises.
+
+    `always` asks at any other level too, and with no stored level: Antigravity's prompts bring no other request.
     """
     try:
-        if _canonical_level(os.environ.get("EVERMATTER_PROMINENCE")) or _stored_cadence() is None:
+        stored = _stored_cadence()
+        if _canonical_level(os.environ.get("EVERMATTER_PROMINENCE")) or (stored is None and not always):
             return
         # Under Off only, even a failed attempt starts the next quiet window.
         # A file time in the future (a clock set back) ends the window, or off would never ask again until then.
-        if 0 <= time.time() - _state_core().hook_cadence_path(_hook_home()).stat().st_mtime < _OFF_REFRESH_SECONDS:
+        path = _state_core().hook_cadence_path(_hook_home())
+        if stored and stored["level"] == "off" and 0 <= time.time() - path.stat().st_mtime < _OFF_REFRESH_SECONDS:
             return
         if not _prompt(data).strip() or _is_task_control_event(data) or _inject_mode() != _MCP_MODE:
             return
@@ -5682,10 +6011,12 @@ def _refresh_saved_cadence(session_id: str, data: dict) -> None:
         timeouts = _read_session_timeouts(timeouts_path)
         if _session_fetch_held_off(timeouts):
             return
+        told = _SessionFetch("level")
         gathered = _bounded_session_fetch(
             session_id, str(data.get("cwd") or ""), "", _working_set_max_chars(), started, timeouts_path, timeouts,
-            refresh_off=True,
+            told=told, refresh_off=True,
         )
+        told.keep()
         if gathered is not None and isinstance(gathered[0], dict):
             _record_hook_cadence(gathered[0].get("hook_cadence"))
         # Any outcome starts the next window: an answer with no block rewrites nothing, and would otherwise
@@ -5707,6 +6038,7 @@ def _touch_hook_cadence() -> None:
 
 def _fetch_context(
     session_id: str, data: dict, turn: str, *, session_only: bool = False, start_budget: float | None = None,
+    kind: str = "prompt",
 ) -> _ContextFetch:
     """One `recall_context` fetch, rendered and recorded. Never raises.
 
@@ -5726,9 +6058,12 @@ def _fetch_context(
     `start_budget` makes it the session-start fetch (`--session-start`): a session fetch joined against that
     budget, sent with no continuity token because a session start begins a new run of turns, and outside the
     session's prompt back-off, which it neither reads nor extends. It stores what it rendered as a prompt fetch does.
+    `kind` names a session fetch for the service (`hook_cadence_carrier.FETCHES`). Its end says whether the agent has
+    the context: this call rendered it, or the session holds it already.
     """
-    started = time.monotonic()
-    policy_text = ""
+    started, started_at = time.monotonic(), time.time()
+    policy_text, has_context = "", False
+    told = _SessionFetch(kind if start_budget is None else "start")
     try:
         transcript_path = str(data.get("transcript_path") or data.get("transcriptPath") or "")
         timeouts_path, timeouts = None, (0, 0.0)
@@ -5737,6 +6072,7 @@ def _fetch_context(
             timeouts_path = _session_timeouts_path(session_id)
             timeouts = _read_session_timeouts(timeouts_path)
             if _session_fetch_held_off(timeouts):
+                told.end = "paused"
                 return _ContextFetch(False, "none", 0, "", "", False, _SESSION_SKIPPED)
         continuity = "" if start_budget is not None else _read_activation_token(session_id)
         try:
@@ -5756,7 +6092,7 @@ def _fetch_context(
             max_chars = _working_set_max_chars() if max_chars is None else max_chars
             gathered = _bounded_session_fetch(
                 session_id, str(data.get("cwd") or ""), continuity, max_chars, started, timeouts_path, timeouts,
-                budget=start_budget, transcript_path=transcript_path,
+                told=told, budget=start_budget, transcript_path=transcript_path,
             )
             packet, lane = gathered if gathered is not None else (None, "none")
         else:
@@ -5778,7 +6114,7 @@ def _fetch_context(
             _record_hook_cadence(packet.get("hook_cadence"))
             # A packet that carried only the level, or carried off, reaches the agent in no form: the caller prints
             # nothing under off. Leave every delivery marker and token alone, or the next request is served "unchanged".
-            if packet.get("hook_cadence_only") is True or _PROMINENCE_PRESETS[_prominence()] is None:
+            if packet.get("hook_cadence_only") is True or _PROMINENCE_PRESETS.get(_prominence()) is None:
                 return _ContextFetch(False, lane, 0, "", "", False, _SESSION_CADENCE)
         hit_count = len(packet.get("anchors") or ())
         delta, delta_delivered = _owed_vocabulary_delta(packet, session_id) if packet_available else (None, False)
@@ -5797,18 +6133,25 @@ def _fetch_context(
             policy_text = f"{policy_text}\n{scopes_text}" if policy_text else scopes_text
         acknowledged = True
         if isinstance(packet.get("map"), dict):
-            render = _format_session_context if session_only else _format_map_with_slice
             if session_only:
                 # The whole hook context stays within the client's cap: the policy text, this block, the vocabulary
                 # delta appended below, and on a prompt the activation text and the lines `main` appends.
+                if start_budget is not None:
+                    # Read last, so that a profile the other entry printed while this fetch ran is not shown twice.
+                    packet["domain_profiles"] = _without_profiles(
+                        packet.get("domain_profiles"), _printed_profiles(session_id, started_at),
+                    )
                 tail = 0 if start_budget is not None else _client_size(_mcp_activation_context()) + 2 + _HOOK_CONTEXT_EXTRAS_CHARS
                 block, complete, stance_complete, map_shown = _format_session_context(
                     packet, render_cap, last_generation, last_stance,
                     client_max_chars=HOOK_CONTEXT_MAX_CHARS - tail
                     - sum(_client_size(text) + 1 for text in (policy_text, delta_text) if text),
+                    count_profile_gaps=start_budget is not None,
                 )
             else:
-                block, complete, stance_complete, map_shown = render(packet, render_cap, last_generation, last_stance)
+                block, complete, stance_complete, map_shown = _format_map_with_slice(
+                    packet, render_cap, last_generation, last_stance
+                )
             if generation_path is not None and overhead_path is not None:
                 try:
                     overhead = _map_render_overhead(packet["map"], packet.get("turn_slice"))
@@ -5837,6 +6180,7 @@ def _fetch_context(
             # A changed map that reached the agent in no form keeps the old token, so the next prompt's request is
             # served the map again: one request per prompt, as every prompt makes, until the map's floor fits.
             acknowledged = map_shown
+            has_context = map_shown or bool(block)
         elif session_only:
             # No map means the service abstained (warming, disabled, an older service): nothing to render or hold.
             block = ""
@@ -5864,21 +6208,28 @@ def _fetch_context(
                 session = _SESSION_NONE
         return _ContextFetch(packet_available, lane, hit_count, block, policy_text, keep_reminder, session)
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
+        has_context = False
         return _ContextFetch(False, "none", 0, "", policy_text, False, _SESSION_NONE if session_only else "")
+    finally:
+        told.keep(context=has_context)
 
 
 def main(argv: list[str] | None = None) -> int:
-    deadline = time.monotonic() + INJECT_BUDGET_SECONDS  # the hook's own budget, under its registered timeout
+    global _account_level
+    started = time.monotonic()
+    deadline = started + INJECT_BUDGET_SECONDS  # the hook's own budget, under its registered timeout
     parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--client", choices=("claude", "codex"))
+    parser.add_argument("--client", choices=_CLIENTS)
     home = parser.add_mutually_exclusive_group()
     home.add_argument("--hook-home")
     home.add_argument("--hook-home-env")
     parser.add_argument("--activation-mode", choices=("mcp", "working-set"))
+    parser.add_argument("--account-level", action="store_true")
     parser.add_argument("--refresh", choices=("declare", "end", "status"))
     parser.add_argument("--session-id")
     parser.add_argument("--actor-id")
     parser.add_argument("--session-start", action="store_true")
+    parser.add_argument("--session-profile", action="store_true")
     parser.add_argument("--repository-switch", action="store_true")
     parser.add_argument(
         "--refresh-event",
@@ -5894,6 +6245,7 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(argv or [])
     except SystemExit:
         return 0
+    _account_level = args.account_level
     # Inherited names are renamed first, so a flag below wins over every name for its setting.
     conflicts = _normalize_env_aliases()
     if args.hook_home_env is not None:
@@ -5959,11 +6311,21 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 0
 
+    if args.client == "grok":
+        if isinstance(data, dict):
+            _note_grok_prompt(data)
+        return 0
+
     if args.session_start:
         # Its own entry with one job, ahead of the refresh accounting that also reads SessionStart events.
         context = _session_start_context(data) if isinstance(data, dict) else ""
         if context:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
+        return 0
+
+    if args.session_profile:
+        # Its own entry too, so the profile has the client's whole text cap and waits for no other block.
+        _print_session_profile(data if isinstance(data, dict) else {}, started)
         return 0
 
     if args.repository_switch:
@@ -6006,14 +6368,14 @@ def _session_start_context(data: dict) -> str:
     """
     if os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE") or _inject_mode() != _MCP_MODE:
         return ""
-    if _PROMINENCE_PRESETS[_prominence()] is None:  # prominence=off: explicit invocation only
+    if _PROMINENCE_PRESETS.get(_prominence()) is None:  # prominence=off: explicit invocation only
         return ""
     session_id = str(data.get("session_id") or data.get("sessionId") or "")
     if not session_id:
         return ""
     fetched = _fetch_context(session_id, data, "", start_budget=SESSION_START_BUDGET_SECONDS)
     _log("", "mcp", 0, fetched.session, event="session start")  # as the prompt path logs native activation
-    if _PROMINENCE_PRESETS[_prominence()] is None:
+    if _PROMINENCE_PRESETS.get(_prominence()) is None:
         # The fetch just stored a saved `off`; it binds this session start, as it binds a prompt.
         return ""
     context = fetched.block
@@ -6023,12 +6385,202 @@ def _session_start_context(data: dict) -> str:
     return context
 
 
+def _fetch_session_profile(data: dict, deadline: float, held: dict) -> tuple[int, dict | None, float]:
+    """The profile request, from credential discovery to the answer: `(status, reply, when it was held)`.
+
+    One POST to the first credentialed lane, as the session fetch makes. It writes nothing. `held["lane"]` is set once
+    a lane exists, so that a caller that stops waiting knows whether a service was asked.
+    """
+    lane = next(iter(_credentialed_lanes()), None)
+    if lane is None:
+        return 0, None, time.monotonic()
+    held["lane"] = True
+    cwd, transcript_path = str(data.get("cwd") or ""), str(data.get("transcript_path") or data.get("transcriptPath") or "")
+    touched = _touched_repository_keys(cwd, _transcript_directories(transcript_path)) if transcript_path else ()
+    named = attribution("", cwd, touched)
+    # Only what names the session's work: the route refuses the client and the session.
+    body = {name: named[name] for name in ("repositories", "repository", "workspace") if name in named}  # nosemgrep: ep-word-set, ep-word-search -- the route's closed request fields.
+    origin = lane.origin
+    if not origin:
+        port = _rest_port()
+        if port is None:
+            return 0, None, time.monotonic()
+        origin = f"http://{_rest_host()}:{port}"
+    status, raw = lane.post(
+        f"{origin}/api/session_profile", json.dumps(body).encode("utf-8"), max(0.001, deadline - time.monotonic()),
+    )
+    payload = json.loads(raw.decode("utf-8")) if status == 200 else {}
+    reply = payload.get("data") if isinstance(payload, dict) and payload.get("success") is True else None
+    return status, reply if isinstance(reply, dict) else None, time.monotonic()
+
+
+def _print_session_profile(data: dict, started: float, deliver: Callable[[str], bool] | None = None) -> None:
+    """The `--session-profile` entry: print the whole profile of the session's product as soon as it is held.
+
+    It runs beside the `--session-start` entry and waits for nothing of it. It stores no continuity token and touches
+    no back-off record: only the printed domains, after the print, so that the other entry leaves them out. Each run
+    that had a lane leaves one log row, also when it printed nothing. Never raises. `deliver` takes the text of a client
+    that reads another reply, and says whether it reached the client.
+    """
+    try:
+        if os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE") or _inject_mode() != _MCP_MODE:
+            return
+        if _PROMINENCE_PRESETS.get(_prominence()) is None:  # prominence=off: explicit invocation only
+            return
+        deadline = started + SESSION_START_BUDGET_SECONDS
+        held: dict = {}
+
+        def ask() -> tuple[str, int, dict | None, float]:
+            try:
+                return ("answered", *_fetch_session_profile(data, deadline, held))
+            except Exception as error:  # noqa: BLE001 - the row names it
+                late = isinstance(getattr(error, "reason", error), TimeoutError)
+                return "timeout" if late else "failed", 0, None, 0.0
+
+        fetched = _bounded(ask, deadline - time.monotonic())
+        if not held.get("lane"):
+            return
+        ended, status, reply, answered = fetched if fetched is not None else ("timeout", 0, None, 0.0)
+        ready_ms = round((answered - started) * 1000) if ended == "answered" and status else None
+        text, outcome, counts, domains = "", ended, {}, []
+        if ended == "answered":
+            outcome = "no_path" if status == 404 else "failed"
+            if reply is not None:
+                if reply.get("state") == "off":
+                    return
+                try:
+                    text, outcome, counts, domains = _format_session_profile(reply, HOOK_CONTEXT_MAX_CHARS)
+                except Exception:  # noqa: BLE001 - a malformed reply prints nothing
+                    pass
+        if text and not (deliver(text) if deliver else _print_context("SessionStart", text)):
+            text, outcome, counts = "", "failed", {**counts, "shown": 0}
+        if text:
+            _record_printed_profiles(str(data.get("session_id") or data.get("sessionId") or ""), domains)
+        _log_session_profile(outcome, counts, ready_ms)
+    except Exception:  # noqa: BLE001 - hook must never break a session start
+        pass
+
+
+def _print_context(event: str, text: str) -> bool:
+    """Print `text` as the event's context and flush it; False when the client no longer reads."""
+    try:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}), flush=True)
+        return True
+    except (OSError, ValueError):
+        sys.stdout = None  # the interpreter would flush the broken pipe again at exit and end with an error code
+        return False
+
+
+def _session_profile_pages(entry: dict, text: str) -> str:
+    """The one line of a profile that names its pages."""
+    label = str(entry.get("label") or entry.get("domain") or "")
+    pages = [f"[{' '.join(str(page).split())}]" for page in entry.get("pages") or () if page]
+    return " ".join([_packet_line(f"profile {label}", text, ""), *pages])
+
+
+def _format_session_profile(reply: dict, max_chars: int) -> tuple[str, str, dict, list[str]]:
+    """The session profile as the agent reads it: `(text, outcome, the first product's counts, printed domains)`.
+
+    No line carries a reference; one line per profile names its pages and counts what is missing. Over the client's
+    cap the definitions go first, then a further profile is only named, last one first, and at last the first
+    profile loses its closing lines, which that line then counts.
+    """
+    state = reply.get("state")
+    if state == "none":
+        return _NO_PROFILE_LINE, "none", {}, []
+    if state == "unavailable":
+        return _UNREAD_PROFILE_LINE, "unavailable", {}, []
+    if state != "ready" or not reply.get("profiles"):
+        raise ValueError("not a session profile")
+    entries = [dict(entry) for entry in reply["profiles"]]
+    printed = [
+        [item_line(str(entry.get("label") or entry["domain"]), {**line, "ref": ""}) for line in entry["lines"]]
+        for entry in entries
+    ]
+    pieces = [definition_text({**item, "refs": ()}) for item in reply.get("category_definitions") or ()]
+    about = " ".join(str(reply.get("about") or "").split())
+
+    def closing(entry: dict, shown: int) -> str:
+        if entry["live"] is None or (entry["live"] and not shown):
+            return _session_profile_pages(entry, "no line is shown; read it with read_page")
+        broken = entry.get("unreadable") or 0
+        if shown == entry["live"] and not broken:
+            return _session_profile_pages(entry, "its page is")
+        parts = [f"{shown} of {entry['live']} lines are shown"]
+        if broken:
+            parts.append(f"{broken} could not be read in full")
+        return _session_profile_pages(entry, ", ".join(parts) + "; read the page with read_page")
+
+    def render() -> str:
+        lines = [f"- profiles: {about}" if about else "- profiles:"]
+        for entry, shown in zip(entries, printed, strict=True):
+            lines += [*shown, closing(entry, len(shown))]
+        if pieces:
+            lines.append(DEFINITIONS_FRAME + DEFINITIONS_SEPARATOR.join(pieces))
+        return "\n".join(lines)
+
+    if _client_size(render()) > max_chars:
+        pieces = []
+    for shown in reversed(printed[1:]):
+        if _client_size(render()) <= max_chars:
+            break
+        shown.clear()
+    while printed[0] and _client_size(render()) > max_chars:
+        printed[0].pop()
+    first = entries[0]
+    counts = {"shown": len(printed[0]), "live": first["live"], "unreadable": first["unreadable"]}
+    whole = counts["shown"] == counts["live"] and not counts["unreadable"]
+    domains = [str(entry["domain"]) for entry, shown in zip(entries, printed, strict=True) if shown]
+    return _fit_lines(render(), max_chars + 1), "complete" if whole else "cut", counts, domains
+
+
+def _is_typed_prompt(data: dict) -> bool:
+    """Whether a person can have typed this prompt event's text, rather than the client or the harness."""
+    return not _is_task_control_event(data) and _is_typed_text(_prompt(data))
+
+
+#: The `promptId` that Grok Build gives a prompt from the person's client. The prompts it starts itself carry
+#: a named prefix instead (`task-completed-`, `notifications-`, `scheduler-fired-` and others).
+_BARE_UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+
+
+def _note_grok_prompt(data: dict) -> None:
+    """Grok Build's `UserPromptSubmit`: leave the typed-turn mark and nothing else.
+
+    Grok drops the text a prompt hook prints, so this hook recalls nothing there. The event also fires for
+    a subagent's prompt and for the prompts that Grok starts itself, and some of those are plain text, so
+    `promptId` decides beside the text test. An id of another shape is not taken for a person's.
+    """
+    if os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE") or _prominence() == "off" or data.get("subagentType"):
+        return
+    prompt_id = data.get("promptId")
+    if prompt_id is not None and not (isinstance(prompt_id, str) and _BARE_UUID.fullmatch(prompt_id)):
+        return
+    if _is_typed_prompt(data):
+        _mark_typed_turn(data, _prompt(data))
+
+
+def _mark_typed_turn(data: dict, prompt: str) -> None:
+    """Leave this session's next Stop a mark that a person typed the turn, for the `maximal` episode ask.
+
+    The Stop hook sees no prompt, so it cannot tell a typed turn from a harness message; this hook can
+    (`_is_typed_text`). Recorded at every level above `off`, because the saved level may be learned during
+    the turn itself. Never raises.
+    """
+    try:
+        session_id = str(data.get("session_id") or data.get("sessionId") or "")
+        if session_id and _is_typed_text(prompt):
+            _state_core().add_nudge_mark(_hook_home(), _hook_client(), session_id, "typed")
+    except Exception:  # noqa: BLE001 - hook must never break prompt submission
+        pass
+
+
 def _prompt_context(data: dict) -> str:
     """The `additionalContext` this prompt's retrieval nudge adds; `""` when the hook stays silent."""
     if os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE"):
         return ""
-    preset = _PROMINENCE_PRESETS[_prominence()]
-    if preset is None:  # prominence=off — the user asked for explicit invocation only
+    level = _prominence()
+    if level == "off":  # the user asked for explicit invocation only
         _refresh_saved_cadence(str(data.get("session_id") or data.get("sessionId") or ""), data)
         return ""
 
@@ -6039,8 +6591,14 @@ def _prompt_context(data: dict) -> str:
     if _is_task_control_event(data):
         return ""
 
+    # Before the length and control gates below: a short typed turn still counts for the episode ask.
+    _mark_typed_turn(data, prompt)
+
     # Explicit env still wins; the prominence level only moves the default.
     mode = _inject_mode()
+    if level is None and mode != _MCP_MODE:
+        return ""  # only native activation has a text for a level that is not known
+    preset = _PROMINENCE_PRESETS.get(level) or (0, 0, 0, 0)  # native activation reads no thresholds
     min_chars = _env_int(
         "EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS", 0 if mode == _MCP_MODE else preset[0]
     )
@@ -6112,7 +6670,7 @@ def _prompt_context(data: dict) -> str:
         # The agent still decides what to recall for the turn. What the hook adds is the turn-independent
         # session context that changed, which costs one cheap empty-turn call and no user text.
         fetched = _fetch_context(session_id, data, "", session_only=True)
-        if _PROMINENCE_PRESETS[_prominence()] is None:
+        if _prominence() == "off":
             # The fetch just stored `off` after the level was chosen from an expired record or the
             # config file; the person's saved `off` binds this prompt, not only the next one.
             return ""

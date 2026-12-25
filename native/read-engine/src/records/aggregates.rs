@@ -1,0 +1,174 @@
+//! `query_records` with an aggregate: one value over the rows that the filters select. Python's path is
+//! `query_engine.sqlite.execute_legacy` -> `query_data._aggregate`. `latest` and `profile` stay with Python.
+
+use serde::Deserialize;
+
+use super::{bounded_json, reply_of, units_of, Collection, Place, Query, Spec};
+use crate::filters::{self, Filter};
+use crate::fold;
+use crate::json::J;
+use crate::protocol::{Reason, Record};
+
+/// `state.records.aggregate`: what a reply with an aggregate depends on beside the store.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Reduction {
+    /// The call's filters as JSON text. This reply repeats them, and the frame's `args` lose the order of their keys.
+    pub filters: String,
+    /// `query_data.PROFILE_MAX_DISTINCT` and `MAX_RESPONSE_BYTES`.
+    max_distinct: usize,
+    response_bytes: usize,
+    /// Whether this Python's `sum` carries the low part that a float addition loses, as it does since 3.12.
+    compensated: bool,
+}
+
+/// `numeric_aggregate`, over the numbers in the order of the collection's rows.
+fn reduce(function: &str, numbers: &[f64], compensated: bool) -> f64 {
+    let first_that = |better: fn(&f64, &f64) -> bool| {
+        numbers.iter().copied().reduce(|best, next| if better(&next, &best) { next } else { best }).unwrap_or(0.0)
+    };
+    match function {
+        "min" => return first_that(|next, best| next < best),
+        "max" => return first_that(|next, best| next > best),
+        _ => {}
+    }
+    let (mut total, mut lost) = (0.0_f64, 0.0_f64);
+    for number in numbers {
+        let sum = total + number;
+        lost += if total.abs() >= number.abs() { (total - sum) + number } else { (number - sum) + total };
+        total = sum;
+    }
+    if compensated && lost.is_finite() {
+        total += lost;
+    }
+    if function == "avg" { total / numbers.len() as f64 } else { total }
+}
+
+/// `query`: the call as Python repeats it.
+pub(super) fn serve(
+    query: &Query, collection: &Collection, reduction: &Reduction, aggregate: &str, filters: &[Filter], repeated: J,
+) -> Result<(J, Vec<Record>), Reason> {
+    let strip = |text: &str| text.trim_matches(fold::is_space).to_owned();
+    let asked = strip(aggregate);
+    let (function, column) = match asked.split_once(':') {
+        Some((function, column)) => (strip(function), Some(strip(column))),
+        None => (asked, None),
+    };
+    let spec = match (function.as_str(), &column) {
+        ("count", None) => None,
+        ("min" | "max" | "sum" | "avg" | "distinct" | "group", Some(name)) => {
+            Some(collection.field(name).filter(|spec| spec.selects()).ok_or(Reason::ArgsUnported)?)
+        }
+        _ => return Err(Reason::ArgsUnported),
+    };
+    // Python can add a note when a text in the reply is one that a link of the collection shows.
+    if matches!(function.as_str(), "distinct" | "group") && collection.fields.iter().any(|(_, spec)| spec.links()) {
+        return Err(Reason::ArgsUnported);
+    }
+
+    let mut selected: Vec<(Place<String>, J)> = Vec::new();
+    let mut matched = 0;
+    query.scan(collection, filters, column.as_deref(), |_, (file, key, added, row), value| {
+        if let Some(value) = value {
+            matched += 1;
+            if spec.is_some() {
+                selected.push(((file.to_owned(), key.to_owned(), added, row), value));
+            }
+        }
+        Ok(())
+    })?;
+    // Float sums, first occurrences and ties depend on the order.
+    selected.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    let values = selected.iter().map(|(_, value)| value);
+    let undecided = |_| Reason::ArgsUnported;
+    let count = |count: usize| J::Int(count as i64);
+    // As for a row: a reply holds no whole number outside `i64`, and Python does.
+    let sent = |value: &J| if bounded_json(value) { Ok(value.clone()) } else { Err(Reason::PageUnported) };
+    let answer = match (function.as_str(), column.as_deref()) {
+        ("distinct", Some(_)) => {
+            let mut seen = std::collections::HashSet::new();
+            let mut shown = Vec::new();
+            for value in values {
+                if seen.insert(filters::python_str(value).map_err(undecided)?) && shown.len() < reduction.max_distinct {
+                    shown.push(sent(value)?);
+                }
+            }
+            let truncated = J::Bool(seen.len() > shown.len());
+            J::obj([("distinct", J::Arr(shown)), ("n", count(seen.len())), ("truncated", truncated)])
+        }
+        ("group", Some(_)) => {
+            // The JSON text of a value is both its key and what orders the groups.
+            let mut groups = std::collections::BTreeMap::<String, (&J, usize)>::new();
+            for value in values {
+                groups.entry(value.canonical()).or_insert((value, 0)).1 += 1;
+            }
+            let shown = groups
+                .values()
+                .take(reduction.max_distinct)
+                .map(|&(value, rows)| Ok(J::obj([("value", sent(value)?), ("count", count(rows))])))
+                .collect::<Result<Vec<J>, Reason>>()?;
+            let truncated = J::Bool(groups.len() > shown.len());
+            J::obj([("groups", J::Arr(shown)), ("n", count(groups.len())), ("truncated", truncated)])
+        }
+        (name, Some(column)) => {
+            let numbers: Vec<Option<f64>> =
+                values.map(filters::number).collect::<Result<_, _>>().map_err(undecided)?;
+            let numbers: Vec<f64> = numbers.into_iter().flatten().collect();
+            if numbers.is_empty() {
+                // Python prints the name as a literal, which adds nothing but quotes to a plain name.
+                if !column.bytes().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'\'' | b'\\')) {
+                    return Err(Reason::ArgsUnported);
+                }
+                let note = J::Str(format!("no numeric values in '{column}'"));
+                J::obj([(name, J::Null), ("n", J::Int(0)), ("note", note)])
+            } else {
+                let value = reduce(name, &numbers, reduction.compensated);
+                if !value.is_finite() {
+                    return Err(Reason::ArgsUnported);
+                }
+                J::obj([(name, J::Float(value)), ("n", count(numbers.len()))])
+            }
+        }
+        (_, None) => J::obj([("count", count(matched))]),
+    };
+
+    let unit = spec.and_then(|spec: &Spec| spec.unit.as_deref()).filter(|_| {
+        matches!(function.as_str(), "min" | "max" | "sum" | "avg")
+    });
+    let units = units_of(unit.map(|key| (function.as_str(), key)), &query.state.units);
+    let (rows, sources) = (Vec::new(), Vec::new());
+    let reply = reply_of(collection, &collection.snapshot, rows, sources, matched, J::Null, answer, repeated);
+    let reply = J::obj(reply.into_iter().chain(units));
+    // Python cuts or refuses an answer near its cap, which it measures on another rendering.
+    if reply.canonical().len() > reduction.response_bytes / 4 {
+        return Err(Reason::PageUnported);
+    }
+    let record = Record {
+        path: collection.path.clone(),
+        unit: collection.id.clone(),
+        revision: collection.revision,
+        fragment: String::new(),
+        whole: false,
+    };
+    Ok((reply, vec![record]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sum_keeps_the_low_part_only_where_python_does() {
+        let tenths = [0.1; 10];
+        assert_eq!(reduce("sum", &tenths, true), 1.0);
+        assert_eq!(reduce("sum", &tenths, false), 0.9999999999999999);
+        assert_eq!(reduce("avg", &[1e16, 1.0, -1e16], true), 1.0 / 3.0);
+        assert_eq!(reduce("sum", &[1e16, 1.0, -1e16], false), 0.0);
+    }
+
+    #[test]
+    fn the_first_of_equal_numbers_is_the_least_and_the_greatest() {
+        assert!(reduce("min", &[0.0, -0.0], true).is_sign_positive());
+        assert!(reduce("max", &[-0.0, 0.0], true).is_sign_negative());
+    }
+}

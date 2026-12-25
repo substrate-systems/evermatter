@@ -30,11 +30,10 @@ After `1.0.0`, use standard SemVer:
 
 ## Pre-release checks
 
-Run from the repo root:
+CI's Full tier runs the whole test suite. Run the rest from the repo root:
 
 ```bash
 uv sync
-uv run python -m pytest -q
 uvx ruff check .
 source infra/tool-versions.env && node scripts/openspec_strict_gate.mjs -- npm exec --yes @fission-ai/openspec@$OPENSPEC_VERSION --
 uv run evermatter demo --json
@@ -206,6 +205,19 @@ reads the refreshed catalog as it is, so no rebuild step is necessary. A vault
 that is not enrolled in governance has no governed catalog, and a downgrade
 does not affect it.
 
+### Committed inbox items: downgrading below this release
+
+The release that accepts a promise in the inbox saves a plan item with
+`horizon: inbox` and `commitment: committed`, without a parent. It accepts such
+an item from any caller, from its first day. An older release refuses the item
+when it reads it, so every query and every write of that plan fails there. Other
+plans still work.
+
+Do not downgrade the service below this release when a plan holds such an item.
+If an older release runs, upgrade the service to this release or a later one.
+The plan then answers again. The stored items are unharmed, and nobody has to
+change one.
+
 ### Shared original storage: downgrading below this release
 
 The release that adds shared original storage starts each new archive in shared
@@ -273,7 +285,8 @@ Pull requests, draft or ready, run the partial tier without its core and harness
 shards. A pull request runs the test modules that it adds or changes instead,
 and the repository-wide guard modules that `tests/pr_guard_modules.txt` lists:
 core modules on Python 3.11, the supported floor, and on 3.13, and harness
-modules on 3.11. A module belongs in that list when it guards an invariant that
+modules on 3.11. A pull request that changes `src/` also runs, on 3.11, the core
+tests that `scripts/test_change.py` finds most likely to break. A module belongs in that list when it guards an invariant that
 a change elsewhere can break, and it stays cheap. Docs-only pull requests narrow
 the tier to the tests that read docs. Every push to main runs all core and
 harness shards on Python 3.11. A failure that only those shards or the Full
@@ -288,8 +301,8 @@ retains the full corpus and both arms of every assigned case. Discovery pins
 the release baseline once; aggregation refuses incomplete or mixed fragments.
 The instrument check runs once before fan-out, and sampler elapsed records
 remain distinct from complete-series verdicts. New CI timing remains unverified.
-The advisory MCP read latency comparison runs nightly in its own workflow
-(`mcp-read-latency.yml`), so a Full run ends when its required gate passes.
+No workflow runs the MCP read latency comparison. Run it by hand with
+`scripts/mcp_read_latency_gate.py`; a Full run ends when its required gate passes.
 Release metadata keeps its targeted checks backed by source evidence.
 
 One scope job selects the CI policy: Full runs only on schedule or dispatch.
@@ -524,6 +537,131 @@ writes nothing, as a dry run does, so code that no review has passed uploads no 
 nothing and runs that write use separate concurrency groups. `released_on` is the date of the release tag; a consumer places a release in a month by
 its GitHub publish time.
 
+The read engine is a package of its own, `evermatter-core`, with the version of the main package and one wheel for
+Linux on x86_64 and one on aarch64. The `build-engine`, `keep-engine` and `publish-engine` jobs start after the main
+package is on PyPI, and no other job needs them. When one fails, the run stays green, the other platform keeps its
+wheel, and a service without the engine uses Python as before. `keep-engine` puts each new wheel on the GitHub release,
+and `publish-engine` sends PyPI the release's copies. A retry therefore publishes the wheels of the first build, and it
+builds only a platform that has no wheel on the release. The plan summary has a `read engine` row. A push never starts
+a publish run for the engine alone, so after a failure run
+`gh workflow run release-please.yml --ref main -f tag=vX.Y.Z`.
+
+The plan compares each file on PyPI with the release's copy. When one differs, the `engine-differs` job fails the run
+and names the file, the engine is not published, and the other jobs go on.
+
+#### The read engine of a service
+
+On Linux, every install and every upgrade, an unattended one too, fetches the engine of the release that it installs
+and puts it into a folder of that release. Nothing is to be done by hand after an upgrade. The step takes a wheel only
+when PyPI names this repository's release workflow as its publisher. It compares the wheel's hash, builds nothing, and
+checks that the program names the same release. It starts nothing and changes no setting. An engine that is there stays until
+another one can take its place, unless it names another release. One step runs at a time.
+
+When the step fails, the install or upgrade goes on, and Python answers every read. `read_engine` in the service status
+then says `absent` with the reason:
+
+| Reason | Meaning |
+| --- | --- |
+| `no_wheel` | PyPI has no wheel of this release for this processor. The wheels follow the main package, so an upgrade right after a release can come too early, and the service then tries again. |
+| `index_unavailable` | PyPI could not be reached, or gave no usable answer, or the proxy's setting is no valid URL. |
+| `publisher_unproven` | PyPI does not name this repository's release workflow as the publisher of the wheel. Find out who published it before you use it. |
+| `install_failed` | uv could not fetch or unpack the wheel, or its hash differs. The output of the upgrade has uv's message. |
+| `wrong_version` | The program does not start, or it names another release. |
+| `not_installed` | The step did not run to its end. |
+
+The wheels do not go to PyPI before the main package: a build that waits for a runner, or fails, would then hold up the
+release. So a service that has the engine switched on, with its memory grant, and finds none tries again by itself:
+15 minutes after the worker's start, and then three more times within a day. The launcher starts the engine as soon as
+it is there. A service without the engine switched on tries at its next upgrade only. To try at once, set `python` to the interpreter of the running release, which is
+`active.python` in the answer of `evermatter.service_upgrade --status` ([service upgrades](managed-service-upgrades.md)),
+and run the step alone:
+
+```bash
+"$python" -I -m evermatter.read_engine_install
+```
+
+The engine runs only once the service's owner has switched it on. That takes two things, once:
+
+- **The launcher's version.** The launcher starts the engine and the door, and an upgrade with a handoff replaces only
+  the worker. `<launcher-python> -m evermatter --version` must name 0.259.0 or later for `shadow`, and 0.260.0 or
+  later for `on`. The status of a launcher before 0.259.0 has no `read_engine` entry. With a launcher of 0.259.x, a
+  worker of 0.260.0 or later and a command that is `on`, the worker answers every read, and the status says to refresh
+  the launcher. Once the worker serves the release that you need, `bash scripts/upgrade.sh --refresh-launcher` gives the
+  launcher the same one ([refresh the launcher](managed-service-upgrades.md#refresh-the-launcher-unattended)). An upgrade
+  alone leaves the launcher one release behind.
+
+  When both are of 0.259.x, nothing holds `on` back: the engine's replies are served, and nobody compares them. So before
+  you roll the worker back to 0.259.x under such a launcher, set every command to `shadow` and restart the service.
+- **The settings.** They belong in [the service environment file](managed-service-upgrades.md#the-service-environment-file):
+
+  ```ini
+  EVERMATTER_READ_ENGINE=shadow
+  EVERMATTER_READ_ENGINE_MEMORY_MB=<the memory that the engine may use, in MiB>
+  EVERMATTER_READ_DOOR_READ_MEMORY=shadow
+  EVERMATTER_READ_DOOR_RECORD_MEMORY=shadow
+  EVERMATTER_READ_DOOR_ASK_MEMORY=shadow
+  EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT=shadow
+  ```
+
+  The last four are for page reads, records queries, searches and recalls. A command without its line is off. The launcher
+  and the worker must both be of a release that has the command's setting.
+
+  Without the memory grant no engine starts, and the status gives the reason `no_memory_grant`.
+  `EVERMATTER_READ_DOOR_MEMORY_MB` limits the door and has a default.
+
+  For page reads and records queries alone a small grant is enough. For searches and recalls it has to hold the query
+  encoder for text, the one for pictures if the service searches pictures, the vectors of all pages and pictures, the
+  words of the pages, and 128 MiB for the requests themselves. The encoders take about the size of their model files.
+  The vectors and the words grow with the vault. Leave room above that sum, because the service ends an engine that
+  uses more than its grant (`memory`). `rss_bytes` in the engine's status says what it uses. The status names two
+  reasons for searches and recalls that go back to Python:
+
+  - `memory_grant`: a part that they need does not fit. Give the engine more memory and restart the service.
+  - `warming`: that part is still loading. This ends by itself, normally soon after a start.
+
+The launcher reads the settings only when it starts, so restart the service afterwards. Until then the status says
+`decided_at_service_start`. After that, no restart is needed: the launcher starts an engine that comes later, and
+changes to the one of the next release. A launcher of 0.259.x still looks for an engine only when it starts.
+
+The service runs only the program in that folder and imports nothing from it. A folder that you only delete comes back
+with the next try or upgrade.
+
+**On, and back.** In `shadow` the engine answers nobody, and the status counts how its replies compare with Python's.
+`blocks_a_switch` under `this_release` names what still forbids a switch. `if_on_ms` says how long callers would have
+waited at most with the command `on`, for each of four time limits, and `worker` in it how long they did wait. The time
+to write the receipt is not in it, because a copy writes none. The limit of this release is 2,000 ms (`budget_2000`) for
+searches and recalls, and 1,000 ms (`budget_1000`) for page reads and records queries. `means` names the limit of the
+command, and no setting changes it. Switch a command on only when, in `if_on_ms` under `this_release`, the `p95` of its
+limit is under one second and not above that of `worker`.
+
+1. *On.* Set the command's own setting to `on` and restart the service. Switch one command at a time. What
+   `blocks_a_switch` names is a warning: the service serves a command that is `on` without that evidence, and the status
+   says so.
+2. *Off at once.* If you see a wrong reply, give the command back to Python with one call and no restart:
+
+   ```bash
+   curl -fsS --unix-socket "$socket" -d 'withdraw read_memory' http://localhost/internal/read-door
+   ```
+
+   `$socket` is `read_door.socket` in the answer of `evermatter.service_upgrade --status`. The other commands
+   are `record_memory`, `ask_memory` and `activate_context`. The answer lists the command under `withdrawn`. This holds
+   after a restart too, for the rest of the release. The service does the same by itself when it finds and confirms a
+   wrong reply.
+
+   The next release starts with that command in the shadow, although its setting says `on`. It serves the command once
+   `blocks_a_switch` for that release is empty, or once you post the name (step 3). Until then the status names the
+   command, the release that gave it back and what still forbids it.
+
+   A 503 means that the service did not keep this: a door that starts again would serve the command. The running door
+   has stopped serving it, and the status names the command under `withdrawn_unkept` as long as that lasts. A door that
+   still starts serves nothing yet, and its status names no command. Repeat the call until it succeeds.
+3. *On again.* Post the name alone: `-d 'read_memory'`.
+4. *Off for good.* Set the command to `shadow` or `off`, or remove `EVERMATTER_READ_ENGINE`, and restart the service.
+5. *Delete what the comparison kept.* `.read-door-shadow.sqlite` in the vault's state folder holds the requests whose
+   replies differed, without what looks like a credential. Of a turn, a conversation and the people of a search it holds
+   only the length. Once every command is `off` and the service has restarted, delete it with its `-wal` and `-shm` files.
+   That also clears every withdrawn command and every count.
+
 The `python-qualification-RUN-ATTEMPT` artifact and job summary identify the tag,
 source, exact producer artifact, wheel and sdist hashes, and qualification time.
 The build job records its original attempt as an output. Qualification keeps
@@ -635,3 +773,9 @@ PyPI publishing is wired but off by default. To enable it:
 
 No long-lived PyPI token is required; the publish job uses GitHub OIDC (`id-token:
 write`) and `pypa/gh-action-pypi-publish`.
+
+`evermatter-core` needs a trusted publisher of its own. Before its first release, add it to the PyPI account as a
+pending publisher with these five values: project `evermatter-core`, owner `substrate-systems`, repository `evermatter`,
+workflow `release-please.yml` and environment `pypi-core`. PyPI creates the project when the `publish-engine` job first
+asks for a token. The environment differs from the main package's, so a refused token never reaches `publish-pypi`.
+Limit the environment to the tags `v*`: only a run on a release tag publishes.

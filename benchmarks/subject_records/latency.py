@@ -32,6 +32,7 @@ SCRATCH = Path(tempfile.mkdtemp(prefix="subject-records-latency-"))
 os.environ["EVERMATTER_STATE_ROOT"] = str(SCRATCH / "state")
 os.environ["EVERMATTER_WRITER_LEASE_STATE_DIR"] = str(SCRATCH / "state" / "writer-lease")
 os.environ["EVERMATTER_DISABLE_EMBEDDINGS"] = "1"
+os.environ["EVERMATTER_DISABLE_QUERY_LOG"] = "1"
 sys.path.insert(0, str(REPO / "src"))
 
 from evermatter import freshness, semantic_contract, subject_records  # noqa: E402

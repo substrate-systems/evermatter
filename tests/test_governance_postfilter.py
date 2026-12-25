@@ -1472,7 +1472,7 @@ def test_nested_adoption_payload_gates_every_existing_artifact_kind_once(
     assert "Private Artifacts" not in serialized
     assert "Private%20Artifacts" not in serialized
     assert "private report.pdf" not in serialized
-    assert egress.WITHHELD_REFERENCE in serialized
+    assert egress.UNAVAILABLE_REFERENCE in serialized
     events = vault / "Knowledge Base" / "_Governance" / "events"
     records = [
         json.loads(line)
@@ -1672,7 +1672,7 @@ ERROR_WITHHELD_STEM = "kill-switch-for-risky-releases"
 # Do NOT write these tests against a path the caller also passes as an argument.
 # A reference the caller supplied is exempt from redaction ON PURPOSE — see
 # `egress.postfilter_error`. Substituting a marker for the caller's own input
-# turns `NOT_FOUND` into a binary existence oracle ("[withheld]" = exists,
+# turns `NOT_FOUND` into a binary existence oracle ("[unavailable]" = exists,
 # echoed path = absent), which is strictly worse than echoing it back. An
 # earlier revision of these tests used the caller's own path throughout and so
 # asserted the oracle rather than the guarantee.
@@ -1757,7 +1757,7 @@ def test_a_raised_payload_naming_a_withheld_item_is_filtered_at_the_dispatcher(
         f"{form!r} crossed the boundary: {text!r}"
     )
     assert "Knowledge Base/Notes/Patterns/never" not in text
-    assert egress.WITHHELD_REFERENCE in text
+    assert egress.UNAVAILABLE_REFERENCE in text
 
 
 def test_a_raised_payload_is_filtered_on_the_mutation_path_too(vault: Path) -> None:
@@ -1775,7 +1775,7 @@ def test_a_raised_payload_is_filtered_on_the_mutation_path_too(vault: Path) -> N
 
     text = str(excinfo.value)
     assert ERROR_WITHHELD_STEM not in text, f"mutation path leaked: {text!r}"
-    assert egress.WITHHELD_REFERENCE in text
+    assert egress.UNAVAILABLE_REFERENCE in text
 
 
 def test_a_raised_payload_is_filtered_in_its_structured_details(vault: Path) -> None:
@@ -1883,7 +1883,7 @@ def test_a_caller_supplied_path_is_echoed_whether_or_not_it_exists(
         f"depending on whether it exists, for form(s): {divergent}"
     )
     for form in _CALLER_INPUT_FORMS:
-        assert egress.WITHHELD_REFERENCE not in present[form], form
+        assert egress.UNAVAILABLE_REFERENCE not in present[form], form
 
 
 @pytest.mark.parametrize(
@@ -1903,7 +1903,7 @@ def test_a_reference_the_command_declares_is_echoed_in_an_error(
 ) -> None:
     """Each argument that names a page in the command's path roles is the caller's own.
 
-    An error that echoed it read `[withheld]` for a withheld page and the path
+    An error that echoed it read `[unavailable]` for a withheld page and the path
     for a missing one, so the redaction itself said which one it was.
     """
     _govern_patterns_shut(vault)
@@ -1911,7 +1911,7 @@ def test_a_reference_the_command_declares_is_echoed_in_an_error(
     with _external_scope():
         egress.postfilter_error(command_name, error, vault, request_kwargs={parameter: value})
     assert ERROR_WITHHELD in str(error)
-    assert egress.WITHHELD_REFERENCE not in str(error)
+    assert egress.UNAVAILABLE_REFERENCE not in str(error)
 
 
 @pytest.mark.parametrize(
@@ -1939,7 +1939,7 @@ def test_a_path_the_command_does_not_declare_as_a_reference_stays_redacted(
     with _external_scope():
         egress.postfilter_error(command_name, error, vault, request_kwargs={parameter: value})
     assert ERROR_WITHHELD not in str(error)
-    assert egress.WITHHELD_REFERENCE in str(error)
+    assert egress.UNAVAILABLE_REFERENCE in str(error)
 
 
 def test_an_ungoverned_vault_keeps_its_error_text(vault: Path) -> None:
@@ -2052,7 +2052,7 @@ def test_a_raised_payload_naming_a_withheld_memory_ref_is_filtered(
 
     text = str(excinfo.value)
     assert identity not in text, f"the immutable ref crossed the boundary: {text!r}"
-    assert egress.WITHHELD_REFERENCE in text
+    assert egress.UNAVAILABLE_REFERENCE in text
 
 
 def test_hidden_identity_collision_is_identical_to_physical_absence(
@@ -2183,7 +2183,7 @@ def test_a_blocked_policy_fails_the_error_path_closed(vault: Path) -> None:
 
     text = str(excinfo.value)
     assert ERROR_VOLUNTEERED_STEM not in text, f"a blocked policy leaked: {text!r}"
-    assert egress.WITHHELD_REFERENCE in text
+    assert egress.UNAVAILABLE_REFERENCE in text
 
 
 def test_a_page_added_after_an_earlier_error_is_withheld_from_the_next(vault: Path) -> None:
@@ -2205,7 +2205,7 @@ def test_a_page_added_after_an_earlier_error_is_withheld_from_the_next(vault: Pa
         egress.postfilter_error("get", error, vault)
 
     assert "added-after-the-census" not in str(error)
-    assert egress.WITHHELD_REFERENCE in str(error)
+    assert egress.UNAVAILABLE_REFERENCE in str(error)
 
 
 def test_postfilter_error_redacts_the_exception_in_place(vault: Path) -> None:
@@ -2229,7 +2229,7 @@ def test_postfilter_error_redacts_the_exception_in_place(vault: Path) -> None:
     # The raised object itself — not a copy — no longer carries the reference.
     assert ERROR_VOLUNTEERED_STEM not in str(error)
     assert ERROR_VOLUNTEERED_STEM not in "".join(str(a) for a in error.args)
-    assert egress.WITHHELD_REFERENCE in str(error)
+    assert egress.UNAVAILABLE_REFERENCE in str(error)
 
 
 def test_a_copying_error_filter_reopens_the_leak_through_the_bare_reraise(

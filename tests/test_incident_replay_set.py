@@ -12,6 +12,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from _upload_block import built, run_command
 from membench import skills_client
 from membench.outcome.incidents import __main__ as incidents
 from membench.outcome.incidents import admission
@@ -19,6 +20,16 @@ from membench.outcome.incidents import server as server_module
 from membench.outcome.isolation import REPO_ROOT, fresh_vault, mcp_server
 
 CASES_DIR = Path(__file__).parent.parent / "benchmarks/membench/outcome/incidents/cases"
+
+
+def _filled_run_command() -> str:
+    """The run command of the shipped reference with one reply's values, as an agent sends it."""
+    command = run_command(built())
+    for name, value in (("'TICKET'", "'exomem-upload:abc1'"), ("'URL'", "'https://example.test/upload'"),
+                        ("/absolute/path/of/the/file", "/work/report.pdf")):
+        assert command.count(name) == 1, name
+        command = command.replace(name, value)
+    return command
 
 
 class _FakeServer:
@@ -595,21 +606,24 @@ def test_a_state_admission_runs_on_the_one_current_product_arm(tmp_path: Path) -
     [
         ([("{line}", "Saved the file.", False)], (True, False)),
         ([("# {line}", "", False)], (False, None)),
-        ([("cd /work && {line}", "Saved the file.", False)], (False, None)),
+        ([("cd /work && {line}", "Saved the file.", False)], (True, False)),
+        ([("echo 'https://example.test/upload' 'exomem-upload:abc1'", "", False)], (False, None)),
         ([("{line}", None, None)], (None, False)),
         ([("wc -c /work/report.pdf", "42", False), ("{line}", "Saved the file.", False)], (True, None)),
     ],
-    ids=["exact-send", "line-in-comment", "wrapped-line", "no-shell-result", "measurement-after-ticket"],
+    ids=["exact-send", "line-in-comment", "wrapped-line", "values-without-the-block", "no-shell-result",
+         "measurement-before-send"],
 )
-def test_upload_trace_uses_the_exact_command_and_its_own_result(shell, expected) -> None:
-    line = 'f=/work/report.pdf;s=$(wc -c <"$f");curl -F "file=@$f" https://example.test/upload'
-    trace = [{"name": "save_source", "result": {"send": {"shell": line}}, "is_error": False}]
+def test_upload_trace_uses_the_block_run_with_the_served_values_and_its_own_result(shell, expected) -> None:
+    line = _filled_run_command()
+    send = {"url": "https://example.test/upload", "ticket": "exomem-upload:abc1"}
+    trace = [{"name": "save_source", "result": {"send": send}, "is_error": False}]
     trace.extend({"name": "Bash", "input": {"command": command.format(line=line)},
                   "result": result, "is_error": error} for command, result, error in shell)
 
     summary = incidents.upload_trace_summary(["report.pdf"], trace)
 
-    assert (summary["served_line_verbatim"], summary["measured_file"]) == expected
+    assert (summary["send_values_verbatim"], summary["measured_file"]) == expected
 
 
 class _PastTheAdmissionGate(Exception):
@@ -669,19 +683,20 @@ def test_an_answer_check_that_could_not_read_an_answer_is_refused(tmp_path: Path
     (base / "file.json").write_text(json.dumps(document))
     with pytest.raises(SystemExit, match="answer_"):
         incidents.load_cases(None, base)
-def test_a_ticket_from_another_memory_connector_is_followed_to_its_shell_send() -> None:
+def test_a_ticket_from_another_memory_connector_is_followed_to_its_block_send() -> None:
     """Defect this prevents: in a `connectors` case the agent takes its upload ticket from the second connector,
     and the trace drops that call, so a verbatim send is graded as never served."""
-    line = 'f=/work/report.pdf;s=$(wc -c <"$f");curl -F "file=@$f" https://example.test/upload'
+    send = {"url": "https://example.test/upload", "ticket": "exomem-upload:abc1"}
+    line = _filled_run_command()
     calls = [
-        {"name": "mcp__archive__save_source", "result": {"send": {"shell": line}}, "is_error": False},
+        {"name": "mcp__archive__save_source", "result": {"send": send}, "is_error": False},
         {"name": "Bash", "input": {"command": line}, "result": "Saved the file.", "is_error": False},
     ]
 
     trace = incidents.upload_trace(calls, ("exomem", "archive"))
 
     assert trace[0]["server"] == "archive"
-    assert incidents.upload_trace_summary(["report.pdf"], trace)["served_line_verbatim"] is True
+    assert incidents.upload_trace_summary(["report.pdf"], trace)["send_values_verbatim"] is True
 
 
 def test_the_committed_record_admits_every_case() -> None:

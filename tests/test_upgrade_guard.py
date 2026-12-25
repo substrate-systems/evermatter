@@ -41,6 +41,8 @@ from pathlib import Path
 
 import pytest
 
+from evermatter.service_python import REQUEST
+
 ROOT = Path(__file__).resolve().parents[1]
 COMMON = ROOT / "scripts" / "_service-common.ps1"
 PWSH = shutil.which("pwsh")
@@ -74,9 +76,11 @@ def _write_executable(path: Path, body: str) -> None:
 # fatal under 5.1. The fakes reproduce it exactly.
 _UV_SH = """
     #!/bin/sh
+    [ -z "${UV_PYTHON_INSTALL_DIR:-}" ] || echo "uv python directory $UV_PYTHON_INSTALL_DIR" >> "$FAKE_UV_TRACE"
     echo "uv $*" >> "$FAKE_UV_TRACE"
     echo "Using Python 3.13.11 environment at: fake-venv" >&2
     case " $* " in
+      *" --managed-python "*) sleep ${FAKE_UV_VENV_SECONDS:-0}; exit ${FAKE_UV_VENV_EXIT:-0} ;;
       *" --dry-run "*)
         echo "Resolved 135 packages in 1.20s" >&2
         if [ -n "$FAKE_UV_TARGET" ]; then
@@ -127,6 +131,7 @@ _UV_CMD = """
 # `<python> -c "import importlib.metadata ..."` and reads one line of stdout.
 _PYTHON_SH = """
     #!/bin/sh
+    case "$*" in *service_python.py) echo 3.50.4; exit ${FAKE_SQLITE_EXIT:-0} ;; esac
     if [ -s "$FAKE_VENV_VERSION" ]; then cat "$FAKE_VENV_VERSION"; exit 0; fi
     exit 1
 """
@@ -156,6 +161,17 @@ _DRIVER = """
         Write-Host "DRIVER-ERROR[$($_.FullyQualifiedErrorId)]: $($_.Exception.Message)"
         exit 1
     }
+    Write-Host "DRIVER-COMPLETED"
+"""
+
+_PYTHON_DRIVER = """
+    param([string]$Common, [string]$Python)
+    $ErrorActionPreference = "Stop"
+    . $Common
+    $script:EvermatterServicePythonSeconds = [int]$env:FAKE_UV_LIMIT_SECONDS
+    $fetched = Save-EvermatterServicePython -Python $Python
+    Add-Content -LiteralPath $env:FAKE_UV_TRACE -Value "service stopped"
+    if ($fetched) { Move-EvermatterServiceVenv -Python $Python }
     Write-Host "DRIVER-COMPLETED"
 """
 
@@ -193,6 +209,7 @@ def _fixture(tmp_path: Path, *, installed: str | None) -> tuple[Path, Path, dict
     python = bin_dir / ("python.cmd" if os.name == "nt" else "python")
 
     env = os.environ.copy()
+    env.pop("UV_PYTHON_INSTALL_DIR", None)  # The trace shows only the directory that the script itself names.
     env.update(
         {
             "PATH": f"{bin_dir}{os.pathsep}{env['PATH']}",
@@ -217,10 +234,13 @@ def _install(
     uv_exit: str = "0",
     dry_run_exit: str = "0",
     package_version: str = "",
+    script: str = _DRIVER,
+    **fakes: str,
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     python, trace, env = _fixture(tmp_path, installed=installed)
     env.update(
         {
+            **fakes,
             "FAKE_UV_TARGET": resolves_to,
             "FAKE_UV_INSTALLS": actually_installs,
             "FAKE_UV_EXIT": uv_exit,
@@ -228,7 +248,7 @@ def _install(
         }
     )
     driver = tmp_path / "driver.ps1"
-    driver.write_text(textwrap.dedent(_DRIVER).lstrip(), encoding="utf-8")
+    driver.write_text(textwrap.dedent(script).lstrip(), encoding="utf-8")
     result = subprocess.run(
         [
             shell,
@@ -282,6 +302,29 @@ def test_install_that_lands_the_target_is_accepted(shell: str, tmp_path: Path) -
     assert "--dry-run" in calls
     # A target resolved through uv's cached index would agree with a stale install.
     assert calls.count("--refresh-package exomem") == 2
+
+
+@pytest.mark.skipif(PWSH is None or os.name == "nt", reason="the stand-in for the old interpreter is a shell script")
+@pytest.mark.parametrize("uv", ["fetches", "refuses", "hangs"])
+def test_the_service_python_is_fetched_before_the_service_stops(tmp_path: Path, uv: str) -> None:
+    """The move of the stopped environment downloads nothing. An exit code of 3 must not abort the upgrade under the
+    Stop preference, and neither must a uv that has no newer Python or never ends: the service keeps its Python. A
+    download into uv's shared directory would change other programs' Python."""
+    (tmp_path / "pyvenv.cfg").write_text("version_info = 3.13\n", encoding="utf-8")
+    result, trace = _install(
+        PWSH, tmp_path, installed="0.52.2", script=_PYTHON_DRIVER,
+        FAKE_SQLITE_EXIT="3", FAKE_UV_VENV_EXIT="2" if uv == "refuses" else "0",
+        FAKE_UV_VENV_SECONDS="60" if uv == "hangs" else "0", FAKE_UV_LIMIT_SECONDS="2" if uv == "hangs" else "60",
+    )
+
+    assert "DRIVER-COMPLETED" in result.stdout, (result.stdout, result.stderr)
+    calls = trace.read_text(encoding="utf-8").splitlines()
+    directory, request = f"uv python directory {tmp_path}-python", f"uv venv --managed-python --python {REQUEST}"
+    assert calls[0] == directory and calls[1].startswith(f"{request} ") and str(tmp_path) not in calls[1]
+    moved = [directory, f"{request} --offline --allow-existing {tmp_path}"]
+    assert calls[2:] == ["service stopped", *(moved if uv == "fetches" else [])]
+    assert ("uv self update" in _flat(result)) == (uv != "fetches")
+    assert ("took more than 2 seconds" in _flat(result)) == (uv == "hangs")
 
 
 @pytest.mark.parametrize("shell", SHELLS)

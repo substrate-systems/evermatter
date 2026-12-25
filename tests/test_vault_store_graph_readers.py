@@ -2054,14 +2054,14 @@ def test_stored_dimension_resolves_an_unreturned_author_without_parsing_its_page
     real_span = call_spans.span
 
     @contextlib.contextmanager
-    def observing_span(name, fields=None):
+    def observing_span(name, fields=None, **options):
         nonlocal phase, prepared
         family = name in {"dimension.prepare", "dimension.display"}
         if family:
             phase += 1
             prepared += 1
         try:
-            with real_span(name, fields) as measured:
+            with real_span(name, fields, **options) as measured:
                 yield measured
         finally:
             if family:
@@ -2595,6 +2595,16 @@ def drill_subprocess_env():
     """
     path = os.pathsep.join(filter(None, [str(Path(__file__).parent), os.environ.get("PYTHONPATH")]))
     return {**{key: value for key, value in os.environ.items() if key != "EVERMATTER_DISABLE_WARMUP"}, "PYTHONPATH": path}
+
+
+def drill_subprocess(arguments):
+    """Run one cold cell's new interpreter; a failure shows that process's own error."""
+    import subprocess
+
+    ran = subprocess.run([sys.executable, "-c", *arguments], capture_output=True, text=True, timeout=1800,
+                         env=drill_subprocess_env())
+    assert ran.returncode == 0, ran.stderr[-4000:]
+    return json.loads(ran.stdout.splitlines()[-1])
 
 
 def service_warm_up(root):
@@ -3847,7 +3857,6 @@ def test_a_stored_ranking_row_with_a_mistyped_text_field_declines_a_slim_read_as
 def test_restricted_admission_drill(stored, writer):  # noqa: F811
     """Measure a realistic hub before and after commits and owner-pass revision bumps."""
     import statistics
-    import subprocess
 
     from evermatter.governance import membership
     from evermatter.request_latency_contract import load_contract
@@ -3908,8 +3917,7 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                     if state in ("cold process", "cold service"):
                         # A new process: nothing is memoised. A service has also run the warm-up that its
                         # start runs, whose seconds the sample reports beside the read's own.
-                        result = subprocess.run([
-                            sys.executable, "-c",
+                        samples.append(drill_subprocess([
                             "import json,sys; from pathlib import Path; "
                             "from test_vault_store_graph_readers import admission_sample, service_warm_up; "
                             "root=Path(sys.argv[1]); "
@@ -3917,8 +3925,7 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                             "print(json.dumps({**admission_sample(root,sys.argv[2],sys.argv[3]),"
                             "'warm_up_seconds':warmed,'warm_up_steps':steps}))",
                             str(stored), caller, operation, state.split()[1],
-                        ], check=True, capture_output=True, text=True, timeout=1800, env=drill_subprocess_env())
-                        samples.append(json.loads(result.stdout.splitlines()[-1]))
+                        ]))
                         if caller in CLASS_CALLERS:
                             assert_class_cell(stored, samples[-1], f"{caller}/{operation}/{state}")
                         continue
@@ -4076,11 +4083,7 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                     "pstats.Stats(p,stream=out).sort_stats('cumulative').print_stats(65); "
                     "out.close(); print(json.dumps(sample))"
                 )
-                profiled = subprocess.run(
-                    [sys.executable, "-c", script, str(stored), caller, operation, target, state.split()[1]],
-                    check=True, capture_output=True, text=True, timeout=1800, env=drill_subprocess_env(),
-                )
-                sample = json.loads(profiled.stdout.splitlines()[-1])
+                sample = drill_subprocess([script, str(stored), caller, operation, target, state.split()[1]])
             else:
                 admission_sample(stored, caller, operation)
                 if state == "first after commit":

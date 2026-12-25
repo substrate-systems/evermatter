@@ -25,6 +25,9 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+if os.name == "nt":  # program lookup leaves out the working directory
+    os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
+
 
 @cache
 def optional_sibling_module(filename: str):
@@ -52,6 +55,8 @@ ACTIVATION_VOCABULARY_DELTA_SUFFIX = ".vocabulary-delta"
 ACTIVATION_VOCABULARY_SHOWN_SUFFIX = ".vocabulary-shown"
 # The retrieve hook's run of timed-out session-context fetches, which holds the fetch back after two in a row.
 ACTIVATION_SESSION_TIMEOUTS_SUFFIX = ".session-timeouts"
+#: The domains that the profile entry of a session start printed. The start itself writes it, so only the end clears it.
+ACTIVATION_PRINTED_PROFILES_SUFFIX = ".printed-profiles"
 
 SCHEMA_VERSION = 1
 EVENT_CONTRACT_VERSION = 1
@@ -402,6 +407,12 @@ def resolve_home(client: str, environ: Mapping[str, str] | None = None) -> Path:
         return Path(env.get("CODEX_HOME") or (Path.home() / ".codex")).expanduser()
     if client == "claude":
         return Path(env.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")).expanduser()
+    # The Antigravity and Grok Build editions keep state under the user's home: neither client gives a hook a
+    # data directory the way Claude Code and Codex do (Grok's `GROK_PLUGIN_DATA` arrives through `--hook-home-env`).
+    if client == "antigravity":
+        return Path.home() / ".gemini" / "evermatter-hooks"
+    if client == "grok":
+        return Path.home() / ".grok" / "evermatter-hooks"
     raise ValueError(f"unsupported client: {client}")
 
 
@@ -472,7 +483,7 @@ def _rearm_nudges(home: Path, session_id: str) -> None:
             pass
 
 
-def _clear_activation_token(home: Path, client: str, session_id: str) -> None:
+def _clear_activation_token(home: Path, client: str, session_id: str, *, ended: bool = False) -> None:
     """Drop this session's continuity token and map state on EVERY lifecycle event the
     client delivers, because every one of them ends the run of turns the token
     described: a compaction rewrites the context it was minted against, and a
@@ -484,6 +495,7 @@ def _clear_activation_token(home: Path, client: str, session_id: str) -> None:
     """
     token = activation_token_path(home, client, session_id)
     for path in (
+        *((token.with_suffix(ACTIVATION_PRINTED_PROFILES_SUFFIX),) if ended else ()),
         token,
         token.with_suffix(ACTIVATION_MAP_GENERATION_SUFFIX),
         token.with_suffix(ACTIVATION_STANCE_GENERATION_SUFFIX),
@@ -1538,15 +1550,78 @@ def _require_private_state_directory(directory: _SecureDirectory) -> None:
         raise OSError(f"state directory permissions are too broad: {mode:04o}")
 
 
+def _is_private_group(gid: int) -> bool:
+    return _private_group_for_user(os.geteuid(), gid)
+
+
+@cache
+def _private_group_for_user(euid: int, gid: int) -> bool:
+    """Require the user-private-group convention and no other known members."""
+    # A cached private answer lasts for the process lifetime unless explicitly cleared.
+    try:
+        import grp
+        import pwd
+
+        user = pwd.getpwuid(euid)
+        if gid != user.pw_gid:
+            return False
+        group = grp.getgrgid(gid)
+        if group.gr_name != user.pw_name:
+            return False
+        if any(member != user.pw_name for member in group.gr_mem):
+            return False
+        # gr_mem omits primary-group users, so an empty list can still be shared.
+        members = pwd.getpwall()
+        # NSS may return only local users. Refuse an enumeration missing this user.
+        if not any(
+            member.pw_name == user.pw_name and member.pw_uid == user.pw_uid
+            for member in members
+        ):
+            return False
+        return not any(
+            member.pw_gid == gid and member.pw_name != user.pw_name
+            for member in members
+        )
+    except (ImportError, KeyError, OSError):
+        return False
+
+
+def _has_untrusted_writers(info: os.stat_result, target: int | Path) -> bool:
+    mode = stat.S_IMODE(info.st_mode)
+    if mode & 0o002:
+        return True
+    if not mode & 0o020:
+        return False
+    if (
+        sys.platform != "linux"
+        or info.st_uid != os.geteuid()
+        or not _is_private_group(info.st_gid)
+    ):
+        return True
+    # ACLs can grant writers beyond the private group described by the mode bits.
+    try:
+        attrs = (
+            os.listxattr(target) if isinstance(target, int)
+            else os.listxattr(target, follow_symlinks=False)
+        )
+        return bool({"system.posix_acl_access", "system.nfs4_acl", "system.cifs_acl"}.intersection(attrs))
+    except OSError as error:
+        return error.errno not in {errno.ENOTSUP, errno.EOPNOTSUPP}
+
+
 def unsafe_trusted_directory_ancestors(path: Path) -> list[tuple[str, str]]:
     """Every ancestor of `path` (and `path`) that fails the trusted-directory rule.
 
     Returns `[(offending path, reason)]`, nearest-root first, empty when the whole
     chain is trusted. Separated from the raise so a preflight can report the full
     chain before anything is attempted: the guard rejects any ancestor, but the
-    caller only ever learns about one path per run, and on a `umask 0002` box
-    (the Debian/Ubuntu default) three separate directories fail in sequence.
-    Fixing them one failed run at a time is three installs to get one.
+    caller only ever learns about one path per run, and several directories can
+    fail in sequence. Fixing them one failed run at a time is three installs to
+    get one.
+
+    The installer and the hooks share this rule. Group write by the owner's
+    private group is accepted: `umask 0002`, the Debian/Ubuntu default, sets it
+    on every directory a client creates, and it adds no writer.
     """
     if os.name == "nt":
         return []
@@ -1569,14 +1644,14 @@ def unsafe_trusted_directory_ancestors(path: Path) -> list[tuple[str, str]]:
             if index == len(parts) - 1:
                 if info.st_uid != os.geteuid():
                     offenders.append((str(walked), "owned by another user"))
-                elif mode & 0o022:
+                elif _has_untrusted_writers(info, child):
                     offenders.append((str(walked), f"group/other-writable ({mode:04o})"))
             else:
                 sticky_trusted = bool(mode & stat.S_ISVTX) and info.st_uid in {
                     0,
                     os.geteuid(),
                 }
-                if mode & 0o022 and not sticky_trusted:
+                if _has_untrusted_writers(info, child) and not sticky_trusted:
                     offenders.append((str(walked), f"group/other-writable ({mode:04o})"))
     finally:
         while handles:
@@ -1909,6 +1984,10 @@ def unlink_nudge_file(path: Path) -> None:
 #: `hook_cadence_carrier.SAVED_SOURCES`, and `HOOK_CADENCE_NONE` is its `NO_SAVED_LEVEL`; a test keeps them equal.
 HOOK_CADENCE_MAX_BYTES = 512
 HOOK_CADENCE_SOURCES = ("preference:context", "preference")
+#: What a hook of a remote account keeps besides: a level that the server reports although the person saved none.
+#: Such a hook has no other way to learn it, while a local install reads its own config file and default. An
+#: unreadable record (`preference:unavailable`) is no level in either.
+HOOK_CADENCE_ACCOUNT_SOURCES = (*HOOK_CADENCE_SOURCES, "env", "config", "default")
 HOOK_CADENCE_NONE = "none"
 #: Only a hook in MCP activation mode refreshes the record, on every prompt. One that left that mode would otherwise
 #: let a stale level outrank this machine's config file for good.
@@ -1919,10 +1998,13 @@ def hook_cadence_path(hook_home: Path) -> Path:
     return hook_home / ".cache" / "exomem-nudge" / "hook_cadence"
 
 
-def stored_hook_cadence(hook_home: Path, *, max_age: int = HOOK_CADENCE_MAX_AGE_SECONDS) -> dict | None:
+def stored_hook_cadence(
+    hook_home: Path, *, max_age: int = HOOK_CADENCE_MAX_AGE_SECONDS, account: bool = False
+) -> dict | None:
     """The last answer within the requested age, including an explicit clearance without a level.
 
-    Each hook checks the level against its own table. Only a saved preference may supply a level.
+    Each hook checks the level against its own table. Only a saved preference may supply a level, except to a
+    hook of a remote `account`, which also takes one that the server reported from another source.
     """
     try:
         data = json.loads(read_nudge_file(hook_cadence_path(hook_home), HOOK_CADENCE_MAX_BYTES, private=True))
@@ -1937,9 +2019,22 @@ def stored_hook_cadence(hook_home: Path, *, max_age: int = HOOK_CADENCE_MAX_AGE_
         return None
     if data.get("source") == HOOK_CADENCE_NONE:
         return {"source": HOOK_CADENCE_NONE}
-    if data.get("source") not in HOOK_CADENCE_SOURCES:
+    if data.get("source") not in (HOOK_CADENCE_ACCOUNT_SOURCES if account else HOOK_CADENCE_SOURCES):
         return None
     return {"level": data.get("level"), "source": data["source"]}
+
+
+def save_hook_cadence(hook_home: Path, level: str, source: str, *, account: bool = False) -> None:
+    """Store a level as the `hook_cadence` record: the one writer, for each hook that learns one.
+
+    Only a saved-preference source is kept, so a local install's file can never hold an operator environment, a
+    config file or a default, which it resolves itself. A hook of a remote `account` keeps those too, because
+    the server's answer is all it has. Raises on an unsafe state directory; the callers stay best-effort.
+    """
+    if source not in (HOOK_CADENCE_ACCOUNT_SOURCES if account else HOOK_CADENCE_SOURCES):
+        return
+    document = {"level": level, "source": source, "received_at": int(time.time())}
+    write_nudge_file(hook_cadence_path(hook_home), json.dumps(document).encode("utf-8"))
 
 
 def write_nudge_file(path: Path, content: bytes, *, append: bool = False) -> None:
@@ -1995,6 +2090,67 @@ def _unlink_at(directory: _SecureDirectory, name: str) -> None:
         os.unlink(directory.path / name)
     else:
         os.unlink(name, dir_fd=directory.fd)
+
+
+# --- Stop-hook marks: what the prompt hook and the tool-result hook leave for the next Stop ---------------------
+#
+# One small file per event in the nudge state directory, named `mark_<digest>_<kind>[_<unique>]`. The digest is the
+# one the next-turn reminder uses, so a sanitised session id never joins two sessions. `typed` is one idempotent
+# file (the prompt hook saw a typed person turn); `write` and `record` are one file per event, so parallel tool
+# calls lose none. The Stop hook takes them: it reads and deletes what it consumed.
+MARK_KINDS = ("typed", "write", "record")  # nosemgrep: ep-word-set -- the kinds of mark file these hooks write and read, a protocol of their state folder.
+MARK_TAKE_LIMIT = 256
+#: A mark whose session never reached a Stop would stay for good; the next take drops what is older than a day.
+MARK_MAX_AGE_SECONDS = 86400
+_MARK_PREFIX = "mark_"
+
+
+def _mark_prefix(client: str, session_id: str) -> str:
+    digest = _sha256_bytes(f"{client}\0{session_id}".encode("utf-8", "surrogatepass"))[:32]
+    return f"{_MARK_PREFIX}{digest}_"
+
+
+def add_nudge_mark(hook_home: Path, client: str, session_id: str, kind: str) -> None:
+    """Leave one mark for the session's next Stop. Raises on an unsafe state directory; callers stay best-effort."""
+    if kind not in MARK_KINDS or not session_id:
+        return
+    name = _mark_prefix(client, session_id) + kind
+    if kind != "typed":
+        name += f"_{time.time_ns()}_{secrets.token_hex(4)}"
+    write_nudge_file(Path(hook_home) / ".cache" / "exomem-nudge" / name, b"1")
+
+
+def take_nudge_marks(hook_home: Path, client: str, session_id: str) -> list[str]:
+    """Read and delete this session's marks, returning their kinds (at most `MARK_TAKE_LIMIT`). Never raises.
+
+    Also deletes any mark of another session that is older than `MARK_MAX_AGE_SECONDS`.
+    """
+    kinds: list[str] = []
+    prefix = _mark_prefix(client, session_id) if session_id else None
+    try:
+        with _open_secure_directory(
+            Path(hook_home) / ".cache" / "exomem-nudge", create=False
+        ) as directory:
+            _require_trusted_directory(directory)
+            now = time.time()
+            for name in _list_directory(directory):
+                if not name.startswith(_MARK_PREFIX):
+                    continue
+                own = prefix is not None and name.startswith(prefix)
+                if own and len(kinds) < MARK_TAKE_LIMIT:
+                    kind = name[len(prefix) :].split("_", 1)[0]
+                    if kind in MARK_KINDS:
+                        kinds.append(kind)
+                        _unlink_at(directory, name)
+                    continue
+                if own:
+                    continue  # over the limit: left for the next Stop
+                info = _entry_stat(directory, name)
+                if info is not None and now - info.st_mtime > MARK_MAX_AGE_SECONDS:
+                    _unlink_at(directory, name)
+    except Exception:  # noqa: BLE001 - a missing or unsafe state directory means no marks
+        pass
+    return kinds
 
 
 class _AdvisoryLock:
@@ -4658,7 +4814,7 @@ def _dispatch_core(
     started = time.monotonic_ns()
     # Before anything else, and for every event: the retrieve hook's continuity
     # token describes a run of turns this event ends.
-    _clear_activation_token(home, client, str(event["session_id"]))
+    _clear_activation_token(home, client, str(event["session_id"]), ended=event["event"] == "SessionEnd")
     _rearm_nudges(home, str(event["session_id"]))
     if event["event"] in {"PreCompact", "SessionEnd"}:
         # Prune before the write: a home whose writes fail must still shed state.

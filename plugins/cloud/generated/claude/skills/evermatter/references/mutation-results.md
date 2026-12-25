@@ -131,9 +131,13 @@ For material that truly stands alone, send `unlinked_reason` with the creation c
 relation over that reason. A later edit needs no new reason, but an edit that removes a page's last
 qualifying relation is refused.
 
-When a write lists `undeclared_referents`, each name is a link to nothing. Resolve it first.
-For a stable name that is central to the text or recurring, follow the receipt's capture guidance.
-Otherwise leave it open, so a later mention can still offer it; dismissing a name with
+When a write lists `undeclared_referents`, each name is a link to nothing.
+
+When `proactive_capture` is `silent`: Resolve each name before you create its Entity; create it when the identity is stable and central to this text or recurring, and otherwise leave the name open.
+When it is `advisory`: Resolve each name first. If the identity is stable and central to this text or recurring, offer the save in one line and stop. Otherwise leave the name open.
+When it is `off`, leave the name open unless the person asks. A subject that the person lowered takes the lower value.
+
+An open name stays, so a later mention can still offer it; dismissing a name with
 `decide_review_item` mutes it for every page, so dismiss only a name that is no identity.
 
 ### Held Record candidates

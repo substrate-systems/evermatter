@@ -4232,15 +4232,15 @@ def test_trusted_directory_error_names_the_failing_ancestor_not_the_leaf(
 ) -> None:
     """#477: the guard walks ancestors but the message always named the leaf.
 
-    On a `umask 0002` box — the Debian/Ubuntu default — `~/.claude` and
-    `~/.claude/hooks` are both 0775, so a first install fails naming
-    `.claude/hooks`. Chmod that, and it fails again with the same path, because
-    the real offender is the ancestor. The reporter needed three runs to install.
+    With `~/.claude` and `~/.claude/hooks` both writable by others, a first
+    install fails naming `.claude/hooks`. Chmod that, and it fails again with the
+    same path, because the real offender is the ancestor. The mode is 0777
+    here because 0775 is accepted when the group is the owner's private one.
     """
     home = tmp_path / "home"
     hooks = home / ".claude" / "hooks"
     hooks.mkdir(parents=True)
-    (home / ".claude").chmod(0o775)  # the real offender
+    (home / ".claude").chmod(0o777)  # the real offender
     hooks.chmod(0o700)  # already fine
 
     offenders = checkpoint.unsafe_trusted_directory_ancestors(hooks)
@@ -4256,8 +4256,8 @@ def test_trusted_directory_reports_every_offender_in_one_pass(tmp_path: Path) ->
     home = tmp_path / "home"
     hooks = home / ".claude" / "hooks"
     hooks.mkdir(parents=True)
-    (home / ".claude").chmod(0o775)
-    hooks.chmod(0o775)
+    (home / ".claude").chmod(0o777)
+    hooks.chmod(0o777)
 
     offenders = checkpoint.unsafe_trusted_directory_ancestors(hooks)
     named = [path for path, _reason in offenders]

@@ -94,8 +94,9 @@ from .vault import (
 
 log = logging.getLogger(__name__)
 
-#: Frontmatter keys this module is allowed to write. Anything else on a source
-#: is provenance and must survive a correction untouched.
+#: Frontmatter keys this module is allowed to write, beside the domain's own entry in
+#: `topics` (`_topic_change`). Anything else on a source is provenance and must
+#: survive a correction untouched.
 CLASSIFICATION_FIELDS = ("source_type", "domain")
 RECORD_FIELDS = (
     "reclassified", "reclassified_from", "reclassified_reason", "classification_history",
@@ -109,6 +110,9 @@ EVENTS_FIELD = "classification_history"
 #: The optional history-entry and event key that records the pointer fields a repair
 #: changed, each with the value it recorded before (None when the field was absent).
 POINTER_KEY = "pointer"
+#: The history-entry key that records what a correction of the domain did to `topics`: the values it
+#: added and the values it removed, so a revert does exactly the opposite (`_topic_change`).
+TOPICS_KEY = "topics"
 
 #: The form a prose mention of the source's path is reported under, beside the link forms.
 MENTION_FORM = "mention"
@@ -374,7 +378,7 @@ def _classification_events(
         }
         if legacy:
             record["legacy"] = legacy
-    event = {
+    event: dict[str, Any] = {
         "operation": operation,
         # The declared transform runs twice; allocate time before constructing it.
         "at": dt.datetime.now(dt.UTC).isoformat(),
@@ -391,6 +395,90 @@ def _classification_events(
     return {**record, "coverage": "retained-only", "events": [*record["events"], event]}
 
 
+def _topics(front: Mapping[str, Any]) -> list[Any]:
+    """The page's topics as it states them; an entry that is not a string is kept as it is."""
+    stated = front.get("topics")
+    if isinstance(stated, str) and stated:
+        return [stated]
+    return list(stated) if isinstance(stated, list) else []
+
+
+def _domain_topic_is_ours(front: Mapping[str, Any], domain: str) -> bool:
+    """Whether capture or a correction wrote the page's domain into `topics`.
+
+    Only then may a correction take it out. The latest entry that corrected the domain and still
+    stands says what it added. A correction by a release that left `topics` alone added nothing,
+    so a topic there is the page's own. With no such entry the domain is the one the Source was
+    captured with.
+    """
+    for entry in reversed(_history(front)):
+        if not isinstance(entry, dict):
+            continue
+        if TOPICS_KEY in entry:
+            return domain in _restorable_topics(entry)["added"]
+        if "domain" in entry and entry["domain"] != domain:
+            return False
+    # A legacy value that is only a path is from a release that wrote no domain in `topics`.
+    return not isinstance(front.get(HISTORY_FIELD), str)
+
+
+def _topic_change(
+    front: Mapping[str, Any], domain: str | None, taxonomy: source_taxonomy.SourceTaxonomy,
+) -> dict[str, list[str]] | None:
+    """What a correction to `domain` adds to and removes from `topics`; None when the domain stays.
+
+    The capture and recall settings read `topics`, so the corrected domain goes there, also on a
+    page captured before `topics` was written. The old domain leaves, in any spelling that the
+    registry resolves to it, unless a correction found it there as a topic of the page.
+    """
+    recorded, topics = _recorded(front, "domain"), _topics(front)
+    unreadable = recorded is None and front.get("domain") is not None
+    if domain is None or domain == recorded or unreadable:
+        return None
+
+    def names(topic: Any, key: str) -> bool:
+        if not isinstance(topic, str):
+            return False
+        found = vocabulary_resolution.resolve_topics(taxonomy, (topic,))
+        return topic == key or found.resolved == (key,)
+
+    removed: list[str] = []
+    if recorded is not None and _domain_topic_is_ours(front, recorded):
+        removed = [topic for topic in topics if names(topic, recorded)]
+    # Only a topic that stays can stand for the new domain: a retired key names its replacement.
+    stays = [topic for topic in topics if topic not in removed]
+    added = [] if any(names(topic, domain) for topic in stays) else [domain]
+    return {"added": added, "removed": removed}
+
+
+def _changed_topics(front: Mapping[str, Any], change: Mapping[str, list[str]]) -> list[Any] | None:
+    """The page's topics after `change`, or None when it changes nothing; empty for none left."""
+    topics = _topics(front)
+    places = [index for index, topic in enumerate(topics) if topic in change["removed"]]
+    kept = [topic for topic in topics if topic not in change["removed"]]
+    place = places[0] if places else len(kept)
+    added = [topic for topic in change["added"] if topic not in kept]
+    changed = [*kept[:place], *added, *kept[place:]]
+    return None if changed == topics else changed
+
+
+def _restorable_topics(entry: Any) -> dict[str, list[str]]:
+    """What a history entry's correction did to `topics`; empty lists when it records nothing."""
+    recorded = entry.get(TOPICS_KEY) if isinstance(entry, dict) else None
+    if recorded is None:
+        return {"added": [], "removed": []}
+    if not isinstance(recorded, dict) or set(recorded) != {"added", "removed"} or any(
+        not isinstance(values, list) or any(not isinstance(value, str) for value in values)
+        for values in recorded.values()
+    ):
+        raise ReclassifyError(
+            "INVALID_HISTORY",
+            f"a history entry's `{TOPICS_KEY}` is not the lists of topics that a correction "
+            "`added` and `removed`; correct the entry first.",
+        )
+    return {key: list(values) for key, values in recorded.items()}
+
+
 def _rewrite_classification(
     text: str,
     *,
@@ -400,16 +488,18 @@ def _rewrite_classification(
     reason: str,
     today: dt.date,
     pointer: Mapping[str, str | None] | None = None,
+    topics: Mapping[str, list[str]] | None = None,
     lineage: Callable[[str], str] | None = None,
 ) -> str:
-    """Return `text` with only the classification and record fields changed.
+    """Return `text` with only the classification and record fields and the domain's topic changed.
 
     Each field is patched where the YAML parser places it, so every other byte
     of the page is kept, and the body is proven unchanged before anything is
     written. A kind or domain equal to the one the page states is left as it is. A
     None kind or domain removes the field, which is how a revert restores a source
     that recorded none. A legacy `reclassified_from` keeps its bytes. `pointer` sets
-    each pointer field to its path, or removes it where the path is None. `lineage`
+    each pointer field to its path, or removes it where the path is None. `topics` names the
+    values that leave and enter the page's `topics`. `lineage`
     first appends or removes the page's own lineage entry, for a correction in place.
     """
     changes: dict[str, Any] = {}
@@ -428,6 +518,11 @@ def _rewrite_classification(
             deletes.append(key)
         else:
             changes[key] = value
+    restated = _changed_topics(front, topics) if topics else None
+    if restated:
+        changes["topics"] = restated
+    elif restated is not None:
+        deletes.append("topics")
     for key, value in (pointer or {}).items():
         if value is None:
             deletes.append(key)
@@ -537,9 +632,9 @@ def _projection(
 ):  # noqa: ANN202 - (kind, domain, destination)
     """Resolve a correction through the capture's own domain seam.
 
-    A domain projects through the strict snapshot and reuses the one existing
-    equivalent folder, so restating a source's domain never moves it into a
-    case-only sibling of the folder it already lives in.
+    A domain projects through the strict snapshot and reuses an existing
+    equivalent folder. Where a domain has several, restating a source's
+    domain can move it into the one that new writes take.
 
     A malformed registry refuses only a domain the caller supplied. A kind-only
     correction carries the source's existing domain, so it falls back to the
@@ -1368,7 +1463,17 @@ def _referrer_outcome(
                 "path": rel,
                 "reason": "the source links itself by its path, and its own bytes cannot change",
             })
-        occupied = store_read.holds_file(vault_root, destination)
+        # Before the answer about what the destination holds, as the move that commits this
+        # refuses it.
+        protected = [
+            {"code": "READONLY_PROTECTED", "path": path, "reason": reason}
+            for path in (rel, destination)
+            if (reason := access.writable_reason(vault_root, path)) is not None
+        ]
+        refusals.extend(protected)
+        # The view of a managed preview reads the page, so it is asked only about a file that
+        # is there.
+        occupied = not protected and store_read.holds_file(vault_root, destination)
         if occupied and (visible is None or visible(destination)):
             refusals.append({
                 "code": "DEST_EXISTS",
@@ -1600,6 +1705,7 @@ def reclassify(
         "domain": _recorded(front, "domain"),
     }
     plan: source_taxonomy.TaxonomyPlan | None = None
+    topic_change: dict[str, list[str]] | None = None
     skipped_warnings: tuple[str, ...] = ()
     if pointer_only:
         # A pointer repair leaves the classification, and so the location, as stated.
@@ -1631,6 +1737,7 @@ def reclassify(
         )
         kind_key = kind_resolution.key
         corrected_domain = domain_resolution.key if domain_resolution else None
+        topic_change = _topic_change(front, corrected_domain, plan.taxonomy)
         skipped_warnings = tuple(
             source_taxonomy.deprecation_warning(resolution)
             for resolution in (kind_resolution, domain_resolution)
@@ -1643,6 +1750,8 @@ def reclassify(
     )
     if pointer_changes:
         previous[POINTER_KEY] = pointer_previous
+    if topic_change is not None:
+        previous[TOPICS_KEY] = topic_change
     events = _classification_events(
         front, path=rel, destination=destination, kind=kind_key,
         domain=corrected_domain, reason=clean_reason, operation="reclassify",
@@ -1667,6 +1776,7 @@ def reclassify(
             reason=clean_reason,
             today=today,
             pointer=pointer_changes,
+            topics=topic_change,
             lineage=in_place_entry,
         )
 
@@ -1762,11 +1872,15 @@ def revert(
         )
     recorded_path, kind, domain = _restorable(history[-1])
     restored_pointer = _restorable_pointer(history[-1])
+    corrected = _restorable_topics(history[-1])
+    restored_topics = {"added": corrected["removed"], "removed": corrected["added"]}
     destination = _previous_location(vault_root, recorded_path)
     current_kind, _ = _current_classification(text)
     _refuse_episode_kind(current_kind, kind)
     from .vault_store import read as store_read
 
+    if (protected := access.writable_reason_among(vault_root, (rel, destination))) is not None:
+        raise ReclassifyError("READONLY_PROTECTED", protected)
     # The store's answer where it serves the path: a store move leaves the file it vacated.
     if destination != rel and store_read.holds_file(vault_root, destination):
         raise ReclassifyError(
@@ -1797,6 +1911,7 @@ def revert(
             reason=clean_reason,
             today=today,
             pointer=restored_pointer,
+            topics=restored_topics,
             lineage=page_lineage.undo_transform(rel) if destination == rel else None,
         )
 

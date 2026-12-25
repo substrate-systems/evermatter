@@ -621,6 +621,86 @@ function Invoke-LoggedNative {
     return (Invoke-EvermatterNative -CommandArgs $CommandArgs).ExitCode
 }
 
+$script:EvermatterServicePythonTool = Join-Path (Split-Path -Parent $PSScriptRoot) "src/evermatter/service_python.py"
+$script:EvermatterOldPythonWarning = "uv could not provide a Python with the SQLite that the Rust save core needs, so saves go through Python. Update uv with 'uv self update' or allow it to download Python; the next upgrade tries again."
+$script:EvermatterServicePythonSeconds = 900
+
+function Invoke-EvermatterServiceVenv {
+    <#
+    .SYNOPSIS
+      Run `uv venv` with the Python that src/evermatter/service_python.py names, for the service environment at $Path, and return its exit code.
+    .DESCRIPTION
+      That Python lives beside the environment. In uv's shared directory, the download would move a link that other
+      programs' environments start through, and change their Python too. A uv that goes over the time limit is stopped
+      and reads as a failure.
+    #>
+    param([string]$Path, [string[]]$VenvArgs)
+
+    $request = Select-String -Path $script:EvermatterServicePythonTool -Pattern '^REQUEST = "([^"]*)"$'
+    $arguments = @("venv", "--managed-python", "--python", $request.Matches[0].Groups[1].Value) + $VenvArgs
+    $start = [System.Diagnostics.ProcessStartInfo]::new((Get-Command uv -CommandType Application | Select-Object -First 1).Source)
+    # Windows PowerShell 5.1 has neither ArgumentList nor a Kill that takes the children along.
+    $start.Arguments = ($arguments | ForEach-Object { "`"$_`"" }) -join " "
+    $start.UseShellExecute = $false
+    $start.Environment["UV_PYTHON_INSTALL_DIR"] = "$Path-python"
+    $uv = [System.Diagnostics.Process]::Start($start)
+    if ($uv.WaitForExit(1000 * $script:EvermatterServicePythonSeconds)) { return $uv.ExitCode }
+    if ($PSVersionTable.PSVersion.Major -ge 7) { $uv.Kill($true) } else { $uv.Kill() }
+    $uv.WaitForExit()
+    Write-Warning "uv took more than $script:EvermatterServicePythonSeconds seconds and was stopped."
+    return 1
+}
+
+function New-EvermatterServiceVenv {
+    param([string]$Path)
+
+    if ((Invoke-EvermatterServiceVenv -Path $Path -VenvArgs @($Path)) -eq 0) { return }
+    Write-Warning $script:EvermatterOldPythonWarning
+    if ((Invoke-LoggedNative @("uv", "venv", $Path, "--python", "3.13")) -ne 0) { throw "uv venv failed" }
+}
+
+function Save-EvermatterServicePython {
+    <#
+    .SYNOPSIS
+      Before an upgrade stops anything: fetch the service Python when the SQLite of $Python is too old. Returns
+      whether Move-EvermatterServiceVenv can move the environment to it.
+    .DESCRIPTION
+      The release runs on the present Python too, so a failure here warns and the upgrade goes on.
+    #>
+    param([string]$Python)
+
+    $judged = Invoke-EvermatterNative -CommandArgs @($Python, "-I", $script:EvermatterServicePythonTool) -Quiet
+    if ($judged.ExitCode -eq 0) { return $false }
+    $venv = Split-Path -Parent (Split-Path -Parent $Python)
+    $config = Join-Path $venv "pyvenv.cfg"
+    if (-not (Test-Path $config) -or -not (Select-String -Path $config -Pattern '^version(_info)? = 3\.13(\.|$)' -Quiet)) {
+        Write-Warning "$venv is not a Python 3.13 environment, so a move would lose its packages. It keeps an old SQLite, and saves go through Python."
+        return $false
+    }
+    Write-Host "Fetching a Python with a newer SQLite for the service..."
+    $scratch = Join-Path ([System.IO.Path]::GetTempPath()) "evermatter-python-$([guid]::NewGuid())"
+    try {
+        if ((Invoke-EvermatterServiceVenv -Path $venv -VenvArgs @($scratch)) -eq 0) { return $true }
+    } finally {
+        Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Warning $script:EvermatterOldPythonWarning
+    return $false
+}
+
+function Move-EvermatterServiceVenv {
+    <#
+    .SYNOPSIS
+      Move a stopped service's environment to the fetched Python and keep its packages. It downloads nothing.
+    #>
+    param([string]$Python)
+
+    $venv = Split-Path -Parent (Split-Path -Parent $Python)
+    if ((Invoke-EvermatterServiceVenv -Path $venv -VenvArgs @("--offline", "--allow-existing", $venv)) -ne 0) {
+        Write-Warning $script:EvermatterOldPythonWarning
+    }
+}
+
 function Get-EvermatterPackageSpec {
     <#
     .SYNOPSIS

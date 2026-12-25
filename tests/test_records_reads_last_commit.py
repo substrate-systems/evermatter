@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import itertools
+import json
+import re
 import sqlite3
 import threading
 import time
@@ -17,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_collection_store_importer import ndjson, write_source
@@ -34,7 +37,7 @@ from test_collection_store_service import (
 )
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
 
-from evermatter import call_spans, commands, writer_lease
+from evermatter import call_spans, commands, due_state_queue, writer_lease
 from evermatter.cli_ops import OpError
 from evermatter.governance.principal import local_owner_principal, request_scope
 
@@ -71,6 +74,12 @@ def store_thread_held(server, *, under_boundary=False):
         finally:
             release.set()
             holder.result(timeout=15)
+
+
+def a_save_is_queued(server):
+    """Whether a client's save waits for the store thread. The replica's own step may wait there too, before the save
+    or after it, so the length of the queue does not tell."""
+    return any(request.client_write for request in list(server._requests))
 
 
 def hold_a_candidate(root, collection=CID):
@@ -436,7 +445,7 @@ def test_a_planning_query_waits_for_its_own_clients_add_that_waits_behind_other_
         with store_thread_held(server) as (_holder, release):
             adding = pool.submit(call, root, "plan_memory", action="add", collection=PLAN,
                                  why="plan more", item=item)
-            _until(lambda: len(server._requests) == 1)
+            _until(lambda: a_save_is_queued(server))
             waiting.clear()
             querying = pool.submit(call, root, "plan_memory", action="query", collection=PLAN)
             _until(waiting.is_set)
@@ -575,6 +584,91 @@ def _one_oauth_login_across_a_refresh(tmp_path, monkeypatch):
     return partial(_call_over, app, first), partial(_call_over, app, app.refresh())
 
 
+def test_another_process_sees_which_saves_the_store_thread_owes_each_login(service, tmp_path, monkeypatch):
+    """Catches a read door that answers a login without the save it just sent, waits for another login's save, or
+    waits for one that ended."""
+    from evermatter import client_saves, read_door, runtime_state
+
+    runtime_directory = tmp_path / "runtime"
+    runtime_directory.mkdir(mode=0o700)
+    monkeypatch.setattr(runtime_state, "worker_directory", lambda: runtime_directory)
+    monkeypatch.setenv(read_door.CONTROL_ENV, str(tmp_path / "control.sock"))
+    app = _OAuthApp(tmp_path, monkeypatch)
+    root, server, saver = service.root, runtime._server(service.root), app.sign_in()
+    refreshed, other = app.refresh(), app.sign_in()
+
+    def owed(token, collection=CID):
+        with app.over(token) as who, request_scope(who):
+            return runtime.owed_to_request(root, collection)
+
+    assert owed(saver) is None, "the worker has told nothing yet"
+    with ThreadPoolExecutor(max_workers=1) as pool, store_thread_held(server):
+        saving = pool.submit(_call_over, app, saver, root, "record_memory", action="append", collection=CID,
+                             item={"title": "Told"}, why="a save that waits")
+        _until(lambda: client_saves.owed(root))
+        assert [owed(token) for token in (saver, refreshed, other)] == [1, 1, 0]
+        assert owed(saver, "Any title") == 1, "a title may name the collection"
+        assert owed(saver, "12345678-90ab-4def-9234-567890abcdef") == 0
+        told = runtime_state.vault_file(runtime_state.SAVES_FILE, root).read_text(encoding="utf-8")
+        assert "Told" not in told and "reader" not in told
+    assert saving.result(timeout=10)["outcome"] == "committed"
+    _until(lambda: owed(saver) == 0)
+
+
+def test_the_read_door_leaves_no_receipt_that_the_workers_own_filter_would_not(service):
+    """Catches a door that writes a receipt at every read for a collection that the worker releases without one, and
+    one that takes its decision about a source for a decision about each member that names the same page."""
+    from evermatter import read_door_serve
+    from evermatter.governance import egress
+
+    root = service.root
+    reply = json.loads(json.dumps(call(root, "record_memory", **QUERY)))
+    paths = [source["path"] for source in reply["source_versions"]]
+
+    def recorded(reply, paths):
+        with (request_scope(OWNER), egress.disclosure_boundary(root, "record_memory") as collector,
+              read_door_serve._store_view(root), egress.decided_slots(read_door_serve._decided(reply, paths))):
+            assert egress.postfilter("record_memory", reply, root) == reply
+        return len(collector.outcomes)
+
+    assert paths and recorded(reply, paths) == 0
+    assert recorded(reply, []) == recorded({**reply, "quoted": {"path": paths[0]}}, paths) == 1
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["open", "closed-by-the-owner"])
+def test_the_read_door_decides_a_collection_that_a_recall_names_as_the_worker_does(service, monkeypatch, closed):
+    """Catches a door that keeps back every recall that names a collection, because no store server runs in its process,
+    and one that shows a collection that the owner closed."""
+    from test_collection_store_writer import manifest_path
+
+    from evermatter import read_door_recall, read_door_serve
+    from evermatter.governance import egress
+
+    root = service.root
+    if closed:
+        folder = manifest_path().removeprefix("Knowledge Base/").rpartition("/")[0]
+        rules = root / "Knowledge Base/_Governance"
+        for kind, text in (("scopes", f'id: 01ARZ3NDEKTSV4RRFFQ69G5FAW\nname: Closed\npaths: ["{folder}/**"]\n'),
+                           ("rules", 'id: 01ARZ3NDEKTSV4RRFFQ69G5FB1\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAW"]\n'
+                                     "audience: owner\nceiling: 0\n")):
+            (rules / kind).mkdir(parents=True, exist_ok=True)
+            (rules / kind / "closed.yaml").write_text(f"governance_version: 1\n{text}", encoding="utf-8")
+    packet = {"map": {"items": [{"title": "Work", "path": manifest_path()}]}}
+    answer = SimpleNamespace(records=[{"path": manifest_path()}])
+
+    def decided():
+        with request_scope(OWNER):
+            # The filter also gives each recall a number of its own.
+            shown = egress.postfilter("activate_context", packet, root)["map"]
+            return read_door_recall.withheld(root, answer), shown
+
+    worker = decided()
+    assert worker == (([manifest_path()], {"items": []}) if closed else ([], packet["map"]))
+    monkeypatch.setattr(runtime, "_server", lambda _root: None)
+    with read_door_serve._owned_pages(root):
+        assert decided() == worker
+
+
 @pytest.mark.parametrize("over", [
     pytest.param(_the_stdio_door, id="door-without-a-login"),
     pytest.param(_one_oauth_login_across_a_refresh, id="oauth-login-after-a-token-refresh"),
@@ -595,7 +689,7 @@ def test_a_read_whose_connections_save_waits_past_the_reads_deadline_answers_que
             saving = pool.submit(save, root, "record_memory", action="append", collection=CID,
                                  item={"title": "Behind other work"},
                                  why="a save behind other work")
-            _until(lambda: len(server._requests) == 1)
+            _until(lambda: a_save_is_queued(server))
             token = request_budget.set_current(request_budget.RequestBudget(
                 seconds=request_budget.DELIVERY_RESERVE_SECONDS + 1.0))
             try:
@@ -630,7 +724,7 @@ def test_a_read_over_another_connection_answers_beside_a_save_that_waits_behind_
                                  action="append", collection=CID,
                                  item={"title": "Behind other work"},
                                  why="a save behind other work")
-            _until(lambda: len(server._requests) == 1)
+            _until(lambda: a_save_is_queued(server))
             token = request_budget.set_current(request_budget.RequestBudget(
                 seconds=request_budget.DELIVERY_RESERVE_SECONDS + 1.0))
             try:
@@ -3720,6 +3814,33 @@ def test_a_fresh_snapshot_that_cannot_be_served_names_its_cause(service, monkeyp
         call(service.root, "record_memory", **QUERY)
     assert len(passes) == 2, "the read did not get its fresh snapshot"
     assert refused.value.code == code, refused.value.message
+
+
+@pytest.mark.parametrize("route", ["a Records query", "another read"])
+def test_the_stores_wal_record_can_name_a_read_beside_the_store_thread(service, monkeypatch, route):
+    """Defect: a long read beside the store thread kept the WAL from being copied back, while the store's own record
+    of the oldest snapshot named a younger one, or named every such read alike."""
+    from evermatter.collection_store import connection
+
+    root, holders, eligible = service.root, [], connection.records_snapshot_eligible
+
+    def look(*args):
+        holders.extend(holder for _path, _since, holder in list(connection._PINS.values()))
+        return eligible(*args) if args else None
+
+    monkeypatch.setattr(connection, "records_snapshot_eligible", look)
+    if route == "a Records query":
+        assert call(root, "record_memory", **QUERY)["rows"]
+        site = r"[a-z_.]+:[a-z_]+:\d+"
+    else:
+        # A background pass, which no MCP call binds.
+        monkeypatch.setattr(due_state_queue, "_served_points", lambda _root: look())
+        due_state_queue._Projection(root)._build_served(dict)
+        site = r"due_state_queue:_build_served:\d+"
+
+    named = [holder for holder in holders if holder.startswith(runtime.READ_BESIDE_HOLDER)]
+    assert named and all(re.fullmatch(f"{runtime.READ_BESIDE_HOLDER}@{site}", holder) for holder in named), holders
+    _until(lambda: connection.oldest_pin(connection.store_path(root)) is None)
 
 
 def test_a_unit_that_holds_the_store_thread_past_the_wal_limit_does_not_close_the_gate(service):

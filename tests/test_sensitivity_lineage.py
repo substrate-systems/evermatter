@@ -8,9 +8,12 @@ invented.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
+from functools import partial
+from types import SimpleNamespace
 
 import pytest
 from test_governance_egress import SCOPE_ID
@@ -23,7 +26,7 @@ from test_vault_store_scope_sets import commit
 from test_vault_store_write_path import served  # noqa: F401
 
 from evermatter import doctor, memory_refs, memory_settings, sensitivity_classes
-from evermatter.collection_store import connection
+from evermatter.collection_store import connection, preview, runtime
 from evermatter.governance import egress, membership, policy, store
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.vault_store import (
@@ -68,11 +71,46 @@ def classes(root, path):
     return sensitivity_lineage.page_classes(root, path)
 
 
+def settle_once(root, bound):
+    """One lineage batch. The store thread looks for work through a guarded reader first, so each batch checks here that
+    the reader may read all that the look reads, and that it answers as the writer does."""
+    with connection.store_reader(connection.store_path(root), bound.handle.readers) as reader:
+        assert sensitivity_lineage.pending(reader, root) == sensitivity_lineage.pending(bound.connection, root)
+    return sensitivity_lineage.settle(root, bound)
+
+
 def settle_lineage(root, bound):
-    """Run the store thread's lineage ticks until nothing is due."""
+    """Run the store thread's lineage batches until nothing is due."""
     for _ in range(60):
-        if sensitivity_lineage.settle(root, bound) != rederive.ADVANCED:
+        if settle_once(root, bound) != rederive.ADVANCED:
             return
+    raise AssertionError("lineage still had work due after 60 ticks")
+
+
+def store_thread(root, bound, monkeypatch, *, aside=lambda: False):
+    """The store thread's lineage tick, over the writer that the test holds and that writer's pool of guarded readers.
+    `aside` says whether a request waits."""
+    @contextmanager
+    def checkout(*_arguments):
+        yield bound
+
+    monkeypatch.setattr(preview, "preview_store", checkout)
+    thread = SimpleNamespace(
+        root=root, _idle_released=lambda: False, _aside=aside,
+        runtime=SimpleNamespace(path=connection.store_path(root), reader_pool=lambda: bound.handle.readers),
+    )
+    thread._window_stop = partial(runtime.StoreServer._window_stop, thread)
+    return partial(runtime.StoreServer._lineage_tick, thread)
+
+
+def tick_until_it_waits(tick, caplog):
+    """Tick for as long as the thread asks to come back at once; how long it asks to wait then. No tick may fail."""
+    caplog.clear()
+    for _ in range(60):
+        wait = tick()
+        assert not [entry.exc_info for entry in caplog.records if entry.name == runtime.__name__], caplog.text
+        if wait:
+            return wait
     raise AssertionError("lineage still had work due after 60 ticks")
 
 
@@ -618,17 +656,9 @@ def test_a_delete_while_a_labelled_save_backs_off_keeps_the_next_citer_withheld_
 def test_a_file_removed_while_the_page_that_embeds_it_fails_to_index_keeps_its_citer_withheld(stored, writer, monkeypatch):  # noqa: F811
     """Defect: removing a file retires the classes it holds now, while the label that its embedding page just gained
     waits after failed indexing attempts, so the note that cites the file is released without that class."""
-    import hashlib
-
     restrict_external(stored, HEALTH)
-    binary = "Knowledge Base/Notes/chart.png"
-    raw = b"fixture image"
-    (stored / binary).parent.mkdir(parents=True, exist_ok=True)
-    (stored / binary).write_bytes(raw)
-    write.commit(writer, write.StoreChange(
-        write.Origin.GOVERNED, "record chart",
-        binaries=(write.BinaryRecord(binary, hashlib.sha256(raw).hexdigest(), len(raw)),),
-    ))
+    binary = CHART
+    record_file(stored, writer, binary)
     commit(writer, {
         CLINIC: note("title: Clinic Visit\ntype: note\n", f"![[{binary}]]\n"),
         SUMMARY: note(f'title: Visit Summary\ntype: note\nsources: ["[[{binary}]]"]\n'),
@@ -646,12 +676,168 @@ def test_a_file_removed_while_the_page_that_embeds_it_fails_to_index_keeps_its_c
     derivation.drain(stored, writer)
     settle_lineage(stored, writer)
     assert withheld_from_external(stored, [SUMMARY, OPEN]) == {SUMMARY}
+    with request_scope(OWNER):
+        view = sensitivity_lineage.owner_view(stored)
+    assert view["removals_waiting"] == [{"removed": binary, "waits_for": [CLINIC]}]
 
     retry_now(writer, CLINIC)
     derivation.drain(stored, writer)
     settle_lineage(stored, writer)
     assert classes(stored, SUMMARY) == ("health",)
     assert withheld_from_external(stored, [SUMMARY, OPEN]) == {SUMMARY}
+
+
+CHART, PLAN = "Knowledge Base/Notes/chart.png", "Knowledge Base/Notes/plan.png"
+EMBEDS = f"![[{CHART}]]\n"
+
+
+def record_file(root, bound, path):
+    raw = b"fixture image"
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    (root / path).write_bytes(raw)
+    write.commit(bound, write.StoreChange(
+        write.Origin.GOVERNED, "record file",
+        binaries=(write.BinaryRecord(path, hashlib.sha256(raw).hexdigest(), len(raw)),),
+    ))
+
+
+def remove_file(bound, *pages):
+    """Remove the chart, and `pages` in the same change."""
+    write.commit(bound, write.StoreChange(
+        write.Origin.GOVERNED, "remove chart", deletes=tuple(map(write.PageDelete, pages)),
+        binary_deletes=(write.BinaryDelete(CHART),),
+    ))
+
+
+def forget(bound, mark):
+    with bound.handle.transaction() as tx:
+        tx.execute("DELETE FROM store_meta WHERE key = ?", (mark,))
+
+
+def behind_a_failing_save(root, bound, monkeypatch):
+    """The page that embeds the file has a new label, and that save cannot be indexed yet."""
+    with monkeypatch.context() as paused:
+        paused.setattr(derivation, "committed", lambda *_arguments: None)
+        commit(bound, {CLINIC: note(f"title: Clinic Visit\ntype: note\n{HEALTH}\n", EMBEDS)})
+    back_off(bound, CLINIC)
+    remove_file(bound)
+
+    def indexed():
+        retry_now(bound, CLINIC)
+        derivation.drain(root, bound)
+    return indexed
+
+
+def before_the_first_pass_ends(root, bound, _monkeypatch):
+    """The registry pass still derives the vault, as after a new migration."""
+    commit(bound, {CLINIC: note(f"title: Clinic Visit\ntype: note\n{HEALTH}\n", EMBEDS)})
+    settle_lineage(root, bound)
+    forget(bound, sensitivity_lineage.READY)
+    remove_file(bound, CLINIC)
+    derivation.drain(root, bound)
+    return lambda: rederive_all(root, bound)
+
+
+def during_the_naming_pass(root, bound, monkeypatch):
+    """An update to a new naming rule names every item again, and the save still cannot be indexed."""
+    forget(bound, sensitivity_lineage.NAME_PROOF)
+    return behind_a_failing_save(root, bound, monkeypatch)
+
+
+def rederive_all(root, bound):
+    with bound.handle.transaction() as tx:
+        rederive.record_overlay_change(tx, tx.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()[0])
+    for _ in range(60):
+        if rederive.settle(root, bound) == rederive.IDLE:
+            return
+    raise AssertionError("the registry pass did not end")
+
+
+@pytest.mark.parametrize("removed", [behind_a_failing_save, before_the_first_pass_ends, during_the_naming_pass])
+def test_the_store_thread_settles_a_removed_file_that_had_to_wait(
+    stored, writer, monkeypatch, caplog, removed,  # noqa: F811
+):
+    """Defect: a file is removed while its class cannot be proven. Once nothing else is due, the store thread plans the
+    removal on its guarded reader, which refuses the raw read of the pages that own the file. So every tick fails, and
+    the file's removal, each later one and the owner's settings wait for good."""
+    restrict_external(stored, HEALTH)
+    record_file(stored, writer, CHART)
+    commit(writer, {
+        CLINIC: note("title: Clinic Visit\ntype: note\n", EMBEDS),
+        SUMMARY: cites("Visit Summary", CHART),
+        OPEN: note("title: Harbour Walk\ntype: note\n"),
+    })
+    settle_lineage(stored, writer)
+    tick = store_thread(stored, writer, monkeypatch)
+
+    unblock = removed(stored, writer, monkeypatch)
+    assert sensitivity_lineage.figures(writer.connection)["removals_pending"], "the file's removal waits"
+    tick_until_it_waits(tick, caplog)
+    assert sensitivity_lineage._name_position(writer.connection) is None, "the naming pass ends before the removal"
+    unblock()
+    assert tick_until_it_waits(tick, caplog) == runtime.SCOPES_IDLE_SECONDS, "nothing is left to do"
+
+    found = sensitivity_lineage.figures(writer.connection)
+    assert (found["state"], found["removals_pending"]) == ("settled", 0)
+    assert withheld_from_external(stored, [SUMMARY, OPEN]) == {SUMMARY}
+    assert classes(stored, SUMMARY) == ("health",)
+
+
+@pytest.mark.parametrize(("part", "plan_proven"), [
+    ("_spread_removals", True), ("_derive_binaries", False), ("_resolve_removals", True),
+])
+def test_a_part_of_a_lineage_batch_that_fails_leaves_the_others_stored(
+    stored, writer, monkeypatch, part, plan_proven,  # noqa: F811
+):
+    """Defect: one part that fails at every tick rolls back what the other parts of the same batch derived. Or a removal
+    resolves although a part that it could depend on failed."""
+    restrict_external(stored, HEALTH)
+    record_file(stored, writer, CHART)
+    commit(writer, {
+        CLINIC: note("title: Clinic Visit\ntype: note\n", EMBEDS), SUMMARY: cites("Visit Summary", CHART),
+    })
+    settle_lineage(stored, writer)
+    behind_a_failing_save(stored, writer, monkeypatch)()
+    settle_page = "Knowledge Base/Notes/Harbour Walk.md"
+    record_file(stored, writer, PLAN)
+    commit(writer, {settle_page: note("title: Harbour Walk\ntype: note\n", f"![[{PLAN}]]\n")})
+    tick = store_thread(stored, writer, monkeypatch)
+
+    def broken(*_arguments):
+        raise sqlite3.DatabaseError("a part that fails")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(sensitivity_lineage, part, broken)
+        assert [tick() for _ in range(3)] == [runtime.IMPORT_RETRY_SECONDS] * 3
+    assert (sensitivity_lineage.file_classes(stored, PLAN) is not None) == plan_proven
+    assert sensitivity_lineage.figures(writer.connection)["removals_pending"] == 1
+    assert withheld_from_external(stored, [SUMMARY]) == {SUMMARY}
+
+    settle_lineage(stored, writer)
+    assert sensitivity_lineage.file_classes(stored, PLAN) == ()
+    assert sensitivity_lineage.figures(writer.connection)["removals_pending"] == 0
+    assert classes(stored, SUMMARY) == ("health",)
+
+
+def test_the_naming_pass_gives_way_to_a_request_only_after_its_minimum(stored, writer, monkeypatch, caplog):  # noqa: F811
+    """Defects: a request that is sent while an update names the stored items waited for the whole part of the pass;
+    then, with a request always waiting, each part ended after one item and the pass took hours."""
+    commit(writer, {CLINIC: LABELLED, SUMMARY: cites("Visit Summary", "Clinic Visit")})
+    settle_lineage(stored, writer)
+    forget(writer, sensitivity_lineage.NAME_PROOF)
+    items = [row[0] for row in writer.connection.execute("SELECT item_id FROM sensitivity_items ORDER BY item_id")]
+    assert len(items) > 2
+    tick = store_thread(stored, writer, monkeypatch, aside=lambda: True)
+
+    monkeypatch.setattr(runtime, "VIEWS_WINDOW_MIN_SECONDS", 0.0)
+    assert tick() == 0.0
+    assert sensitivity_lineage._name_position(writer.connection) == (0, items[0]), "past its minimum a part ends"
+    monkeypatch.setattr(runtime, "VIEWS_WINDOW_MIN_SECONDS", 60.0)
+    assert tick() == 0.0
+    step, _after = sensitivity_lineage._name_position(writer.connection) or (99, None)
+    assert step > 0, "within its minimum a part goes on beside the request"
+    tick_until_it_waits(tick, caplog)
+    assert sensitivity_lineage._name_position(writer.connection) is None
 
 
 def cites(title: str, cited: str) -> bytes:
@@ -1058,9 +1244,12 @@ def test_a_filtering_read_checks_pending_pages_in_statements_that_do_not_grow_wi
     monkeypatch.setattr(derivation, "committed", lambda *_arguments: None)
 
     def overlay_statements(pending):
-        # Each pending page cites the labelled page and the next walk, so each could pass a class along.
+        # Each pending page cites the labelled page and the next walk, so each could pass a class along. Each carries
+        # an identity and the mark of a record writer, so each could be a copy of record text.
         commit(writer, {path: note(
-            f'title: Walk {n}\ntype: note\nsources: ["[[Clinic Visit]]", "[[Walk {(n + 1) % pending}]]"]\n',
+            f'title: Walk {n}\ntype: note\nexomem_id: {memory_refs.new_id()}\n'
+            f'sources: ["[[Clinic Visit]]", "[[Walk {(n + 1) % pending}]]"]\n',
+            f"<!-- exomem-record-id: {memory_refs.new_id()} -->\n",
         ) for n, path in enumerate(walks[:pending])})
         with closing(connection.open_reader(connection.store_path(stored), governed=False)) as reader:
             reader.execute("BEGIN")
@@ -1073,6 +1262,17 @@ def test_a_filtering_read_checks_pending_pages_in_statements_that_do_not_grow_wi
         return len(ran)
 
     assert overlay_statements(2) == overlay_statements(8)
+
+
+def test_a_file_outside_the_store_takes_no_class_from_a_page_that_names_it_only_in_frontmatter(stored, writer):  # noqa: F811
+    """Such a file takes the classes of the pages whose text names it. A frontmatter link gives it none, and it
+    takes none away from a relation line that names the same file."""
+    scan = "Knowledge Base/Evidence/Documents/chart-scan.pdf"
+    fields = f'title: Clinic Visit\ntype: note\nsensitivity: [health]\nevidence: ["[[{scan}]]"]\n'
+    commit(writer, {CLINIC: note(fields)})
+    assert sensitivity_lineage.file_classes(stored, scan) == ()
+    commit(writer, {CLINIC: note(fields, f"## Relations\n\n- supports [[{scan}]]\n")})
+    assert sensitivity_lineage.file_classes(stored, scan) == ("health",)
 
 
 def test_a_file_holds_the_classes_of_its_page_and_of_the_pages_that_embed_it(stored, writer):  # noqa: F811
@@ -1152,7 +1352,7 @@ def test_a_policy_without_a_class_scope_reads_no_lineage(stored, writer, monkeyp
         tx.execute("UPDATE store_meta SET value = '0' WHERE key = ?", (sensitivity_lineage.READY,))
     lineage_reads = []
     real_read = sensitivity_lineage._read
-    monkeypatch.setattr(sensitivity_lineage, "_read", lambda conn, keys: lineage_reads.append(keys) or real_read(conn, keys))
+    monkeypatch.setattr(sensitivity_lineage, "_read", lambda conn, root, keys: lineage_reads.append(keys) or real_read(conn, root, keys))
 
     restrict_external(stored, 'tags: ["private"]')
     assert withheld_from_external(stored, [CLINIC, SUMMARY, OPEN]) == {OPEN}
@@ -1173,7 +1373,7 @@ def test_a_release_decision_reads_lineage_in_statements_that_do_not_grow_with_it
     commit(writer, {CLINIC: LABELLED, **walks})
     lineage_reads = []
     real_read = sensitivity_lineage._read
-    monkeypatch.setattr(sensitivity_lineage, "_read", lambda conn, keys: lineage_reads.append(len(keys)) or real_read(conn, keys))
+    monkeypatch.setattr(sensitivity_lineage, "_read", lambda conn, root, keys: lineage_reads.append(len(keys)) or real_read(conn, root, keys))
 
     assert withheld_from_external(stored, [CLINIC, *list(walks)[:2]]) == {CLINIC}
     few = len(lineage_reads)

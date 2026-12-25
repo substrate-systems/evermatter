@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import zipfile
 from pathlib import Path
 
@@ -43,7 +44,14 @@ def test_plugin_connects_to_the_server_and_carries_the_hooked_edition() -> None:
     assert any(name.startswith("hooks/") for name in carried)
     assert any(name.startswith("skills/") for name in carried)
     for name in carried:
-        assert built.read(name) == (hooked / name).read_bytes(), name
+        expected = (hooked / name).read_bytes()
+        if name == "hooks/hooks.json":
+            # The one difference: this archive's hooks fall back to the machine's own setting, as a local install does.
+            assert b'"--account-level"' in expected and b"--account-level" not in built.read(name)
+            expected = re.sub(rb',\s*"--account-level"', b"", expected)
+            # The client names a plugin's tools after the plugin, and this one has a name of its own.
+            expected = expected.replace(b"mcp__plugin_evermatter_", b"mcp__plugin_evermatter-kb-example-com_")
+        assert built.read(name) == expected, name
 
 
 def test_plugin_name_stays_valid_and_distinct_for_long_hosts() -> None:

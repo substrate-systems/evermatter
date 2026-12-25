@@ -1278,6 +1278,13 @@ def _axis_test_sql(
             branches.append(sql)
             params.extend(bound)
         return "(" + " OR ".join(branches) + ")", params
+    if test.op == "may_name":
+        # Every reference has a character outside this set, or the `__` that starts a protected name.
+        named = "({0} GLOB '*[^A-Za-z0-9 _-]*' OR instr({0}, '__') > 0)"
+        branches = [] if scalar_col is None else [f"({scalar_col} IS NOT NULL AND {named.format(scalar_col)})"]
+        if members_col is not None:
+            branches.append(f"EXISTS(SELECT 1 FROM json_each({members_col}) je WHERE {named.format('je.value')})")
+        return "(" + " OR ".join(branches) + ")", []
     # range
     assert scalar_col is not None
     parts = [f"{scalar_col} IS NOT NULL"]
@@ -1566,6 +1573,7 @@ def _timed_barrier(barrier, timeout: float):
                 "lexical.publication_wait",
                 (time.perf_counter() - started) * 1000.0,
                 {"timeout_ms": int(timeout * 1000), "acquired": acquired},
+                covers=True,
             )
             yield
     finally:
@@ -1574,6 +1582,7 @@ def _timed_barrier(barrier, timeout: float):
                 "lexical.publication_wait",
                 (time.perf_counter() - started) * 1000.0,
                 {"timeout_ms": int(timeout * 1000), "acquired": acquired},
+                covers=True,
             )
 # A watcher may land another large batch while a completed build is waiting for
 # the publication barrier. Catch that generation up outside the barrier, prove
@@ -2044,6 +2053,10 @@ def _released_cut(vault_root: Path, purpose: str | None = None) -> PageCut | Non
     return store_read.page_cut(vault_root, "released_pages", purpose=purpose)
 
 
+#: A search that builds the unit statistics itself keeps at most this many of the units it will read next.
+_KEPT_QUERY_UNITS = 32_768
+
+
 class _SelectedUnits:
     """One lexical operation's admitted reading of the stored structural occurrences.
 
@@ -2101,6 +2114,8 @@ class _SelectedUnits:
         self.conn = conn
         self.filter_plan = filter_plan
         self.page_views: dict[str, dict[str, Any]] = {}
+        #: Units that a statistics build interpreted and this query reads next, by parent and occurrence.
+        self.kept_units: dict[tuple[str, str], Any] = {}
         self.interpretations = semantic_index.Interpretations(vault_root)
         self.parents = semantic_index.AdmittedParents(
             self._summaries, allowed=lambda path: allowed_many([path])[path], allowed_many=allowed_many,
@@ -2133,8 +2148,7 @@ class _SelectedUnits:
         return parent.structure.unit(key) if parent is not None else None
 
     def instance(self, path: str) -> str | None:
-        parent = self.parents.parent(path)
-        return parent.instance_id if parent is not None else None
+        return self.parents.instance(path)
 
     def require_complete(self) -> None:
         from .vocabulary.registry import RegistryError
@@ -2198,6 +2212,27 @@ class _SelectedUnits:
     def matches(self, plans: list[Any] | None, path: str, unit: Any) -> bool:
         return plans is None or any(plan.matches_unit(unit, self.instance(path)) for plan in plans)
 
+    def takes(
+        self, categories: Iterable[str], kinds: Iterable[str], clauses: tuple | None, registry_scope: str | None,
+    ) -> Callable[[tuple, Any], bool]:
+        """Whether a query of these categories and kinds can take a unit. It plans the query at the first question,
+        and takes nothing when the plan is refused: the query itself reports that refusal."""
+        planned: list[Any] = []
+
+        def take(row: tuple, unit: Any) -> bool:
+            from .vocabulary.registry import RegistryError
+
+            if not planned:
+                try:
+                    planned.append(self.plans(
+                        categories=categories, kinds=kinds, clauses=clauses, registry_scope=registry_scope,
+                    ))
+                except RegistryError:
+                    planned.append([])
+            return self.matches(planned[0], str(row[1]), unit)
+
+        return take
+
     def matches_filter(self, row: tuple, unit: Any) -> bool:
         """Decide the exact filter on the selected unit before it spends a lane slot."""
         if self.filter_plan is None:
@@ -2221,9 +2256,11 @@ class _SelectedUnits:
         """
         iterator = iter(rows)
         while batch := list(itertools.islice(iterator, _OCCURRENCE_TRANSPORT_BATCH)):
-            self.parents.prefetch(str(row[1]) for row in batch)
-            for row in batch:
-                unit = self.unit(str(row[1]), str(row[0]))
+            kept = [self.kept_units.get((str(row[1]), str(row[0]))) for row in batch]
+            self.parents.prefetch(str(row[1]) for row, unit in zip(batch, kept, strict=True) if unit is None)
+            for row, unit in zip(batch, kept, strict=True):
+                if unit is None:
+                    unit = self.unit(str(row[1]), str(row[0]))
                 if unit is not None and unit.unit_ref is not None:
                     yield row, unit
 
@@ -2242,6 +2279,7 @@ class _SelectedUnits:
 
     def contributions(
         self, column: str, parents: Sequence[str], settled: dict[str, tuple[_UnitContribution, ...]] | None = None,
+        *, reads: tuple[frozenset[str], Callable[[tuple, Any], bool]] | None = None,
     ) -> tuple[dict[str, tuple[_UnitContribution, ...]], set[str]]:
         """Each of `parents`' referable units, as ranking statistics count it, by parent, and the parents read.
 
@@ -2255,6 +2293,11 @@ class _SelectedUnits:
         An empty `settled` receives each parent, with its units (none, for a parent that emitted none), at the
         end of the batch in which a later parent's row arrives: rows come in parent order. A read that raises, as when the request budget stops it, leaves there
         every parent it finished and never the one it was in the middle of.
+
+        A parent's interpretation is released once its units are counted, so a build over the whole corpus holds
+        one batch of interpretations and never all of them. `reads` is what the query that started the build reads
+        next: its tokens, and whether it can take a unit that holds one. Those units alone are kept
+        (`kept_units`), up to a fixed number, so that the query does not interpret their parents again.
         """
         if not parents:
             return {}, set()
@@ -2282,16 +2325,22 @@ class _SelectedUnits:
             for row in batch:
                 reading.setdefault(str(row[1]), [])
             for row, unit in self.served(batch):
-                reading[str(row[1])].append(_UnitContribution(
-                    int(row[3]), str(row[0]), str(unit.unit_ref),
-                    # Interned: the units of a base share each distinct token.
-                    tuple(map(sys.intern, str(row[2]).split())),
-                ))
+                # Interned: the units of a base share each distinct token.
+                tokens = tuple(map(sys.intern, str(row[2]).split()))
+                reading[str(row[1])].append(_UnitContribution(int(row[3]), str(row[0]), str(unit.unit_ref), tokens))
+                if (
+                    reads is not None and len(self.kept_units) < _KEPT_QUERY_UNITS
+                    and not reads[0].isdisjoint(tokens) and reads[1](row, unit)
+                ):
+                    self.kept_units[str(row[1]), str(row[0])] = unit
             # Rows come in parent order: only the batch's last parent can continue into the next batch.
             last = str(batch[-1][1])
-            for path in [path for path in reading if path != last]:
+            done = [path for path in reading if path != last]
+            for path in done:
                 settled[path] = tuple(reading.pop(path))
+            self.parents.release(done)
         settled.update((path, tuple(units)) for path, units in reading.items())
+        self.parents.release(reading)
         return {path: units for path, units in settled.items() if units}, interpreted
 
 
@@ -5737,6 +5786,7 @@ def search_current_published_substrings(
 def search_keyword_groups_result(
     vault_root: Path, query_norm: str, *, scope: str, freshness: tuple | None,
     limit: int, allowed_paths: set[str] | None, pending_rows: list[dict[str, Any]],
+    hides_parent: Callable[[str], bool] | None = None,
 ) -> CatalogQueryResult[list[KeywordGroup]]:
     """Select emitted keyword groups from the retained catalogue and frozen pending facts."""
     if not _usable():
@@ -5745,7 +5795,7 @@ def search_keyword_groups_result(
     return store._serve_from_ready_catalog_result(
         scope, freshness,
         lambda conn: store._keyword_groups_query(
-            conn, literal_needles(query_norm), scope, limit, allowed_paths, pending_rows,
+            conn, literal_needles(query_norm), scope, limit, allowed_paths, pending_rows, hides_parent,
         ),
         "lexical keyword group query failed (%s)",
     )
@@ -14005,6 +14055,7 @@ class LexicalStore:
 
     def _admitted_unit_statistics(
         self, conn: sqlite3.Connection, scope: str, parents: set[str], view: _SelectedUnits,
+        *, reads: tuple[frozenset[str], Callable[[tuple, Any], bool]] | None = None,
     ) -> _AdmittedStatisticsEntry:
         """Selected-unit figures and first-occurrence row identities for this snapshot.
 
@@ -14015,7 +14066,8 @@ class LexicalStore:
         (`_patched_merge`); any other build merges every parent in `(parent path, rowid)` order.
         Either gives the figures of a build from nothing. The figures count again only the refs
         whose winning tokens differ from the base's corpus. A build that the request budget stops
-        keeps no figures, but keeps the parents it finished.
+        keeps no figures, but keeps the parents it finished. `reads` names the units that the query behind this
+        call reads next (`_SelectedUnits.contributions`).
         """
         # One decision for the whole set, not one for each parent.
         view.parents.admit(parents)
@@ -14066,7 +14118,9 @@ class LexicalStore:
                 if (kept := held.get(path)) is None or kept.revision != revision
             ]
             try:
-                fresh, interpreted = view.contributions("in_vault" if scope == "vault" else "in_kb", reread, finished)
+                fresh, interpreted = view.contributions(
+                    "in_vault" if scope == "vault" else "in_kb", reread, finished, reads=reads,
+                )
             except sqlite3.Error:
                 # The read stopped, as the request budget does (`stopping_at_budget`). Statistics over a part of the
                 # corpus would be wrong, so none are kept; the parents it finished are, so the next build resumes.
@@ -16204,7 +16258,10 @@ class LexicalStore:
                 if admitted is None:
                     frequencies, pages = self._catalogue_term_frequencies(conn, measured, scope)
                 else:
-                    statistics = self._admitted_unit_statistics(conn, scope, admitted, view)
+                    statistics = self._admitted_unit_statistics(
+                        conn, scope, admitted, view,
+                        reads=(frozenset(measured), view.takes(categories, kinds, clauses, registry_scope)),
+                    )
                     frequencies = {
                         token: statistics.statistics.document_frequency.get(token, 0) for token in measured
                     }
@@ -16349,7 +16406,9 @@ class LexicalStore:
         if ranked and admitted_parent_paths is not None:
             # Statistics over the admitted parents' selected units, keyed and
             # tie-broken by public identity as the ranked hits are.
-            statistics = statistics or self._admitted_unit_statistics(conn, scope, admitted_parent_paths, view)
+            statistics = statistics or self._admitted_unit_statistics(
+                conn, scope, admitted_parent_paths, view, reads=(frozenset(tokens), proposed),
+            )
             representatives = statistics.representatives or {}
             occurrences = statistics.occurrences or {}
             match = " OR ".join(f'"{token}"' for token in tokens)
@@ -17019,8 +17078,12 @@ class LexicalStore:
     def _keyword_groups_query(
         self, conn: sqlite3.Connection, tokens: list[str], scope: str, limit: int,
         allowed_paths: set[str] | None, pending_rows: list[dict[str, Any]],
+        hides_parent: Callable[[str], bool] | None = None,
     ) -> list[KeywordGroup]:
-        """Merge every frozen pending parent before grouping and capping matching sources."""
+        """Merge every frozen pending parent before grouping and capping matching sources.
+
+        A parent that `hides_parent` names counts as absent: its child is a group of its own.
+        """
         if allowed_paths is None:
             clauses, params = self._substring_predicate(tokens, scope)
             source = f"FROM tri CROSS JOIN {lexical_source(conn, 'pages')} p ON p.rowid = tri.rowid"
@@ -17029,6 +17092,13 @@ class LexicalStore:
             source = f"FROM json_each(?) matched CROSS JOIN {lexical_source(conn, 'pages')} p ON p.path = matched.value"
             clauses = []
             params = [json.dumps(matched, ensure_ascii=False)]
+        hidden: list[str] = []
+        if hides_parent is not None:
+            asked = "" if allowed_paths is None else " AND p.path IN (SELECT value FROM json_each(?))"
+            hidden = [parent for parent, in conn.execute(
+                f"SELECT DISTINCT p.emitted_parent_path FROM {lexical_source(conn, 'pages')} p "
+                f"WHERE p.emitted_parent_path IS NOT NULL{asked}", params if asked else [],
+            ) if hides_parent(parent)]
         clauses.extend((
             "p.eligibility_view_json IS NOT NULL", "p.content_hash IS NOT NULL",
             "p.ranking_json IS NOT NULL", "p.path NOT IN (SELECT path FROM pending WHERE path IS NOT NULL)",
@@ -17042,7 +17112,8 @@ class LexicalStore:
             "json_extract(value, '$.hash') AS hash, json_extract(value, '$.media_file') AS media_file, "
             "json_extract(value, '$.ordinal') AS ordinal, json_extract(value, '$.matches') AS matches, "
             "json_extract(value, '$.parseable') AS parseable FROM json_each(?)), "
-            "matched AS (SELECT p.path, p.emitted_parent_path AS parent, p.updated, p.content_hash AS hash, "
+            "matched AS (SELECT p.path, CASE WHEN p.emitted_parent_path IN (SELECT value FROM json_each(?)) THEN NULL "
+            "ELSE p.emitted_parent_path END AS parent, p.updated, p.content_hash AS hash, "
             "json_extract(p.eligibility_view_json, '$.media_file') AS media_file, 1 AS priority, 0 AS ordinal "
             + source + " WHERE " + " AND ".join(clauses) + " "
             "UNION ALL SELECT path, parent, updated, hash, media_file, 0, ordinal "
@@ -17074,7 +17145,8 @@ class LexicalStore:
             "WHERE source_rank = 1 ORDER BY recency DESC, emitted_path DESC LIMIT ?) g "
             f"LEFT JOIN {lexical_source(conn, 'pages')} page ON page.path = g.emitted_path "
             "ORDER BY g.recency DESC, g.emitted_path DESC",
-            [json.dumps(pending_rows, ensure_ascii=False), *params, max(0, int(limit))],
+            [json.dumps(pending_rows, ensure_ascii=False), json.dumps(hidden, ensure_ascii=False), *params,
+             max(0, int(limit))],
         )
         groups = []
         for path, parent_hash, source, source_hash, frame, frame_hash, superseded_by in rows:

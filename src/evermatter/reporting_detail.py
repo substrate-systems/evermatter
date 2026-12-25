@@ -68,6 +68,17 @@ def guidance(vault_root: Path, *, caller: principal_module.RequestPrincipal | No
         return CHOICES[current(vault_root).value]
 
 
+def room(vault_root: Path) -> int:
+    """Characters that the MCP transport adds to a reply for this line, after the tool returned; 0 elsewhere."""
+    caller = principal_module.effective_principal()
+    if caller.surface != "mcp":
+        return 0
+    from .recall_fit import added_chars
+
+    wording = guidance(vault_root, caller=caller)
+    return added_chars(lambda reply: with_guidance(reply, wording))
+
+
 def with_guidance(reply: dict, wording: str | None) -> dict:
     return {**reply, SETTING: wording} if wording is not None else reply
 

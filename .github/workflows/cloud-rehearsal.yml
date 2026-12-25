@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "full: P3. full-coexistence: P3 with TopoLVM. owner-export: C6 after steps 1-2. relay-throughput: reporting-only protected relay measurement after steps 1-2. operator-restore-abort: interrupted recovery. local-storage-drill: node-loss recovery. large-import: a large agent-led import into a local-storage cell whose volume is below twice the data and below what staged copies left behind would need. raw-import: messy generated notes into a new and an existing vault, compared item by item with the same journey run locally. home-import: a fixture tree sent through the real import Job and filed by the cell alone, with one cell restart during filing, checked against the fixture's manifest. original-fixity: time the fixity pass on a cell after steps 1-2, then restore one damaged original by the restore runbook. catalogue-prewarm: after steps 1-2, three upgrade scenarios for the staged catalogue build (adopted, cancelled unfinished, yielded for capacity). release: the cloud-release rollout on three local-storage cells (the deploy token sets the image, upgrade windows and idle rules order the rolls, a failed canary pauses the rollout and is restored, only the admin token clears the pause); a partial proof that never gates a node. store-mode-measure: three jobs measure store mode on Cloud cells for the store-on-Cloud go/no-go gates (A: write and read pairing; B: backup, restore and idle CPU; C: cell-init time and Job memory); each uploads only its report encrypted to report_recipient."
+        description: "full: P3. full-coexistence: P3 with TopoLVM. owner-export: C6 after steps 1-2. relay-throughput: reporting-only protected relay measurement after steps 1-2. operator-restore-abort: interrupted recovery. local-storage-drill: node-loss recovery. large-import: a large agent-led import into a local-storage cell whose volume is below twice the data and below what staged copies left behind would need. raw-import: messy generated notes into a new and an existing vault, compared item by item with the same journey run locally. home-import: a fixture tree sent through the real import Job and filed by the cell alone, with one cell restart during filing, checked against the fixture's manifest. original-fixity: time the fixity pass on a cell after steps 1-2, then restore one damaged original by the restore runbook. catalogue-prewarm: after steps 1-2, one set of upgrade scenarios for the staged catalogue build, chosen by catalogue_prewarm_scenarios. release: the cloud-release rollout on three local-storage cells (the deploy token sets the image, upgrade windows and idle rules order the rolls, a failed canary pauses the rollout and is restored, only the admin token clears the pause); a partial proof that never gates a node. store-mode-measure: three jobs measure store mode on Cloud cells for the store-on-Cloud go/no-go gates (A: write and read pairing; B: backup, restore and idle CPU; C: cell-init time and Job memory); each uploads only its report encrypted to report_recipient."
         type: choice
         options: [full, full-coexistence, owner-export, relay-throughput, operator-restore-abort, local-storage-drill, large-import, raw-import, home-import, original-fixity, catalogue-prewarm, release, store-mode-measure]
         default: full
@@ -54,6 +54,11 @@ on:
         description: "catalogue-prewarm only: notes to seed in the scenario cell (default 12000)."
         type: string
         default: ""
+      catalogue_prewarm_scenarios:
+        description: "catalogue-prewarm only. upgrade: adopted, cancelled unfinished, yielded for capacity. memory-limit: adopted, near the build's memory limit, killed at it. vault-size: adopted, then again with large pages of links and open brackets in the vault."
+        type: choice
+        options: [upgrade, memory-limit, vault-size]
+        default: upgrade
 
 permissions:
   contents: read
@@ -163,11 +168,13 @@ jobs:
           ORIGINAL_FIXITY_MEAN_KIB: ${{ inputs.mode == 'original-fixity' && inputs.original_fixity_mean_kib || '' }}
           CATALOGUE_PREWARM: ${{ inputs.mode == 'catalogue-prewarm' && '--catalogue-prewarm' || '' }}
           CATALOGUE_PREWARM_NOTES: ${{ inputs.mode == 'catalogue-prewarm' && inputs.catalogue_prewarm_notes || '' }}
+          CATALOGUE_PREWARM_SCENARIOS: ${{ inputs.mode == 'catalogue-prewarm' && inputs.catalogue_prewarm_scenarios || '' }}
         run: |
           uv run --frozen exomem-cloud-rehearsal run ${HARNESS_CHECK} ${COEXISTENCE} ${RESTORE_ABORT} ${OWNER_EXPORT} ${RELAY_THROUGHPUT} ${ORIGINAL_FIXITY} ${CATALOGUE_PREWARM} ${RELEASE} \
             ${ORIGINAL_FIXITY_ORIGINALS:+--original-fixity-originals "$ORIGINAL_FIXITY_ORIGINALS"} \
             ${ORIGINAL_FIXITY_MEAN_KIB:+--original-fixity-mean-kib "$ORIGINAL_FIXITY_MEAN_KIB"} \
             ${CATALOGUE_PREWARM_NOTES:+--catalogue-prewarm-notes "$CATALOGUE_PREWARM_NOTES"} \
+            ${CATALOGUE_PREWARM_SCENARIOS:+--catalogue-prewarm-scenarios "$CATALOGUE_PREWARM_SCENARIOS"} \
             --report "${RUNNER_TEMP}/cloud-rehearsal-report.json"
       - name: Summarize the report
         if: always()

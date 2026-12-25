@@ -826,7 +826,7 @@ def _child_comparison(guard: _Guard) -> None:
     report = None
     try:
         done = subprocess.run(
-            [sys.executable, "-c", _CHILD, os.fspath(guard.root)],
+            [sys.executable, "-P", "-c", _CHILD, os.fspath(guard.root)],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=max(60.0, _interval_seconds()), check=False,
         )

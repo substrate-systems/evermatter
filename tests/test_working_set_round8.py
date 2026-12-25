@@ -149,8 +149,23 @@ def test_container_code_keeps_its_whole_body_opaque(turn: str) -> None:
     assert not working_set_conversation.may_carry(analysis, subject_title=turn)
 
 
+#: One turn for each way the scanner reaches the veto that the compiler reads; the two unit tests above decide
+#: every assigned and container turn.
+VETO_ROUTES = (
+    "The review that is ready; can you check it?",  # a relative clause
+    "Can you review the task that I got?",  # a relative clause in a follow-up
+    "One more reply is ready. Can you change it?",  # a quantified nominal, whose words also name a page
+    "My next day is Friday. Is that okay?",  # a possessive nominal
+    "Today's plan is below. Can you review it?",  # a possessive nominal that resolves an anchor itself
+    "Task: review. Can you change that?",  # a delimited value
+    "Review: will do. Is that okay?",  # a delimited value in a follow-up
+    "Today / tomorrow: which of those is right?",  # alternatives to choose from
+    "> ```\n> it\n> ````",  # container code, which never points back
+)
+
+
 @pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default
-@pytest.mark.parametrize("turn", ASSIGNED_TURNS[:5] + ASSIGNED_TURNS[-26:] + CONTAINER_CODE[:7])
+@pytest.mark.parametrize("turn", VETO_ROUTES)
 @pytest.mark.parametrize("leaf", (False, True), ids=("compiler", "command"))
 def test_structural_local_material_abstains_at_both_public_paths(
     cvault: Path, monkeypatch: pytest.MonkeyPatch, turn: str, leaf: bool

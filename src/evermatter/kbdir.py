@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
@@ -49,10 +49,13 @@ class Managed:
 
     `unmanaged` is the layout record's list, empty in `nested` (the wrapper folder is the whole
     boundary there). The helpers below and the store's ownership rule take both as they are.
+    `former` is the wrapper folder's name, as a comparison key, in a `root` vault that a relayout moved
+    out of that folder, else empty (`layout.at_former_place`). It decides no ownership, so it is no part of the identity.
     """
 
     layout: Layout
     unmanaged: tuple[str, ...] = ()
+    former: str = field(default="", compare=False)
 
 
 #: The managed root of the vault that this process serves. Unbound, it is `nested` with no unmanaged

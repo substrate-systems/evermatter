@@ -272,3 +272,31 @@ def test_a_follower_never_rebuilds_what_the_leader_just_published(
     assert len(results) == 4
     assert all(result is not None for result in results)
     assert len(builds) == 1, "a follower rebuilt after the leader published"
+
+
+@pytest.mark.parametrize(("results", "asked_during", "runs"), [
+    ([True] * 3, 2, 3),
+    ([False, True], 1, 2),
+    ([False] * 5, 5, 2),
+], ids=["asked during each of two builds", "asked during a build that failed", "a build that cannot succeed"])
+def test_a_request_during_a_build_builds_again_and_a_failing_build_does_not_repeat(
+    tmp_path, results, asked_during, runs
+) -> None:
+    """Defect that this guards: a request that joins a running build is lost when that build has read before the
+    change that the request is about. A build that fails while requests keep coming must still end."""
+    inflight, asked_again, ran = {}, set(), []
+
+    def schedule():
+        return find_module._schedule_resolver_warm(
+            tmp_path, inflight, build, "evermatter-test-warm", optional=False, asked_again=asked_again,
+        )
+
+    def build(root):
+        ran.append(root)
+        if len(ran) <= asked_during:
+            assert schedule() is inflight[root]
+        return results[len(ran) - 1]
+
+    assert schedule().result(timeout=10) is results[runs - 1]
+    assert len(ran) == runs
+    assert not inflight and not asked_again

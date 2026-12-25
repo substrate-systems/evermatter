@@ -25,7 +25,11 @@ from typing import Any
 
 from anyio import CapacityLimiter, to_thread
 from anyio.lowlevel import RunVar
-from fastmcp import FastMCP
+
+from .fastmcp_env import server_import
+
+with server_import():  # fastmcp reads its settings once, here
+    from fastmcp import FastMCP
 from fastmcp.server.middleware.middleware import Middleware, MiddlewareContext
 from fastmcp.server.transforms import Transform
 from fastmcp.utilities.versions import dedupe_with_versions
@@ -334,8 +338,9 @@ class SaveNoticeMiddleware(Middleware):
     saves that the view does not hold.
     """
 
-    def __init__(self, vault_root: Path) -> None:
+    def __init__(self, vault_root: Path, *, surface_descriptor: capabilities.ActiveSurfaceDescriptor) -> None:
         self.vault_root = vault_root
+        self.surface_descriptor = surface_descriptor
 
     async def on_call_tool(self, context, call_next):
         from . import write_intake, write_intake_notice
@@ -349,9 +354,15 @@ class SaveNoticeMiddleware(Middleware):
             return result
         if write_intake.preparing_reference() or write_intake.drainer_for(self.vault_root) is None:
             return result
-        notice = await to_thread.run_sync(
-            write_intake_notice.save_notice, self.vault_root, effective_principal(),
-        )
+        if write_intake.recall_settled():
+            # The recall already holds its notice, in the form that its size left room for.
+            return result
+        # The tool bound its surface for its own call only, and the notice names a tool: bind the surface that this
+        # server lists, or the notice names a command that the agent does not have.
+        with capabilities.active_surface(self.surface_descriptor):
+            notice = await to_thread.run_sync(
+                write_intake_notice.save_notice, self.vault_root, effective_principal(),
+            )
         if notice is None:
             return result
         tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
@@ -495,6 +506,15 @@ class EvermatterFastMCP(FastMCP):
         app = super().http_app(*args, stateless_http=stateless_http, **kwargs)
         # FastMCP prepends authentication to the supplied middleware list.
         app.add_middleware(WorkerRequestTimingMiddleware)
+        from . import read_door
+
+        if read_door.in_door():
+            # Outermost, so a refusal by any layer below, authentication included, is a pass to the worker.
+            from .read_door_process import Gate
+
+            app.add_middleware(Gate)
+        elif os.environ.get(read_door.CONTROL_ENV):
+            app.add_middleware(read_door.DoorNoted)
         if isinstance(self.auth, CloudCellTokenVerifier) and proof_only:
             from fastmcp.server.auth.middleware import RequireAuthMiddleware
 
@@ -689,6 +709,35 @@ class RefusalFloorMiddleware(Middleware):
 
         async with projection_timing.surface_refusal_floor():
             return await call_next(context)
+
+
+class StoppedReadMiddleware(Middleware):
+    """Answer a stopped read that comes from a check around the tool.
+
+    The dispatcher (`writer_lease._answers_stopped_reads`) and the tool answer their own. `ReadBudgetExhausted` is no `Exception`:
+    past this point it ends the task group that every request of the endpoint shares.
+    """
+
+    #: The server's surface. The build sets it once the surface is known.
+    surface_descriptor: capabilities.ActiveSurfaceDescriptor | None = None
+
+    async def on_request(self, context, call_next):
+        from . import request_budget
+
+        try:
+            return await call_next(context)
+        except request_budget.ReadBudgetExhausted as stopped:
+            from .command_surface import mcp_read_refusal
+            from .writer_lease import stopped_answer
+
+            if context.method != "tools/call":
+                raise stopped_answer(stopped, write=False) from stopped
+            tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
+            write = not (tool is not None and tool.annotations is not None and tool.annotations.read_only_hint)
+            return await mcp_read_refusal(
+                context, _extract_tool_args(context.message), stopped_answer(stopped, write=write),
+                self.surface_descriptor, write=write,
+            )
 
 
 @dataclass
@@ -1060,7 +1109,7 @@ def _record_ledger_row(
     background: bool = False,
 ) -> None:
     """Append one call-ledger row. Never raises into the call path."""
-    from . import call_ledger, call_spans, request_budget
+    from . import call_ledger, call_spans, read_door, request_budget
     from .command_surface import (
         _emit_tool_diagnostics,
         current_rendering,
@@ -1069,15 +1118,20 @@ def _record_ledger_row(
         mcp_retry_scope,
     )
     from .governance.principal import resolve_mcp_principal
+    from .recall_canary import CANARY_CLIENT_NAME
 
     # Snapshot diagnostics under the request. The worker needs its call token,
     # not its credential, HTTP request, or FastMCP session.
     started = time.perf_counter()
     call_token = call_spans.MCP_CALL_TOKEN.get()
+    passed = read_door.PASSED.get()
     identity: dict[str, str | None] = {}
     fields = None
     try:
         identity = mcp_caller_identity()
+        if read_door.asked_again():
+            # The shadow repeats a read. Its row counts as the service's own probe, not as the client's use.
+            identity = {**identity, "client_name": CANARY_CLIENT_NAME}
         try:
             features = mcp_protocol_features()
         except Exception:  # noqa: BLE001 - a missing census must not lose the row
@@ -1111,7 +1165,7 @@ def _record_ledger_row(
             protocol_version=features["protocol_version"],
             client_capabilities=features["client_capabilities"],
             client_extensions=features["client_extensions"],
-            spans=spans,
+            spans=spans if passed is None else [*(spans or ()), passed],
             activation_result=activation_result,
             refusal_holder=refusal_holder,
             budget=(
@@ -1120,7 +1174,22 @@ def _record_ledger_row(
         )
     except Exception:  # noqa: BLE001 - the ledger must never break a call
         pass
+    if passed is not None and passed["name"] != f"door.pass.{read_door.NOT_A_READ}":
+        call_ledger.note_implementation("fallback")
     snapshot_ms = (time.perf_counter() - started) * 1000
+    if (attempt := read_door.ATTEMPT.get()) is not None:
+        # This is the read door. The ledger is one hash chain, so only the worker appends to it.
+        from .latency_watch import deep_flag
+
+        attempt.intents.append({
+            "kind": "call", "request_id": request_id, "row": fields, "facts": call_ledger.pop_call_facts(call_token),
+            "watch": {
+                "tool": tool, "client": identity.get("client_name"), "deep": deep_flag(arguments),
+                "total_ms": total_ms, "spans": spans, "surface": "mcp", "outcome": outcome,
+                "correlated": bool(request_id and request_id != "unknown"),
+            },
+        })
+        return
 
     def record() -> None:
         started = time.perf_counter()
@@ -1164,9 +1233,7 @@ def _record_ledger_row(
             pass
 
     if background:
-        from .governance.authorization_transport import submit_exact_observation
-
-        submit_exact_observation(record)
+        call_ledger.write_later(record)
     else:
         _emit_tool_diagnostics(record)
 
@@ -1284,7 +1351,7 @@ def build_server(
     ``http_host`` is the HTTP bind host. A Cloud cell given a health-only port
     binds that port on the same host.
     """
-    from . import runtime_resources, service_standby
+    from . import read_door, runtime_resources, service_standby
 
     standby = service_standby.in_standby()
     # `initialize_runtime` refuses lease settings for several machines before any vault work, so a standby
@@ -1386,6 +1453,8 @@ def build_server(
     # The SDK stamps this identity on every tool result; a flat query page leaves room for it.
     record_page.reserve_result_stamp(mcp._mcp_server.server_info_stamp)
     mcp.add_middleware(RefusalFloorMiddleware())
+    stopped_reads = StoppedReadMiddleware()
+    mcp.add_middleware(stopped_reads)
 
     upload_bridge = False
     if cloud:
@@ -1417,7 +1486,7 @@ def build_server(
             on_liveness=runtime_activation.start,
             vault_root=runtime.vault_root if worker_socket is not None else None,
         )
-    if standby:
+    if standby and not read_door.in_door():  # the door is never promoted, so it warms nothing for a cutover
         service_standby.start_warm(runtime.vault_root)
     mcp._evermatter_local_runtime_activation = runtime_activation
     if cloud:
@@ -1471,6 +1540,8 @@ def build_server(
                     result = ResourceResult([ResourceContent(content, mime_type=descriptor["mime_type"])])
                 artifact_recovery.complete_native_grant(grant)
                 return result
+            except artifact_recovery.RecoveryLinked as error:
+                raise ResourceError(error.reason) from None
             except (artifact_recovery.RecoveryUnavailable, reserved_paths.ReservedPathLeafError):
                 raise ResourceError("original recovery is unavailable") from None
 
@@ -1509,6 +1580,7 @@ def build_server(
             for exclusion in commands_module.cloud_surface_exclusions(upload_bridge=upload_bridge)
         ) if cloud else (),
     )
+    stopped_reads.surface_descriptor = surface_descriptor
     # Outside the name binding, so a refusal of the call's arguments before dispatch carries the reporting choice too.
     mcp.add_middleware(ReportingDetailMiddleware(runtime.vault_root))
     mcp.add_middleware(PublicCommandNameMiddleware(product_commands, runtime.vault_root))
@@ -1525,7 +1597,7 @@ def build_server(
     mcp.add_middleware(CallTraceMiddleware(
         hosted=cloud, vault_root=runtime.vault_root, surface_descriptor=surface_descriptor,
     ))
-    mcp.add_middleware(SaveNoticeMiddleware(runtime.vault_root))
+    mcp.add_middleware(SaveNoticeMiddleware(runtime.vault_root, surface_descriptor=surface_descriptor))
     mcp.add_middleware(RenderedRefusalMiddleware(runtime.vault_root))
     mcp.add_middleware(ReadViewEchoMiddleware())
     available = {command.name for command in product_commands}
@@ -1847,8 +1919,10 @@ def run(
     standby: bool = False,
 ) -> None:
     """CLI entry: configure logging, build the server, run it."""
-    from . import cuda_containment, service_standby
+    from . import cuda_containment, folder_settings, read_door, service_standby
 
+    if transport != "stdio":
+        folder_settings.serve_http()
     # First, before any model can initialize CUDA: a CUDA library can crash the process that loads it, and
     # this process serves requests. The service manager hides the devices of the workers it starts; this
     # covers a foreground or stdio serve too. The media child gets the deployment's list back.
@@ -1876,7 +1950,8 @@ def run(
         artifact_lifecycle.claim_standalone_support()
 
     log_handler = configure_logging(
-        log_dir if log_dir is not None else resolve_log_dir(), process="server", queued=transport != "stdio",
+        log_dir if log_dir is not None else resolve_log_dir(),
+        process="door" if read_door.in_door() else "server", queued=transport != "stdio",
     )
 
     try:
@@ -1897,7 +1972,7 @@ def run(
             require_auth=require_auth,
             worker_socket=worker_socket,
             http_host=None if transport == "stdio" else resolved_host,
-            register_managed_worker=worker_socket is not None,
+            register_managed_worker=worker_socket is not None and not read_door.in_door(),
         )
         if log_handler is not None:
             mcp._close_http_log = log_handler.close
@@ -1932,11 +2007,14 @@ def run(
 
                 uvicorn_config["uds"] = str(worker_socket)
                 uvicorn_config["timeout_keep_alive"] = WORKER_KEEP_ALIVE_SECONDS
-            worker_options = {"uvicorn_config": uvicorn_config}
-            # Only this process answers /download, so only the short links it mints can resolve.
-            from . import download_links
+            worker_options: dict[str, object] = {"uvicorn_config": uvicorn_config}
+            if read_door.in_door():
+                worker_options["show_banner"] = False  # Its version check is one request to the package index per start.
+            else:
+                # Only this process answers /download, so only the short links it mints can resolve.
+                from . import download_links
 
-            download_links.serve()
+                download_links.serve()
             finish_responses_on_shutdown()
             mcp.run(
                 transport=transport,

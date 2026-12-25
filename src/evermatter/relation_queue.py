@@ -35,6 +35,7 @@ from . import (
     relation_registry,
     semantic_language_registry,
     semantic_units,
+    source_corrections,
     vocabulary_topics,
 )
 from . import epistemic_graph as epistemic_graph_module
@@ -747,6 +748,34 @@ _CLASSIFICATION_HEADROOM = 4
 _MAX_GENERATED_PER_METHOD = 64
 
 
+def _pages_of_frontmatter_links(
+    vault_root: Path, page: Any, snapshot: sqlite3.Connection | None
+) -> dict[str, str]:
+    """The page that the graph found for each wikilink in the frontmatter of `page`, by its written target."""
+    if not epistemic_graph_module.source_links(page.frontmatter):
+        return {}
+    connection = (
+        snapshot if snapshot is not None
+        else epistemic_graph_module.EpistemicGraphIndex(vault_root)._open_read_snapshot()
+    )
+    if connection is None:
+        return {}
+    try:
+        rows = connection.execute(
+            "SELECT json_extract(e.metadata, '$.raw_target'), "
+            "CASE WHEN e.dst_key = ? THEN e.src_key ELSE e.dst_key END "
+            f"FROM {epistemic_graph_module.trusted_source(connection, 'graph_edges')} e "
+            "WHERE e.origin = 'frontmatter' AND e.source_path = ?",
+            (f"file:{page.rel_path}", page.rel_path),
+        ).fetchall()
+    except sqlite3.Error:
+        return {}
+    finally:
+        if snapshot is None:
+            connection.close()
+    return {str(raw): str(key).removeprefix("file:") for raw, key in rows if raw}
+
+
 def _body_wikilink_candidates(
     vault_root: Path,
     page: Any,
@@ -769,11 +798,14 @@ def _body_wikilink_candidates(
         return []
     try:
         edges = epistemic_graph_module.trusted_source(connection, "graph_edges")
+        leads_on = epistemic_graph_module.speaking_rows(
+            connection, source_corrections.silence(vault_root), "e.dst_key"
+        )
         rows = connection.execute(
             "SELECT d.path, d.title, e.review_evidence "
             f"FROM {edges} e JOIN {epistemic_graph_module.trusted_source(connection, 'graph_nodes')} d "
             "ON d.node_key = e.dst_key AND d.kind = 'file' "
-            "WHERE e.origin = 'wikilink' AND e.source_path = ? "
+            f"WHERE e.origin = 'wikilink' AND e.source_path = ?{leads_on} "
             "ORDER BY COALESCE(CAST(json_extract(e.review_evidence, "
             f"'$.internal.occurrence') AS INTEGER), e.rowid), d.path, e.rowid "
             "LIMIT ?",
@@ -857,6 +889,9 @@ def _shared_source_candidates(
         # its own evidence. The field and relation come from the binding, not from literals.
         field, relation = epistemic_graph_module.declared_sources_binding()
         edges = epistemic_graph_module.trusted_source(connection, "graph_edges")
+        both_lead_on = epistemic_graph_module.speaking_rows(
+            connection, source_corrections.silence(vault_root), "e1.dst_key", "e2.source_path"
+        )
         rows = connection.execute(
             "SELECT e2.source_path, e1.dst_key "
             f"FROM {edges} e1 JOIN {edges} e2 ON e2.dst_key = e1.dst_key "
@@ -867,7 +902,7 @@ def _shared_source_candidates(
             "AND e1.relation_type = ? "
             "AND e2.origin = 'frontmatter' AND e2.source_anchor = ? "
             "AND e2.relation_type = ? "
-            "AND e2.source_path <> e1.source_path "
+            f"AND e2.source_path <> e1.source_path{both_lead_on} "
             f"AND NOT EXISTS (SELECT 1 FROM {edges} p "
             "WHERE p.src_key = ('file:' || e1.source_path) "
             "AND p.dst_page_key = ('file:' || e2.source_path) "
@@ -927,16 +962,23 @@ def _page_candidates(
         _MAX_GENERATED_PER_METHOD,
         max(1, budget * _CLASSIFICATION_HEADROOM),
     )
+    replaced = source_corrections.silence(vault_root)
     generated = [
         *epistemic_graph_module._structural_candidates(
             vault_root, page.rel_path, connection=snapshot
         )[:method_cap],
         *_body_wikilink_candidates(vault_root, page, limit=method_cap, snapshot=snapshot),
-        *epistemic_graph_module._frontmatter_source_candidates(page)[:method_cap],
+        *epistemic_graph_module._speaking_candidates(
+            epistemic_graph_module._frontmatter_source_candidates(
+                vault_root, page, reached=_pages_of_frontmatter_links(vault_root, page, snapshot)
+            ), replaced
+        )[:method_cap],
         *_shared_source_candidates(
             vault_root, page.rel_path, limit=method_cap, snapshot=snapshot
         ),
-        *_retype_candidates(vault_root, page, snapshot=snapshot),
+        *epistemic_graph_module._speaking_candidates(
+            _retype_candidates(vault_root, page, snapshot=snapshot), replaced
+        ),
     ]
     return epistemic_graph_module._dedupe_candidates(generated)
 
@@ -1703,6 +1745,7 @@ def accept(
             path=str(candidate.get("from") or ""),
             why=why,
             old_string=old_line,
+            stored_old_string=True,
             new_string=bullet,
             expected_hash=expected_hash,
             accepted_relation=accepted_relation,

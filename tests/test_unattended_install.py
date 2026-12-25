@@ -279,6 +279,8 @@ def launcher_or_active(which, args):
         # The serving worker can carry another lock than the artifact a refresh installs.
         print(CONFIG.get(f"{which}_release_lock", CONFIG.get("release_lock", "")))
         return 0
+    if args[:1] == ["-I"] and args[1].endswith("service_python.py"):
+        return 0  # The SQLite of the Python that runs these tests must not decide the trace.
     if args[:1] == ["-I"] and args[1].endswith("managed_stop.py"):
         action, *values = args[2:]
         if action == "assert-cgroup-empty":
@@ -512,11 +514,11 @@ def _executable(path: Path, body: str) -> None:
 
 
 def _supervisor_tree(directory: Path, **changed: str) -> Path:
-    """A directory that imports as `evermatter` with the five supervisor modules, one or more of them changed."""
+    """A directory that imports as `evermatter` with the five supervisor modules, one or more of them changed or added."""
     package = directory / "evermatter"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text("", encoding="utf-8")
-    for name in SUPERVISOR_MODULES:
+    for name in {*SUPERVISOR_MODULES, *changed}:
         (package / name).write_text(changed.get(name, "# supervisor module\n"), encoding="utf-8")
     return directory
 
@@ -1114,8 +1116,10 @@ def test_a_failed_offline_proof_removes_the_private_copy(tmp_path: Path) -> None
         ({}, "0.215.0", None),
         ({"service_ingress.py": "# a changed supervisor module\n"}, "0.215.0", ["supervisor_revision"]),
         ({"service_ingress.py": "# a changed supervisor module\n"}, "0.212.0", None),
+        ({"read_door_ingress.py": "# the first release with a read door\n"}, "0.215.0", ["supervisor_revision"]),
     ],
-    ids=["matching_modules", "a_changed_module_in_a_newer_release", "a_worker_rollback_to_an_older_release"],
+    ids=["matching_modules", "a_changed_module_in_a_newer_release", "a_worker_rollback_to_an_older_release",
+         "a_read_door_that_the_launcher_lacks"],
 )
 def test_the_supervisor_revision_triggers_only_in_a_newer_release(
     tmp_path: Path, serving_tree_changes: dict[str, str], serving_version: str, triggers: list[str] | None

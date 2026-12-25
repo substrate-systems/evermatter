@@ -278,7 +278,7 @@ def admit_query(session: ReadSession, query: ir.Query, *, as_of: str) -> Admitte
     if query.page.after is not None:
         raise QueryError("QUERY_VALUE_INVALID", "an authenticated continuation is required")
     conn = session.connection
-    with session._manifest(query.source.ref) as (manifest, basis, subjects, uniform):
+    with session._manifest(query.source.ref) as (manifest, basis, uniform):
         fields, schema = _validate(query, manifest, basis, item_key_withheld=session._field_plans[manifest.collection_id].item_key_withheld)
         source = session.row_source(manifest.collection_id)
         last_change = query.order_by.last_change
@@ -316,15 +316,8 @@ def admit_query(session: ReadSession, query: ir.Query, *, as_of: str) -> Admitte
         count = None
         if not uniform:
             conn.execute(f"CREATE TEMP TABLE {ids}(row_id INTEGER PRIMARY KEY)")
-            count = 0
-            for subject in subjects:
-                session.check()
-                if session._authorization.decision(subject).level >= 6:
-                    count += 1
-                    if count + session._estimated_visits > session.limits.max_row_visits:
-                        raise QueryError("QUERY_COST_LIMIT")
-                    conn.execute(f"INSERT INTO temp.{ids} VALUES(?)", (subject.row_id,))
-                    session.check_temp()
+            count = session.write_released(manifest.collection_id, ids,
+                                           session.limits.max_row_visits - session._estimated_visits)
         elif bound is not None:
             relation, seeks = bound
             count = 0

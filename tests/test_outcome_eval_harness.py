@@ -909,6 +909,15 @@ def test_the_rehearsal_loaded_scrub_clears_every_setting_prefix():
     assert rehearsal_prefixes == SETTING_PREFIXES
 
 
+def test_disposable_servers_share_one_bytecode_folder_outside_their_state(tmp_path, monkeypatch):
+    """Fails when each server compiles into its own state root, so every unit keeps one more copy."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+
+    folders = {server_pins(tmp_path / unit)["PYTHONPYCACHEPREFIX"] for unit in ("one", "two")}
+
+    assert folders == {str(tmp_path / "cache" / "evermatter-bench-pycache")}
+
+
 @pytest.mark.parametrize("entry", ["run", "vault run"])
 def test_a_run_never_starts_while_the_host_refuses_its_disk(tmp_path, monkeypatch, entry):
     """Fails when an outcome run starts while the host's admission refuses it: unchecked runs then fill the

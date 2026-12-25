@@ -590,6 +590,26 @@ def test_generic_publish_content_cas_rejects_same_identity_byte_drift(vault: Pat
     assert path.read_bytes() == b"same-inode-drift"
 
 
+def test_a_dataset_lookup_parses_only_pages_that_can_name_a_data_file(vault: Path, monkeypatch) -> None:
+    """Defect: one release check of a dataset parsed the YAML of every page in the vault."""
+    from evermatter.governance import companions
+
+    dataset_path = "Knowledge Base/Data/private.json"
+    card = f"---\ntype: dataset\ndata_file: {dataset_path}\nformat: json\n---\n\nOne.\n"
+    _write(vault, dataset_path, b"[]\n")
+    _write(vault, "Knowledge Base/Notes/Datasets/private.md", card.encode())
+    _write(vault, "Knowledge Base/Notes/Datasets/escaped.md", card.replace("data_file:", '"data\\x5Ffile":').encode())
+    _write(vault, "Knowledge Base/Notes/Plain.md", b"---\ntitle: Plain\n---\n\nNo dataset.\n")
+    parsed, parse = [], companions.vault.parse_frontmatter
+    monkeypatch.setattr(companions.vault, "parse_frontmatter",
+                        lambda text, **options: parsed.append(text) or parse(text, **options))
+
+    cards = companions._dataset_cards(vault, dataset_path)
+
+    assert sorted(path.rsplit("/", 1)[1] for path, *_ in cards) == ["escaped.md", "private.md"]
+    assert not any("title: Plain" in text for text in parsed)
+
+
 def test_dataset_duplicate_card_refuses_without_metadata(vault: Path) -> None:
     dataset_path = "Knowledge Base/Data/private.json"
     card_path = "Knowledge Base/Notes/Datasets/private.md"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import sqlite3
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -11,7 +12,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from . import held_fs, originals, reserved_paths
-from .kbdir import managed_split, managed_split_parts
+from .kbdir import Layout, managed_split, managed_split_parts
 
 if TYPE_CHECKING:
     from .graph_sync import GraphLifecycleTransition
@@ -346,14 +347,17 @@ def is_trash_path(path: str) -> bool:
     return below is not None and below[:1] == (TRASH_SUBPATH,)
 
 
-def is_inside_trash(path: str, *, key: Callable[[str], str] | None = None) -> bool:
+def is_inside_trash(
+    path: str, *, key: Callable[[str], str] | None = None, layout: Layout | None = None,
+) -> bool:
     """Whether the vault-relative ``path`` lies below the managed root's trash folder.
 
     The folder's own path is not below it, whereas ``is_trash_path`` accepts that path too. A ``key``
     (such as ``str.casefold``) compares the managed root's name and the trash folder's name
     through it, as ``managed_split`` does, for callers whose own rule is looser than byte equality.
+    Without ``layout`` the bound managed root decides.
     """
-    below = managed_split(path, key=key)
+    below = managed_split(path, key=key, layout=layout)
     if below is None:
         return False
     if key is None:
@@ -433,6 +437,30 @@ def _store_binary(rel: str) -> bool:
     from .vault_store import ownership
 
     return ownership.classify(rel) is ownership.Ownership.BINARY
+
+
+def trashed_from(census: PlacementCensus, path: str) -> tuple[str | None, bool]:
+    """The path that the file at `path` in the trash had before its deletion, and whether a placement that could tell it
+    cannot be read.
+
+    The path is None for a file outside the trash, and when no placement beside it, or beside the folder that went to
+    the trash with it, tells one. Only a failure of the store itself is raised.
+    """
+    if not is_trash_path(path):
+        return None, False
+    current, failed = PurePosixPath(path), False
+    for root in (current, current.with_suffix(""), *current.parents):
+        if not is_trash_path(root.as_posix()):
+            continue
+        try:
+            placement = census._placement(root.as_posix())
+            if placement is not None:
+                return original_path(placement, trash_root=root.as_posix(), current_path=path), False
+        except sqlite3.Error:
+            raise
+        except Exception:  # noqa: BLE001 - the name is lost, and nothing else of the page
+            failed = True
+    return None, failed
 
 
 class PlacementCensus:

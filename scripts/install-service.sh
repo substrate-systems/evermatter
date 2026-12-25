@@ -34,6 +34,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 . "$SCRIPT_DIR/_service-common.sh"
+# When this script starts in the checkout, its doctor commands read the .env there, also from a release environment.
+export EVERMATTER_FOLDER_ENV="$REPO_ROOT"
 
 # The bind host and port may be named under any of their names in the process environment.
 BIND_HOST="$(evermatter_process_setting EVERMATTER_BIND_HOST)"
@@ -330,9 +332,11 @@ if [[ "$MODE" == "release" ]]; then
     # Keep new runtime ancestors private, independent of the caller's umask.
     (umask 077; mkdir -p "$SERVICE_ROOT" "$LOG_DIR" "$CONFIG_ROOT")
 
+    SERVICE_PYTHON_STATUS=""
     if [[ ! -x "$VENV_PYTHON" ]]; then
         echo "Creating release service venv at $VENV_DIR..."
-        uv venv "$VENV_DIR" --python 3.13
+        evermatter_create_service_venv "$VENV_DIR"
+        SERVICE_PYTHON_STATUS=0
     fi
 
     case "$PROFILE" in
@@ -668,6 +672,9 @@ if [[ "$MODE" == "release" && "$SEAMLESS" == 1 ]]; then
         || die "could not read the dependency lock of $PACKAGE_REQUIREMENT"
 fi
 
+[[ "$MODE" != "release" || -n "$SERVICE_PYTHON_STATUS" ]] \
+    || evermatter_fetch_service_python "$VENV_PYTHON" || SERVICE_PYTHON_STATUS=$?
+
 # --- STATE-ROOT MAIN TRANSITION: stop/prove/install/migrate/doctor/start -------
 if [[ "$EXISTING_SERVICE" == 1 && "$RESUMING" == 0 ]]; then
     evermatter_create_transition_receipt \
@@ -715,6 +722,7 @@ fi
 evermatter_export_setting EVERMATTER_STATE_ROOT "$MANAGED_STATE_ROOT"
 
 if [[ "$MODE" == "release" ]]; then
+    [[ "$SERVICE_PYTHON_STATUS" != 1 ]] || evermatter_move_service_venv "$VENV_PYTHON"
     echo "Installing $PACKAGE_REQUIREMENT into the release service venv..."
     if [[ "$SEAMLESS" == 1 ]]; then
         evermatter_install_release "$VENV_PYTHON" "$PACKAGE_REQUIREMENT" "$RELEASE_LOCK" --upgrade
@@ -1106,6 +1114,10 @@ TRANSITION_SUCCEEDED=1
 # RENDERED_VAULT, not VAULT: it is the value service.env carries and doctor checked; the shell's read of the dotenv can differ.
 evermatter_sync_managed_manifest_vault "$VENV_PYTHON" "$RENDERED_VAULT" "http://127.0.0.1:${PORT}" \
     || echo "warning: could not check that the managed install manifest names $RENDERED_VAULT; run scripts/upgrade.sh to rewrite it" >&2
+
+# Only now, because the fetch can take minutes and the service was stopped until here. The launcher that was just
+# installed starts an engine that comes later.
+[[ "$MODE" != "release" ]] || evermatter_add_read_engine "$VENV_PYTHON"
 
 echo "Installed and verified '$SERVICE_ID' on $OS at ${BIND_HOST}:${PORT}."
 echo "  mode:       $MODE"

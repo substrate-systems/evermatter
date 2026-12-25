@@ -35,9 +35,11 @@ directory independently.
 | `writes.jsonl`           | One record per note/add/replace write.                          |
 | `reads.jsonl`            | One record per `get()` read.                                     |
 | `mutations.jsonl`        | One record per mutation attempt or refusal a caller saw (the mutation journal). |
-| `ledger.jsonl`           | One record per **MCP tool call** — the call ledger (below).       |
+| `ledger.jsonl`           | One record per **MCP tool call** and per recall over REST — the call ledger (below). |
 | `ledger-archive/`        | The call ledger's rotated segments, content-addressed.           |
 | `ledger.gap`             | Empty; its mtime marks the latest call whose row failed to append. |
+| `latency-judge.json`     | The latency judge's counters and the last ledger sequence it read. |
+| `latency-judge-closed.json` | The items that the owner closed by name; the judge reads it each minute. |
 | `archive/exomem-*.log`   | Prior sessions' `exomem.log`, archived (not deleted) on restart.  |
 
 Each JSONL file rotates at a size cap (`EVERMATTER_JSONL_MAX_MB`, default 64MB),
@@ -51,6 +53,13 @@ default 5).
 Windows cannot share a single `RotatingFileHandler` across processes, which is
 why the server, CLI, and media worker each get their own file instead of one
 shared `exomem.log`.
+
+`queries.jsonl`, `writes.jsonl` and `reads.jsonl` hold the words of each search and
+the paths of the pages that were found, saved or read, and never the text of a page.
+They stay in the log directory on this machine. Every personal install keeps them,
+also one without embeddings (`EVERMATTER_DISABLE_EMBEDDINGS`).
+`EVERMATTER_DISABLE_QUERY_LOG=1` turns all three off, together with
+`activations.jsonl`. A hosted cell or a cloud cell never writes them.
 
 ## Derived graph recovery
 
@@ -221,8 +230,26 @@ it with `evermatter logs verify`.
 `session_id`, `client_name`, `client_version`, `transport`,
 `caller_principal_hash`, `principal_kind`, `tool`, `arg_names`, `args`,
 `target_paths`, `outcome`, `error_code`, `duration_ms`, `total_ms`,
-`request_bytes`, `truncated`, `access`, `item_count`, and, when the request says,
-`protocol_version` and `client_extensions`.
+`request_bytes`, `truncated`, `access`, `item_count`, `implementation`,
+`release`, and, when the request says, `protocol_version`,
+`client_extensions` and `hook_fetch`.
+
+- **`implementation` / `release`** say what served the call: `python`, `core`, or
+  `fallback` when the core refused and Python served, and the running release.
+  A row also carries `startup` within ten minutes of the process's start, `deep`
+  for a deep search, and `probe` for the service's own probe client.
+- **A recall over REST** (`transport` is `rest`) leaves a row too, once its key passed.
+  It has no handshake, so it carries no session, no client version, no caller hash and no
+  protocol. An argument that the command does not have is left out, name and text. No
+  other REST call has a row.
+- **`hook_fetch`** marks a recall that the owner's retrieve hook made. The header of any
+  other caller is ignored. `for` is `start` (the start of a chat), `prompt`, `switch`
+  (the agent entered another repository), `level` (only the saved involvement level) or
+  `unknown` (a hook of an older release). `id` is random. `told` says how earlier
+  fetches of that hook ended, because only the hook knows it. `outcome` is `arrived`,
+  `gave_up`, `failed`, `no_context` (an answer in time that brought none) or `paused` (the
+  hook asked nothing). `ms` is the time that the hook waited, and `ago_s` the seconds since
+  then. The row never holds text of the turn.
 
 - **Latency, on every call — read, write, success, refusal.** `duration_ms` is
   the tool leaf, the number the prose trace and `evermatter_tool_duration_ms` have
@@ -407,8 +434,8 @@ The names are stable and are the vocabulary a latency diagnosis uses:
 | `embeddings.disk_score.hydrate` | Build results and, for searches that return text, read winning chunks from the scoring snapshot. |
 | `embeddings.disk_score.release` | Roll back the read transaction and close the connection. |
 | `embeddings.matrix_catch_up` | The bounded alternative to that full load. |
-| `embeddings.unit_matrix_load` | A query loads all unit vectors on first use, after eviction or when a bounded update cannot prove the current rows. A new vector width, epoch or sidecar instance requires a full load. So does a generation rollback, a gap in the change log, a refused update or a change beyond `CATCHUP_MAX_GENERATIONS` or `CATCHUP_MAX_PATHS`. The log reports the number of loaded rows. |
-| `embeddings.unit_matrix_catch_up` | A query updates blocks that contain changed parents and appends the new vectors. The log reports changed paths and total rows. A refused attempt can precede a full load. |
+| `embeddings.unit_matrix_load` | A background thread loads all unit vectors once for every query that waits, on first use, after eviction or when a bounded update cannot prove the current rows. A new vector width, epoch or sidecar instance requires a full load. So does a generation rollback, a gap in the change log, a refused update or a change beyond `CATCHUP_MAX_GENERATIONS` or `UNIT_CATCHUP_MAX_PATHS`; what was saved during the load itself is caught up without these bounds. The log reports the number of loaded rows. |
+| `embeddings.unit_matrix_catch_up` | The same thread updates blocks that contain changed parents and appends the new vectors. Both spans belong to the call that asked first, which can end at its deadline before them. The log reports changed paths and total rows. A refused attempt can precede a full load. |
 | `delivery.vocabulary_after_commit` | Vocabulary delivery after the commit. |
 | `derived.advisory_execute`, `derived.component_dispatch`, `derived.component_completion` | The derived drain. |
 | `recall.*` | Retrieval phases, named by `find`'s own timings. |
@@ -420,6 +447,12 @@ The names are stable and are the vocabulary a latency diagnosis uses:
 | `recall.working_set.carry.phrase`, `recall.working_set.carry.title` | An activation's retrieval carry, one span per rung inside `recall.working_set.carry`: the phrase rung, which names pages by a phrase of distinctive words, and the title rung, which lists pages whose title the turn says. Fields: `admitted` (the request's admitted pages), `stem_rows` (admitted catalogue rows its per-word rarity counts examined, summed over the words), `candidates` (rows its corroboration test examined), `stats_rebuilt` (1 when the rung rebuilt ranking statistics over the admitted pages instead of reusing them; summed over calls) and `pages_tokenized` (pages that rebuild tokenized: a full rebuild tokenizes every admitted page, an incremental one only the pages that changed). An owner whose configuration can withhold no page (no governance policy, collection-store marker or lifecycle marker) ranks on the catalogue's own statistics, so its `stats_rebuilt` stays 0. A restricted reader, and the owner under a governance policy, ranks on its admitted pages and rebuilds once per catalogue revision, whether or not any page is withheld. |
 | `recall.working_set.skills_held`, `recall.working_set.skills_live` | The owner's skills listing, split by how each unit's release verdict was reached. `skills_held` counts the units whose kept, page-local verdict from an earlier listing was reused because the release identity, the membership inputs, the unit, the page's stat and the catalogue signature all match (field `units`). `skills_live` counts the units decided afresh in one pass (field `units`): every refusal, every unit that links another page, every Records collection, every unit whose page cannot be read, and any unit whose input changed. A caller that is restricted records neither span: a file-mode caller other than the owner, or any caller while a bound collection writer serves the request. With an empty policy, an authorization session, or a policy, caller or connector boundary that cannot be named, `skills_held` is 0 and every unit is live. With a blocked policy, or an unresolved caller under a governance policy, neither span is recorded and every unit is withheld. |
 | `activation.request_snapshot`, `activation.subject_records_reserve`, `activation.subject_records`, `activation.sensed_model`, `activation.cite_leads`, `activation.owner_page`, `activation.vocabulary_delta`, `activation.registry_notice` | The activation carriers that run after the map is compiled, one span each, so a slow one is named instead of hiding in the call's remainder. Each span counts against the per-call name bound. |
+| `activation.agenda.withheld`, `activation.agenda.read` | The activation agenda block: deciding which plan pages the caller may not see, then reading the visible plans. |
+| `recall.working_set.heat_profile`, `recall.working_set.heat_release`, `recall.working_set.heat_marks` | The activation's heat lane: building the heat profile, deciding the release of its candidates, and reading the session's heat marks. |
+| `working_set.readiness.identity`, `working_set.readiness.anchors`, `working_set.readiness.registry`, `working_set.readiness.refresh` | The working-set readiness check: the index identity, the anchor set, the project registry and the index refresh it may start. |
+| `working_set.semantic.vectors`, `working_set.semantic.encode`, `working_set.semantic.bands` | The working set's semantic scores: loading the vectors, encoding the turn and banding the scores. |
+| `recall.working_set.catalogue_family` | Reading the catalogue family for the activation's digest. |
+| `release.policy`, `release.floor` | The release decision of an egress pass: reading the release policy, then applying the disclosure floor. |
 | `recall.working_set.lanes.<position>` | One activation role lane, named by its position, never by its role. Fields: `rows_read` (rows the lane's maintained-catalogue reads returned), `pages_parsed` (unit-parent pages it read from Markdown and parsed), `catalogue_ms` and `hydration_ms` (whole milliseconds inside those two reads, rounded down). The rest of the lane's duration is its own selection work. |
 | `runtime.gc` | Garbage-collection pauses inside one `recall_context` call: the duration is the pause time and `collections` the number of collections. A collection stops every thread, so the pauses counted are those inside the call's interval, whichever thread triggered them. Absent when no collection ran. |
 | `command.leaf`, `command.postfilter` | The dispatcher envelope, then the MCP surface's own work after the dispatcher returns (an issuance projection, the activation capture). The dispatcher envelope includes its command body, its terminal filter and disclosure receipt. The leaf records its duration on refusals as well as successes. |
@@ -427,7 +460,7 @@ The names are stable and are the vocabulary a latency diagnosis uses:
 | `mutation.idempotency_claim` | Keyed claim attempts in the command body, including SQLite commit and close. Excludes capture queue waits, pending-replay polling, and the mutation operation. Wall and thread CPU totals aggregate repeated attempts. |
 | `command.refusal_floor` | A restricted caller's direct-read refusal, held to the fixed disclosure floor. `work_ms` is the refusal's work, from dispatch to the refusal, rounded up to whole milliseconds. `overrun` is 1 when that work alone ran past the floor, so the refusal completed late, and 0 otherwise. `deferred` is 1 when the MCP or REST surface waits out the floor after its own handling of the refusal; the span's duration is then near 0. Otherwise the dispatcher's thread waits, and the duration is that wait. Absent on successes and on owner refusals. |
 | `egress.cross_check`, `egress.scrub` | The terminal filter's withheld cross-check and credential scrub, beside `egress.artifact_gate`. The filter runs once per result, under `command.terminal_filter`. A raised error has no cross-check; its filter runs the gate and the scrub once per text value. |
-| `spans.overflow` | Every span recorded under a name past the per-call name bound, summed: how many and how long. Present only when a call ran out of names. `command.leaf` and `command.postfilter` keep two slots of the bound and are never summed here. |
+| `spans.overflow` | Every span recorded under a name past the per-call name bound, summed: how many and how long. Present only when a call ran out of names. `command.leaf`, `command.postfilter`, `command.body` and `command.terminal_filter` keep four slots of the bound and are never summed here, so their fields survive any number of other names. |
 | `egress.artifact_gate` | Artifact-gate construction and payload filtering, including failures. Fields report observed `thread_cpu_us`, measured `thread_cpu_calls`, and vault census `index_calls`. |
 | `egress.artifact_gate.tombstones` | Capture the lifecycle tombstone set once for this gate pass. Each later pass captures a fresh set. |
 | `egress.artifact_gate.index` | Build the artifact census and tombstone aliases for free-text references. `published_census` and `walked_census` count completed gates by source. The span count also includes gates that stopped early. |
@@ -511,9 +544,19 @@ Spans opened with `call_spans.span`, recall stage spans and intervals closed by
 `record_span_since` also carry `past_deadline_ms` when they end after their
 call's request deadline: the milliseconds they ran after that deadline.
 `command.leaf` shows the command's whole overrun. The innermost span with the
-largest value names the stage that kept running. Other recorded spans, such as
-`lexical.publication_wait`, never carry the field, so its absence there says
-nothing about the deadline.
+largest value names the stage that kept running.
+`command.body` carries `unspanned_ms`: the milliseconds of the body that none of
+its direct child spans covered, with overlapping children counted once. A child is
+a `call_spans.span`, a recall stage span, a `record_span_since` interval or a
+`record_span` that passes `covers=True` (`lexical.publication_wait`,
+`egress.artifact_gate`). Time inside any other recorded span reads as unspanned. A
+body with no children reports its whole duration. A body that ran more child
+intervals than it keeps carries `unspanned_unknown`, the number of such runs, and
+leaves their time out of `unspanned_ms`. `command.leaf` carries `outside_body_ms`:
+the leaf's milliseconds outside its `command.body`, the dispatcher's own share. A
+retried leaf counts each body once. Other recorded spans, such as
+`lexical.publication_wait`, never carry `past_deadline_ms`, so its absence there
+says nothing about the deadline.
 Nested stage measurements overlap; do not add them. These fields do not change
 public wall-time diagnostics. Outside MCP, recall does not sample this CPU clock.
 Missing CPU fields leave consumption unknown.
@@ -641,9 +684,11 @@ which is exactly the visibility that makes the unsynced append safe.
 ### Rotation
 
 Unlike `queries.jsonl` and its siblings, the ledger keeps a bounded live file:
-past `EVERMATTER_CALL_LEDGER_ROTATE_BYTES` (default 8MB) the oldest rows beyond
-`EVERMATTER_CALL_LEDGER_KEEP_ROWS` (default 2000) move byte-exact into a
-content-addressed `ledger-archive/ledger-<hash>.jsonl`. `sequence` does not
+past `EVERMATTER_CALL_LEDGER_ROTATE_BYTES` (default 8MB) the oldest rows move
+byte-exact into a content-addressed `ledger-archive/ledger-<hash>.jsonl`. The
+newest rows stay, at most `EVERMATTER_CALL_LEDGER_KEEP_ROWS` (default 2000) and
+only while they fit in half the size limit, so the next call does not rotate
+again. `sequence` does not
 reset and the chain spans the boundary. Archive filenames are content-addressed,
 so they say nothing about age — every reader orders segments by the `sequence`
 the rows carry. Archives are not pruned automatically.
@@ -732,6 +777,7 @@ evermatter logs tail --file server -n 50 [-f]
 evermatter logs grep --file mutations 'MUTATION_BUSY'
 evermatter logs grep --file ledger '"outcome":"refused"'
 evermatter logs verify
+evermatter logs close-item read_old_page
 ```
 
 `--file` accepts
@@ -771,7 +817,7 @@ reports it, because a hold belongs to no client.
 
 A store-mode vault's reads have load bars of their own: `store-load-owner-first-read` (300 ms), `store-load-caller-first-read` (2 s), `store-load-caller-later-read` (1 s) and `store-load-warm-up` (30 s). The bars are provisional and never label live traffic. The store load drill (`.github/workflows/store-load-drill.yml`, run by manual dispatch at most weekly) builds a vault of 20,000 pages with a hub of 10,000 links. It runs `find`, the hub's relation read and `recall_context` as an owner and as restricted callers, and judges the median of each `find` and relation-read cell against its bar. `recall_context` has no store-load bar, because its activation bars judge it, so its drill cells are reported as `unbudgeted`. The bar's reference lists the callers and states that it covers; a cell that no bar covers, such as an owner's later request, is reported as `unbudgeted`. The cold service state runs the warm-up that a service runs at its start, the background warm and then the request-path warm, in a new process. A run below the target size reports `target_reached: false` and certifies nothing.
 
-`read_instructions` (the `bootstrap` command) reports only the calling client's breaches. Structured breach events
+`read_instructions` (the `bootstrap` command) reports only the calling client's breaches, and the core command judge's open items to every client. Structured breach events
 omit caller identities. `doctor` reads the ledger and activation log independently,
 including their archived or rotated segments, and also reports the process ring.
 A failed segment does not hide older samples. Each source exposes malformed rows,
@@ -791,6 +837,108 @@ its legacy inner-timing boundary and reports full acceptance as not measured.
 The owning task 6.1 remains open until reference, principal, encoder, contention
 and stage evidence cover its current contract. Missed diagnostic targets fail
 neither a ceiling nor a release.
+
+## Core command judge
+
+The serving HTTP runtime judges each sub-second command from its real calls in the
+call ledger (`latency-judge` thread, one pass a minute). The class is the list of
+operations of the `programme-public-warm` bar. The limit is 1,000 ms at p95
+(`core-live`), and 5,000 ms for a deep search (`core-live-deep`).
+
+A name is the internal command, the public name and the deep flag. Where one public
+name stands for several commands, each text shows the command behind it, such as
+`edit_note (edit_memory)`. A name that is gone also shows its command. Under one name,
+the calls that Python served, that the core served, and that the core refused and
+Python served are judged apart. The calls of one kind form blocks of 60:
+
+- 5 slow calls among the first 20, or 8 among 60, confirm a miss when the slow
+  calls span at least ten minutes. A new block then starts.
+- A block passes when it is full and has at most 3 slow calls, so its p95 is within the
+  limit. A full block with 4 to 7 slow calls neither passes nor confirms a miss: it is
+  `just under the mark`. A block lasts at most 14 days, or until it is full while a miss
+  stands.
+- Calls within ten minutes of a start form their own blocks. A call that failed
+  or was refused within the limit does not count.
+- The time that a refused call waited at the core counts as part of that call.
+
+Each name has one state, shown with its calls and its slow calls. The first one that
+fits is shown:
+
+| State | Meaning |
+|---|---|
+| `slow` | One kind has a confirmed miss that nothing has closed. |
+| `slow in bursts` | The running block of one kind, or its last ended one, has the slow calls of a miss, but they came within ten minutes. |
+| `just under the mark` | The last ended block of one kind is full and has 4 to 7 slow calls, so its p95 is over the limit. |
+| `late at the hook` | Only for the hook's fetches: the service was fast enough, and too many chats or prompts got no context before the hook gave up. |
+| `recovering` | Only for the hook's fetches: the last ended block passed, and the share of the last 14 days is still under the mark. |
+| `met` | The last ended block passed, outside the time just after a start. It is a block of the kind that served most of the name's last 60 calls. |
+| `not known yet` | Anything else, so also a name with few calls or none. |
+
+An open item holds the state until it closes. A burst, a block just under the mark, or a
+miss without an item holds it only while its kind still serves the name. `doctor` warns
+about every state but `met`, `recovering` and `not known yet`.
+
+Beside the states, `doctor` counts every slow call and every call that the core
+refused in the last 14 days, whichever block it was in. Its details split the counts
+by kind (`served`) and list every served name. Evidence lasts 14 days. With the
+ledger off, the open items stay and every other name is `not known yet`, without
+counts. A call without a row is unknown, not absent. So for 14 days after the ledger is
+on again, or after a write to it failed, `doctor` says which calls the counts can miss.
+
+The core opens an item from its first miss, and so do the calls that it refused.
+Python opens one only after three passed blocks with no miss between them. Until then
+it reads `slow` without an item. An item never closes for its age. It closes in one of
+three ways:
+
+- A full block of the same kind passes. A miss just after a start needs a passed block
+  of such calls.
+- For calls that the core refused: a full block of the core's own calls passes, with no
+  counted refused call during it. A refused call that failed within the limit does not
+  count.
+- The owner runs `evermatter logs close-item NAME`. This works only when no call
+  decides about the item any more, and the item then says why: the name can get no
+  call, no call of that kind was counted for 14 days, or none of the name's last 60
+  counted calls was of that kind. The last case is what a core that is switched off
+  looks like. While the ledger is off, only the first case holds. The 14 days start
+  again when the ledger is on again, and after a write to it failed. A miss after the
+  closing opens a new item.
+
+Each open item names the command, the kind, the counts, the longest stage, the work
+and waiting time of the slow calls, the date of the miss, the slow calls since then,
+and the last release that met the limit. Work is the CPU of the command's own thread;
+other time is waiting. `doctor` fails its `latency` check while an item is open,
+without failing the preflight of an upgrade or restart.
+
+`read_instructions` tells every client about open items. The compact core names
+the oldest slow command and counts the others. The compact sections give the
+oldest item in one sentence and name the next four. The `full` and `diagnostics`
+profiles give every item's figures.
+
+The judge reads only rows past the sequence number in `latency-judge.json`, and
+a first read goes back 14 days. The file therefore keeps what an older row told
+it: the older items, the last release that met the limit, and whether Python passed
+three blocks. It also holds whether the service's ledger is on, and since when it is on
+again. Only the HTTP service writes the file. When it is lost, cannot be read or
+is of another version, the service notes that at its first pass after a start, and `doctor` says for
+14 days what is gone. Never delete the file to clear an item. Where only stdio servers
+run there is no file, so `doctor` says that no service judges calls here and shows the
+last 14 days.
+
+The fetches of the retrieve hook come over REST and have names of their own under
+`activate_context`. `chat start fetch` and `prompt fetch` are judged by their time in
+the service. `chat start arrival` and `prompt arrival` are judged by what the hook saw:
+in at least 95% of the cases the context must arrive before the hook gives up. A chat or
+prompt that got no context counts there as a slow call does, whatever the reason. So it
+counts when the hook gave up or the request failed, when an answer in time brought only
+the saved level or nothing, and when the hook asked nothing, as it does at prompts for a
+minute or more after two fetches without an answer. The time in the service reads `met`
+only when the mark beside it does, because the hook gives up on a prompt before the
+service's own limit. A missed mark for prompts makes `doctor` warn and opens no item
+yet. The hook tells the end of a fetch with its next one, from the file `fetch_ends`
+beside its other state. A fetch without a word for two days counts as unknown, never as
+arrived, and a block with more than 3 slow or unknown calls does not pass. `doctor`
+gives the share of the known ones and how many are unknown. Other recalls over REST have
+a row and are not judged. Other REST calls and the CLI have no row.
 
 ## Recall availability
 
@@ -833,7 +981,8 @@ diagnostic metadata does not change the failed result.
 The `observability` check covers log-directory writes, rotation sizes, and
 metrics-snapshot freshness. It reports those conditions separately from latency.
 
-`evermatter doctor` reports observation coverage beside each measured percentile.
+`evermatter doctor` reports the core command judge's verdicts first, then
+observation coverage beside each measured percentile.
 It reports unavailable or partial sources independently and preserves healthy
 request results when observation fails. Consult `sources` and each row's
 `coverage` before using a percentile. The latency check does not contact a

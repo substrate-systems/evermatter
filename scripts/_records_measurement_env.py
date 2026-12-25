@@ -31,6 +31,7 @@ def isolate(tmp: Path, vault: Path) -> None:
             "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp / "state" / "writer-lease"),
             "EVERMATTER_CONFIG_PATH": str(tmp / "no-such-config.json"),
             "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+            "EVERMATTER_DISABLE_QUERY_LOG": "1",
             "EVERMATTER_DISABLE_RELEVANCE_CHECK": "1",
             "EVERMATTER_DISABLE_WARMUP": "1",
             "EVERMATTER_DISABLE_FILE_WATCHER": "1",

@@ -697,14 +697,20 @@ class ClusterClient:
             # Bound image pulls count as activity; Pending without a node is capacity waiting.
             running = any(p.spec.node_name and p.status.phase in ("Pending", "Running")
                           and p.metadata.deletion_timestamp is None for p in family)
+            # One ended pod ends its Job, since backoffLimit is 0 and the Job runs one pod. The Job's own status
+            # follows later. A deleted pod also ends, mostly as Failed, but that is a cancellation.
+            ended = {p.status.phase for p in family if p.metadata.deletion_timestamp is None} if job is not None else set()
             status = job.status if job is not None else None
+            conditions = [c for c in (status.conditions if status else None) or [] if c.status == "True"]
             observed.setdefault(namespace, []).append(BuildJob(
                 name, spec.containers[0].image, node,
                 _parse_timestamp(job.metadata.creation_timestamp) if job is not None else None,
                 running=running, bound=any(p.spec.node_name for p in family),
-                succeeded=bool(status and status.succeeded),
-                failed=bool(status and (status.failed or any(c.type == "Failed" and c.status == "True"
-                                                           for c in (status.conditions or [])))),
+                succeeded="Succeeded" in ended or bool(status and status.succeeded),
+                failed="Failed" in ended or bool(status and status.failed) or any(c.type == "Failed" for c in conditions),
+                # The Job names its reason before its pods have ended, first on FailureTarget and then on Failed.
+                timed_out=any(c.type in ("FailureTarget", "Failed") and c.reason == "DeadlineExceeded"
+                              for c in conditions),
             ))
         return {namespace: tuple(family) for namespace, family in observed.items()}
 
@@ -1087,7 +1093,7 @@ class ClusterClient:
         target_applied_at = rebuild_seen_at = restored_snapshot = backup_retry_after = backup_outcome = relocation_volume = None
         backup_family_request = restic_verification = None
         backup_retry_minutes = render_digest = render_digest_applied_at = row_generation = grow_storage_gib = None
-        media_engines_rendered = None
+        media_engines_rendered = liveness_timing = None
         upgrade_target = upgrade_phase = upgrade_window = upgrade_window_at = candidate_since = None
         store_migration = store_restore_point = None
         started_raw = None
@@ -1100,6 +1106,10 @@ class ClusterClient:
             media_engines_rendered = next(
                 (entry.value for entry in env_entries if canonical_name(entry.name) == MEDIA_ENGINES_ENV), None
             )
+            liveness = getattr(containers[0], "liveness_probe", None) if containers else None
+            if liveness is not None:
+                liveness_timing = {"periodSeconds": liveness.period_seconds, "timeoutSeconds": liveness.timeout_seconds,
+                                   "failureThreshold": liveness.failure_threshold}
             # D4: status.updateRevision is trusted only once the controller
             # has observed the current spec; until then it names the revision
             # the pods are leaving, and a pod on it would count as Ready.
@@ -1270,6 +1280,7 @@ class ClusterClient:
             statefulset_backup_retry_after=backup_retry_after,
             statefulset_backup_retry_minutes=backup_retry_minutes,
             statefulset_render_digest=render_digest,
+            statefulset_liveness_timing=liveness_timing,
             statefulset_media_engines=media_engines_rendered,
             statefulset_render_digest_applied_at=render_digest_applied_at,
             statefulset_row_generation=row_generation,
@@ -1398,6 +1409,22 @@ class ClusterClient:
 
     # -- capacity (D9): Kubernetes-native, never a Hetzner server id --
 
+    def _live_pods(self):
+        """Every pod in the cluster that still holds its requests, read in pages."""
+
+        continuation = None
+        while True:
+            response = self._core.list_pod_for_all_namespaces(
+                field_selector="status.phase!=Succeeded,status.phase!=Failed",
+                limit=500, _continue=continuation,
+                _request_timeout=NODE_MEMORY_REQUEST_SECONDS)
+            for pod in response.items:
+                if not (pod.status and pod.status.phase in {"Succeeded", "Failed"}):
+                    yield pod
+            continuation = response.metadata._continue if response.metadata else None
+            if not continuation:
+                return
+
     def node_memory(self) -> dict[str, tuple[int, int, dict[str, int]]]:
         """Fleet memory by node: (allocatable bytes, reserved bytes, {cell_id: serving request bytes}).
 
@@ -1412,34 +1439,23 @@ class ClusterClient:
         for node in self._core.list_node(_request_timeout=NODE_MEMORY_REQUEST_SECONDS).items:
             resources = (node.status.allocatable if node.status else {}) or {}
             nodes[node.metadata.name] = [int(quantity(resources.get("memory", "0"))), 0, {}]
-        continuation = None
-        while True:
-            response = self._core.list_pod_for_all_namespaces(
-                field_selector="status.phase!=Succeeded,status.phase!=Failed",
-                limit=500, _continue=continuation,
-                _request_timeout=NODE_MEMORY_REQUEST_SECONDS)
-            for pod in response.items:
-                if pod.status and pod.status.phase in {"Succeeded", "Failed"}:
-                    continue
-                node = pod.spec.node_name
-                if not node or node not in nodes:
-                    continue
-                _cpu, memory = effective_pod_requests(pod)
-                memory = int(memory)
-                nodes[node][1] += memory
-                cell_id = cell_id_from_namespace(pod.metadata.namespace)
-                if cell_id and JOB_KIND_LABEL not in (pod.metadata.labels or {}):
-                    cells = nodes[node][2]
-                    cells[cell_id] = cells.get(cell_id, 0) + memory
-            continuation = response.metadata._continue if response.metadata else None
-            if not continuation:
-                break
+        for pod in self._live_pods():
+            node = pod.spec.node_name
+            if not node or node not in nodes:
+                continue
+            _cpu, memory = effective_pod_requests(pod)
+            memory = int(memory)
+            nodes[node][1] += memory
+            cell_id = cell_id_from_namespace(pod.metadata.namespace)
+            if cell_id and JOB_KIND_LABEL not in (pod.metadata.labels or {}):
+                cells = nodes[node][2]
+                cells[cell_id] = cells.get(cell_id, 0) + memory
         return {name: (allocatable, reserved, cells) for name, (allocatable, reserved, cells) in nodes.items()}
 
     def capacity_inputs(
         self, *, csi_driver: str, shared_policy: SharedWorkerPolicy | None = None
     ) -> CapacityObservation:
-        """One complete CSI observation, with scheduler resources for shared placement."""
+        """One complete observation: volume attachments, and what the scheduler has reserved on each node."""
 
         # Read CSINodes as raw JSON: a node with no CSI driver at all (K3s
         # without Hetzner CSI) serves `spec.drivers: null`, which the client's
@@ -1495,19 +1511,24 @@ class ClusterClient:
         observations: dict[str, NodeObservation] = {}
         pods: list[PodReservation] = []
         incompatible: set[str] = set()
+        for node in nodes:
+            status = node.status
+            conditions = {condition.type: condition.status for condition in (status.conditions or [])} if status else {}
+            resources = (status.allocatable or {}) if status else {}
+            topology_matches = shared_policy and shared_policy.topology_key in topology_keys.get(node.metadata.name, [])
+            observations[node.metadata.name] = NodeObservation(
+                name=node.metadata.name,
+                attachment_limit=allocatable.get(node.metadata.name) if topology_matches else None,
+                cpu=quantity(resources.get("cpu", "0")), memory=quantity(resources.get("memory", "0")),
+                pods=quantity(resources["pods"]) if "pods" in resources else None,
+                labels=node.metadata.labels or {}, ready=conditions.get("Ready") == "True",
+                schedulable=not node.spec.unschedulable,
+                pressure=any(conditions.get(name) != "False" for name in ("MemoryPressure", "DiskPressure", "PIDPressure")),
+                taints=tuple((taint.key, taint.value or "", taint.effect) for taint in node.spec.taints or []))
+        # The nodes an unplaced pod could still take room on.
+        workers = [node for node in nodes if node.metadata.name in general_nodes]
+        claims = {}
         if shared_policy:
-            for node in nodes:
-                status = node.status
-                conditions = {condition.type: condition.status for condition in (status.conditions or [])} if status else {}
-                resources = status.allocatable or {} if status else {}
-                observations[node.metadata.name] = NodeObservation(
-                    name=node.metadata.name,
-                    attachment_limit=allocatable.get(node.metadata.name) if shared_policy.topology_key in topology_keys.get(node.metadata.name, []) else None,
-                    cpu=quantity(resources.get("cpu", "0")), memory=quantity(resources.get("memory", "0")),
-                    labels=node.metadata.labels or {}, ready=conditions.get("Ready") == "True",
-                    schedulable=not node.spec.unschedulable,
-                    pressure=any(conditions.get(name) != "False" for name in ("MemoryPressure", "DiskPressure", "PIDPressure")),
-                    taints=tuple((taint.key, taint.value or "", taint.effect) for taint in node.spec.taints or []))
             workers = [node for node in nodes if (node.metadata.labels or {}).get("exomem.io/shared-profile") == shared_policy.profile]
             for pv in pvs:
                 cell_id = cell_id_from_namespace(pv_namespace.get(pv.metadata.name))
@@ -1518,29 +1539,31 @@ class ClusterClient:
                     incompatible.add(cell_id)
             claims = {(pv.spec.claim_ref.namespace, pv.spec.claim_ref.name): pv
                       for pv in pvs if pv.spec and pv.spec.claim_ref}
-            for pod in self._core.list_pod_for_all_namespaces().items:
-                if pod.status and pod.status.phase in {"Succeeded", "Failed"}:
+        for pod in self._live_pods():
+            candidates = None
+            if not pod.spec.node_name and workers:
+                candidates = frozenset(worker.metadata.name for worker in workers if _pod_matches_node(pod, worker))
+                if not candidates:
                     continue
-                if (not pod.spec.node_name and workers
-                        and not any(_pod_matches_node(pod, worker) for worker in workers)):
+            cell_id = cell_id_from_namespace(pod.metadata.namespace)
+            cpu, memory = effective_pod_requests(pod)
+            pods.append(PodReservation(node=pod.spec.node_name or None, cell_id=cell_id, cpu=cpu, memory=memory,
+                                       job=JOB_KIND_LABEL in (pod.metadata.labels or {}), candidates=candidates))
+            target = pod.spec.node_name or (workers[0].metadata.name if len(workers) == 1 else None)
+            if not shared_policy or not target:
+                continue
+            for volume in pod.spec.volumes or []:
+                claim = volume.persistent_volume_claim
+                if not claim:
                     continue
-                cpu, memory = effective_pod_requests(pod)
-                pods.append(PodReservation(node=pod.spec.node_name or None,
-                                           cell_id=cell_id_from_namespace(pod.metadata.namespace), cpu=cpu, memory=memory))
-                target = pod.spec.node_name or (workers[0].metadata.name if len(workers) == 1 else None)
-                if target:
-                    for volume in pod.spec.volumes or []:
-                        claim = volume.persistent_volume_claim
-                        if not claim:
-                            continue
-                        pv = claims.get((pod.metadata.namespace, claim.claim_name))
-                        if pv and (not pv.spec.csi or pv.spec.csi.driver != csi_driver):
-                            continue
-                        # Pending mounts consume future attachment capacity too.
-                        # A not-yet-bound claim is conservatively one volume.
-                        attachments.append(AttachmentReservation(
-                            node=target, volume=pv.metadata.name if pv else f"pvc:{pod.metadata.namespace}/{claim.claim_name}",
-                            cell_id=cell_id_from_namespace(pod.metadata.namespace)))
+                pv = claims.get((pod.metadata.namespace, claim.claim_name))
+                if pv and (not pv.spec.csi or pv.spec.csi.driver != csi_driver):
+                    continue
+                # Pending mounts consume future attachment capacity too.
+                # A not-yet-bound claim is conservatively one volume.
+                attachments.append(AttachmentReservation(
+                    node=target, volume=pv.metadata.name if pv else f"pvc:{pod.metadata.namespace}/{claim.claim_name}",
+                    cell_id=cell_id))
         return CapacityObservation(nodes=observations, pods=tuple(pods), attachments=tuple(attachments),
                                    incompatible_cells=frozenset(incompatible), allocatable=allocatable,
                                    attachments_used=attachments_used, non_cell_attachments=non_cell_attachments,

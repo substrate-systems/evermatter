@@ -10,7 +10,7 @@ import sqlite3
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -156,6 +156,7 @@ class PublicationBatch:
         self.source_manifests = {}
         self.foreign_discovered = False
         self.business_started = False
+        self.plans_moved = False  # a transaction of a Planning collection is in it
         self.deferred_create = None
         # path -> digests of bytes the store adopted or preserved, so displacing them loses nothing.
         self.accepted = {}
@@ -713,12 +714,14 @@ class PublicationBatch:
                             if not plan.native_input(publication.path, None, "offline", raw, version):
                                 raise held_fs.HeldFsError("INPUT_CHANGED", "projection target lacks its admitted native observation")
                         aside_path = str(Path(publication.path).parent / aside)
-                        if os.name == "nt":
-                            fs.rename(file, parent, aside).require()
-                        else:
-                            fs.link(file, parent, aside).require()
-                        # The aside exists from here until `_record` registers it below.
+                        # The aside can exist from here, also when the call fails, until `_record` registers it below.
                         self.unrecorded.add(aside_path)
+                        made = fs.rename(file, parent, aside) if os.name == "nt" else fs.link(file, parent, aside)
+                        if not made.ok:
+                            with suppress(Exception):  # a name that cannot be observed may be the aside
+                                if not reserved_paths._name_holds(fs, parent, aside, file.identity):
+                                    self.unrecorded.discard(aside_path)
+                        made.require()
                         if os.name != "nt":
                             fs.unlink(file).require()
                     with fs.file(parent, aside).require() as file:
@@ -1253,9 +1256,18 @@ def presentation_resolver(conn, root, manifest, *, operation=None, observe_read=
             operation.close()
 
 
+def _checked(rows, check):
+    for row in rows:
+        check()
+        yield row
+
+
 def render_view(conn, identity, projection, manifest, *, root=None, cache=None,
-                operation=None, observe_read=None):
-    """Render an indexed canonical reference; the caller owns its read snapshot and context."""
+                operation=None, observe_read=None, check=None):
+    """Render an indexed canonical reference; the caller owns its read snapshot and context.
+
+    ``check`` raises to stop a render that grows with its collection: a whole log's.
+    """
     if projection["kind"] == "history":
         from .history import render_page
 
@@ -1291,8 +1303,9 @@ def render_view(conn, identity, projection, manifest, *, root=None, cache=None,
         generation, frame = conn.execute("SELECT generation,log_frame_json FROM collections WHERE collection_id=?",
                                          (projection["collection_id"],)).fetchone()
         frame = log_view.load(frame, manifest)
+        blocks = log_view.rows(conn, manifest, check=check)
         return generation, log_view.render(
-            manifest, frame, log_view.rows(conn, manifest),
+            manifest, frame, blocks if check is None else _checked(blocks, check),
             stamp=lambda row: stamp(identity, row["row_version"], row["payload_hash"]),
             frame_stamp={**stamp(identity, generation, log_view.frame_hash(frame)), "h": log_view.frame_hash(frame)})
     cursor = conn.execute(

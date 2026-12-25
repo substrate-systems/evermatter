@@ -85,6 +85,7 @@ EXOMEM_TRANSITION_RECEIPT_TOOL="$EXOMEM_SERVICE_COMMON_DIR/service-transition-re
 EXOMEM_MANAGED_STOP_TOOL="$EXOMEM_SERVICE_COMMON_DIR/../src/evermatter/managed_stop.py"
 EXOMEM_SERVICE_STATE_BINDING_TOOL="$EXOMEM_SERVICE_COMMON_DIR/../src/evermatter/service_state_binding.py"
 EXOMEM_INSTALL_INFO_TOOL="$EXOMEM_SERVICE_COMMON_DIR/../src/evermatter/install_info.py"
+EXOMEM_SERVICE_PYTHON_TOOL="$EXOMEM_SERVICE_COMMON_DIR/../src/evermatter/service_python.py"
 
 evermatter_lock_managed_operator() {
     evermatter_lock_file "$1/operator.lock" "$2"
@@ -1243,6 +1244,67 @@ for key, label in (("detail", "Detail"), ("restored_version", "Launcher restored
     if report.get(key):
         print(f"  {label}: {report[key]}")
 PY
+}
+
+# Run `uv venv` with the Python that src/evermatter/service_python.py names, for the service environment $1. That
+# Python lives beside the environment. In uv's shared directory, the download would move a link that other programs'
+# environments start through, and change their Python too.
+evermatter_uv_service_venv() {
+    local venv="$1"
+    shift
+    UV_PYTHON_INSTALL_DIR="$venv-python" uv venv --managed-python \
+        --python "$(sed -n 's/^REQUEST = "\([^"]*\)"$/\1/p' "$EXOMEM_SERVICE_PYTHON_TOOL")" "$@"
+}
+
+evermatter_explain_old_python() {
+    echo "warning: the service keeps a Python whose SQLite can be too old for the Rust save core, so saves go through" \
+        "Python. $1" >&2
+}
+EXOMEM_UV_LACKS_PYTHON="uv could not provide a newer one. Update uv with 'uv self update' or allow it to download \
+Python; the next upgrade tries again."
+
+evermatter_create_service_venv() {
+    evermatter_uv_service_venv "$1" "$1" && return 0
+    evermatter_explain_old_python "$EXOMEM_UV_LACKS_PYTHON"
+    uv venv "$1" --python 3.13
+}
+
+# Before an upgrade stops anything: fetch the service Python when the SQLite of interpreter $1 is too old. Returns 0
+# when $1 needs nothing, 1 when evermatter_move_service_venv can move it, and 2 when it has to stay. The upgrade
+# goes on in each case.
+evermatter_fetch_service_python() {
+    local python="$1" venv="${1%/bin/python}" scratch status=1
+    ! "$python" -I "$EXOMEM_SERVICE_PYTHON_TOOL" >/dev/null 2>&1 || return 0
+    if ! grep -qE '^version(_info)? = 3\.13(\.|$)' "$venv/pyvenv.cfg" 2>/dev/null; then
+        evermatter_explain_old_python "$venv is not a Python 3.13 environment, so a move would lose its packages."
+        return 2
+    fi
+    scratch="$(mktemp -d)" || return 2
+    echo "Fetching a Python with a newer SQLite for the service..." >&2
+    if ! evermatter_uv_service_venv "$venv" --quiet "$scratch/python"; then
+        evermatter_explain_old_python "$EXOMEM_UV_LACKS_PYTHON"
+        status=2
+    fi
+    rm -rf -- "$scratch"
+    return "$status"
+}
+
+# Move the environment of interpreter $1 to the fetched Python and keep its packages. Its service must be stopped.
+evermatter_move_service_venv() {
+    local venv="${1%/bin/python}"
+    evermatter_uv_service_venv "$venv" --quiet --allow-existing "$venv" \
+        || evermatter_explain_old_python "$EXOMEM_UV_LACKS_PYTHON"
+}
+
+# Let the release that interpreter $1 runs fetch its own read engine. Python answers every read without one, so
+# neither a failure nor an older release, which has no such step, ends an install.
+evermatter_add_read_engine() {
+    # The limit that the operator sets for a staged release (`service_upgrade.READ_ENGINE_SECONDS`), for an index that
+    # sends its answer drop by drop. A system without `timeout` is no Linux, and there the step has nothing to do.
+    local limit=()
+    ! command -v timeout >/dev/null || limit=(timeout 240)
+    ${limit[@]+"${limit[@]}"} "$1" -I -m evermatter.read_engine_install >&2 \
+        || echo "The read engine was not added. The service answers every read in Python." >&2
 }
 
 evermatter_install_lock() {

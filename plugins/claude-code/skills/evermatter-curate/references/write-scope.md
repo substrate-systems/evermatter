@@ -103,9 +103,16 @@ excluded:          # hidden from search and embeddings, and unwritable
 
 - **`readonly`**: pages stay searchable and readable, and any write is a hard refusal with no conversational
   override. Use it to fold a curated folder into the managed root without exposing it to edits.
-- **`excluded`**: the subtree leaves search and the embedding index, and it is write-protected. Use it for
-  genuinely private material.
+- **`excluded`**: the subtree leaves search and the embedding index, and it is write-protected. A call that names
+  a path in it gives the same answer whether or not the page exists, for the owner too. Use it for genuinely
+  private material.
+- Move, delete and restore are writes: neither tier gives up a page or takes one in. A folder that contains a
+  protected path is not deleted or restored whole, so delete its other files one by one.
 - The server reloads the file on the next call, so no restart is needed.
+- One folder name may stand in place of a list. A folder name is read as text, so `No` or `2024` needs no quotes.
+- A slip in the file opens nothing that was closed: the rules in force before stay in force, beside each entry
+  that can be read. Each reply then carries `access_warning`. Tell the user what it says at once, because a folder
+  that they meant to hide may be open.
 - `init` does not ship the file. Without it, only `Sources/` and `Evidence/` (append-only) differ from
   ordinary read-write. `evermatter personalize` (CLI only) generates a starter policy from a scan of the vault.
 - Resolution order for any path: `excluded`, then `readonly`, then append-only (`Sources/`, `Evidence/`), then

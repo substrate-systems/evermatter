@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote_to_bytes
 
-from . import managed_runtime, managed_stop
+from . import logging_config, managed_runtime, managed_stop, service_python
 from .governance.scrubber import NOTICE, scrub_text
 from .install_info import DISTRIBUTION_NAMES, distribution_probe
 
@@ -38,10 +38,6 @@ _UV_STDERR_TAIL_MAX_BYTES = 4 * 1024
 #: How much trailing stderr is scrubbed before the tail is clipped. Scrubbing
 #: runs on whole lines inside this window, never on a clipped fragment.
 _UV_STDERR_READ_WINDOW_BYTES = 64 * 1024
-#: The whole userinfo segment of a URL (`user:pass` or a bare token before
-#: `@`). Not a shape the shared egress scrubber recognizes on its own, but
-#: exactly what a leaked package-index or git-source URL carries.
-_URL_USERINFO_RE = re.compile(r"(?<=://)[^/\s@]+(?=@)")
 #: The value of a labelled secret assignment such as `UV_INDEX_PASSWORD=...`,
 #: whose value may be too low-entropy for the shared scrubber to recognize.
 _LABELLED_SECRET_RE = re.compile(
@@ -249,9 +245,11 @@ def _staged_identity(python: Path, *, wheel: bool = False) -> dict[str, object]:
 
 
 def resolve_uv() -> str:
-    """The project's pinned uv from the working directory, else the uv on PATH."""
-    local = Path.cwd() / ".uvbin" / "uv"
-    executable = os.environ.get("EVERMATTER_UV") or (str(local) if local.is_file() else shutil.which("uv"))
+    """The pinned uv of this package's own source checkout, else the uv on PATH."""
+    checkout = Path(__file__).resolve().parents[2]
+    local = checkout / ".uvbin" / "uv"
+    own = logging_config._is_source_checkout(checkout) and local.is_file()
+    executable = os.environ.get("EVERMATTER_UV") or (str(local) if own else shutil.which("uv"))
     if not executable:
         raise RuntimeError("uv is required to stage a managed release")
     return executable
@@ -411,6 +409,19 @@ def _verify_wheel_install(identity: dict[str, object], snapshot: Path, digest: s
         raise RuntimeError("staged candidate files do not match its wheel")
 
 
+def _without_login(word: re.Match[str]) -> str:
+    """One word without the userinfo segment of its URL (`user:pass` or a bare token before `@`).
+
+    The shared egress scrubber does not recognize that shape on its own, but it is exactly what a
+    leaked package-index or git-source URL carries. It reaches to the last `@` of the word, because
+    a login can hold an unescaped `/` or `@`. So the host is lost too where a path holds an `@`, as
+    in a git revision. One look at each word keeps the time in proportion to the text.
+    """
+    head, _, rest = word.group().partition("://")
+    login, _, host = rest.rpartition("@")
+    return f"{head}://{NOTICE}@{host}" if login else word.group()
+
+
 def _uv_stderr_tail(data: bytes) -> str:
     """Bounded, credential-scrubbed tail of a failed uv command's stderr.
 
@@ -424,7 +435,7 @@ def _uv_stderr_tail(data: bytes) -> str:
         # The first line in the window started before it, so it may be the
         # remainder of a credential whose prefix was cut. Never emit it.
         data = data.partition(b"\n")[2]
-    text = _URL_USERINFO_RE.sub(NOTICE, data.decode("utf-8", errors="replace"))
+    text = re.sub(r"\S+", _without_login, data.decode("utf-8", errors="replace"))
     text = _LABELLED_SECRET_RE.sub(lambda match: match.group(1) + match.group(2) + NOTICE, text)
     text = _BASIC_AUTH_RE.sub(lambda match: match.group(1) + NOTICE, text)
     text, _ = scrub_text(text)
@@ -477,17 +488,58 @@ def stage(
         raise
 
 
-def _run_uv(command: list[str]) -> None:
+#: How long one run of uv may take.
+_UV_SECONDS = 900
+#: More than the engine step's own limits add up to, for an index that sends its answer drop by drop.
+READ_ENGINE_SECONDS = 240
+
+
+def _run_uv(command: list[str], env: dict[str, str] | None = None) -> None:
     # stderr goes to a file, not a pipe, so a long run is never held in
     # memory; only the bounded window the tail needs is read back. One
     # byte past the window tells the tail that its first line was cut.
     with tempfile.TemporaryFile() as stderr:
-        result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=stderr, timeout=900)
+        try:
+            result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=stderr, timeout=_UV_SECONDS, env=env)
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(f"release staging failed (uv took more than {_UV_SECONDS} seconds)") from error
         if result.returncode:
             stderr.seek(max(0, stderr.seek(0, os.SEEK_END) - _UV_STDERR_READ_WINDOW_BYTES - 1))
             tail = _uv_stderr_tail(stderr.read())
             detail = f"; uv stderr: {tail}" if tail else ""
             raise RuntimeError(f"release staging failed (uv exit {result.returncode}){detail}")
+
+
+def _add_read_engine(python: Path) -> None:
+    """Let a staged release fetch its read engine. Python answers every read without one, so no failure ends the upgrade."""
+    try:
+        # The supervisor compares what this process prints, so the step's own output goes to stderr.
+        subprocess.run(
+            [str(python), "-I", "-m", "evermatter.read_engine_install"],
+            stdin=subprocess.DEVNULL, stdout=2, timeout=READ_ENGINE_SECONDS, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"managed upgrade goes on without the read engine: {error}", file=sys.stderr)
+
+
+def _create_environment(uv: str, launcher: Path, environment: Path, service_root: Path) -> None:
+    """Build a release's environment on the launcher's Python, or on the service's own when its SQLite is too old."""
+    loaded = service_python.sqlite_of(launcher)
+    if loaded is not None and not service_python.wal_reset_fixed(loaded):
+        try:
+            _run_uv(
+                [uv, "venv", "--python", service_python.REQUEST, str(environment), "--managed-python"],
+                # In uv's shared directory, the download would move a link that other programs start through.
+                {**os.environ, "UV_PYTHON_INSTALL_DIR": str(service_root / ".venv-python")},
+            )
+            return
+        except RuntimeError as error:
+            # The release runs on the launcher's Python too, so an old uv or a refused download stops no upgrade.
+            print(f"managed upgrade keeps the launcher's Python: {error}", file=sys.stderr)
+            # A uv that was stopped half-way left a directory that the next one refuses.
+            shutil.rmtree(environment, ignore_errors=True)
+            environment.mkdir(mode=0o700, exist_ok=True)
+    _run_uv([uv, "venv", "--python", str(launcher), str(environment)])
 
 
 def _release_lock(python: Path, profile: str, uv: str) -> Path | None:
@@ -538,7 +590,7 @@ def _stage_into(
         requirement += f"=={package_version}"
     uv = resolve_uv()
     python = ["--python", str(target_python)]
-    _run_uv([uv, "venv", "--python", str(launcher), str(environment)])
+    _create_environment(uv, launcher, environment, target_dir.parent.parent)
     # The release alone first: its lock file for this profile then pins every dependency to the
     # set CI tested. Resolving the extras here instead would take whatever the index serves today.
     _run_uv([uv, "pip", "install", "--refresh-package", distribution, *python, "--no-deps", requirement,
@@ -577,6 +629,7 @@ def _stage_into(
                 "installed_python": str(target_python),
             },
         )
+    _add_read_engine(target_python)
     return {
         "python": str(target_python),
         "version": version,
@@ -646,6 +699,49 @@ def _store_migration_pending(result: dict[str, Any]) -> dict[str, Any] | None:
     return migration if isinstance(migration, dict) else None
 
 
+#: How long a busy service may take to show that it took the upgrade command after its answer was late.
+LATE_ACCEPTANCE_SECONDS = 120.0
+
+
+#: How long `--status` asks a busy service again before it reports that no answer came.
+STATUS_SECONDS = 30.0
+
+
+def _status_within(runtime_dir: Path, deadline: float, interval: float = 1.0) -> dict[str, Any]:
+    """The service's status. A busy service answers late, so a read that times out is asked again until `deadline`."""
+    while True:
+        try:
+            return control(runtime_dir, {"command": "status"})
+        except TimeoutError:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("the managed service did not answer in time; run --status again") from None
+        time.sleep(interval)
+
+
+def _request_transition(
+    runtime_dir: Path, command: dict[str, Any], *, previous: Any, interval: float = 1.0,
+) -> dict[str, Any]:
+    """Send `command`; when its answer is late, find out from `status` whether the service took it.
+
+    A busy service can run the transition although this client stopped reading, so a late answer is no failure.
+    The operator lock admits one client at a time: a transition other than `previous` is this command's.
+    """
+    try:
+        return control(runtime_dir, command)
+    except TimeoutError:
+        deadline = time.monotonic() + LATE_ACCEPTANCE_SECONDS
+        while True:
+            status = _status_within(runtime_dir, deadline, interval)
+            transition = status.get("transition")
+            if transition and transition != previous:
+                return {"ok": True, "accepted": True, "transition": transition, "phase": status.get("phase")}
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    "the managed service did not confirm that it accepted the request; inspect --status"
+                ) from None
+            time.sleep(interval)
+
+
 def _wait_for_target(
     runtime_dir: Path,
     target: dict[str, Any],
@@ -663,7 +759,8 @@ def _wait_for_target(
     target, or on the budget.
     """
     transition = initial.get("transition") if initial.get("accepted") else None
-    result = initial if not transition else control(runtime_dir, {"command": "status"})
+    result = initial if not transition else _status_within(
+        runtime_dir, time.monotonic() + LATE_ACCEPTANCE_SECONDS, interval)
     deadline = time.monotonic() + (_transition_budget(result) if budget is None else budget)
     migration_seen = False
     migration_deadlines: dict[tuple[float, float], float] = {}
@@ -704,7 +801,7 @@ def _wait_for_target(
         elif result.get("phase") not in {"upgrading", "unavailable"} and not transition:
             break
         time.sleep(interval)
-        result = control(runtime_dir, {"command": "status"})
+        result = _status_within(runtime_dir, deadline, interval)
     if not _serves_target(result, target):
         if migration_seen:
             raise RuntimeError(
@@ -916,7 +1013,7 @@ def main(argv: list[str] | None = None) -> int:
         if sys.platform != "linux":
             raise RuntimeError("managed service upgrades are available only on Linux/WSL")
         if args.status:
-            result = control(args.runtime_dir, {"command": "status"})
+            result = _status_within(args.runtime_dir, time.monotonic() + STATUS_SECONDS)
         else:
             if args.wheel is not None and not re.fullmatch(r"[0-9a-fA-F]{40}", args.source_revision):
                 parser.error("--wheel requires a full hexadecimal source revision")
@@ -935,10 +1032,11 @@ def main(argv: list[str] | None = None) -> int:
                 if managed_runtime.launcher_recovery_required(args.runtime_dir):
                     raise RuntimeError("finish the launcher refresh with scripts/upgrade.sh --refresh-launcher --resume-stopped-transition")
                 if args.resume:
-                    result = control(args.runtime_dir, {
+                    before = _status_within(args.runtime_dir, time.monotonic() + STATUS_SECONDS)
+                    result = _request_transition(args.runtime_dir, {
                         "command": "resume",
                         "lifecycle_state_compatibility": list(lifecycle_state_compatibility_ids()),
-                    })
+                    }, previous=before.get("transition"))
                 else:
                     current = control(args.runtime_dir, {"command": "status"})
                     if current.get("phase") != "ready":
@@ -956,11 +1054,11 @@ def main(argv: list[str] | None = None) -> int:
                         args.wheel,
                         args.source_revision,
                     )
-                    result = control(args.runtime_dir, {
+                    result = _request_transition(args.runtime_dir, {
                         "command": "upgrade", "target": target,
                         "lifecycle_state_compatibility": list(lifecycle_state_compatibility_ids()),
                         "decline_store_migration": args.decline_store_migration,
-                    })
+                    }, previous=current.get("transition"))
                     result = _wait_for_target(args.runtime_dir, target, result)
                     result = {
                         **result,

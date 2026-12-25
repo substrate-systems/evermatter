@@ -91,6 +91,8 @@ def test_preserve_artifacts_has_openai_file_parameter_contract(
         "raw_protection",
         "archive",
         "description",
+        "title",
+        "domain",
         "sensitivity",
     }
     vault_root = tmp_path / "vault"

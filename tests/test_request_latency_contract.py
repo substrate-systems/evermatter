@@ -119,7 +119,7 @@ def test_the_packaged_contract_keeps_owners_and_strict_comparisons() -> None:
     contract = load_contract()
     raw = json.loads(files("evermatter").joinpath("request_latency_contract.json").read_text())
     assert contract.revision == raw["revision"]
-    assert contract.revision == "request-latency-v9"
+    assert contract.revision == "request-latency-v11"
     assert contract.bar("activation-live-warm").comparison == "<"
     assert contract.bar("governed-hybrid").threshold_ms == 200
     assert contract.bar("governed-keyword").threshold_ms == 100
@@ -254,3 +254,19 @@ def test_live_warm_bar_is_strict_at_one_second() -> None:
     [row] = latency_watch.summarize([sample] * 30, now=NOW)
     assert row["verdict"] == "failed"
     assert row["breach"] is True
+
+
+def test_every_public_command_has_exactly_one_latency_class() -> None:
+    """A new command that nobody classed would answer to no latency bar, and nobody would see it."""
+    from evermatter.commands import PRODUCT_COMMANDS
+    from evermatter.recall_canary import CASE_TOOLS
+    from evermatter.request_latency_contract import load_contract
+
+    contract = load_contract()
+    # The ledger records commands; the canary calls agent-facing tools, so the same row names those too.
+    named = contract.bar("programme-public-warm").operations
+    assert set(CASE_TOOLS) <= set(named)
+    subsecond = [name for name in named if name not in CASE_TOOLS]
+    ancillary = contract.bar("ancillary-public-observed").operations
+    assert sorted((*subsecond, *ancillary)) == sorted(command.name for command in PRODUCT_COMMANDS)
+    assert set(contract.bar("ordinary-write-warm").operations) <= set(subsecond)

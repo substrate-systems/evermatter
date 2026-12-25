@@ -35,8 +35,7 @@ Case lines contain only their position and elapsed time. Failed samples report t
 including warm-ups. These lines keep a timed-out run diagnosable without logging request or response content.
 
 Each attempt logs its start, completion and elapsed time, including warm-ups. Quiet waits report
-their worker CPU window and host CPU pressure. CI retains projected ledger timings after interruption;
-the projection excludes arguments, paths and identities. Each arm reports whether its ledger read was
+their worker CPU window and host CPU pressure. Each arm reports whether its ledger read was
 complete, partial or missing. These diagnostics cover completed calls and do not replace a full fragment.
 
 ## Modes
@@ -52,7 +51,7 @@ complete, partial or missing. These diagnostics cover completed calls and do not
 
 Run it with `uv run --frozen --group recall-benchmark python scripts/mcp_read_latency_gate.py ...`.
 The runner needs `gh` and a tag-bearing clone to pin the release.
-CI runs it nightly in `.github/workflows/mcp-read-latency.yml`; dispatch that workflow to measure a branch.
+No CI workflow runs it. Run it by hand to measure a branch.
 
 A reduced run keeps `--max-cases N` cases per group and, with `--notes-pages N`, a corpus of N pages
 with embeddings off. A reduced run states `reduced: true` and its verdict is `reduced`, never `passed`.
@@ -72,10 +71,10 @@ The interval is corrected for the whole family with Bonferroni: the confidence p
 | Upper bound at or below `B` | `demonstrated` |
 | Otherwise | `inconclusive`: a visible warning, and the run passes |
 
-An A/A run sets each allowance: dispatch this workflow on the latest release tag, so that head and base
+An A/A run sets each allowance: run the comparison on a checkout of the latest release tag, so that head and base
 are the same commit. A group's `allowance_ms` is the smallest 5 ms step at or above the larger absolute
 bound of its A/A interval. Identical code then fails only when its lower bound passes the noise that the
-A/A run measured. A failed nightly gates no pull request or release. With `B` null the summary reports
+A/A run measured. A failed run gates no pull request or release. With `B` null the summary reports
 each interval and says `allowance-not-set`. It invents no number.
 
 A broken instrument fails the run: a failed case, a missing pair, a contract digest that differs

@@ -148,10 +148,10 @@ def test_a_filtered_page_of_five_thousand_rows_rebuilds_only_its_rows(store):
     rebuilt = []
     span = call_spans.span
 
-    def spy(name, attributes=None):
+    def spy(name, attributes=None, **options):
         if name in {"store.materialize", "store.authorized_rows"}:
             rebuilt.append((name, (attributes or {}).get("items")))
-        return span(name, attributes)
+        return span(name, attributes, **options)
 
     arguments = {"filters": [{"column": "title", "op": "startswith", "value": "Seed 4"}],
                  "sort_by": "title", "descending": True, "limit": 10}

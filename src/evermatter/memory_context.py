@@ -6,7 +6,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import context_pack, epistemic_graph, get_page, memory_refs, note_types, vault
+from . import (
+    context_pack,
+    epistemic_graph,
+    get_page,
+    memory_refs,
+    note_types,
+    source_corrections,
+    vault,
+)
 from . import find as find_module
 from .find_types import Hit, ParsedPage
 from .governance import egress
@@ -47,6 +55,8 @@ def assemble_context(
     # they are assembled, so nothing counted, ranked or packed rests on a
     # withheld page. The owner's assembly is unchanged (`keep` is None).
     keep = egress.restricted_release_filter(vault_root)
+    # Whether the graph is current for this caller; `keep` filters what is read from it.
+    reader = egress.visible_page_filter(vault_root)
     graph: dict[str, Any] | None = None
     if unit_controls:
         if path:
@@ -74,6 +84,7 @@ def assemble_context(
                 traversal_profile=traversal_profile,
                 keep=keep,
                 seed_keep=seed_keep,
+                reader=reader,
                 governed=governed,
                 refuse_deadline=governed,
             )
@@ -114,7 +125,8 @@ def assemble_context(
     from . import media_readings
 
     for page in pages:
-        prose = egress.prose_for_caller(vault_root, page.body, owner_path=page.rel_path)
+        prose = egress.text_by_view(
+            vault_root, egress.prose_for_caller(vault_root, page.body, owner_path=page.rel_path))
         served = media_readings.served_body(prose, page.frontmatter)
         body, truncated = _bounded(prose if served is None else served, max_body_chars)
         document: dict[str, Any] = {
@@ -164,6 +176,7 @@ def assemble_context(
             max_edges=max_edges,
             traversal_profile=traversal_profile,
             keep=keep,
+            reader=reader,
         )
         if keep is not None:
             graph = egress.guard_graph_context(vault_root, graph)
@@ -200,11 +213,17 @@ def assemble_context(
 
 
 def _canonical_path(vault_root: Path, path: str, keep: Any) -> str:
-    """The page `path` names, refused exactly as a missing page when withheld."""
+    """The page that speaks for `path`, refused exactly as a missing page when withheld."""
     try:
         canonical_path = get_page.get_page(vault_root, path=path).path
+        # A corrected Source is answered by its replacement, as a page read is.
+        canonical_path = source_corrections.speaking_path(vault_root, canonical_path)
     except get_page.GetError as exc:
         raise ValueError(f"{exc.code}: {exc.reason}") from exc
+    except source_corrections.SourceCorrectionUnavailable:
+        raise ValueError(
+            f"NOT_FOUND: file does not exist: {get_page.missing_path_for(path)}"
+        ) from None
     if keep is not None and not keep(canonical_path):
         raise ValueError(f"NOT_FOUND: file does not exist: {get_page.missing_path_for(path)}")
     return canonical_path
@@ -303,6 +322,7 @@ def _merge_graph_contexts(
     max_edges: int,
     traversal_profile: str | None = None,
     keep: Any = None,
+    reader: Any = None,
     entity_type_families: list[str] | None = None,
 ) -> dict[str, Any]:
     nodes: dict[str, dict[str, Any]] = {}
@@ -330,6 +350,7 @@ def _merge_graph_contexts(
                 max_edges=max_edges,
                 traversal_profile=traversal_profile,
                 keep=keep,
+                reader=reader,
                 governed=governed,
                 refuse_deadline=governed,
             )

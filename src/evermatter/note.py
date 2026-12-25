@@ -45,9 +45,7 @@ from types import MappingProxyType
 from typing import Any
 
 from . import (
-    audit as audit_module,
-)
-from . import (
+    access,
     capabilities,
     corpus_aware,
     indexes,
@@ -68,6 +66,9 @@ from . import (
     temporal,
     title_occupancy,
     vocabulary_resolution,
+)
+from . import (
+    audit as audit_module,
 )
 from . import (
     find as find_module,
@@ -702,6 +703,7 @@ def _legacy_note(
     )
     if err is not None:
         raise NoteError(code=err.code, missing=err.missing, reason=err.reason)
+    project = adjusted_arguments.get("project", project)
     projects = adjusted_arguments.get("projects", projects)
 
     # Two precisions from one clock read. `date_iso` is the bare day that
@@ -1136,6 +1138,10 @@ def _validate(
         missing.append("status")
         reasons.append(f"{note_type} status must be one of {list(definition.statuses)}, got {status!r}")
 
+    if adjust is not None and (named := _the_one_project(definition, project, projects)) is not None:
+        project, projects = named, None
+        adjust["project"], adjust["projects"] = named, None
+        reasons.append(f"{note_type} takes singular `project`; projects: [{named}] was applied as project: {named}")
     _partition_needs(
         note_type, definition, project=project, domain=domain, medium=medium, missing=missing, reasons=reasons
     )
@@ -1213,6 +1219,7 @@ def type_field_refusal(
     duration: str | None,
     severity: str | None,
     pattern_type: str | None,
+    projects: list[str] | None = None,
 ) -> NoteError | None:
     """The refusal that a note type's own field requirements give a new note, or None.
 
@@ -1221,6 +1228,7 @@ def type_field_refusal(
     """
     missing: list[str] = []
     reasons: list[str] = []
+    project = project or _the_one_project(definition, project, projects)
     _partition_needs(
         note_type, definition, project=project, domain=domain, medium=medium, missing=missing, reasons=reasons
     )
@@ -1233,6 +1241,18 @@ def type_field_refusal(
     return NoteError("INVALID_NOTE", missing, "; ".join(reasons)) if missing else None
 
 
+def _the_one_project(
+    definition: note_types.NoteType, project: str | None, projects: list[str] | None
+) -> str | None:
+    """The one key of a `projects` list sent to a type that files by the single `project`, or None.
+
+    One listed key names the project as plainly as `project` does; two or more name no single one.
+    """
+    if definition.project_field != "single" or project or not isinstance(projects, list) or len(projects) != 1:
+        return None
+    return projects[0] if isinstance(projects[0], str) and projects[0] else None
+
+
 def _partition_needs(
     note_type: str,
     definition: note_types.NoteType,
@@ -1243,8 +1263,9 @@ def _partition_needs(
     missing: list[str],
     reasons: list[str],
 ) -> None:
-    # The closed partition kinds fix which identity a type's filing needs. A project partition
-    # files by the one `project`, so a `projects` list does not stand in for it.
+    # The closed partition kinds fix which identity a type's filing needs. A project partition files by the one
+    # `project`. A `projects` list with exactly one key has already become it (`_the_one_project`); a longer list
+    # names no single project.
     if definition.partition == "project" and not project and "project" not in missing:
         missing.append("project")
         reasons.append(f"project is required for {note_type}")
@@ -1548,9 +1569,13 @@ def _resolve_path(
         if inbox is not None:
             # The inbox is another tree, so its folders take their existing spellings too.
             folder = vault_root / respell_new_path(vault_root, inbox, leaf_is_folder=True)
-        connector_boundary.require_create(vault_root, (folder / f"{stem}.md").relative_to(vault_root).as_posix())
+        planned = (folder / f"{stem}.md").relative_to(vault_root).as_posix()
+        connector_boundary.require_create(vault_root, planned)
     except ValueError as error:
         raise NoteError("WRITE_REFUSED", [], "target is unavailable") from error
+    # Before the name is numbered: a number would tell that the folder holds the name.
+    if (protected := access.writable_reason(vault_root, planned)) is not None:
+        raise NoteError("READONLY_PROTECTED", [], protected)
     if create_parents:
         # The held creator refuses a folder that would sit beside a variant spelling of itself.
         _create_parent_dirs_held(vault_root, folder, [])
@@ -1734,6 +1759,7 @@ def _normalize_sources(
 ) -> tuple[list[str], list[str]]:
     """Canonicalize captured paths while retaining unresolved caller values.
 
+    An original kept as Markdown is cited by the page beside it (`source_closure.governed_page`).
     Stable memory references resolve to the source's current human path for
     Markdown/Obsidian rendering. The shared semantic commit boundary performs
     the authoritative capture-first check; retaining unresolved values here is
@@ -1769,6 +1795,9 @@ def _normalize_sources(
             )
             if warning:
                 canonical = cleaned
+            page = source_closure.governed_page(vault_root, canonical, resolver=resolver, visible=visible)
+            if page is not None:
+                canonical, warning = page, None
         if warning:
             warnings.append(warning)
         if canonical not in seen:
@@ -2290,6 +2319,7 @@ def note(
     )
     if err is not None:
         raise NoteError(err.code, err.missing, err.reason)
+    project = adjusted_arguments.get("project", project)
     projects = adjusted_arguments.get("projects", projects)
     if (
         type_definition is not None

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import re
 import select
@@ -28,13 +29,16 @@ from evermatter import (
     delete_file,
     embeddings,
     epistemic_graph,
+    foreground_priority,
     index_paths,
     index_sync,
     lexstore,
     memory_refs,
+    readiness,
     recover_from_trash,
     request_budget,
     reserved_paths,
+    server_runtime,
     state_paths,
     writer_lease,
 )
@@ -1485,6 +1489,36 @@ def test_corrupt_head_locator_is_reported_refused_and_reconciled(
     receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
 
 
+def test_a_head_locator_may_spell_its_folder_as_the_other_layout_and_no_other_way(vault: Path) -> None:
+    """A relayout leaves the head at the old place. Defect that a wider rule would bring: a head that somebody changed
+    would vouch for a receipt file in another folder."""
+    event = receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []}, critical=True)
+    instance = event["instance_id"]
+    [month] = (vault / "Knowledge Base" / "_Governance" / "events" / instance).glob("*.jsonl")
+    copies = [f"Archive/_Governance/events/{instance}/{month.name}", f"_Governance/events/{'0' * 32}/{month.name}"]
+    for copy in copies:
+        (vault / copy).parent.mkdir(parents=True)
+        shutil.copy2(month, vault / copy)
+
+    def append_from(locator: str, offset: int = 0) -> None:
+        with closing(store.open_connection(vault)) as sidecar:
+            sidecar.execute("UPDATE receipts_head SET path=?, byte_offset=?", (locator, offset))
+            sidecar.commit()
+        receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
+
+    other = f"_Governance/events/{instance}"
+    for locator in (
+        *copies, f"/{other}/{month.name}", f"{other}/../{instance}/{month.name}", f"{other}/notes.jsonl",
+        f"{other}/{instance}/{month.name}",
+    ):
+        with pytest.raises(receipts.ReceiptError, match="locator"):
+            append_from(locator)
+    with pytest.raises(receipts.ReceiptError, match="locator"):
+        append_from(f"{other}/{month.name}", offset=1)  # the record at the offset still decides
+    append_from(f"{other}/{month.name}")
+    assert receipts.verify_chain(vault)["valid"] is True
+
+
 def test_verify_reports_a_non_newline_terminated_final_record_as_truncated(vault: Path) -> None:
     receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
     path = next((vault / "Knowledge Base" / "_Governance" / "events").rglob("*.jsonl"))
@@ -2891,7 +2925,7 @@ def test_tombstone_gates_registered_and_explicit_routes_without_policy(
     assert egress.filter_withheld_entries(vault, [{"path": rel}]) == []
     assert egress.release_allows_download(vault, rel) is False
     assert egress.release_allows_frames(vault, rel) is False
-    assert egress.redact_withheld_references(vault, f"read {rel}") == "read [withheld]"
+    assert egress.redact_withheld_references(vault, f"read {rel}") == "read [unavailable]"
 
 
 def test_selector_tombstone_coverage_mutation_fails_closed(
@@ -3138,6 +3172,52 @@ def test_same_cycle_retry_reuses_persisted_operation_identity(vault: Path) -> No
     assert first.operation_nonce == second.operation_nonce
     intents = [item for item in _receipt_records(vault) if item["phase"] == "intent"]
     assert len(intents) == 1
+
+
+def test_a_retry_after_an_aborted_delete_starts_a_new_operation(vault: Path) -> None:
+    from evermatter.governance import lifecycle
+
+    rel = "Knowledge Base/Notes/Insights/retry-after-abort.md"
+    (vault / rel).write_text("# Retry after an abort\n", encoding="utf-8")
+    _write_restricting_policy(vault, "Notes/Insights/retry-after-abort.md")
+    trash_rel = "Knowledge Base/_trash/2026-07-27/retry-after-abort.md"
+
+    first = lifecycle.begin_deletion(vault, source_rel=rel, trash_rel=trash_rel)
+    receipts.abort_event(vault, first.event_id)
+    second = lifecycle.begin_deletion(vault, source_rel=rel, trash_rel=trash_rel)
+
+    assert second.event_id != first.event_id
+    assert second.operation_nonce != first.operation_nonce
+
+
+def test_an_attempt_that_ends_while_the_history_is_read_is_not_reused(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from evermatter.governance import lifecycle
+
+    rel = "Knowledge Base/Notes/Insights/retry-beside-another.md"
+    (vault / rel).write_text("# Retry beside another\n", encoding="utf-8")
+    _write_restricting_policy(vault, "Notes/Insights/retry-beside-another.md")
+    trash_rel = "Knowledge Base/_trash/2026-07-27/retry-beside-another.md"
+    first = lifecycle.begin_deletion(vault, source_rel=rel, trash_rel=trash_rel)
+    receipts.abort_event(vault, first.event_id)
+
+    read = receipts.records_naming
+    others: list[str] = []
+
+    def read_beside_another(*args, **kwargs):
+        found = read(*args, **kwargs)
+        if not others:
+            others.append("")
+            other = lifecycle.begin_deletion(vault, source_rel=rel, trash_rel=trash_rel)
+            receipts.abort_event(vault, other.event_id)
+            others[0] = other.event_id
+        return found
+
+    monkeypatch.setattr(receipts, "records_naming", read_beside_another)
+    retried = lifecycle.begin_deletion(vault, source_rel=rel, trash_rel=trash_rel)
+
+    assert others[0] and retried.event_id not in {first.event_id, others[0]}
 
 
 @pytest.mark.parametrize(
@@ -3398,7 +3478,7 @@ def test_stable_memory_ref_remains_tombstoned_after_source_disappears(vault: Pat
 
     policy._CACHE.clear()
 
-    assert egress.redact_withheld_references(vault, stable_ref) == "[withheld]"
+    assert egress.redact_withheld_references(vault, stable_ref) == "[unavailable]"
 
 
 def test_media_recovery_stays_hidden_until_clip_is_rebuilt(
@@ -3653,15 +3733,15 @@ def test_tombstone_projection_validates_receipt_binding_once_per_snapshot(
     _write_restricting_policy(vault, "Notes/Insights/snapshot-cache.md")
     with library_scope():
         delete_file.delete_file(vault, path=rel, confirm=True)
-    original = receipts.event_records
+    original = receipts.intent_bindings
     calls = 0
 
-    def counted(root: Path, **kwargs) -> list[dict]:
+    def counted(root: Path, **kwargs) -> set[bytes]:
         nonlocal calls
         calls += 1
         return original(root, **kwargs)
 
-    monkeypatch.setattr(receipts, "event_records", counted)
+    monkeypatch.setattr(receipts, "intent_bindings", counted)
     hits = [
         SimpleNamespace(path=rel, parent_path="", graph_provenance=None)
         for _index in range(10)
@@ -3713,6 +3793,524 @@ def test_lifecycle_reuses_closed_receipt_evidence_after_an_append(
     assert lifecycle.FAIL_CLOSED_TOMBSTONE in lifecycle.tombstoned_paths(vault)
 
 
+def _count_parses(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    parsed: list[Path] = []
+    read = receipts._read_evidence_file
+
+    def counted(directory, name, **kwargs):
+        parsed.append(directory / name)
+        return read(directory, name, **kwargs)
+
+    monkeypatch.setattr(receipts, "_read_evidence_file", counted)
+    return parsed
+
+
+def _damage_keeping_times(part: Path) -> None:
+    """Change bytes and keep the size and the access and modification times."""
+    original = part.read_bytes()
+    before = part.stat()
+    damaged = original.replace(b'"durable":false', b'"durable":true ', 1)
+    assert damaged != original and len(damaged) == len(original)
+    part.write_bytes(damaged)
+    os.utime(part, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+
+def _closed_part(vault: Path, **event) -> Path:
+    """A part that nothing appends to again, holding one old record."""
+    event = {"event_type": "disclosure", "payload": {"outcomes": []}, **event}
+    receipts.append_event(vault, timestamp="2000-01-01T00:00:00Z", **event)
+    [closed] = receipts._events_root(vault).glob("*/2000-01.jsonl")
+    return closed
+
+
+def _delete_restricted(vault: Path, name: str):
+    rel = f"Knowledge Base/Notes/Insights/{name}.md"
+    (vault / rel).write_text(f"---\ntype: insight\nstatus: draft\n---\n# {name}\n", encoding="utf-8")
+    _write_restricting_policy(vault, f"Notes/Insights/{name}.md")
+    with library_scope():
+        return delete_file.delete_file(vault, path=rel, confirm=True)
+
+
+def _recover(vault: Path, deleted) -> None:
+    with library_scope():
+        recover_from_trash.recover_from_trash(vault, trash_path=deleted.trash_path)
+
+
+def test_a_second_delete_parses_no_unchanged_receipt_file_again(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed = _closed_part(vault)
+    _delete_restricted(vault, "first-delete")
+    parsed = _count_parses(monkeypatch)
+
+    _delete_restricted(vault, "second-delete")
+
+    assert closed not in parsed
+
+
+def test_a_second_recovery_parses_no_unchanged_receipt_file_again(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed = _closed_part(vault)
+    first = _delete_restricted(vault, "first-recovery")
+    second = _delete_restricted(vault, "second-recovery")
+    _recover(vault, first)
+    parsed = _count_parses(monkeypatch)
+
+    _recover(vault, second)
+    proof = receipts.RecoveryEvidence(vault, set())
+    list(proof.prepare())
+
+    assert closed not in parsed
+    assert closed in proof.parts
+
+
+def test_a_delete_refuses_a_receipt_file_damaged_after_it_was_verified(vault: Path) -> None:
+    closed = _closed_part(vault)
+    _delete_restricted(vault, "kept-delete")
+    _damage_keeping_times(closed)
+    before = _receipt_bytes(vault)
+
+    with pytest.raises(receipts.ReceiptError, match="requires reconciliation"):
+        _delete_restricted(vault, "refused-delete")
+
+    assert (vault / "Knowledge Base/Notes/Insights/refused-delete.md").is_file()
+    assert _receipt_bytes(vault) == before
+
+
+def test_a_recovery_refuses_a_receipt_file_damaged_after_it_was_verified(vault: Path) -> None:
+    closed = _closed_part(vault)
+    first = _delete_restricted(vault, "kept-recovery")
+    second = _delete_restricted(vault, "refused-recovery")
+    _recover(vault, first)
+    _damage_keeping_times(closed)
+    before = _receipt_bytes(vault)
+
+    with pytest.raises(receipts.ReceiptError, match="requires reconciliation"):
+        _recover(vault, second)
+    with pytest.raises(receipts.ReceiptError, match="requires reconciliation"):
+        list(receipts.RecoveryEvidence(vault, set()).prepare())
+
+    assert (vault / second.trash_path).is_file()
+    assert _receipt_bytes(vault) == before
+
+
+def test_a_digest_reader_refuses_changed_bytes_that_the_marker_reader_skips(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed = _closed_part(vault)
+    _delete_restricted(vault, "equal-attributes")
+    receipts.intent_bindings(vault)
+    signature = receipts._receipt_file_signature
+    unchanged = signature(closed)
+    monkeypatch.setattr(
+        receipts, "_receipt_file_signature", lambda path: unchanged if path == closed else signature(path),
+    )
+    _damage_keeping_times(closed)
+
+    if os.name != "nt":
+        assert receipts.intent_bindings(vault)
+    with pytest.raises(receipts.ReceiptError, match="requires reconciliation"):
+        receipts.records_naming(vault, set())
+    with pytest.raises(receipts.ReceiptError, match="requires reconciliation"):
+        list(receipts.RecoveryEvidence(vault, set()).prepare())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires POSIX change time for closed receipt reuse")
+def test_a_closed_file_that_changes_while_it_is_read_is_not_skipped_next_time(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed = _closed_part(vault)
+    receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
+    receipts._KEPT_FILES.reset()
+    signature = receipts._receipt_file_signature
+    seen = []
+
+    def moving_once(path: Path):
+        if path != closed:
+            return signature(path)
+        seen.append(path)
+        real = signature(path)
+        # The second look at the closed file is the one after its first read.
+        return (*real[:-1], real[-1] + 1) if len(seen) == 2 else real
+
+    with monkeypatch.context() as patched:
+        patched.setattr(receipts, "_receipt_file_signature", moving_once)
+        receipts.intent_bindings(vault)
+    opened = _count_opens(monkeypatch)
+
+    receipts.intent_bindings(vault)
+    assert closed in opened
+
+    opened.clear()
+    receipts.intent_bindings(vault)
+    assert closed not in opened
+
+
+def _count_opens(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    opened: list[Path] = []
+    open_month = receipts._open_month_fd
+
+    def counted(directory, name, **kwargs):
+        opened.append(directory / name)
+        return open_month(directory, name, **kwargs)
+
+    monkeypatch.setattr(receipts, "_open_month_fd", counted)
+    return opened
+
+
+def _receipt_bytes(vault: Path) -> dict[str, bytes]:
+    return {path.name: path.read_bytes() for path in receipts._events_root(vault).glob("*/*.jsonl")}
+
+
+def _rewrite_chain(vault: Path, edit) -> None:
+    """Apply ``edit`` to every record and link the chain again, so only the edit is wrong."""
+    parts = sorted(receipts._events_root(vault).glob("*/*.jsonl"))
+    previous = receipts.GENESIS_HASH
+    for part in parts:
+        lines = []
+        for line in part.read_bytes().splitlines():
+            record = json.loads(line)
+            edit(part, record)
+            record["prev"] = previous
+            record["hash"] = previous = receipts._record_hash(record)
+            lines.append(receipts._canonical_json(record) + b"\n")
+        part.write_bytes(b"".join(lines))
+
+
+@pytest.mark.parametrize("foreign", ["closed", "every"])
+def test_a_receipt_file_of_another_instance_is_refused(vault: Path, foreign: str) -> None:
+    closed = _closed_part(vault)
+    intent = receipts.begin_event(vault, operation="delete", prior=_PRIOR, target=_TARGET)
+    assert receipts.records_naming(vault, {intent["event_id"]})
+
+    def another_instance(part: Path, record: dict) -> None:
+        if foreign == "every" or part == closed:
+            record["instance_id"] = "f" * 32
+
+    _rewrite_chain(vault, another_instance)
+    # Every link and hash holds: only the instance is wrong.
+    assert receipts._chain_state(closed.parent)[1] == []
+
+    with pytest.raises(receipts.ReceiptError, match="requires reconciliation"):
+        receipts.records_naming(vault, {intent["event_id"]})
+    with pytest.raises(receipts.ReceiptError, match="requires reconciliation"):
+        receipts.intent_bindings(vault)
+    with pytest.raises(receipts.ReceiptError, match="requires reconciliation"):
+        list(receipts.RecoveryEvidence(vault, set()).prepare())
+
+
+def test_a_replayed_token_redeem_returns_its_record_and_appends_nothing(vault: Path) -> None:
+    _closed_part(vault)
+    redeem = {
+        "event_type": "token_redeem",
+        "event_id": _CRASH_ID,
+        "payload": {"token_id_digest": "a" * 64, "bounds_fingerprint": "b" * 64, "causation_id": _OPERATION_ID},
+        "critical": True,
+    }
+    first = receipts.append_event(vault, **redeem)
+    assert receipts.records_naming(vault, {_CRASH_ID})
+    before = _receipt_bytes(vault)
+
+    again = receipts.append_event(vault, **redeem)
+
+    assert again["hash"] == first["hash"]
+    assert _receipt_bytes(vault) == before
+
+
+def test_an_id_of_a_disclosure_in_a_kept_file_is_still_found(vault: Path) -> None:
+    disclosed = "9" * 32
+    closed = _closed_part(vault, event_id=disclosed)
+    receipts.begin_event(vault, operation="delete", prior=_PRIOR, target=_TARGET)
+    # The first lookup verifies and keeps the closed part; the next ones find the record in its bytes.
+    for _ in range(2):
+        assert [record["event_id"] for record in receipts.records_naming(vault, {disclosed})] == [disclosed]
+
+    proof = receipts.RecoveryEvidence(vault, {disclosed})
+    list(proof.prepare())
+    assert [record["event_id"] for record in proof.check(closed.parent, disclosed)] == [disclosed]
+    before = _receipt_bytes(vault)
+    with pytest.raises(receipts.ReceiptError, match="already has a different receipt"):
+        receipts.append_event(
+            vault, event_type="deletion", event_id=disclosed, payload=_lifecycle_payload(), critical=True,
+        )
+    assert _receipt_bytes(vault) == before
+
+
+def test_a_history_larger_than_the_cache_bound_is_reused_in_part(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    named = {str(year - 1999) * 64 for year in range(2000, 2006)}
+    for year in range(2000, 2006):
+        receipts.append_event(
+            vault, event_type="critical", phase="intent", event_id=str(year - 1999) * 64, critical=True,
+            payload={"operation": "delete", "prior": _PRIOR, "target": _TARGET, "affected_ids": []},
+            timestamp=f"{year}-01-01T00:00:00Z",
+        )
+    receipts._KEPT_FILES.reset()
+    whole = receipts.records_naming(vault, named)
+    assert len(whole) == len(named)
+    monkeypatch.setattr(receipts._KEPT_FILES, "max_bytes", receipts._KEPT_FILES.size // 2)
+    receipts._KEPT_FILES.reset()
+    assert receipts.records_naming(vault, named) == whole
+    parsed = _count_parses(monkeypatch)
+
+    assert receipts.records_naming(vault, named) == whole
+
+    assert 0 < len(parsed) < len(_receipt_bytes(vault))
+
+
+def _long_history(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Several closed parts of many records, then a memory bound of half the history's bytes.
+
+    What a kept file holds is far smaller than the file, so the whole history stays within that
+    bound. A cache that held the records would not. Returns the part that appends go to.
+    """
+    with monkeypatch.context() as small_parts:
+        small_parts.setattr(receipts, "_RECEIPT_PART_BYTES", 16 * 1024)
+        for index in range(120):
+            receipts.begin_event(vault, operation="delete", prior=_PRIOR, target=f"{index:064x}")
+    assert len(_receipt_bytes(vault)) > 3
+    monkeypatch.setattr(receipts._KEPT_FILES, "max_bytes", sum(map(len, _receipt_bytes(vault).values())) // 2)
+    receipts._KEPT_FILES.reset()
+    [instance] = receipts._events_root(vault).glob("*")
+    return instance / receipts._monthly_evidence_names(instance)[0][-1]
+
+
+def test_a_marker_read_of_a_long_history_parses_only_the_part_that_grew(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from evermatter.governance import lifecycle
+
+    _delete_restricted(vault, "long-marker")
+    rel = "Knowledge Base/Notes/Insights/long-marker.md"
+    appends_to = _long_history(vault, monkeypatch)
+    assert rel in lifecycle.tombstoned_paths(vault)
+    receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
+    parsed = _count_parses(monkeypatch)
+
+    assert rel in lifecycle.tombstoned_paths(vault)
+
+    assert parsed == [appends_to]
+
+
+def test_a_repeated_lookup_in_a_long_history_parses_no_file_again(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def intent() -> dict:
+        return receipts.begin_event(vault, operation="delete", prior=_PRIOR, target=_TARGET)
+
+    first = intent()
+    _long_history(vault, monkeypatch)
+    # A replayed intent looks its record up by id and appends nothing.
+    assert intent()["hash"] == first["hash"]
+    parsed = _count_parses(monkeypatch)
+
+    assert intent()["hash"] == first["hash"]
+
+    assert parsed == []
+
+
+def test_a_record_that_a_caller_changes_does_not_change_a_later_read(vault: Path) -> None:
+    event_id = receipts.begin_event(
+        vault, operation="delete", prior=_PRIOR, target=_TARGET, affected_ids=["c" * 32],
+    )["event_id"]
+    [intent] = receipts.records_naming(vault, {event_id})
+    intent["operation"] = "changed"
+    intent["affected_ids"].append("changed")
+
+    [again] = receipts.records_naming(vault, {event_id})
+
+    assert (again["operation"], again["affected_ids"]) == ("delete", ["c" * 32])
+
+
+def test_a_later_read_sees_an_append_a_rotation_and_another_process(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def intents() -> list[str]:
+        return [record["target"] for record in receipts.records_naming(vault, {"9" * 64})]
+
+    def append(target: str) -> None:
+        receipts.begin_event(vault, operation="delete", prior=_PRIOR, target=target * 64, prepared="9" * 64)
+
+    append("1")
+    assert intents() == ["1" * 64]
+    append("2")
+    assert intents() == ["1" * 64, "2" * 64]
+    [part] = receipts._events_root(vault).glob("*/*.jsonl")
+    with monkeypatch.context() as bounded:
+        bounded.setattr(receipts, "_RECEIPT_PART_BYTES", part.stat().st_size + 1)
+        append("3")
+    assert len(_receipt_bytes(vault)) == 2
+    assert intents() == ["1" * 64, "2" * 64, "3" * 64]
+    subprocess.run(
+        [
+            sys.executable, "-c",
+            "import sys; from pathlib import Path; from evermatter.governance import receipts; "
+            "receipts.begin_event(Path(sys.argv[1]), operation='delete', prior='a' * 64, target='4' * 64,"
+            " prepared='9' * 64)",
+            str(vault),
+        ],
+        check=True, timeout=_STUCK_SECONDS,
+    )
+    assert intents() == ["1" * 64, "2" * 64, "3" * 64, "4" * 64]
+
+
+def _serving_activation(vault: Path, monkeypatch: pytest.MonkeyPatch) -> server_runtime.LocalRuntimeActivation:
+    """A serving HTTP runtime that starts, of all its workers, only the receipt history pass."""
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
+    activation = server_runtime.LocalRuntimeActivation(vault)
+    activation.serves_upload_sessions = True
+    start = activation._start_component
+    monkeypatch.setattr(
+        activation, "_start_component",
+        lambda label, starter: start(label, starter) if label == "receipt history" else None,
+    )
+    monkeypatch.setattr(activation, "_start_matrix_warmup", lambda _root: None)
+    return activation
+
+
+def _holds_receipt_lock() -> bool:
+    return bool(getattr(receipts._RECEIPT_LOCK_DEPTH, "depths", None))
+
+
+def test_a_serving_process_verifies_the_history_before_the_first_delete(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed = _closed_part(vault)
+    _delete_restricted(vault, "before-restart")
+    receipts._KEPT_FILES.reset()  # a new process has kept nothing
+    parsed = _count_parses(monkeypatch)
+    activation = _serving_activation(vault, monkeypatch)
+    try:
+        activation._activate()
+        activation.receipt_warmup.join(30)
+        assert not activation.receipt_warmup.is_alive()
+        assert closed in parsed
+        parsed.clear()
+
+        _delete_restricted(vault, "after-restart")
+
+        assert closed not in parsed
+    finally:
+        activation._shutdown.set()
+        readiness.reset()
+
+
+def test_a_process_that_does_not_serve_starts_no_history_pass(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    activation = _serving_activation(vault, monkeypatch)
+    activation.serves_upload_sessions = False
+    standby = server_runtime.LocalRuntimeActivation(vault, deferred=True)
+    standby.serves_upload_sessions = True
+    try:
+        activation._activate()
+        standby.start()
+
+        assert activation.receipt_warmup is None
+        assert standby.receipt_warmup is None
+    finally:
+        activation._shutdown.set()
+        standby._shutdown.set()
+        readiness.reset()
+
+
+@pytest.mark.parametrize("damaged", ["before-the-pass", "during-the-pass"])
+def test_the_history_pass_leaves_a_damaged_file_to_the_later_delete(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, damaged: str,
+) -> None:
+    closed = _closed_part(vault)
+    _delete_restricted(vault, "earlier")
+    receipts._KEPT_FILES.reset()
+    if damaged == "before-the-pass":
+        _damage_keeping_times(closed)
+    read = receipts._read_evidence_file
+    reads: list[tuple[Path, bool]] = []
+
+    def reading(directory, name, **kwargs):
+        first = all(path != closed for path, _held in reads)
+        reads.append((directory / name, _holds_receipt_lock()))
+        result = read(directory, name, **kwargs)
+        if damaged == "during-the-pass" and first and directory / name == closed:
+            _damage_keeping_times(closed)
+        return result
+
+    monkeypatch.setattr(receipts, "_read_evidence_file", reading)
+
+    with caplog.at_level(logging.WARNING, logger=receipts.__name__):
+        receipts.warm_kept_files(vault, foreground_priority.StopEvent())
+
+    assert len([record for record in caplog.records if record.name == receipts.__name__]) == 1
+    assert (closed, False) in reads and (closed, True) not in reads
+    before = _receipt_bytes(vault)
+    with pytest.raises(receipts.ReceiptError, match="requires reconciliation"):
+        _delete_restricted(vault, "after-the-pass")
+    assert _receipt_bytes(vault) == before
+
+
+def test_a_delete_runs_beside_the_history_pass_and_a_stop_ends_it(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for month in ("01", "02", "03"):
+        receipts.append_event(
+            vault, event_type="disclosure", payload={"outcomes": []}, timestamp=f"2000-{month}-01T00:00:00Z",
+        )
+    _delete_restricted(vault, "earlier")
+    receipts._KEPT_FILES.reset()
+    read = receipts._read_evidence_file
+    paused, resume = threading.Event(), threading.Event()
+    by_the_pass: list[str] = []
+    by_the_delete: list[str] = []
+
+    def reading(directory, name, **kwargs):
+        if threading.current_thread().name != "exomem-receipt-warmup":
+            by_the_delete.append(name)
+        else:
+            by_the_pass.append(name)
+            if name == "2000-02.jsonl":
+                paused.set()
+                assert resume.wait(60)
+        return read(directory, name, **kwargs)
+
+    monkeypatch.setattr(receipts, "_read_evidence_file", reading)
+    activation = _serving_activation(vault, monkeypatch)
+    try:
+        activation._activate()
+        assert paused.wait(30)
+
+        _delete_restricted(vault, "beside-the-pass")
+
+        assert "2000-01.jsonl" not in by_the_delete, "the delete did not use what the pass had kept"
+        assert "2000-03.jsonl" in by_the_delete
+        activation._shutdown.set()
+        receipts._KEPT_FILES.reset()  # a pass that went on would have to parse the next file
+        threading.Timer(1.5, resume.set).start()
+        assert activation._stop_background_workers()
+        assert not activation.receipt_warmup.is_alive(), "the stop did not wait for the pass"
+        assert by_the_pass == ["2000-01.jsonl", "2000-02.jsonl"]
+    finally:
+        activation._shutdown.set()
+        resume.set()
+        readiness.reset()
+
+
+def test_the_history_pass_gives_way_to_requests_but_never_under_the_writer_lock(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed = _closed_part(vault)
+    _delete_restricted(vault, "earlier")
+    receipts._KEPT_FILES.reset()
+    waits: list[bool] = []
+    monkeypatch.setattr(foreground_priority, "give_way", lambda *_args, **_kwargs: waits.append(_holds_receipt_lock()))
+    parsed = _count_parses(monkeypatch)
+
+    receipts.warm_kept_files(vault, foreground_priority.StopEvent())
+
+    assert closed in parsed
+    assert waits and not any(waits)
+
+
 def test_marker_revision_tracks_pending_edits_but_skips_ordinary_disclosure(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3744,7 +4342,7 @@ def test_marker_revision_tracks_pending_edits_but_skips_ordinary_disclosure(
         def replay(*args, **kwargs):
             pytest.fail("the marker witness must not replay the receipt chain")
 
-        patch.setattr(receipts, "event_records", replay)
+        patch.setattr(receipts, "_open_month_fd", replay)
         assert lifecycle.tombstone_marker_revision(vault) == pending.marker_revision
 
     marker = next(lifecycle._tombstone_root(vault).glob("*.json"))
@@ -3772,16 +4370,16 @@ def test_tombstone_replay_honors_a_background_stop_without_a_read_budget(
     receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
 
     stop = threading.Event()
-    read_chain = receipts.event_records
+    read_intents = receipts.intent_bindings
 
     def stop_before_replay(*args, **kwargs):
         stop.set()
-        return read_chain(*args, **kwargs)
+        return read_intents(*args, **kwargs)
 
     def opened_evidence(*args, **kwargs):
         pytest.fail("a stopped proof opened a receipt")
 
-    monkeypatch.setattr(receipts, "event_records", stop_before_replay)
+    monkeypatch.setattr(receipts, "intent_bindings", stop_before_replay)
     monkeypatch.setattr(receipts, "_open_month_fd", opened_evidence)
     with foreground_priority.cancellable(stop), pytest.raises(foreground_priority.BulkCancelled):
         lifecycle.tombstone_snapshot(vault)
@@ -3972,11 +4570,8 @@ def test_lifecycle_read_survives_concurrent_ordinary_appends(vault: Path) -> Non
 
     rel = _lifecycle_vault_with_deletion(vault)
     assert rel in lifecycle.tombstoned_paths(vault)
-    expected = receipts.event_records(vault, lifecycle_only=True)
-    assert any(
-        record["event_type"] == "critical" and record["phase"] == "intent"
-        for record in expected
-    )
+    expected = receipts.intent_bindings(vault)
+    assert expected
 
     stop = threading.Event()
     failures: list[Exception] = []
@@ -3996,7 +4591,7 @@ def test_lifecycle_read_survives_concurrent_ordinary_appends(vault: Path) -> Non
 
     thread = threading.Thread(target=writer)
     thread.start()
-    results: list[list[dict[str, object]]] = []
+    results: list[set[bytes]] = []
     errors: list[receipts.ReceiptError] = []
     try:
         for _ in range(20):
@@ -4009,13 +4604,7 @@ def test_lifecycle_read_survives_concurrent_ordinary_appends(vault: Path) -> Non
                     time.sleep(0.02)
 
             try:
-                results.append(
-                    receipts.event_records(
-                        vault,
-                        lifecycle_only=True,
-                        checkpoint=widen_one_window,
-                    )
-                )
+                results.append(receipts.intent_bindings(vault, checkpoint=widen_one_window))
             except receipts.ReceiptError as exc:
                 errors.append(exc)
     finally:
@@ -4047,7 +4636,7 @@ def test_active_part_in_place_tamper_fails_lifecycle_reads_closed(vault: Path) -
     os.utime(active, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
 
     with pytest.raises(receipts.ReceiptError):
-        receipts.event_records(vault, lifecycle_only=True)
+        receipts.intent_bindings(vault)
     assert lifecycle.FAIL_CLOSED_TOMBSTONE in lifecycle.tombstoned_paths(vault)
 
 
@@ -4069,7 +4658,7 @@ def test_active_part_growth_past_the_cap_fails_closed(
                 handle.write(b"x" * 64)
 
     with pytest.raises(receipts.ReceiptError):
-        receipts.event_records(vault, lifecycle_only=True, checkpoint=grow_during_read)
+        receipts.intent_bindings(vault, checkpoint=grow_during_read)
 
 
 def test_recovery_detects_an_older_edit_between_pages_in_one_writer_turn(vault: Path):
@@ -4127,7 +4716,7 @@ def test_lifecycle_read_lock_contention_respects_the_disclosure_budget(vault: Pa
         with request_budget.checking(check), pytest.raises(
             (receipts.ReceiptError, request_budget.ReadBudgetExhausted)
         ):
-            receipts.event_records(vault, lifecycle_only=True)
+            receipts.intent_bindings(vault)
         assert time.monotonic() - started < 5
     finally:
         release.set()
@@ -4140,7 +4729,7 @@ def test_oversized_legacy_active_part_verifies_without_the_writer_lock(
 ) -> None:
     receipts.begin_event(vault, operation="delete", prior=_PRIOR, target=_TARGET)
     receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
-    expected = receipts.event_records(vault, lifecycle_only=True)
+    expected = receipts.intent_bindings(vault)
 
     monkeypatch.setattr(receipts, "_RECEIPT_PART_BYTES", 1)
 
@@ -4148,7 +4737,7 @@ def test_oversized_legacy_active_part_verifies_without_the_writer_lock(
         raise AssertionError("oversized active part took the writer lock")
 
     monkeypatch.setattr(receipts, "_receipt_lock", forbidden)
-    assert receipts.event_records(vault, lifecycle_only=True) == expected
+    assert receipts.intent_bindings(vault) == expected
 
 
 def test_lifecycle_read_retries_once_under_the_lock_after_a_racing_append(
@@ -4193,11 +4782,9 @@ def test_lifecycle_read_retries_once_under_the_lock_after_a_racing_append(
         assert done.wait(timeout=_STUCK_SECONDS)
         thread.join()
 
-    records = receipts.event_records(vault, lifecycle_only=True, checkpoint=racing_append)
+    bindings = receipts.intent_bindings(vault, checkpoint=racing_append)
     assert calls >= fire_at and appended
-    assert any(
-        record.get("event_id") == appended["event_id"] for record in records
-    ), records
+    assert receipts.intent_binding(appended) in bindings
 
 
 def test_a_transient_failure_on_an_oversized_active_part_gets_no_retry(
@@ -4222,7 +4809,7 @@ def test_a_transient_failure_on_an_oversized_active_part_gets_no_retry(
     monkeypatch.setattr(receipts, "_monthly_evidence_names", fail_once)
     monkeypatch.setattr(receipts, "_receipt_lock", forbidden)
     with pytest.raises(receipts.ReceiptError):
-        receipts.event_records(vault, lifecycle_only=True)
+        receipts.intent_bindings(vault)
     assert calls == 2  # the pre-retry bound check, never a locked pass
 
 
@@ -4262,7 +4849,7 @@ def test_the_locked_retry_respects_the_bound_disclosure_budget(
         started = time.monotonic()
         with pytest.raises(request_budget.ReadBudgetExhausted):
             with request_budget.checking(check):
-                receipts.event_records(vault, lifecycle_only=True)
+                receipts.intent_bindings(vault)
         assert time.monotonic() - started < 5
     finally:
         release.set()

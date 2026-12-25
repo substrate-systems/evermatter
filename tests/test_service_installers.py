@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 from benchmark_capabilities import require_posix_executable_scripts
 
+from evermatter.service_python import REQUEST
+
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL_SH = ROOT / "scripts" / "install-service.sh"
 COMMON_SH = ROOT / "scripts" / "_service-common.sh"
@@ -58,6 +60,9 @@ def _fake_python(path: Path) -> None:
             if action in ("preflight-helper", "install-helper"):
                 log(action)
                 raise SystemExit(int(os.environ.get("FAKE_MANAGED_STOP_FAILURE") == action))
+
+        if len(sys.argv) == 3 and Path(sys.argv[2]).name == "service_python.py":
+            raise SystemExit(3 if Path(os.environ["FAKE_OLD_SQLITE_FILE"]).exists() else 0)
 
         if len(sys.argv) == 8 and sys.argv[1] == "-I" and sys.argv[3] == "verify-unit-runtime":
             assert Path(sys.argv[2]).name == "managed_stop.py"
@@ -214,6 +219,10 @@ def _fake_python(path: Path) -> None:
             log("render systemd")
             raise SystemExit(0)
 
+        if sys.argv[1:4] == ["-I", "-m", "evermatter.read_engine_install"]:
+            log("fetch read engine")
+            raise SystemExit(int(os.environ.get("FAKE_READ_ENGINE_EXIT", "0")))
+
         if sys.argv[1:4] == ["-I", "-m", "exomem.canary_systemd"]:
             log("canary " + " ".join(sys.argv[4:]))
             raise SystemExit(int(os.environ.get("FAKE_CANARY_EXIT", "0")))
@@ -295,6 +304,17 @@ def _fixture(tmp_path: Path, *, os_name: str = "Linux", arch: str = "x86_64") ->
             grep -Fx "$expected" "$FAKE_SERVICE_ENV_FILE" >/dev/null || exit 1
         fi
         printf 'uv %s\n' "$*" >> "$TRACE_FILE"
+        case "$*" in
+            *--managed-python*)
+                [ -z "${FAKE_UV_LACKS_PYTHON:-}" ] || exit 2
+                # In its shared directory, uv moves the link that every other environment starts through.
+                case "${UV_PYTHON_INSTALL_DIR:-}" in
+                    */.venv-python) ;;
+                    *) echo "uv changed the shared Python" >> "$TRACE_FILE" ;;
+                esac
+                case "$*" in *--allow-existing*) rm -f "$FAKE_OLD_SQLITE_FILE" ;; esac
+                ;;
+        esac
         if [ "$1" = "venv" ]; then
             venv=""
             shift
@@ -458,6 +478,7 @@ def _fixture(tmp_path: Path, *, os_name: str = "Linux", arch: str = "x86_64") ->
             "FAKE_WORKER_PID_FILE": str(worker_pid),
             "FAKE_NEXT_PID_FILE": str(next_pid),
             "FAKE_LISTENER_FILE": str(listener),
+            "FAKE_OLD_SQLITE_FILE": str(tmp_path / "old-sqlite"),
             "FAKE_INSTALLED_VERSION": "9.9.9",
             "FAKE_LIVE_VERSION": "9.9.9",
             "XDG_CONFIG_HOME": str(tmp_path / "config"),
@@ -1748,6 +1769,7 @@ def _managed_upgrade_with_recall_canary(
         "active": {"python": str(active), "version": "0.80.0"},
     }
     env, unit = _managed_install(tmp_path, f"printf '%s\\n' {shlex.quote(json.dumps(served))}; exit 0")
+    env["EXOMEM_UV"] = "/own folder/uv"
     if canary_installed:
         (unit.parent / "exomem-recall-canary.service").touch()
     arguments = []
@@ -1779,6 +1801,7 @@ def test_a_recall_canary_that_cannot_move_warns_and_never_fails_the_managed_upgr
     assert result.returncode == 0, result.stderr
     assert "active python -I -m exomem.canary_systemd upgrade" in trace
     assert "upgrade: the recall canary was not moved to 0.80.0; retry with: cd " in result.stderr
+    assert "&& EVERMATTER_UV=/own\\ folder/uv " in result.stderr
     assert "-I -m exomem.canary_systemd upgrade" in result.stderr
     assert "Managed serving version: 0.80.0" in result.stdout
 
@@ -1830,6 +1853,154 @@ def test_an_unmanaged_upgrade_moves_the_recall_canary_after_the_new_release_serv
     assert "upgrade: the recall canary was not moved to 9.9.9; retry with: cd " in result.stderr
     # The canary observes the default service, so its doctor judges the canary in full.
     assert "doctor lean\n" in trace
+
+
+@pytest.mark.parametrize("script", ["upgrade.sh", "install-service.sh"])
+@pytest.mark.parametrize(
+    ("built_on", "uv_has_python", "advice"),
+    [("3.13", True, ""), ("3.13.12", True, ""), ("3.13", False, "uv self update"),
+     ("3.12.9", True, "would lose its packages")],
+)
+def test_an_upgrade_leaves_an_old_sqlite_without_a_manual_step(
+    tmp_path: Path, built_on: str, uv_has_python: bool, advice: str, script: str
+) -> None:
+    """The download must change no other program's Python and must not lengthen the stop, a serving interpreter must
+    not be replaced, and an upgrade that worked before must not break or lose packages. uv writes a version without a
+    patch number when the environment starts through its shared link."""
+    require_posix_executable_scripts()
+    env, service_root, env_file = _fixture(tmp_path)
+    installed = _invoke(env, service_root, env_file, "--profile", "lean")
+    assert installed.returncode == 0, installed.stderr
+    (service_root / ".venv" / "pyvenv.cfg").write_text(f"home = /uv\nversion_info = {built_on}\n", encoding="utf-8")
+    old_sqlite = Path(env["FAKE_OLD_SQLITE_FILE"])
+    old_sqlite.touch()
+    if not uv_has_python:
+        env["FAKE_UV_LACKS_PYTHON"] = "1"
+    trace = Path(env["TRACE_FILE"])
+    trace.write_text("", encoding="utf-8")
+
+    if script == "upgrade.sh":
+        result = subprocess.run(
+            ["bash", str(ROOT / "scripts" / script), "--profile", "lean", "--cli-sync", "never"],
+            cwd=ROOT, env=env, text=True, capture_output=True, check=False,
+        )
+    else:
+        result = _invoke(env, service_root, env_file, "--profile", "lean")
+
+    assert result.returncode == 0, result.stderr
+    steps = trace.read_text(encoding="utf-8").splitlines()
+    stop = steps.index("systemctl --user stop evermatter")
+    install = next(i for i, step in enumerate(steps) if step.startswith("uv pip install") and "--dry-run" not in step)
+    requests = [i for i, step in enumerate(steps) if f"--managed-python --python {REQUEST}" in step]
+    moves = [i for i in requests if "--allow-existing" in steps[i]]
+    assert "uv changed the shared Python" not in steps
+    assert all(stop < i < install and steps[i].endswith("/.venv") for i in moves)
+    assert all(i < stop for i in set(requests) - set(moves))
+    assert (len(requests), len(moves)) == {"": (2, 1), "uv self update": (1, 0)}.get(advice, (0, 0))
+    assert old_sqlite.exists() == bool(advice)
+    assert advice in result.stderr and ("warning: the service keeps" in result.stderr) == bool(advice)
+
+
+@pytest.mark.parametrize("lacks_python", [False, True])
+def test_a_fresh_install_asks_uv_for_the_python_with_a_fixed_sqlite(tmp_path: Path, lacks_python: bool) -> None:
+    """Asking for any 3.13 takes one that is already on the machine, with the old SQLite."""
+    require_posix_executable_scripts()
+    env, service_root, env_file = _fixture(tmp_path)
+    python = service_root / ".venv" / "bin" / "python"
+    env["FAKE_NEW_VENV_PYTHON"] = str(python.rename(tmp_path / "new-python"))
+    if lacks_python:
+        env["FAKE_UV_LACKS_PYTHON"] = "1"
+
+    result = _invoke(env, service_root, env_file, "--profile", "lean")
+
+    assert result.returncode == 0, result.stderr
+    venvs = [line for line in Path(env["TRACE_FILE"]).read_text(encoding="utf-8").splitlines() if "uv venv" in line]
+    assert "uv changed the shared Python" not in Path(env["TRACE_FILE"]).read_text(encoding="utf-8")
+    expected = [f"uv venv --managed-python --python {REQUEST} {python.parents[1]}"]
+    assert venvs == expected + [f"uv venv {python.parents[1]} --python 3.13"] * lacks_python
+    assert ("uv self update" in result.stderr) == lacks_python
+
+
+@pytest.mark.parametrize("predates", [False, True])
+def test_an_installed_operator_that_predates_a_staging_step_does_not_stage(tmp_path: Path, predates: bool) -> None:
+    """An older installed operator would leave the release without its engine, or on a Python with the old SQLite."""
+    require_posix_executable_scripts()
+    env, _unit = _managed_install(tmp_path, "exit 0")
+    launcher = tmp_path / "service root" / ".venv" / "bin" / "python"
+    _write_executable(launcher, launcher.read_text(encoding="utf-8").replace(
+        'if [ "$1" = -I ] &&',
+        'case "$*" in\n'
+        f'    *"import exomem.read_engine_install"*) exit {int(predates)} ;;\n'
+        '    *runpy*) echo "checkout operator" >> "$TRACE_FILE"; exit 1 ;;\n'
+        'esac\n'
+        'if [ "$1" = -I ] &&',
+        1,
+    ))
+
+    subprocess.run(
+        ["bash", str(ROOT / "scripts" / "upgrade.sh"), "--profile", "lean", "--cli-sync", "never"],
+        cwd=ROOT, env=env, text=True, capture_output=True, check=False,
+    )
+
+    trace = Path(env["TRACE_FILE"]).read_text(encoding="utf-8")
+    staged_by_installed = any("managed operator" in line and "--profile" in line for line in trace.splitlines())
+    assert (staged_by_installed, "checkout operator" in trace) == (not predates, predates), trace
+
+
+@pytest.mark.parametrize("exit_code", ["0", "1"])
+@pytest.mark.parametrize("path", ["install", "seamless", "upgrade"])
+def test_every_release_path_fetches_the_read_engine_and_ends_well_without_it(
+    tmp_path: Path, path: str, exit_code: str
+) -> None:
+    """The fetch comes after the start on every path, because it can take minutes, and until the start the service is
+    stopped."""
+    require_posix_executable_scripts()
+    env, service_root, env_file = _fixture(tmp_path)
+    if path != "install":
+        assert _invoke(env, service_root, env_file, "--profile", "lean").returncode == 0
+    env["FAKE_READ_ENGINE_EXIT"] = exit_code
+    trace = Path(env["TRACE_FILE"])
+    trace.write_text("", encoding="utf-8")
+    command = {
+        "install": [str(INSTALL_SH), "--release", "--service-root", str(service_root), "--env-file", str(env_file)],
+        "seamless": [str(INSTALL_SH), "--release", "--seamless", "--service-root", str(service_root)],
+        "upgrade": [str(ROOT / "scripts" / "upgrade.sh"), "--cli-sync", "never"],
+    }[path]
+
+    result = subprocess.run(
+        ["bash", *command, "--profile", "lean"], cwd=ROOT, env=env, text=True, capture_output=True, check=False
+    )
+
+    assert result.returncode == 0, result.stderr
+    steps = trace.read_text(encoding="utf-8").splitlines()
+    fetch = steps.index("fetch read engine")
+    installed = max(i for i, line in enumerate(steps) if line.startswith("uv pip install"))
+    started = max(i for i, line in enumerate(steps) if line.startswith("systemctl --user start"))
+    assert installed < started < fetch, steps
+    assert ("The read engine was not added" in result.stderr) == (exit_code == "1")
+
+
+@pytest.mark.parametrize("has_timeout", [True, False])
+def test_an_installer_limits_the_read_engine_step_as_the_operator_does(tmp_path: Path, has_timeout: bool) -> None:
+    """Catches an install that waits without end for an index that sends its answer drop by drop."""
+    require_posix_executable_scripts()
+    from evermatter.service_upgrade import READ_ENGINE_SECONDS
+
+    python, tools = tmp_path / "release python", tmp_path / "tools"
+    tools.mkdir()
+    _write_executable(python, f'#!/bin/sh\necho "step $*" >> "{tmp_path}/trace"\nexit 1\n')
+    if has_timeout:
+        _write_executable(tools / "timeout", f'#!/bin/sh\necho "limit $1" >> "{tmp_path}/trace"\nshift\nexec "$@"\n')
+
+    result = subprocess.run(
+        [shutil.which("bash"), "-c", 'set -euo pipefail; source "$1"; PATH="$2"; evermatter_add_read_engine "$3"', "-",
+         str(COMMON_SH), str(tools), str(python)],
+        text=True, capture_output=True, check=False,
+    )
+
+    assert result.returncode == 0 and "The read engine was not added" in result.stderr, result.stderr
+    assert (tmp_path / "trace").read_text(encoding="utf-8").splitlines() == [
+        *[f"limit {READ_ENGINE_SECONDS}"] * has_timeout, "step -I -m evermatter.read_engine_install"]
 
 
 def test_an_unmanaged_upgrade_of_a_second_unit_tells_doctor_the_canary_observes_another_service(

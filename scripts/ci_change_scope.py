@@ -22,7 +22,9 @@ test that reads these paths without the marker.
 `changed_tests` names the test modules that the pull request runs: those it adds
 or changes, plus the guard modules unless it is docs-only. Each changed-tests
 entry runs enough groups that each carries at most `_GROUP_SECONDS` of measured
-test time.
+test time. A pull request that changes `src/` also gets one likely-tests entry,
+shard 0 of the core matrix: `scripts/test_change.py --ci` picks its tests inside
+the job, from the other core modules that the change is most likely to break.
 
 Run from a merge checkout with at least two commits of history, naming what
 the calling job leaves out on a docs-only change. It writes `docs_only`,
@@ -53,23 +55,34 @@ DOCS_MARKER = "reads_repository_docs"
 #: `$GITHUB_OUTPUT` or `$GITHUB_ENV`.
 _TEST_MODULE = re.compile(r"tests/(?:[A-Za-z0-9_]+/)*test_[A-Za-z0-9_]+\.py")
 
-#: pytest-split's measured test durations, the same file the core shards split by.
-_DURATIONS = Path(".test_durations.json")
 #: The modules that the harness tier runs; every other changed module is core.
 _HARNESS_MODULES = Path("tests/harness_modules.txt")
 #: The modules that guard a repository-wide invariant, which a change elsewhere can break.
 #: A pull request that is not docs-only runs them whatever else it changes.
 _GUARD_MODULES = Path("tests/pr_guard_modules.txt")
-#: The measured test time one changed-tests group may carry. `--dist loadfile`
+#: The recorded test time that sizes one changed-tests group; the jobs then split by the number of tests. `--dist loadfile`
 #: can run one module's share on a single worker, so this stays below the core
 #: job's `--session-timeout` (1400 s) with room for one 180 s test and new tests.
 #: The harness tier caps a worker at 1320 s, which holds while no single harness
 #: module's measured share exceeds it; the full harness shards enforce the same bound.
 _GROUP_SECONDS = 1000
+#: The core-tests steps know the likely-tests entry by its shard, which no other entry uses.
+_LIKELY_TESTS = {"shard": 0, "splits": 1, "selection": "likely tests"}
 
 #: Repository layout, not vocabulary: these trees hold prose and specifications,
 #: and the package build never includes them (pyproject wheel and sdist inputs).
 _DOCS_TREES = ("docs", "openspec")
+# A change here can alter the native read engine, the frame it reads by, the files it shares with the worker, what it is
+# scored against, or the door that serves its replies, so it builds the engine. The modules that only supply a value of
+# the frame are left out: they change in too many pull requests for a Rust build in each.
+# `test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_the_engine` names a path that is missing.
+NATIVE_PATHS = (
+    "native/", "benchmarks/read_conformance/",
+    "src/evermatter/read_door", "src/evermatter/read_engine", "src/evermatter/read_gate.py", "src/evermatter/reply_",
+    "src/evermatter/collection_store/connection.py", "src/evermatter/deferred_index.py",
+    "src/evermatter/governance/principal.py", "src/evermatter/runtime_state.py", "src/evermatter/session_emission.py",
+    "src/evermatter/vocabulary/packs/core/note-types.yaml",
+)
 #: The one root Markdown file that is a package input (the sdist readme).
 _PACKAGED_MARKDOWN = "README.md"
 
@@ -179,13 +192,15 @@ def job_matrices(
     runtimes: list[str],
     core_shards: int,
     harness_shards: int,
+    durations: dict[str, float],
     root: Path = Path("."),
 ) -> tuple[list[dict], list[dict]]:
     """The core and harness matrix include entries for this run.
 
     `paths` is the pull request's change, or None for any other event and for
     a pull request whose history cannot be compared. `runtimes` is Full's
-    runtime list, floor first.
+    runtime list, floor first. `durations` are the recorded test times that size
+    the changed-test groups; no shard splits by them.
     """
     floor = runtimes[:1]
     if paths is None:
@@ -200,7 +215,6 @@ def job_matrices(
     listed = {line.strip() for line in (root / _HARNESS_MODULES).read_text(encoding="utf-8").splitlines()}
     harness = [module for module in modules if module in listed]
     core = [module for module in modules if module not in listed]
-    durations = json.loads((root / _DURATIONS).read_text(encoding="utf-8"))
     unchanged_guards = frozenset(set(modules) - set(changed_test_modules(paths, root)))
 
     def entries(chosen: list[str], pythons: list[str], shards: int) -> list[dict]:
@@ -212,7 +226,8 @@ def job_matrices(
             )
         ]
 
-    return entries(core, runtimes, core_shards), entries(harness, floor, harness_shards)
+    likely = [{"python-version": python, **_LIKELY_TESTS} for python in floor if any(p.startswith("src/") for p in paths)]
+    return entries(core, runtimes, core_shards) + likely, entries(harness, floor, harness_shards)
 
 
 def main(omitted: str) -> int:
@@ -231,13 +246,26 @@ def main(omitted: str) -> int:
             # release_evidence.py scope owns the Full decision; the workflow passes it here.
             # A missing or unexpected value must stop the job: a silent False would drop Full's runtimes.
             full = {"true": True, "false": False}[os.environ["FULL"]]
+            # Rust builds run on Full and on pull requests that change a native crate or the scoreboard that
+            # runs that crate's engine, never on other pushes.
+            native = full or (event == "pull_request" and (
+                paths is None or any(path.startswith(NATIVE_PATHS) for path in paths)
+            ))
+            output.write(f"native={str(native).lower()}\n")
             runtimes = json.loads(os.environ["FULL_PYTHON_VERSIONS"])
+            durations = {}
+            if modules:
+                # Imported here: the other callers of this module need no times.
+                from test_change import recorded_seconds
+
+                durations = recorded_seconds()
             core, harness = job_matrices(
                 paths,
                 full=full,
                 runtimes=runtimes,
                 core_shards=int(os.environ["CORE_SHARDS"]),
                 harness_shards=int(os.environ["HARNESS_SHARDS"]),
+                durations=durations,
             )
             # The merge queue already ran every shard on this exact tree (scripts/merge_queue.py tested).
             queue_tested = os.environ.get("QUEUE_TESTED") == "true" and not full

@@ -285,8 +285,7 @@ def content_available(path, identity, access_rules, access_blocked, tombstones):
 def write_withheld(access_rules, path):
     """The write floor: a read-only access rule or an append-only top folder refuses a change at ``path``."""
     relative = access._kb_relative(path)
-    return (access._matches(access_rules["readonly"], relative)
-            or relative.split("/", 1)[0].casefold() in {value.casefold() for value in access.append_only_areas()})
+    return access._matches(access_rules["readonly"], relative) or access.in_append_only_area(relative)
 
 
 @dataclass(frozen=True, slots=True)
@@ -377,7 +376,11 @@ class RowFilter:
 
 @dataclass(frozen=True, slots=True)
 class SummaryRelease:
-    """A summary collection's release for one operation, decided without holding its row subjects."""
+    """A summary collection's release for one operation, decided without holding its row subjects.
+
+    ``row_ids`` holds the released rows of a release that varies by row, and is None for one that
+    releases every row or none.
+    """
 
     manifest: CanonicalSubject
     decision: Decision
@@ -386,8 +389,7 @@ class SummaryRelease:
     released: int
     held: tuple[tuple[CanonicalSubject, Decision], ...]
     snapshot: str
-    #: The release varies by row, so its decisions visited each of the collection's rows.
-    varies: bool = False
+    row_ids: frozenset[int] | None = None
 
     @property
     def complete(self) -> bool:
@@ -739,6 +741,21 @@ def _seal_metadata_projection(value, evidence):
     evidence = replace(evidence, references=references,
                        payload_hash=hashlib.sha256(_json(value).encode()).hexdigest())
     return _CanonicalMetadataProjection(value, evidence)
+
+
+def with_unproven_changed(value, change):
+    """A sealed answer after `change(value, proven)`, a pass that may replace text and never moves a part.
+
+    `proven` holds the places that the seal vouches for, which the pass must leave alone. The seal is checked before the
+    change, so an answer that anything else altered is refused here as it is at its release.
+    """
+    evidence = _metadata_evidence(value)
+    if evidence is None:
+        return change(value, frozenset())
+    if evidence.payload_hash != hashlib.sha256(_json(value).encode()).hexdigest():
+        OperationAuthorization.refuse()
+    changed = change(value, frozenset(location for location, _path in evidence.references))
+    return value if changed is value else _seal_metadata_projection(changed, evidence)
 
 
 def subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, identity=None,
@@ -2101,6 +2118,8 @@ class OperationAuthorization:
             return typed_storage.hydrate(self.conn, rows, check=check), snapshot
         layout = (typed_storage.require_layout(self.conn, cid)
                   if typed_storage.collection_encoding(self.conn, cid) != typed_storage.JSON_V1 else None)
+        typed = {} if layout is None else typed_storage.selected_current_rows(
+            self.conn, layout, [row["row_id"] for row in rows], plan.fields, max_bytes=256 * 1024, check=check)
         for index, row in enumerate(rows):
             if index % 256 == 0:
                 check()  # a clock read per row would cost more than the decode it bounds
@@ -2108,8 +2127,7 @@ class OperationAuthorization:
                 values = read_selected_tree(BytesIO(row["values_json"].encode()), plan.fields,
                                             max_bytes=256 * 1024, check=lambda: None)
             else:
-                values = typed_storage.selected_current_values(self.conn, layout, row["row_id"], plan.fields,
-                                                               max_bytes=256 * 1024, check=lambda: None)
+                values = typed.pop(row["row_id"])
             row["values_json"] = _json(values)
             row["body"] = ""
             row["public_version"] = hashlib.sha256(_json([cid, row["item_key"], values]).encode()).hexdigest()
@@ -2353,9 +2371,12 @@ class OperationAuthorization:
             # Before UNDECIDED, which holds its base class.
             if basis.subject.sensitivity != () and not egress.caller_restricted(self.root, principal=self.who):
                 # Nothing is withheld from this caller, so classes that the store cannot prove decide nothing: the
-                # owner reads and writes a row whose lineage is pending or unreadable as before.
-                unclassified = replace(basis.subject, sensitivity=())
-                return self._subject_decision(replace(subject, basis=replace(basis, subject=unclassified)),
+                # owner reads and writes a row whose lineage is pending or unreadable as before. A rule for the owner
+                # still meets the classes that the row is known to hold beside an unknown one.
+                known = () if membership.unproven_class_scopes(self.policy, self.who.audience_id) is None else tuple(
+                    key for key in basis.subject.sensitivity or () if key != sensitivity_classes.UNKNOWN)
+                proven = replace(basis.subject, sensitivity=known)
+                return self._subject_decision(replace(subject, basis=replace(basis, subject=proven)),
                                               session=session, mutation=mutation)
             # Withheld for this operation only, as UNDECIDED: the row tick proves the classes soon.
             self.undecided += 1
@@ -2478,7 +2499,7 @@ class OperationAuthorization:
         audience. Unless a scope selects by identity, tag or class, a session
         grant names a row or a tombstone names one, a single row's decision is
         every row's, so time and memory stay independent of the row count.
-        Otherwise one stream decides each row, keeps no subject, and refuses
+        Otherwise one scan decides each set of rows decided alike, and refuses
         past ``MAX_SUMMARY_ROW_DECISIONS`` instead of answering partially.
         Held candidates keep their own view paths and are decided one by one.
         """
@@ -2657,29 +2678,19 @@ class OperationAuthorization:
             query.summary_rows[cid] = rows
         # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         visible = hashlib.sha256(b"exomem.collection-summary-visible.v1\0" + selection.manifest.basis.fingerprint.encode())
+        row_ids = None
         if selection.uniform_rows_complete is not None:
             released = rows if selection.uniform_rows_complete else 0
         else:
-            released = visited = 0
-            with closing(self.iter_subjects(cid, include_held=False)) as stream:
-                for subject in stream:
-                    if subject.row_id is None:
-                        continue
-                    # The policy can vary by row. SQLite's progress handler cannot bound those decisions.
-                    if check is not None:
-                        check()
-                    visited += 1
-                    if visited > MAX_SUMMARY_ROW_DECISIONS:
-                        raise collections.CollectionError(
-                            RELEASE_LIMIT, "summary rows vary by row-level policy past the bound",
-                            {"max_row_decisions": MAX_SUMMARY_ROW_DECISIONS})
-                    if self.decision(_bound(subject, self.logical_vault_id)).level >= 6:
-                        released += 1
-                        visible.update(f"{subject.row_id}:{subject.basis.version}\n".encode())
+            admitted = self.released_versions(cid, visit=self._bounded_visits(check))
+            released = len(admitted)
+            row_ids = frozenset(row_id for row_id, _version in admitted)
+            for row_id, version in admitted:
+                visible.update(f"{row_id}:{version}\n".encode())
         if released == rows:
             visible.update(selection.container.encode())
         release = SummaryRelease(selection.manifest, selection.decision, selection.row_prefix,
-                                 rows, released, selection.held, "", varies=selection.uniform_rows_complete is None)
+                                 rows, released, selection.held, "", row_ids)
         release = replace(release, snapshot=selection.container if release.complete else visible.hexdigest())
         self.summary_memo = {memo: release}
         return release
@@ -2690,11 +2701,39 @@ class OperationAuthorization:
         if memo in self.summary_memo:
             return self.summary_memo[memo].complete
         selection = self._summary_policy_release(cid, head)
-        if selection.uniform_rows_complete is None:
-            # Varying policy retains the same bounded stream and typed refusals as reporting.
-            return self._materialize_summary_release(cid, selection, memo).complete
-        return (selection.uniform_rows_complete
-                and all(decision.level >= 6 for _subject, decision in selection.held))
+        held_released = all(decision.level >= 6 for _subject, decision in selection.held)
+        if selection.uniform_rows_complete is not None:
+            return selection.uniform_rows_complete and held_released
+        # The first withheld row answers. The store's own passes ask this again after each commit, so a count of
+        # every row here would hold the store thread for the whole collection each time.
+        complete = held_released and all(
+            released for _row, released in self._decided_rows(cid, visit=self._bounded_visits()))
+        if not complete and self.conn.execute(
+            "SELECT 1 FROM items WHERE collection_id=? LIMIT 1 OFFSET ?", (cid, MAX_SUMMARY_ROW_DECISIONS),
+        ).fetchone() is not None:
+            raise self._summary_past_bound()  # Its caller must not read a bounded refusal as a missing collection.
+        return complete
+
+    @staticmethod
+    def _summary_past_bound() -> collections.CollectionError:
+        return collections.CollectionError(
+            RELEASE_LIMIT, "summary rows vary by row-level policy past the bound",
+            {"max_row_decisions": MAX_SUMMARY_ROW_DECISIONS})
+
+    @classmethod
+    def _bounded_visits(cls, check: Callable[[], None] | None = None) -> Callable[[], None]:
+        """A visit of one row whose policy can vary by row: SQLite's progress handler cannot bound these visits."""
+        visited = 0
+
+        def visit():
+            nonlocal visited
+            if check is not None:
+                check()
+            visited += 1
+            if visited > MAX_SUMMARY_ROW_DECISIONS:
+                raise cls._summary_past_bound()
+
+        return visit
 
     def _summary_varying_scopes(self, cid: str, prefix: str, *, row_metadata: bool | None = None) -> tuple[str, ...]:
         """The configured scopes that can select some summary rows and not others.
@@ -2730,22 +2769,30 @@ class OperationAuthorization:
         no row varies, in varying ones, or in the residual scope alone. So when the first row is
         released, and each of those scopes alone and a row in no scope are released with no option,
         every row is. A rule that names a row for another audience then costs this reader no row
-        decision. A write reads its capture membership as a whole, so only a read is decided this way.
+        decision. A write ceiling or a capture folder reads a row's scopes as a whole, so a write is
+        decided this way only where neither applies.
         """
-        if self.mutation or self.include_sensitivity:
-            # A class policy needs each row's proof even when every scope would release it.
+        if self.include_sensitivity and egress.caller_restricted(self.root, principal=self.who):
+            # A class policy withholds a row with unproven classes from a restricted reader, whatever its scopes.
             return False
         first = self.conn.execute("SELECT item_key FROM items WHERE collection_id=? ORDER BY row_id LIMIT 1",
                                   (cid,)).fetchone()
         if first is None:
             return True
         sample = next(self.iter_subjects(cid, identity=prefix + first[0]))
+        if self.mutation and not connector_boundary.write_follows_read(
+                self.root, self.who, sample.basis.subject.path, self.policy):
+            return False
+        if self.include_sensitivity:
+            # Every class scope is a varying one, which the placements try, so the row's own classes prove nothing more.
+            sample = replace(sample, basis=replace(
+                sample.basis, subject=replace(sample.basis.subject, sensitivity=())))
         return self.decision(sample).level >= 6 and self._every_placement_released(sample, varying)
 
     def _every_placement_released(self, sample, varying: tuple[str, ...]) -> bool:
         """Whether a row decided like ``sample`` is released in each scope placement that ``varying`` allows.
 
-        Callers decide only reads: a write reads its capture membership as a whole.
+        Callers decide only reads, and writes that are decided as reads are (`connector_boundary.write_follows_read`).
         """
         residual = self.policy.residual_scope_id
         try:
@@ -2775,6 +2822,24 @@ class OperationAuthorization:
         withheld, and so is each row equal to it. A session grant binds a row's own version, so a row that
         one names is decided alone.
         """
+        return {row[0] for row, released in self._decided_rows(cid, row_ids=row_ids, withhold_unreadable=True)
+                if released}
+
+    def released_versions(self, cid: str, *, visit: Callable[[], None]) -> list[tuple[int, int]]:
+        """Every current row of ``cid`` that this operation releases, as its id and version, in row order.
+
+        It decides as `released_rows` does, but a row whose subject cannot be built raises: a reader of the
+        whole collection refuses it rather than answer without that row. ``visit`` runs once for each row
+        and raises to stop the read.
+        """
+        return sorted((row[0], row[2]) for row, released in self._decided_rows(cid, visit=visit) if released)
+
+    def _decided_rows(self, cid: str, *, row_ids: Iterable[int] | None = None, visit: Callable[[], None] = lambda: None,
+                      withhold_unreadable: bool = False) -> Iterator[tuple[tuple, bool]]:
+        """The `_row_columns` of each current row of ``cid``, or of ``row_ids``, and whether it is released.
+
+        `released_rows` says which inputs decide a row; the first row with some inputs decides the rest.
+        """
         from ..vault_store.sensitivity_lineage import row_key
 
         self._load_grants()
@@ -2792,12 +2857,14 @@ class OperationAuthorization:
             gate = self._lineage_gate()
             if gate.filtering:
                 withheld = gate.overlay.withheld
-        alike: dict[tuple, list[tuple]] = {}
+        chosen, args = "", (cid,)
+        if row_ids is not None:
+            chosen, args = " AND row_id IN (SELECT value FROM json_each(?))", (cid, json.dumps(sorted(set(row_ids))))
+        decided: dict[tuple, bool] = {}
         with closing(self.conn.execute(
-                f"SELECT {columns} FROM items WHERE collection_id=? "
-                "AND row_id IN (SELECT value FROM json_each(?))",
-                (cid, json.dumps(sorted(set(row_ids)))))) as cursor:
+                f"SELECT {columns} FROM items WHERE collection_id=?{chosen}", args)) as cursor:
             for row in cursor:
+                visit()
                 ref = prefix + row[1]
                 path = _row_policy_path(contract, row[4])
                 place = tuple(test(path) for test in tests) if folder is not None and _below(folder, path) else path
@@ -2808,16 +2875,14 @@ class OperationAuthorization:
                           tuple(index for index, refs in enumerate(lists) if context_refs.stored(ref) in refs),
                           marked and lifecycle.is_tombstoned_in(self.tombstones, ref),
                           row[0] if ref in self.grants else None)
-                alike.setdefault(inputs, []).append(row)
-        released: set[int] = set()
-        for rows in alike.values():
-            try:
-                admitted = self.decision(_row_subject(cid, contract, rows[0])).level >= 6
-            except (ValueError, TypeError):
-                admitted = False
-            if admitted:
-                released.update(row[0] for row in rows)
-        return released
+                if inputs not in decided:
+                    try:
+                        decided[inputs] = self.decision(_row_subject(cid, contract, row)).level >= 6
+                    except (ValueError, TypeError):
+                        if not withhold_unreadable:
+                            raise
+                        decided[inputs] = False
+                yield row, decided[inputs]
 
     def row_filter(self, cid: str) -> RowFilter | None:
         """The rows of a collection that this read releases, decided once per kind of row, or None.
@@ -3708,6 +3773,8 @@ class OperationAuthorization:
 
     def _projection_decision(self, path, content, digest, manifest_for):
         """`(decision, keepable)`: keepable when the decision read only the store and its key's inputs."""
+        from .. import request_budget
+
         targets = self.projection_subjects(path, name_only=content is None)
         if targets is None:
             return None, True
@@ -3722,7 +3789,13 @@ class OperationAuthorization:
         if not self.holds_every_field(manifest):
             # File views and audit rationale carry complete-field authority; recipients use admitted record projections.
             return Decision(0), True
-        decisions = tuple(self.decision(subject) for subject in targets)
+        decided = []
+        for index, subject in enumerate(targets):
+            # A whole log view names every row it shows.
+            if index % 128 == 0:
+                request_budget.checkpoint()
+            decided.append(self.decision(subject))
+        decisions = tuple(decided)
         if path != targets[0].basis.identity:
             if decisions[0].level < 6:
                 return Decision(0), True
@@ -3743,6 +3816,7 @@ class OperationAuthorization:
             context = history.PageContext(
                 self.conn, self.root, manifest, cache=self.cache,
                 contract=self.subject_contract(manifest.collection_id, "unbound"),
+                check=request_budget.checkpoint,
             )
             # The page renders from the context's own read of the file-held inputs: a decision is kept only
             # where that read is this operation's, which its key names.
@@ -3813,6 +3887,7 @@ class OperationAuthorization:
         ``history_page`` is the decision's own ``(PageContext, stamp)`` for a history page: the render
         reuses that context, and the stamp read before it.
         """
+        from .. import request_budget
         from . import edit_back, legacy_originals, views
 
         cache, key = self.cache, (projection["path"], digest)
@@ -3843,7 +3918,7 @@ class OperationAuthorization:
         else:
             _version, rendered = views.render_view(
                 self.conn, views.store_identity(self.conn), projection, manifest,
-                root=self.root, cache=cache, operation=self,
+                root=self.root, cache=cache, operation=self, check=request_budget.checkpoint,
             )
             # Only a kind that renders the store identity can name an earlier instance; a history page renders none.
             if content != rendered.encode("utf-8"):
@@ -3851,6 +3926,7 @@ class OperationAuthorization:
                 if earlier is not None:
                     _version, rendered = views.render_view(
                         self.conn, earlier, projection, manifest, root=self.root, cache=cache, operation=self,
+                        check=request_budget.checkpoint,
                     )
         if content == rendered.encode("utf-8"):
             if keepable:
@@ -3921,8 +3997,8 @@ class OperationAuthorization:
         except (*_PROJECTION_RELEASE_ERRORS, OpError):
             return {}
         admit = connector_boundary.scopes_filter(self.root, self.who)
-        # A RAW marking or a collection's placement decides more than a page's scopes, so `allows_file` decides those.
-        plain = [path for path in paths if not raw_protection.marked(path) and not ownership.relevant(path)]
+        # A floor or a collection's placement decides more than a page's scopes, so `allows_file` decides those.
+        plain = [path for path in paths if not raw_protection.floored(path) and not ownership.relevant(path)]
         deadline = runtime.current_deadline()
         answers: dict[str, bool] = {}
         for start in range(0, len(plain), store_read.KEYS_PER_QUERY):
@@ -3998,14 +4074,18 @@ class OperationAuthorization:
                 scope_ids = membership.evaluate_metadata(metadata, self.policy)
             else:
                 # A caller's proof must name the bytes classified here, or the caller would use other bytes.
-                try:
-                    scope_ids, placed = egress.file_scopes(self.root, path, self.policy)
-                except membership.ClassesUnproven:
-                    if egress.caller_restricted(self.root, principal=self.who):
-                        raise
-                    # As `egress` decides it: classes that the store cannot prove decide nothing for a caller from
-                    # whom nothing is withheld, so the owner binds a Source whose lineage is pending or unknown.
-                    scope_ids, placed = frozenset(), None
+                placed = None
+
+                def place(unproven):
+                    nonlocal placed
+                    scopes, placed = egress.file_scopes(self.root, path, self.policy, unproven=unproven)
+                    return scopes
+
+                # As `egress` decides it, so the owner binds a Source whose lineage is pending or unknown unless a
+                # rule for the owner holds it.
+                scope_ids = egress.deciding_scopes(self.root, self.who, self.policy, place)
+                if scope_ids is None:
+                    return False
                 if placed is not None:
                     proved = content_sha256() if callable(content_sha256) else content_sha256
                     if proved is not None and proved != placed:
@@ -4153,9 +4233,9 @@ class OperationAuthorization:
         """
         release = self._release_or_refuse(cid)
         if release is not None:
-            uniform = release.released == release.rows
-            return (lambda _row_id, key: release.released > 0 and (
-                uniform or self._summary_row_released(release, {"item_key": key}))), release.snapshot
+            if release.row_ids is not None:
+                return (lambda row_id, _key: row_id in release.row_ids), release.snapshot
+            return (lambda _row_id, _key: release.released > 0), release.snapshot
         allowed = self.released_subjects(cid)
         row_ids = {subject.row_id for subject in allowed if isinstance(subject.row_id, int)}
         return (lambda row_id, _key: row_id in row_ids), self.visible_snapshot(cid, allowed)
@@ -4196,7 +4276,7 @@ class OperationAuthorization:
         # A release that varies by row charged each of the collection's rows to this Records read once, as its
         # decisions visited them. The payload pass and the typed values add nothing more (design D11).
         records = records_deadline()
-        paid = release.varies and records is not None and records.summary_rows.pop(cid, None) is not None
+        paid = release.row_ids is not None and records is not None and records.summary_rows.pop(cid, None) is not None
         rows = []
         if release.released and self.conn.execute("SELECT derived FROM collections WHERE collection_id=?",
                                                   (cid,)).fetchone()[0]:
@@ -4208,22 +4288,13 @@ class OperationAuthorization:
         if release.released:
             if not paid:
                 charge_queued_record_visits(release.rows)
-            uniform = release.released == release.rows
-            batch_subjects = not uniform and records is not None
-            if batch_subjects and not paid:
-                # The filtered payload pass revisits canonical policy metadata for each row.
-                charge_queued_record_visits(release.rows)
             with closing(self.conn.execute("SELECT * FROM items WHERE collection_id=? ORDER BY row_id", (cid,))) as cursor:
                 names = [column[0] for column in cursor.description]
                 while batch := cursor.fetchmany(512):
                     check()
                     batch = [dict(zip(names, row, strict=True)) for row in batch]
-                    if batch_subjects:
-                        with closing(self.iter_subjects(cid, row_ids=[row["row_id"] for row in batch])) as subjects:
-                            allowed = {subject.row_id for subject in subjects if self.decision(subject).level >= 6}
-                        batch = [row for row in batch if row["row_id"] in allowed]
-                    elif not uniform:
-                        batch = [row for row in batch if self._summary_row_released(release, row)]
+                    if release.row_ids is not None:
+                        batch = [row for row in batch if row["row_id"] in release.row_ids]
                     rows.extend(batch)
         rows.sort(key=_key_order)
         held = {subject.row_id for subject, decision in release.held if decision.level >= 6}
@@ -4233,10 +4304,6 @@ class OperationAuthorization:
             charge_queued_record_visits(sum(row["encoding"] != typed_storage.JSON_V1 for row in rows))
         rows, snapshot = self.field_rows(cid, rows, release.snapshot, check=check if query else lambda: None)
         return rows, snapshot, held
-
-    def _summary_row_released(self, release: SummaryRelease, row: Mapping[str, Any]) -> bool:
-        found = tuple(self.iter_subjects(release.manifest.collection_id, identity=release.row_prefix + row["item_key"]))
-        return bool(found) and self.decision(found[0]).level >= 6
 
 
 def input_order(manifest: collections.CollectionManifest) -> Callable[[Mapping[str, Any]], tuple]:

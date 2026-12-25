@@ -182,6 +182,19 @@ def operation_rows(text: bytes, operation: str) -> tuple[OperationRow, ...]:
     return tuple(rows)
 
 
+def new_places(text: bytes | None) -> dict[str, str]:
+    """The new path of each old path in the relayouts that stand. A malformed record names none."""
+    document = _document(text)
+    return {
+        old: new
+        for relayout in (() if document is None else document["relayouts"].values())
+        if isinstance(relayout, dict) and relayout.get("reverted") is not True and isinstance(relayout.get("rows"), list)
+        for row in relayout["rows"]
+        if isinstance(row, dict)
+        and (old := _clean(row.get("old_path"))) is not None and (new := _clean(row.get("new_path"))) is not None
+    }
+
+
 def parse(text: str | None) -> Relayouts:
     """The claiming rows of a record's text. A malformed record claims nothing.
 

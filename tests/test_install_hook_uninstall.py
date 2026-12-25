@@ -90,7 +90,7 @@ def test_uninstall_removes_our_entries_and_leaves_the_rest_of_the_config(
     data = json.loads(settings.read_text(encoding="utf-8"))
     assert report["success"] is True
     assert report["config_changed"] is True
-    assert report["removed_entries"] == 5
+    assert report["removed_entries"] == 6
     assert _ours(data) == []
     assert FOREIGN in _entries(data)
     assert data["hooks"]["Notification"] == [{"matcher": "*", "hooks": [FOREIGN]}]
@@ -422,7 +422,8 @@ def test_install_after_uninstall_wires_a_clean_config(
     hook_module.install_hook(hook_dir=hook_dir, settings_path=settings, client=client)
 
     data = json.loads(settings.read_text(encoding="utf-8"))
-    expected = len(hook_module._HOOK_SPECS) + len(hook_module._CONTINUATION_EVENTS[client])
+    # The specs, the continuation events and the tool-result hook's one PostToolUse entry.
+    expected = len(hook_module._HOOK_SPECS) + len(hook_module._CONTINUATION_EVENTS[client]) + 1
     assert len(_ours(data)) == expected
 
 
@@ -431,7 +432,7 @@ def test_a_linked_deployment_reports_the_removal_it_performed(tmp_path: Path) ->
 
     yadm deploys `settings.json` as a link to the source it tracks, and the
     regular-file guard used to refuse that name -- so the prune reported an
-    error and zero removals while the sibling lane quietly removed all five.
+    error and zero removals while the sibling lane quietly removed all six.
     A false negative on an uninstall sends the user hunting for entries that
     are already gone.
     """
@@ -450,7 +451,7 @@ def test_a_linked_deployment_reports_the_removal_it_performed(tmp_path: Path) ->
     assert _ours(json.loads(source.read_text(encoding="utf-8"))) == []
     assert report["settings_error"] is None
     assert report["config_changed"] is True
-    assert report["removed_entries"] == 5
+    assert report["removed_entries"] == 6
     assert report["success"] is True
     assert settings.is_symlink()
 

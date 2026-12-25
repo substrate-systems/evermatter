@@ -846,6 +846,20 @@ replica count (`cellctl.replicas`), so the rollback sets cellctl back to that co
 then resumes moving cells toward the release that the fleet targets. A hold that you set before the rollback does not
 survive it.
 
+Do not roll back to a cellctl from before the longer liveness timing while a cell holds an upgrade. That cellctl
+writes the earlier timing into the cell's pod template on its next pass. The pod that is rebuilding the catalogue then
+belongs to an earlier revision, so the old cellctl reads no rebuild progress from it. Past
+`cellctl.upgradeReadyDeadlineMinutes` it restores the cell and pauses the rollout, although the pod never restarted and
+the rebuild could have finished. Step 5 therefore checks for such a cell. Two cases are outside its check:
+
+- A cell in a forward-only hold carries the upgrade hold too. It is stopped and waits for a person, so a rollback does
+  not cut a rebuild short, and the command leaves it out. "End a forward-only hold" ends it.
+- When a platform upgrade fails, Helm's own `--atomic` rollback runs without this check. It can do the same to a cell
+  that the new cellctl moved to its target in those minutes. Read the rollout view after such a failure.
+
+After a rollback to such a cellctl, expect one restart outside its window for each cell that already has the longer
+timing. The old cellctl renders the earlier timing with its next full apply, for example at the hourly backup.
+
 Steps 3 to 10 hold an approval that no command ends for you. Every stop in steps 4 to 9 ends the approval first: run
 `$EVERMATTER_UPGRADE_END_COMMAND platform-upgrade <tag>`, as step 10 says, and then stop.
 
@@ -866,7 +880,31 @@ Steps 3 to 10 hold an approval that no command ends for you. Every stop in steps
    helm status exomem-platform --namespace exomem-platform -o json
    ```
 
-5. Roll back to the plan's `live_revision`, in the session's background mode: the rollback can take 10 minutes.
+5. Check that no cell upgrades, stop cellctl, check again, then roll back.
+   1. List the cells that hold an upgrade. The command must succeed and print nothing, not even an error:
+
+      ```bash
+      set -o pipefail
+      kubectl get statefulsets --all-namespaces -o json | jq -r '.items[] | .metadata
+        | select(.annotations["exomem.io/hold"] == "upgrade" and .annotations["exomem.io/upgrade-phase"] != "forward-only-held")
+        | .namespace'
+      ```
+
+      When it prints a cell, end the approval as step 10 says and wait. Start again at step 3 when it prints none.
+   2. Stop cellctl, so that no upgrade starts between the check and the rollback, and wait until its pod is gone:
+
+      ```bash
+      kubectl -n exomem-cloud scale deployment/cellctl --replicas=0
+      kubectl -n exomem-cloud wait --for=delete pod -l app.kubernetes.io/name=cellctl --timeout=120s
+      ```
+
+      `no matching resources found` also means that the pod is gone. Until cellctl runs again, cells keep serving, but no backup, upgrade, restore, relocation or change to a cell
+      starts or continues, and cellctl sends no alert.
+   3. Run the command of the first check again. When it prints a cell, an upgrade started before cellctl stopped: scale
+      cellctl back to `cellctl.replicas` (1 by default), so that the upgrade can finish, then end the approval and wait
+      as above.
+   4. Roll back to the plan's `live_revision`, in the session's background mode: the rollback can take 10 minutes. It
+      starts cellctl again, because it writes the chart's replica count over the 0.
 
    ```bash
    PLAN="${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/plan-${TAG}.json"
@@ -874,7 +912,8 @@ Steps 3 to 10 hold an approval that no command ends for you. Every stop in steps
    ```
 
 6. Read the live release again with the command of step 4. Expect `status` `deployed` and the description
-   `Rollback to <live_revision>`. After a failure or a timeout, read `helm history` and the pods' events. Repair the
+   `Rollback to <live_revision>`, and one ready replica of cellctl. After a failure or a timeout, read `helm history` and
+   the pods' events, and check that cellctl does not stay at 0 replicas. Repair the
    release by hand, and go on only when Helm runs the previous tag. When the repair fails, end the approval as step 10
    says, then stop.
 7. Only when step 6 read `deployed` with `Rollback to <live_revision>`, write the platform Deployment record, because
@@ -1302,9 +1341,20 @@ Release the cell image with the narrow builder and boot adoption before enabling
 When enabled, cellctl starts a build Job from the target image when a running candidate's upgrade window opens.
 The scheduler places it beside the serving pod with required pod affinity. Each cell gets one extra quota slot; each node admits one build at a time.
 `cellctl.catalogueBuildResources` and `cellctl.catalogueBuildTimeoutSeconds` hold the build's resource profile and timeout; `values.yaml` gives the defaults and the measurements behind them.
-Under memory pressure the kubelet evicts pods above their memory requests before pods within them; among those, it evicts the pod furthest above its request first. An evicted build ends in a cold rebuild at the upgrade.
+**The platform upgrade that brings the 256 MiB request, the 1536 MiB limit and the 3000 s timeout stops at the barrier `catalogue-build-profile`.** The memory limit is unproven above the rehearsed vault size. Do one of these, then pass `--crossed catalogue-build-profile`:
 
-A running build includes image pull after the scheduler binds its pod. A pod waiting for node capacity does not defer an idle attempt.
+- Complete task 3.4 of `warm-cell-catalogue` for this release: every `catalogue-prewarm` rehearsal that it names has passed.
+- Keep `cellctl.cataloguePrewarm: false` in the private values for this upgrade. The cells then rebuild while they are stopped. Complete task 3.4 before you turn the flag on.
+
+The timeout is the hour's window less `cellctl.upgradeWindow.forceMinutes`; change the two together. A build that needs longer gives no benefit: the cell's own upgrade ends it and the cell rebuilds while it is stopped.
+The build's memory request is small, so a node whose cells reserve most of its memory can often still take it. A backup Job that runs at the same time can leave it unplaced. Its limit is higher, and page cache fills most of the difference.
+Keep that limit below the memory that every node has available while its cells serve. Before you raise it or add cells to a node, compare it with `MemAvailable` in the node's `/proc/meminfo` at a busy hour. A build that needs more than its limit is then killed alone: it counts as failed, is not repeated in that window, and leaves nothing for the cell to adopt.
+When a node itself runs out of memory, the kernel kills the process whose resident memory is furthest above its pod's request. K3s sets no memory eviction, so the kubelet does not act first. The victim need not be the build: a cell further above its own request goes first. A killed build ends in a cold rebuild at the upgrade.
+
+A running build includes image pull after the scheduler binds its pod. A build that no node has taken defers its own cell's idle attempt for at most 5 minutes after its creation.
+After that the attempt goes on without it. An attempt also goes on, without a wait, when another cell's build holds the node's one build slot or another cell's stop reserves the node.
+Cellctl logs `cell <cell id> has no finished catalogue build (<outcome>)` once per window for every outcome except `succeeded`. `cloud-catalogue-build-missed` fires while that cell upgrades, once its target's readiness answer shows a catalogue rebuild. An upgrade that needs no new catalogue can log an outcome, but shows no rebuild and raises no alert, apart from a short start-up catch-up that reads as one.
+Two rebuilds raise no such alert: one whose cell never had a build, and one whose build succeeded but whose start-up did not adopt the copy. The alert's row in "Respond to a release or rollout alert" says how to find them.
 Build activity defers the idle stop before the final force minutes, which still default to 10.
 The canary and disabled-window rules remain unchanged; an immediate attempt may have no build opportunity.
 Build activity reduces attempts per window hour; `config.upgrade_concurrency_per_node` limits attempts independently on each node.
@@ -1312,14 +1362,14 @@ Before a serving stop or replacement, cellctl also cancels other cells' unfinish
 Each cancellation uses its own cell's window record. The stop waits until a later census shows no waiting builds on that node.
 Bound builds on other cells continue, including bound, terminating pods. A stopped cell uses its volume node when its serving pod is absent.
 Cells with desired state `running` or `read_only` reserve nodes only during holds or pending starts that stop or replace serving pods.
-Hourly snapshot backups and snapshot-backup holds do not reserve nodes against new builds. A fresh build gets one pass to bind before cancellation.
+Hourly snapshot backups and snapshot-backup holds do not reserve nodes against new builds. A fresh build gets one pass to bind before another cell's stop cancels it.
 
 Cellctl cancels unfinished builds on timeout, pause, target change, window closure or flag disable.
 Pending backups, imports, exports, row changes and digest changes take precedence over a build.
 The cancellation record in `exomem.io/catalogue-build-cancelled` prevents another build for that target in the same window, including after controller restarts.
 Enabling, disabling or retuning the build profile does not change serving pod templates or restart the fleet.
 When an attempt becomes due, cellctl starts its existing hold clock and deletes the build Job with foreground propagation.
-It waits until the Job and all its pods disappear before stopping the serving pod. The attempt records the build outcome in `exomem.io/catalogue-build-outcome`.
+It waits until the Job and all its pods disappear before stopping the serving pod. `exomem.io/catalogue-build-outcome` holds the build's outcome; the alert's row in "Respond to a release or rollout alert" explains each one.
 Cellctl records `exomem.io/catalogue-build-job` before Job creation and clears it only after the Job and its pods disappear.
 A disabled controller reads build inventory only while this current Job record remains; historical outcomes add no upgrade dependency.
 The backup and stall deadlines remain unchanged. An unavailable, cancelled or invalid staged copy keeps the cold-rebuild fallback.
@@ -1491,6 +1541,7 @@ is for a stopped self-hosted server; this runbook has no Cloud procedure for it.
 | `cloud-rollout-held` | A cell's upgrade or restore hold is older than `alerts.rollout_held_warn_seconds` | Find the cell in cellctl's log (`grep cloud-rollout-held`). Check its pod and its backup or restore Job with `kubectl -n exo-cell-<cell id> get pods,jobs` |
 | `cloud-rollout-stalled` | A cell has stayed behind its target for longer than `alerts.rollout_stalled_warn_seconds` | Find the cell in cellctl's log. A busy cell rolls only in the last `cellctl.upgradeWindow.forceMinutes` of its window: raise that value, or set `cellctl.upgradeWindow.enabled: false` for one platform upgrade |
 | `cloud-rollout-canary-waiting` | The canary has stayed behind its target for longer than `alerts.canary_wait_warn_seconds` | Check the canary's pod and readiness. A canary that is stopped or refused holds every tenant |
+| `cloud-catalogue-build-missed` | A cell upgrades and rebuilds its catalogue while it is stopped, because it had no finished catalogue build | Let the upgrade finish: the alert resolves when it ends. Find the cell and the outcome in cellctl's log (`grep 'no finished catalogue build'`), and act before the next release that needs a new catalogue. `failed`: with memory left on the node, the build most likely reached its own memory limit. `timed-out` or `cut-short`: the build needs more time than the window gives, or started late in it. `unplaced`: compare the node's `Allocated resources` in `kubectl describe node` with `cellctl.catalogueBuildResources.requests`. `slot-held`: another cell of the node built or upgraded in the same window hour. `cancelled`: a pause, a due backup, a target change or a closed window ended the build. `unavailable`: read the lines before it for the Kubernetes error. The alert stays silent for a rebuild with no recorded outcome (the canary, a tenant-locked cell, or a build that a due backup or a changed render digest kept from starting) and for a build that `succeeded` when the cell's start-up did not adopt its copy. `cloud-rollout-held` covers both, but only once the hold is older than 60 minutes (`alerts.rollout_held_warn_seconds`), so a shorter rebuild raises nothing |
 
 ### Respond to a protected-executor alert
 

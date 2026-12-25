@@ -25,6 +25,7 @@ from . import (
     access,
     deferred_index,
     document_containers,
+    evidence_title,
     foreground_priority,
     held_fs,
     media_engines,
@@ -465,7 +466,7 @@ def reconcile_media(
         if tier in {access.TIER_EXCLUDED, access.TIER_READONLY}:
             if not explicit:
                 return None
-            raise MediaProcessingError("MEDIA_PATH_ACCESS_DENIED", "media path is not writable")
+            raise _protected_media(tier, rel_binary)
         if _declare_reader(vault, stored.sidecar_path, media_type, rel_binary, commit_guard):
             stored = originals.original_state(vault, binary)
         if explicit and stored.state == "evicted":
@@ -519,10 +520,7 @@ def reconcile_media(
     if tier in {access.TIER_EXCLUDED, access.TIER_READONLY}:
         if not explicit:
             return None
-        raise MediaProcessingError(
-            "MEDIA_PATH_ACCESS_DENIED",
-            f"media path is {tier} under _access.yaml: {rel_binary}",
-        )
+        raise _protected_media(tier, rel_binary)
 
     sidecar = stored.sidecar_path if stored is not None else originals.sidecar_path(binary)
     _confine_sidecar(vault, sidecar)
@@ -668,10 +666,7 @@ def reconcile_media(
         if commit_tier in {access.TIER_EXCLUDED, access.TIER_READONLY}:
             if not explicit:
                 return True, None
-            raise MediaProcessingError(
-                "MEDIA_PATH_ACCESS_DENIED",
-                f"media path is {commit_tier} under _access.yaml: {rel_binary}",
-            )
+            raise _protected_media(commit_tier, rel_binary)
         _confine_sidecar(vault, sidecar)
         _verify_binary_identity(vault, binary, resolved_binary, provenance)
         current = _read_sidecar_text(vault, sidecar)
@@ -1319,14 +1314,18 @@ def _is_nonnegative_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def _protected_media(tier: str, rel_binary: str) -> MediaProcessingError:
+    """The refusal of a media file that `_access.yaml` protects. An excluded one is answered as an absent one."""
+    if tier == access.TIER_EXCLUDED:
+        return MediaProcessingError("MEDIA_NOT_FOUND", "media artifact does not exist")
+    return MediaProcessingError("MEDIA_PATH_ACCESS_DENIED", f"media path is {tier} under _access.yaml: {rel_binary}")
+
+
 def _require_media_access(vault: Path, binary: Path) -> str:
     rel_binary = binary.relative_to(vault).as_posix()
     tier = access.access_tier(vault, rel_binary)
     if tier in {access.TIER_EXCLUDED, access.TIER_READONLY}:
-        raise MediaProcessingError(
-            "MEDIA_PATH_ACCESS_DENIED",
-            f"media path is {tier} under _access.yaml: {rel_binary}",
-        )
+        raise _protected_media(tier, rel_binary)
     return rel_binary
 
 
@@ -1995,7 +1994,7 @@ def _render_pending_sidecar(
     provenance: _BinaryProvenance,
     original: str | None,
 ) -> str:
-    from . import media_readings, transcript_links
+    from . import media_readings, transcript_links, vocabulary_resolution
 
     preserve = _preserve_module()
     existing_id: str | None = None
@@ -2003,10 +2002,19 @@ def _render_pending_sidecar(
     adoption_receipt: Mapping[str, object] | None = None
     container_binding = None
     sensitivity: list[str] = []
+    capture_title: str | None = None
+    topics: tuple[str, ...] = ()
     if original is not None:
         frontmatter, body, raw_frontmatter = parse_frontmatter(original)
         existing_id = memory_refs.read_identity(frontmatter).id
         container_binding = frontmatter.get("container_member")
+        stored_title = frontmatter.get("title")
+        # A title that capture set (the agent's, or its caption's first sentence) survives a re-render; a
+        # title that this renderer made stays regenerated, so it follows the file name.
+        if (frontmatter.get(evidence_title.MARKER_FIELD) == evidence_title.MARKER_VALUE
+                and isinstance(stored_title, str) and stored_title.strip()):
+            capture_title = stored_title
+        topics = vocabulary_resolution.declared_topics(frontmatter.get("topics"))
         # The capture's classes survive a re-render: only the classify operation changes them.
         sensitivity = list(sensitivity_classes.classes_of(frontmatter))
         candidate_receipt = frontmatter.get("artifact_adoption")
@@ -2031,7 +2039,7 @@ def _render_pending_sidecar(
         # The readings block moves as it stands (`media_readings.carried`); as notes, its history would be searched.
         page_text = body if raw_frontmatter is not None else original
         kept = media_readings.without_block(page_text, frontmatter)
-        preserved_notes = _preservable_notes(page_text if kept is None else kept)
+        preserved_notes = _preservable_notes(page_text if kept is None else kept, title=capture_title)
 
     tree, scope, category = preserve.artifact_location(provenance.relative_path)
     rendered = preserve._render_sidecar(
@@ -2048,6 +2056,8 @@ def _render_pending_sidecar(
         governance_artifact_sha256=provenance.sha256 if container_binding else None,
         governance_artifact_size=provenance.size if container_binding else None,
         sensitivity=sensitivity,
+        title=capture_title,
+        topics=topics,
     )
     if isinstance(container_binding, Mapping):
         rendered = document_containers.annotate(rendered, "container_member", container_binding)
@@ -2072,7 +2082,7 @@ def _render_pending_sidecar(
     return rendered
 
 
-def _preservable_notes(body: str) -> str | None:
+def _preservable_notes(body: str, *, title: str | None = None) -> str | None:
     """The content worth carrying into a re-rendered sidecar, or None.
 
     A prior ``## Preserved notes`` section is UNWRAPPED rather than re-nested,
@@ -2084,7 +2094,8 @@ def _preservable_notes(body: str) -> str | None:
     A real transcript is still preserved — on a genuine provenance conflict the
     binary may not re-extract to the same thing, so the recorded text is the only
     record. Only regenerated scaffolding is dropped: the title/locator lines and
-    an empty ``## Extracted text`` anchor.
+    an empty ``## Extracted text`` anchor. A `title` that capture set is the heading
+    the re-render emits again, so its line is dropped as well.
     """
     preserve = _preserve_module()
     # The OCR words a sidecar withheld from search must not come back as searchable notes.
@@ -2100,7 +2111,14 @@ def _preservable_notes(body: str) -> str | None:
         prose = _strip_empty_extracted_sections(segment)
         if owned_boundary not in body:
             prose = prose.replace(preserve.SIDECAR_PRESERVED_NOTES_SENTINEL, "")
-        prose = _SIDECAR_BOILERPLATE_RE.sub("", prose).strip()
+        prose = _SIDECAR_BOILERPLATE_RE.sub("", prose)
+        if title is not None:
+            heading = f"# {title}"
+            lines = prose.split("\n")
+            at = next((i for i, line in enumerate(lines) if line.rstrip() == heading), None)
+            if at is not None:
+                prose = "\n".join(lines[:at] + lines[at + 1:])
+        prose = prose.strip()
         if prose and prose not in kept:
             kept.append(prose)
     return "\n\n".join(kept) + "\n" if kept else None

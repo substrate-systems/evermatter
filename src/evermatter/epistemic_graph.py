@@ -63,6 +63,7 @@ from . import (
     semantic_language_registry,
     semantic_units,
     sidecar_store,
+    source_corrections,
     traversal_profiles,
     unit_rows,
     view_lag,
@@ -119,8 +120,8 @@ def _sqlite_connect_owned(
 ) -> sqlite3.Connection:
     return sqlite3.connect(database, *args, **kwargs)
 
-# File graphs must rebuild before a category search can rely on the secondary rows.
-SCHEMA_VERSION = 19
+# File graphs must rebuild before a frontmatter link's edge ends at the page that it names.
+SCHEMA_VERSION = 20
 _ENTITY_MENTION_NAMES = "entity_mention_names"
 #: What an Entity's inbound read says while name walks for its names still run.
 NAME_MENTIONS_PENDING_OUTCOME = (
@@ -2613,21 +2614,47 @@ def is_name_mention_dependency(key: str, raw_target: str) -> bool:
     return key == name_mention_dependency_key(raw_target)
 
 
+def outside_frontmatter_sql(conn: sqlite3.Connection, row: str) -> str:
+    """The condition that keeps the `graph_dependencies` row `row` for a target that the page's text
+    names, and drops one that only its frontmatter names. A relation line names its target too, and
+    its edge has another origin."""
+    named = (
+        f"EXISTS(SELECT 1 FROM {trusted_source(conn, 'graph_edges')} e "
+        f"WHERE e.source_path = {row}.source_path AND e.raw_target = {row}.raw_target "
+        "AND e.origin {} 'frontmatter')"
+    )
+    return f"({row}.body_link = 1 OR NOT {named.format('=')} OR {named.format('!=')})"
+
+
 def dependency_key_matches(key: str, raw_target: str) -> bool:
     """Whether an authored target or derived name can produce this dependency key."""
     return is_name_mention_dependency(key, raw_target) or key in _dependency_lookup_keys(raw_target)
 
 
 def _dependency_records(
-    body: str, candidates: semantic_units.SemanticUnitCandidates
+    body: str, candidates: semantic_units.SemanticUnitCandidates, frontmatter: Mapping[str, Any],
 ) -> list[tuple[str, str, bool]]:
-    """Deduplicated authored body targets and their conservative lookup keys."""
-    notes = markdown_relations.interpret_markdown_relations(
-        candidates.note_relations,
-        relation_types=frozenset(item.kind for item in candidates.note_relations.candidates),
-        retain_unknown=True,
-    )
-    canonical_lines = {relation.line for relation in notes.relations if relation.canonical}
+    """Deduplicated authored link targets and their conservative lookup keys."""
+    records: list[tuple[str, str, bool]] = []
+    for raw_target, body_link in _authored_targets(body, candidates, frontmatter).items():
+        keys = _dependency_lookup_keys(raw_target)
+        if not keys:
+            page, fragment = _split_target_fragment(raw_target)
+            if not page and fragment:
+                keys.add("")  # A local fragment has no external name to look up.
+        for lookup_key in sorted(keys):
+            records.append((lookup_key, raw_target, body_link))
+    return records
+
+
+def _authored_targets(
+    body: str,
+    candidates: semantic_units.SemanticUnitCandidates,
+    frontmatter: Mapping[str, Any],
+) -> dict[str, bool]:
+    """Each link target as written, and whether a body link outside the relation section has it."""
+    notes = _note_relations(candidates)
+    canonical_lines = {relation.line for relation in notes if relation.canonical}
     targets: dict[str, bool] = {}
     line, previous = 1, 0
     for match in vault_module.find_body_wikilinks(body):
@@ -2638,20 +2665,63 @@ def _dependency_records(
     for raw in (
         *(relation.target for item in candidates.rich for relation in item.heading.relations),
         *(relation.target for relation in candidates.note_relations.candidates),
+        *(
+            link.target
+            for field in relation_registry.core_registry().frontmatter_fields()
+            for link in _frontmatter_field_links(frontmatter.get(field)) if link.wikilink
+        ),
     ):
         targets.setdefault(raw, False)
-    records: list[tuple[str, str, bool]] = []
-    for raw_target, body_link in targets.items():
-        if not raw_target or raw_target.endswith("/"):
-            continue
-        keys = _dependency_lookup_keys(raw_target)
-        if not keys:
-            page, fragment = _split_target_fragment(raw_target)
-            if not page and fragment:
-                keys.add("")  # A local fragment has no external name to look up.
-        for lookup_key in sorted(keys):
-            records.append((lookup_key, raw_target, body_link))
-    return records
+    return {raw: body_link for raw, body_link in targets.items() if raw and not raw.endswith("/")}
+
+
+def _note_relations(
+    candidates: semantic_units.SemanticUnitCandidates,
+) -> list[markdown_relations.MarkdownRelation]:
+    """The page's own relation bullets.
+
+    The note grammar admits every grammar-valid row with a target; membership of a legacy row
+    without a colon is the selected interpretation's choice.
+    """
+    return markdown_relations.interpret_markdown_relations(
+        candidates.note_relations,
+        relation_types=frozenset(item.kind for item in candidates.note_relations.candidates),
+        retain_unknown=True,
+    ).relations
+
+
+def _unit_relation_label(relation: semantic_blocks.SemanticRelation) -> str:
+    """The label that a unit's relation is stored under, normalized so a reader can look it up."""
+    return relation_registry.normalize_relation(relation.raw.split(":", 1)[0])
+
+
+class AuthoredReferences(NamedTuple):
+    """What a page's body names, as written: each relation as `(label, target)`, and every link."""
+
+    relations: tuple[tuple[str, str], ...]
+    links: tuple[str, ...]
+
+
+def authored_references(rel: str, source: str) -> AuthoredReferences:
+    """The references that `page_graph_rows` stores for the body of the page `source` at `rel`.
+
+    It reads the text alone, through the parse and the rules of that derivation, and resolves no
+    target. A reader of a page whose graph rows are still to come sees here what they will name. It
+    raises where the parse does.
+    """
+    from . import semantic_contract
+
+    _, body, _ = vault_module.parse_frontmatter(vault_module.markdown_lf(source))
+    body, _ = semantic_contract.authored_body(body, rel)
+    candidates = semantic_units.scan_semantic_units(body, path=rel)
+    relations = [
+        (_unit_relation_label(relation), relation.target)
+        for unit in semantic_units.candidate_units(candidates) for relation in unit.relations
+    ]
+    relations.extend((relation.kind, relation.target) for relation in _note_relations(candidates))
+    return AuthoredReferences(
+        tuple(dict.fromkeys(relations)), tuple(_authored_targets(body, candidates, {})),
+    )
 
 
 def fragment_dependency_targets(
@@ -2727,14 +2797,17 @@ def create_row_schema(conn: sqlite3.Connection, *, publication: bool) -> None:
 def _dependency_changed_keys(
     rels: set[str], *resolvers: vault_module.WikilinkResolver
 ) -> set[str]:
-    """Every path, stem, KB-relative, and title key a topology change can move."""
+    """Every path, trailing-path, stem, KB-relative, and title key a topology change can move."""
     keys: set[str] = set()
     for rel in rels:
         no_ext = rel.removesuffix(".md").strip("/")
         if not no_ext:
             continue
         keys.update(_dependency_lookup_keys(no_ext))
-        keys.add(no_ext.rsplit("/", 1)[-1].casefold())
+        # The resolver's last step reads a link as the end of a path, down to the bare stem.
+        folders = no_ext.casefold().split("/")
+        keys.update("/".join(folders[at:]) for at in range(1, len(folders)))
+        keys.add(folders[-1])
         for resolver in resolvers:
             title = resolver.title_key_for_path(rel)
             if title:
@@ -3149,7 +3222,7 @@ def page_graph_rows(
         landing=landing,
     )
     dependencies = (
-        tuple(_dependency_records(state.body, state.candidates))
+        tuple(_dependency_records(state.body, state.candidates, page.frontmatter))
         if prepared_dependencies is None else prepared_dependencies
     )
     if entity_names is not None:
@@ -3213,10 +3286,14 @@ def _name_mention_rows(
         edge.dst_page_key or edge.dst_key for edge in authored_edges
         if edge.origin in relation_registry.AUTHORED_ORIGINS
     )
-    frontmatter_targets = {
-        (edge.dst_key if edge.src_key == own_key else edge.src_key).removeprefix("file:")
-        for edge in authored_edges if edge.origin == "frontmatter"
-    }
+    frontmatter_targets: set[str] = set()
+    for edge in authored_edges:
+        if edge.origin == "frontmatter":
+            other = edge.dst_key if edge.src_key == own_key else edge.src_key
+            linked.add(other)
+            frontmatter_targets.add(
+                (edge.metadata or {}).get("raw_target") or other.removeprefix("file:")
+            )
     # A link links every page that it names for some reader, so a withheld page that shares the
     # Entity's name changes no row (stored rows never depend on what a reader may see).
     for target in frontmatter_targets.union(regions.wikilinks):
@@ -3872,8 +3949,10 @@ class EpistemicGraphIndex:
 
         return store_mode.store_mode_for_reads(self.vault_root) or self.path.exists()
 
-    def available(self) -> bool:
-        conn = self._open_read_snapshot()
+    def available(self, *, reader: Callable[[str], bool] | None = None) -> bool:
+        """Whether the graph can answer; `reader` is a restricted caller's view
+        (`_open_read_snapshot`)."""
+        conn = self._open_read_snapshot(reader=reader)
         if conn is None:
             return False
         conn.close()
@@ -7669,13 +7748,7 @@ class EpistemicGraphIndex:
             with conn:
                 # A full rebuild starts a new proof; it must not retain invalid old rows.
                 graph_publication.withdraw(conn)
-                conn.execute("DELETE FROM graph_edges")
-                conn.execute("DELETE FROM graph_unit_links")
-                conn.execute(f"DELETE FROM {UNIT_CATEGORIES}")
-                conn.execute("DELETE FROM graph_nodes")
-                conn.execute("DELETE FROM graph_parent_refs")
-                conn.execute("DELETE FROM graph_dependencies")
-                conn.execute("DELETE FROM graph_dependency_coverage")
+                _delete_derived_rows(conn)
                 conn.execute("DELETE FROM graph_meta WHERE key = 'schema_version'")
                 conn.execute(
                     "DELETE FROM graph_meta WHERE key = ?",
@@ -10863,7 +10936,9 @@ class EpistemicGraphIndex:
         size = limit + 1
         mentions: list[dict[str, Any]] = []
         try:
-            view = GraphView(self.vault_root, conn, keep=reader, governed=governed)
+            view = GraphView(
+                self.vault_root, conn, keep=reader, governed=governed,
+            )
             edge_cut = "" if view.released is None else f" AND {view.released.edge('e')}"
             edges = trusted_source(conn, "graph_edges")
             pinned = store_read.request_memo(self.vault_root) is not None
@@ -10898,7 +10973,10 @@ class EpistemicGraphIndex:
                 ) -> dict[str, list[tuple[Any, ...]]]:
                     if pinned:
                         view.admit(source for source, _line in pages[target])
-                    return {target: [row for row in pages[target] if view.allowed(row[0])]}
+                    return {target: [
+                        row for row in pages[target]
+                        if view.allowed(row[0]) and not view.replaced.covers(row[0])
+                    ]}
 
                 found, open_keys = _seek_admitted(fetch, admitted, [target], want=size, size=size)
                 mentions = [
@@ -11187,6 +11265,7 @@ class EpistemicGraphIndex:
         truncated: set[str] | None = None,
         admits: Callable[[str], bool] | None = None,
         governed: bool = False,
+        reader: Callable[[str], bool] | None = None,
     ) -> list[GraphNeighbor]:
         """Typed edges touching `seeds` in both directions, batched over SQL.
 
@@ -11237,6 +11316,11 @@ class EpistemicGraphIndex:
         pages wrote, so they keep the default; a reader that serves each edge
         with its origin asks for as many as it can serve.
 
+        `reader` is a restricted caller's release decision (`egress.visible_page_filter`), None
+        for the owner. It decides only whether the graph may be read (`_open_read_snapshot`): a
+        lag of pages it withholds is none. It filters no row: `keep` re-resolves the links, and the
+        caller drops a neighbour outside its view, as it does for a current graph.
+
         `governed` is for a restricted store caller (`graph_released.governed_reads`): every
         statement
         then takes only the rows that caller is released, so a withheld page's rows spend none of
@@ -11251,12 +11335,15 @@ class EpistemicGraphIndex:
 
         if not seeds:
             return []
+        replaced = source_corrections.silence(self.vault_root)
         allowed_paths: dict[str, bool] = {}
 
         def _path_allowed(rel_path: str) -> bool:
             allowed = allowed_paths.get(rel_path)
             if allowed is None:
-                allowed = _recall_path_allowed(self.vault_root, rel_path)
+                allowed = not replaced.covers(rel_path) and _recall_path_allowed(
+                    self.vault_root, rel_path
+                )
                 allowed_paths[rel_path] = allowed
             return allowed
 
@@ -11268,7 +11355,7 @@ class EpistemicGraphIndex:
             if rel not in seed_order:
                 seed_order[rel] = i
         seed_paths = list(seed_order)
-        conn = self._open_read_snapshot()
+        conn = self._open_read_snapshot(reader=reader)
         if conn is None:
             if refuse_unavailable:
                 raise GraphSnapshotUnavailable("the graph read snapshot is unavailable")
@@ -11300,7 +11387,7 @@ class EpistemicGraphIndex:
             # not placeholders.
             view = GraphView(
                 self.vault_root, conn, keep=keep, admitted=allowed_paths,
-                resolver=resolver, reads_placeholders=False,
+                resolver=resolver, reads_placeholders=False, replaced=replaced,
             )
             served_ends: dict[str, bool] = {}
 
@@ -11541,6 +11628,7 @@ class EpistemicGraphIndex:
         anchor_rel = _page_rel(anchor) if anchor else None
         # GraphView shares this operation's combined path and caller verdicts,
         # so repeated edge endpoints do not repeat admission work.
+        replaced = source_corrections.silence(self.vault_root)
         allowed_paths: dict[str, bool] = {}
 
         def _path_allowed(rel_path: str) -> bool:
@@ -11549,7 +11637,9 @@ class EpistemicGraphIndex:
                 from .published_admission import admission_of
                 from .vault_store import read as store_read
 
-                allowed = _recall_path_allowed(self.vault_root, rel_path)
+                allowed = not replaced.covers(rel_path) and _recall_path_allowed(
+                    self.vault_root, rel_path
+                )
                 if allowed and keep is not None:
                     offered = admission_of(keep)
                     allowed = (
@@ -11616,7 +11706,7 @@ class EpistemicGraphIndex:
                 self.vault_root, conn, keep=keep, admitted=allowed_paths, resolver=link_resolver,
                 # A link whose candidates are all withheld still reaches a
                 # withheld page, and `_add` drops that edge.
-                reads_placeholders=False, governed=governed,
+                reads_placeholders=False, governed=governed, replaced=replaced,
             )
             meaning = _relation_meaning(view, anchor=anchor_rel, registry_scope=registry_scope)
             if meaning is None:
@@ -11984,14 +12074,15 @@ class EpistemicGraphIndex:
         requested_keys = [str(k) for k in keys if k]
         if not requested_keys or (pages is not None and not pages):
             return UnitEdgeResult(status="available")
+        replaced = source_corrections.silence(self.vault_root)
         allowed_paths: dict[str, bool] = {}
 
         def _path_allowed(rel_path: str) -> bool:
             allowed = allowed_paths.get(rel_path)
             if allowed is None:
-                allowed = _recall_path_allowed(self.vault_root, rel_path) and (
-                    keep is None or keep(rel_path)
-                )
+                allowed = not replaced.covers(rel_path) and _recall_path_allowed(
+                    self.vault_root, rel_path
+                ) and (keep is None or keep(rel_path))
                 allowed_paths[rel_path] = allowed
             return allowed
 
@@ -12055,6 +12146,7 @@ class EpistemicGraphIndex:
                     reads_placeholders=False,
                     check=check,
                     governed=governed,
+                    replaced=replaced,
                 )
                 meaning = _relation_meaning(view, anchor=None, registry_scope=None)
                 if meaning is None:
@@ -12240,6 +12332,8 @@ class EpistemicGraphIndex:
             # each stored row.
             nodes = trusted_source(conn, "graph_node_rows")
             edges = trusted_source(conn, "graph_edges")
+            leads_on = speaking_rows(conn, view.replaced, "e.dst_key")
+            both_lead_on = speaking_rows(conn, view.replaced, "e1.dst_key", "e2.source_path")
             rows = conn.execute(
                 "SELECT n.path, n.title, n.source_hash, n.activation_signal_version, "
                 "n.exomem_id, CASE WHEN n.exomem_id IS NULL THEN 0 ELSE "
@@ -12251,7 +12345,7 @@ class EpistemicGraphIndex:
             menu_rows = {str(row[0]): row for row in rows}
             rows = [
                 row for row in rows
-                if activation.structurally_eligible(
+                if not view.replaced.covers(str(row[0])) and activation.structurally_eligible(
                     self.vault_root,
                     SimpleNamespace(
                         path=self.vault_root / str(row[0]), rel_path=str(row[0]),
@@ -12347,7 +12441,7 @@ class EpistemicGraphIndex:
                 "AS authored_match, "
                 f"{target_identity} FROM {edges} e "
                 f"JOIN {nodes} d ON d.node_key = e.dst_key AND d.kind = 'file' "
-                f"WHERE e.origin = 'wikilink' AND e.source_path IN ({placeholders})), "
+                f"WHERE e.origin = 'wikilink' AND e.source_path IN ({placeholders}){leads_on}), "
                 "ranked AS (SELECT *, ROW_NUMBER() OVER ("
                 "PARTITION BY source_path "
                 "ORDER BY producer_order, target_path, raw_relation) "
@@ -12476,7 +12570,7 @@ class EpistemicGraphIndex:
                 f"FROM {edges} e LEFT JOIN {nodes} d "
                 "ON d.node_key = e.dst_key AND d.kind = 'file' "
                 f"WHERE e.source_path IN ({placeholders}) AND e.origin = 'frontmatter' "
-                "AND e.source_anchor = ? AND e.relation_type = ? "
+                f"AND e.source_anchor = ? AND e.relation_type = ?{leads_on} "
                 "AND NOT EXISTS (SELECT 1 FROM authored p "
                 "WHERE p.source_path = e.source_path "
                 "AND p.dst_page_key = e.dst_key AND p.origin = 'markdown_relation' "
@@ -12515,7 +12609,7 @@ class EpistemicGraphIndex:
                 "AND e1.relation_type = ? "
                 "AND e2.origin = 'frontmatter' AND e2.source_anchor = ? "
                 "AND e2.relation_type = ? "
-                "AND e2.source_path <> e1.source_path "
+                f"AND e2.source_path <> e1.source_path{both_lead_on} "
                 "AND NOT EXISTS (SELECT 1 FROM authored p "
                 "WHERE p.source_path = e1.source_path "
                 "AND p.dst_page_key = ('file:' || e2.source_path) "
@@ -12539,9 +12633,12 @@ class EpistemicGraphIndex:
             from . import relation_sensor
 
             sensed_by_key = relation_sensor.sensed_rows_for(self.vault_root, selected, graph=conn)
-            retype_by_source = relation_sensor.retype_candidates_many(
-                conn, selected_registries, sensed_by_key
-            )
+            retype_by_source = {
+                source: _speaking_candidates(found, view.replaced)
+                for source, found in relation_sensor.retype_candidates_many(
+                    conn, selected_registries, sensed_by_key
+                ).items()
+            }
         except (sqlite3.Error, ValueError, KeyError, TypeError, OSError):
             return {
                 "status": "warming",
@@ -13601,13 +13698,22 @@ def stored_family_edges(
             selected = resolutions[tokens[str(row["source_path"]), str(raw)]]
             if selected.status != "resolved":
                 continue
-            _target, fragment = _split_target_fragment(str(raw))
-            dst, dst_page, target_kind, metadata = _land_relation_target(
-                vault_root, selected.canonical, fragment, landing=view._snapshot_landing,
-                target_exists=existing.__contains__,
-            )
-            row = {**row, "dst_key": dst, "dst_page_key": dst_page,
-                   "metadata": {**row["metadata"], **metadata, "target_kind": target_kind}}
+            if row["origin"] == "frontmatter":
+                # A field's binding can point from the page it names to the page that writes it.
+                named_key = _file_key(selected.canonical)
+                row = (
+                    {**row, "src_key": named_key}
+                    if row["dst_key"] == _file_key(str(row["source_path"]))
+                    else {**row, "dst_key": named_key, "dst_page_key": named_key}
+                )
+            else:
+                _target, fragment = _split_target_fragment(str(raw))
+                dst, dst_page, target_kind, metadata = _land_relation_target(
+                    vault_root, selected.canonical, fragment, landing=view._snapshot_landing,
+                    target_exists=existing.__contains__,
+                )
+                row = {**row, "dst_key": dst, "dst_page_key": dst_page,
+                       "metadata": {**row["metadata"], **metadata, "target_kind": target_kind}}
         yield from _stored_family_edge(view, row, pages, lookups.by_family, behaviours)
     for author, raw in body_targets:
         view._check()
@@ -13918,6 +14024,7 @@ def graph_context(
     include_lag: bool = True,
     refuse_deadline: bool = False,
     governed: bool = False,
+    reader: Callable[[str], bool] | None = None,
 ) -> dict[str, Any]:
     """Return a bounded, read-only graph neighborhood for a path or query.
 
@@ -13935,10 +14042,22 @@ def graph_context(
     `governed` reads owned rows through the caller's bound store views, so a page the caller is not
     released
     spends no limit or count (`graph_released.governed_reads` binds them and says when to).
+    `reader` is a restricted caller's release decision (`egress.visible_page_filter`), `None` for
+    the owner: a graph that trails only by pages it withholds is current for that caller
+    (`EpistemicGraphIndex._open_read_snapshot`). It filters no row; `keep` does.
+
+    A replaced Source is left out in the same way for every caller, and leaves the owner the owner.
     """
+    replaced = source_corrections.silence(vault_root)
+
+    from .governance import egress
 
     def _allowed(rel_path: str) -> bool:
-        return _recall_path_allowed(vault_root, rel_path) and (keep is None or keep(rel_path))
+        return (
+            not replaced.covers(rel_path)
+            and _recall_path_allowed(vault_root, rel_path)
+            and (keep is None or keep(rel_path))
+        )
 
     budget = request_budget.current() if refuse_deadline else None
 
@@ -13948,7 +14067,7 @@ def graph_context(
 
     check_deadline()
     idx = EpistemicGraphIndex(vault_root)
-    conn = idx._open_read_snapshot()
+    conn = idx._open_read_snapshot(reader=reader)
     if conn is None:
         check_deadline()
         unavailable: dict[str, Any] = {
@@ -13991,6 +14110,15 @@ def graph_context(
             vault_root, conn, keep=keep, seed_keep=seed_keep, parent_records=parent_records,
             check=check_deadline if budget is not None else None,
             governed=governed,
+            replaced=replaced,
+        )
+        # A restricted caller's edges end on pages that it may see. A link to a withheld page and
+        # one to an absent page are both left out before any cap or count.
+        held_ends = (
+            (lambda edge: _edge_recall_allowed(
+                conn, vault_root, edge, keep=keep, placeholders=False, replaced=replaced
+            ))
+            if keep is not None and egress.caller_restricted(vault_root) else None
         )
         query_instance, query_definitions = _query_meaning(
             view, registry_scope=registry_scope, path=path, unit_ref=unit_ref
@@ -14242,6 +14370,7 @@ def graph_context(
             rows, inspection_overflow = view.neighbor_edges(
                 frontier,
                 limit=max(0, edge_inspection_budget - inspected_edges),
+                accept=held_ends,
             )
             if parent_records is not None and rows:
                 # These two fields are the graph edge protocol's fixed endpoint keys.
@@ -14269,7 +14398,9 @@ def graph_context(
             for edge in rows:
                 if not _current_record(
                     edge, parent_path=str(edge.get("source_path") or "")
-                ) or not _edge_recall_allowed(conn, vault_root, edge, keep=keep):
+                ) or held_ends is None and not _edge_recall_allowed(
+                    conn, vault_root, edge, keep=keep, replaced=replaced
+                ):
                     continue
                 status = edge.get("registry_status")
                 if status == "unregistered":
@@ -14533,6 +14664,41 @@ def _without_settled_generics(
     ]
 
 
+def speaking_rows(
+    conn: sqlite3.Connection, replaced: source_corrections.Silence, *columns: str
+) -> str:
+    """SQL that keeps a row only where no column of `columns` names a replaced Source.
+
+    A column holds a page path or a page's node key. The rows leave before a rank, a total or a
+    `LIMIT` counts them. Without a receipt the text is empty and the query is the one it was.
+    """
+    if not replaced:
+        return ""
+    conn.create_function(
+        "exomem_is_replaced", 1,
+        lambda page: replaced.covers(str(page or "").removeprefix("file:")),
+    )
+    return "".join(f" AND NOT exomem_is_replaced({column})" for column in columns)
+
+
+def _speaking_candidates(
+    candidates: list[dict[str, Any]], replaced: source_corrections.Silence
+) -> list[dict[str, Any]]:
+    """`candidates` without the ones that join a replaced Source, or join two pages through it."""
+    if not replaced:
+        return candidates
+    return [
+        item for item in candidates
+        if not any(
+            page and replaced.covers(_page_rel(str(page)))
+            for page in (
+                item.get("from"), item.get("to"),
+                (item.get("evidence") or {}).get("shared_source"),
+            )
+        )
+    ]
+
+
 def suggest_relations(
     vault_root: Path,
     *,
@@ -14549,13 +14715,14 @@ def suggest_relations(
     warnings: list[str] = []
     page = None
     fit = relation_queue.RelationFit(vault_root)
+    replaced = source_corrections.silence(vault_root)
     # A draft has no page instance yet; its wikilink candidates read as core meanings.
     registry = relation_registry.core_registry()
     if path:
         rel = _page_rel(path)
         page = (
             find_module._CACHE.get(Path(vault_root) / rel, Path(vault_root))
-            if _recall_path_allowed(Path(vault_root), rel)
+            if not replaced.covers(rel) and _recall_path_allowed(Path(vault_root), rel)
             else None
         )
         if page is not None:
@@ -14580,13 +14747,14 @@ def suggest_relations(
             # suggestion-order test.
             candidates.extend(_structural_candidates(vault_root, rel))
             candidates.extend(_wikilink_candidates(vault_root, page.body, rel))
-            candidates.extend(_frontmatter_source_candidates(page))
+            candidates.extend(_frontmatter_source_candidates(vault_root, page))
             candidates.extend(_shared_source_candidates(vault_root, rel))
             candidates.extend(_embedding_proximity_candidates(vault_root, page))
     elif draft_body:
         candidates.extend(
             _draft_wikilink_candidates(vault_root, draft_body, draft_title=draft_title)
         )
+    candidates = _speaking_candidates(candidates, replaced)
     if path and candidates:
         candidates = _without_settled_generics(vault_root, _page_rel(path), registry, candidates)
     if include_model_suggestions:
@@ -14664,6 +14832,30 @@ def _bump_generation(conn: sqlite3.Connection) -> None:
         "INSERT INTO graph_meta(key, value) VALUES ('generation', '1') "
         "ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1"
     )
+
+
+def _delete_derived_rows(conn: sqlite3.Connection) -> None:
+    """Remove every row that the graph derives from pages; `graph_meta` keeps its own history."""
+    conn.execute("DELETE FROM graph_edges")
+    conn.execute("DELETE FROM graph_unit_links")
+    conn.execute(f"DELETE FROM {UNIT_CATEGORIES}")
+    conn.execute("DELETE FROM graph_nodes")
+    conn.execute("DELETE FROM graph_parent_refs")
+    conn.execute("DELETE FROM graph_dependencies")
+    conn.execute("DELETE FROM graph_dependency_coverage")
+
+
+def clear_derived_rows(conn: sqlite3.Connection) -> None:
+    """Empty the graph in the caller's transaction, for an owner that derives every page again.
+
+    That owner admits no reader before then. A unit link projection that was current stays current:
+    it is as empty as the graph that it projects.
+    """
+    current = unit_links_generation_current(conn)
+    _delete_derived_rows(conn)
+    _bump_generation(conn)
+    if current:
+        stamp_unit_links_generation(conn)
 
 
 def unit_links_generation_current(conn: sqlite3.Connection) -> bool:
@@ -16276,10 +16468,7 @@ def _structural_edges_for_page(
                     "semantic_relation",
                     source_path=rel,
                     source_anchor=anchor,
-                    # Normalized so a reader can look candidates up by label.
-                    raw_relation=relation_registry.normalize_relation(
-                        relation.raw.split(":", 1)[0]
-                    ),
+                    raw_relation=_unit_relation_label(relation),
                     dst_page_key=dst_page_key,
                     target_kind=target_kind,
                     metadata={
@@ -16292,17 +16481,10 @@ def _structural_edges_for_page(
                     },
                 )
             )
-    # The note grammar admits every grammar-valid row with a target; membership
-    # of a legacy row without a colon is the selected interpretation's choice.
-    notes = markdown_relations.interpret_markdown_relations(
-        state.candidates.note_relations,
-        relation_types=frozenset(item.kind for item in state.candidates.note_relations.candidates),
-        retain_unknown=True,
-    )
     colon = {item.line: item.has_colon for item in state.candidates.note_relations.candidates}
     core_labels = core.keys | frozenset(core.aliases)
     canonical_lines: set[int] = set()
-    for relation in notes.relations:
+    for relation in _note_relations(state.candidates):
         destination = _relation_target(
             vault_root, relation.target, resolver, visible,
             source_path=rel, check=check, landing=landing, target_exists=target_exists,
@@ -16466,10 +16648,12 @@ def _page_level_edges(
     file_key = _file_key(rel)
     edges: list[GraphEdge] = []
     for field, binding in relation_registry.core_registry().frontmatter_fields().items():
-        for occurrence, target in enumerate(_frontmatter_links(page.frontmatter.get(field))):
+        for occurrence, link in enumerate(_frontmatter_field_links(page.frontmatter.get(field))):
             if check is not None:
                 check()
-            other_key = _file_key(_with_md(target))
+            other_key = _file_key(
+                frontmatter_link_path(link, vault_root, resolver=resolver, visible=visible)
+            )
             reverse = binding.direction == "reverse"
             edges.append(
                 page_edge(
@@ -16479,6 +16663,7 @@ def _page_level_edges(
                     "frontmatter",
                     source_path=rel,
                     source_anchor=field,
+                    metadata={"raw_target": link.target} if link.wikilink else None,
                     review_evidence={"internal": {"occurrence": occurrence}},
                 )
             )
@@ -16646,6 +16831,30 @@ def _body_wikilink_paths(
     ]
 
 
+def linked_page(
+    target: str,
+    vault_root: Path,
+    *,
+    resolver: vault_module.WikilinkResolver,
+    visible: Callable[[str], bool] | None = None,
+) -> str | None:
+    """The managed page that a wikilink target reaches, in a body or in frontmatter.
+
+    None when it reaches no page, several, or a folder. `visible` limits the match to the pages
+    a reader may see, so a withheld page counts as an absent one.
+    """
+    if not target or target.endswith("/"):
+        return None
+    try:
+        canonical, warning = vault_module.normalize_wikilink(
+            _page_target(target), vault_root, resolver=resolver, strict=False, visible=visible,
+        )
+    except Exception:  # noqa: BLE001 - malformed links are ignored
+        return None
+    path = _page_rel(canonical)
+    return None if warning or managed_split(path) is None else path
+
+
 def _body_wikilink_observations(
     vault_root: Path,
     body: str,
@@ -16669,15 +16878,8 @@ def _body_wikilink_observations(
         target = match.group(1).strip()
         if not target or target.endswith("/"):
             continue
-        try:
-            canonical, warning = vault_module.normalize_wikilink(
-                _page_target(target), vault_root, resolver=resolver, strict=False,
-                visible=visible,
-            )
-        except Exception:  # noqa: BLE001 - malformed links are ignored
-            continue
-        target_path = _page_rel(canonical)
-        if warning or managed_split(target_path) is None or target_path in seen:
+        target_path = linked_page(target, vault_root, resolver=resolver, visible=visible)
+        if target_path is None or target_path in seen:
             continue
         seen.add(target_path)
         out.append(
@@ -16693,32 +16895,79 @@ def _body_wikilink_observations(
     return out
 
 
+class FrontmatterLink(NamedTuple):
+    """One entry of a bound frontmatter field: a wikilink's page part, or a plain value."""
+
+    target: str
+    wikilink: bool
+
+
+def frontmatter_link_path(
+    link: FrontmatterLink,
+    vault_root: Path,
+    *,
+    resolver: vault_module.WikilinkResolver | None,
+    visible: Callable[[str], bool] | None = None,
+) -> str:
+    """The page path that a frontmatter entry names.
+
+    A wikilink reaches the page that the same link in a body reaches (`linked_page`). A plain
+    value, and a wikilink that reaches no single page, name the path that they write. So does
+    every link for a caller that borrowed no resolver.
+    """
+    page = (
+        linked_page(link.target, vault_root, resolver=resolver, visible=visible)
+        if link.wikilink and resolver is not None else None
+    )
+    return page or _with_md(link.target)
+
+
+def frontmatter_link_paths(
+    value: Any,
+    vault_root: Path,
+    *,
+    resolver: vault_module.WikilinkResolver | None,
+    visible: Callable[[str], bool] | None = None,
+) -> list[str]:
+    """`frontmatter_link_path` of every entry of a frontmatter value, in order."""
+    return [
+        frontmatter_link_path(link, vault_root, resolver=resolver, visible=visible)
+        for link in _frontmatter_field_links(value)
+    ]
+
+
 def frontmatter_links(value: Any) -> list[str]:
-    """The link targets that a frontmatter value names, as the graph reads a bound field."""
-    return _frontmatter_links(value)
+    """The link targets that a frontmatter value names, as written."""
+    return [link.target for link in _frontmatter_field_links(value)]
 
 
-def _frontmatter_links(value: Any) -> list[str]:
-    out: list[str] = []
+def _frontmatter_field_links(value: Any) -> list[FrontmatterLink]:
+    out: list[FrontmatterLink] = []
     if value is None:
         return out
     if isinstance(value, str):
         out.extend(_links_from_string(value))
     elif isinstance(value, list):
         for item in value:
-            out.extend(_frontmatter_links(item))
+            out.extend(_frontmatter_field_links(item))
     elif isinstance(value, dict):
         for item in value.values():
-            out.extend(_frontmatter_links(item))
+            out.extend(_frontmatter_field_links(item))
     return out
 
 
-def _links_from_string(value: str) -> list[str]:
-    matches = re.findall(r"\[\[([^\]|\n]+)(?:\|[^\]\n]+)?\]\]", value)
+_FRONTMATTER_WIKILINK = re.compile(r"\[\[([^\]|\n]+)(?:\|[^\]\n]+)?\]\]")
+
+
+def _links_from_string(value: str) -> list[FrontmatterLink]:
+    found_links = vault_module.iter_wikilinks(_FRONTMATTER_WIKILINK, value)
+    matches = [found.group(1) for found in found_links]
     if matches:
-        return [m.split("#", 1)[0].strip() for m in matches if m.strip()]
+        return [
+            FrontmatterLink(m.split("#", 1)[0].strip(), True) for m in matches if m.strip()
+        ]
     stripped = value.strip()
-    return [stripped] if stripped else []
+    return [FrontmatterLink(stripped, False)] if stripped else []
 
 
 def _split_target_fragment(raw: str) -> tuple[str, str]:
@@ -16757,7 +17006,7 @@ def landing_from_bytes(
 def graph_dependencies(
     state: semantic_index.SemanticParentIndexState,
 ) -> tuple[tuple[str, str, bool], ...]:
-    return tuple(_dependency_records(state.body, state.candidates))
+    return tuple(_dependency_records(state.body, state.candidates, state.frontmatter))
 
 
 def neutral_summary_landing(
@@ -17533,7 +17782,10 @@ def indexed_unit_parent_path_resolution(
         return [], False
     try:
         _status, paths, _seeds, _drift_counts, work_exhausted = _current_unit_status(
-            GraphView(vault_root, conn, keep=keep, seed_keep=seed_keep), unit_ref
+            GraphView(
+                vault_root, conn, keep=keep, seed_keep=seed_keep,
+            ),
+            unit_ref,
         )
         return paths, work_exhausted
     finally:
@@ -17650,21 +17902,25 @@ def _rows_within(
     return len(found) <= limit
 
 
-#: Edge origins whose target a wikilink resolution chose. Frontmatter and
-#: unit/block structure edges name their target outright.
-_RESOLVED_LINK_ORIGINS = frozenset({"wikilink", "markdown_relation", "semantic_relation"})
+#: Edge origins whose target a wikilink resolution chose. Unit/block structure edges name
+#: their target outright.
+_RESOLVED_LINK_ORIGINS = frozenset(
+    {"wikilink", "markdown_relation", "semantic_relation", "frontmatter"}
+)
 
 
 def _link_candidates(resolver: vault_module.WikilinkResolver, raw_target: str) -> set[str]:
     """Every page (`.md`) a wikilink target could resolve to over the whole vault.
 
     The same keys `normalize_wikilink` consults: a full or KB-relative path,
-    then, for a bare name, the pages sharing its stem or its title.
+    then, for a bare name, the pages sharing its stem or its title, and last the
+    pages whose path ends with the target.
     """
     cleaned = vault_module._strip_wikilink_brackets(raw_target)
     cleaned = cleaned.split("|", 1)[0].split("#", 1)[0].strip()
     cleaned = cleaned.removesuffix(".md").strip().strip("/")
-    return _link_candidates_for_key(resolver, cleaned)
+    found = _link_candidates_for_key(resolver, cleaned)
+    return found.union(resolver.link_names().rule.resolve(cleaned).paths) if cleaned else found
 
 
 @dataclass(slots=True)
@@ -17881,10 +18137,17 @@ class GraphView:
         parent_records: semantic_index.StoredParentRecords | None = None,
         governed: bool = False,
         exact: bool = False,
+        replaced: source_corrections.Silence | None = None,
     ) -> None:
         from .vault_store import read as store_read
 
         self.vault_root = Path(vault_root)
+        #: The replaced Sources, of which this view serves no node, unit or edge. The view asks for
+        #: them itself; a caller that must read those pages too passes `READS_REPLACED_PAGES`.
+        #: Not part of `keep`, which would make the owner a restricted reader.
+        if replaced is None:
+            replaced = source_corrections.silence(self.vault_root)
+        self.replaced = replaced
         self.conn = conn
         if exact:
             # A write can rely on an empty iterator without ever visiting a parent or edge.
@@ -17908,12 +18171,15 @@ class GraphView:
             with deciding(rel_paths) if batched else nullcontext():
                 admitted_paths = recall_policy.admitted_among(self.vault_root, rel_paths)
                 kept = self._kept_many([path for path in rel_paths if path in admitted_paths])
-                return {path: path in admitted_paths and kept[path] for path in rel_paths}
+                return {
+                    path: path in admitted_paths and kept[path] and not replaced.covers(path)
+                    for path in rel_paths
+                }
 
         self.parents = semantic_index.AdmittedParents(
             self._summaries,
             allowed=lambda rel_path: _recall_path_allowed(self.vault_root, rel_path)
-            and (self.keep is None or self.keep(rel_path)),
+            and (self.keep is None or self.keep(rel_path)) and not replaced.covers(rel_path),
             allowed_many=admitted_many,
             interpretations=self.interpretations,
             admitted=admitted,
@@ -18151,8 +18417,10 @@ class GraphView:
         return registry.has(str(edge.get("relation_type") or ""), behaviour)
 
     def serve(self, row: dict[str, Any]) -> dict[str, Any] | None:
-        """A stored node as this operation serves it; None when it is no unit here."""
+        """A stored node as this operation serves it; None for no unit, or a replaced Source's."""
         path = str(row.get("path") or "")
+        if self.replaced.covers(path):
+            return None
         if row.get("kind") == CANDIDATE_KIND:
             parent = self.parent(path)
             unit = (
@@ -18234,6 +18502,8 @@ class GraphView:
                         vault_module.PathGuard.capture(self.vault_root, rel, leaf_policy="absent")
                     except (OSError, vault_module.PathGuardError):
                         continue
+                if self.replaced.covers(rel):
+                    continue
                 if self.seed_keep is not None and not self.seed_keep(rel):
                     continue
                 if len(candidates) == UNIT_PARENT_REF_MAX_CANDIDATES:
@@ -18424,7 +18694,7 @@ class GraphView:
         def interpret(*row: Any) -> dict[str, Any] | None:
             key = str(row[0])
             if last[0] != key:
-                last[:] = [key, self.edge_row(row)]
+                last[:] = [key, self._interpreted(_edge_row_to_dict(row))]
             return last[1]
 
         def relation(*row: Any) -> str | None:
@@ -18476,7 +18746,23 @@ class GraphView:
         )
 
     def edge(self, row: dict[str, Any]) -> dict[str, Any] | None:
-        """One stored or re-derived edge as this operation serves it, or None."""
+        """One stored or re-derived edge as this operation serves it, or None.
+
+        None also for an edge that a replaced Source wrote or that has one at an end.
+        """
+        if self.replaced and any(
+            path is not None and self.replaced.covers(path)
+            for path in (
+                str(row.get("source_path") or ""),
+                self._page_at(str(row.get("src_key") or "")),
+                self._page_at(str(row.get("dst_key") or "")),
+            )
+        ):
+            return None
+        return self._interpreted(row)
+
+    def _interpreted(self, row: dict[str, Any]) -> dict[str, Any] | None:
+        """The edge in its authoring page's own meaning, whatever page is at its end."""
         metadata = dict(row.get("metadata") or {})
         if row.get("registry_status") == CANDIDATE_STATUS:
             parent = self.parent(str(row.get("source_path") or ""))
@@ -18559,6 +18845,9 @@ class GraphView:
             row = self._land(row)
         return row
 
+    def _page_at(self, key: str) -> str | None:
+        return key.removeprefix("file:") if key.startswith("file:") else self.node_path(key)
+
     def _land(self, row: dict[str, Any]) -> dict[str, Any]:
         """Land a fragment on the unit the target page's own interpretation names."""
         self._require_current_parser()  # A stale target cannot identify a unit.
@@ -18566,7 +18855,7 @@ class GraphView:
         if "alias_anchor" in metadata:
             return self._land_alias(row, metadata)
         dst = str(row.get("dst_key") or "")
-        target_path = dst.removeprefix("file:") if dst.startswith("file:") else self.node_path(dst)
+        target_path = self._page_at(dst)
         page_key = _file_key(target_path) if target_path else dst
         target = self.parent(target_path) if target_path else None
         outcome = str(metadata.get("fragment_resolution") or "")
@@ -19579,15 +19868,24 @@ def _edge_recall_allowed(
     edge: dict[str, Any],
     *,
     keep: Callable[[str], bool] | None = None,
+    placeholders: bool = True,
+    replaced: source_corrections.Silence = source_corrections.NOTHING_REPLACED,
 ) -> bool:
     """Reject an edge before it can reconstruct a suppressed endpoint.
 
     `keep` is the caller's release decision: an edge a withheld page authored,
-    or one that ends on a withheld page, is rejected like an excluded one.
+    or one that ends on a withheld page, is rejected like an excluded one, and so
+    is one with a `replaced` Source at an end. Without `placeholders`, so is one
+    that ends on a page that does not exist.
     """
+    from .vault_store import read as store_read
 
     def _allowed(rel_path: str) -> bool:
-        return _recall_path_allowed(vault_root, rel_path) and (keep is None or keep(rel_path))
+        return (
+            not replaced.covers(rel_path)
+            and _recall_path_allowed(vault_root, rel_path)
+            and (keep is None or keep(rel_path))
+        )
 
     source = str(edge.get("source_path") or "")
     if not _allowed(source):
@@ -19599,7 +19897,13 @@ def _edge_recall_allowed(
                 return False
         else:
             path = _path_for_node_key(conn, key)
-            if path is not None and not _placeholder_path_allowed(vault_root, path):
+            if path is None:
+                continue
+            if not _placeholder_path_allowed(vault_root, path):
+                return False
+            if not placeholders and not (
+                store_read.holds_file(vault_root, path) and _allowed(path)
+            ):
                 return False
     return True
 
@@ -19682,17 +19986,39 @@ def declared_sources_binding() -> tuple[str, str]:
     return _SOURCES_FIELD, binding.relation
 
 
-def _frontmatter_source_candidates(page) -> list[dict[str, Any]]:
+def _frontmatter_source_candidates(
+    vault_root: Path, page, *, reached: Mapping[str, str] | None = None
+) -> list[dict[str, Any]]:
+    """A candidate for each page that the source field names.
+
+    `reached` holds the page that the graph found for each written link, for a caller that must
+    not walk the vault. A link that it lacks is read as the path that it writes.
+    """
     field, relation = declared_sources_binding()
+    declared = page.frontmatter.get(field)
+    if not declared:
+        return []
+    visible = vault_module.writer_link_visibility(vault_root)
+    if reached is None:
+        targets = frontmatter_link_paths(
+            declared, vault_root, visible=visible,
+            resolver=find_module.writer_resolver_snapshot(vault_root),
+        )
+    else:
+        targets = [
+            path if link.wikilink and (path := reached.get(link.target))
+            and (visible is None or visible(path)) else _with_md(link.target)
+            for link in _frontmatter_field_links(declared)
+        ]
     return [
         {
             "from": page.rel_path,
-            "to": _with_md(target),
+            "to": target,
             "relation_type": relation,
             "method": "frontmatter_sources",
             "evidence": {"source_path": page.rel_path, "field": field},
         }
-        for target in _frontmatter_links(page.frontmatter.get(field))
+        for target in targets
     ]
 
 
@@ -19727,8 +20053,24 @@ def source_fields() -> tuple[str, ...]:
 def source_links(frontmatter: Mapping[str, Any]) -> list[str]:
     """The links that a page's frontmatter lists in its source fields, as written."""
     return [
-        link for field in source_fields() for link in _frontmatter_links(frontmatter.get(field))
+        link for field in source_fields() for link in frontmatter_links(frontmatter.get(field))
     ]
+
+
+def source_link_paths(vault_root: Path, frontmatter: Mapping[str, Any]) -> list[str]:
+    """The page paths that a page's source fields name, for this caller, in order.
+
+    A read asks this for each of its hits, so it borrows the resident resolver and never builds
+    one. Without one, a link is read as the path that it writes.
+    """
+    values = [value for field in source_fields() if (value := frontmatter.get(field))]
+    if not values:
+        return []
+    visible = vault_module.writer_link_visibility(vault_root)
+    return frontmatter_link_paths(
+        values, vault_root, visible=visible,
+        resolver=find_module.borrow_query_resolver(vault_root, visible, schedule_rebuild=False),
+    )
 
 
 def naming_in_fields(
@@ -19815,12 +20157,14 @@ def _shared_source_candidates(vault_root: Path, rel_path: str) -> list[dict[str,
             edge = view.edge(_edge_row_to_dict(row))
             if edge is not None and _is_relation(edge, relation):
                 mine.add(str(edge["dst_key"]))
+        mine = {key for key in mine if not view.replaced.covers(key.removeprefix("file:"))}
         rows: list[tuple[str, str]] = []
         if mine:
+            leads_on = speaking_rows(conn, view.replaced, "e.src_key")
             others = f"e.dst_key IN ({_marks(mine)}) AND e.src_key LIKE 'file:%' AND e.src_key != ?"
             rows = conn.execute(
                 f"SELECT e.src_key, e.dst_key FROM {edges} e WHERE e.relation_type = ? "
-                f"AND {others} ORDER BY e.src_key LIMIT 10",
+                f"AND {others}{leads_on} ORDER BY e.src_key LIMIT 10",
                 (relation, *sorted(mine), src_key),
             ).fetchall()
             # Candidates arrive in source order, so ten that mean the relation end the reading.

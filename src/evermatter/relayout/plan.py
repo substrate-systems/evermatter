@@ -49,7 +49,7 @@ from .. import (
 )
 from ..cli_ops import OpError
 from ..held_fs import vault_name_key
-from ..vault_store import read
+from ..vault_store import read, sensitivity_lineage
 from . import alternatives, collection_move, journal, part_move, repoint, reverse, reverse_links
 from .disclosure import Disclosure, read_policy
 from .disclosure import build as build_disclosure
@@ -133,7 +133,7 @@ class RelayoutPlan:
     registry: layout.Registry
     unmappable: tuple[layout.Unmappable, ...]
     unregistered_folders: tuple[tuple[str, int], ...]
-    #: Generated navigation pages directly in `Notes/` that keep that folder in `root`: a log, or a class-scoped vault's hub.
+    #: Generated navigation pages directly in `Notes/` that keep that folder in `root`: a log, or a hub that classes need.
     kept_in_notes: tuple[str, ...]
     #: Pages directly in `Notes/` that move to the vault root, where `root` has no `Notes/` level.
     moved_from_notes: tuple[str, ...]
@@ -342,9 +342,11 @@ def _collisions(
         entry = inventory.outside[wrapper]
         if not entry.is_directory:
             return (TopLevelCollision(wrapper, wrapper, len(moved)),)
+        # A file that keeps its place is the page or binary that goes there. `layout.allocate` refuses a second one.
         files = {
             vault_name_key(path): path for path in (*entry.markdown, *entry.attachments)
-            if reserved_paths.classify_logical(path).descriptor_id != reserved_paths.REPLICA_DESCRIPTOR_ID
+            if moved.get(path) != path
+            and reserved_paths.classify_logical(path).descriptor_id != reserved_paths.REPLICA_DESCRIPTOR_ID
         }
         occupied: Counter[str] = Counter()
         for path in moved.values():
@@ -354,6 +356,10 @@ def _collisions(
                     break
                 path = path.rpartition("/")[0]
         return tuple(TopLevelCollision(wrapper, path, count) for path, count in sorted(occupied.items()))
+    # The managed folder stays where it is. With its name in use at the new root too, no path says which layout it
+    # belongs to, and `layout.at_former_place` could withhold nothing that comes back.
+    wrapper = kbdir.managed_root_key(layout=layout.Layout.NESTED)
+    outside[vault_name_key(wrapper)] = wrapper
     files: Counter[str] = Counter(new.split("/", 1)[0] for new in moved.values())
     product_names = layout.product_names(inventory.root)
     claimed = {vault_name_key(name) for name in files}
@@ -396,6 +402,7 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
         restored: tuple[str, ...] = ()
         restored_bytes: dict[str, bytes] = {}
         restored_facts: dict[str, PageFact] = {}
+        deleted: list[layout.Unmappable] = []
         policy_read = read_policy(root)
         if wanted is layout.Layout.NESTED:
             reverts, rows, audit = inventory.prior_layout_move()
@@ -413,25 +420,31 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
                 reverse.placement(root, item, facts.get(item.path), recorded.get(item.path), registry, projects)
                 for item in inventory.managed
             ]
+            deleted = reverse.deleted_pages(root, inventory.managed, rows, facts, registry)
         else:
             placements = _place_all(inventory, facts, registry)
             hubs = tuple(placement.current_path for placement in placements if _is_hub(placement))
             policy = policy_read[1]
             # With class scopes the hub keeps `Notes/index.md`: an absent hub has no live class proof when a revert
             # restores it, and a new name would drop the `index.md` basename by which search, recall and the
-            # working set treat a page as navigation.
-            if not (policy is not None and policy.class_scope_ids):
+            # working set treat a page as navigation. A hub that holds a class stays too: what cites it or is shown
+            # in it holds that class through it, and a class scope may come later.
+            if not (policy is not None and policy.class_scope_ids) and not any(
+                sensitivity_lineage.page_classes(root, hub) for hub in hubs
+            ):
                 retired = tuple(sorted(hubs))
                 placements = [placement for placement in placements if placement.current_path not in retired]
         allocations = layout.allocate(placements)
         moved = layout.final_paths(placements, allocations)
+        for item in deleted:
+            moved.pop(item.current_path, None)
         path_conflicts = _restored_conflicts(moved, restored)
         for conflict in path_conflicts:
             del moved[conflict.current_path]
         parent_conflicts = _file_parent_conflicts(moved)
         for conflict in parent_conflicts:
             del moved[conflict.current_path]
-        path_conflicts += parent_conflicts
+        path_conflicts += parent_conflicts + deleted
         marks["facts"] = time.monotonic()
 
         outside_markdown = [path for entry in inventory.outside.values() for path in entry.markdown]
@@ -480,12 +493,12 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
         unmanaged = tuple(sorted(inventory.outside)) if wanted is layout.Layout.ROOT else ()
         destination = kbdir.Managed(wanted, unmanaged)
         declarations = inventory.collection_declarations
-        pages = [item for item in inventory.managed if item.markdown]
+        pages = [item for item in inventory.managed if item.markdown and item.path not in retired]
+        histories = collection_move.rendered_histories(root, source, (item.path for item in pages if not item.owned))
+        pages = [item for item in pages if item.path not in histories]
         for item, (_, data) in zip(
             pages, inventory.read_all(item.path for item in pages), strict=True
         ):
-            if item.path in retired:
-                continue
             # A collection page and a part page have another owner; its links are counted apart.
             into = scan if item.owned else foreign
             data = declarations.get(item.path, data)

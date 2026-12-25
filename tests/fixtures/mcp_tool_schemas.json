@@ -139,7 +139,7 @@
     }
   },
   "add_record": {
-    "description": "Add a row to a Records collection: something that happened or is tracked, such as a purchase. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep what the user stated, your proposals and outside claims in separate fields. Keep each measured number in its own number field named with its unit; if the collection lacks it, list the name in new_fields. Never in prose or an open object. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing.",
+    "description": "Add a row to a Records collection: something that happened or is tracked, such as a purchase. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep what the user stated, your proposals and outside claims in separate fields. Keep each measured number in its own number field, as {value, unit} where the field declares a unit or is new; if the collection lacks the field, list it in new_fields. Never in prose or an open object. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -154,7 +154,7 @@
         },
         "new_collection": {
           "additionalProperties": false,
-          "description": "Make a collection from this row; natural_key lists the fields that tell rows apart.",
+          "description": "Make a collection from this row. If the row belongs to a row of an existing collection (a batch of a recipe), set references so they link.",
           "properties": {
             "natural_key": {
               "description": "The fields that tell two rows apart, such as item and date.",
@@ -163,6 +163,13 @@
               },
               "minItems": 1,
               "type": "array"
+            },
+            "references": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object",
+              "description": "Field: title or ref of the collection whose row it names, such as {\"recipe\": \"Recipes\"}."
             }
           },
           "required": [
@@ -193,7 +200,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare settings: delivery, item_key, new_fields."
+          "description": "Rare settings: delivery, item_key, new_fields, references (as in new_collection, for new_fields)."
         },
         "detail": {
           "enum": [
@@ -275,6 +282,11 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "domain": {
+          "maxLength": 80,
+          "type": "string",
+          "description": "The subject domain, an open key such as meals; it joins the page's topics."
         },
         "fields": {
           "type": "object",
@@ -416,7 +428,7 @@
     }
   },
   "download_files": {
-    "description": "Get the original files of pages back out of memory. The reply gives a link or a command that saves each.",
+    "description": "Get the original files of pages back out of memory. The reply gives a link for each, for the person or the skill's download step.",
     "inputSchema": {
       "properties": {
         "pages": {
@@ -690,7 +702,7 @@
     }
   },
   "edit_record": {
-    "description": "Change fields of one Records row. Keep each measured number in its own number field named with its unit; if the collection lacks it, list the name in new_fields. Never in prose or an open object.",
+    "description": "Change fields of one Records row. Keep each measured number in its own number field, as {value, unit} where the field declares a unit or is new; if the collection lacks the field, list it in new_fields. Never in prose or an open object.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -723,7 +735,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare settings: new_fields; corrects, the transition id in the reply of a write to correct."
+          "description": "Rare settings: new_fields, references (new field: collection title or ref); delete_fields; corrects, the transition id in the reply of a write to correct."
         },
         "detail": {
           "enum": [
@@ -911,6 +923,7 @@
             "records.discard",
             "records.revise",
             "records.rebaseline",
+            "records.save_view",
             "records.import",
             "records.refresh_source",
             "records.deliver_list",
@@ -1287,7 +1300,7 @@
     }
   },
   "recall_context": {
-    "description": "Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. records holds the newest rows it reached; for a header without rows, run its call.",
+    "description": "Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Before you ask the person to choose, present a plan, change phase or stop, recall with that decision as the turn. Apply and cite a standing decision that settles a routine choice, say so before acting against one, and always ask about money, production, irreversible or public steps. records holds the newest rows it reached; for a header without rows, run its call.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1570,7 +1583,7 @@
         },
         "upload": {
           "additionalProperties": false,
-          "description": "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes it, so you do not. Run the reply's send.shell as given; it sends the file and saves it on arrival. Excludes files, text and the options passages, adoption, archive and transcriptions.",
+          "description": "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes it, so you do not. Send it with the upload block and the reply's `send` values; it saves on arrival. Excludes files, text and the options passages, adoption, archive and transcriptions.",
           "properties": {
             "path": {
               "description": "Absolute path, starting with /.",
@@ -1590,6 +1603,16 @@
         },
         "description": {
           "type": "string"
+        },
+        "title": {
+          "maxLength": 120,
+          "type": "string",
+          "description": "For one file: a line that says what it shows; else the description's first sentence. Several files keep their names."
+        },
+        "domain": {
+          "maxLength": 80,
+          "type": "string",
+          "description": "The subject domain, an open key such as meals; it joins the page's topics."
         },
         "sensitivity": {
           "items": {
@@ -1678,7 +1701,7 @@
         },
         "upload": {
           "additionalProperties": false,
-          "description": "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes it, so you do not. Run the reply's send.shell as given; it sends the file and saves it on arrival. Excludes files, content and the options passages, adoption, archive and transcriptions.",
+          "description": "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes it, so you do not. Send it with the upload block and the reply's `send` values; it saves on arrival. Excludes files, content and the options passages, adoption, archive and transcriptions.",
           "properties": {
             "path": {
               "description": "Absolute path, starting with /.",
@@ -1908,7 +1931,7 @@
     }
   },
   "upload_files": {
-    "description": "For several files or an archive import, give `expected_sha256`, `size_bytes`, and `filename`. Follow the reply to send it. Evidence with scope and category saves on arrival. One file: save_source or save_evidence with upload={path}. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "For several files or an archive import, give `expected_sha256`, `size_bytes`, and `filename`. Send each file with the skill's upload block and the reply's `send` values; a skill that expects a command in the reply is out of date; update the plugin. Evidence with scope and category saves on arrival. One file: save_source or save_evidence with upload={path}. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "lane": {

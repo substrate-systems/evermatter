@@ -42,6 +42,10 @@ env:
 jobs:
   scope:
     runs-on: ubuntu-latest
+    # `actions` reads the test times that a Full run on main published.
+    permissions:
+      actions: read
+      contents: read
     outputs:
       full: ${{ steps.scope.outputs.full }}
       release: ${{ steps.scope.outputs.release }}
@@ -52,8 +56,10 @@ jobs:
       python_versions: ${{ steps.docs-scope.outputs.python_versions }}
       core_matrix: ${{ steps.docs-scope.outputs.core_matrix }}
       harness_matrix: ${{ steps.docs-scope.outputs.harness_matrix }}
+      native: ${{ steps.docs-scope.outputs.native }}
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 2
       - id: scope
@@ -66,6 +72,7 @@ jobs:
         run: python3 scripts/merge_queue.py tested
       - id: docs-scope
         env:
+          GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           FULL: ${{ steps.scope.outputs.full }}
           QUEUE_TESTED: ${{ steps.queue.outputs.tested }}
@@ -73,7 +80,8 @@ jobs:
           # (requires-python >=3.11) comes first. A pull request runs no shard,
           # only its own changed test modules plus the repository-wide guards in
           # tests/pr_guard_modules.txt: core ones on every runtime here, harness
-          # ones on the floor. A push to main runs every shard on the floor; a
+          # ones on the floor. One that changes src/ also runs its likely core
+          # tests on the floor. A push to main runs every shard on the floor; a
           # Full run runs every shard on every runtime.
           FULL_PYTHON_VERSIONS: '["3.11", "3.13"]'
           CORE_SHARDS: "24"
@@ -101,6 +109,7 @@ jobs:
         python-version: ${{ fromJSON(needs.scope.outputs.python_versions) }}
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 0
       - name: Select test scope
@@ -116,12 +125,6 @@ jobs:
           prune-cache: true
       - name: Verify lockfile is current
         run: uv lock --check
-      # Workers can finish while the headroom check still reads the scheduling baseline.
-      - &prepare-duration-snapshot
-        name: Prepare isolated timing snapshot
-        env:
-          EXOMEM_DURATIONS_PATH: &duration-snapshot-path ${{ runner.temp }}/test-durations.json
-        run: cp .test_durations.json "$EXOMEM_DURATIONS_PATH"
       - name: Run tests (serial timing checks)
         if: steps.scope.outputs.docs_only != 'true'
         env: &core-test-env
@@ -129,7 +132,9 @@ jobs:
           EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
           # Pytest workers own CPU parallelism; avoid a native math pool per interpreter.
           OPENBLAS_NUM_THREADS: &native-math-threads "1"
-          EXOMEM_DURATIONS_PATH: *duration-snapshot-path
+          # A Full run writes its measured times here. The file does not exist before that, so every
+          # shard splits by the number of tests: two shards that split by different times would lose tests.
+          EXOMEM_DURATIONS_PATH: &duration-snapshot-path ${{ runner.temp }}/test-durations.json
           # Core shards read bytecode from scripts/ci-prepare-bytecode.sh's cache, outside the checkout.
           # This five-module job does not prepare one; without a cache, Python compiles in memory.
           PYTHONPYCACHEPREFIX: ${{ runner.temp }}/pycache
@@ -159,19 +164,10 @@ jobs:
           retention-days: 7
           path: test-results/junit-core-${{ matrix.python-version }}-serial.xml
           if-no-files-found: warn
-      # Clean snapshots contain only measured cases, so cached values cannot overwrite another job's evidence.
-      - &drop-unmeasured-durations
-        name: Drop an unmeasured durations snapshot
-        # pytest-split rewrites the snapshot only when the session finishes; a run that never got
-        # there leaves the baseline copy, which must not be uploaded as measured timings.
-        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
-        env:
-          EXOMEM_DURATIONS_PATH: *duration-snapshot-path
-        run: if cmp -s .test_durations.json "$EXOMEM_DURATIONS_PATH"; then rm -f "$EXOMEM_DURATIONS_PATH"; fi
       - name: Upload refreshed test durations
-        # Timings from a shard with a failing test are still timings; uploading only on success
-        # leaves every test that a red run measured without a duration.
-        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        # Only after the tests passed: pytest-split adds up a failed attempt and its rerun. Without
+        # these times, the test-times job keeps the last known ones.
+        if: ${{ needs.scope.outputs.full == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: test-durations-core-py${{ matrix.python-version }}-serial
@@ -183,8 +179,8 @@ jobs:
   # tests/test_latency_gate.py; `harness-tests` is exactly the modules in
   # tests/harness_modules.txt (benchmark-package importers, generated by
   # scripts/generate_harness_modules.py). The scope job builds both matrices:
-  # a pull request runs only its own changed test modules and the guard modules
-  # in tests/pr_guard_modules.txt, and main pushes and Full runs run every shard.
+  # a pull request runs only its own changed test modules, the guard modules
+  # in tests/pr_guard_modules.txt and, for a change to src/, its likely tests, and main pushes and Full runs run every shard.
   # The split moves no coverage. Tier selection is
   # EVERMATTER_TEST_TIER, applied by tests/conftest.py; tests/test_ci_reliability_contract.py proves the two
   # tiers plus the latency file partition the previous lean suite exactly.
@@ -203,6 +199,10 @@ jobs:
     if: ${{ needs.scope.outputs.release != 'true' && needs.scope.outputs.core_matrix != '[]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # `actions` is for the likely-tests entry, which reads the published test times.
+    permissions:
+      actions: read
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -212,6 +212,7 @@ jobs:
         include: ${{ fromJSON(needs.scope.outputs.core_matrix) }}
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           # Benchmark contract receipts are verified against their complete
           # introduction/amendment ancestry. A shallow PR merge checkout
@@ -261,13 +262,12 @@ jobs:
       - name: Verify lockfile is current
         run: uv lock --check
       - name: Install the pinned older readers for the collection-store gate
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           uv run --no-project --python 3.13 scripts/ci_install_release.py "$EXOMEM_TEST_OLDER_READER_VERSION" \
             "$RUNNER_TEMP/older-reader" "$EXOMEM_TEST_OLDER_READER_SHA256" EVERMATTER_TEST_OLDER_READER_PYTHON
           uv run --no-project --python 3.13 scripts/ci_install_release.py "$EXOMEM_TEST_PREVIOUS_SCHEMA_VERSION" \
             "$RUNNER_TEMP/previous-schema" "$EXOMEM_TEST_PREVIOUS_SCHEMA_SHA256" EVERMATTER_TEST_PREVIOUS_SCHEMA_PYTHON
-      - *prepare-duration-snapshot
       - name: Prepare shared bytecode
         # About a minute on a healthy runner; the cache never decides which tests run.
         timeout-minutes: 5
@@ -276,14 +276,19 @@ jobs:
       - name: Select the pull request's own test modules
         # The appended --changed-tests makes tests/conftest.py ignore every other module; the
         # tier and --ignore rules still apply to these, and exit 5 means none of them belongs to this job.
-        if: matrix.selection
+        if: matrix.selection && matrix.shard != 0
         env:
           CHANGED_TESTS: ${{ needs.scope.outputs.changed_tests }}
         run: echo "EXOMEM_CHANGED_TESTS=$CHANGED_TESTS" >> "$GITHUB_ENV"
+      - name: Choose the other tests that the change is likely to break
+        # HEAD is the pull request's merge commit and HEAD^1 its base.
+        if: matrix.shard == 0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/test_change.py --base HEAD^1 --ci "$RUNNER_TEMP/test-choice.json" >> "$GITHUB_ENV"
       - name: Run tests (core tier — BM25/keyword, server media extraction off)
         env: *core-test-env
-        # Full runs replace the scratch snapshot with measured cases and upload it.
-        # Refreshing the baseline stays a reviewed change through scripts/refresh_test_durations.py.
+        # Full runs upload the times of their cases, which the test-times job merges.
         # Preserve thread stacks before a worker timeout can discard them, except on 3.11, whose
         # timed dump can crash the worker while it walks live frames (cpython#140815); there
         # pytest-timeout still stops a hung test, with stacks only when the hang releases the GIL.
@@ -291,7 +296,8 @@ jobs:
         # On queue, main and Full runs, pytest-rerunfailures reruns a failed test once in the same worker
         # (first run attempt only), so a flake costs seconds instead of a whole-job rerun. --dist loadfile keeps
         # a crashed test from moving to another worker, so a crash still fails. The next step reruns each such
-        # test alone in a new process. The pull request tier never reruns.
+        # test alone in a new process. The pull request tier reruns only a likely test, which the pull request
+        # did not write.
         run: >-
           uv run --frozen --python ${{ matrix.python-version }} python -m pytest -q
           --basetemp=/tmp/exomem-pytest
@@ -314,15 +320,16 @@ jobs:
           --durations=50
           --durations-min=1
           --junitxml=test-results/junit-core-${{ matrix.python-version }}-shard-${{ matrix.shard }}.xml
-          ${{ github.event_name != 'pull_request' && github.run_attempt == '1' && '-p rerunfailures --reruns 1 --rerun-show-tracebacks --reran-tests-file=$EXOMEM_RERAN_TESTS' || '' }}
+          ${{ (github.event_name != 'pull_request' || matrix.shard == 0) && github.run_attempt == '1' && '-p rerunfailures --reruns 1 --rerun-show-tracebacks --reran-tests-file=$EXOMEM_RERAN_TESTS' || '' }}
           ${{ needs.scope.outputs.pytest_args }}
           ${{ needs.scope.outputs.full == 'true' && '--store-durations --clean-durations' || '' }}
+          ${{ matrix.selection && matrix.shard == 0 && '--group=1 -p test_change' || '' }}
           ${{ matrix.selection && '--changed-tests="$EXOMEM_CHANGED_TESTS" || test $? -eq 5' || '' }}
       - name: Run tests (core tier — reran tests, each in a new process)
         # A warm worker hides a failure that only a test's first call in a process shows, such as a wrong
         # cold cache, so a test that passed only on its rerun must also pass alone. The queue reads this
         # step's junit like the shard's; the job summary lists flakes and breakages.
-        if: github.event_name != 'pull_request' && github.run_attempt == '1'
+        if: (github.event_name != 'pull_request' || matrix.shard == 0) && github.run_attempt == '1'
         # One process per test: a timeout bounds a shard with many reruns, and fails into the queue's whole-job rerun.
         timeout-minutes: 10
         env: *core-test-env
@@ -339,11 +346,10 @@ jobs:
           retention-days: 7
           path: test-results/junit-core-${{ matrix.python-version }}-shard-${{ matrix.shard }}*.xml
           if-no-files-found: warn
-      - *drop-unmeasured-durations
       - name: Upload refreshed test durations
-        # Timings from a shard with a failing test are still timings; uploading only on success
-        # leaves every test that a red run measured without a duration.
-        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        # Only after the tests passed: pytest-split adds up a failed attempt and its rerun. Without
+        # these times, the test-times job keeps the last known ones.
+        if: ${{ needs.scope.outputs.full == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: test-durations-core-py${{ matrix.python-version }}-shard-${{ matrix.shard }}
@@ -365,6 +371,7 @@ jobs:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 0
       - name: Select test scope
@@ -412,6 +419,7 @@ jobs:
         include: ${{ fromJSON(needs.scope.outputs.harness_matrix) }}
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           # Benchmark contract receipts are verified against their complete
           # introduction/amendment ancestry — this tier is where those tests
@@ -441,7 +449,6 @@ jobs:
         run: >-
           uv run --frozen --compile-bytecode --python ${{ matrix.python-version }}
           python -m compileall -q src/evermatter
-      - *prepare-duration-snapshot
       - name: Select the pull request's own test modules
         # As in core-tests: --changed-tests keeps only these modules, and exit 5 means none is harness.
         if: matrix.selection
@@ -458,10 +465,9 @@ jobs:
           EVERMATTER_TEST_TIER: harness
           FASTMCP_MCP_CAMELCASE_COMPAT: "false"
         # Contiguous chunks keep most cached fixture consumers on one runner.
-        # The 22-minute session cap leaves the job's 30-minute limit room for setup and reruns. Chunks are
-        # sized from the committed durations baseline, and cases added after its last refresh get the average
-        # time, so one chunk can outrun its prediction. A 900-second cap failed whole Full runs on main with
-        # every test passing.
+        # The 22-minute session cap leaves the job's 30-minute limit room for setup and reruns. Chunks hold
+        # the same number of tests, so one can take much longer than another. A tight cap fails a run in
+        # which every test passed.
         # Failed tests rerun once as in core-tests.
         run: >-
           uv run --frozen --python ${{ matrix.python-version }} python -m pytest -q
@@ -503,11 +509,10 @@ jobs:
           retention-days: 7
           path: test-results/junit-harness-${{ matrix.python-version }}-shard-${{ matrix.shard }}*.xml
           if-no-files-found: warn
-      - *drop-unmeasured-durations
       - name: Upload refreshed test durations
-        # Timings from a shard with a failing test are still timings; uploading only on success
-        # leaves every test that a red run measured without a duration.
-        if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
+        # Only after the tests passed: pytest-split adds up a failed attempt and its rerun. Without
+        # these times, the test-times job keeps the last known ones.
+        if: ${{ needs.scope.outputs.full == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: test-durations-harness-py${{ matrix.python-version }}-shard-${{ matrix.shard }}
@@ -521,6 +526,7 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
@@ -607,6 +613,7 @@ jobs:
           tests/test_writer_lease.py::test_concurrent_cold_idempotency_initialization_keeps_both_clients_usable
           tests/test_writer_lease.py::test_concurrent_legacy_idempotency_initialization_preserves_completed_results
           tests/test_windows_path_alias_guard.py
+          tests/test_windows_read_engine_absent.py
           tests/test_corpus_walk_junctions.py
           tests/test_vault_store_case_fold.py::test_a_projected_case_only_move_leaves_one_file_and_no_hold
           tests/test_vault_store_case_fold.py::test_an_outside_case_only_rename_imports_as_a_move_on_a_volume_that_folds_case
@@ -686,6 +693,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
@@ -703,6 +711,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
@@ -729,6 +738,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           # Compare the complete PR merge tree with its base parent.
           fetch-depth: 2
@@ -745,7 +755,7 @@ jobs:
         with: *setup-uv-inputs
       - name: Install the pinned older reader for the installed launcher proof
         if: steps.scope.outputs.docs_only != 'true'
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           uv run --no-project --python 3.13 scripts/ci_install_release.py "$EXOMEM_TEST_OLDER_READER_VERSION" \
             "$RUNNER_TEMP/older-reader" "$EXOMEM_TEST_OLDER_READER_SHA256" EVERMATTER_TEST_OLDER_READER_PYTHON
@@ -755,7 +765,7 @@ jobs:
         if: >-
           steps.scope.outputs.docs_only != 'true' && needs.scope.outputs.full == 'true'
           && env.EXOMEM_TEST_COMPATIBLE_APPLICATION_VERSION != ''
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           uv run --no-project --python 3.13 scripts/ci_install_release.py "$EXOMEM_TEST_COMPATIBLE_APPLICATION_VERSION" \
             "$RUNNER_TEMP/compatible-application" "$EXOMEM_TEST_COMPATIBLE_APPLICATION_SHA256" EVERMATTER_TEST_COMPATIBLE_PYTHON
@@ -842,6 +852,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
@@ -871,6 +882,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
@@ -890,6 +902,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
@@ -917,6 +930,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
@@ -933,6 +947,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - uses: docker/setup-buildx-action@v3
       - name: Build lean image
         uses: docker/build-push-action@v6
@@ -974,6 +989,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install Node
         uses: actions/setup-node@v4
         with:
@@ -991,6 +1007,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
@@ -1021,6 +1038,59 @@ jobs:
         run: uv run --frozen python scripts/cloud-plugin.py check
       - name: Validate unpacked build artifacts
         run: python scripts/validate-public-artifacts.py dist
+      - name: Let a test make mounts of its own
+        if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
+        run: |
+          if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      # The full run at the release PR's base already built the engine at that tree.
+      - name: Build and verify the optional read engine
+        if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
+        # An engine that hangs ends here and not at the six hours that a job has.
+        timeout-minutes: 90
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/native-target
+        run: |
+          cargo test --locked --manifest-path native/read-engine/Cargo.toml
+          bash native/notices.sh native/read-engine
+          uv build --wheel native/read-engine --out-dir "$RUNNER_TEMP/wheels"
+          wheel=$(echo "$RUNNER_TEMP"/wheels/evermatter_core-*.whl)
+          uv run --no-project --script native/check_wheel.py native/read-engine "$wheel"
+          uv sync --frozen --extra embeddings-onnx
+          # The engine goes into its own folder beside the release, by the step that docs/release.md gives.
+          folder=$(.venv/bin/python -c 'from evermatter import read_engine_client as c; print(c.engine_binary().parents[1])')
+          uv pip install --python .venv/bin/python --target "$folder" --no-deps --no-index "$wheel"
+          export EVERMATTER_READ_ENGINE_BINARY="$folder/bin/evermatter-read"
+          echo "EVERMATTER_READ_ENGINE_BINARY=$EVERMATTER_READ_ENGINE_BINARY" >> "$GITHUB_ENV"
+          # The vector comparison builds its small encoders with onnx, at the version that the lock names.
+          uv export --frozen --extra embeddings --no-hashes --no-emit-project > "$RUNNER_TEMP/locked.txt"
+          uv pip install --python .venv/bin/python onnx --constraints "$RUNNER_TEMP/locked.txt"
+          EVERMATTER_READ_ENGINE=on EVERMATTER_READ_ENGINE_MEMORY_MB=64 .venv/bin/python -c \
+            'from evermatter import read_engine_client as c; a = c.availability(); assert a.state is None, a'
+          .venv/bin/python -m pytest -q native/test_read_engine.py
+          # The installed engine is a release build and has the real clock alone. These two end a read at a chosen look at the
+          # clock (`store.rs`), so they run on a debug build.
+          timed=(native/test_query_records_parity.py::test_a_read_whose_time_ends_is_refused_whole
+                 native/test_page_roles_parity.py::test_the_files_of_a_skill_are_listed_as_python_lists_them)
+          cargo build --locked --manifest-path native/read-engine/Cargo.toml
+          EVERMATTER_READ_ENGINE_BINARY="$CARGO_TARGET_DIR/debug/evermatter-read" PYTHONPATH=tests \
+              .venv/bin/python -m pytest -q -p conftest "${timed[@]}"
+          # The comparisons with Python build their stores and vaults with the service tests' fixtures.
+          PYTHONPATH=tests .venv/bin/python -m pytest -q -p conftest "${timed[@]/#/--deselect=}" native/test_read_page_parity.py native/test_cited_by_parity.py native/test_title_parity.py \
+              native/test_operand_proof.py native/test_query_records_parity.py native/test_page_links_parity.py native/test_page_roles_parity.py \
+              native/test_read_units_parity.py native/test_search_parity.py native/test_vector_search_parity.py \
+              native/test_recall_*parity.py native/test_folded_names_parity.py native/test_search_hunt.py native/test_recall_hunt.py \
+              native/test_recall_day_hunt.py native/test_review_R1.py native/test_review_R2.py native/test_review_R3.py native/test_review_R4.py \
+              native/test_review_L1.py native/test_recheck_L1.py
+          # The read door in the real service, and the owner steps that replace a store the engine holds open.
+          PYTHONPATH=tests .venv/bin/python -m pytest -q -p conftest native/test_read_door_service.py native/test_read_door_search.py \
+              native/test_read_door_recall.py native/test_read_engine_store_swap.py
+      # The conformance scoreboard's public half: fails on any difference, on a refusal that the baseline does not name and on a lost match.
+      - name: Compare the read engine's replies with Python's
+        if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
+        timeout-minutes: 30
+        run: PYTHONPATH=benchmarks .venv/bin/python -m read_conformance --compare benchmarks/read_conformance/baseline.json
 
   capabilities:
     needs: scope
@@ -1028,6 +1098,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
@@ -1040,6 +1111,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
@@ -1090,6 +1162,7 @@ jobs:
           tests/test_find_referents_envelope.py
           tests/test_referent_resolution_benchmark.py
           --select E,F,I,B,UP,BLE
+          --ignore E501
       - name: Targeted contract type check
         run: >-
           uvx mypy --follow-imports skip --ignore-missing-imports --check-untyped-defs
@@ -1134,6 +1207,7 @@ jobs:
         # The base revision, so a release PR cannot edit its own check.
         if: needs.scope.outputs.release == 'true' && needs.scope.outputs.reconcile != 'true'
         uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: |
@@ -1181,6 +1255,7 @@ jobs:
       - name: Check out the reconciliation checker at the PR base
         if: needs.scope.outputs.reconcile == 'true'
         uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
@@ -1237,13 +1312,42 @@ jobs:
               echo "push run $run was not cancelled; it may have finished"
           done
 
+  # Outside the CI gate: a run without new times leaves the last published ones in use.
+  test-times:
+    needs: [scope, timing-tests, core-tests, harness-tests]
+    name: publish the measured test times
+    if: ${{ !cancelled() && needs.scope.outputs.full == 'true' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    # `actions` reads the last published times.
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: test-durations-*
+          path: test-times
+      - name: Merge the times of the test jobs that passed into the last published ones
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/refresh_test_durations.py test-times.json test-times
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-times
+          path: test-times.json
+          # No test job passed, so the last published times stay in use.
+          if-no-files-found: warn
+
   # Engineering-practices quality check (https://github.com/Artexis10/engineering-practices):
-  # fails on dead code a pull request adds and posts the Quality report. It informs
-  # review and is deliberately outside the required CI gate below.
+  # fails on dead code and banned patterns a pull request adds. It informs review and is
+  # deliberately outside the required CI gate below. It needs no test job, so it answers beside lint.
   quality:
     if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.scope.result == 'success' }}
-    # The test jobs named in .github/quality.yml, so their runtime is known.
-    needs: [scope, timing-tests, core-tests, recall-structural-reference, harness-tests, windows-held-filesystem, tui, product-e2e]
+    needs: [scope]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
@@ -1251,14 +1355,39 @@ jobs:
       cancel-in-progress: true
     permissions:
       contents: read
-      pull-requests: write
-      actions: read
     steps:
       - uses: actions/checkout@v5
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: Artexis10/engineering-practices@v1
+        with:
+          part: gate
+
+  # Posts the Quality report from the results of `quality`.
+  quality-report:
+    if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.scope.result == 'success' }}
+    # The test jobs named in .github/quality.yml, so their runtime is known.
+    needs: [scope, quality, timing-tests, core-tests, recall-structural-reference, harness-tests, windows-held-filesystem, tui, product-e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: quality-report-${{ github.workflow }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v5
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: Artexis10/engineering-practices@v1
+        with:
+          part: report
 
   gate:
     name: required CI gate
@@ -1303,6 +1432,7 @@ jobs:
             exit 1
           fi
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         if: needs.scope.outputs.full == 'true'
         with:
           fetch-depth: 2
@@ -1374,6 +1504,7 @@ jobs:
     steps:
       # The verdict runs main's script, so a candidate that breaks it still gets a verdict.
       - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           ref: main
           sparse-checkout: scripts

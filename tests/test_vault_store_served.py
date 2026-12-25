@@ -10,6 +10,7 @@ boundary. The projector, the importer and the media writers reach the store thre
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import datetime as dt
 import hashlib
 import json
@@ -809,6 +810,9 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
         server = runtime._SERVERS[stored.resolve()]
         terminal = server.read_write_terminal
 
+        # A taken read must first reach its filter, which a busy host can need seconds for; the filter then holds it.
+        wait = 5.0 if taken else 0.5
+
         def after_leaf(work):
             blocker = None
             try:
@@ -825,7 +829,7 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
                     queue.setattr(
                         server,
                         "_deadlines",
-                        lambda entry, *_a, **_k: (False, entry + 0.5, entry + 0.5),
+                        lambda entry, *_a, **_k: (False, entry + wait, entry + wait),
                     )
                     return terminal(work)
             finally:
@@ -1241,32 +1245,78 @@ def test_a_committed_save_keeps_a_content_free_outcome_when_its_store_stops_serv
         assert retried["sync"] == {"state": "unavailable", "reason": cause}
 
 
-def claimed_work(root, match=None):
-    """The store's Work collection, revised to declare the pages that hold a finding, so the
-    QUOKKA save routes to it. The due-state projection is reconciled after the revise."""
+def declare_work(root, **declared):
+    """Revise the store's Work collection so that its manifest also holds `declared`, and return its path."""
     import yaml
     from test_collection_store_writer import manifest_path
 
-    from evermatter import due_state, semantic_contract
     from evermatter import vault as vault_module
 
     path = manifest_path()
+    front, body, _ = vault_module.parse_frontmatter((root / path).read_text(), strict=True)
+    guards = call(root, "record_memory", action="inspect", collection=path)["lifecycle_guards"]
+    manifest = "---\n" + yaml.safe_dump({**front, **declared}, sort_keys=False) + "---\n" + body
+    call(root, "record_memory", action="revise", collection=path, why="declared routing",
+         manifest_text=manifest, **guards)
+    return path
+
+
+def lineage_is_current(root):
+    """Whether the lineage tick has nothing left to derive. Until then a restricted caller gets the retry outcome."""
+    from evermatter.vault_store import sensitivity_lineage
+
+    with closing(connection.open_reader(connection.store_path(root), governed=False)) as reader:
+        return sensitivity_lineage.pending(reader, root) == rederive.IDLE
+
+
+def claimed_work(root, match=None, method=None):
+    """The store's Work collection, revised to declare the pages that hold a finding, so the
+    QUOKKA save routes to it, and `method` as its capture method. The due-state projection is
+    reconciled after the revise."""
+    from evermatter import due_state, semantic_contract
+
     server = runtime._SERVERS[root.resolve()]
     with request_scope(owner_principal(surface="mcp")):
         if due_state.load(root) is None:
             server.call(lambda: due_state.reconcile(root))
-    front, body, _ = vault_module.parse_frontmatter((root / path).read_text(), strict=True)
-    guards = call(root, "record_memory", action="inspect", collection=path)["lifecycle_guards"]
-    manifest = "---\n" + yaml.safe_dump(
-        {**front, "claims": {"terms": ["quokka", "census"], "match": match or {"category": ["finding"]}}},
-        sort_keys=False,
-    ) + "---\n" + body
-    call(root, "record_memory", action="revise", collection=path, why="declared routing",
-         manifest_text=manifest, **guards)
+    path = declare_work(
+        root, claims={"terms": ["quokka", "census"], "match": match or {"category": ["finding"]}},
+        **({"capture": {"method": method}} if method else {}),
+    )
     with request_scope(owner_principal(surface="mcp")):
         server.call(lambda: due_state.reconcile(root))
     semantic_contract.warm_corpus_context(root)
     return path
+
+
+def test_a_store_vault_route_and_inspection_name_a_capture_method_the_store_holds(stored, monkeypatch):
+    """A method page the store holds has no file. Each reader of the declaration must still find it.
+
+    Defect: the lookup asked the disk, and the route asked the store's writer outside its
+    authorization scope, so the route dropped the method and inspection reported it unavailable.
+    """
+    from evermatter import capture_method, memory_refs
+    from evermatter import vault as vault_module
+
+    worker_writes(monkeypatch)
+    with store_thread(stored):
+        page = call(stored, "remember", title="Quokka census method", status="active",
+                    summary="How a census is logged.", idempotency_key="census-method",
+                    content="## Observations\n\n- [technique] Count at dawn, then name the nearest site.\n")
+        assert not (stored / page["path"]).exists()
+        frontmatter, _, _ = vault_module.parse_frontmatter(
+            read.owned_bytes(stored, page["path"]).decode(), strict=True)
+        ref = memory_refs.memory_ref(memory_refs.read_identity(frontmatter).id)
+        work = claimed_work(stored, method=ref)
+        saved = call(stored, "remember", **QUOKKA, idempotency_key="census-routed")
+        inspected = call(stored, "record_memory", action="inspect", collection=work)
+        located = capture_method.locate(stored, ref)
+
+    assert saved["records_routing"]["collection"] == work
+    assert saved["records_routing"]["method"] == {"title": "Quokka census method", "read_ref": ref}
+    assert "CAPTURE_METHOD_UNAVAILABLE" not in json.dumps(inspected)
+    # The turn finds a declared method through this lookup.
+    assert located == page["path"]
 
 
 @pytest.mark.parametrize("caller", ["owner", "restricted"])
@@ -1413,6 +1463,7 @@ def test_store_thread_advice_and_replay_follow_the_callers_records_scope(
     stored, tmp_path, monkeypatch, restricted, neutral_scope,
 ):
     from granted_writer import grant_writer
+    from test_collection_store_s1_gate import _until
     from test_governance_egress import write_neutral_class_scope
 
     from evermatter.vocabulary import instances
@@ -1438,6 +1489,7 @@ def test_store_thread_advice_and_replay_follow_the_callers_records_scope(
     read_command = next(c for c in commands.product_commands_for("mcp") if c.name == "read_memory")
     with store_thread(stored):
         work = claimed_work(stored)
+        _until(lambda: lineage_is_current(stored), seconds=20)
         with request_scope(principal):
             saved = writer_lease.invoke_command(command, stored, **arguments)
             replay = writer_lease.invoke_command(command, stored, **arguments)
@@ -1500,6 +1552,81 @@ def test_write_reply_and_replay_withhold_records_advice_after_revocation(stored,
     assert f"not filed in {title}" not in released["user_summary"]
 
 
+def test_each_saves_route_follows_what_its_caller_may_read_at_that_moment(stored, tmp_path, monkeypatch):
+    """Defect: a route computed for an earlier save names a collection, or counts the value of a row, that the
+    release plane has withheld since, or that it withholds from the caller of the next save."""
+    from granted_writer import grant_writer
+    from test_save_advice_scale import append, reconcile
+
+    from evermatter.governance import lifecycle
+    from evermatter.vocabulary import instances
+
+    worker_writes(monkeypatch)
+    govern(stored, "Knowledge Base/Records/Elsewhere/**")
+    folder = stored / "Knowledge Base/_Governance"
+    scope, rule = folder / "scopes/lifecycle.yaml", folder / "rules/lifecycle.yaml"
+    unscoped, shown = scope.read_text(), rule.read_text()
+    access = stored / "Knowledge Base/_access.yaml"
+    external = grant_writer(
+        stored, tmp_path, monkeypatch, writable_paths=["Notes/**"],
+        capture_paths=["Knowledge Base/Notes"], config_dir=tmp_path.parent,
+    )("external")
+    owner = owner_principal(surface="mcp")
+    monkeypatch.setattr(instances, "configuration", lambda _root: None)
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "remember")
+
+    def withhold(path):
+        scope.write_text(unscoped.replace("Records/Elsewhere/**", path))
+        rule.write_text(shown.replace("ceiling: 4", "ceiling: 0"))
+
+    def release():
+        scope.write_text(unscoped)
+        rule.write_text(shown)
+        access.write_text("excluded: []\n")
+
+    def save(slug, principal=external):
+        with request_scope(principal):
+            reply = writer_lease.invoke_command(
+                command, stored, **{**QUOKKA, "status": "active", "title": f"Quokka census meadow {slug}",
+                                    "content": "## Observations\n\n- [finding] The quokka population grew.\n",
+                                    "relation_disposition": "reviewed_none",
+                                    "relation_review_reason": "The census stands on its own."},
+                idempotency_key=slug, idempotency_principal_scope=principal.audience_id)
+        assert "sync" not in reply, (slug, reply["sync"])
+        assert "records_routing" in reply or work not in json.dumps(reply), slug
+        return reply.get("records_routing", {}).get("matched_terms")
+
+    with store_thread(stored):
+        work = claimed_work(stored)
+        # "meadow" is a claim of the collection only while two of its rows have the same words.
+        (_, _), (_, row) = rows = append(stored, work, [{"title": "Meadow walk"}, {"title": "Walk, meadow"}]).items()
+        reconcile(stored, work, [key for key, _path in rows])
+        everything = ["census", "meadow", "quokka"]
+        assert save("first") == everything
+
+        withhold(row.removeprefix("Knowledge Base/"))
+        assert save("row-withheld") == ["census", "quokka"]
+        assert save("row-withheld-owner", owner) == everything
+        release()
+        assert save("row-released") == everything
+
+        withhold(work.removeprefix("Knowledge Base/"))
+        assert save("manifest-withheld-owner", owner) == everything
+        assert save("manifest-withheld") is None
+        release()
+        assert save("manifest-released") == everything
+
+        access.write_text(f"excluded: [{work.removeprefix('Knowledge Base/')}]\n")
+        assert save("manifest-excluded") is None
+        release()
+        assert save("manifest-readmitted") == everything
+
+        with monkeypatch.context() as forgotten:
+            tombstones = lifecycle.tombstoned_paths
+            forgotten.setattr(lifecycle, "tombstoned_paths", lambda root: tombstones(root) | {work})
+            assert save("manifest-tombstoned") is None
+
+
 def test_a_routing_fault_costs_a_save_only_its_routing_advice(stored, monkeypatch):
     """Defect: a routing fault discarded every advice block of the save, such as the names it
     links that no page declares, and marked the whole advice failed."""
@@ -1533,43 +1660,79 @@ def test_a_routing_fault_costs_a_save_only_its_routing_advice(stored, monkeypatc
     assert replay["undeclared_referents"] == reply["undeclared_referents"]
 
 
-def test_a_save_whose_advice_outruns_its_allowance_replies_with_its_outcome_and_marks_the_rest(stored, monkeypatch):
+@pytest.mark.parametrize("slow", ["structure", "routing", "sweep"])
+def test_a_save_whose_advice_outruns_its_allowance_replies_with_what_it_finished_and_marks_the_rest(
+    stored, monkeypatch, slow,
+):
     """Defect: a save ran every advice step whatever it cost, so one slow read held the reply, and on the
-    fallback the store thread, for as long as the read ran. Past the allowance the rest is left out, and the reply
-    and its replay say that the advice is unavailable."""
-    from evermatter import semantic_writes, topic_carrier_considerations, write_advice
+    fallback the store thread, for as long as the read ran. The routing step read every collection before it
+    looked at the time, and a stop after it lost the route that it had found. Past the allowance the rest is
+    left out, the finished blocks stay, and the reply and its replay say that the advice is unavailable."""
+    from evermatter import (
+        capture_sweep,
+        due_state,
+        semantic_writes,
+        structured_collections,
+        topic_carrier_considerations,
+        write_advice,
+    )
 
     worker_writes(monkeypatch)
     arguments = {**QUOKKA, "status": "active", "idempotency_key": "advice-allowance"}
-    structure, routing = semantic_writes._structure_suggestion, semantic_writes._records_routing
-    later: list[str] = []
+    routing, targets = semantic_writes._records_routing, due_state.routing_targets
+    ran: list[str] = []
+    advising = threading.local()
 
-    def slow_structure(*args, **keywords):
-        # A read that works, as an aggregate walk on a large memory does: the allowance counts CPU time.
-        spent = time.thread_time() + 0.2
-        while time.thread_time() < spent:
-            pass
-        return structure(*args, **keywords)
+    def outrun(real, name):
+        def slowly(*args, **keywords):
+            # A read that works, as an aggregate walk on a large memory does: the allowance counts CPU time.
+            if name != "manifest" or getattr(advising, "routes", False):
+                ran.append(name)
+                spent = time.thread_time() + write_advice.ADVICE_SECONDS + 0.1
+                while time.thread_time() < spent:
+                    pass
+            return real(*args, **keywords)
+
+        return slowly
 
     def advice_routing(*args, require_visible_claims=False, **keywords):
         # The leaf routes the stored observation too; only the reply's advice asks for visible claims.
         if require_visible_claims:
-            later.append("routing")
+            ran.append("routing")
         return routing(*args, require_visible_claims=require_visible_claims, **keywords)
 
+    def advice_targets(*args, require_visible_claims=False, **keywords):
+        advising.routes = require_visible_claims
+        try:
+            return targets(*args, require_visible_claims=require_visible_claims, **keywords)
+        finally:
+            advising.routes = False
+
     with store_thread(stored):
-        claimed_work(stored)
-        monkeypatch.setattr(write_advice, "ADVICE_SECONDS", 0.1, raising=False)
-        monkeypatch.setattr(semantic_writes, "_structure_suggestion", slow_structure)
+        work = claimed_work(stored)
+        assert len(due_state._load_shared(stored)["claims"]) > 1
         monkeypatch.setattr(semantic_writes, "_records_routing", advice_routing)
-        monkeypatch.setattr(topic_carrier_considerations, "after_write", lambda *_a, **_k: later.append("carrier"))
+        monkeypatch.setattr(due_state, "routing_targets", advice_targets)
+        monkeypatch.setattr(topic_carrier_considerations, "after_write", lambda *_a, **_k: ran.append("carrier"))
+        module, name, label = {
+            "structure": (semantic_writes, "_structure_suggestion", "structure"),
+            "routing": (structured_collections, "load_manifest", "manifest"),
+            "sweep": (capture_sweep, "advisory", "sweep"),
+        }[slow]
+        monkeypatch.setattr(module, name, outrun(getattr(module, name), label))
         reply = call(stored, "remember", **arguments)
         replay = call(stored, "remember", **arguments)
 
     unavailable = {"state": "unavailable", "reason": "advice_skipped"}
     assert reply["path"] and reply["sync"] == unavailable
-    assert later == []
+    # Routing stops after the first of several manifests, and no step starts after the one that ran out.
+    assert ran == {"structure": ["structure"], "routing": ["routing", "manifest"], "sweep": ["routing", "sweep"]}[slow]
+    if slow == "sweep":
+        assert reply["records_routing"]["collection"] == work
+    else:
+        assert "records_routing" not in reply
     assert replay["replayed"] is True and replay["sync"] == unavailable
+    assert replay.get("records_routing") == reply.get("records_routing")
 
 
 INLINE_SAVES = {
@@ -2040,6 +2203,133 @@ def test_a_record_committed_after_a_saves_observation_logs_it(stored, monkeypatc
     assert after == {"complete": True, "unreflected": [], "pending": []}
 
 
+@pytest.mark.parametrize("arm", ["the store worker", "the leaf"])
+def test_a_retracted_record_leaves_the_due_state_with_its_own_commit(stored, monkeypatch, arm):
+    """Defect: a retraction sent no due-state delta, so an item that was due only because of the retracted row stayed
+    listed until the next rebuild."""
+    from test_collection_store_s1_gate import _until
+    from test_recurring_outcomes import FAMILY, INCIDENTS_PATH, incident_manifest
+
+    from evermatter import due_state, due_state_queue
+    from evermatter.collection_store import capability
+
+    worker_writes(monkeypatch, enabled=arm == "the store worker")
+    records_due_state(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setattr(
+        capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1}
+    )
+    manifest = incident_manifest().replace(
+        "strategy: markdown-items\n  source: Incidents\n", "strategy: sqlite\n  source: Summary\n"
+    ).replace("target: {type: [failure]}", "target: {type: [insight]}")
+    recompute, rebuilds = due_state.recompute, []
+
+    def counted(*args, **kwargs):
+        rebuilds.append(True)
+        return recompute(*args, **kwargs)
+
+    def held():
+        projection = due_state.load(stored)
+        return (projection["categories"].get(FAMILY, {}), projection["claims"][INCIDENTS_PATH]["items"],
+                projection["recurrence"][INCIDENTS_PATH]["rows"])
+
+    with store_thread(stored):
+        server = runtime._SERVERS[stored.resolve()]
+        call(stored, "record_memory", action="create", why="log incidents",
+             manifest_path=INCIDENTS_PATH, manifest_text=manifest)
+        page = call(stored, "remember", **{**QUOKKA, "status": "active"})["path"]
+        # No projector runs here, and the group reads its page's file.
+        (stored / page).parent.mkdir(parents=True, exist_ok=True)
+        (stored / page).write_bytes(read.owned_bytes(stored, page))
+        rows = [call(stored, "record_memory", action="append", collection=INCIDENTS_PATH, why="record an incident",
+                     item={"occurred_on": f"2026-09-0{day}", "summary": f"incident {day}", "status": "open",
+                           "related_notes": [page]}) for day in (1, 2, 3)]
+        with request_scope(owner_principal(surface="mcp")):
+            server.call(lambda: due_state.reconcile(stored))
+        _until(lambda: INCIDENTS_PATH in (due_state.load(stored) or {}).get("recurrence", {}))
+        due_before = set(held()[0])
+        monkeypatch.setattr(due_state, "recompute", counted)
+        shown = call(stored, "record_memory", action="query", collection=INCIDENTS_PATH, columns=["summary"])
+        gone = next(row["id"] for row in shown["rows"] if row["summary"] == "incident 3")
+        retracted = call(stored, "record_memory", action="retract", collection=INCIDENTS_PATH, item_id=gone,
+                         why="entered in error")
+        after = held()
+        if arm == "the store worker":
+            assert due_state_queue._held(stored).covered == due_state_queue._snapshot_points(stored.resolve())
+            published = due_state_queue._held(stored).publishes
+        assert rebuilds == []
+        with request_scope(owner_principal(surface="mcp")):
+            server.call(lambda: due_state.reconcile(stored))
+        _until(lambda: arm == "the leaf" or due_state_queue._held(stored).publishes > published)
+        whole = held()
+
+    assert retracted["outcome"] == "committed"
+    assert due_before == {page} and after[0] == {}
+    assert {item["key"] for item in after[1]} == {row["item_key"] for row in rows[:2]}
+    assert after == whole
+
+
+@pytest.mark.parametrize("arm", ["the store worker", "the leaf"])
+def test_a_log_row_that_came_in_bulk_leaves_the_due_state_with_its_retraction(stored, monkeypatch, arm):
+    """Defect: a bulk write named a log's row by another path than its retraction, so the row stayed due until the
+    next rebuild."""
+    from test_collection_store_s1_gate import _until
+    from test_recurring_outcomes import FAMILY, INCIDENTS_PATH, incident_manifest
+
+    from evermatter import due_state
+
+    worker_writes(monkeypatch, enabled=arm == "the store worker")
+    records_due_state(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
+    manifest = incident_manifest().replace(
+        "  strategy: markdown-items\n  source: Incidents\n  format_version: 1\n",
+        "  strategy: markdown-log\n  source: Log.md\n  format_version: 1\n"
+        "  section: {title: Entries, level: 2}\n"
+        "  item_heading: {level: 3, fields: [{name: occurred_on, type: date, format: '%Y-%m-%d'}, {name: summary, type: string}],"
+        " separator: ' · '}\n  insertion: newest-first\n"
+        "  child_rows: {prefix: '- ', delimiter: '|', fields: [field, value], container_field: details}\n"
+        "  fields:\n    status: {kind: bullet, label: Status}\n    related_notes: {kind: bullet, label: Notes}\n",
+    ).replace("target: {type: [failure]}", "target: {type: [insight]}").replace(
+        "        type: link\n", "        type: link\n    details: {type: array, items: {type: object}}\n")
+    log = INCIDENTS_PATH.rpartition("/")[0] + "/Log.md"
+
+    def held():
+        projection = due_state.load(stored)
+        return (projection["categories"].get(FAMILY, {}), projection["claims"][INCIDENTS_PATH]["items"],
+                projection["recurrence"][INCIDENTS_PATH]["rows"])
+
+    with store_thread(stored):
+        server = runtime._SERVERS[stored.resolve()]
+        # A log comes in by migration alone, so the writer creates it.
+        projector.store_thread_runner(stored)(
+            lambda writer: writer.create_collection(INCIDENTS_PATH, manifest, why="log incidents"))
+        page = call(stored, "remember", **{**QUOKKA, "status": "active"})["path"]
+        # No projector runs here, and the group reads its page's file.
+        (stored / page).parent.mkdir(parents=True, exist_ok=True)
+        (stored / page).write_bytes(read.owned_bytes(stored, page))
+        with request_scope(owner_principal(surface="mcp")):
+            server.call(lambda: due_state.reconcile(stored))
+        _until(lambda: INCIDENTS_PATH in (due_state.load(stored) or {}).get("recurrence", {}))
+        source = "Knowledge Base/Sources/Articles/incident-week.md"
+        commit(stored, puts=(write.PagePut(source, b"---\ntitle: Incident week\ntype: source\n---\n\nThe week.\n"),))
+        guards = call(stored, "record_memory", action="inspect", collection=INCIDENTS_PATH)["lifecycle_guards"]
+        call(stored, "record_memory", action="bulk_upsert", collection=INCIDENTS_PATH, why="log the week",
+             source=source, expected_container_hash=guards["expected_container_hash"],
+             rows=[{"item": {"occurred_on": f"2026-09-0{day}", "summary": f"incident {day}", "status": "open",
+                             "related_notes": [page]}} for day in (1, 2, 3)])
+        before = held()
+        shown = call(stored, "record_memory", action="query", collection=INCIDENTS_PATH, columns=["summary"])
+        gone = next(row["id"] for row in shown["rows"] if row["summary"] == "incident 3")
+        call(stored, "record_memory", action="retract", collection=INCIDENTS_PATH, item_id=gone,
+             why="entered in error")
+        after = held()
+
+    assert len(before[1]) == 3 and set(before[0]) == {page}
+    assert after[0] == {}, "the retracted row left the due state"
+    assert len(after[1]) == len(after[2]) == 2
+    assert {item["path"] for rows in (before[1], before[2], after[1], after[2]) for item in rows} == {log}
+
+
 @pytest.mark.parametrize("projection", ["applied", "behind", "failed", "missing", "unserved"])
 def test_a_records_write_carries_recurrence_only_from_a_projection_that_holds_it(
     stored, monkeypatch, projection
@@ -2251,6 +2541,24 @@ def test_a_background_rebuild_of_the_projection_gives_way_to_a_request(stored, m
 
     assert units[0][0] == "exomem-due-state-rebuild"
     assert units[0][1] >= request_ended
+
+
+def test_a_read_door_gets_the_list_of_what_is_due_that_its_vault_never_had(stored, monkeypatch):
+    """Defect: a new vault has no list until a sweep builds one, and its recalls asked for none. Until then the read
+    door handed each recall back to the worker."""
+    from test_collection_store_s1_gate import _until
+
+    from evermatter import due_state_queue
+
+    worker_writes(monkeypatch)
+    records_due_state(monkeypatch)
+    with store_thread(stored):
+        _until(lambda: due_state_queue.serves(stored) and not due_state_queue.lost(stored), seconds=30)
+        projection = due_state_queue._held(stored)
+        with projection.lock:
+            projection.published = None
+        assert due_state_queue.published(stored) is None, "the first recall does not wait for the list"
+        _until(lambda: due_state_queue.published(stored) is not None, seconds=30)
 
 
 def test_a_save_keeps_the_projection_update_that_another_process_saved(stored, monkeypatch):
@@ -2810,7 +3118,6 @@ def test_a_restricted_store_records_replay_withholds_the_same_row_through_both_f
     from evermatter.collection_store.preview import bound_writer
     from evermatter.governance import egress
     from evermatter.governance.principal import effective_principal
-    from evermatter.vault_store import sensitivity_lineage
 
     worker_writes(monkeypatch, False)
     write_scope(stored, paths=f"Records/Work/Items/{LATER}.md", name="Dispatch")
@@ -2845,17 +3152,13 @@ def test_a_restricted_store_records_replay_withholds_the_same_row_through_both_f
             filters.append(runtime.on_store_thread(root))
         return postfilter(name, result, root, **kwargs)
 
-    def lineage_is_current():
-        with closing(connection.open_reader(connection.store_path(stored), governed=False)) as reader:
-            return sensitivity_lineage.pending(reader, stored) == rederive.IDLE
-
     monkeypatch.setattr(egress, "postfilter", filter_reply)
     with store_thread(stored), capabilities.active_surface(descriptor):
-        _until(lineage_is_current, seconds=20)
+        _until(lambda: lineage_is_current(stored), seconds=20)
         guards = call(stored, "record_memory", action="inspect", collection=CID)["lifecycle_guards"]
         call(stored, "record_memory", action="revise", collection=CID, why="declare the dispatch class",
              manifest_text=manifest_text().replace("title: Work", "title: Work\nsensitivity: [health]"), **guards)
-        _until(lineage_is_current, seconds=20)
+        _until(lambda: lineage_is_current(stored), seconds=20)
         with request_scope(writer):
             saved = writer_lease.invoke_command(command, stored, **arguments)
             assert saved["outcome"] == "committed"
@@ -3442,7 +3745,8 @@ def test_a_save_is_derived_before_the_next_queued_request_when_its_slice_was_sma
         release.wait(30)
 
     def queued():
-        return len(server._requests)
+        # The replica's own step may wait here too, and is no client.
+        return sum(request.execution != "publication" for request in list(server._requests))
 
     threads = [threading.Thread(target=server.call, args=(occupy,))]
     threads[0].start()
@@ -5519,12 +5823,8 @@ def test_an_arrival_save_whose_reply_is_withheld_after_its_commit_reports_it_sto
 
 
 def _bound_ticket(reply: dict) -> str:
-    """The save-bound ticket in a one-step reply's served line, the only place the reply carries it."""
-    import re
-
-    from evermatter import upload_handoff
-
-    return re.search(r"T='(" + re.escape(upload_handoff.TOKEN_PREFIX) + "[0-9a-f]{64})", reply["send"]["shell"])[1]
+    """The save-bound ticket of a one-step reply: its `send` values carry it."""
+    return reply["send"]["ticket"]
 
 
 def test_a_source_bound_arrival_save_with_a_withheld_reply_answers_saved_and_reads_its_receipt(
@@ -5669,6 +5969,67 @@ def test_a_reused_evidence_save_whose_reply_is_withheld_names_the_file_it_kept(s
     assert status["state"] == "saved" and status["receipt"]["state"] == "already_stored", status
 
 
+@pytest.mark.parametrize("lane", ["evidence", "source", "archive"])
+def test_a_protected_upload_answers_its_own_receipt(stored, upload_env, monkeypatch, lane):  # noqa: F811
+    """An upload token names no reader, so the release of a protected save's reply gave the `/upload` door nothing.
+    The door answered 500 for a file that it had stored, and a client that sent it again as a Source stored it twice.
+    An archive always got its receipt, so its lane only guards that."""
+    import io
+    import zipfile
+
+    import httpx
+    from fastmcp import FastMCP
+
+    from evermatter import server_transfer, upload_tokens
+
+    root, _who, _app = upload_env
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "sekret")
+    bearer = upload_tokens.mint("sekret", scope="upload:source") if lane == "source" else "sekret"
+    data = b"day,sum\n1,2\n"
+    fields = {"scope": "northwind-hp7", "category": "receipts", "title": "Receipt", "raw_protection": "1"}
+    if lane == "archive":
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w") as archive:
+            archive.writestr("receipt.csv", data)
+        data, fields = packed.getvalue(), {**fields, "archive": "members"}
+    plain = FastMCP("plain-upload-protected")
+    server_transfer.register_transfer_routes(plain, vault_root=root, media_worker=None)
+
+    # Two spellings of the folder make the save warn, and that warning names the other folder.
+    for spelling in ("northwind-hp7", "northwind_hp7"):
+        (root / "Knowledge Base" / "Evidence" / spelling).mkdir(parents=True, exist_ok=True)
+
+    async def post():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=plain.http_app(), raise_app_exceptions=False),
+            base_url="https://capture.example",
+        ) as client:
+            return await client.post(
+                "/upload", headers={"Authorization": f"Bearer {bearer}"},
+                files={"file": ("receipt.zip" if lane == "archive" else "receipt.csv", data)}, data=fields)
+
+    with store_thread(stored):
+        # A request to the running service carries no caller. The fixtures leave the owner bound in this context.
+        first = contextvars.Context().run(asyncio.run, post())
+        held = sorted(path for path in root.rglob("*") if path.is_file() and "receipt" in path.name)
+        again = contextvars.Context().run(asyncio.run, post())
+
+    assert first.status_code == 201, first.text
+    receipt = first.json()
+    kept = root / (receipt.get("artifact_path") or receipt["path"])
+    assert receipt["path"].startswith("Knowledge Base/") and receipt["ref"].startswith("evermatter://memory/")
+    assert hashlib.sha256(kept.read_bytes()).hexdigest() == receipt["hash"]
+    after = sorted(path for path in root.rglob("*") if path.is_file() and "receipt" in path.name)
+    if lane == "source":  # Each Source upload is a capture of its own, and its receipt names its own copy.
+        assert again.status_code == 201 and again.json()["path"] != receipt["path"]
+    else:
+        assert after == held
+        assert (lane == "archive") or (receipt["warnings"] == [] and {"sensitivity", "tables"} <= receipt.keys())
+        assert (again.status_code, again.json().get("code") or again.json()["state"]) == (
+            (409, "ARTIFACT_EXISTS") if lane == "evidence" else (200, "already_stored"))
+
+
 def test_a_plain_upload_whose_reply_is_withheld_after_its_commit_reports_it_stored(stored, upload_env, monkeypatch):  # noqa: F811
     """The `/upload` door takes the same receipt recovery as the arrival save: its save committed on
     the store thread, the reply was withheld, and indexing `result["path"]` on it answered 500 while
@@ -5745,10 +6106,11 @@ def test_an_upload_session_commit_whose_reply_is_withheld_reports_it_stored(stor
 
 
 def test_an_upload_session_commit_whose_recovery_misses_retries_to_the_true_receipt(stored, monkeypatch):
-    """A resumable evidence session whose committed reply nothing recovers must not record the
-    honest-unknown receipt as final: the commit ends retryable, and a retry without the fault
+    """A resumable evidence session whose save raised after its commit, and whose file nothing finds, must not
+    record the honest-unknown receipt as final: the commit ends retryable, and a retry without the fault
     finishes the session with the true receipt."""
-    from evermatter import server_transfer, upload_sessions
+    from evermatter import preserve, server_transfer, upload_sessions
+    from evermatter.cli_ops import OpError
 
     worker_writes(monkeypatch)
     digest = hashlib.sha256(LABEL).hexdigest()
@@ -5758,6 +6120,12 @@ def test_an_upload_session_commit_whose_recovery_misses_retries_to_the_true_rece
 
     def no_turn_left(_work):
         raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    store = preserve.preserve_stream
+
+    def stored_then_raised(*args, **kwargs):
+        store(*args, **kwargs)
+        raise OpError("INVENTED_FAULT", "an invented fault after the commit", details={"committed": True})
 
     with store_thread(stored):
         session, _secret = upload_sessions.create(
@@ -5770,10 +6138,11 @@ def test_an_upload_session_commit_whose_recovery_misses_retries_to_the_true_rece
         server = runtime._SERVERS[stored.resolve()]
         with monkeypatch.context() as cut:
             cut.setattr(server, "read_write_terminal", no_turn_left)
+            cut.setattr(preserve, "preserve_stream", stored_then_raised)
             cut.setattr(server_transfer, "_recovered_evidence_receipt", lambda *a, **k: None)
             with pytest.raises(upload_sessions.CommitFailed) as outcome:
                 server_transfer.commit_session(stored, session.part, session.record)
-        assert outcome.value.retryable
+        assert outcome.value.code == "EVIDENCE_OUTCOME_UNKNOWN" and outcome.value.retryable
         receipt = server_transfer.commit_session(stored, session.part, session.record)
 
     assert receipt["state"] in ("stored", "already_stored"), receipt
@@ -5781,11 +6150,10 @@ def test_an_upload_session_commit_whose_recovery_misses_retries_to_the_true_rece
     assert (stored / (receipt.get("stored_path") or receipt["path"])).read_bytes() == LABEL
 
 
-def test_a_source_upload_whose_reply_is_withheld_after_its_commit_reports_unknown(stored, upload_env, monkeypatch):  # noqa: F811
-    """A committed Source capture whose reply is withheld answers the honest unknown receipt:
-    `unknown` with `REPLY_WITHHELD` and the worker's reason in diagnostics, no redeem step. A
-    digest lookup cannot stand in for it: every Source upload writes its own page even for
-    bytes already stored, so a digest hit names another capture's page, not this outcome."""
+def test_a_source_upload_whose_reply_is_withheld_after_its_commit_names_its_own_page(stored, upload_env, monkeypatch):  # noqa: F811
+    """A committed Source capture whose reply is withheld answers the page that this capture wrote. A digest
+    lookup cannot give it: every Source upload writes its own page even for bytes already stored, so a digest
+    hit names another capture's page, not this outcome."""
     import httpx
     from fastmcp import FastMCP
 
@@ -5823,13 +6191,10 @@ def test_a_source_upload_whose_reply_is_withheld_after_its_commit_reports_unknow
     assert "first-capture" in first.json()["path"], first.json()
     assert second.status_code == 201, second.text
     receipt = second.json()
-    assert receipt["state"] == "unknown", receipt
-    assert receipt["code"] == "REPLY_WITHHELD", receipt
-    assert receipt["diagnostics"]["withheld"]["reason"] == "terminal_read_not_taken"
     assert "first-capture" not in second.text
-    assert "path" not in receipt and "next" not in receipt
+    assert receipt["hash"] == hashlib.sha256(data).hexdigest() and "code" not in receipt, receipt
     # The withheld reply's capture committed its own page beside the first capture's.
-    assert store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", "%second-capture%"), second.text
+    assert store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", "%second-capture%") == [(receipt["path"],)]
 
 
 def test_a_committed_arrival_save_the_name_lookup_misses_reports_already_stored(stored, upload_env, monkeypatch):  # noqa: F811

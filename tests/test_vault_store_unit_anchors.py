@@ -1815,6 +1815,31 @@ def _prepared_first_anchor(served, writer, monkeypatch):  # noqa: F811
     return units, who, request, prepared
 
 
+@pytest.mark.parametrize(("answer", "outcome"), [("UNAVAILABLE", "RETRY"), ("HIDDEN", "ENDED")])
+def test_an_anchor_waits_out_a_visibility_check_that_could_not_read_its_store(
+    served, writer, monkeypatch, answer, outcome,  # noqa: F811
+):
+    """Defect: a visibility check that could not read its store answered "not visible", and the anchor
+    ended for good during a store outage. Only a page that is withheld ends it; an outage retries."""
+    from evermatter.collection_store import edit_back
+    from evermatter.governance import egress
+
+    _page_with_a_lifecycle_record(served, writer, related=True)
+    projector.Projector(served, run=lambda work: work(writer)).run_pass()
+    with principal.library_scope():
+        unit = next(unit for unit in semantic_index.selected_parent_index_state(
+            served, LIFECYCLE_PAGE).document.units if unit.anchor is None)
+    who = principal.owner_principal()
+    inbox = unit_anchors.AnchorInbox()
+    inbox.offer((unit_anchors.AnchorRequest(unit.unit_ref, who, time.time(), None),))
+    assert unit_anchors.persist(inbox, writer)
+    monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0)
+    (request,) = unit_anchors.pending(writer.connection, time.time())
+    monkeypatch.setattr(egress, "page_visibility", lambda *_args, **_kwargs: egress.PageVisibility[answer])
+
+    assert unit_anchors.prepare(served, request, who, time.time()) is unit_anchors.Outcome[outcome]
+
+
 def test_an_anchor_does_not_advance_history_while_another_page_holds_its_page_id(served, writer, monkeypatch):  # noqa: F811
     """Defect: a copy of the page took its page ID after the anchor writer read the page, and the anchor
     still carried the page's lifecycle history forward under an ID that two pages held."""

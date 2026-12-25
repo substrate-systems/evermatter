@@ -57,6 +57,7 @@ from . import (
     relation_registry,
     request_budget,
     semantic_language_registry,
+    source_corrections,
 )
 from .collection_store.ownership import reader
 from .graph_released import Released, governed_reads
@@ -1044,6 +1045,7 @@ class _Reader:
         self._author_cut = "" if released is None else f" AND {released.author('e')}"
         self._node_cut = "" if released is None else f" AND {released.node('graph_nodes.node_key')}"
         self._verdicts: dict[str, bool] = {}
+        self._replaced = source_corrections.silence(vault_root)
         from .vault_store import read as store_read
 
         identity = store_read.snapshot_identity(connection, ("generation",))
@@ -1082,7 +1084,7 @@ class _Reader:
     def _path_ok(self, path: str) -> bool:
         cached = self._verdicts.get(path)
         if cached is None:
-            cached = _GOVERNANCE_SEGMENT not in f"/{path}" and (
+            cached = _GOVERNANCE_SEGMENT not in f"/{path}" and not self._replaced.covers(path) and (
                 self._keep is None or bool(self._keep(path))
             )
             self._verdicts[path] = cached

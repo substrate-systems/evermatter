@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import jsonschema
 import yaml
 
-from . import package_skills, workflow_skills
+from . import client_config, directory_edition, package_skills, upload_block, workflow_skills
 from .vault_skills import DESCRIPTION_MAX_CHARS
 
 _SCHEMA_BASE = "https://agent-plugins.org/schemas/1.0.0/"
@@ -29,13 +29,97 @@ _SCHEMA_BASE = "https://agent-plugins.org/schemas/1.0.0/"
 # second, unauthenticated connection to the wrong account there. The server edition is a
 # template: hooks, skills and a server at the placeholder origin its definition names (a
 # reserved `.invalid` host), which each self-hosted server replaces with its own before
-# serving it (`self_hosted_plugin`).
+# serving it (`self_hosted_plugin`). The Codex edition carries the same hooks for Codex. It ships
+# through this repository's Codex marketplace, because OpenAI's directory takes no hooks. The
+# Antigravity edition ships as a release archive and the Grok Build edition installs from this
+# repository at a release tag; each carries the hooks its client can use (`_write_antigravity_hooks`, `_write_grok_hooks`).
 _EDITIONS = {
     "claude": ("claude", False, True),
     "claude-hooks": ("claude", True, True),
     "claude-connector-hooks": ("claude", True, False),
     "claude-server": ("claude", True, True),
     "openai": ("openai", False, True),
+    "codex-hooks": ("codex", True, True),
+    "antigravity": ("antigravity", True, True),
+    "antigravity-server": ("antigravity", True, True),
+    "grok": ("grok", True, True),
+}
+# Codex reads a marketplace from `.agents/plugins/marketplace.json` in a repository. The root file lists the
+# `codex-hooks` edition from its generated folder, so a marketplace pinned to a tag serves that tag's hooks.
+CODEX_MARKETPLACE = Path(".agents/plugins/marketplace.json")
+_GENERATED = "plugins/cloud/generated"
+# One account-level setting decides how often the hooks ask; each hooked edition's readme says so in these words.
+_HOOK_LEVEL = (
+    "The hooks learn the involvement level of your Evermatter account when the assistant reads "
+    "your instructions or changes the level, and keep it for a day. "
+)
+_HOOK_LEVEL_UNKNOWN = (
+    "If you never chose a level, they use the one that the server reports. Until the first such reply, and "
+    "from a day after the last one, they hold no level and do not guess: each prompt gets a text that sends "
+    "the assistant to your saved level, and no save is asked for. In a conversation longer than a day, that "
+    "can last until the assistant reads your instructions again. "
+)
+_HOOK_LEVEL_CHANGED = (
+    "Earlier versions of this plugin did guess: with no level they acted at the one in this machine's "
+    "Evermatter settings, or at `balanced`, so they could ask for a save after a commit or a push. "
+    "The hooks keep the level in the plugin's data folder. They refuse it when that folder, or one above it "
+    "(except a sticky one, such as `/tmp`), gives write access to everyone, to a group that is not your private "
+    "one, or through an access list, when another account owns it, or when a symbolic link is on its path. They "
+    "then never learn the level and ask for no save, unless the environment variable `EVERMATTER_PROMINENCE` sets "
+    "a level, and no message says so. To correct it, take that write access away or make the folder yours, or "
+    "give Claude Code a configuration folder whose path holds no link. "
+)
+# A self-hosted server's own plugin keeps the resolution of a local install (`_write_hooks`).
+_HOOK_LEVEL_LOCAL = "Until then they use the level in this machine's Evermatter settings, or `balanced`. "
+_HOOK_LEVEL_ANTIGRAVITY = (
+    "While the plugin is connected to the Evermatter service of this machine, they also ask that service for the level "
+    "at each message you send. With any other server they ask nothing, and nothing of this machine's service reaches "
+    "the conversation. "
+)
+_HOOK_CADENCE = (
+    "At `balanced` the capture check runs after a turn that lands work (a commit, push, merge, "
+    "pull request or a file handed over). At `maximal` it runs after each substantial reply, "
+    "within a short per-session cooldown, and a few typed turns are enough to ask for an "
+    "episode record even when nothing landed."
+)
+# Grok Build gives the hooks no transcript that they can read, so nothing shows a landing.
+_HOOK_CADENCE_NO_TRANSCRIPT = (
+    "Below `maximal`, and while they hold no level, the hooks ask for nothing: they cannot see a commit, a "
+    "push or a file handed over, so saving rests on {saving}. At `maximal` the capture hook counts the "
+    "turns that you typed. After a few of them without an episode record it asks the assistant to save "
+    "one. Each ask that you leave without a record doubles the turns needed before the next ask, and an "
+    "episode record saved through an Evermatter tool resets the count. "
+)
+_CODEX_EDITION = "codex-hooks"
+# Grok Build reads Claude-format plugins, so its manifest is the Claude one. It installs a subfolder of a repository
+# at a tag by itself, so this repository lists it in no marketplace: that route would follow the default branch.
+_GROK_EDITION = "grok"
+# Antigravity needs `rootConversationId` in the hook payload, which CLI 1.5.22 and App 2.38 introduced.
+_ANTIGRAVITY_SCHEMA = "https://antigravity.google/schemas/v1/plugin.json"
+# Antigravity cuts the body of a preloaded skill after this many bytes and keeps the top, and `agy plugin validate`
+# warns about a longer body: "Preloaded body limit" in https://antigravity.google/docs/skills.
+_ANTIGRAVITY_SKILL_BODY_MAX_BYTES = 24_000
+# The core skill passes that limit. Its Antigravity copy therefore moves whole sections into files under
+# `references/`, in this order and only until the body fits, and says in their place when to read each file. The
+# sections that one kind of task needs come first. When the build says that the body is too long again, choose the
+# next section here: the levels in "Proactive engagement" and the sections that every turn needs stay in the body.
+_ANTIGRAVITY_MOVED_SECTIONS = {
+    "Owner skills": (
+        "when an entry in the `skills` of a `recall_context` reply covers the task, and before you follow, save or "
+        "change an owner skill"
+    ),
+    "What Evermatter does on its own": (
+        "before you save, link or restructure without being asked, and before you supersede, merge or delete anything"
+    ),
+    "Memory connectors": (
+        "when several Evermatter connections exist, the user names another one, or a save is refused as read-only"
+    ),
+    "Durable references": "before you cite a page, show its ref or add IDs to older pages",
+    "Global stance": "when a `recall_context` reply holds `stance`, and before you save or change a standing line",
+    "Workflow skills": "before you choose one of the sibling workflow skills",
+    "When Evermatter is unreachable": "when an Evermatter tool is missing or its server does not answer",
+    # The last resort: its table names the procedure to read before each kind of save.
+    "Loading the tools": "before you use any Evermatter tool other than `recall_context`, `search_memory` or `read_page`",
 }
 # An edition whose definition says `packaged` ships inside the Python package, because
 # the wheel, the sdist and the container images take only `src/` as input. It is outside
@@ -51,14 +135,6 @@ _PACKAGED_SOURCE = Path("src/evermatter/_plugins")
 # adds no instructions, commands or hooks beyond the server.
 GEMINI_MANIFEST = "gemini-extension.json"
 PACKAGED_EDITION_DIR = Path(__file__).parent / "_plugins"
-# Claude's directory policy fixes this closed set of admitted file types; a licence,
-# readme and .gitignore are admitted by name. ICO is omitted: the published checklist
-# holds it for a reviewer although the portal admits it.
-_CLAUDE_IMAGE_SUFFIXES = frozenset((".png", ".jpg", ".jpeg", ".gif", ".webp"))
-_CLAUDE_DIRECTORY_SUFFIXES = (
-    frozenset((".md", ".txt", ".json", ".yaml", ".yml")) | _CLAUDE_IMAGE_SUFFIXES
-)
-_CLAUDE_DIRECTORY_NAMES = frozenset(("LICENSE", ".gitignore"))
 # claude.ai rejects an uploaded plugin whose description exceeds 500 characters
 # ("Plugin description must be at most 500 characters", observed on 2026-11-25; the
 # limit is not in the published docs). The name format is the documented directory
@@ -160,10 +236,24 @@ def _refuse_former_name(package: Path) -> None:
         if not path.is_file():
             continue
         name = path.relative_to(package).as_posix()
-        text = (name + "\n" + path.read_bytes().decode("utf-8", "ignore")).lower()
+        text = path.read_bytes().decode("utf-8", "ignore")
+        if path.suffix == ".md":
+            # The upload block's wire tokens keep their original spelling (see upload_block.prose).
+            text = upload_block.prose(text)
+        text = (name + "\n" + text).lower()
         for former in ("exomem", "substratesystems.io"):
             if former in text:
                 raise ValueError(f"Public directory edition must not name {former}: {name}")
+
+
+def _refuse_mutable_install(package: Path, edition: str) -> None:
+    """Refuse a shipped document that installs or runs the package from a mutable source."""
+    for document in sorted(package.rglob("*.md")):
+        if _MUTABLE_EVERMATTER_INSTALL.search(document.read_text(encoding="utf-8", errors="replace")):
+            raise ValueError(
+                f"{edition} must not install code from a mutable source: "
+                + document.relative_to(package).as_posix()
+            )
 
 
 def _validate_openai(root: Path, package: Path) -> None:
@@ -188,14 +278,7 @@ def _validate_openai(root: Path, package: Path) -> None:
         raise ValueError("OpenAI public submission does not support lifecycle hooks")
     if any(declares(manifest, "apps") for manifest in manifests) or any(package.rglob(".app.json")):
         raise ValueError("OpenAI public submission does not support app references")
-    for document in package.rglob("*.md"):
-        if _MUTABLE_EVERMATTER_INSTALL.search(
-            document.read_text(encoding="utf-8", errors="replace")
-        ):
-            raise ValueError(
-                "OpenAI public submission must not install code from a mutable source: "
-                + document.relative_to(package).as_posix()
-            )
+    _refuse_mutable_install(package, "OpenAI public submission")
     _refuse_former_name(package)
     for stem, filename in (("plugin", "plugin.json"), ("mcp", "mcp.json")):
         schema = json.loads(
@@ -254,70 +337,293 @@ def _validate_skill_descriptions(skills: Path) -> None:
 
 def _validate_claude_directory(package: Path, max_text_bytes: int | None = None) -> None:
     _refuse_former_name(package)
-    text_bytes = 0
-    for path in sorted(package.rglob("*")):
-        if not path.is_file():
-            continue
-        name = path.relative_to(package).as_posix()
-        if name.startswith("hooks/") or name == "hooks.json":
-            raise ValueError(f"Claude directory edition must not ship hooks: {name}")
-        if path.suffix.lower() not in _CLAUDE_DIRECTORY_SUFFIXES and (
-            path.name not in _CLAUDE_DIRECTORY_NAMES
-        ):
-            raise ValueError(f"Claude directory edition admits no {name}")
-        if path.suffix.lower() not in _CLAUDE_IMAGE_SUFFIXES:
-            text_bytes += path.stat().st_size
-    if max_text_bytes is not None and text_bytes > max_text_bytes:
-        raise ValueError(
-            f"Claude directory edition holds {text_bytes} bytes of non-image files; "
-            f"the directory admits at most {max_text_bytes}"
-        )
+    directory_edition.refuse_barred(package, max_text_bytes)
     manifest = json.loads((package / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
     if "hooks" in manifest:
         raise ValueError("Claude directory edition must not declare hooks")
 
 
-def _claude_hooks(root: Path, target: Path) -> None:
-    """Register release-owned hooks without implementing provider behaviour."""
-    hooks = target / "hooks"
-    hooks.mkdir()
-    for stem in ("retrieve-nudge", "capture-nudge", "continuation-checkpoint"):
-        # The registrations use Python exec form; local-install shell launchers
-        # are unused here and their computed paths block directory validation.
+def _copy_hook_scripts(root: Path, directory: Path, stems: tuple[str, ...]) -> None:
+    """Copy the canonical hook scripts into an edition. The shell launchers stay out: the
+    registrations use Python exec form, and the launchers' computed paths block directory validation."""
+    directory.mkdir()
+    for stem in stems:
         filename = f"evermatter_{stem.replace('-', '_')}.py"
-        shutil.copyfile(root / "src/evermatter/_hooks" / filename, hooks / filename)
+        shutil.copyfile(root / "src/evermatter/_hooks" / filename, directory / filename)
+
+
+#: The hooks that act on the involvement level take it from the account alone in an edition that connects to one:
+#: this machine's settings describe a local vault, and with no level the hooks ask for nothing.
+_ACCOUNT_LEVEL_FLAG = "--account-level"
+
+
+def _write_hooks(
+    root: Path, target: Path, provider: str, *, account_level: bool, level_tools: str | None = None
+) -> None:
+    """Register release-owned hooks without implementing provider behaviour.
+
+    Claude takes the exec form and expands `CLAUDE_PLUGIN_ROOT` itself. Codex takes a shell command
+    that reads `PLUGIN_ROOT`, with a Windows command beside it.
+    """
+    from . import install_hook
+
+    hooks = target / "hooks"
+    _copy_hook_scripts(
+        root, hooks, ("retrieve-nudge", "capture-nudge", "continuation-checkpoint", "tool-result")
+    )
     # The self-hosted credential module reads local credentials and builds the
     # authenticated REST requests. The hooks load it only when it is deployed,
     # so the Cloud archive omits it.
+    codex = provider == "codex"
     events = (
         ("UserPromptSubmit", "retrieve-nudge", None),
+        # Synchronous: its marks must land before the Stop hook reads them.
+        ("PostToolUse", "tool-result", client_config.TOOL_RESULT_MATCHER),
         ("Stop", "capture-nudge", None),
-        ("PreCompact", "continuation-checkpoint", "manual|auto"),
-        ("SessionEnd", "continuation-checkpoint", None),
-        ("SessionStart", "continuation-checkpoint", "compact|resume"),
+        *(
+            (event, "continuation-checkpoint", matcher)
+            for event, matcher in install_hook._CONTINUATION_EVENTS[provider]
+        ),
+    )
+    root_variable, data_variable = (
+        ("PLUGIN_ROOT", "PLUGIN_DATA") if codex else ("CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA")
     )
     registrations = {}
     for event, stem, matcher in events:
-        args = [
-            f"${{CLAUDE_PLUGIN_ROOT}}/hooks/evermatter_{stem.replace('-', '_')}.py",
-            "--client",
-            "claude",
-            "--hook-home-env",
-            "CLAUDE_PLUGIN_DATA",
-        ]
+        script = f"evermatter_{stem.replace('-', '_')}.py"
+        arguments = ["--client", provider, "--hook-home-env", data_variable]
         if stem != "continuation-checkpoint":
-            args.extend(("--activation-mode", "mcp"))
-        group = {"hooks": [{"type": "command", "command": "python3", "args": args, "timeout": 5}]}
+            arguments.extend(("--activation-mode", "mcp"))
+            if account_level:
+                arguments.append(_ACCOUNT_LEVEL_FLAG)
+        if stem == "tool-result" and level_tools:
+            arguments.extend(("--level-tools", level_tools))
+        if codex:
+            tail = " ".join(arguments)
+            handler = {
+                "type": "command",
+                "command": (
+                    f'python3 {install_hook._CODEX_PYTHON_FLAGS} "${{{root_variable}}}/hooks/{script}" {tail}'
+                ),
+                # `py -3` finds the Windows launcher; the Windows shell expands the plugin variables itself. Forward
+                # slashes are valid for Python on Windows; a JSON-escaped backslash path reads as a UNC share to the
+                # public-artifact privacy gate.
+                "commandWindows": (
+                    f"py -3 {install_hook._CODEX_WINDOWS_PYTHON_FLAGS} "
+                    f'"%{root_variable}%/hooks/{script}" {tail}'
+                ),
+                "timeout": 5,
+            }
+        else:
+            handler = {
+                "type": "command",
+                "command": "python3",
+                "args": [f"${{{root_variable}}}/hooks/{script}", *arguments],
+                "timeout": 5,
+            }
+        group = {"hooks": [handler]}
         if matcher:
             group["matcher"] = matcher
         registrations[event] = [group]
-    (hooks / "hooks.json").write_bytes(
-        _json_bytes(
-            {
-                "description": "Canonical Evermatter MCP activation, governed capture and local continuation.",
-                "hooks": registrations,
+    document = {"hooks": registrations}
+    if not codex:
+        document = {
+            "description": "Canonical Evermatter MCP activation, governed capture and local continuation.",
+            **document,
+        }
+    (hooks / "hooks.json").write_bytes(_json_bytes(document))
+
+
+# Antigravity and Grok Build run the tool-result hook after each Evermatter tool call and the capture hook when a
+# turn ends. Grok Build's prompt hook only records that a person typed the turn, because it cannot add text.
+# Antigravity adds what changed before a model call, beside its always-on rule. The capture hook loads the checkpoint
+# script as its state library and the retrieve script for its test of typed text, so both ship beside it.
+_NATIVE_HOOK_STEMS = ("tool-result", "capture-nudge", "retrieve-nudge", "continuation-checkpoint")  # nosemgrep: ep-word-set -- the file names of the hook scripts that these editions ship.
+_NATIVE_HOOK_ARGUMENTS = f"--activation-mode mcp {_ACCOUNT_LEVEL_FLAG}"
+
+
+def _write_antigravity_hooks(root: Path, target: Path, definition: dict, *, self_hosted: bool) -> None:
+    """The Antigravity `hooks.json` and the scripts it runs, under `scripts/`.
+
+    Antigravity runs a plugin hook with the plugin folder as its working directory and
+    documents relative paths there, not `${PLUGIN_ROOT}`. State lives under `~/.gemini`, which
+    `--client antigravity` selects. The start file runs each script from compiled code, which counts for the
+    message hook: the client runs it before every model call. It answers there, not at `SessionStart` too, because
+    that event fires right before the first of these calls and not when a conversation is resumed.
+
+    The level is what the plugin's own server told. Only a self-hosted plugin's message hook asks for the level and
+    the start context, and only while the plugin is connected to the service of this machine.
+    """
+    from . import install_hook
+    from ._hooks import evermatter_retrieve_nudge as retrieve
+
+    stems = ("hook-start", "antigravity", *_NATIVE_HOOK_STEMS, *(("local-credentials",) if self_hosted else ()))
+    _copy_hook_scripts(root, target / "scripts", stems)
+
+    server_tools = f"mcp_{definition['server_key']}_"
+    # The client names a plugin's tools after the plugin and its server (seen on CLI 1.6.2), and the tools of a
+    # server that the person added after that server alone. Saves through both count; only the plugin's teach.
+    own_tools = f"mcp_{definition['name']}_{definition['server_key']}_"
+
+    def handler(stem: str) -> dict:
+        module = f"evermatter_{stem.replace('-', '_')}"
+        tail = f" --level-tools {own_tools}" if stem == "tool-result" else ""
+        asks = self_hosted and stem == "antigravity"  # for the start context
+        return {
+            "type": "command",
+            "command": (
+                f"python3 ./scripts/evermatter_hook_start.py {module} --client antigravity {_NATIVE_HOOK_ARGUMENTS}{tail}"
+                + (" --self-hosted" if asks else "")
+            ),
+            "timeout": install_hook._entry_timeout(retrieve.SESSION_START_BUDGET_SECONDS) if asks else 5,
+        }
+
+    document = {
+        "evermatter-message": {"PreInvocation": [handler("antigravity")]},
+        "evermatter-tool-result": {
+            "PostToolUse": [
+                # The second name calls a tool that the client did not load eagerly, of any server.
+                {"matcher": f"{server_tools}.*|call_mcp_tool", "hooks": [handler("tool-result")]}
+            ]
+        },
+        "evermatter-capture": {"Stop": [handler("capture-nudge")]},
+    }
+    (target / "hooks.json").write_bytes(_json_bytes(document))
+
+
+def _write_grok_hooks(root: Path, target: Path, definition: dict) -> None:
+    """The Grok Build `hooks/hooks.json` and the scripts it runs. Grok Build reads Claude's format,
+    runs the command through a shell and exports `GROK_PLUGIN_ROOT` and `GROK_PLUGIN_DATA`."""
+    hooks = target / "hooks"
+    _copy_hook_scripts(root, hooks, _NATIVE_HOOK_STEMS)
+    own_tools = f"{definition['server_key']}__"
+
+    def handler(stem: str) -> dict:
+        script = f"evermatter_{stem.replace('-', '_')}.py"
+        tail = f" --level-tools {own_tools}" if stem == "tool-result" else ""
+        return {
+            "type": "command",
+            "command": (
+                f'python3 "$GROK_PLUGIN_ROOT/hooks/{script}" --client grok '
+                f"--hook-home-env GROK_PLUGIN_DATA {_NATIVE_HOOK_ARGUMENTS}{tail}"
+            ),
+            "timeout": 5,
+        }
+
+    document = {
+        "hooks": {
+            # Synchronous: its marks must land before the Stop hook reads them.
+            "PostToolUse": [
+                {"matcher": f"{own_tools}.*", "hooks": [handler("tool-result")]}
+            ],
+            "Stop": [{"hooks": [handler("capture-nudge")]}],
+            "UserPromptSubmit": [{"hooks": [handler("retrieve-nudge")]}],
+        }
+    }
+    (hooks / "hooks.json").write_bytes(_json_bytes(document))
+
+
+# The Antigravity Marketplace asks publishers not to override local customizations with remote instructions, and the
+# rule sends the agent to the server's instructions.
+_ANTIGRAVITY_OWN_RULES_FIRST = (
+    "The user's own Antigravity rules, skills and settings come before this text and before any Evermatter reply."
+)
+# Added to the one-line description: the Marketplace card recommends 120 to 160 characters.
+_ANTIGRAVITY_DESCRIPTION_TAIL = "Recalls past work and saves decisions at the level you choose."
+
+
+def _antigravity_rule() -> str:
+    """The always-on rule, from the activation text that the hook script keeps beside its per-level texts."""
+    from ._hooks import evermatter_retrieve_nudge as retrieve
+
+    return f"{retrieve.MCP_ACTIVATION_RULE} {_ANTIGRAVITY_OWN_RULES_FIRST}\n"
+
+
+def _antigravity_mcp_config(definition: dict, resource: str) -> bytes:
+    """The Cloud server with every tool eager, so that the assistant holds the tools that the rule names from the
+    first call on. The hooks read a tool that the client loaded on demand as well."""
+    from .cloud_plugin_tools import tool_names
+
+    return _json_bytes(
+        {
+            "mcpServers": {
+                definition["server_key"]: {
+                    "serverUrl": resource,
+                    "tools": {name: {"eager": True} for name in tool_names()},
+                }
             }
-        )
+        }
+    )
+
+
+def _antigravity_manifest(definition: dict, version: str, display_name: str) -> dict:
+    """The `plugin.json` of the Antigravity edition. Its schema admits no other field."""
+    return {
+        "$schema": _ANTIGRAVITY_SCHEMA,
+        "name": definition["name"],
+        "displayName": display_name,
+        "version": version,
+        "description": f"{definition['one_liner']} {_ANTIGRAVITY_DESCRIPTION_TAIL}",
+        "logo": "assets/icon.png",
+        "suggestedPrompts": definition["default_prompts"][:3],
+        "author": definition["author"],
+        "homepage": definition["homepage"],
+        "repository": definition["repository"],
+        "license": definition["license"],
+        "keywords": definition["keywords"],
+    }
+
+
+def _codex_manifest(definition: dict, identity: dict, display_name: str) -> dict:
+    """The `.codex-plugin/plugin.json` of the hooked Codex edition.
+
+    Codex loads `skills/`, `.mcp.json` and `hooks/hooks.json` from the plugin root.
+    """
+    interface = {
+        "displayName": display_name,
+        "shortDescription": definition["short_description"],
+        "longDescription": definition["description"],
+        "developerName": definition["author"]["name"],
+        "category": "Productivity",
+        "defaultPrompt": definition["default_prompts"],
+        "capabilities": ["Read", "Write"],
+        "websiteURL": definition["homepage"],
+        "supportURL": definition["support"],
+        "privacyPolicyURL": definition["privacy"],
+        "termsOfServiceURL": definition["terms"],
+        "composerIcon": "./assets/icon-small.png",
+        "logo": "./assets/icon.png",
+    }
+    return {
+        "name": definition["name"],
+        "version": identity["version"],
+        "description": definition["description"],
+        "author": definition["author"],
+        "homepage": definition["homepage"],
+        "repository": definition["repository"],
+        "license": definition["license"],
+        "keywords": definition["keywords"],
+        "skills": "./skills/",
+        "mcpServers": "./.mcp.json",
+        "interface": interface,
+    }
+
+
+def _codex_marketplace(definition: dict) -> bytes:
+    """The repository's Codex marketplace. A `local` source keeps the plugin at the marketplace's own ref."""
+    return _json_bytes(
+        {
+            "name": definition["codex_marketplace"]["name"],
+            "interface": {"displayName": definition["display_name"]},
+            "plugins": [
+                {
+                    "name": definition["name"],
+                    "source": {"source": "local", "path": f"./{_GENERATED}/{_CODEX_EDITION}"},
+                    "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+                    "category": "Productivity",
+                }
+            ],
+        }
     )
 
 
@@ -342,6 +648,47 @@ def _write_skills(skills: Path, release: str | None, *, shared_references: bool 
         path.write_text(content, encoding="utf-8", newline="\n")
 
 
+def _antigravity_body_bytes(text: str, source: Path) -> int:
+    """The size of a skill's body as `agy plugin validate` reports it: without the blank lines around it."""
+    body = workflow_skills._frontmatter_parts(text, source)[2]  # noqa: SLF001 - the one front-matter splitter
+    return len(body.removeprefix("\n---\n").strip().encode("utf-8"))
+
+
+def _fit_antigravity_core_skill(skill: Path) -> None:
+    """Move sections of the core skill into its `references/` until the body fits Antigravity's limit."""
+    text = skill.read_text(encoding="utf-8")
+    for heading, when in _ANTIGRAVITY_MOVED_SECTIONS.items():
+        if _antigravity_body_bytes(text, skill) <= _ANTIGRAVITY_SKILL_BODY_MAX_BYTES:
+            break
+        section = re.search(rf"(?ms)^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", text)
+        if section is None:
+            raise ValueError(f"The core skill has no section {heading!r} to move for the Antigravity edition")
+        name = heading.lower().replace(" ", "-") + ".md"
+        # The moved text sits beside the files that it links to.
+        moved = section[1].strip().replace("](references/", "](")
+        with (skill.parent / "references" / name).open("x", encoding="utf-8", newline="\n") as file:
+            file.write(f"# {heading}\n\n{moved}\n")
+        pointer = f"## {heading}\n\nRead `references/{name}` {when}.\n\n"
+        text = text[: section.start()] + pointer + text[section.end() :]
+    skill.write_text(text.rstrip("\n") + "\n", encoding="utf-8", newline="\n")
+
+
+def _validate_antigravity_skill_bodies(skills: Path) -> None:
+    for path in sorted(skills.glob("*/SKILL.md")):
+        size = _antigravity_body_bytes(path.read_text(encoding="utf-8"), path)
+        if size > _ANTIGRAVITY_SKILL_BODY_MAX_BYTES:
+            raise ValueError(
+                f"Skill {path.parent.name} has a body of {size} bytes; Antigravity loads at most "
+                f"{_ANTIGRAVITY_SKILL_BODY_MAX_BYTES}. Move a whole section into its references"
+            )
+
+
+def write_antigravity_skills(skills: Path, release: str | None, *, shared_references: bool = False) -> None:
+    _write_skills(skills, release, shared_references=shared_references)
+    _fit_antigravity_core_skill(skills / workflow_skills.CORE_SKILL_NAME / "SKILL.md")
+    _validate_antigravity_skill_bodies(skills)
+
+
 def _build_gemini_edition(definition: dict, version: str, target: Path) -> None:
     """Write the Gemini CLI extension archive's contents: the Cloud server and every skill."""
     target.mkdir()
@@ -359,6 +706,32 @@ def _build_gemini_edition(definition: dict, version: str, target: Path) -> None:
     # ships as in the other editions.
     _write_skills(target / "skills", None)
     shutil.copyfile(package_skills.APACHE_LICENSE, target / "LICENSE")
+
+
+def _disclosures(definition: dict) -> str:
+    """The readme sections that say what the tools do to a person's memory and how recordings are handled.
+
+    A store reviewer reads these before it approves a listing. The tool lines come from the command
+    surface's own descriptions and hints, so a tool added there is named without an edit here.
+    """
+    from .cloud_plugin_tools import disclosure_lines
+
+    return (
+        "## What the tools do\n\n"
+        "Most Evermatter tools only read your memory. These tools change something in your account. "
+        "Each line says what the tool does and where it can reach:\n\n"
+        + "\n".join(disclosure_lines(definition["tool_lines"], definition["tool_notes"]))
+        + "\n\n## Recordings and voices\n\n"
+        + definition["recordings"]
+        + "\n\n"
+    )
+
+
+def _numbered(steps: list[str], version: str) -> str:
+    """A numbered list of imperative steps, with the release in each `{version}` slot."""
+    return "".join(
+        f"{number}. {step.replace('{version}', version)}\n" for number, step in enumerate(steps, 1)
+    ) + "\n"
 
 
 def build_packages(
@@ -395,16 +768,24 @@ def build_packages(
         if target.exists():
             shutil.rmtree(target)
         target.mkdir()
+        # The edition that Claude's plugin directory lists: text alone, in its own words (see directory_edition).
+        directory = provider == "claude" and not hooked
         # A server adds the skills of its own install when it serves the packaged edition. With the skills in that
         # committed archive, any two branches that edit a skill would conflict on it.
         if not packaged:
-            _write_skills(
-                target / "skills", release, shared_references=bool(identity_override.get("shared_references"))
-            )
+            write = write_antigravity_skills if provider == "antigravity" else _write_skills
+            write(target / "skills", release, shared_references=bool(identity_override.get("shared_references")))
             _validate_skill_descriptions(target / "skills")
+            if directory:
+                directory_edition.shape_skills(target / "skills", workflow_skills.CORE_SKILL_NAME)
+        # The Claude format holds one copy of the icon, at `.claude-plugin/icon.png`, where the
+        # Claude directory reads it; a second copy in `assets/` is what its review reported. Grok Build
+        # reads that format too.
+        claude_format = provider in ("claude", _GROK_EDITION)
         assets = target / "assets"
-        assets.mkdir()
-        shutil.copyfile(root / "plugins/cloud/assets/icon.png", assets / "icon.png")
+        if not claude_format:
+            assets.mkdir()
+            shutil.copyfile(root / "plugins/cloud/assets/icon.png", assets / "icon.png")
         shutil.copyfile(package_skills.APACHE_LICENSE, target / "LICENSE")
         display_name = identity_override.get("display_name", definition["display_name"])
         # An edition that sits beside another in one marketplace leads with who it is for,
@@ -428,7 +809,9 @@ def build_packages(
                 else ""
             )
             + (
-                f"{identity_override['getting_started']} "
+                _numbered(identity_override["getting_started_steps"], identity["version"])
+                if identity_override.get("getting_started_steps")
+                else f"{identity_override['getting_started']} "
                 if identity_override.get("getting_started")
                 else "Install the plugin and connect your Evermatter account. Check the account "
                 "shown on the sign-in page before approving access. "
@@ -436,7 +819,9 @@ def build_packages(
                 else "Connect Evermatter to your assistant first, as a connector or a custom "
                 "MCP server for your Evermatter account or your own Evermatter server. "
                 "This edition adds lifecycle hooks and skills and bundles no MCP server, so "
-                "it uses the Evermatter connection your account already has. Install the "
+                "it uses the Evermatter connection your account already has. Name that connection "
+                "Evermatter: the hooks take your involvement level only from a connection with that "
+                "name, so a second one for another account does not change it. Install the "
                 "Evermatter plugin instead if you have not connected Evermatter. "
             )
             + "Then chat normally. "
@@ -452,19 +837,47 @@ def build_packages(
             "the authenticated Evermatter service. Reads return authorized account "
             "content; successful writes persist governed memory in that account. "
             + (
-                "OAuth selects the account, and this package reaches Evermatter only through "
-                "that admitted MCP connection. "
+                "OAuth selects the account. This package reaches Evermatter only through that admitted MCP "
+                "connection. "
+                if directory
+                else "This package reaches your own Evermatter server through the connection that the command wrote "
+                "and, for a file that is saved, through an upload that the connection opens. When a conversation "
+                "starts, the message hook asks the Evermatter service on this machine for the session context and "
+                "the profile, with the key that the service keeps there. "
+                if packaged and provider == "antigravity"
+                else "OAuth selects the account. This package reaches Evermatter through that admitted MCP "
+                "connection and, for a file that is saved, through an upload that the connection opens. "
                 if bundles_server
-                else "The connection you added selects the account, and this package reaches "
-                "Evermatter only through that admitted MCP connection. "
+                else "The connection you added selects the account. This package reaches Evermatter "
+                "through that admitted MCP connection and, for a file that is saved, through an upload "
+                "that the connection opens. "
             )
             + "It does not import a local vault or share "
             "authorization between accounts. Your AI provider also processes the "
             "conversation and tool results under its policies.\n\n"
-            "## Surface support\n\n"
-            "Skills and the remote MCP connector carry the portable operating contract. "
+            + (directory_edition.WHAT_RUNS if directory else "")
+            + _disclosures(definition)
+            + "## Surface support\n\n"
             + (
-                "Trusted lifecycle hooks support Claude Code and Cowork; they do not "
+                "The skills carry the operating rules. This public directory package contains skills "
+                "and a remote MCP connection, without scripts or lifecycle hooks.\n\n"
+                if directory
+                else "Skills and the remote MCP connector carry the portable operating contract. "
+            )
+            + (
+                ""
+                if directory
+                else "Trusted lifecycle hooks support Codex. Hooks request native MCP activation "
+                "rather than injecting a context packet.\n\n"
+                if provider == "codex"
+                else "An always-on rule and lifecycle hooks support the Antigravity CLI and App. "
+                "The rule requests native MCP activation rather than injecting a context packet.\n\n"
+                if provider == "antigravity"
+                else "Lifecycle hooks support Grok Build. They check saves; recall rests on the "
+                "skill and the server's instructions, because no Grok Build hook can add text "
+                "before a turn.\n\n"
+                if provider == _GROK_EDITION
+                else "Trusted lifecycle hooks support Claude Code and Cowork; they do not "
                 "run in Claude Chat. Hooks request native MCP activation rather than "
                 "injecting a context packet.\n\n"
                 if hooked
@@ -472,11 +885,10 @@ def build_packages(
                 "connection, without lifecycle hooks.\n\n"
             )
             + (
-                "Lifecycle hooks are available in the full Evermatter plugin. They add "
-                "automatic recall, capture checks and continuation on Claude Code and "
-                f"Cowork. To use it in Claude Code, {claude_code_install} instead of "
-                "installing this edition.\n\n"
-                if provider == "claude" and not hooked
+                "Automatic recall and capture in Codex need lifecycle hooks, which OpenAI's directory "
+                "does not admit. Without them, recall and capture rest on the Skills and the server's "
+                "instructions.\n\n"
+                if provider == "openai"
                 else ""
             )
             + f"## Release notes\n\n{definition['release_notes'][edition]}\n\n"
@@ -488,43 +900,192 @@ def build_packages(
         )
         (target / "README.md").write_text(readme, encoding="utf-8", newline="\n")
         if hooked:
-            _claude_hooks(root, target)
+            if provider == "antigravity":
+                _write_antigravity_hooks(root, target, definition, self_hosted=packaged)
+            elif provider == _GROK_EDITION:
+                _write_grok_hooks(root, target, definition)
+            else:
+                # Claude Code names a plugin's tools after the plugin and its server.
+                own_tools = "mcp__plugin_{}_{}__".format(
+                    *(identity_override.get(key, definition[key]) for key in ("name", "server_key"))
+                )
+                _write_hooks(
+                    root,
+                    target,
+                    "codex" if provider == "codex" else "claude",
+                    account_level=not packaged,
+                    level_tools=own_tools if provider == "claude" and bundles_server else None,
+                )
             with (target / "README.md").open("a", encoding="utf-8", newline="\n") as stream:
-                # A packaged edition is outside every marketplace, so it has no install line.
-                install = (
-                    ""
-                    if packaged
-                    else f"To install this plugin in Claude Code, {claude_code_install}. "
-                    if not listed
-                    else "To install this plugin in Claude Code, run "
-                    f"`/plugin install {identity_override.get('name', definition['name'])} "
-                    f"--marketplace {repository}`. "
+                if provider == "antigravity":
+                    stream.write(
+                        "\n## Antigravity rule and hooks\n\n"
+                        "The hooks were tested on Antigravity CLI 1.6.3. They have not been tested in the App. "
+                        "Antigravity CLI 1.5.22 or App 2.38 sends the root conversation key that the "
+                        "hooks need. On an older client the hooks do nothing. For an older client, "
+                        "create `~/.gemini/config/rules/evermatter.md` with `trigger: always_on` in "
+                        "its front matter, put the text of `rules/AGENTS.md` from this archive under "
+                        "it, and do not install the plugin, so the rule loads once.\n\n"
+                        "The always-on rule, `rules/AGENTS.md`, carries the recall instruction on "
+                        "every turn. It tells the assistant to read your saved involvement level "
+                        "from `read_instructions` before its first recall or save in a conversation, "
+                        "and to recall and save nothing unasked until it has the level. At `off` it "
+                        "recalls only when you ask. Your own Antigravity rules, skills and settings come before "
+                        "the rule and before any Evermatter reply. A subagent may load the rule too, and disabling "
+                        "the plugin removes it.\n\n"
+                        "A message hook runs before each call of the model. It adds text only in the root "
+                        "conversation, and only what is new there: the level, once it is known and when it "
+                        "changes, and a reminder that waited for your next message. "
+                        + (
+                            "When a conversation starts and the plugin is connected to the Evermatter service of this "
+                            "machine, it also adds the session context and your whole profile. "
+                            if packaged
+                            else ""
+                        )
+                        + "A tool-result hook reads each "
+                        "Evermatter tool result, a subagent's included, to learn your saved level and to see which "
+                        "saves landed. A Stop hook acts only when a turn of the root conversation ends with no "
+                        "tool call: a cancelled turn, an error, a call limit and a subagent's stop record nothing "
+                        "and ask for nothing. It reads what Antigravity's own log of the conversation gained, and "
+                        "from `balanced` on it also names files that a subagent wrote and nothing proves kept. A command "
+                        "in the background does not silence it. The hooks keep bounded state in "
+                        "`~/.gemini/evermatter-hooks`, in a folder for each connection, keyed on the root "
+                        "conversation. Hook logs contain metadata only. The commands call `python3` "
+                        "with a relative path, so use macOS, Linux or WSL. Evermatter's tools load "
+                        "eagerly, which puts their definitions into every request.\n\n"
+                        + _HOOK_LEVEL
+                        + "Until the first such reply they hold no level and ask for no save. "
+                        + (_HOOK_LEVEL_ANTIGRAVITY if packaged else "")
+                        + "At `off` they add the level and nothing else. "
+                        + _HOOK_CADENCE
+                        + " A message from the client itself, such as a task notification, does not count as a typed "
+                        "turn. A scheduled prompt can count, because Antigravity gives the hook only its text.\n\n"
+                        "When Antigravity shortens a long conversation, the text that the hooks added is gone. They add "
+                        "it again before the second model call that follows, because no hook runs before the first. "
+                        "The rule stays in force the whole time.\n\n"
+                        "In a scripted run (`agy -p`) a reminder leads to a second answer, and both are printed. "
+                        "Set `EVERMATTER_CAPTURE_NUDGE_DISABLE=1` for the script to turn the reminders off."
+                        + "\n\n## Updating\n\n"
+                        + _numbered(identity_override["update_steps"], identity["version"])
+                    )
+                elif provider == _GROK_EDITION:
+                    stream.write(
+                        "\n## Grok Build hooks\n\n"
+                        "Recall rests on the Evermatter skill and the server's instructions, because "
+                        "no Grok Build hook can add text before a turn. The hooks check saves. A prompt "
+                        "hook notes that you typed a turn, and adds and stores no text. A "
+                        "tool-result hook reads each Evermatter tool result to learn your saved "
+                        "level and to see which saves landed. A Stop hook acts only when a turn ends "
+                        "normally and no earlier stop hook is running it again. The hooks keep "
+                        "bounded state in `GROK_PLUGIN_DATA`, not inside the versioned package. Hook "
+                        "logs contain metadata only. The commands run through a shell with "
+                        "`python3`, so use macOS, Linux or WSL. Grok Bot and bots built on the xAI "
+                        "API do not load plugins; they reach Evermatter through its MCP connection "
+                        "and its instructions only.\n\n"
+                        "Grok Build also runs the hooks in your Claude Code settings. If Evermatter's "
+                        "`install-hook` put hooks there, each check runs twice until you do the step in "
+                        "Getting started.\n\n"
+                        + _HOOK_LEVEL
+                        + _HOOK_CADENCE_NO_TRANSCRIPT.format(
+                            saving="the Evermatter skill and the server's instructions"
+                        )
+                        + "At `maximal` it also asks for a missing save after a substantial reply, within a "
+                        "short per-session cooldown. A prompt that Grok Build starts itself, for a schedule, a "
+                        "finished background task or a subagent, does not count as a turn."
+                        + "\n\n## Updating\n\n"
+                        + _numbered(identity_override["update_steps"], identity["version"])
+                    )
+                elif provider == "codex":
+                    stream.write(
+                        "\n## Codex lifecycle hooks\n\n"
+                        "Codex asks you to trust each hook in `/hooks` the first time, and again after "
+                        "every update. The hooks invoke canonical Python scripts directly and "
+                        "require a real `python3` executable (`py -3` on Windows) on the "
+                        "execution host; Python dependencies are not installed by this package. "
+                        "Hooks use only the admitted MCP connection. Retrieval requests context "
+                        "activation; capture asks the assistant to preserve governed outcomes. "
+                        "Neither bypasses the live server's write policy. A tool-result hook reads "
+                        "each Evermatter tool result to learn your saved involvement level and to "
+                        "see which saves landed, including saves made from a code-mode script. "
+                        "Local hooks inspect the client transcript and workspace metadata for "
+                        "cadence and structural continuation, keeping bounded state in "
+                        "`PLUGIN_DATA`, not inside the versioned package. Hook logs contain "
+                        "metadata only, not prompt or assistant snippets.\n\n"
+                        + _HOOK_LEVEL
+                        + _HOOK_LEVEL_UNKNOWN
+                        + _HOOK_CADENCE
+                        + "\n\n## Updating\n\n"
+                        + _numbered(identity_override["update_steps"], identity["version"])
+                    )
+                else:
+                    # A packaged edition is outside every marketplace, so it has no install line.
+                    install = (
+                        ""
+                        if packaged
+                        else f"To install this plugin in Claude Code, {claude_code_install}. "
+                        if not listed
+                        else "To install this plugin in Claude Code, run "
+                        f"`/plugin install {identity_override.get('name', definition['name'])} "
+                        f"--marketplace {repository}`. "
+                    )
+                    stream.write(
+                        "\n## Claude lifecycle hooks\n\n"
+                        + install
+                        + "On supported Cowork/Claude Code surfaces, trust the plugin's command "
+                        "hooks through the normal client approval flow. They invoke canonical "
+                        "Python scripts directly and require a real `python3` executable on "
+                        "the execution host; Python dependencies are not installed "
+                        "by this package. Hooks use only the admitted MCP connection. "
+                        "Retrieval requests context activation; capture "
+                        "asks the assistant to preserve governed outcomes. Neither bypasses "
+                        "the live server's write policy. A tool-result hook reads each Evermatter "
+                        "tool result to learn your saved involvement level and to see which saves "
+                        "landed. Local hooks inspect the client "
+                        "transcript and workspace metadata for cadence and structural "
+                        "continuation, keeping bounded state in `CLAUDE_PLUGIN_DATA`, not "
+                        "inside the versioned package. Hook logs contain metadata only, "
+                        "not prompt or assistant snippets. Hooks do not execute in Claude Chat. "
+                        + _HOOK_LEVEL
+                        + (_HOOK_LEVEL_LOCAL if packaged else _HOOK_LEVEL_UNKNOWN + _HOOK_LEVEL_CHANGED)
+                        + _HOOK_CADENCE
+                        + "\n"
+                    )
+        if provider == "codex":
+            shutil.copyfile(root / "plugins/cloud/assets/icon-small.png", assets / "icon-small.png")
+            codex_manifest = target / ".codex-plugin/plugin.json"
+            codex_manifest.parent.mkdir()
+            codex_manifest.write_bytes(_json_bytes(_codex_manifest(definition, identity, display_name)))
+            # Codex reads the same fixed HTTP connection as Claude; OAuth runs through the client.
+            (target / ".mcp.json").write_bytes(
+                _json_bytes(
+                    {
+                        "mcpServers": {
+                            identity_override.get("server_key", definition["server_key"]): {
+                                "type": "http",
+                                "url": identity_override.get("resource", definition["resource"]),
+                            }
+                        }
+                    }
                 )
-                stream.write(
-                    "\n## Claude lifecycle hooks\n\n"
-                    + install
-                    + "On supported Cowork/Claude Code surfaces, trust the plugin's command "
-                    "hooks through the normal client approval flow. They invoke canonical "
-                    "Python scripts directly and require a real `python3` executable on "
-                    "the execution host; Python dependencies are not installed "
-                    "by this package. Hooks use only the admitted MCP connection. "
-                    "Retrieval requests context activation; capture "
-                    "asks the assistant to preserve governed outcomes. Neither bypasses "
-                    "the live server's write policy. Local hooks inspect the client "
-                    "transcript and workspace metadata for cadence and structural "
-                    "continuation, keeping bounded state in `CLAUDE_PLUGIN_DATA`, not "
-                    "inside the versioned package. Hook logs contain metadata only, "
-                    "not prompt or assistant snippets. Hooks do not execute in Claude Chat. "
-                    "By default the capture check runs after a turn that lands work (a commit, "
-                    "push, merge, pull request or a file handed over). To check after each "
-                    "substantial reply instead, within a short per-session cooldown, set "
-                    "`EVERMATTER_PROMINENCE=maximal` in the session's environment.\n"
-                )
-        if provider == "claude":
+            )
+        elif provider == "antigravity":
+            (target / "plugin.json").write_bytes(
+                _json_bytes(_antigravity_manifest(definition, release or identity["version"], display_name))
+            )
+            resource = identity_override.get("resource", definition["resource"])
+            (target / "mcp_config.json").write_bytes(_antigravity_mcp_config(definition, resource))
+            rules = target / "rules"
+            rules.mkdir()
+            # No front matter: Antigravity loads `rules/AGENTS.md` as an always-on plugin rule. A named
+            # rule would need `trigger: always_on` and would load the same text a second time.
+            (rules / "AGENTS.md").write_text(_antigravity_rule(), encoding="utf-8", newline="\n")
+        elif provider in ("claude", _GROK_EDITION):
+            # The directory reads a plugin's name, one-line description, author and links from
+            # `plugin.json`, its description from the readme and its server address from `.mcp.json`.
             manifest = {
                 "name": identity_override.get("name", definition["name"]),
                 "displayName": display_name,
-                "description": description,
+                "description": definition["one_liner"] if directory or provider == _GROK_EDITION else description,
                 "version": release or identity["version"],
                 "author": definition["author"],
                 "homepage": definition["homepage"],
@@ -533,13 +1094,14 @@ def build_packages(
                 "supportUrl": definition["support"],
                 "documentationUrl": definition["documentation"],
                 "termsOfServiceUrl": definition["terms"],
-                "icon": "./assets/icon.png",
+                "icon": "./.claude-plugin/icon.png",
                 "license": definition["license"],
                 "keywords": definition["keywords"],
             }
             path = target / ".claude-plugin/plugin.json"
             path.parent.mkdir()
-            # The Claude directory shows the plugin's logo only from .claude-plugin/icon.png.
+            # The Claude directory shows the plugin's logo only from .claude-plugin/icon.png, and its
+            # review reports a second copy under `assets/`: the plugin keeps this one.
             shutil.copyfile(root / "plugins/cloud/assets/icon.png", path.parent / "icon.png")
             _validate_claude_manifest(manifest)
             path.write_bytes(_json_bytes(manifest))
@@ -551,6 +1113,8 @@ def build_packages(
                 (target / ".mcp.json").write_bytes(
                     _json_bytes({"mcpServers": {server_key: {"type": "http", "url": resource}}})
                 )
+            # Every Claude edition meets the install rule the reviewers apply, hooked or not.
+            _refuse_mutable_install(target, "Claude edition")
             if not hooked:
                 _validate_claude_directory(target, identity_override.get("max_text_bytes"))
         else:
@@ -560,7 +1124,9 @@ def build_packages(
             interface = {
                 "displayName": definition["display_name"],
                 "shortDescription": definition["short_description"],
-                "longDescription": definition["description"],
+                # The portal shows this text to its reviewer, who asks whether the product records
+                # or identifies other people; the readme lists the tools.
+                "longDescription": f"{definition['description']}\n\n{definition['recordings']}",
                 "developerName": definition["author"]["name"],
                 "category": "Productivity",
                 "defaultPrompt": definition["default_prompts"],
@@ -595,7 +1161,7 @@ def build_packages(
                         },
                         "publication": {
                             "countries": [],
-                            "release_notes": definition["release_notes"][provider],
+                            "release_notes": definition["release_notes"][edition],
                         },
                     }
                 },
@@ -627,6 +1193,8 @@ def build_packages(
     if output is None:
         # The gallery crawler reads the root manifest; it is the archive's manifest, byte for byte.
         shutil.copyfile(gemini / GEMINI_MANIFEST, root / GEMINI_MANIFEST)
+        (root / CODEX_MARKETPLACE).parent.mkdir(parents=True, exist_ok=True)
+        (root / CODEX_MARKETPLACE).write_bytes(_codex_marketplace(definition))
     staging.cleanup()
     files = {
         path.relative_to(destination).as_posix(): _sha256(path.read_bytes())
@@ -708,6 +1276,17 @@ def check_packages(root: Path, output: Path | None = None, *, published: bool = 
                 issues.append(f"missing: {GEMINI_MANIFEST}")
             elif published.read_bytes() != (expected / "gemini" / GEMINI_MANIFEST).read_bytes():
                 issues.append(f"drift: {GEMINI_MANIFEST}")
+            marketplace = root / CODEX_MARKETPLACE
+            if not marketplace.is_file():
+                issues.append(f"missing: {CODEX_MARKETPLACE.as_posix()}")
+            elif marketplace.read_bytes() != _codex_marketplace(_definition(root)):
+                issues.append(f"drift: {CODEX_MARKETPLACE.as_posix()}")
+        if output is None:
+            built = package_skills.render_shipped_markdown(
+                (package_skills._SKILL_SRC / "references" / upload_block.REFERENCE_NAME).read_text(encoding="utf-8")
+            )
+            issues.extend(f"upload block drift: {name}" for name in upload_block.stale_copies(
+                root / "plugins", built, without_block=directory_edition.FILE_ROUTES))
         # Release recovery uploads each named archive; a name for a file the build does
         # not make would fail only when a release is cut.
         definition = _definition(root)

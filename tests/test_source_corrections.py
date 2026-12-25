@@ -12,12 +12,14 @@ import pytest
 import yaml
 
 from evermatter import (
+    access,
     add,
     artifact_recovery,
     client_artifacts,
     commands,
     compile_proposal,
     corpus_aware,
+    delete_file,
     memory_refs,
     preserve,
     reserved_paths,
@@ -83,6 +85,119 @@ def test_editing_a_plain_text_source_keeps_the_save_source_correction(vault, sou
     )
     assert caught.value.reason.endswith(expected)
     assert "media.reprocess" not in caught.value.reason
+
+
+def test_a_refused_delete_of_a_recap_says_how_to_leave_a_part_out(vault, source_schema):
+    """A person asks to forget one thing, and the assistant tries to delete the recap that holds it. A refusal that
+    names no way on ends the attempt there, and the next chat brings the thing back."""
+    recap = add.add(
+        vault, source_schema, source_type="episode", title="Odile and Bram", content="Odile sings. Bram bakes.",
+        extra_frontmatter={"summary": "Two people.", "episode": "ep-" + "5" * 32, "episode_digest": "d" * 64},
+    )
+
+    with pytest.raises(delete_file.DeleteFileError) as caught:
+        delete_file.delete_file(vault, path=recap.path, confirm=True)
+
+    assert caught.value.code == "APPEND_ONLY"
+    assert "call save_source with no files" in caught.value.reason
+    assert f'options.correction = {{"supersedes": "{recap.ref}"' in caught.value.reason
+    assert caught.value.reason.endswith("stays stored: tell the person that.")
+
+    add.add(
+        vault, source_schema, source_type="session", title="Bram", content="Bram bakes.",
+        correction={
+            "supersedes": recap.ref, "reason": "Asked to leave a part out.",
+            "expected_hash": vault_module.content_hash((vault / recap.path).read_text(encoding="utf-8")),
+        },
+    )
+    with pytest.raises(delete_file.DeleteFileError) as again:
+        delete_file.delete_file(vault, path=recap.path, confirm=True)
+    assert "A later text has replaced it" in again.value.reason
+    # The later text may be an ordinary correction that still holds the part, so the way on is that one.
+    assert "read_page on this page opens it" in again.value.reason
+    assert "save_source" not in again.value.reason
+
+
+def test_following_a_refused_delete_leaves_the_part_in_no_field_of_the_later_text(vault, source_schema):
+    """A correction keeps the fields a call leaves out, so the refusal names each one that this page holds."""
+    old = commands.op_capture_source(
+        vault, source_schema, title="Lessons", content="Odile sings. Bram bakes.", source_kind="odile-notes",
+        why_captured="Odile asked for it.", tags=["odile"], projects=["odile-choir"], url="https://example.com/odile",
+        domain="odile", document_form="odile-letter",
+    )["source"]
+    text = (vault / old["path"]).read_text(encoding="utf-8")
+
+    with pytest.raises(delete_file.DeleteFileError) as caught:
+        delete_file.delete_file(vault, path=old["path"], confirm=True)
+    named = caught.value.reason.split("unless you pass them: ")[1].split(". ")[0].split(", ")
+    without = {
+        "source_kind": "session", "why": "", "tags": [], "projects": [], "url": "", "domain": "music", "document_form": "",
+    }
+    assert set(named) == set(without)
+    assert len(named) == len(add.correction_carry(text))
+
+    later = commands.op_capture_source(
+        vault, source_schema, title="Lessons", content="Bram bakes.",
+        correction={
+            "supersedes": old["ref"], "reason": "Asked to leave a part out.",
+            "expected_hash": vault_module.content_hash(text),
+        },
+        **{"why_captured" if name == "why" else name: without[name] for name in named},
+    )["source"]
+    assert "odile" not in later["path"].lower()
+    assert "odile" not in (vault / later["path"]).read_text(encoding="utf-8").lower()
+
+
+def test_a_refused_delete_of_an_older_page_without_kept_fields_names_none(vault, source_schema):
+    page = add.add(vault, source_schema, source_type="session", title="Lessons", content="Odile sings.")
+    text = (vault / page.path).read_text(encoding="utf-8")
+    (vault / page.path).write_text(
+        "".join(line for line in text.splitlines(keepends=True) if not line.startswith(("source_type:", "domain:", "tags:"))),
+        encoding="utf-8",
+    )
+    assert not add.correction_carry((vault / page.path).read_text(encoding="utf-8"))
+
+    with pytest.raises(delete_file.DeleteFileError) as caught:
+        delete_file.delete_file(vault, path=page.path, confirm=True)
+
+    assert "unless you pass them" not in caught.value.reason
+    assert "}. The earlier text then leaves" in caught.value.reason
+
+
+def test_a_refused_delete_reads_no_kept_recording(vault, monkeypatch):
+    """A kept file can be larger than the memory of the machine, and only a page can be corrected."""
+    path = "Knowledge Base/Evidence/claim/lesson.mp4"
+    (vault / path).parent.mkdir(parents=True, exist_ok=True)
+    (vault / path).write_bytes(b"\x00\x01video")
+    monkeypatch.setattr(source_corrections, "_captured_source", lambda *_: pytest.fail("the file was read"))
+
+    with pytest.raises(delete_file.DeleteFileError) as caught:
+        delete_file.delete_file(vault, path=path, confirm=True)
+
+    assert caught.value.reason.endswith("Deletions are forbidden — supersede instead.")
+
+
+@pytest.mark.parametrize("hindrance", ["evidence", "a kept file", "a read-only folder", "a caller who may not correct"])
+def test_a_refused_delete_names_no_way_that_this_page_or_caller_does_not_have(vault, source_schema, monkeypatch, hindrance):
+    page = add.add(vault, source_schema, source_type="session", title="Session notes", content="The account.")
+    path = page.path
+    if hindrance == "evidence":
+        path = "Knowledge Base/Evidence/claim/receipt.md"
+        (vault / path).parent.mkdir(parents=True, exist_ok=True)
+        (vault / path).write_text("# Receipt\n\nThe receipt for the kettle.\n", encoding="utf-8")
+    elif hindrance == "a kept file":
+        text = (vault / path).read_text(encoding="utf-8")
+        (vault / path).write_text(text.replace("---\n", "---\nevidence_file: Knowledge Base/Evidence/scan.pdf\n", 1), encoding="utf-8")
+    elif hindrance == "a read-only folder":
+        monkeypatch.setattr(access, "writable_reason", lambda _root, rel: "read-only" if rel == path else None)
+    else:
+        monkeypatch.setattr(source_corrections, "can_record", lambda _root, _reference: False)
+
+    with pytest.raises(delete_file.DeleteFileError) as caught:
+        delete_file.delete_file(vault, path=path, confirm=True)
+
+    assert caught.value.code == "APPEND_ONLY"
+    assert caught.value.reason.endswith("Deletions are forbidden — supersede instead.")
 
 
 def test_correction_preserves_history_and_selects_current_consumers(vault, source_schema, monkeypatch):
@@ -375,23 +490,68 @@ def test_original_content_type_keeps_recovery_header_bounds(vault, source_schema
             pytest.fail("invalid MIME reached original delivery")
 
 
-def test_a_page_of_corrected_sources_builds_one_release_filter(vault, source_schema, monkeypatch):
-    from evermatter import record_governance
+@pytest.mark.parametrize("name", ["ref", "title", "unknown", "stale"])
+def test_a_corrected_source_is_found_before_the_save_holds_other_saves(vault, source_schema, monkeypatch, name):
+    """Defect: a correction looked its Source up under the save lock, by a walk of the vault, so one refused correction
+    held up every other save for as long as that walk took."""
+    from test_write_no_loss import _mcp, _mcp_call
 
-    predecessors = {}
-    for name in ("first", "second"):
-        old = add.add(vault, source_schema, source_type="session", title=f"Transcript {name}", content=f"The {name} timestamp is 09:01.")
-        add.add(
-            vault, source_schema, source_type="session", title=f"Corrected transcript {name}", content=f"The {name} timestamp is 09:02.",
-            correction={"supersedes": old.path, "expected_hash": vault_module.content_hash((vault / old.path).read_text()), "reason": "Timestamp restored"},
-        )
-        predecessors[old.path] = old.ref
-    # Each build loads the release policy and the tombstones, so one per corrected hit grows with the page.
-    builds = []
-    build = record_governance.full_release_filter
-    monkeypatch.setattr(record_governance, "full_release_filter", lambda root: builds.append(root) or build(root))
+    from evermatter import mutation_lock, page_names
 
-    successors = source_corrections.corrected_by(vault, predecessors)
+    old = add.add(vault, source_schema, source_type="session", title="Harbour talk", content="The talk began at 09:01.")
+    text = (vault / old.path).read_text(encoding="utf-8")
+    under_lock: list[str] = []
 
-    assert set(successors) == set(predecessors)
-    assert len(builds) == 1
+    def watch(module, function):
+        original = getattr(module, function)
+
+        def watched(root, value, *args, **kwargs):
+            if mutation_lock.current_thread_holds_boundary():
+                under_lock.append(value)
+            return original(root, value, *args, **kwargs)
+
+        monkeypatch.setattr(module, function, watched)
+
+    watch(page_names, "resolve_page")
+    watch(memory_refs, "resolve_identifier")
+    named = {"title": "Harbour talk", "unknown": "No such talk"}.get(name, old.ref)
+    reply = _mcp_call(_mcp(monkeypatch), "save_source", {
+        "title": "Harbour talk", "source_kind": "session", "content": "The talk began at 09:02.",
+        "options": {"correction": {
+            "supersedes": named, "reason": "The time was wrong.",
+            "expected_hash": "0" * 64 if name == "stale" else vault_module.content_hash(text),
+        }},
+    })
+
+    assert ("error" in reply) == (name in ("unknown", "stale")), reply
+    # A page path answers from one file; a ref or a title is what walks the vault.
+    assert named not in under_lock
+    if "error" in reply:
+        assert under_lock == []
+        assert ("SOURCE_UNAVAILABLE" if name == "unknown" else "SOURCE_CORRECTION_STALE") in str(reply)
+
+
+def test_a_source_that_changes_after_it_was_found_is_not_corrected(vault, source_schema, monkeypatch):
+    """The page is found before the save holds the lock, so the hash the caller read is checked again under it."""
+    from test_write_no_loss import _mcp, _mcp_call
+
+    old = add.add(vault, source_schema, source_type="session", title="Harbour talk", content="The talk began at 09:01.")
+    text = (vault / old.path).read_text(encoding="utf-8")
+    prepare, calls = source_corrections.prepare_correction, []
+
+    def change_after_the_first(root, value):
+        plan = prepare(root, value)
+        if not calls:
+            (vault / old.path).write_text(text.replace("09:01", "09:03"), encoding="utf-8")
+        calls.append(value)
+        return plan
+
+    monkeypatch.setattr(source_corrections, "prepare_correction", change_after_the_first)
+    reply = _mcp_call(_mcp(monkeypatch), "save_source", {
+        "title": "Harbour talk", "source_kind": "session", "content": "The talk began at 09:02.",
+        "options": {"correction": {
+            "supersedes": old.ref, "expected_hash": vault_module.content_hash(text), "reason": "The time was wrong."}},
+    })
+
+    assert "SOURCE_CORRECTION_STALE" in str(reply["error"])
+    assert not source_corrections.receipt_root(vault).exists() or not list(source_corrections.receipt_root(vault).iterdir())

@@ -54,7 +54,7 @@ it if a lane genuinely needs less. Results come back as commits on the lane bran
 plus `.task/RESULT.md`; briefs live under `.task/` (git-excluded, never
 committed). Before merging, `scripts/codex_task.sh verify <worktree>` must
 pass: clean tree, diff within the brief's allowlist, guarded files untouched
-(`tests/golden/`, gate tests, `.github/`), lean pytest + latency gate green.
+(`tests/golden/`, gate tests, `.github/`), `scripts/test_change.py` + latency gate green.
 On failure: write `.task/FEEDBACK.md`, retry once, escalate Terra→Sol, then
 reassign to a Claude executor. Cap concurrent workers at 4–6; run benchmarks
 only on a quiesced machine.

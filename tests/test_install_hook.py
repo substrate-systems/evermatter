@@ -1053,8 +1053,10 @@ def _our_entries(data: dict) -> list[dict]:
     ]
 
 
-_WIRED_CLAUDE_ENTRIES = len(hook_module._HOOK_SPECS) + len(
-    hook_module._CONTINUATION_EVENTS["claude"]
+_WIRED_CLAUDE_ENTRIES = (
+    len(hook_module._HOOK_SPECS)
+    + len(hook_module._CONTINUATION_EVENTS["claude"])
+    + 1  # the tool-result hook's PostToolUse entry
 )
 
 
@@ -1409,6 +1411,7 @@ def test_a_readable_config_decides_every_condition_exactly_as_before(
         "config.PreCompact": "pass",
         "config.SessionEnd": "pass",
         "config.SessionStart": "pass",
+        "config.PostToolUse.tool_result": "pass",
     }
 
 
@@ -3037,6 +3040,54 @@ def test_install_hook_leaves_the_hooks_to_an_enabled_plugin(tmp_path: Path) -> N
     assert hook_module.install_hook(hook_dir=hd, settings_path=sp)["plugin_hooks"]["removed_entries"] == 0
 
 
+def test_codex_install_leaves_the_hooks_to_an_enabled_codex_hooks_plugin(tmp_path: Path) -> None:
+    """A Codex home with the `codex-hooks` plugin enabled runs the plugin's hooks beside `hooks.json`.
+
+    Wiring `install-hook --client codex` there too would run every hook twice, so the install
+    prunes its earlier entries and writes none. A plugin that is disabled, or served by another
+    marketplace, carries nothing of ours and leaves the home wired.
+    """
+    codex_home = tmp_path / "codex"
+    codex_home.mkdir()
+    hd, hooks_json = codex_home / "hooks", codex_home / "hooks.json"
+    hook_module.install_hook(hook_dir=hd, settings_path=hooks_json, client="codex")
+    wired = _our_entries(json.loads(hooks_json.read_text(encoding="utf-8")))
+    assert any("evermatter_tool_result.py" in entry["command"] for entry in wired)
+
+    for table, expect_plugin in (
+        ('[plugins."evermatter@evermatter"]\nenabled = false\n', False),
+        ('[plugins."evermatter@elsewhere"]\nenabled = true\n', False),
+        ('[plugins."evermatter@evermatter"]\nenabled = true\n', True),
+    ):
+        (codex_home / "config.toml").write_text(table, encoding="utf-8")
+        result = hook_module.install_hook(hook_dir=hd, settings_path=hooks_json, client="codex")
+        assert (result["wired"] is False) is expect_plugin, table
+        if expect_plugin:
+            assert result["plugin_hooks"]["plugin"] == "evermatter@evermatter"
+            assert result["plugin_hooks"]["removed_entries"] == len(wired)
+            assert _our_entries(json.loads(hooks_json.read_text(encoding="utf-8"))) == []
+    report = hook_module.check_hooks(clients=("codex",), hook_dir=hd, settings_path=hooks_json)
+    assert {row["id"] for row in report["clients"][0]["checks"]} >= {"config.plugin"}
+
+
+def test_check_passes_for_a_codex_home_that_only_the_plugin_serves(tmp_path: Path) -> None:
+    """A Codex home that enables the `codex-hooks` plugin and nothing else has no `hooks.json`.
+
+    That is the state a plugin-only install leaves, so the check reports it healthy and does not
+    ask the missing file for entries.
+    """
+    codex_home = tmp_path / "codex"
+    codex_home.mkdir(mode=0o700)
+    (codex_home / "config.toml").write_text('[plugins."evermatter@evermatter"]\nenabled = true\n', encoding="utf-8")
+
+    report = hook_module.check_hooks(
+        clients=("codex",), hook_dir=codex_home / "hooks", settings_path=codex_home / "hooks.json"
+    )
+
+    assert report["success"] is True
+    assert {row["id"] for row in report["clients"][0]["checks"]} >= {"config.plugin"}
+
+
 def test_a_profile_without_the_plugin_is_wired_as_before(tmp_path: Path) -> None:
     """Treating any plugin entry as ours strips the hooks from a profile with nothing to carry them.
 
@@ -3071,7 +3122,7 @@ def test_a_profile_without_the_plugin_is_wired_as_before(tmp_path: Path) -> None
 
 
 @pytest.mark.skipif(os.name == "nt", reason="posix permissions only")
-def test_upgrade_refresh_unwires_only_the_profile_that_enables_the_plugin(tmp_path: Path) -> None:
+def test_upgrade_refresh_unwires_only_the_profile_that_enables_the_plugin(tmp_path: Path, monkeypatch) -> None:
     """An upgrade refresh that re-runs install-hook on a plugin profile wires the doubled hooks back.
 
     The refresh finds the profile because its settings still hold our retrieve hook, so it
@@ -3089,7 +3140,10 @@ def test_upgrade_refresh_unwires_only_the_profile_that_enables_the_plugin(tmp_pa
         _wire_then_set(settings[name], profile / "hooks", _plugin_profile_settings(enabled))
         settings[name].chmod(0o600)
 
+    started, run = [], subprocess.run
+    monkeypatch.setattr(hook_module.subprocess, "run", lambda argv, **kept: (started.append(argv), run(argv, **kept))[1])
     report = hook_module.refresh_wired_profiles(sys.executable, home=home)
+    assert [argv[1] for argv in started if argv[0] == sys.executable] == ["-P"], started
 
     by_path = {entry["settings_path"]: entry for entry in report["profiles"]}
     carried = by_path[str(settings[".claude"])]

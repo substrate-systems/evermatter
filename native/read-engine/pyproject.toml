@@ -1,0 +1,21 @@
+# The optional companion that carries the read engine for one platform. It goes into a folder of its own beside a
+# release, where read_engine_client.engine_binary looks, and never among the packages of the service.
+[build-system]
+requires = ["maturin==1.15.0"]
+build-backend = "maturin"
+
+[project]
+name = "evermatter-core"
+version = "0.261.1" # x-release-please-version
+description = "Optional native read engine for the Evermatter service of the same version"
+requires-python = ">=3.11"
+license = "FSL-1.1-ALv2 AND Apache-2.0"
+# native/notices.sh writes this file before a release build.
+license-files = ["THIRD-PARTY*.txt"]
+
+[project.urls]
+Repository = "https://github.com/substrate-systems/evermatter"
+
+[tool.maturin]
+bindings = "bin"
+locked = true

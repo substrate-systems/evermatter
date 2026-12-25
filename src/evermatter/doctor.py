@@ -25,6 +25,9 @@ import importlib
 import importlib.util
 import json
 import os
+import platform
+import plistlib
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -37,7 +40,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from . import __version__, cuda_containment, env_compat, install_info, media_types, process_memory
+from . import (
+    __version__,
+    cuda_containment,
+    env_compat,
+    install_info,
+    media_types,
+    process_memory,
+    service_python,
+)
 from .cli_ops import OpError
 from .collection_store.ownership import reader as ownership_reader
 from .kbdir import managed_join, managed_root, managed_root_label
@@ -133,6 +144,9 @@ class DoctorCheck:
     message: str
     remediation: str | None = None
     details: dict | None = None
+    #: False for a fault that a restart does not cause and a newer release may fix. The check still
+    #: shows `fail`; the report's `success`, which the upgrade and restart preflights read, ignores it.
+    blocks_start: bool = True
 
     def as_dict(self) -> dict:
         data = {
@@ -143,6 +157,8 @@ class DoctorCheck:
         }
         if self.details is not None:
             data["details"] = self.details
+        if not self.blocks_start:
+            data["blocks_start"] = False
         return data
 
 
@@ -153,7 +169,7 @@ class DoctorReport:
 
     @property
     def success(self) -> bool:
-        return not any(c.status == "fail" for c in self.checks)
+        return not any(c.status == "fail" and c.blocks_start for c in self.checks)
 
     def as_dict(self) -> dict:
         return {
@@ -170,6 +186,7 @@ def _check(
     remediation: str | None = None,
     *,
     details: dict | None = None,
+    blocks_start: bool = True,
 ) -> DoctorCheck:
     return DoctorCheck(
         id=id_,
@@ -177,6 +194,7 @@ def _check(
         message=message,
         remediation=remediation,
         details=details,
+        blocks_start=blocks_start,
     )
 
 
@@ -616,6 +634,13 @@ def _check_registry() -> DoctorCheck:
 
 
 def _check_repo_env() -> DoctorCheck:
+    from . import folder_settings
+
+    if (left_out := folder_settings.current_notice()) is not None:
+        return _check(
+            "env.file", "warn", left_out,
+            "An HTTP server started in this folder still uses the file. If it is another project's, ignore this.",
+        )
     candidates = [Path.cwd() / ".env", _REPO_ROOT / ".env"]
     if any(p.exists() for p in candidates):
         return _check("env.file", "pass", "A .env file is visible.")
@@ -667,8 +692,9 @@ def _check_vault_layout(vault_root: Path | None, vault_check: DoctorCheck) -> li
     check then warns that no layout was read, and never reports `nested` for a folder that is
     no vault. Otherwise the warning follows the layout's state (`layout_report.settled`): an
     unresolved or unknown layout, a second schema folder (beside the record, or beside the
-    wrapper's when there is no record), or an `unmanaged` entry that holds a product name (or a
-    check of it that could not run) is not settled, whether or not the report found a remedy to name.
+    wrapper's when there is no record), an `unmanaged` entry that holds a product name, a file in the
+    folder that a relayout moved the vault out of, or a check of the last two that could not run is
+    not settled, whether or not the report found a remedy to name.
     """
     if vault_root is None:
         return []
@@ -724,6 +750,24 @@ def _check_vault_layout(vault_root: Path | None, vault_check: DoctorCheck) -> li
                 details={"path": name, "state": "present" if regular else "unknown"},
             ))
     return checks
+
+
+def _check_access_file(vault_root: Path | None) -> list[DoctorCheck]:
+    """Say when `_access.yaml` is not the rules in force: a folder that it should hide may be open."""
+    from . import access
+    from .layout import LayoutError
+
+    if vault_root is None:
+        return []
+    try:
+        fault = access.unread_rules(vault_root)
+    except LayoutError:
+        return []  # `vault.layout` reports it; without a layout nothing says where the file is.
+    if fault is None:
+        return []
+    # The rules in force go on while the service runs, and only a running service can tell the owner.
+    return [_check("vault.access_file", "fail", fault, f"Correct `{access.ACCESS_FILENAME}` in the managed folder.",
+                   blocks_start=False)]
 
 
 def _check_filename_style(vault_root: Path | None) -> list[DoctorCheck]:
@@ -1508,6 +1552,23 @@ def _check_store_case_twins(vault_root: Path | None) -> DoctorCheck | None:
     )
 
 
+def _check_plans_behind(vault_root: Path | None) -> DoctorCheck | None:
+    """Name each plan that recall cannot follow, and since when; None when there is none. No reply may say it."""
+    from . import working_set_index
+
+    try:
+        behind = {} if vault_root is None else working_set_index.plans_behind_since(vault_root)
+    except (OSError, sqlite3.Error, ValueError) as error:
+        behind = {f"not known, the recall index could not be read ({type(error).__name__})": "unknown"}
+    shown = "; ".join(f"{path}, since {since}" for path, since in behind.items())
+    return _check(
+        "recall.plans_behind", "warn", "Recall cannot read these plans whole, so each recall says that it may be out of "
+        f"date and the read engine answers none: {shown}.", "This ends by itself when a save is still writing an item's "
+        "page. If it stays, an active item of the plan has no page in the vault, so save that item again or archive it, "
+        "or the plan could not be read, and the service's log says why.",
+        details={"plans": behind}) if behind else None
+
+
 def _check_sensitivity_lineage(vault_root: Path | None) -> DoctorCheck | None:
     """Compare stored sensitivity lineage with a fresh derivation; None when no policy scope reads a class.
 
@@ -1538,6 +1599,14 @@ def _check_sensitivity_lineage(vault_root: Path | None) -> DoctorCheck | None:
             "The store keeps no sensitivity lineage yet, so connectors under the policy's class scopes are refused.",
             "Restart the service on this build; the store derives lineage when it starts.",
         )
+    if found["names_waiting"]:
+        return _check(
+            "governance.sensitivity", "warn",
+            "An update is still checking which pages and files a shortened link names. Connectors under the policy's "
+            "class scopes are refused until it has finished.",
+            "Leave the service running, then run doctor again.",
+            details=found,
+        )
     if found["missing_count"]:
         shown = "; ".join(f"{entry['item']} ({', '.join(entry['classes'])})" for entry in found["missing"])
         return _check(
@@ -1551,7 +1620,9 @@ def _check_sensitivity_lineage(vault_root: Path | None) -> DoctorCheck | None:
             "governance.sensitivity", "warn",
             f"{found['extra_count']} item(s) hold a sensitivity class that a fresh derivation does not give them, "
             "and no recheck is waiting to remove it.",
-            "Report this as a defect. These items are withheld more than they need to be; nothing is disclosed.",
+            "These items are withheld more than they need to be; nothing is disclosed. An update can leave such a "
+            "class on a page that cites another page by its full path, and on the items linked to that page. It goes "
+            "when that page is saved again. Report it as a defect if no such page is linked to the item.",
             details=found,
         )
     waiting = f"; {found['behind']} item(s) wait for the store thread" if found["behind"] else ""
@@ -2539,6 +2610,12 @@ def _check_media_runtime(vault_root: Path | None) -> DoctorCheck | None:
             if compute_blocked
             else "Install the missing media engine or fix the failed input, then restart the service to retry blocked work."
         )
+        # A refused model name carries its own remedy, and no engine is missing for it.
+        errors = [job.get("error") or "" for job in status.get("jobs", ())]
+        refused = [error for error in errors if error.startswith("ModelNameRefused: ")]
+        if refused and not compute_blocked:
+            remedy = refused[0].removeprefix("ModelNameRefused: ") + "."
+            remediation = remedy if len(refused) >= blocked + failed else f"{remedy} {remediation}"
         return _check(
             "media.runtime",
             "warn",
@@ -2616,6 +2693,40 @@ def _check_media_blocking_companions(vault_root: Path | None) -> DoctorCheck | N
         f"{', and more' if more else ''}.",
         "Repair each named note's front matter (its original path, hash and size), or move it out of the vault.",
         details={"pages": [{"path": path, "reason": reason} for path, reason in flagged], "more": more},
+    )
+
+
+#: How many incomplete pictures and documents the doctor names.
+_INCOMPLETE_SHOWN = 20
+
+
+def _check_incomplete_readings(vault_root: Path | None) -> DoctorCheck | None:
+    """The pictures and documents whose text is incomplete because their reading was stopped, from the store's index."""
+    if vault_root is None:
+        return None
+    from . import ocr_facts
+    from .vault_store import mode as store_mode
+    from .vault_store import read
+
+    try:
+        if not store_mode.store_mode_for_reads(vault_root):
+            return None  # without the store's index only a read of every page can tell
+        with read.snapshot(vault_root) as view:
+            # Only the current page of an original names it; the page of an earlier extraction does not.
+            marked = view.pages_with_text("extracted_by", ocr_facts.INCOMPLETE_MARK, beside="evidence_file")
+    except (OSError, sqlite3.Error, OpError):
+        return None
+    paths = [path for path, engine in marked if ocr_facts.ocr_text_incomplete(engine)]
+    if not paths:
+        return _check("media.incomplete", "pass", "No picture or document has an incomplete text from a stopped reading.")
+    shown = paths[:_INCOMPLETE_SHOWN]
+    more = len(paths) - len(shown)
+    return _check(
+        "media.incomplete", "pass",
+        f"{len(paths)} picture(s) or document(s) have an incomplete text, because their reading was stopped: "
+        f"{'; '.join(shown)}{f', and {more} more' if more else ''}.",
+        "The notice in each page says what can read the rest.",
+        details={"count": len(paths), "pages": shown},
     )
 
 
@@ -4062,7 +4173,7 @@ def _check_remote_probes() -> list[DoctorCheck]:
 
 
 def _check_latency() -> DoctorCheck:
-    """Independent ledger, activation-log and retained-ring latency evidence."""
+    """The judge's verdicts, then independent ledger, activation-log and retained-ring evidence."""
     from . import call_ledger, latency_watch, query_log
 
     details: dict[str, object] = {"contract_revision": latency_watch.contract_revision()}
@@ -4090,6 +4201,15 @@ def _check_latency() -> DoctorCheck:
             sources[name] = {"population": "retained", "observation_failures": live.failures}
         except Exception:  # noqa: BLE001 - one failed source cannot hide another
             sources[name] = {"population": "unavailable", "observation_failures": 1}
+    try:
+        judge = latency_watch.judged(now=now)
+        core, restarted, coverage = judge.verdicts(now=now), judge.restarted(now), judge.coverage(now)
+    except Exception:  # noqa: BLE001 - an unreadable judge is one more unavailable source
+        core, restarted, coverage = [], None, None
+        sources["latency-judge"] = {"failed_reads": 1, "population": "unavailable"}
+    details["core"] = core
+    core_text = latency_watch.core_summary(core) if core else "The sub-second commands could not be judged."
+    core_text = " ".join(filter(None, (restarted, coverage, core_text)))
     details["sources"] = sources
     # Caller identities stay internal to the watch for bootstrap isolation.
     details["rows"] = [{key: value for key, value in row.items() if key != "client"} for row in rows]
@@ -4098,11 +4218,16 @@ def _check_latency() -> DoctorCheck:
                 f"({row['samples']} known timings); dominant spans: "
                 + ", ".join(f"{span['name']} {span['ms']} ms over {span['calls']} call(s)"
                             for span in row["dominant_spans"][:3]) for row in rows if row["breach"]]
-    incomplete = details["contract_revision"] is None or any(source.get("failed_reads") or source.get("malformed_rows")
+    incomplete = restarted or details["contract_revision"] is None or any(source.get("failed_reads") or source.get("malformed_rows")
                      or source.get("unknown_window_rows") or source.get("observation_failures")
                      for source in sources.values())
-    if warnings:
-        return _check("latency", "warn", "; ".join(warnings),
+    if any(row["open"] for row in core):
+        return _check("latency", "fail", "; ".join([core_text, *warnings]),
+                      "Fix the slow command, or go back to a release that met the limit. "
+                      + latency_watch.CLOSING_RULE,
+                      details=details, blocks_start=False)
+    if warnings or any(row["verdict"] not in latency_watch.QUIET_VERDICTS for row in core):
+        return _check("latency", "warn", "; ".join([*warnings, core_text]),
                       "Read the independent source coverage and dominant spans in docs/observability.md.",
                       details=details)
     message = "No observed latency breach; acceptance is not measured."
@@ -4112,7 +4237,7 @@ def _check_latency() -> DoctorCheck:
         message += " Some populations have insufficient samples."
     if incomplete:
         message += " Source coverage is incomplete or unavailable."
-    return _check("latency", "warn" if incomplete else "pass", message, details=details)
+    return _check("latency", "warn" if incomplete else "pass", f"{message} {core_text}", details=details)
 
 
 #: The census window, the most rows one doctor run reads for it, and the most
@@ -4189,6 +4314,8 @@ def _check_mcp_clients() -> DoctorCheck:
                 reached_floor = True
                 break
             oldest = at
+            if row.get("transport") == "rest":
+                continue  # a call without a handshake, so it declares no feature
             key = (
                 _printable(row.get("client_name") or "unknown client"),
                 _printable(row.get("protocol_version") or "unknown revision"),
@@ -4577,6 +4704,87 @@ def _check_unattended_upgrade() -> DoctorCheck:
     )
 
 
+def _is_python(path: str) -> bool:
+    return Path(path).name.lower().startswith("python")
+
+
+def _service_interpreter() -> str | None:
+    """The interpreter that the installed service's worker starts with.
+
+    None without an installed service, and for one that starts through a wrapper: asking a wrapper could start it.
+    """
+    from . import install_names, managed_runtime, state_move
+
+    if os.name == "nt":
+        # Release boundary: a service installed before the rename keeps its name; the D5 removal review drops the older names.
+        for name in ("evermatter", "exomem", "kb-mcp"):
+            application = (state_move._windows_service_parameters(name) or {}).get("Application")
+            if application:
+                return application if _is_python(application) else None
+        return None
+    install = install_names.current_posix_install(platform.system(), Path.home(), os.environ)
+    try:
+        unit = install.unit_path.read_bytes()
+        if platform.system() == "Darwin":
+            python = plistlib.loads(unit)["ProgramArguments"][0]
+        else:
+            starts = [line for line in unit.decode("utf-8").splitlines() if line.startswith("ExecStart=")]
+            python = managed_runtime.active_worker_python() or shlex.split(starts[-1].partition("=")[2])[0]
+        return python if _is_python(python) else None
+    except (OSError, ValueError, LookupError, plistlib.InvalidFileException):
+        return None
+
+
+def _running_build(python: str) -> str | None:
+    """The interpreter build that the running worker loaded, or None when no worker runs or the system does not say.
+
+    uv can move the link behind `python` while the worker runs, and the worker keeps what it loaded.
+    """
+    if not sys.platform.startswith("linux"):
+        return None
+    for pid, _rss, command, _private in _posix_process_samples():
+        if command.startswith(f"{python} ") and ("--transport" in command or ".service_manager worker" in command):
+            try:
+                return os.readlink(f"/proc/{pid}/exe")
+            except OSError:
+                return None
+    return None
+
+
+def _check_service_sqlite() -> DoctorCheck | None:
+    """Say which SQLite the service runs. An old one never fails doctor, which upgrades run before they start the service."""
+    python = _service_interpreter()
+    if python is None:
+        return None
+    installed = service_python.sqlite_of(python)
+    build = _running_build(python)
+    running = service_python.sqlite_of(build) if build else installed
+    if running is None:
+        return _check(
+            "service.sqlite", "warn", "Could not read which SQLite the service runs.",
+            f"Restart the service and run doctor again. If this stays, check that its Python starts: {python}",
+        )
+    found = ".".join(map(str, running))
+    details = {"python": python, "running": found, "installed": ".".join(map(str, installed or ())) or None}
+    if service_python.wal_reset_fixed(running):
+        return _check(
+            "service.sqlite", "pass", f"The service runs SQLite {found}, new enough for the Rust save core.", details=details,
+        )
+    if installed is not None and service_python.wal_reset_fixed(installed):
+        remediation = f"Restart the service. Its Python already has SQLite {details['installed']}."
+    else:
+        script = "pwsh -File scripts/upgrade.ps1" if os.name == "nt" else "bash scripts/upgrade.sh"
+        remediation = (
+            f"Run `{script}`, which moves the service to a Python with a newer SQLite. "
+            "If it warns that uv could not provide one, run `uv self update` and upgrade again."
+        )
+    return _check(
+        "service.sqlite", "warn",
+        f"The service runs SQLite {found}, too old for the Rust save core. Saves work and go through Python.",
+        remediation, details=details,
+    )
+
+
 def _check_legacy_tool_references() -> DoctorCheck:
     """Warn about permission rules and hooks of the user's that no server answers any more.
 
@@ -4814,6 +5022,7 @@ def _doctor_report(
         *_check_schema_files(vault_root),
         *_check_vault_layout(vault_root, vault_check),
         *_check_filename_style(vault_root),
+        *_check_access_file(vault_root),
         _check_repo_env(),
         _check_registry(),
         _check_resource_posture(profile),
@@ -4843,6 +5052,9 @@ def _doctor_report(
     store_case_twins = _check_store_case_twins(vault_root)
     if store_case_twins is not None:
         checks.append(store_case_twins)
+    plans_behind = _check_plans_behind(vault_root)
+    if plans_behind is not None:
+        checks.append(plans_behind)
     sensitivity_lineage = _check_sensitivity_lineage(vault_root)
     if sensitivity_lineage is not None:
         checks.append(sensitivity_lineage)
@@ -4855,7 +5067,9 @@ def _doctor_report(
     media_child = _check_media_child(vault_root)
     if media_child is not None:
         checks.append(media_child)
-    for disk_check in (_check_disk_usage(vault_root), _check_media_blocking_companions(vault_root)):
+    for disk_check in (
+        _check_disk_usage(vault_root), _check_media_blocking_companions(vault_root), _check_incomplete_readings(vault_root)
+    ):
         if disk_check is not None:
             checks.append(disk_check)
     media_gpu = _check_media_gpu(vault_root)
@@ -4934,6 +5148,8 @@ def _doctor_report(
     checks.append(_check_idempotency_store())
     checks.append(_check_managed_hook_refresh())
     checks.append(_check_unattended_upgrade())
+    if (service_sqlite := _check_service_sqlite()) is not None:
+        checks.append(service_sqlite)
     checks.append(_check_legacy_tool_references())
 
     return DoctorReport(profile=profile, checks=checks)
@@ -4955,7 +5171,8 @@ def render_human(report: DoctorReport) -> str:
         lines.append("")
         lines.append(status.upper())
         for check in rows:
-            lines.append(f"- {check.id}: {check.message}")
+            note = " (does not block an upgrade or restart)" if status == "fail" and not check.blocks_start else ""
+            lines.append(f"- {check.id}: {check.message}{note}")
             if check.remediation:
                 lines.append(f"  fix: {check.remediation}")
     return "\n".join(lines)

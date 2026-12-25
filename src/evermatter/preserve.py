@@ -46,9 +46,11 @@ from typing import TYPE_CHECKING, Any, BinaryIO
 import yaml
 
 from . import (
+    access,
     capture_dates,
     capture_metadata,
     document_identity,
+    evidence_title,
     indexes,
     media_capacity,
     memory_refs,
@@ -63,7 +65,7 @@ from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, AsrFacts
 from .capture_metadata import CaptureFacts
 from .held_fs import vault_name_key
 from .kbdir import managed_join, managed_relative
-from .ocr_facts import OcrFacts, engine_with_ocr_text
+from .ocr_facts import OcrFacts, engine_with_ocr_text, incomplete_reason, ocr_text_incomplete
 from .source_inspection import Inspection, inspect_source, is_dataset_name
 from .vault import (
     MISSING_CONTENT_HASH,
@@ -295,7 +297,7 @@ class DuplicateArtifact:
     families: tuple[tuple[str, str], ...] = ()
     #: Whether this call added the requested family to the page.
     family_added: bool = False
-    #: The caller-provided fields the earlier page did not take, as `{field, provided, kept}` rows. Evidence only.
+    #: The caller-provided fields the earlier page did not take, as `{field, provided, kept}` rows.
     fields_not_applied: tuple[dict[str, str | None], ...] = ()
 
     def receipt(self, *, size: int | None, content_type: str | None) -> dict:
@@ -318,9 +320,9 @@ class DuplicateArtifact:
         }
 
     def evidence_fields(self) -> dict:
-        """`families`, `family_added` and `fields_not_applied` for an Evidence outcome; nothing for a Source."""
+        """`families`, `family_added` and `fields_not_applied` for an Evidence outcome; the last, where any, for a Source."""
         if not self.families:
-            return {}
+            return {"fields_not_applied": list(self.fields_not_applied)} if self.fields_not_applied else {}
         return {
             "families": [{"scope": scope, "category": category} for scope, category in self.families],
             "family_added": self.family_added,
@@ -496,6 +498,8 @@ def stored_artifact(
     artifact, protected = evidence_artifact(
         vault_root, scope=scope, category=category, filename=filename, raw_protection=raw_protection
     )
+    if access.refuse_if_excluded(vault_root, artifact.relative_to(vault_root).as_posix()):
+        return None
     sidecar = _sidecar_path(artifact, protected=protected)
     digest = hashlib.sha256()
     try:
@@ -540,8 +544,9 @@ def admit_destination(
 
     Every upload door calls this first: `preserve`, the duplicate index, archive
     members and upload-session creation. `target` is the artifact, or with
-    `directory` its folder. A refusal is `WRITE_REFUSED` and says nothing of what
-    the destination holds.
+    `directory` its folder. A refusal is `WRITE_REFUSED`, or `READONLY_PROTECTED`
+    for a place that `_access.yaml` protects, and says nothing of what the
+    destination holds.
 
     `members` is an archive kept as its members. Its blobs are written outside
     the vault's write path, so a capture namespace could not classify them and
@@ -555,6 +560,8 @@ def admit_destination(
         connector_boundary.require_create(root, relative.as_posix(), directory=directory)
     except ValueError:
         _raise("WRITE_REFUSED", [], _UNAVAILABLE)
+    if (protected := access.writable_reason(root, relative.as_posix())) is not None:
+        _raise("READONLY_PROTECTED", [], protected)
     if members and connector_boundary.capture_namespace(root, relative.as_posix()):
         _raise("WRITE_REFUSED", [], _MEMBERS_IN_CAPTURE)
     # The vault's path guard refuses a linked ancestor; archive blobs and the
@@ -626,8 +633,11 @@ def taken_name_refusal(vault_root: Path, artifact_path: Path) -> PreserveError |
     """The `ARTIFACT_EXISTS` refusal of a preservation whose name the vault already holds, or None.
 
     Evidence is append-only, so the caller needs a new filename. `preserve` raises it, and the busy intake
-    asks it at the call (`commands.declared_refusal_before_queueing`).
+    asks it at the call (`commands.declared_refusal_before_queueing`). A place that `_access.yaml` protects answers
+    `READONLY_PROTECTED` whether or not the name is taken.
     """
+    if (protected := access.writable_reason(vault_root, artifact_path.relative_to(vault_root).as_posix())) is not None:
+        return PreserveError("READONLY_PROTECTED", [], protected)
     # A pooled filing has no file at its logical name, which stays taken while its companion binds it.
     try:
         taken = artifact_path.exists() or originals.pooled(vault_root, artifact_path) is not None
@@ -699,6 +709,36 @@ def redact_capture_text(
     return kept[0], kept[1], kept[2], warnings
 
 
+def redacted_title(title: str) -> tuple[str, list[str]]:
+    """A capture's title with card numbers and credentials removed, and one warning when it removed any."""
+    from .governance import capture_redaction
+
+    redaction = capture_redaction.redact(title)
+    return redaction.text, ([capture_redaction.warning("title", redaction.removed)] if redaction.removed else [])
+
+
+def resolve_domain(
+    vault_root: Path, domain: str | None,
+) -> tuple[list[str], source_taxonomy.TaxonomyPlan | None, list[str]]:
+    """The page topics for a capture's `domain`, the registration that introduces it, and its warnings.
+
+    The same open-vocabulary rules as a Source's domain: a new key registers in the capture's own batch, and a
+    near miss warns naming the registered key and still saves. No home is passed, so a near miss never asks
+    for a vocabulary decision, which only a note filed by topic needs.
+    """
+    if domain is None:
+        return [], None, []
+    from . import vocabulary_resolution
+
+    try:
+        return vocabulary_resolution.plan_topic_registrations(vault_root, [domain])
+    except vocabulary_resolution.VocabularyResolutionError as error:
+        raise PreserveError(
+            code=error.code, missing=["domain"],
+            reason=vocabulary_resolution.capture_refusal_reason(vault_root, error),
+        ) from error
+
+
 def preserve(
     vault_root: Path,
     *,
@@ -723,6 +763,8 @@ def preserve(
     tracks: Sequence[Track] | None = None,
     defer_fanout_to_terminal: bool = False,
     sensitivity: Sequence[str] | None = None,
+    title: str | None = None,
+    domain: str | None = None,
     _allocation: Mapping[str, str | None] | None = None,
     _prepare: Callable[[dict], None] | None = None,
     _validate_inputs: Callable[[], None] | None = None,
@@ -743,6 +785,11 @@ def preserve(
     `sensitivity` is the caller's list of sensitivity classes for the page (`sensitivity_classes`). A caller that
     gives none gets the default of the sidecar's source kind. The bytes are kept in full either way.
 
+    `title` is the page title that capture sets for a one-file save (`evidence_title.capture_title` chooses it
+    and the caller passes the result); None keeps `Evidence: <file name>`. `domain` is the page's subject
+    domain, resolved as `save_source` resolves one: a new key registers in this write and a near miss warns.
+    The page's `topics` hold the registered key.
+
     `staged` is a binary that an upload door already copied, hashed and fsynced into a private stage
     (`upload_stage.StagedUpload`) before it took the mutation boundary. It stands in for
     `content_stream`: nothing is copied here, and the batch renames the stage into place.
@@ -759,6 +806,10 @@ def preserve(
     content, description, text, redaction_warnings = redact_capture_text(
         content=content, description=description, text=text,
     )
+    title_warnings: list[str] = []
+    if title is not None:
+        title, title_warnings = redacted_title(title)
+    topics, topic_plan, topic_warnings = resolve_domain(vault_root, domain)
     missing: list[str] = []
     reasons: list[str] = []
 
@@ -861,7 +912,7 @@ def preserve(
         artifact_bytes = None
         artifact_text = content
 
-    warnings: list[str] = [*redaction_warnings, *folder_split_warnings(
+    warnings: list[str] = [*redaction_warnings, *title_warnings, *topic_warnings, *folder_split_warnings(
         vault_root, evidence_folder(vault_root, scope_safe, category_safe)
     )]
     written_artifact = False
@@ -1046,6 +1097,8 @@ def preserve(
                     else None
                 ),
                 sensitivity=classification.classes,
+                title=title,
+                topics=topics,
             )
             if raw_protection:
                 sidecar_md = raw_guard.protect(
@@ -1093,6 +1146,9 @@ def preserve(
 
         core_paths = {write.path for write in writes}
         allocation = {"captured": stamp_iso, "artifact": rel_artifact, "destination": sidecar_rel}
+        if topic_plan is not None and not raw_protection:
+            # The registration lands with the page or not at all; a protected capture enrols no shared vocabulary.
+            writes.extend(topic_plan.writes)
 
         def prepare_final(planned: list[PlannedWrite]) -> None:
             _prepare({"allocation": allocation, "ref": sidecar_ref,
@@ -1229,6 +1285,8 @@ def preserve(
                                    _validate_prepared_bindings=_validate_inputs,
                                    _publish_originals=publish_original)
         written_artifact = True
+        if topic_plan is not None and not raw_protection:
+            topic_plan.record_promotions(vault_root)
         from . import lexstore
 
         # The next acquisition of the mutation boundary finds these bytes, whatever other indexes have caught up.
@@ -1304,6 +1362,8 @@ def preserve_stream(
     tracks: Sequence[Track] | None = None,
     defer_fanout_to_terminal: bool = False,
     sensitivity: Sequence[str] | None = None,
+    title: str | None = None,
+    domain: str | None = None,
 ) -> PreserveResult:
     """Capture a binary STREAM to Evidence/ — the entrypoint for HTTP /upload.
 
@@ -1339,6 +1399,8 @@ def preserve_stream(
         tracks=tracks,
         defer_fanout_to_terminal=defer_fanout_to_terminal,
         sensitivity=sensitivity,
+        title=title,
+        domain=domain,
     )
 
 
@@ -1588,6 +1650,8 @@ def _render_sidecar(
     transcription_of: Mapping[str, object] | None = None,
     parts: Layout | None = None,
     sensitivity: Sequence[str] = (),
+    title: str | None = None,
+    topics: Sequence[str] = (),
 ) -> str:
     """Sidecar .md describing a preserved binary artifact.
 
@@ -1610,6 +1674,10 @@ def _render_sidecar(
     `text` is the first part of the extraction; `parts` is the layout of the part pages
     that hold the rest (`extraction_parts`).
 
+    `title` is a title that capture set for this page (the caller's, or its caption's first sentence). It
+    replaces `Evidence: <file name>` and is marked as capture's, so a re-render keeps it. `topics` are the
+    page's resolved subject domain keys.
+
     `parent_media` + `frame_ts` mark a derived artifact — a scene frame extracted
     from a video at `frame_ts` seconds. `find` groups such children under the
     parent's hit, and CLIP-enqueue points skip them (the parent's per-scene
@@ -1622,10 +1690,14 @@ def _render_sidecar(
     lines.append("type: source")
     lines.append(": ".join(memory_refs.identity_entry(memory_refs.new_id())))
     label = _ARTIFACT_TREE_LABELS.get(tree, "Evidence")
-    display_title = f"{label}: {artifact_name}"
+    display_title = title or f"{label}: {artifact_name}"
     lines.append(f"title: {yaml_scalar(display_title)}")
+    if title:
+        lines.append(f"{evidence_title.MARKER_FIELD}: {evidence_title.MARKER_VALUE}")
     lines.append(f"source_type: {_sidecar_kind(inspection)}")
     lines.append(f"captured: {date_iso}")
+    if topics:
+        lines.append("topics: " + yaml_flow_list(list(topics)))
     if sensitivity:
         lines.append(f"{sensitivity_classes.FIELD}: " + yaml_flow_list(sensitivity))
     if inspection is not None:
@@ -1906,10 +1978,12 @@ SIDECAR_LOW_CONFIDENCE_SENTINEL = "<!-- exomem:sidecar-low-confidence-ocr -->"
 OCR_CONFIDENCE_FIELD = "ocr_confidence"
 SIDECAR_ARTIFACT_SENTINEL = "<!-- exomem:sidecar-artifact -->"
 SIDECAR_PRESERVED_NOTES_SENTINEL = "<!-- exomem:sidecar-preserved-notes -->"
+_LEGACY_ARTIFACT_HEADING = "## Artifact"
 _LEGACY_ARTIFACT_BLOCK_RE = re.compile(
-    r"(?m)^## Artifact\n\n- Original filename: `[^`\n]+`\n"
+    rf"(?m)^{_LEGACY_ARTIFACT_HEADING}\n\n- Original filename: `[^`\n]+`\n"
     r"- SHA-256: `[0-9a-f]{64}`(?:\n- Bytes: \d+)?\n?\Z"
 )
+_LOWERED_ARTIFACT_BLOCK_RE = re.compile(_LEGACY_ARTIFACT_BLOCK_RE.pattern, re.IGNORECASE)
 
 
 #: What ends the extracted text. The sentinels and the legacy artifact block are machine-owned;
@@ -1921,10 +1995,11 @@ _END_LEGACY_NOTES = "legacy-notes"
 _END_OF_FILE = "end-of-file"
 
 
-def _extraction_end(content: str, start: int) -> tuple[int, str]:
+def _extraction_end(content: str, start: int, *, lowered: bool = False) -> tuple[int, str]:
     """Where the extracted text that starts at `start` ends, and what ends it.
 
-    The offset is that of the newline before the boundary, or the end of the content.
+    The offset is that of the newline before the boundary, or the end of the content. `lowered` reads content
+    in lower case; the sentinels are in lower case already.
     """
     boundaries = (
         content.rfind(f"\n{SIDECAR_PRESERVED_NOTES_SENTINEL}\n", start),
@@ -1933,10 +2008,11 @@ def _extraction_end(content: str, start: int) -> tuple[int, str]:
     after = max(boundaries)
     if after != -1:
         return after, _END_NOTES_SENTINEL if after == boundaries[0] else _END_ARTIFACT_SENTINEL
-    legacy_artifact = _LEGACY_ARTIFACT_BLOCK_RE.search(content, start)
+    legacy_artifact = (_LOWERED_ARTIFACT_BLOCK_RE if lowered else _LEGACY_ARTIFACT_BLOCK_RE).search(content, start)
     if legacy_artifact is not None:
         return legacy_artifact.start() - 1, _END_LEGACY_ARTIFACT
-    notes = content.find("\n## Preserved notes\n", start)
+    title = "\n## Preserved notes\n"
+    notes = content.find(title.lower() if lowered else title, start)
     if notes != -1:
         return notes, _END_LEGACY_NOTES
     return len(content), _END_OF_FILE
@@ -1953,35 +2029,37 @@ def _low_confidence_start(content: str, start: int, end: int) -> int | None:
     return None if found == -1 else found + 1
 
 
-def extracted_text(content: str) -> str:
+def extracted_text(content: str, *, lowered: bool = False) -> str:
     """The text under `## Extracted text`, up to the sidecar's machine-owned boundary.
 
     The low-confidence OCR section is not part of it: it is the words the extraction withheld.
+    `lowered` reads content in lower case, as a stored ranking row holds it.
     """
     content = with_newline(content, "\n")
-    bounds = extracted_text_bounds(content)
+    bounds = extracted_text_bounds(content, lowered=lowered)
     return "" if bounds is None else content[bounds[0] : bounds[1]]
 
 
-def extracted_heading_at(content: str) -> int:
-    """Where the `## Extracted text` line starts in `content`, or -1.
+def extracted_heading_at(content: str, *, lowered: bool = False) -> int:
+    """Where the `## Extracted text` line starts in `content`, or -1; `lowered` matches a lower-cased copy.
 
     Only a heading that opens a line counts. A title or an uploader's name is a site's own words, and the frontmatter
     and the link block hold them before this section, so a match in mid-line would write the text into those.
     """
-    if content.startswith(_EXTRACTED_HEADING):
+    heading = _EXTRACTED_HEADING.lower() if lowered else _EXTRACTED_HEADING
+    if content.startswith(heading):
         return 0
-    at = content.find("\n" + _EXTRACTED_HEADING)
+    at = content.find("\n" + heading)
     return at if at == -1 else at + 1
 
 
-def extracted_text_bounds(content: str) -> tuple[int, int] | None:
+def extracted_text_bounds(content: str, *, lowered: bool = False) -> tuple[int, int] | None:
     """Where `extracted_text` stands in `content`, which holds LF line endings; None when it has no such section."""
-    heading = extracted_heading_at(content)
+    heading = extracted_heading_at(content, lowered=lowered)
     if heading == -1:
         return None
     start = heading + len(_EXTRACTED_HEADING)
-    end = _extraction_end(content, start)[0]
+    end = _extraction_end(content, start, lowered=lowered)[0]
     section = _low_confidence_start(content, start, end)
     stop = end if section is None else section
     raw = content[start:stop]
@@ -2307,7 +2385,7 @@ def set_speech_tracks_pin(content: str, tracks: Sequence[Track] | None) -> str:
 
 
 class _OneLineDumper(yaml.SafeDumper):
-    """Write a hand-edited value on one line, which is all that `_set_frontmatter_field` replaces later.
+    """Write a hand-edited value on one line, as every field that the writers here set.
 
     JSON cannot hold every value that YAML reads, such as a date as a key. Plain YAML style spreads a text
     with a line break over several lines, so every text is double-quoted, with its line breaks escaped.
@@ -2413,11 +2491,14 @@ def render_sidecar_extraction(
     content = set_speech_tracks_pin(content, speech_tracks)
     if diarize is False or (diarize is None and diarize_pin(before) is False):
         speaker_verification = "not-requested"
-    content = _set_frontmatter_field(content, "extracted_by", engine_with_ocr_text(engine, ocr))
+    label = engine_with_ocr_text(engine, ocr)
+    # The text there is counts as completed. What reads the rest again is the next step.
+    reason = incomplete_reason(text) if ocr_text_incomplete(label) else None
+    content = _set_frontmatter_field(content, "extracted_by", label)
     content = _set_frontmatter_field(content, "processing_state", "completed")
     content = _set_frontmatter_field(content, "processing_error", "null")
     content = _set_frontmatter_field(content, "processing_retryable", "false")
-    content = _set_frontmatter_field(content, "processing_next_action", "null")
+    content = _set_frontmatter_field(content, "processing_next_action", "null" if reason is None else yaml_scalar(reason))
     if attempts is not None:
         content = _set_frontmatter_field(content, "processing_attempts", str(attempts))
     current_verification = re.search(r"(?m)^speaker_verification:\s*(\S+)\s*$", content)
@@ -2721,7 +2802,7 @@ def _set_asr_facts(content: str, asr: AsrFacts | None) -> str:
 
 
 def _remove_frontmatter_fields(content: str, selected: Callable[[str], bool]) -> str:
-    """Drop the single-line frontmatter fields whose key `selected` accepts."""
+    """Drop the frontmatter fields whose key `selected` accepts, each with its whole value."""
     if not content.startswith("---"):
         return content
     original = content
@@ -2730,9 +2811,20 @@ def _remove_frontmatter_fields(content: str, selected: Callable[[str], bool]) ->
     end = content.find("\n---", 3)
     if end == -1:
         return original
+    head = content[:end]
+    spans = _entry_spans(head)
+    if spans is not None:
+        block = head + "\n"
+        for key, (start, stop) in sorted(spans.items(), key=lambda item: item[1], reverse=True):
+            if selected(key):
+                if block[stop - 1] != "\n":  # a comment can follow the value on its last line
+                    stop = block.index("\n", stop) + 1
+                block = block[:start] + block[stop:]
+        updated = block[:-1] + content[end:]
+        return original if updated == content else with_newline(updated, newline)
     kept: list[str] = []
     dropping = False
-    for line in content[:end].split("\n"):
+    for line in head.split("\n"):
         continuation = line[:1] in (" ", "\t") or line.startswith("- ")
         if continuation:
             if not dropping:
@@ -2987,7 +3079,7 @@ def update_sidecar_processing_pending(
 
 
 def _set_frontmatter_field(content: str, field: str, value: str) -> str:
-    """Set `field: value` in the leading `---` frontmatter (replace or insert)."""
+    """Set `field: value` in the leading `---` frontmatter (replace or insert). The whole old value goes."""
     if not content.startswith("---"):
         return content
     original = content
@@ -2998,13 +3090,48 @@ def _set_frontmatter_field(content: str, field: str, value: str) -> str:
         return original
     head, body = content[:end], content[end:]
     pattern = re.compile(rf"(?m)^{re.escape(field)}:.*$")
-    if pattern.search(head):
-        line = f"{field}: {value}"
-        head = pattern.sub(lambda _match: line, head, count=1)  # a callable: a backslash in a value is no template escape
+    match = pattern.search(head)
+    if match:
+        stop = max(match.end(), _value_stop(head, field, match.start()))
+        head = f"{head[:match.start()]}{field}: {value}{head[stop:]}"
     else:
         head = head.rstrip("\n") + f"\n{field}: {value}"
     updated = head + body
     return original if updated == content else with_newline(updated, newline)
+
+
+def _entry_spans(head: str) -> dict[str, tuple[int, int]] | None:
+    """Each field of the frontmatter `head` with its span, or None when the spans cannot be trusted.
+
+    That is a block that cannot be read as YAML, and one where more than comments and blank lines
+    stands between two fields: an alias reports the end of its target, and a flow mapping holds commas.
+    """
+    from .record_formats import FrontmatterSpliceError, frontmatter_entry_spans
+
+    block = head + "\n"
+    try:
+        spans = frontmatter_entry_spans(block)
+    except FrontmatterSpliceError:
+        return None
+    at = len("---")
+    for start, stop in [*sorted(spans.values()), (len(block), len(block))]:
+        between = block[at:start].split("\n")
+        if start < at or stop < start or any(line.strip() and not line.lstrip().startswith("#") for line in between):
+            return None
+        at = stop
+    return spans
+
+
+def _value_stop(head: str, field: str, start: int) -> int:
+    """Where the value of the `field` that starts at `start` ends, its last line break left out.
+
+    0 when the block cannot be read as YAML: then only the field's first line is known.
+    """
+    block = head + "\n"
+    span = (_entry_spans(head) or {}).get(field)
+    if span is None or span[0] != start:
+        return 0
+    return span[1] - (block[span[1] - 1] == "\n")
 
 
 def _set_extracted_text(content: str, text: str, low_confidence: str = "") -> str:

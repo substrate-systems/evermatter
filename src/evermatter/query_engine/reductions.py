@@ -653,7 +653,7 @@ def reduce(session, query, *, as_of: str | None = None) -> dict:
     codec, payload, frozen = cursors.freeze(session, query, as_of)
     frozen = frozen.isoformat()
     # Admission proves uniform release, including a summary collection's complete owner release.
-    with session._manifest(collection_id) as (manifest, _, _, uniform):
+    with session._manifest(collection_id) as (manifest, _, uniform):
         shape = _shape(query, manifest)
     plan = _plan(session, collection_id, shape, uniform)
     result = {"source": asdict(query.source), "query_version": query.version,

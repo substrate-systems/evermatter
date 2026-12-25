@@ -17,6 +17,7 @@ from pathlib import Path
 import httpx
 import pytest
 from held_boundary import held_boundary
+from test_agent_upload_handoff import upload_env  # noqa: F401 - a fixture
 
 from evermatter import server
 
@@ -979,3 +980,55 @@ def test_a_read_only_upload_tells_only_a_verified_caller_which_vault_it_is(vault
     assert "Archive" not in guessed.text and "Home notes" not in guessed.text and "primary" not in guessed.json()
     assert verified.status_code == 503
     assert "Archive" in verified.json()["reason"] and verified.json()["primary"]["label"] == "Home notes"
+
+
+def test_an_over_limit_content_length_is_refused_before_the_body_is_read_and_keeps_the_ticket(
+    upload_env, source_schema, monkeypatch  # noqa: F811
+):
+    """Defect this prevents: a file over the ticket's limit that spent the ticket, so the retry needed a new save."""
+    from test_one_step_upload import _lower_caps, _save_source, _stored
+
+    cap = 4096
+    _lower_caps(monkeypatch, one=cap, part=cap)
+    ticket = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"})["send"]["ticket"]
+    pulled: list[int] = []
+
+    async def body():
+        # The server answers from the declared length, so it never asks for a chunk of this body.
+        pulled.append(1)
+        yield b"x" * 1024
+
+    async def send(**kwargs) -> httpx.Response:
+        transport = httpx.ASGITransport(app=upload_env[-1])
+        async with httpx.AsyncClient(transport=transport, base_url="https://capture.example") as client:
+            return await client.post("/upload", headers={"Authorization": "Bearer " + ticket, **kwargs.pop("headers", {})},
+                                     **kwargs)
+
+    refused = asyncio.run(send(
+        content=body(),
+        headers={"Content-Length": str(10 * 1024 * 1024), "Content-Type": "multipart/form-data; boundary=x"},
+    ))
+
+    assert refused.status_code == 413 and refused.json()["code"] == "TOO_LARGE", refused.text
+    assert not pulled
+    payload = b"exact recording bytes"
+    saved = asyncio.run(send(files={"file": ("recording.bin", payload, "application/octet-stream")}))
+    assert saved.status_code == 201, saved.text
+    assert _stored(upload_env[0], payload)
+
+
+def test_a_refused_source_upload_names_what_to_change(vault, monkeypatch) -> None:
+    """A Source that `add` refuses stored nothing, and the door answered 500 without a reason."""
+    from evermatter import upload_tokens
+
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
+    before = sorted(vault.rglob("*.bin"))
+    refused = client.post(
+        "/upload", files={"file": ("material.bin", b"Raw material.", "application/octet-stream")},
+        data={"source_kind": "---", "title": "Material"},
+        headers={"Authorization": "Bearer " + upload_tokens.mint("sekret", scope="upload:source")},
+    )
+
+    assert refused.status_code == 400, refused.text
+    assert refused.json()["code"] == "INVALID_SOURCE" and refused.json()["missing"] == ["source_type"], refused.text
+    assert sorted(vault.rglob("*.bin")) == before

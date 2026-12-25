@@ -49,9 +49,11 @@ from . import (
     entity_types,
     lifecycle_statuses,
     published_admission,
+    read_door,
     recap_folder,
     request_budget,
     semantic_units,
+    source_corrections,
     working_set_conversation,
     working_set_currency,
     working_set_heat,
@@ -1334,10 +1336,13 @@ def run_lanes(
             purpose=purpose,
         )
     indexable = _store_indexable(root)
+    replaced = source_corrections.silence(root)
 
     def readable(paths: frozenset[str]) -> frozenset[str]:
         """The pages a lane may read: those the reader sees, less any that the live policy
-        excludes in a store-mode vault (`_store_indexable`)."""
+        excludes in a store-mode vault (`_store_indexable`) and any that a correction replaced."""
+        if replaced:
+            paths = replaced.without(paths)
         if visible is None and indexable is None:
             return paths
         return frozenset(
@@ -1451,13 +1456,15 @@ def _compiled_first(vault_root: Path, paths: list[str], *, visible: Callable[[st
     snapshot = find.borrow_query_resolver(
         vault_root, visible=visible, schedule_rebuild=vault.inbound_recovery_available(vault_root),
     )
-    if snapshot is None:
-        return paths
     candidates = set(paths)
 
     def lookup(path: str):
         return find._CACHE.get(vault_root / path, vault_root) if path in candidates else None  # noqa: SLF001
 
+    if snapshot is None:
+        if read_door.marking() and any(page.frontmatter.get("ingested_into") for page in map(lookup, paths) if page is not None):
+            read_door.left_to_record(read_door.COLD_LEADS)
+        return paths
     status_basis, type_basis = lifecycle_statuses.Basis(vault_root), note_types.Basis(vault_root)
     ordered: list[str] = []
     for path in paths:
@@ -1587,6 +1594,7 @@ def task_candidates(
     from . import (
         bm25,
         collection_claims,
+        context_catalogue,
         context_task,
         find,
         find_types,
@@ -1643,6 +1651,24 @@ def task_candidates(
             statistics = bm25.CorpusStatistics.of(token_corpus)
             context_task._deadline_check()
             allowed = set(token_corpus)
+    # A thread is one lead, its newest revision, as the map serves it (`context_views._world`). The heads are read
+    # among the pages this caller may be served, so a head it may not see never silences its thread. Every revision
+    # stays searchable, so an older revision's words still reach the thread, at the best rank any revision reached.
+    heads: dict[str, Any] = {}
+    for entry in entries:
+        if entry.kind == context_catalogue.KIND_THREAD and entry.thread_key and entry.path in allowed:
+            head = heads.get(entry.thread_key)
+            if head is None or (entry.thread_order, entry.entry_id) > (head.thread_order, head.entry_id):
+                heads[entry.thread_key] = entry
+
+    def newest(paths: Iterable[str]) -> list[str]:
+        """Each page, a thread revision as its thread's head, once, in the order the lane ranked them."""
+        return list(dict.fromkeys(
+            heads[entry.thread_key].path
+            if path in allowed and (entry := by_path.get(path)) is not None and entry.thread_key in heads
+            else path
+            for path in paths
+        ))
 
     def add(path: str, origin: str) -> None:
         if path not in by_path or path not in allowed:
@@ -1694,7 +1720,7 @@ def task_candidates(
             context_task._deadline_check()
             if len(hits) > limit:
                 missing.append({"role": "task_context", "reason": "lane_truncated"})
-            for path, _score in hits[:limit]:
+            for path in newest(path for path, _score in hits[:limit]):
                 add(path, origin)
             continue
         kept_units: list = []
@@ -1723,9 +1749,10 @@ def task_candidates(
             hits = result.value or []
             if len(hits) > depth:
                 missing.append({"role": "task_context", "reason": "lane_truncated"})
-            for path, _score in hits[:depth]:
+            ranked = newest(path for path, _score in hits[:depth])
+            for path in ranked:
                 add(path, origin)
-            rankings.append([path for path, _score in hits[:depth]])
+            rankings.append(ranked)
         if budget_exhausted("working_set.task_context_vector"):
             missing.append({"role": "task_context", "reason": "budget"})
             break
@@ -1741,9 +1768,10 @@ def task_candidates(
             dense = origin, reading
         if vector_state == "lane_failed":
             missing.append({"role": "task_context", "reason": "lane_failed"})
-        for path in vector_paths:
+        ranked = newest(vector_paths)
+        for path in ranked:
             add(path, origin)
-        rankings.append(list(vector_paths))
+        rankings.append(ranked)
         if categories:
             method_queries.append((origin, query_text))
     if restricted:
@@ -1780,9 +1808,10 @@ def task_candidates(
         if not methods.readiness.complete:
             missing.append({"role": "task_context", "reason": "lane_failed"})
         else:
-            for hit in (methods.value or [])[:limit]:
-                add(hit.parent_path, origin)
-            rankings.append([hit.parent_path for hit in (methods.value or [])[:limit]])
+            ranked = newest(hit.parent_path for hit in (methods.value or [])[:limit])
+            for path in ranked:
+                add(path, origin)
+            rankings.append(ranked)
     if len(found) > limit:
         missing.append({"role": "task_context", "reason": "lane_truncated"})
     with find_types.timing_span(timings, "working_set.task_context_order"):
@@ -1800,7 +1829,8 @@ def task_candidates(
         scores = None if dense is None or not dense[1] else recall_recording.Reading(dense[0], **dense[1])
 
         def admitted(paths: Sequence[str]) -> set[str]:
-            seen = [path for path in paths if legs.sees is None or legs.sees(path)]
+            speaking = source_corrections.silence(vault_root).without(paths)
+            seen = [path for path in paths if path in speaking and (legs.sees is None or legs.sees(path))]
             return _released(legs, seen, stage=recall_recording.STAGE)
 
         with find_types.timing_span(timings, recall_recording.STAGE):
@@ -2006,12 +2036,14 @@ def released_link_targets(
     `resolver` must be borrowed, never None (see `_connection_context`); with none, nothing is released.
     With `sees_all` (a caller with no release filter) a link to no page releases its own text: no page is withheld
     from that caller, so the name cannot be one. For any other caller a missing page may be one it may not see, and
-    showing the name only when no such page exists would tell it the page exists.
+    showing the name only when no such page exists would tell it the page exists. A Source that a correction
+    replaced has no name to show to anyone.
     """
     if resolver is None:
         return None
     from . import vault as vault_module
 
+    replaced = source_corrections.silence(vault_root)
     targets: set[str] = set()
     for match in vault_module.iter_body_wikilinks(text):
         _norm, _warning, candidate = vault_module._normalize_wikilink(
@@ -2019,7 +2051,7 @@ def released_link_targets(
         )
         if candidate is None and sees_all:
             continue
-        if candidate is None or not seen(candidate.path):
+        if candidate is None or replaced.covers(candidate.path) or not seen(candidate.path):
             return None
         targets.add(candidate.path)
     return frozenset(targets)
@@ -2189,7 +2221,8 @@ def read_connections(
 
     # A request never stacks the O(corpus) cold proof of an inherited sidecar (#1454), as in the find graph lane.
     index = epistemic_graph.EpistemicGraphIndex(vault_root, prove_cold_snapshots=epistemic_graph.SINGLE_FLIGHT)
-    if not index.available():
+    # `visible` also opens the graph: a lag of pages this caller may not see must not cost it a connection.
+    if not index.available(reader=visible):
         return None
     registry = relation_registry.load_registry(vault_root)
     plans = planning_values.PlanningValues(Path(vault_root))
@@ -2218,7 +2251,7 @@ def read_connections(
             neighbors = index.neighbors_for(
                 list(seeds), keep=visible, refuse_unavailable=True, unread=unread,
                 derived_per_seed=per_seed * epistemic_graph.EDGE_INSPECTION_MULTIPLIER, truncated=marks,
-                admits=by_path.__contains__, governed=governed,
+                admits=by_path.__contains__, governed=governed, reader=visible,
             )
     except epistemic_graph.GraphSnapshotUnavailable:
         # The availability check passed, then the snapshot refused: the graph cannot answer, as when it is unavailable.
@@ -2262,6 +2295,9 @@ def read_connections(
     if quote_prose is None:
         quote_prose = egress.unrestricted_source_access(vault_root, purpose=purpose)
     resolver = find.borrow_query_resolver(Path(vault_root), visible) if quote_prose else None
+    if quote_prose and resolver is None:
+        # No line of a page is quoted then, which a read door's engine does.
+        read_door.left_to_record(read_door.COLD_TITLES)
     seed_paths = set(seeds)
 
     def _seen(rel: str) -> bool:
@@ -2305,11 +2341,34 @@ def read_connections(
                 out.append(replace(connection, why=_reason(seed, connection)))
         return out
 
+    ordered_by_seed = {
+        seed: [value for _target, value in sorted(targets.items(), key=lambda pair: pair[1][:3])]
+        for seed, targets in ranked.items()
+    }
+    titles = _titles_now(Path(vault_root), [
+        by_path[value[3].target_path] for ordered in ordered_by_seed.values() for value in ordered[:per_seed]
+    ])
     result: dict[str, tuple[list[Connection], int]] = {}
-    for seed, targets in ranked.items():
-        ordered = [value for _target, value in sorted(targets.items(), key=lambda pair: pair[1][:3])]
-        result[seed] = (_serve(seed, ordered[:per_seed]), max(0, len(ordered) - per_seed))
+    for seed, ordered in ordered_by_seed.items():
+        # The rows may be older than the vault: a target that is gone since is not named, and a changed one by its title now.
+        standing = [
+            (*key, replace(connection, title=titles.get(connection.target_path, connection.title)))
+            for *key, connection in ordered[:per_seed] if titles.get(connection.target_path, "") is not None
+        ]
+        result[seed] = (_serve(seed, standing), max(0, len(ordered) - per_seed))
     return result
+
+
+def _titles_now(vault_root: Path, entries: Iterable[Any]) -> dict[str, str | None]:
+    """The title of each page that changed since the catalogue read it, or None for one that is gone, by path."""
+    from . import context_catalogue
+
+    read = {entry.path: signature for entry in entries if (signature := getattr(entry, "source_signature", ""))}
+    return {
+        # Without its wikilinks, as the catalogue stores every title.
+        path: context_catalogue._title(_page_title(vault_root, path), Path(path).stem) if still else None  # noqa: SLF001
+        for path, still in context_catalogue.pages_behind(vault_root, read).items()
+    }
 
 
 def _conclusion_pages(
@@ -2404,9 +2463,11 @@ def reach_precedents(
                 keys.extend(sorted(find_corpus.all_projects(frontmatter)))
         if row is not None and getattr(anchor, "kind", "") == "entity":
             already = frozenset(getattr(anchor, "neighbourhood", ()) or ())
+            # A replaced Source takes no place among the conclusions kept.
+            linked = source_corrections.silence(root).without(row.linked_by - already)
             conclusions = _conclusion_pages(
                 root,
-                (path for path in row.linked_by - already if visible is None or visible(path)),
+                (path for path in linked if visible is None or visible(path)),
                 categories=frozenset(definition.categories),
                 visible=visible,
             )
@@ -2476,6 +2537,13 @@ def _released(legs: _AdmissionLegs, paths: Sequence[str], *, stage: str = "worki
     return released
 
 
+def _speaking_entries(vault_root: Path, catalogue: Any) -> Sequence[Any]:
+    """The catalogue's task entries without the Sources that a correction replaced."""
+    entries = catalogue.task_entries()
+    replaced = source_corrections.silence(vault_root)
+    return [entry for entry in entries if not replaced.covers(entry.path)] if replaced else entries
+
+
 def _task_entries(vault_root: Path, catalogue: Any, caller: Any, *, legs: _AdmissionLegs | None = None) -> list[Any]:
     """The catalogue entries the caller may be offered as task context, in catalogue order.
 
@@ -2486,7 +2554,7 @@ def _task_entries(vault_root: Path, catalogue: Any, caller: Any, *, legs: _Admis
 
     legs = legs if legs is not None else _admission_legs(vault_root, caller)
     admitted = []
-    for position, entry in enumerate(catalogue.task_entries()):
+    for position, entry in enumerate(_speaking_entries(vault_root, catalogue)):
         if position and not position % request_budget.CHECKPOINT_EVERY:
             budget_checkpoint("working_set.task_context_entries")
         if entry.path and context_views._admits(entry, legs.sees):
@@ -2571,6 +2639,7 @@ def _graph_neighbours(
             max_edges=GRAPH_MAX_EDGES,
             traversal_profile=GRAPH_TRAVERSAL_PROFILE,
             keep=keep,
+            reader=keep,
             # Activation consumes nodes, never unavailable-graph diagnostics.
             include_lag=False,
             governed=governed,
@@ -3317,7 +3386,7 @@ def _graph_lane(
     catalogue = context_catalogue.ContextCatalogue(Path(vault_root))
     by_path = {
         entry.path: entry
-        for entry in catalogue.task_entries()
+        for entry in _speaking_entries(vault_root, catalogue)
         if entry.path
         and context_views._admits(entry, visible)
         and (indexable is None or indexable(entry.path))
@@ -3543,26 +3612,30 @@ def signature_evidence(
 
         if readiness.should_defer("embeddings"):
             return {}, "warming", None
-        if index.vector_fingerprint() is None:
+        with call_spans.span("working_set.semantic.vectors"):
+            stored = index.vector_fingerprint() is not None
+            fingerprint = embeddings.activation_fingerprint() if stored else None
+            ids, matrix = index.vector_matrix(fingerprint) if fingerprint is not None else ((), None)
+        if not stored:
             return {}, "absent", None
-        fingerprint = embeddings.activation_fingerprint()
         if fingerprint is None:
             return {}, "unavailable", None
-        ids, matrix = index.vector_matrix(fingerprint)
         if matrix is None:
             return {}, "absent", None
         config = ranking_config.DEFAULT_RANKING
         if len(ids) < int(config.working_set_semantic_min_population):
             return {}, "uncalibrated", None
         try:
-            query_vector = embeddings.embed_activation_query_if_loaded(turn)
+            with call_spans.span("working_set.semantic.encode"):
+                query_vector = embeddings.embed_activation_query_if_loaded(turn)
         except runtime_resources.ModelBusyError:
             return {}, "busy", None
         if query_vector is None:
             return {}, "unavailable", None
         # The domain profile selection reads this vector in the same request instead of encoding the turn again.
         working_set_runtime.remember_turn_vector(turn, query_vector)
-        bands, state = working_set_resolve.matrix_bands(ids, matrix, query_vector, config)
+        with call_spans.span("working_set.semantic.bands"):
+            bands, state = working_set_resolve.matrix_bands(ids, matrix, query_vector, config)
         return bands, state, query_vector
     except Exception:  # noqa: BLE001 - optional scorer failure is explicit
         log.debug("activation signature evidence unavailable", exc_info=True)
@@ -3599,7 +3672,7 @@ def _is_current_page(
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     text = str(rel_path or "")
-    if not text.endswith(".md"):
+    if not text.endswith(".md") or source_corrections.silence(vault_root).covers(text):
         return False
     try:
         from . import find_corpus
@@ -7078,6 +7151,7 @@ def _recent_context(
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     root = Path(vault_root)
+    replaced = source_corrections.silence(root)
     by_path: dict[str, Any] = {}
     for row in rows:
         path = str(getattr(row, "path", "") or "")
@@ -7102,7 +7176,7 @@ def _recent_context(
     for contact in contacts:
         if contact.reason == "episode":
             # A recap page's only contact is its own `episode_page` event.
-            if _recent_reason_for(contact.path, inboxes=inboxes) == "episode":
+            if _recent_reason_for(contact.path, inboxes=inboxes) == "episode" and not replaced.covers(contact.path):
                 episode_times[contact.path] = contact.ts_ns
             continue
         if min(taken.values()) >= limit:
@@ -7117,7 +7191,8 @@ def _recent_context(
         if why not in RECENT_CONTEXT_REASONS:
             continue
         bucket = "activated" if why == "activated" else "edited"
-        if taken[bucket] >= limit:
+        # A replaced Source must not use up a place: enough of them would leave no room for a page that speaks.
+        if taken[bucket] >= limit or replaced.covers(contact.path):
             continue
         taken[bucket] += 1
         offered[contact.path] = why
@@ -7131,11 +7206,13 @@ def _recent_context(
     # retired status or a `superseded_by` pointer, read from the request's
     # own page cache for the offered pages only (at most three sources of
     # `limit` each, and the episodes), which the statement below reads next
-    # anyway. A captured session is raw material and has no lifecycle to read.
+    # anyway. A captured session is raw material and has no lifecycle to read:
+    # it is offered while the vault still has it.
+    kept = working_set_index.page_signatures(root, [rel for rel, why in offered.items() if why == "captured"])
     offered = {
         rel: why
         for rel, why in offered.items()
-        if why == "captured" or _is_current_page(root, rel, status_basis=status_basis)
+        if kept.get(rel) or (why != "captured" and _is_current_page(root, rel, status_basis=status_basis))
     }
     unranked = len(contacts)
 

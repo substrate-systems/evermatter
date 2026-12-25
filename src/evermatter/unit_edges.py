@@ -90,7 +90,7 @@ def relationship_page(
     limit: int = 50, after: tuple[str, str] | None = None,
 ) -> RelationshipPage:
     """Read an exact visible page and count in one canonical snapshot."""
-    from . import epistemic_graph, request_budget
+    from . import epistemic_graph, request_budget, source_corrections
     from .cli_ops import OpError
     from .governance import egress
     from .vault_store import derivation, mode, read
@@ -134,9 +134,10 @@ def relationship_page(
                     return RelationshipPage(total=0)
                 keep = egress.reader_view(root)
                 restricted = egress.caller_restricted(root)
+                replaced = source_corrections.silence(root)
 
                 def view() -> epistemic_graph.GraphView:
-                    return epistemic_graph.GraphView(root, conn, keep=keep, check=check)
+                    return epistemic_graph.GraphView(root, conn, keep=keep, check=check, replaced=replaced)
 
                 with snapshot.prefetch([path]):
                     source_view = view()

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import time
 import uuid
 from pathlib import Path
@@ -193,12 +192,10 @@ def test_a_conflicting_doi_is_stated_in_the_reply_and_corrected_without_a_reuplo
     assert len(list(source_corrections.receipt_root(vault).glob("*.json"))) == 1
 
     found = commands.op_find(vault, query="harbour lanterns", limit=10)
-    hits = found["hits"] if isinstance(found, dict) else found
-    hit = next(hit for hit in hits if hit.get("path") == predecessor_page)
-    assert hit["corrected_by"]["path"] == successor["page"]
-    # The OpenAI-compatible search keeps string metadata only, so it carries the successor as JSON.
-    result = next(result for result in commands.op_search(vault, query="harbour lanterns")["results"] if result["id"] == predecessor_page)
-    assert json.loads(result["metadata"]["corrected_by"])["path"] == successor["page"]
+    hits = {hit["path"] for hit in (found["hits"] if isinstance(found, dict) else found)}
+    assert successor["page"] in hits and predecessor_page not in hits
+    results = {result["id"] for result in commands.op_search(vault, query="harbour lanterns")["results"]}
+    assert successor["page"] in results and predecessor_page not in results
 
 
 @pytest.mark.usefixtures("owner_scope")
@@ -671,15 +668,6 @@ def test_the_audit_reports_neither_printed_nor_not_shown(vault, source_schema, t
     _save_pdf(vault, source_schema, url=claim)
 
     assert _findings(vault) == []
-
-
-def test_a_withheld_successor_adds_no_corrected_by_to_the_predecessor_hit(vault, source_schema, saved, monkeypatch) -> None:
-    successor = _save_pdf(vault, source_schema, upload=False, url="https://doi.org/10.5555/aaa", correction=_correction(vault, saved))["files"][0]
-    monkeypatch.setattr(source_corrections, "_authorizer", lambda _root: lambda path: path != successor["page"])
-
-    assert source_corrections.corrected_by(vault, {saved["page"]: saved["ref"]}) == {}
-    monkeypatch.undo()
-    assert source_corrections.corrected_by(vault, {saved["page"]: saved["ref"]})[saved["page"]]["path"] == successor["page"]
 
 
 def test_a_corrected_source_never_counts_as_unprocessed_while_a_live_note_cites_the_predecessor(vault, source_schema, saved) -> None:

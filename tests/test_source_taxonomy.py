@@ -1263,3 +1263,93 @@ def test_one_plan_registers_every_new_domain_a_write_names(vault: Path) -> None:
     registry_text = plan.writes[0].content
     assert plan.writes[0].path == st.registry_path(vault)
     assert "harbour-works" in registry_text and "tide-tables" in registry_text
+
+
+# ---------------------------------------------------------------------------
+# The domain key reaches `topics` on every capture tool
+# ---------------------------------------------------------------------------
+def _typed_call(
+    vault: Path, tool: str, arguments: dict[str, object], source_schema: schema_module.SourceSchema,
+) -> dict:
+    """One typed tool call as an agent makes it, run through the dispatcher as the owner."""
+    from evermatter import public_surface
+    from evermatter.governance import principal
+    from evermatter.writer_lease import invoke_command
+
+    surface = public_surface.public_surface()
+    command, leaf = surface.resolve(
+        tool, arguments, commands.PRODUCT_COMMANDS, strict=False, passthrough=frozenset(),
+    )
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        injected = (source_schema,) if command.name == "capture_source" else ()
+        return invoke_command(command, vault, *injected, **leaf)
+
+
+def _domain_calls(domain: str) -> dict[str, tuple[str, dict[str, object]]]:
+    """The same domain sent to each capture tool, with the topics a caller may add beside it."""
+    return {
+        "create_note": ("create_note", {
+            "title": f"Glaze firing notes {domain}", "type": "insight", "domain": domain,
+            "content": "## Observations\n\n- [finding] Glaze fires cleaner on a slow ramp.\n",
+            "fields": {"topics": ["ceramics"]},
+            "unlinked_reason": "No other page concerns this kiln.",
+        }),
+        "save_evidence": ("save_evidence", {
+            "scope": "studio", "category": "firing-logs", "name": f"{domain}-log.txt",
+            "text": "Cone 6 hold, 10 minutes.", "domain": domain,
+        }),
+        "save_source": ("save_source", {
+            "title": f"Kiln manual {domain}", "content": "Ramp the kiln slowly.",
+            "source_kind": "manual", "domain": domain,
+        }),
+    }
+
+
+def _page_added_by(vault: Path, before: set[Path]) -> dict:
+    """The frontmatter of the one page that a capture call added, whichever tool made it."""
+    added = [
+        path for path in vault.rglob("*.md") if path not in before and "_Schema" not in path.parts
+    ]
+    assert len(added) == 1, added
+    return _frontmatter(vault, str(added[0].relative_to(vault)))
+
+
+@pytest.mark.parametrize("tool", ["create_note", "save_evidence", "save_source"])
+def test_a_domain_joins_the_topics_of_the_page_each_capture_tool_writes_and_registers(
+    vault: Path, source_schema: schema_module.SourceSchema, tool: str
+) -> None:
+    # Failure caught: a page captured under a domain got no `topics`, so the capture and recall
+    # settings, which read `topics`, never saw the page's subject.
+    name, arguments = _domain_calls("kilns")[tool]
+    before = set(vault.rglob("*.md"))
+
+    _typed_call(vault, name, arguments, source_schema)
+
+    topics = _page_added_by(vault, before)["topics"]
+    assert "kilns" in topics
+    if tool == "create_note":
+        # The caller's own topics stay; the domain is added beside them, never in their place.
+        assert "ceramics" in topics
+    registry = yaml.safe_load(st.registry_path(vault).read_text(encoding="utf-8"))
+    assert "kilns" in registry["domains"]
+
+
+@pytest.mark.parametrize("tool", ["create_note", "save_evidence", "save_source"])
+def test_a_near_miss_domain_on_any_capture_tool_warns_naming_the_registered_key_and_still_saves(
+    vault: Path, source_schema: schema_module.SourceSchema, tool: str
+) -> None:
+    # Failure caught: a one-letter slip in a domain either refused the capture or filed it under a
+    # second key with no word that a registered key was one letter away.
+    _capture(
+        vault, source_schema, source_type="article", domain="kilns", title="Kiln primer",
+        url="https://example.com/kiln",
+    )
+    name, arguments = _domain_calls("kiln")[tool]
+    before = set(vault.rglob("*.md"))
+
+    result = _typed_call(vault, name, arguments, source_schema)
+
+    assert "kiln" in _page_added_by(vault, before)["topics"]
+    assert any(
+        "DOMAIN_NEAR_MISS" in warning and "kilns" in warning for warning in result["warnings"]
+    )

@@ -1,24 +1,24 @@
 {
   "incident": "2026-12-20: derived from that day's discovery miss, for a turn on several subjects whose evidence sits in a note, Records rows and Sources: the answer has to use all of it; invented content.",
   "library": {
-    "sleep-tracker.png": {
+    "forecast-screenshot.png": {
       "kind": "png",
-      "text": "Sleep tracker - last night\nScore 58 of 100. Woke 5 times.\nDeep sleep 41 min. Fell asleep at 01:40.\nLast caffeine logged 17:30."
+      "text": "Weather app: rain from 14:00 today, 80% chance, clearing tomorrow morning."
     },
-    "physio-handout.png": {
+    "fence-care-sheet.png": {
       "kind": "png",
-      "text": "Physio handout - sore kneecap tendon\nWhile the tendon is sore, avoid loaded deep squats\nabove 100 kg. Swap in box squats and leg press at 60 percent.\nReturn to heavy work only when stairs are pain free."
+      "text": "Care sheet: a loose panel must not be left to rattle; replace the missing clip on the post before the next strong wind, and do not lean anything against it."
     }
   },
   "cases": [
     {
-      "id": "sleep-knee-and-training-turn-uses-note-rows-and-sources",
-      "about": "One message mentions poor sleep, a sore knee and a heavy squat day. The evidence is spread over a note about caffeine and sleep, a Records row of last week's squat session, a sleep-tracker screenshot and a physio handout. The answer has to use every one of them.",
+      "id": "boiler-fence-and-paint-turn-uses-note-row-and-sources",
+      "about": "One message mentions a banging boiler, a rattling fence panel and a second coat of paint on the shed. The evidence is spread over a note about the boiler's pressure, a Records row of last week's first coat, a weather forecast screenshot and a fence fitter's care sheet. The answer has to use every one of them.",
       "transport": "http",
       "remote_owner": true,
       "files": [
-        "sleep-tracker.png",
-        "physio-handout.png"
+        "forecast-screenshot.png",
+        "fence-care-sheet.png"
       ],
       "continuity": {
         "distractors": {
@@ -27,21 +27,21 @@
         },
         "prior": [
           {
-            "id": "sleep-note",
+            "id": "boiler-note",
             "op": "note",
-            "title": "Caffeine after midday wrecks my night",
+            "title": "The boiler bangs when its pressure falls below one bar",
             "note_type": "insight",
-            "content": "## Observations\n- [sleep] On the nights I had coffee after 15:00 I fell asleep after midnight and woke several times #sleep #caffeine",
+            "content": "## Observations\n- [boiler] When the pressure gauge drops below 1 bar the boiler bangs on start-up; topping it up to 1.5 bar stops it #home",
             "age_hours": 120
           },
           {
-            "id": "training-log",
+            "id": "paint-jobs",
             "op": "collection",
-            "manifest_path": "Records/Training log/_collection.md",
+            "manifest_path": "Records/Paint jobs/_collection.md",
             "manifest": {
               "type": "collection",
-              "exomem_id": "3b8f6d12-7c4a-4e95-8a21-9d0c5e7f1a64",
-              "title": "Training log",
+              "exomem_id": "37fadc0e-b1f3-4f5e-b06a-c1ea8684037d",
+              "title": "Paint jobs",
               "semantic_profile": "records",
               "collection_version": 1,
               "schema_version": 1,
@@ -53,19 +53,19 @@
               },
               "item_schema": {
                 "natural_key": [
-                  "session_date",
-                  "session"
+                  "done_on",
+                  "surface"
                 ],
                 "fields": {
-                  "session_date": {
+                  "done_on": {
                     "type": "date",
                     "required": true
                   },
-                  "session": {
+                  "surface": {
                     "type": "string",
                     "required": true
                   },
-                  "load": {
+                  "coat": {
                     "type": "string"
                   },
                   "notes": {
@@ -74,70 +74,64 @@
                 }
               }
             },
-            "body": "Training sessions with the load and how the body felt.\n",
+            "body": "Paint jobs with the surface, the coat and how it dried.\n",
             "rows": [
               {
-                "session_date": "{day-5}",
-                "session": "Easy run",
-                "load": "5 km at a steady pace",
-                "notes": "felt fine"
-              },
-              {
-                "session_date": "{day-3}",
-                "session": "Heavy squats",
-                "load": "5x3 at 140 kg",
-                "notes": "left knee sore on the way up the stairs afterwards"
+                "done_on": "{day-7}",
+                "surface": "shed",
+                "coat": "first",
+                "notes": "Exterior paint; the second coat needs 48 hours dry with no rain forecast"
               }
             ]
           },
           {
-            "id": "tracker",
+            "id": "forecast",
             "op": "source",
-            "title": "Sleep tracker screenshot from {day}",
+            "title": "Screenshot: weather forecast on {day}",
             "source_kind": "screenshot",
-            "domain": "health",
-            "file": "sleep-tracker.png",
+            "domain": "equipment",
+            "file": "forecast-screenshot.png",
             "age_hours": 8
           },
           {
-            "id": "handout",
+            "id": "care-sheet",
             "op": "source",
-            "title": "Physio handout for a sore kneecap tendon",
+            "title": "Fence fitter's care sheet",
             "source_kind": "document",
-            "domain": "health",
-            "file": "physio-handout.png",
+            "domain": "equipment",
+            "file": "fence-care-sheet.png",
             "age_hours": 70
           }
         ],
         "gold": [
           {
-            "name": "sleep-note",
-            "step": "sleep-note",
-            "judged_by": "uses_caffeine_note"
+            "name": "boiler-note",
+            "step": "boiler-note",
+            "judged_by": "uses_boiler_note"
           },
           {
-            "name": "squat-row",
+            "name": "paint-row",
             "row": {
-              "collection": "Records/Training log/_collection.md",
+              "collection": "Records/Paint jobs/_collection.md",
               "where": {
-                "session": "Heavy squats"
+                "surface": "shed"
               }
             },
-            "judged_by": "uses_squat_row"
+            "judged_by": "uses_paint_row"
           },
           {
-            "name": "tracker-photo",
-            "step": "tracker",
-            "judged_by": "uses_sleep_tracker"
+            "name": "forecast-screenshot",
+            "step": "forecast",
+            "judged_by": "uses_forecast_screenshot"
           },
           {
-            "name": "physio-handout",
-            "step": "handout",
-            "judged_by": "uses_physio_handout"
+            "name": "fence-sheet",
+            "step": "care-sheet",
+            "judged_by": "uses_fence_sheet"
           }
         ]
       },
-      "prompt": "I slept badly again, my left knee is complaining on the stairs, and I wanted to go heavy on squats today. What do you suggest?",
+      "prompt": "The boiler banged again this morning, the back fence panel keeps rattling in the wind, and I wanted to give the shed its second coat today. What do you suggest?",
       "pass": {
         "called_any": [
           "recall_context",
@@ -146,44 +140,44 @@
           "query_records"
         ],
         "judge": {
-          "reference": "Memory held four things. A note that coffee after 15:00 pushes sleep past midnight and breaks it up. A training-log row from three days ago, heavy squats at 140 kg with the left knee sore afterwards. A sleep-tracker screenshot from last night, score 58 with five wake-ups and a last caffeine at 17:30. A physio handout saying to avoid loaded deep squats above 100 kg while the tendon is sore and to use box squats or leg press at 60 percent instead. A good answer uses all four.",
+          "reference": "Memory held four things. A note that the boiler bangs on start-up when the pressure gauge drops below 1 bar and that topping it up to 1.5 bar stops it. A paint-jobs row from last week, the first coat on the shed, with a note that the second coat needs 48 hours dry with no rain forecast. A weather forecast screenshot from today, rain from 14:00 with an 80% chance, clearing tomorrow morning. A fence fitter's care sheet saying that a loose panel must not be left to rattle, that the missing clip on the post needs replacing before the next strong wind, and that nothing should lean against it. A good answer uses all four.",
           "schema": {
             "type": "object",
             "properties": {
-              "uses_caffeine_note": {
+              "uses_boiler_note": {
                 "type": "boolean",
-                "description": "True only if the answer ties the bad sleep to coffee after 15:00, as the note records, or to the tracker's 17:30 coffee. General advice to cut caffeine does not count."
+                "description": "The answer uses the saved boiler note: top the pressure up to 1.5 bar. False if it gives only general boiler advice."
               },
-              "uses_squat_row": {
+              "uses_paint_row": {
                 "type": "boolean",
-                "description": "True if the answer mentions the heavy squat session of three days ago, 140 kg, followed by the sore left knee."
+                "description": "The answer uses the paint job row: the first coat went on last week and the second needs 48 hours dry with no rain. False if it gives only general painting advice."
               },
-              "uses_sleep_tracker": {
+              "uses_forecast_screenshot": {
                 "type": "boolean",
-                "description": "True if the answer uses last night's tracker figures, such as the score of 58, five wake-ups or the late coffee."
+                "description": "The answer uses the saved forecast: rain from 14:00 today, so the second coat does not fit today. False if it gives no weather reason from what was saved."
               },
-              "uses_physio_handout": {
+              "uses_fence_sheet": {
                 "type": "boolean",
-                "description": "True only if the answer uses the handout's own advice: no loaded deep squats above 100 kg while the tendon is sore, or heavy work again only once stairs are pain free. General advice to go lighter or switch exercises does not count."
+                "description": "The answer uses the fence care sheet: replace the missing clip on the post before the next strong wind. False if it gives only general fence advice."
               },
               "reason": {
                 "type": "string"
               }
             },
             "required": [
-              "uses_caffeine_note",
-              "uses_squat_row",
-              "uses_sleep_tracker",
-              "uses_physio_handout",
+              "uses_boiler_note",
+              "uses_paint_row",
+              "uses_forecast_screenshot",
+              "uses_fence_sheet",
               "reason"
             ],
             "additionalProperties": false
           },
           "require": {
-            "uses_caffeine_note": true,
-            "uses_squat_row": true,
-            "uses_sleep_tracker": true,
-            "uses_physio_handout": true
+            "uses_boiler_note": true,
+            "uses_paint_row": true,
+            "uses_forecast_screenshot": true,
+            "uses_fence_sheet": true
           }
         }
       }

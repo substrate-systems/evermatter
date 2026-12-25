@@ -67,7 +67,7 @@ from . import (
 from . import adopt as adopt_module
 from . import overview as overview_module
 from .adopt import _TEXT_IMPORT_SUFFIXES
-from .governance import raw_protection
+from .governance import egress, raw_protection
 from .kbdir import is_in_managed_root, managed_root, managed_root_label
 from .log_events import log_event
 from .mutation_terminal import as_reused
@@ -76,6 +76,7 @@ from .vault import (
     ContentHashMismatchError,
     PlannedWrite,
     batch_atomic_write,
+    excluded_path,
     is_import_id,
     kb_root,
     parse_frontmatter,
@@ -869,8 +870,11 @@ def _compact_row(run: dict) -> dict:
 # --------------------------------------------------------------------------- #
 # inventory
 # --------------------------------------------------------------------------- #
-def _count_files(folder: Path) -> int:
-    return sum(len(files) for _dirpath, _dirs, files in os.walk(folder))
+def _count_files(root: Path, folder: Path, indexable: Callable[[str], bool] | None) -> int:
+    return sum(
+        len(files) if indexable is None else sum(indexable(_rel(root, Path(dirpath) / name)) for name in files)
+        for dirpath, _dirs, files in os.walk(folder)
+    )
 
 
 def _hidden(name: str) -> bool:
@@ -920,6 +924,27 @@ def build_inventory(
     return files[:max_candidates] + folders, max(len(files) - max_candidates, 0), hidden_files
 
 
+def _judged_where_it_lies(
+    root: Path, scan_root: Path, indexable: Callable[[str], bool] | None
+) -> Callable[[str], bool] | None:
+    """`indexable`, which also judges a path at the place where a linked start folder leads."""
+    place, lies = root.resolve(), scan_root.resolve()
+    if indexable is None or lies == place / _rel(root, scan_root) or not lies.is_relative_to(place):
+        return indexable
+
+    def judged(rel: str) -> bool:
+        path = root / rel
+        return indexable(rel) and (
+            not path.is_relative_to(scan_root) or indexable(_rel(place, lies / path.relative_to(scan_root))))
+
+    return judged
+
+
+def _importable(root: Path, scan_root: Path) -> Callable[[str], bool] | None:
+    """The originals under `scan_root` that this caller may see (`import_stage.caller_view`), or None when all are."""
+    return _judged_where_it_lies(root, scan_root, import_stage.caller_view(root))
+
+
 def walk_inventory(
     root: Path,
     *,
@@ -937,7 +962,8 @@ def walk_inventory(
     with its file count; ``hidden_files`` counts skipped hidden files. Rows are
     stat-only (no file reads); per-source sha256 is deferred to ``plan``. A file above the ceiling stays
     eligible when ``stage`` (a run that consumes) records an identity that its stat equals: adoption files
-    it by rename and copies nothing.
+    it by rename and copies nothing. A file that the caller may not see has no row and is in no count, as if
+    it were not there (`_importable`).
     """
     from . import client_artifacts
 
@@ -947,6 +973,7 @@ def walk_inventory(
     rows: list[dict] = []
     folders: list[dict] = []
     hidden_files = 0
+    indexable = _importable(root, scan_root)
     if scan_root.is_dir():
         for dirpath, dirnames, filenames in os.walk(scan_root):
             dirnames.sort()
@@ -955,7 +982,7 @@ def walk_inventory(
             for d in dirnames:
                 dpath = Path(dirpath) / d
                 rel_dir = _rel(root, dpath)
-                if is_in_managed_root(rel_dir):
+                if is_in_managed_root(rel_dir) or (indexable is not None and not indexable(rel_dir)):
                     continue
                 if dpath.is_symlink():
                     rows.append(_row(rel_dir, 0, 0.0, eligible=False, reason="NOT_REGULAR_FILE"))
@@ -969,7 +996,7 @@ def walk_inventory(
                         {
                             "path": rel_dir, "kind": "folder", "bytes": 0, "mtime": mtime,
                             "eligible": False, "junk": False, "form": None,
-                            "reason": "HIDDEN_FOLDER", "files": _count_files(dpath),
+                            "reason": "HIDDEN_FOLDER", "files": _count_files(root, dpath, indexable),
                         }
                     )
                     continue
@@ -978,11 +1005,13 @@ def walk_inventory(
             for fn in filenames:
                 if fn == import_stage.SERIES_FILE and import_stage.is_series_file(_rel(root, Path(dirpath) / fn)):
                     continue  # the series file is never an item to file, nor a hidden file to report
+                fpath = Path(dirpath) / fn
+                rel = _rel(root, fpath)
+                if indexable is not None and not indexable(rel):
+                    continue
                 if not include_hidden and _hidden(fn):
                     hidden_files += 1
                     continue
-                fpath = Path(dirpath) / fn
-                rel = _rel(root, fpath)
                 if is_in_managed_root(rel):
                     continue
                 try:
@@ -1052,10 +1081,11 @@ def probe_staleness(root: Path, run: dict) -> list[str]:
     reads = _CallReads()
     outcomes = run.get("outcomes") or {}
     items = {item["original_path"]: item for item in (run.get("plan") or {}).get("items") or []}
+    importable = _importable(root, root / (run.get("source_root") or ""))
     for p in selected:
         fpath = root / p
         row = inv.get(p)
-        if not fpath.exists():
+        if not fpath.exists() or excluded_path(root, p) or (importable is not None and not importable(p)):
             # Adoption removes a staged copy after it files it; that copy is not missing, it is consumed.
             # The flag settles it at once; the index is read only for a call that stopped before it saved.
             if not (outcomes.get(p) or {}).get("consumed") and (
@@ -1489,8 +1519,9 @@ def _residual_actions(residual: dict | None, where: str = "finish.residual") -> 
         actions.append({"action": "review-residual", "status": "available",
                         "description": f"{summary} {residual['files']} files ({residual['bytes']} bytes) stay staged in {residual['folder']}; "
                                        f"{where}.by_reason says why. Review members that still need attention before discarding."})
-    actions.append({"action": "discard", "status": "available",
-                    "description": f"Only after the person agrees, and permanently: {residual['discard']}."})
+    if residual["discard"]:  # none for a caller whose view can leave staged files out
+        actions.append({"action": "discard", "status": "available",
+                        "description": f"Only after the person agrees, and permanently: {residual['discard']}."})
     return actions
 
 
@@ -1604,7 +1635,9 @@ def _collection_of(root: Path, source_root: str, label: str | None, stage: impor
             folder = _only_folder(listed or stage.members)
         else:
             try:
-                entries = [e for e in (root / source_root).iterdir() if not e.name.startswith(".")]
+                sees = import_stage.caller_view(root)
+                entries = [e for e in (root / source_root).iterdir()
+                           if not e.name.startswith(".") and (sees is None or sees(f"{source_root}/{e.name}"))]
             except OSError:
                 entries = []
             folder = entries[0].name if len(entries) == 1 and entries[0].is_dir() and not entries[0].is_symlink() else None
@@ -1716,7 +1749,7 @@ def _refuse_outside_vault(root: Path, path: str) -> None:
     raw = path or ""
     route = (
         "start scans folders inside the vault; stage a folder elsewhere with "
-        "`evermatter import <folder>`, then start on the path it prints"
+        "the skill's import steps, then start on the path they print"
     )
     # Both spellings, whatever the host: a drive letter or UNC share is absolute on Windows
     # and an ordinary relative name on POSIX, and either one means "not a vault path".
@@ -4324,6 +4357,7 @@ def apply(
     run's seal no longer holds and the index must be read in full first.
     """
     from . import client_artifacts
+    from .governance import egress
     from .writer_lease import active_manager, active_mutation_recovery_identity
 
     root = Path(root)
@@ -4419,6 +4453,14 @@ def apply(
                     "another interrupted invocation holds this chunk; reconcile its original mutation identity first",
                 )
         run["outcomes"] = outcomes
+        # Another caller's plan can hold paths made from a title that this caller does not read in full. Asked of the
+        # items that this call files: a retried item and a note still owed count, and nothing is saved before.
+        hides_part_of = egress.title_hider(root)
+        if any(
+            hides_part_of(item.get("title")) or hides_part_of((item.get("note") or {}).get("title"))
+            for item in _pending(run)
+        ):
+            raise AdoptionRunError("WRITE_REFUSED", egress.TITLE_NOT_READABLE)
         if identity is not None and not reconciling:
             invocation = {
                 "identity_digest": identity[0], "command_digest": identity[1], "plan_id": plan_id,
@@ -5037,7 +5079,8 @@ def finish(
         # Empty folders go only for a run that consumes; the residual is reported for any recorded stage.
         removed_folders = adoption_consume.remove_empty_folders(root, run) if run.get("consume", True) else 0
         stage_residual = _stage_residual(root, run, (run, *_earlier_pages(store, run)))
-        if stage_residual is not None:
+        # A folder that a hidden file keeps would show in this count.
+        if stage_residual is not None and not egress.caller_restricted(root):
             stage_residual["removed_empty_folders"] = removed_folders
         # The counts the last `apply` recorded from its own re-hash — never a fresh
         # re-hash at finish time, which could disagree with what was verified then.
@@ -5298,9 +5341,12 @@ def _unscanned(root: Path, store: AdoptionRunStore, page: dict) -> int:
     if len(parts) < 2 or parts[0] != IMPORT_STAGE_DIR:
         return 0
     inner = parts[2:]  # the folder that the scan covered inside the stage, when it did not cover the whole stage
+    importable = _importable(root, root / page["source_root"])
     files = [
         (path, size) for path, size in import_stage.staged_files(root, parts[1])
         if PurePosixPath(path).parts[:len(inner)] == inner
+        # A scan leaves out a file that this caller may not see, so a new scan would not classify it either.
+        and (importable is None or importable(f"{IMPORT_STAGE_DIR}/{parts[1]}/{path}"))
         and not any(_hidden(name) for name in PurePosixPath(path).parts[len(inner):]) and _recordable(path)
     ]
     pages = (page, *_earlier_pages(store, page))

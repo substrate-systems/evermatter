@@ -627,9 +627,23 @@ def test_a_note_without_an_observation_is_refused_with_the_syntax_to_add(build, 
 
     refused = _session(build(), scenario)
 
-    assert refused["error"]["code"] == "missing_semantic_unit"
+    assert refused["error"]["code"] == "MISSING_SEMANTIC_UNIT"
     assert "## Observations" in refused["error"]["message"] and "- [" in refused["error"]["message"]
     assert _vault_text(vault, "Plain prose") == ""
+
+
+def test_a_note_without_a_unit_or_a_link_is_refused_with_an_upper_case_code_and_both_fixes(build, vault) -> None:
+    """Defect: a new note with neither a unit nor a link was refused with the lower-case code `missing_semantic_unit`,
+    and its remediation named the unit only, so the corrected call was refused again for the link."""
+    async def scenario(client):
+        return await _call(client, "create_note", {
+            "title": "Bare prose", "type": "insight", "content": "# Bare prose\n\nJust prose.\n"})
+
+    error = _session(build(), scenario)["error"]
+
+    assert error["code"] == "MISSING_SEMANTIC_UNIT"
+    assert "## Observations" in error["message"] and "unlinked_reason" in error["message"]
+    assert _vault_text(vault, "Bare prose") == ""
 
 
 def test_a_notice_change_through_memory_settings_shows_in_the_read_door(build) -> None:

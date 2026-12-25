@@ -30,6 +30,7 @@ _TEMPLATE = PACKAGED_EDITION_DIR / "claude-server.zip"
 _MANIFEST = ".claude-plugin/plugin.json"
 _CONNECTION = ".mcp.json"
 _README = "README.md"
+_HOOKS = "hooks/hooks.json"
 
 
 def _origin(base_url: str) -> str:
@@ -71,13 +72,17 @@ def _build(origin: str, release: str, mtime_ns: int, size: int) -> bytes:  # noq
         placeholder = urlsplit(server["url"]).netloc
         server["url"] = f"{origin}/mcp"
         manifest = json.loads(template.read(_MANIFEST))
+        template_name = manifest["name"]
         manifest.update(
             name=server_plugin_name(origin),
             version=release,
             description=manifest["description"].replace(placeholder, host),
         )
         _validate_claude_manifest(manifest)
+        # The hooks name the plugin's own tools (`cloud_plugins._write_hooks`), and the client builds those from its name.
+        hooks = template.read(_HOOKS).decode("utf-8")
         personalised = {
+            _HOOKS: hooks.replace(f"mcp__plugin_{template_name}_", f"mcp__plugin_{manifest['name']}_").encode(),
             _CONNECTION: _json_bytes(connection),
             _MANIFEST: _json_bytes(manifest),
             _README: template.read(_README).decode("utf-8").replace(placeholder, host).encode(),

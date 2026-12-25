@@ -492,12 +492,60 @@ def _count(n: int, one: str, many: str | None = None) -> str:
     return f"{n} {one if n == 1 else (many or one + 's')}"
 
 
-def _state(vault_root: Path, lineage: dict[str, Any] | None | Exception) -> tuple[list[str], int]:
+def _save_sentences(saves: dict[str, Any], call: str, *, cloud: bool) -> list[str]:
+    """The caller's waiting and failed saves, each count with where a person sees exactly those saves.
+
+    The caller's list (`call`) shows its current saves. What it leaves out the owner sees on a local service's
+    host with `write_intake.LOCAL_LIST`; on Cloud no list shows them, so the sentence says so.
+    """
+    from .write_intake import LOCAL_LIST, OLDER_SAVES
+
+    def them(n: int) -> str:
+        return "it" if n == 1 else "them"
+
+    def host_list(n: int) -> str:
+        return f"`{LOCAL_LIST}` on the vault's host shows {them(n)}."
+
+    split = saves["failed"]
+    found = []
+    if waiting := saves["waiting"]:
+        found.append(f"{_count(waiting, 'save')} {'is' if waiting == 1 else 'are'} still waiting to be applied; "
+                     f"{call} shows {them(waiting)}.")
+    if own := split.own:
+        failed = f"{_count(own, 'save')} failed"
+        listed = f" and {'stays' if own == 1 else 'stay'} listed until dismissed"
+        if split.complete or split.listed == own:
+            failed, where = failed + listed, f"{call} shows {them(own)}."
+        elif not cloud:
+            failed, where = failed + listed, host_list(own)
+        else:
+            # No list shows the older ones on Cloud, so the sentence does not say they stay listed.
+            where = (f"{call} lists {split.listed} of them" if split.listed else f"{call} does not list {them(own)}")
+            where += f". {OLDER_SAVES}"
+        # Saves this login sent before an access renewal that the issuer has not matched yet may be its own too.
+        found.append(f"{failed}{'' if split.complete else ', by a partial count'}; {where}")
+    if unmatched := split.unmatched:
+        sent = (f"{_count(unmatched, 'save')} sent through this app before its access was renewed failed and "
+                f"{'is' if unmatched == 1 else 'are'} not matched to a login yet")
+        found.append(f"{sent}. {OLDER_SAVES}" if cloud else f"{sent}; {host_list(unmatched)}")
+    if shown := split.others_listed:
+        found.append(f"{_count(shown, 'save')} sent through another sign-in of this app failed; {call} shows {them(shown)}.")
+    if others := split.others - split.others_listed:
+        sent = f"{_count(others, 'save')} sent through another app or login connected to this memory failed"
+        if saves["lists_all"]:
+            found.append(f"{sent}; {call} shows {them(others)}.")
+        else:
+            found.append(f"{sent}; {call} does not list {them(others)}." if cloud else f"{sent}; {host_list(others)}")
+    return found
+
+
+def _state(vault_root: Path, lineage: dict[str, Any] | None | Exception) -> tuple[list[str], int, list[str] | None]:
     """Plain sentences for what Evermatter is doing, each naming the call that acts, and how many parts went uncounted.
 
     A producer that cannot be read says so; nothing reports zero for something it
     did not count (design decision 6). Its sentence is not an item that needs attention,
-    so the count of those keeps it apart.
+    so the count of those keeps it apart. The third value is the sentences with the save counts
+    replaced by the unknown one, or None when no count was read.
     """
     from . import capabilities
 
@@ -508,26 +556,25 @@ def _state(vault_root: Path, lineage: dict[str, Any] | None | Exception) -> tupl
         sentences.append(sentence)
         uncounted.append(sentence)
 
-    try:
-        from . import write_intake
+    # The save sentences lead `state`; `unknown` replaces them where the transport cannot release their counts.
+    counted, unknown = None, ""
 
-        status = write_intake.status(vault_root)
+    try:
+        from . import cloud_cell, write_intake
+        from .governance.principal import effective_principal
+
+        # Each count is the reply block's own (`write_intake.failed_saves`) and names a list that shows those saves.
+        saves = write_intake.caller_saves(vault_root, effective_principal())
         call = capabilities.active_call_text("review_memory", {"mode": "queued-write"})
-        if status.get("state") == "unknown":
-            not_counted(f"Saves waiting to be applied could not be counted; {call} checks them.")
-        else:
-            waiting = int(status.get("queued") or 0) + int(status.get("applying") or 0)
-            failed = int(status.get("failed") or 0)
-            if waiting:
-                sentences.append(
-                    f"{_count(waiting, 'save')} {'is' if waiting == 1 else 'are'} still waiting "
-                    f"to be applied; {call} shows {'it' if waiting == 1 else 'them'}."
-                )
-            if failed:
-                sentences.append(
-                    f"{_count(failed, 'save')} failed and {'stays' if failed == 1 else 'stay'} "
-                    f"listed until dismissed; {call} shows {'it' if failed == 1 else 'them'}."
-                )
+        if saves["state"] == "withheld":
+            not_counted("Saves waiting to be applied, and failed ones, are shown to the vault owner only, "
+                        "so this session gets no count of them.")
+        unknown = f"Saves waiting to be applied could not be counted; {call} checks them."
+        if saves["state"] == "unknown":
+            not_counted(unknown)
+        elif saves["state"] == "ready":
+            sentences.extend(_save_sentences(saves, call, cloud=cloud_cell.cloud_mode_enabled()))
+            counted = len(sentences)
     except Exception:  # noqa: BLE001 - an unreadable part says so, never a zero
         not_counted("Saves waiting to be applied could not be counted.")
 
@@ -627,35 +674,49 @@ def _state(vault_root: Path, lineage: dict[str, Any] | None | Exception) -> tupl
             "Indexing is behind: recent saves may not be searchable yet; "
             "recall_context reports it in `limits`."
         )
-    return sentences, len(uncounted)
+    if counted is None:
+        return sentences, len(uncounted), None
+    return sentences, len(uncounted), [unknown, *sentences[counted:]]
 
 
-def _show(vault_root: Path, session_id: str | None, *, more: str | None = None) -> dict[str, Any]:
+def _show(vault_root: Path, session_id: str | None, *, more: str | None = None,
+          outcome: str | None = None) -> dict[str, Any]:
+    """The settings as they stand now, led by `outcome`, the sentence of the write that asks for them, if there is one."""
     from . import prominence
 
     applied = prominence._applied_context(None)
     lineage = _lineage_view(vault_root, more=more)
-    state, uncounted = _state(vault_root, lineage)
+    state, uncounted, without_counts = _state(vault_root, lineage)
     if session_id:
         note_shown(session_id, _fingerprint(vault_root))
     level = prominence.levels()[applied]["level"]
-    attention = len(state) - uncounted
-    parts = []
-    if attention:
-        parts.append(f"{attention} {'thing needs' if attention == 1 else 'things need'} attention")
-    if uncounted:
-        parts.append(f"{_count(uncounted, 'part')} could not be checked")
-    user_summary = (
-        f"Involvement is {level} in {applied}. "
-        + (f"{' and '.join(parts)}; see state." if parts else "Nothing needs attention.")
-    )
+
+    def summary(state: list[str], uncounted: int) -> str:
+        if outcome is not None:
+            return outcome
+        attention = len(state) - uncounted
+        parts = []
+        if attention:
+            parts.append(f"{attention} {'thing needs' if attention == 1 else 'things need'} attention")
+        if uncounted:
+            parts.append(f"{_count(uncounted, 'part')} could not be checked")
+        return (f"Involvement is {level} in {applied}. "
+                + (f"{' and '.join(parts)}; see state." if parts else "Nothing needs attention."))
+
     reply: dict[str, Any] = {
-        "user_summary": user_summary,
+        "user_summary": summary(state, uncounted),
         "settings": _settings_view(vault_root, applied),
         "state": state,
     }
-    # The standalone nudge hooks resolve from their environment, the saved level their own session fetch carried,
-    # then the client machine's config, so a coding-context client is told that; a conversation client has no hooks.
+    if without_counts is not None:
+        from . import write_intake
+
+        # The transport releases the save counts only after its last login check; where that check cannot run,
+        # it sends this summary and state in their place.
+        write_intake.offer_reply_without_counts(
+            {"user_summary": summary(without_counts, uncounted + 1), "state": without_counts})
+    # The standalone nudge hooks resolve their level on the client machine (`prominence.hook_cadence`), so a
+    # coding-context client is told from what; a conversation client has no hooks.
     cadence = prominence._hook_cadence_for_context(applied)
     if cadence is not None:
         reply["hook_cadence"] = cadence
@@ -1051,19 +1112,22 @@ def op_memory_settings(
         _apply_change(vault_root, dict(change), context, why)
     else:
         _apply_reset(vault_root, list(reset), context, why, domain)
-    reply = _show(vault_root, session_id)
+    outcome = None
+    if scoped:
+        from . import capture_scopes
+
+        outcome = _domain_outcome(
+            scoped[DOMAIN_SETTING], change, capture_scopes.applied(vault_root, scoped[DOMAIN_SETTING]["domain"])
+        )
+    reply = _show(vault_root, session_id, outcome=outcome)
     touched = set(change or reset or ())
     replaced = {name: prior[name] for name in touched if name in prior and name not in scoped}
     replaced.update(scoped)
     if scoped:
         # A domain write is a vault write, so the save projection leads with the leaf's stated `outcome` (named by its
-        # `operation`) and spreads the rest of the leaf; the show's own `user_summary` would otherwise replace the sentence.
+        # `operation`) and spreads the rest of the leaf.
         reply["operation"] = DOMAIN_SETTING
-        from . import capture_scopes
-
-        reply["outcome"] = reply["user_summary"] = _domain_outcome(
-            scoped[DOMAIN_SETTING], change, capture_scopes.applied(vault_root, scoped[DOMAIN_SETTING]["domain"])
-        )
+        reply["outcome"] = outcome
     if change and context is None and "involvement" in change:
         # The identity-wide write landed, but the detected context's own saved
         # override is still in force there — the reply says so.

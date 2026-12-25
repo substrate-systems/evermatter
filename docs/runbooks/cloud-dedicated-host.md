@@ -743,9 +743,14 @@ shows. If the restart comes close to the deadline, raise it (the chart accepts
 catalogue at the deadline keeps waiting, up to
 `cellctl.upgradeRebuildDeadlineMinutes` (240 by default), while its readiness
 answer shows the rebuild under way; cellctl's log has one line for each step.
-No alert fires while a cell waits out this deadline: `cell-unavailable` skips a
-cell under a hold, so a broken image stays down until the restore with only the
-rollout pause to show it.
+One restart of the target does not end that wait, a second one does.
+`cell-unavailable` skips a cell under a hold. Two other alerts can fire during
+this wait: `cloud-catalogue-build-missed`, once the target shows a catalogue
+rebuild that its upgrade had no finished build for, and `cloud-rollout-held`,
+once the hold is older than 60 minutes (`alerts.rollout_held_warn_seconds`). A
+broken image shows no rebuild, and with the default deadline it is restored
+before the 60 minutes, so only the rollout pause and `cloud-rollout-paused`
+show it.
 
 If the move fails:
 

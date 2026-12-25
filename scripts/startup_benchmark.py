@@ -82,6 +82,7 @@ def command_environment() -> dict[str, str]:
     """Build the deterministic environment for model-free product probes."""
     environment = os.environ.copy()
     environment["EVERMATTER_DISABLE_EMBEDDINGS"] = "1"
+    environment["EVERMATTER_DISABLE_QUERY_LOG"] = "1"
     environment["EVERMATTER_VAULT_PATH"] = str(FIXTURES_DIR)
     return environment
 

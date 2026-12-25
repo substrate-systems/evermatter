@@ -2281,6 +2281,10 @@ def test_the_recent_edits_are_identical_to_the_full_sort(
     monkeypatch.setattr(working_set, "_is_current_page", lambda *_a, **_k: True)
     monkeypatch.setattr(working_set, "_recent_planning", lambda *a, **k: ())
     monkeypatch.setattr(working_set, "_recent_frontmatter_statement", lambda *a, **k: "")
+    # The registry's pages have no files here, and a captured session that is gone is left out.
+    monkeypatch.setattr(
+        working_set.working_set_index, "page_signatures", lambda _root, paths: {path: "here" for path in paths}
+    )
     collections = frozenset({"Knowledge Base/Records/Depot Stock"})
     for seed in range(400):
         mtimes = _random_registry(seed)

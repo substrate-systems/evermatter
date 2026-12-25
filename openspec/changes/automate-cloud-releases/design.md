@@ -425,7 +425,7 @@ The command reads the live release from Helm's release metadata, not from the pl
 
 ### D8. Rollout alerts
 
-`cellctl` raises four alerts through the existing alert receiver. It sends the same content-free transition as its backup-age alert, and lists the affected cells by ID in its private log.
+`cellctl` raises four alerts through the existing alert receiver; change `warm-cell-catalogue` D4 adds a fifth, `cloud-catalogue-build-missed`. It sends the same content-free transition as its backup-age alert, and lists the affected cells by ID in its private log.
 
 | Alert | Fires while |
 |---|---|
@@ -461,7 +461,7 @@ The warm-build (D9, change `warm-cell-catalogue`) cannot cover the cells that th
 
 - It skips tenant-locked cells, store-mode vaults, and attempts with no build opportunity, such as the canary and an immediate attempt.
 - A due backup, the force minutes or a render-digest change cancels a build.
-- Its Job has the cell's limits and a 30-minute timeout (`cellctl.catalogueBuildTimeoutSeconds`). A cell large enough to miss the readiness deadline also overruns that build. Task 6.3 takes this on.
+- Its Job has the cell's CPU limit, a lower memory limit and a 50-minute timeout (`cellctl.catalogueBuildTimeoutSeconds`), the part of a one-hour window before the force minutes. A build that needs longer gives no benefit: the attempt ends it, and the cell rebuilds while it is stopped. Task 6.3 takes this on.
 
 D10 is therefore the backstop that stops a rebuild from pausing the fleet. The warm-build stays the fix for the downtime.
 
@@ -479,22 +479,34 @@ Decision:
 3. **Decide.** Past the readiness deadline, the attempt keeps waiting while all three of these hold:
    - progress was read within the tolerance;
    - no answer since the deadline reads failed;
-   - the target pod's containers have not restarted.
+   - the target pod's containers have restarted at most once.
+
+   One restart does not prove that the release is broken: a node can reboot, and a long stall inside the process can fail its liveness probes. The restarted process rebuilds from nothing. It must show progress again before the tolerance of its last progress ends, so a restart into silence is still a miss. A second restart shows that the rebuild does not survive on this target. A release that crashes at start has restarted several times by the readiness deadline, because the kubelet's back-off starts at 10 seconds and stays at or below 5 minutes. It therefore misses at that deadline, as before. The count includes restarts before the deadline, which end nothing by themselves.
 
    A pod that the cluster replaces, for example on eviction, starts its count again at 0; the rebuild deadline bounds that case.
 
-   Otherwise the deadline applies as before: a restore and a pause, or the forward-only hold at a one-way barrier. Only positive evidence ends a wait early: a failed repair, a restart, or no progress for the whole tolerance.
+   Otherwise the deadline applies as before: a restore and a pause, or the forward-only hold at a one-way barrier. Only positive evidence ends a wait early: a failed repair, a second restart, or no progress for the whole tolerance.
 
    Known gap: a repair that fails and retries quickly inside one process returns to `queued` and reads as progress, so it can run to the cap. The cap bounds it. A later step can end the wait when `repair.age_seconds` restarts.
-4. **Tolerance.** The tolerance is at most 5 minutes after the last progress read. cellctl records the progress time at most once a minute, so a wait can end up to a minute sooner. It spans many passes (5 to 30 s each) at the 3 s read timeout, so one slow or lost read during a CPU-bound rebuild does not end the wait. It is a protocol constant beside the read, not data.
+4. **Tolerance.** The tolerance is at most 10 minutes after the last progress read. cellctl records the progress time at most once a minute, so a wait can end up to a minute sooner. It covers the silence of one liveness restart: the failed probes, the 30-second stop, the first back-off and the startup probe's whole 5 minutes. A shorter tolerance would end the wait that point 3 allows, and a unit test keeps the sum below it. It also spans many passes (5 to 30 s each) at the 3 s read timeout, so one slow or lost read during a CPU-bound rebuild does not end the wait. It is a protocol constant beside the read, not data.
 5. **Cap.** The rebuild deadline (`cellctl.upgradeRebuildDeadlineMinutes`) counts from the target's start, like the readiness deadline, and bounds every wait whatever the answers say. Its range is 30–720 minutes. The chart refuses to render, and cellctl refuses to start, when it is below `upgradeReadyDeadlineMinutes`. Its default, 240 minutes, covers a rebuild of a vault several times the 20,000-page load target on a slower node than the one measured. Task 6.1 revisits it once a production attempt's step log gives a real cell's page count and rebuild time.
-6. **Log.** Each upgrade step's log line (task 6.2) carries the evidence read, so a later miss shows whether the cell was rebuilding.
+6. **Log.** Each upgrade step's log line (task 6.2) carries the evidence read, so a later miss shows whether the cell was rebuilding. Each restart of the target adds a line. A warm-build that did not finish adds one too, with its outcome (change `warm-cell-catalogue` D4), because the upgrade after it can need the whole rebuild.
+7. **Liveness.** `/health` runs in the server's own interpreter. One long native call that holds the interpreter lock, such as a regular expression over a large page, stops every answer until it returns. That stall ends by itself, and a restart loses the whole rebuild. The liveness probe therefore keeps its 10-second period, waits 10 seconds for an answer instead of 2, and restarts the server after 18 failed probes in a row instead of 3. One successful answer resets the count.
+
+   - This is a second line of defence. The page scanners that could stall a catalogue build this way become linear in the same release.
+   - A server that never answers again is restarted after about 3 minutes.
+   - A `503` is a failed probe like a missing answer. `/health` answers `503` once its own state refresh has hung for 2 minutes. That hang need not end by itself, so the server is restarted about 5 minutes after the refresh hung.
+   - Readiness is unchanged, so the gateway still stops routing to a silent cell within seconds.
+
+   The timing is part of the pod template, and an hourly backup's hold applies the whole template to a serving cell at any hour. cellctl therefore keeps the live timing while a replica runs on the image and render digest that it applies. An upgrade, a stop, a render-digest re-apply and a new cell get the new timing. `RENDER_VERSION` stays, because a bump would restart every cell.
 
 **Costs.**
 
 - **Downtime.** A large cell is fully down for its whole rebuild: readiness answers `503`, so the gateway routes nothing to it. This happens on each release that changes the catalogue's identity, until the warm-build covers large cells.
 - **Upgrade slots.** A rebuilding cell keeps its upgrade hold, and with it its node's upgrade slot (`upgradeConcurrencyPerNode`, 1 by default), for up to the cap. Cells without a local volume share one fleet-wide slot. One large network-volume cell therefore holds every such cell's rollout while it rebuilds.
 - **Alert.** `cloud-rollout-held` fires after `alerts.rollout_held_warn_seconds`, so a long rebuild pages the operator before it ends.
+- **Later restarts.** A hung server waits about 3 minutes for its restart instead of about 30 seconds. A target that goes silent past the readiness deadline is restored up to 5 minutes later than with the first tolerance, and one that restarts repeatedly is restored at its second restart instead of its first.
+- **Rollback.** Do not roll the platform back to a cellctl from before this timing while a cell holds an upgrade. On its next pass the older cellctl applies the hold's template with the earlier timing. The StatefulSet then has a new update revision, and Kubernetes does not replace a pod that is not ready, so the rebuilding pod stays on the earlier one. The older cellctl reads progress only from a pod on the update revision. It therefore reads none, and past the readiness deadline it restores the cell and pauses the rollout, without any restart. The runbook's rollback step checks for such a cell, stops cellctl, and checks again. A `forward-only-held` cell carries the same hold but has no pod, so the check leaves it out. Helm's own `--atomic` rollback of a failed platform upgrade runs no check, so it can restore a cell whose target the new cellctl applied in those minutes. After a rollback, expect one restart outside its window for each cell that already has the new liveness timing: the older cellctl renders the earlier timing with its next full apply, for example at the hourly backup.
 - **Abuse.** A cell's answer is untrusted. It can extend only its own wait, and only up to the cap. Its effect on other tenants is the slot it holds.
 
 **Wrong firing.**
@@ -506,6 +518,8 @@ Decision:
 
 - *Size the deadline from a cell's used bytes.* Media originals dominate used bytes on some cells but cost the rebuild nothing, and the time per page depends on the node.
 - *Raise `upgradeReadyDeadlineMinutes` to cover the largest cell.* It delays the restore of every release that truly fails, not only those that rebuild. It stays available as a stop-gap.
+- *Give only a rebuilding target the longer liveness timing.* Taking it back afterwards changes the pod template and restarts the cell that just became ready.
+- *Tolerate every restart while progress returns.* A target that dies late in each rebuild would keep its cell down until the cap.
 - *Let readiness answer `200` during the rebuild.* The gateway would route requests to a cell whose search refuses with `warming`.
 
 ## What "seamless" means

@@ -1080,10 +1080,12 @@ def agent_refusal_result(
     Every refusal that reaches the MCP surface passes here, so this is where it gains the
     request's service notice.
     """
-    from . import agent_refusal, cli_ops
+    from . import agent_refusal, cli_ops, serving_vault
+    from .governance import principal as principal_module
 
     detail = arguments.get("response_detail") or default_detail
-    return with_service_notice(with_store_block(agent_refusal.reply(
+    # While the access file cannot be opened every page is hidden, so a refusal is what the owner sees first.
+    return with_access_warning(with_service_notice(with_store_block(agent_refusal.reply(
         refusal,
         error if error is not None else ValueError(refusal.get("message")),
         command=command_name,
@@ -1092,7 +1094,7 @@ def agent_refusal_result(
         write=write,
         full=detail == "full",
         envelope=cli_ops.envelope(False, error=dict(refusal)),
-    )))
+    ))), principal_module.effective_principal(), serving_vault.bound_root())
 
 
 def _published_defaults(visible: Iterable[inspect.Parameter]) -> dict[str, typing.Any]:
@@ -1186,7 +1188,13 @@ def bind_vault(
         # existing `mcp_retry_scope()` identity derivation (design D5). Bound
         # for the whole invocation so every read leaf under it decides against
         # the same principal; stdio resolves to `owner`.
-        with context, principal_module.request_scope(principal), principal_module.invocation_scope():
+        from . import vocabulary_delta
+
+        # Only a compact recall leaves out what does not fit, so only it holds back the record of a delivery.
+        fits = command is not None and command.name == "activate_context" and (
+            str(kwargs.get("response_detail") or "compact") == "compact")
+        with (context, principal_module.request_scope(principal), principal_module.invocation_scope(),
+              vocabulary_delta.held(fits) as owed):
             if command is None:
                 return leaf(*injected, **kwargs)
             if view_refusal is not None:
@@ -1254,8 +1262,9 @@ def bind_vault(
                 invocation_writes_outside_writer,
             )
             from .governance.egress import SelectorCoverageError
-            from .writer_lease import invoke_command
+            from .read_door import command_dispatcher, in_door
 
+            invoke_command = command_dispatcher()
             try:
                 invocation_read_only = invocation_is_read_only(command, kwargs)
             except SelectorCoverageError:
@@ -1300,7 +1309,9 @@ def bind_vault(
                 # One whole reread handles ordinary movement without holding old authority or retrying writes.
                 for refreshed in (False, True):
                     try:
+                        owed.clear()
                         call_spans.mark("command.leaf_start")
+                        leaf_cpu_ns = time.thread_time_ns()
                         result = invoke_command(
                             command,
                             *injected,
@@ -1321,8 +1332,11 @@ def bind_vault(
                         break
                     finally:
                         # A refusal can spend the whole request in the dispatcher too.
-                        call_spans.record_span_since("command.leaf", "command.leaf_start")
+                        call_spans.record_span_since(
+                            "command.leaf", "command.leaf_start", outside_body=True, thread_cpu_from_ns=leaf_cpu_ns
+                        )
                         call_spans.mark("command.leaf_done")
+                        done_cpu_ns = time.thread_time_ns()
                 from .governance import scrubber as governance_scrubber
 
                 if governance_scrubber._issuance_projection_context(result) is not None:
@@ -1352,7 +1366,9 @@ def bind_vault(
                             observation.capture(result)
                     except Exception:  # noqa: BLE001 - telemetry must not change the response
                         pass
-                if isinstance(result, dict):
+                # The read door's reply is the engine's, which already speaks this surface's names.
+                rendered_here = isinstance(result, dict) and not in_door()
+                if rendered_here:
                     if (
                         serves_no_rendered()
                         and kwargs.get("output_format") is None
@@ -1364,13 +1380,14 @@ def bind_vault(
                     if not (serves_no_rendered() and "projection" in result):
                         # A flat Records page holds exact values. A stored object can look like an authored route.
                         result = capabilities.project_call_routes(result, strict=False)
-                if getattr(command, "names_pages", False) and isinstance(result, dict):
+                if getattr(command, "names_pages", False) and rendered_here:
                     from . import page_names
 
                     # After the dispatcher's release, so the filter judged the paths it names.
                     result = page_names.name_released_reply(
                         injected[0], result, keep_paths=kwargs.get("detail") == "full"
                     )
+                released = result
                 if tool_name == "activate_context" and isinstance(result, dict):
                     # The recall projection lives at the MCP seam only: REST and the
                     # CLI receive the full packet with `user_summary` and `limits`.
@@ -1379,14 +1396,22 @@ def bind_vault(
                     result = recall_summary.project(
                         result, str(kwargs.get("response_detail") or "compact")
                     )
+                projected = result
                 if takes_store():
                     # After the leaf's fields and before the notices: which vault served this call.
                     result = with_store_block(result, injected[0])
                 # Last, after the egress filter: the notice is the gateway's own text, never vault content.
                 result = with_service_notice(result)
                 result = with_disk_warning(result, tool_name, principal, injected[0])
-                result = with_update_notice(result, injected[0])
-                call_spans.record_span_since("command.postfilter", "command.leaf_done")
+                result = with_access_warning(result, principal, injected[0])
+                if fits and isinstance(released, dict) and "user_summary" in released:
+                    result = fitted_recall(
+                        released, result, [key for key in result if key not in projected], kwargs, injected[0], owed)
+                else:
+                    result = with_update_notice(result, injected[0])
+                call_spans.record_span_since(
+                    "command.postfilter", "command.leaf_done", thread_cpu_from_ns=done_cpu_ns
+                )
                 _log_tool_success(
                     tool=tool_name,
                     duration_ms=round((time.perf_counter() - t0) * 1000, 2),
@@ -1405,9 +1430,18 @@ def bind_vault(
                     # and neither does a leaf that answers with a refusal envelope.
                     served["view"] = principal.read_view
                 return result
-            except Exception as error:
+            except (Exception, request_budget.ReadBudgetExhausted) as error:
                 from . import cli_ops
 
+                stopped = isinstance(error, request_budget.ReadBudgetExhausted)
+                if stopped:
+                    if request_budget.current_checkpoint() is not None:
+                        raise  # The caller that set this allowance answers for it.
+                    # The dispatcher answers its own, so this one came from this surface's handling of the result.
+                    from .writer_lease import resend_replays, stopped_answer
+
+                    error = stopped_answer(error, write=not invocation_read_only, replayable=resend_replays(
+                        command, kwargs, key=explicit_key, scope=retry_scope))
                 duration_ms = round((time.perf_counter() - t0) * 1000, 2)
                 if isinstance(
                     error,
@@ -1422,7 +1456,7 @@ def bind_vault(
                 refusal = cli_ops.public_refusal(error)
                 if refusal is None:
                     raise
-                if returned_from_invoke and not invocation_read_only:
+                if returned_from_invoke and not invocation_read_only and not stopped:
                     # The leaf returned before this surface's own handling of its result refused.
                     from .writer_lease import post_leaf_refusal
 
@@ -1974,6 +2008,27 @@ def with_disk_warning(result: typing.Any, command_name: str, principal: typing.A
     return {key: item for key, item in result.items() if key != "disk_warning"} | {"disk_warning": line}
 
 
+def with_access_warning(result: typing.Any, principal: typing.Any, vault_root: Path | None) -> typing.Any:
+    """`result` with `access_warning` as a field while the owner's `_access.yaml` is not the rules in force.
+
+    Every reply to the owner carries it, because each one may show a page that the file was meant to hide, or miss one
+    that it no longer hides. Another caller learns nothing about the owner's rules.
+    """
+    from . import access
+    from .governance import principal as principal_module
+
+    if not isinstance(result, dict) or vault_root is None or principal.audience_id != principal_module.OWNER_AUDIENCE:
+        return result
+    try:
+        line = access.unread_rules(vault_root)
+    except Exception:  # noqa: BLE001 - a write may have committed, so its reply must not fail for the line
+        _log.warning("the access warning could not be built", exc_info=True)
+        return result
+    if line is None:
+        return result
+    return {key: item for key, item in result.items() if key != "access_warning"} | {"access_warning": line}
+
+
 def gateway_app_id() -> str | None:
     """The canonical id of the connected app that made this request, or None.
 
@@ -2024,6 +2079,110 @@ def with_update_notice(result: typing.Any, vault_root: Path) -> typing.Any:
     if notice is None:
         return result
     return {key: item for key, item in result.items() if key != "update_notice"} | {"update_notice": notice}
+
+
+def _finds(fitted: typing.Any) -> tuple[int, ...]:
+    """How much of what the turn reached a fitted recall holds, to compare by: a first lead and a rule in force, then
+    the blocks, then their items and rows. A recall that did not fit holds less than any that did."""
+    from . import recall_fit
+
+    if fitted is None:
+        return (-1,)
+    held = {name: len(recall_fit._items(fitted.packet.get(name), name)) for name in recall_fit._REACHED}  # noqa: SLF001
+    rows = sum(len(entry.get("rows") or ()) for name in recall_fit._ROWS  # noqa: SLF001
+               for entry in (fitted.packet.get(name) or {}).get("entries") or ())
+    return (bool(held["task_context"]) + bool(held["standing_rules"]),
+            sum(bool(fitted.packet.get(name)) for name in held), sum(held.values()) + rows)
+
+
+def fitted_recall(
+    released: dict[str, typing.Any], reply: dict[str, typing.Any], appended: Iterable[str],
+    arguments: Mapping[str, typing.Any], vault_root: Path,
+    owed: Iterable[Callable[[dict[str, typing.Any]], None]] = (),
+) -> dict[str, typing.Any]:
+    """The compact recall `reply` within the caller's `max_chars`, with only what it holds recorded as delivered.
+
+    The connector's last step for a recall: `released` is the packet as the terminal filter released it, whichever
+    engine compiled it, and `appended` names the fields that this seam put beside its projection. `owed` holds the
+    vocabulary notice's own record of its delivery (`vocabulary_delta.held`).
+    """
+    from . import (
+        capture_carrier,
+        cli_ops,
+        episode_nudge,
+        read_door_serve,
+        recall_fit,
+        release_notes,
+        reporting_detail,
+        served_context,
+        working_set,
+        working_set_learning,
+        write_intake,
+        write_intake_recall,
+    )
+    from .read_door import in_door, left_out
+
+    whole, added = reply, {key: reply[key] for key in appended}
+    pending = None
+    try:
+        app_id = gateway_app_id()
+        pending = release_notes.pending_update_notice(vault_root, app_id) if app_id is not None else None
+    except Exception:  # noqa: BLE001 - the notice is a courtesy; it must not fail the call
+        _log.debug("update notice skipped", exc_info=True)
+    if pending is not None:
+        added["update_notice"] = pending[0]
+    size = working_set.clamp_budget(arguments.get("max_chars"))
+    # The conditions of `server.SaveNoticeMiddleware`, which leaves a recall that this settled as it is.
+    # They go into the fitted reply below, in one form for the room and the text.
+    notices, released = write_intake_recall.read(
+        vault_root, released, notice=not mcp_selects_read_view() and not write_intake.preparing_reference())
+    # A packet too small for the policy has none in full detail either: `with_owed` adds it for the fit alone.
+    policy_in_full = "capture_policy" in released
+    released = capture_carrier.with_owed(
+        released, vault_root, arguments.get("continuity"), purpose=arguments.get("purpose"))
+    fit = functools.partial(
+        recall_fit.fit, released, added, turn=str(arguments.get("turn") or ""),
+        own_chars=recall_fit.own_skills_chars(vault_root), grows=size < working_set.MAX_BUDGET_CHARS,
+        policy_in_full=policy_in_full,
+    )
+    size_left = size - reporting_detail.room(vault_root)
+    form = write_intake_recall.WHOLE
+    room = notices.room(form)
+    fitted = fit(size_left - room)
+    if room and _finds(fitted) != _finds(recall_fit.Fitted(released, {})):
+        # The notices give way to each find without room, and only as far as that lets the reply hold more finds.
+        forms = {level: fit(size_left - notices.room(level)) for level in write_intake_recall.LEVELS[1:]}
+        most = max(map(_finds, forms.values()))
+        if most > _finds(fitted):
+            form, fitted = next((level, found) for level, found in forms.items() if _finds(found) == most)
+    row = released.get("served_context_id")
+    if "episode_due" in released and (fitted is None or "episode_due" in fitted.cut):
+        episode_nudge.undelivered(vault_root)
+    if "learning" in released and (fitted is None or "learning" in fitted.cut):
+        working_set_learning.undelivered(vault_root, released)
+    if fitted is None:
+        if in_door():
+            # A refusal is worded, logged and timed by the worker.
+            read_door_serve.hand_back("refused")
+        served_context.restate(vault_root, row, None)
+        wider = ({"max_chars": working_set.DEFAULT_BUDGET_CHARS} if size < working_set.DEFAULT_BUDGET_CHARS
+                 else {"max_chars": working_set.MAX_BUDGET_CHARS, "response_detail": "full"})
+        raise cli_ops.OpError(
+            cli_ops.RECALL_NEEDS_ROOM, "This recall needs more room than max_chars allows.",
+            details={"retry_with": wider},
+        )
+    reply = fitted.reply
+    for deliver in owed:
+        # It takes the block out of the packet when it could not record the delivery.
+        deliver(fitted.packet)
+    if "vocabulary_delta" not in fitted.packet:
+        reply.pop("vocabulary_delta", None)
+    if fitted.cut:
+        served_context.restate(vault_root, row, fitted.packet)
+        left_out(whole, reply)
+    if pending is not None and "update_notice" in reply and not pending[1]():
+        del reply["update_notice"]
+    return notices.send(reply, form)
 
 
 def peek_request_id() -> str | None:
@@ -2104,8 +2263,8 @@ async def mcp_preview_warming(context, arguments, surface_descriptor=None):
     return await mcp_read_refusal(context, arguments, preview_warming(), surface_descriptor)
 
 
-async def mcp_read_refusal(context, arguments, error, surface_descriptor=None):
-    """Apply the normal MCP format when release refuses a read."""
+async def mcp_read_refusal(context, arguments, error, surface_descriptor=None, *, write=False):
+    """Apply the normal MCP format when release refuses a read, or a check beside a `write`."""
     from . import cli_ops
 
     name = context.message.name
@@ -2113,7 +2272,7 @@ async def mcp_read_refusal(context, arguments, error, surface_descriptor=None):
     surface = capabilities.active_surface(surface_descriptor) if surface_descriptor is not None else nullcontext()
     with surface:
         return tool.convert_result(agent_refusal_result(
-            cli_ops.public_refusal(error), error, name, arguments, arguments, write=False,
+            cli_ops.public_refusal(error), error, name, arguments, arguments, write=write,
         ))
 
 

@@ -1141,6 +1141,77 @@ class Projector:
             self._run(work)
             log.info("the vault projector released %s: its file is the projection of its case twin %s", source, twin)
 
+    def answer_holds(self) -> None:
+        """Drop each hold that its file has answered, and queue each page whose file or relations file is gone.
+
+        ``mode.UNHELD_INTENT`` keeps a held intent from every pass until a person resolves the hold through the
+        service. An owner that keeps the service out calls this before it drains, because nobody can resolve one there.
+        A file answers its hold when it is gone or when a pass would no longer hold it. The pass writes a missing file
+        again from the store, so a person answers by moving a changed file away. Any other hold stays.
+        """
+        with read.snapshot(self._root) as view:
+            conn = view.connection
+            held = [write.HeldRow(*row) for row in conn.execute(
+                "SELECT path, kind, detected_at, sha256 FROM store_held ORDER BY path"
+            )]
+            stored = {path for (path,) in conn.execute("SELECT path FROM store_pages")}
+            projected = {path for (path,) in conn.execute("SELECT path FROM store_manifest")}
+            queued = {path for (path,) in conn.execute("SELECT path FROM store_projection_queue")}
+
+        def page_of(rel: str) -> str | None:
+            """The stored page that a pass writes the file at ``rel`` with."""
+            page = rel if rel in stored else relationship_files.source_path(rel)
+            return page if page in stored else None
+
+        answered: list[write.HeldRow] = []
+        with held_fs.acquire(anchor(self._root)).require() as filesystem:
+            for hold in held:
+                try:
+                    if self._is_answered(filesystem, hold.rel, page_of(hold.rel)):
+                        answered.append(hold)
+                except (Deferred, held_fs.HeldFsError, OSError):
+                    continue  # the hold stays, and the caller names it
+        gone = {
+            rel: page for rel in sorted(stored | projected)
+            if (page := page_of(rel)) is not None and page not in queued and not os.path.lexists(self._root / rel)
+        }
+        gone.update((hold.rel, page_of(hold.rel)) for hold in answered)
+        if not gone:
+            return
+
+        def work(writer: CollectionWriter) -> None:
+            # Holds, the manifest and the projection queue are the vault store's own tables.
+            with writer.handle.transaction(collection_free=True) as tx:
+                tx.executemany(
+                    "DELETE FROM store_held WHERE path = ? AND kind = ? AND detected_at = ? AND sha256 IS ?",
+                    [(hold.rel, hold.kind, hold.detected_at, hold.sha256) for hold in answered],
+                )
+                # With its manifest row, a pass would take a missing file for a person's delete.
+                tx.executemany(
+                    "DELETE FROM store_manifest WHERE path = ?",
+                    [(rel,) for rel in gone if not os.path.lexists(self._root / rel)],
+                )
+                tx.executemany(
+                    "INSERT OR IGNORE INTO store_projection_queue(path, revision, operation, queued_at) "
+                    "SELECT ?, revision, 'write', ? FROM store_mode WHERE id = 1",
+                    [(page, write.timestamp()) for page in dict.fromkeys(gone.values()) if page is not None],
+                )
+
+        self._run(work)
+
+    def _is_answered(self, filesystem: held_fs.HeldFilesystem, rel: str, page: str | None) -> bool:
+        disk = observe(filesystem, rel)
+        if disk is None:
+            return True
+        if relationship_files.source_path(rel) is None:
+            here: dict[str, str | None] = {rel: disk.sha256}
+            with read.snapshot(self._root) as view:
+                return not preview_holds(view, here if page else {}, {} if page else here)
+        if page is not None:
+            return True  # The pass that writes the page judges its relations file again.
+        # The relations file of a page that has moved away: no queued intent names it.
+        return self._remove(filesystem, self._facts(rel), disk, PassReport(), store_revision=None)
+
     def _hold_edit(
         self,
         filesystem: held_fs.HeldFilesystem,
@@ -1342,6 +1413,11 @@ def drain(
     except Deferred as refusal:
         return {"*": str(refusal)}
     return report.deferred
+
+
+def answer_holds(vault_root: Path, writer: CollectionWriter) -> None:
+    """``Projector.answer_holds`` under the caller's writer, for an owner that keeps the service out."""
+    Projector(vault_root, run=lambda work: work(writer)).answer_holds()
 
 
 class Judgement(enum.Enum):

@@ -16,12 +16,9 @@ import pytest
 from anaphor_round6_sets import FIFTH_NEGATIVES, FIFTH_POSITIVES
 from anaphor_round6_sets import earlier as repeated_earlier
 from anaphor_round7_sets import (
-    CODE_TURNS,
     CONTENT_FREE_FIFTH_IDS,
     CONTENT_FREE_VARIANTS,
     RESIDUAL_TOPIC_SWITCH_IDS,
-    STEM_COLLISION_WORDS,
-    TOPIC_SWITCH_VARIANTS,
 )
 from conversation_vault import seed
 from test_governance_egress import _reset_caches
@@ -396,8 +393,17 @@ def test_round7_full_compiler_content_free_variants_use_the_footprint(cvault: Pa
     _assert_bounded_conversation(packet, "Ottilie Marsh", 1000)
 
 
-@pytest.mark.parametrize("turn", TOPIC_SWITCH_VARIANTS + CODE_TURNS + tuple(
-    f"i got a new {word}; can you review it" for word in STEM_COLLISION_WORDS))
+# One turn for each way the resolver refuses one. `test_working_set_anaphora_round4.py` decides every variant
+# (`test_round7_code_and_new_content_never_carry`, `test_round7_a_function_word_stem_cannot_hide_new_content`).
+@pytest.mark.usefixtures("anchors_packet")  # only the rollback packet carries a conversation; maps cannot fail this
+@pytest.mark.parametrize("turn", (
+    "can you compare its upholstery",  # points back, with a content word that the subject does not license
+    "i got a new offer; can you review it",  # a quantified nominal introduces the referent
+    "my bicycle needs a review; is it safe",  # a possessive nominal introduces the referent
+    "can you explain `they = 2` again",  # the pointer is inside code
+    "is `that` ready",  # the pointer is inside code, in a follow-up
+    "can you check it against `1`",  # points back, with code as the unlicensed content
+))
 def test_round7_full_compiler_topic_switches_do_not_carry(cvault: Path, turn: str) -> None:
     packet = _activate(cvault, turn, max_chars=1000, conversation=THREAD)
     assert packet["generation"].get("carried_by") != "conversation"

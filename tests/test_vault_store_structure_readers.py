@@ -1002,6 +1002,15 @@ def test_a_restricted_listing_keeps_a_released_item_linked_by_a_partial_path(sto
         return permits(gate, path)
 
     monkeypatch.setattr(egress._ArtifactReferenceGate, "_permits", record_check)
+    read_pages = egress._ArtifactReferenceGate.read_pages
+
+    def read_whole(gate, paths):
+        # The terminal gate decides every link of the stored text. This test is about the links that the listing decides.
+        listed = set(checked)
+        read_pages(gate, paths)
+        checked.intersection_update(listed)
+
+    monkeypatch.setattr(egress._ArtifactReferenceGate, "read_pages", read_whole)
     read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
     with request_scope(EXTERNAL):
         external = invoke_command(read_memory, stored_root, path="index.md")["body"]
@@ -1201,4 +1210,4 @@ def test_redaction_keeps_a_withheld_overlay_page_before_it_projects(stored_root)
     assert "BRIEF.md" not in {file.name for file in folder.iterdir()}
 
     with request_scope(EXTERNAL), read.request_snapshot(stored_root):
-        assert egress.redact_withheld_references(stored_root, reference) == egress.WITHHELD_REFERENCE
+        assert egress.redact_withheld_references(stored_root, reference) == egress.UNAVAILABLE_REFERENCE

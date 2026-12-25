@@ -497,7 +497,9 @@ def _is_governed(vault_root: Path, manifest: tuple[ManifestItem, ...]) -> bool:
     )
     for item in manifest:
         try:
-            scope_ids = _scope_ids(vault_root, item, policy, stored)
+            # The answer decides for every later reader of the trash, where no path leads back to the parent.
+            with membership.excluded_parents_absent(vault_root):
+                scope_ids = _scope_ids(vault_root, item, policy, stored)
         except membership.MembershipUnresolved:
             return True
         if scope_ids is None or restricting_scope_ids.intersection(scope_ids):
@@ -720,14 +722,37 @@ def _unresolved_identity(
     manifest_digest: str,
     prior_digest: str,
     target_digest: str,
-    records: list[dict[str, Any]] | None = None,
-) -> tuple[str, str] | None:
+    also: frozenset[str] = frozenset(),
+) -> tuple[tuple[str, str] | None, list[dict[str, Any]]]:
     """The unfinished intent of this exact operation, as ``(event_id, nonce)``, or None.
 
-    ``records`` is the receipt history when the caller already read it.
+    Also returns the records it read: those that name the manifest digest, a value in ``also`` or
+    an earlier intent of this operation.
     """
-    if records is None:
-        records = receipts.event_records(vault_root)
+
+    def same_operation(item: Mapping[str, Any]) -> bool:
+        affected = item.get("affected_ids")
+        return (
+            item.get("event_type") == "critical"
+            and item.get("phase") == "intent"
+            and item.get("operation") == operation
+            and item.get("prepared") == manifest_digest
+            and item.get("prior") == prior_digest
+            and item.get("target") == target_digest
+            and isinstance(affected, list)
+            and len(affected) == 1
+            and isinstance(affected[0], str)
+        )
+
+    values = {manifest_digest, *also}
+    while True:
+        records = receipts.records_naming(vault_root, values)
+        # What ended an earlier attempt does not name the digest, so read again for each attempt found, also
+        # for one that began since the last read.
+        earlier = {str(item.get("event_id")) for item in records if same_operation(item)} - values
+        if not earlier:
+            break
+        values |= earlier
     terminals = {
         str(item.get("causation_id"))
         for item in records
@@ -735,21 +760,9 @@ def _unresolved_identity(
     }
     for item in reversed(records):
         event_id = str(item.get("event_id") or "")
-        affected = item.get("affected_ids")
-        if (
-            item.get("event_type") == "critical"
-            and item.get("phase") == "intent"
-            and item.get("operation") == operation
-            and item.get("prepared") == manifest_digest
-            and item.get("prior") == prior_digest
-            and item.get("target") == target_digest
-            and event_id not in terminals
-            and isinstance(affected, list)
-            and len(affected) == 1
-            and isinstance(affected[0], str)
-        ):
-            return event_id, affected[0]
-    return None
+        if same_operation(item) and event_id not in terminals:
+            return (event_id, item["affected_ids"][0]), records
+    return None, records
 
 
 def begin_deletion(vault_root: Path, *, source_rel: str, trash_rel: str) -> LifecycleOperation:
@@ -778,7 +791,7 @@ def begin_deletion(vault_root: Path, *, source_rel: str, trash_rel: str) -> Life
         manifest_digest=manifest_digest,
         prior_digest=prior,
         target_digest=target,
-    ) if governed else None
+    )[0] if governed else None
     nonce = reused[1] if reused is not None else uuid.uuid4().hex
     if not governed:
         return LifecycleOperation(
@@ -1055,11 +1068,8 @@ def _read_json(vault_root: Path, path: Path) -> dict[str, Any] | None:
     return _parse_marker(_read_marker_bytes(vault_root, path))
 
 
-def _marker_shape_valid(
-    marker: Mapping[str, Any],
-    allowed: frozenset[str],
-    records: list[dict[str, Any]],
-) -> bool:
+def _marker_intent(marker: Mapping[str, Any], allowed: frozenset[str]) -> dict[str, Any] | None:
+    """The fields that a critical intent must hold to bind this marker; None for a malformed one."""
     operation = marker.get("operation")
     state = marker.get("state")
     allowed_states = {
@@ -1076,7 +1086,7 @@ def _marker_shape_valid(
         or not isinstance(residue_paths, list)
         or not all(isinstance(value, str) for value in residue_paths)
     ):
-        return False
+        return None
     required_strings = (
         "event_id",
         "operation_nonce",
@@ -1087,11 +1097,11 @@ def _marker_shape_valid(
         "target_digest",
     )
     if not all(isinstance(marker.get(field), str) and marker.get(field) for field in required_strings):
-        return False
+        return None
     try:
         items = tuple(ManifestItem(**item) for item in manifest)
     except (TypeError, ValueError):
-        return False
+        return None
     residue = tuple(str(value) for value in residue_paths)
     manifest_digest = _digest(_manifest_descriptor(items, residue))
     lifecycle_kind = "deletion" if operation == "deletion" else "recovery"
@@ -1102,20 +1112,27 @@ def _marker_shape_valid(
         or marker.get("prior_digest") != prior
         or marker.get("target_digest") != target
     ):
-        return False
-    intent_operation = (
-        "governed_delete" if operation == "deletion" else "governed_recovery"
-    )
-    return any(
-        record.get("event_type") == "critical"
-        and record.get("phase") == "intent"
-        and record.get("event_id") == marker.get("event_id")
-        and record.get("operation") == intent_operation
-        and record.get("prepared") == manifest_digest
-        and record.get("prior") == prior
-        and record.get("target") == target
-        and record.get("affected_ids") == [marker.get("operation_nonce")]
-        for record in records
+        return None
+    return {
+        "event_type": "critical",
+        "phase": "intent",
+        "event_id": marker.get("event_id"),
+        "operation": "governed_delete" if operation == "deletion" else "governed_recovery",
+        "prepared": manifest_digest,
+        "prior": prior,
+        "target": target,
+        "affected_ids": [marker.get("operation_nonce")],
+    }
+
+
+def _marker_shape_valid(
+    marker: Mapping[str, Any],
+    allowed: frozenset[str],
+    records: list[dict[str, Any]],
+) -> bool:
+    intent = _marker_intent(marker, allowed)
+    return intent is not None and any(
+        all(record.get(field) == value for field, value in intent.items()) for record in records
     )
 
 
@@ -1166,20 +1183,14 @@ def _verified_lifecycle_markers(
             request_budget.current_checkpoint() is not None
             or foreground_priority.cancellation_event() is not None
         )
-        records = receipts.event_records(
+        bindings = receipts.intent_bindings(
             vault_root, checkpoint=foreground_priority.check_cancelled if cooperative else None,
-            lifecycle_only=True,
         )
     except Exception:  # noqa: BLE001 - unverifiable guard evidence must fail closed
         # A wait that the read's deadline ended, such as for the receipt lock, ends the read instead: it proved
         # nothing about the markers, and a fail-closed set would answer "everything withheld" in its place.
         request_budget.checkpoint()
         return None
-    intents: dict[str, list[dict[str, Any]]] = {}
-    for record in records:
-        foreground_priority.check_cancelled()
-        if record["event_type"] == "critical" and record["phase"] == "intent":
-            intents.setdefault(record["event_id"], []).append(record)
     markers = []
     for paths, allowed in marker_sets:
         for path in paths:
@@ -1193,9 +1204,8 @@ def _verified_lifecycle_markers(
             ):
                 return None
             marker = _parse_marker(raw)
-            event_id = marker.get("event_id") if marker is not None else None
-            if (marker is None or not isinstance(event_id, str)
-                    or not _marker_shape_valid(marker, allowed, intents.get(event_id, []))):
+            intent = _marker_intent(marker, allowed) if marker is not None else None
+            if intent is None or receipts.intent_binding(intent) not in bindings:
                 return None
             markers.append(marker)
     return markers
@@ -1603,14 +1613,16 @@ def begin_recovery(
     manifest_digest = _digest(_manifest_descriptor(manifest, residue_paths))
     prior = _digest(_placement_descriptor(manifest, "recovery_prior"))
     target = _digest(_placement_descriptor(manifest, "recovery_target"))
-    def unresolved_identity(records: list[dict[str, Any]] | None = None) -> tuple[str, str] | None:
+    def unresolved_identity(
+        also: frozenset[str] = frozenset(),
+    ) -> tuple[tuple[str, str] | None, list[dict[str, Any]]]:
         return _unresolved_identity(
             vault_root,
             operation="governed_recovery",
             manifest_digest=manifest_digest,
             prior_digest=prior,
             target_digest=target,
-            records=records,
+            also=also,
         )
 
     overlapping = [
@@ -1618,9 +1630,10 @@ def begin_recovery(
         if _paths_overlap(str(marker.get("trash_root") or ""), trash_rel)
     ]
     # Read the receipt history here only when a staged recovery overlaps this item, and only once: the identity
-    # lookup, the marker checks and the pending-deletion settle below all read this copy.
-    records = _records(vault_root) if overlapping else None
-    unresolved = unresolved_identity(records) if overlapping else None
+    # lookup and the marker checks below read the same records.
+    unresolved, records = unresolved_identity(
+        frozenset(str(marker.get("event_id")) for _, marker in overlapping),
+    ) if overlapping else (None, [])
     # One staged recovery owns an item. Close every other interrupted recovery of this item, or of a folder that
     # holds it or that it holds, whose item never left the trash; keep only the one whose intent this request
     # reuses. A retry that stood on a closed one's guard would leave it staged, and its paths hidden, for good.
@@ -1651,9 +1664,7 @@ def begin_recovery(
     if settle_pending and tombstone_marker is not None and tombstone_marker.get("state") == "pending":
         # Restoration destroys the trash placement that proves deletion. Settle it while we still can.
         assert tombstone_path is not None
-        # The aborts above end only recovery intents, which the deletion's checks below never read.
-        if records is None:
-            records = _records(vault_root)
+        records = receipts.records_naming(vault_root, {str(tombstone_marker.get("event_id"))})
         deleted = _operation_from_marker(vault_root, tombstone_path, tombstone_marker)
         if (
             deleted is None
@@ -1675,7 +1686,7 @@ def begin_recovery(
     )
     governed = lineage or _is_governed_for_restore(vault_root, manifest)
     # An intent without a marker (a stop before staging) is reused too, so look when nothing overlapped.
-    reused = (unresolved if overlapping else unresolved_identity()) if governed else None
+    reused = (unresolved if overlapping else unresolved_identity()[0]) if governed else None
     nonce = reused[1] if reused is not None else uuid.uuid4().hex
     if not governed:
         return LifecycleOperation(
@@ -1766,9 +1777,10 @@ def _is_governed_for_restore(vault_root: Path, manifest: tuple[ManifestItem, ...
     for item in manifest:
         if not item.source_path.lower().endswith(".md"):
             try:
-                scope_ids = membership.evaluate_path_only(
-                    vault_root, item.source_path, policy
-                ).require_classified()
+                with membership.excluded_parents_absent(vault_root):
+                    scope_ids = membership.evaluate_path_only(
+                        vault_root, item.source_path, policy
+                    ).require_classified()
             except membership.MembershipUnresolved:
                 return True
             if restricting.intersection(scope_ids):
@@ -1794,9 +1806,10 @@ def _is_governed_for_restore(vault_root: Path, manifest: tuple[ManifestItem, ...
         if page is None:
             return True
         try:
-            scope_ids = membership.evaluate_snapshot(
-                page, policy, content_hash=item.content_hash
-            )
+            with membership.excluded_parents_absent(vault_root):
+                scope_ids = membership.evaluate_snapshot(
+                    page, policy, content_hash=item.content_hash
+                )
         except membership.MembershipUnresolved:
             # A part or a frame is governed through its parent page, which is still in the trash
             # here; as on deletion, an item whose membership cannot be decided is governed.
@@ -2537,10 +2550,6 @@ def is_tombstoned(vault_root: Path, value: str) -> bool:
     return is_tombstoned_in(tombstoned_paths(vault_root), value)
 
 
-def _records(vault_root: Path) -> list[dict[str, Any]]:
-    return receipts.event_records(vault_root)
-
-
 def _has_terminal(records: list[dict[str, Any]], event_id: str, phase: str | None = None) -> bool:
     return any(
         item.get("causation_id") == event_id
@@ -2688,7 +2697,8 @@ def _abort_staged_recovery(operation: LifecycleOperation, path: Path, records: l
 def reconcile(vault_root: Path, *, dry_run: bool = False) -> dict[str, Any]:
     """Reconcile markers independently of unresolved critical intents."""
     repairs: list[dict[str, Any]] = []
-    records = _records(vault_root)
+    # Reconciliation is the repair of last resort: it parses the whole history.
+    records = receipts.event_records(vault_root)
     for path, marker in _iter_tombstones(vault_root):
         if marker.get("operation") != "deletion":
             continue
@@ -2752,7 +2762,7 @@ def _resolve_intent(vault_root: Path, intent: Mapping[str, Any]) -> str | None:
         paths = [_recovery_root(vault_root) / f"{event_id}.json"]
     else:
         return None
-    records = _records(vault_root)
+    records = receipts.event_records(vault_root)
     allowed = (
         frozenset({"deletion"})
         if operation_name == "governed_delete"

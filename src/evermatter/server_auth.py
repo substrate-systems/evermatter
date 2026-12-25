@@ -360,7 +360,10 @@ def build_oauth(
     # never the bound id or login.
     log.info("event=remote_owner_binding state=%s", remote_owner_binding_state())
 
-    authority = build_session_authority(base_url=base_url)
+    from . import read_door
+
+    # The read door keeps no stale validation: while the session store cannot answer, the worker does.
+    authority = build_session_authority(base_url=base_url, authoritative_only=read_door.in_door())
     client_storage = _build_oauth_client_storage(signing_root=signing_root)
     verifier = SingleUserGitHubVerifier(
         allowed_login=gh_username,

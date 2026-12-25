@@ -39,7 +39,7 @@ from .. import (
     writer_lease,
 )
 from .. import structured_collections as collections
-from ..governance import connector_boundary
+from ..governance import connector_boundary, raw_protection
 from ..governance.principal import effective_principal
 from ..planning_values import PlanningValues
 from ..query_engine import reference_report
@@ -66,6 +66,7 @@ from . import (
     reference_declarations,
     reference_index,
     references,
+    removed_fields,
     rollups,
     schema,
     source_dependencies,
@@ -76,6 +77,7 @@ from . import (
     tokens,
     typed_storage,
     types,
+    unit_declarations,
     version_sources,
     views,
 )
@@ -86,6 +88,8 @@ BULK_UPSERT_MAX_ROWS = 500
 _LOOKUP_KEYS = 500
 #: The parent's items-mode row ceiling; summary mode is bounded by the store instead.
 ITEMS_MODE_MAX_ROWS = 100_000
+#: Collections whose unit-check answers one writer handle keeps; the least recently revised one is dropped.
+HELD_ANSWER_COLLECTIONS = 16
 
 
 def row_limit(view_mode: str) -> int | None:
@@ -387,6 +391,21 @@ class CollectionWriter:
             self._publication = None
             if batch is not None:
                 batch.close()
+                if batch.committed and batch.plans_moved:
+                    self._follow_plans()
+
+    def _follow_plans(self):
+        """Have the request that made a Planning commit ask for the pass that brings recall's index to it.
+
+        The request asks once its answer is durable, on this thread, as the derivation of a saved page does: that
+        only enters the pass in the background slot. A commit without such a request, as from an import, asks for
+        nothing, and the next recall finds it (`plans_behind`) and asks.
+        No other collection's commits do this: they come in bursts, and recall has no anchor for a record.
+        """
+        from .. import working_set_runtime, writer_lease
+
+        writer_lease.defer_housekeeping_until_terminal_persisted(
+            lambda: working_set_runtime.schedule_after_write(self.root))
 
     def _preflight_views(self, paths):
         for path in paths:
@@ -603,6 +622,40 @@ class CollectionWriter:
             manifests = self._released_manifests([entry for entry in entries if entry[0] in titled], authorize_path,
                                                  min(max_candidates, max_raw_candidates))
             return manifests, len(entries)
+
+    def discover_unfinished_titled(self, title, proof, *, semantic_profile) -> tuple:
+        """The manifests of the collections that carry ``title`` while their create or import has not finished.
+
+        Discovery leaves them out, since they are not admitted yet, but the title still names them, so a caller who
+        reads one hears what the same request by its manifest path hears (`preview.selected_writer`). Where every
+        collection is admitted, or none that is not carries ``title``, it reads nothing.
+        """
+        entries = [entry for entry in proof.unadmitted_titled(title)
+                   if entry.get("semantic_profile") in (None, semantic_profile)]
+        if not entries:
+            return ()
+        from . import served_import
+
+        # A store that is not admitted for another reason keeps the answer its title had.
+        intent = authority.pending_create(self.connection)
+        if intent is None or not (intent["kind"] == authority.CREATE or served_import.is_served(intent)):
+            return ()
+        participants = authority.intent_collection_ids(intent)
+        found = (self.released_unfinished(entry) for entry in entries if entry["collection_id"] in participants)
+        return tuple(manifest for manifest in found if manifest is not None)
+
+    def released_unfinished(self, entry):
+        """The released manifest of a collection that is not admitted yet, or None where the caller may not see it.
+
+        Path authorization refuses such a collection's files for every caller, so this decides as the read by its
+        path does, behind the raw-protection floor of that authorization.
+        """
+        try:
+            with self.read_collection(entry["collection_id"]) as manifest:
+                seen = raw_protection.permits(self.root, entry["manifest_path"], self._operation.who)
+                return manifest if seen else None
+        except collections.CollectionError:
+            return None
 
     def released_manifest(self, selector):
         """The manifest that `discover_collections` releases for the one admitted collection ``selector`` names, or None.
@@ -827,6 +880,7 @@ class CollectionWriter:
         row, manifest, declared = self._collection(
             collection, facade_profile=facade_profile or self._facade_profile, action="inspect"
         )
+        from ..governance import egress
         from . import history
 
         history.verify(self.connection, manifest.collection_id, proofs=self.handle.release_cache.history)
@@ -864,6 +918,7 @@ class CollectionWriter:
         allowed = selection.released
         basis = selection.inspection_basis
         release = self._operation.summary_release(manifest.collection_id)
+        by_view = egress.stored_values_by_view(self.root, policy=self._operation.policy, rows=True)
         cached = None
         if release is None and basis is not None:
             epoch, profile = basis
@@ -881,9 +936,11 @@ class CollectionWriter:
                 record_count=release.released, presentation=(), observed_values=None,
             )
         elif cached is None:
-            inspection = self._uncached_inspection(manifest)
+            inspection = self._uncached_inspection(manifest, by_view)
         else:
             contributions, observed, presentation = cached
+            if by_view is not None:  # The cached count is shared by every caller.
+                observed = record_formats.observed_field_values(manifest, contributions, by_view)
             per_row = _renders_rows(manifest)
             contributions = sorted(contributions, key=lambda contribution: (
                 contribution.source.path if per_row else contribution.identity.key
@@ -995,6 +1052,11 @@ class CollectionWriter:
             "audit": self._inspection_audit(row, complete=complete),
             "saved_views": saved_views, "lifecycle_guards": guards,
         }
+        if manifest.sql_views:
+            from ..query_engine import sql_views
+
+            # Beside `saved_views`, whose entries are JSON query definitions; absent while there is none.
+            payload["sql_views"] = sql_views.inspection(self.root, self._operation, manifest)
         if manifest.view_mode == summary.SUMMARY:
             # Items mode stays wire-identical to file collections; summary names its own bounds.
             payload["contract"]["view_mode"] = manifest.view_mode
@@ -1062,7 +1124,7 @@ class CollectionWriter:
             json.loads(item["values_json"]), version, record_formats.SourceSpan(0, 0),
         )
 
-    def _uncached_inspection(self, manifest):
+    def _uncached_inspection(self, manifest, by_view=None):
         items, visible_snapshot, _ = self._operation.authorized_rows(manifest.collection_id)
         versions = [manifest.manifest_version]
         parsed = []
@@ -1079,7 +1141,7 @@ class CollectionWriter:
             records=tuple(parsed), snapshot=visible_snapshot, data_snapshot=visible_snapshot,
             source_versions=tuple(versions),
         )
-        return record_formats.inspect_collection(self.root, manifest, snapshot=snapshot)
+        return record_formats.inspect_collection(self.root, manifest, snapshot=snapshot, by_view=by_view)
 
     def _version(self, row: Mapping[str, Any]) -> str:
         return tokens.item_version(
@@ -1182,6 +1244,8 @@ class CollectionWriter:
         A ``requested`` view move is filename maintenance its caller asked for, so the caller is its actor.
         """
         self._publication.business_started = True
+        if manifest.semantic_profile == "planning":
+            self._publication.plans_moved = True
         seq, previous = chain.recorded_head(self.connection)
         txn_id = self.connection.execute(schema.NEXT_TXN_ID_SQL).fetchone()[0]
         generation = 0 if row is None else row["generation"]
@@ -2667,6 +2731,8 @@ class CollectionWriter:
         Returns the parsed manifest, its text (a Planning scaffold may add to it), its type and the Planning
         core fields that scaffold supplied.
         """
+        from ..query_engine import sql_views
+
         planning_scaffold = self._facade_profile == "planning" and scaffold
         # The core fields come first: a view or presentation that names an omitted one then parses.
         manifest_text, supplied = planning._with_core_fields(manifest_text) if planning_scaffold else (manifest_text, ())
@@ -2683,6 +2749,8 @@ class CollectionWriter:
         if declared.kind == "intended":
             planning.require_planning_profile(manifest, action)
         records._refuse_excluded_manifest_fields(manifest)
+        # A new collection holds no saved SQL view yet: records.save_view adds one once the collection exists.
+        sql_views.require_saved(manifest.collection_id, {}, manifest.sql_views)
         collections.require_valid_subject(manifest)
         collections.require_valid_dated(manifest)
         collections.require_valid_follow_up(manifest)
@@ -2694,6 +2762,7 @@ class CollectionWriter:
             raise collections.CollectionError(diagnostic.code, diagnostic.reason)
         reference_declarations.require_declarations(self._operation, manifest)
         link_declarations.require_relations(self.root, manifest)
+        unit_declarations.require_units(self.root, manifest)
         return manifest, manifest_text, declared, supplied
 
     def validate_create(self, manifest_path, manifest_text, *, scaffold=True):
@@ -3380,10 +3449,11 @@ class CollectionWriter:
         # Reuse placement within this synchronous batch; each carrier still reads live state.
         with state_paths.resolution_scope():
             for key, values, _, path, before, _ in plans:
+                source = row_source(manifest, {"view_path": path})
                 advisory = records._due_state_carrier(
-                    self.root, manifest, path=path or manifest.path, key=key, values=values,
+                    self.root, manifest, path=source, key=key, values=values,
                     previous=None if before is None or _revived(before) else json.loads(before["values_json"]))
-                recurring.add(path=path or manifest.path, key=key, values=values)
+                recurring.add(path=source, key=key, values=values)
         result = {"due_state": advisory, **result} if advisory else result
         result = recurring.carry(result)
         result = self._reference_check(result, manifest, [values for _, values, *_ in plans])
@@ -3756,6 +3826,7 @@ class CollectionWriter:
                     outcome="committed",
                     audit_correlation=txn["transition_id"],
                     timeline=candidate.timeline.receipt(txn),
+                    named_item_hash=candidate.named_version,
                 )
                 self._precommit(manifest)
                 for guard in source_guards:
@@ -3824,7 +3895,10 @@ class CollectionWriter:
             self._precommit(manifest)
             self._insert_txn(txn, result)
         writer_lease.mark_active_mutation_committed()
-        return result
+        advisory = records._due_state_carrier(
+            self.root, manifest, path=row_source(manifest, before), key=key, values=None,
+            previous=json.loads(before["values_json"]))
+        return {"due_state": advisory, **result} if advisory else result
 
     def rebaseline_collection(self, collection, *, expected_manifest_hash, expected_container_hash,
                              acknowledged_gap_codes, why, request_id=None):
@@ -3909,10 +3983,20 @@ class CollectionWriter:
         self._insert_txn(txn, receipt, managed=managed)
 
     def _prepare_revision(self, current, declared, manifest_text):
-        """Validate the canonical proposal for both preflight and a guarded revision."""
+        """Validate the canonical proposal for both preflight and a guarded revision, and return the text it validated,
+        which a revision stores."""
+        from ..query_engine import sql_views
+
+        withheld = sql_views.withheld_views(self.root, self._operation, current)
+        manifest_text = sql_views.kept_text(self.root, withheld, current, manifest_text)
+        (stored,) = self.connection.execute(
+            "SELECT m.manifest_text FROM collection_manifests m JOIN collections c ON c.collection_id=m.collection_id "
+            "AND c.manifest_version=m.manifest_version WHERE c.collection_id=?", (current.collection_id,)).fetchone()
+        records.require_manifest_references_kept(self.root, stored, manifest_text)
         proposed = collections.parse_manifest_bytes(
             self.root, current.path, manifest_text.encode()
         )
+        sql_views.require_saved(current.collection_id, current.sql_views, proposed.sql_views)
         collections.require_valid_subject(proposed)
         collections.require_valid_dated(proposed)
         collections.require_valid_follow_up(proposed)
@@ -3957,24 +4041,29 @@ class CollectionWriter:
         if proposed.view_diagnostics:
             diagnostic = proposed.view_diagnostics[0]
             raise collections.CollectionError(diagnostic.code, diagnostic.reason)
+        sql_views.require_reads_kept(current, proposed, withheld)
         record_formats.validate_storage_contract(proposed)
         reference_declarations.require_declarations(self._operation, proposed, current)
         link_declarations.require_relations(self.root, proposed, current)
+        unit_declarations.require_units(self.root, proposed, current, populated=unit_declarations.ever_held(
+            self.connection, current.collection_id, self._held_answers(current.collection_id)))
         if declared.kind == "intended":
             planning.require_planning_profile(proposed)
         newly_required = records._newly_required(current, proposed)
+        removal = removed_fields.Removal(current, proposed, planning=declared.kind == "intended")
         plans = {
-            key: self._validate(proposed, declared, key, values, operation="revise", validate_graph=False,
-                                written=newly_required)
+            key: self._validate(proposed, declared, key, removal.admit(key, values), operation="revise",
+                                validate_graph=False, written=newly_required)
             for key, values in typed_storage.collection_values(self.connection, current.collection_id)
         }
+        removal.refuse()
         for name in declared.validators:
             types.named_validator(name).validate(proposed, plans, write=None)
         metadata = governance.manifest_metadata(
             manifest_text, vault_root=self.root, carried=self._stored_floor(current.collection_id))
         row_metadata = {key: governance.row_metadata(proposed.schema, values, metadata)
                         for key, values in plans.items()}
-        return proposed, mode_change, plans, metadata, row_metadata
+        return proposed, mode_change, plans, metadata, row_metadata, manifest_text
 
     def manifest_text(self, collection):
         """The collection's current manifest and the text the store holds for it: what an additive revision edits."""
@@ -4000,11 +4089,26 @@ class CollectionWriter:
         with self.read_snapshot():
             return self._operation.released_manifests(collection_ids, store_id=store_id, limit=limit)
 
+    def _held_answers(self, collection_id: str) -> dict[str, bool]:
+        """The unit check's answers kept for the collection's rows and history as they stand now.
+
+        Every write advances the collection's generation and audit head (`_advance`), so answers kept under the same
+        pair still hold, and a revise reuses those its validate pass read.
+        """
+        stamp = tuple(self.connection.execute(
+            "SELECT generation,audit_head FROM collections WHERE collection_id=?", (collection_id,)).fetchone())
+        kept = self.handle.ever_held
+        cached = kept.pop(collection_id, None)
+        kept[collection_id] = cached = cached if cached is not None and cached[0] == stamp else (stamp, {})
+        while len(kept) > HELD_ANSWER_COLLECTIONS:
+            kept.pop(next(iter(kept)))
+        return cached[1]
+
     def validate_revision(self, collection, *, manifest_text):
         """Return current guards for a valid proposal without writer admission or side effects."""
         with self.read_snapshot(mutation=True):
             row, current, declared = self._collection(collection)
-            proposed, _mode, _plans, _metadata, _rows = self._prepare_revision(current, declared, manifest_text)
+            proposed, _mode, _plans, _metadata, _rows, _text = self._prepare_revision(current, declared, manifest_text)
             return records._with_warnings(
                 {"valid": True,
                  "lifecycle_guards": {"expected_manifest_hash": current.manifest_version.hash,
@@ -4040,7 +4144,7 @@ class CollectionWriter:
             row, current, declared = self._collection(collection)
             records._expect_hash(expected_manifest_hash, current.manifest_version.hash, "manifest")
             records._expect_hash(expected_container_hash, self._container(row), "container")
-            proposed, mode_change, plans, metadata, row_metadata = self._prepare_revision(
+            proposed, mode_change, plans, metadata, row_metadata, manifest_text = self._prepare_revision(
                 current, declared, manifest_text)
             # Unchanged row inputs and governance retain their immutable original manifest's render proof.
             # Capture before replacing governance; held views lack that original-manifest chain.
@@ -4255,6 +4359,8 @@ class CollectionWriter:
 
     def _filename_plan(self, row, manifest):
         """This collection's filename plan, read inside the caller's snapshot or mutation."""
+        from ..governance import egress
+
         if not _renders_rows(manifest):
             raise collections.CollectionError(
                 "UNSUPPORTED_STORAGE", "structured-file migration requires a collection with one view per item")
@@ -4294,6 +4400,7 @@ class CollectionWriter:
             referrers=lambda paths: {path: [hit.path for hit in hits] for path, hits in
                                      vault.find_inbound_wikilinks_many(self.root, paths).items()},
             regenerated=history.__contains__, blockers=blockers,
+            hides_part_of=egress.title_hider(self.root, policy=self._operation.policy),
         )
         return plan, {item["item_key"]: item for item in items}
 

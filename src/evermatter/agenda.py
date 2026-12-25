@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import page_ids, time_zone_setting
+from . import call_spans, page_ids, time_zone_setting
 from .collection_store import connection, date_index, tokens
 from .governance.principal import RequestPrincipal
 from .query_engine import reductions, runtime, typed_rows
@@ -1047,14 +1047,18 @@ def prepare(vault_root: Path, requested_chars: int) -> dict[str, Any] | None:
         # A file-only vault has no agenda, even if the boundary would withhold one from a store vault.
         if not store_exists and ownership.file_only(root):
             return None
-        why_not = withheld(root, who)
+        with call_spans.span("activation.agenda.withheld"):
+            why_not = withheld(root, who)
         if why_not is not None:
             return unavailable_block(_UNAVAILABLE_CEILING if why_not == CEILING else _UNAVAILABLE_BOUNDARY)
         if not store_exists:
             return unavailable_block(_UNAVAILABLE_STORE)
         cap = max(requested_chars // RESERVE_SHARE, 0)
         day = local_day(root, _now())
-        with runtime.read_session(root, store, limits=runtime.QueryLimits(profile="records")) as session:
+        with (
+            call_spans.span("activation.agenda.read"),
+            runtime.read_session(root, store, limits=runtime.QueryLimits(profile="records")) as session,
+        ):
             reading = read(session, root, day)
         return block_for(reading, cap)
     except QueryError as error:

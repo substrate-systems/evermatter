@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -25,20 +26,41 @@ import urllib.request
 from pathlib import Path
 
 
+# Seconds before each new try. Every shard of a run asks the same host in the same minute, so a rate limit outlasts
+# a few seconds, and up to half of each wait is added at random so that the shards do not ask together again.
+RETRY_WAITS = (15, 30, 60)
+
+
 def _download(url: str, target: Path) -> None:
-    for attempt in range(4):
+    for attempt in range(len(RETRY_WAITS) + 1):
         try:
             with urllib.request.urlopen(url, timeout=60) as response:
                 target.write_bytes(response.read())
             return
         except urllib.error.HTTPError as error:
             # A missing release or tag is final; only server and rate-limit errors are transient.
-            if attempt == 3 or (error.code < 500 and error.code != 429):
+            if attempt == len(RETRY_WAITS) or (error.code < 500 and error.code != 429):
                 raise
         except OSError:
-            if attempt == 3:
+            if attempt == len(RETRY_WAITS):
                 raise
-        time.sleep(2**attempt)
+        time.sleep(RETRY_WAITS[attempt] * random.uniform(1, 1.5))
+
+
+def _release_file(repository: str, version: str, name: str, target: Path) -> None:
+    """Write one file of the release's tag, from this checkout when it holds the tag, else from GitHub.
+
+    The jobs that run every shard check out all tags. Reading the file there asks no host, so a host that
+    refuses connections for minutes cannot fail the run.
+    """
+    held = subprocess.run(
+        ["git", "show", f"refs/tags/v{version}:{name}"],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, check=False,
+    )
+    if held.returncode == 0:
+        target.write_bytes(held.stdout)
+        return
+    _download(f"https://raw.githubusercontent.com/{repository}/v{version}/{name}", target)
 
 
 def main(version: str, venv: str, sha: str, env_name: str) -> None:
@@ -66,7 +88,7 @@ def main(version: str, venv: str, sha: str, env_name: str) -> None:
     project = work / "project"
     project.mkdir()
     for name in ("pyproject.toml", "uv.lock"):
-        _download(f"https://raw.githubusercontent.com/{repository}/v{version}/{name}", project / name)
+        _release_file(repository, version, name, project / name)
     locked = work / "locked.txt"
     # --no-config ignores the tag's uv version pin; the frozen export needs none of its uv settings.
     subprocess.run(

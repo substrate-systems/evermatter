@@ -7,6 +7,7 @@ set, the target check and the redeem guard read one registry.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import sqlite3
 import threading
@@ -39,6 +40,7 @@ from evermatter import (
     write_intake,
     write_intake_access,
     write_intake_capacity,
+    write_intake_guard,
     write_intake_target,
 )
 from evermatter import server as server_module
@@ -213,6 +215,81 @@ def test_a_slow_target_read_leaves_the_kept_row_without_its_key_within_the_bound
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         assert conn.execute("SELECT state, target_collection FROM intake WHERE id = ?",
                             (keeping.intake_id,)).fetchall() == [("kept", None)]
+
+
+@contextlib.contextmanager
+def _store_held_for(vault: Path, seconds: float):
+    """A peer that holds the intake store's write lock for `seconds`, or until the body ends."""
+    held, done = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with contextlib.closing(sqlite3.connect(write_intake.store_path(vault), timeout=0)) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            held.set()
+            done.wait(seconds)
+            conn.rollback()
+
+    peer = threading.Thread(target=hold, daemon=True)
+    peer.start()
+    try:
+        assert held.wait(10)
+        yield
+    finally:
+        done.set()
+        peer.join(10)
+
+
+def test_a_refused_save_is_kept_although_the_store_was_held_past_the_first_bound(vault: Path, monkeypatch) -> None:
+    """Defect (25 Dec 2026): on a busy machine the 0.2 s bound ran out, and the whole text of a refused note was lost."""
+    assert kept.keep(vault, _owner_attempt(title="First")).intake_id is not None
+    monkeypatch.setattr(kept, "WRITE_BOUND_SECONDS", 0.2)
+    sent = {"title": "Trial", "content": "# Trial\n\nEvery line of it."}
+
+    with _store_held_for(vault, 0.8):
+        keeping = kept.keep(vault, _owner_attempt(**sent))
+
+    assert (keeping.not_kept, keeping.attempts) == (None, 1)
+    view = write_intake.read(vault, ref=write_intake.ref_for(keeping.intake_id))["queued_write"]
+    assert view["arguments"] == sent
+
+
+@pytest.mark.parametrize(
+    "changes", [{"error_code": "MUTATION_BUSY"}, {"told": False}], ids=["a busy answer", "an abandoned request"],
+)
+def test_a_save_that_no_caller_waits_for_or_sends_again_keeps_the_short_bound(vault: Path, monkeypatch, changes) -> None:
+    """A busy answer stays quick, and the store's own request thread never waits for the intake."""
+    assert kept.keep(vault, _owner_attempt(title="First")).intake_id is not None
+    monkeypatch.setattr(kept, "WRITE_BOUND_SECONDS", 0.2)
+
+    with _store_held_for(vault, 30):
+        started = time.monotonic()
+        keeping = kept.keep(vault, replace(_owner_attempt(title="Second"), **changes))
+        took = time.monotonic() - started
+
+    assert keeping.not_kept == "unavailable"
+    assert took < kept.REFUSED_BOUND_SECONDS / 2, took
+
+
+def test_a_kept_write_waits_for_a_held_store_no_longer_than_its_bound(vault: Path, monkeypatch) -> None:
+    """Defect: the wait for the write lock began anew after a slow opening, so a kept write took up to twice its bound."""
+    assert kept.keep(vault, _owner_attempt(title="First")).intake_id is not None
+    bound, spent = 2.0, 1.5
+    opened = write_intake._open  # noqa: SLF001
+
+    def slow_open(*args, **kwargs):
+        conn = opened(*args, **kwargs)
+        time.sleep(spent)
+        return conn
+
+    monkeypatch.setattr(write_intake, "_open", slow_open)
+    with contextlib.closing(sqlite3.connect(write_intake.store_path(vault))) as holder:
+        holder.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        keeping = kept.keep(vault, _owner_attempt(title="Second"), bound=bound)
+        took = time.monotonic() - started
+
+    assert keeping.not_kept == "unavailable"
+    assert took < bound + spent / 2, took
 
 
 def test_a_save_too_large_to_keep_says_so_and_counts_the_miss(vault: Path, monkeypatch) -> None:
@@ -506,12 +583,19 @@ def _kept_edit(vault: Path, leaf: dict, *, wire: dict | None = None) -> OpError:
     return error
 
 
+def _a_row_key(vault: Path) -> str:
+    """The record key of a real row, whose target and version the keep reads: its redeem lands once its id is filled."""
+    guards, _row_id = test_write_intake._record_a_draft_entry(vault, _ledger_declaring_a_status(vault))
+    return guards["item_key"]
+
+
 def test_an_edit_kept_by_a_key_alone_leaves_the_row_override_to_fill_and_says_where_its_id_is(vault: Path) -> None:
     """Defect: a redeem call that carried no row id could only meet the key refusal again."""
-    key = "11111111-2222-4333-8444-555555555555"
-    wire = {"collection": "Records/Repairs", "record": key, "changes": {"colour": "green"}, "why": "repainted"}
-    leaf = {"action": "update", "collection": "Records/Repairs", "item_id": key, "changes": {"colour": "green"},
-            "why": "repainted"}
+    key = _a_row_key(vault)
+    wire = {"collection": LEDGER_COLLECTION_PATH, "record": key, "changes": {"status": "published"},
+            "why": "correct an entry"}
+    leaf = {"action": "update", "collection": LEDGER_COLLECTION_PATH, "item_id": key,
+            "changes": {"status": "published"}, "why": "correct an entry"}
 
     error = _kept_edit(vault, leaf, wire=wire)
 
@@ -520,10 +604,80 @@ def test_an_edit_kept_by_a_key_alone_leaves_the_row_override_to_fill_and_says_wh
     assert "set `record` to the row's current id" in error.kept_fate
 
 
+def _no_read_left(*_args, **_kwargs):
+    raise request_budget.ReadBudgetExhausted
+
+
+@pytest.mark.parametrize("stale", [False, True], ids=["unchanged", "changed"])
+@pytest.mark.parametrize(("named_by", "unread"), [("key", "version"), ("key", "target"), ("id", "target")])
+def test_a_kept_edit_whose_row_the_keep_could_not_read_offers_only_a_route_that_lands(
+    vault: Path, monkeypatch, named_by: str, unread: str, stale: bool,
+) -> None:
+    """Defect (21 Dec 2026): an edit sent with its row's record key was kept with a redeem that asked for the row's id.
+    The keep had read the row but not its version, so that redeem, sent as offered, was refused as unverified. An edit
+    that named its row by its id met the same refusal where the keep could not read its target.
+
+    The redeem holds the edit to the version that its call states, so a row that changed after the keep refuses it."""
+    mcp = _mcp(monkeypatch)  # before the first save: its graph workers would still own the lifetime a later server binds
+    collection = _ledger_declaring_a_status(vault)
+    guards, row_id = test_write_intake._record_a_draft_entry(vault, collection)
+    wanted = {"changes": {"status": "published", "word_count": 7}}
+    if named_by == "key":
+        # The refusal names the key, so the row's id is the whole correction.
+        named, correction = {"record": guards["item_key"], **wanted}, {}
+    else:
+        # The refusal names the empty changes.
+        named, correction = {"record": row_id, "changes": {}}, wanted
+    sent = {"collection": collection, **named, "why": "correct an entry"}
+
+    with monkeypatch.context() as loaded:
+        # The keep's share of the bound runs out, as on a loaded vault: after it reads the row's target, or before.
+        if unread == "version":
+            loaded.setattr(write_intake_guard, "_current", _no_read_left)
+        else:
+            loaded.setattr(kept, "_KEY_SHARE", 0.0)
+        refused = _mcp_call(mcp, "edit_record", sent)["error"]
+
+    ref = refused["kept"]["ref"]
+    offered = refused["kept"]["redeem"]
+    assert write_intake.read(vault, ref=ref)["queued_write"]["redeem"] == offered
+    record = _command("record_memory")
+    if stale:
+        # Another save changes the row after the keep, so the id that the kept edit or its fill names is stale.
+        _send(record, vault, {"action": "update", "collection": collection, **guards,
+                              "changes": {"word_count": 99}, "why": "count the words again"})
+    call = offered["arguments"]["arguments"]
+    overrides = {field: row_id if value == kept.ROW_ID_SLOT else value
+                 for field, value in call.get("overrides", {}).items()}
+    reply = _mcp_call(mcp, offered["tool"], {**offered["arguments"],
+                                             "arguments": {**call, "overrides": {**overrides, **correction}}})
+
+    (row,) = _send(record, vault, {"action": "query", "collection": collection})["rows"]
+    view = write_intake.read(vault, ref=ref)["queued_write"]
+    listed = [(item["ref"], item["state"]) for item in write_intake.read(vault)["items"]]
+    if stale:
+        # Only a keep that read the row's target recorded it, so only that row is superseded by the other save. With
+        # no recorded version, nothing tells a superseded row's values from the kept ones, so its redeem is
+        # unverified; elsewhere the leaf refuses the stale id.
+        superseded = unread == "version"
+        assert view["superseded"] is superseded
+        assert reply["error"]["code"] == ("KEPT_SAVE_TARGET_UNVERIFIED" if superseded
+                                          else "KEPT_SAVE_TARGET_CHANGED"), reply
+        # No new edit replaces a row already superseded, nor one whose keep recorded no target to match.
+        assert "replaces it" not in reply["error"]["message"]
+        assert (row["status"], row["word_count"]) == ("draft", 99)
+        assert view["state"] == "kept"
+    else:
+        assert "error" not in reply, reply
+        assert (row["status"], row["word_count"]) == ("published", 7)
+        assert view["state"] == "applied", view
+        assert (ref, "kept") not in listed
+
+
 def test_a_leaf_edit_named_by_its_item_key_alone_still_leaves_the_row_id_to_fill(vault: Path) -> None:
     """An edit that names its row by `item_key` alone states no version, so its redeem needs the row's id."""
-    leaf = {"action": "update", "collection": "Records/Repairs", "item_key": "bike-1",
-            "changes": {"colour": "green"}, "why": "repainted"}
+    leaf = {"action": "update", "collection": LEDGER_COLLECTION_PATH, "item_key": _a_row_key(vault),
+            "changes": {"status": "published"}, "why": "correct an entry"}
 
     error = _kept_edit(vault, leaf)
 
@@ -543,23 +697,21 @@ def test_an_edit_that_named_no_row_is_kept_without_a_row_id_to_fill(vault: Path,
 
 
 def test_an_edit_that_stated_a_version_is_kept_with_a_redeem_that_needs_no_slot(vault: Path) -> None:
-    versioned = {"action": "update", "collection": "Records/Repairs", "item_id": "abcdefg.abcd",
-                 "changes": {"colour": "green"}, "why": "repainted"}
-    guarded = {"action": "update", "collection": "Records/Repairs", "item_key": "bike-1",
-               "expected_item_version": "v1", "expected_container_hash": "h1", "changes": {"colour": "green"},
-               "why": "repainted"}
-    for leaf in (versioned, guarded):
+    guards, row_id = test_write_intake._record_a_draft_entry(vault, _ledger_declaring_a_status(vault))
+    edit = {"action": "update", "collection": LEDGER_COLLECTION_PATH, "changes": {"status": "published"},
+            "why": "correct an entry"}
+    for leaf in ({**edit, "item_id": row_id}, {**edit, **guards}):
         error = _kept_edit(vault, leaf)
         assert error.kept["redeem"]["arguments"]["arguments"] == {"ref": error.kept["ref"]}
 
 
 def _key_alone_edit(vault: Path) -> tuple[dict, str]:
-    """A refused `edit_record` that named its row by a record key alone, kept as the seam does."""
-    key = "11111111-2222-4333-8444-555555555555"
-    wire = {"collection": "Records/Repairs", "record": key, "changes": {"colour": "green"},
-            "why": "repainted"}
-    leaf = {"action": "update", "collection": "Records/Repairs", "item_id": key,
-            "changes": {"colour": "green"}, "why": "repainted"}
+    """A refused `edit_record` that named a real row by its record key alone, kept as the seam does."""
+    key = _a_row_key(vault)
+    wire = {"collection": LEDGER_COLLECTION_PATH, "record": key, "changes": {"status": "published"},
+            "why": "correct an entry"}
+    leaf = {"action": "update", "collection": LEDGER_COLLECTION_PATH, "item_id": key,
+            "changes": {"status": "published"}, "why": "correct an entry"}
     return wire, _kept_edit(vault, leaf, wire=wire).kept["ref"]
 
 
@@ -581,6 +733,24 @@ def test_a_kept_edit_reads_as_kept_with_its_arguments_and_the_row_id_left_to_fil
     }
     assert read["user_summary"].startswith("Not saved:")
     assert "set `record` to the row's current id" in read["user_summary"]
+
+
+def test_a_vaults_first_refused_save_is_kept_when_creating_the_store_is_slow(vault: Path, monkeypatch) -> None:
+    """Defect (21 Dec 2026): creating the intake store flushes to disk twice, which on a slow disk took the whole
+    kept-write bound, so a vault's first refused save answered "could not keep your input"."""
+    real_open = write_intake._open
+
+    def slow_disk(root, path, retained, mode, **kwargs):
+        if mode == "create":
+            time.sleep(kept.WRITE_BOUND_SECONDS * 1.5)
+        return real_open(root, path, retained, mode, **kwargs)
+
+    monkeypatch.setattr(write_intake, "_open", slow_disk)
+    assert not write_intake.store_path(vault).exists()
+
+    keeping = kept.keep(vault, _owner_attempt())
+
+    assert (keeping.intake_id is not None, keeping.not_kept) == (True, None)
 
 
 def test_the_list_of_saves_names_and_counts_a_kept_save(vault: Path) -> None:
@@ -624,10 +794,9 @@ def test_an_edit_kept_with_its_row_as_key_alone_json_text_leaves_the_row_id_to_f
 ) -> None:
     """Defect: JSON text with the row's key alone states no version, yet its redeem asked for
     none."""
-    key = "11111111-2222-4333-8444-555555555555"
-    leaf = {"action": "update", "collection": "Records/Repairs",
-            "item_id": json.dumps({"record_id": key}), "changes": {"colour": "green"},
-            "why": "repainted"}
+    leaf = {"action": "update", "collection": LEDGER_COLLECTION_PATH,
+            "item_id": json.dumps({"record_id": _a_row_key(vault)}), "changes": {"status": "published"},
+            "why": "correct an entry"}
 
     error = _kept_edit(vault, leaf)
 
@@ -649,3 +818,44 @@ def test_a_row_sent_as_an_object_is_refused_with_the_form_that_names_it_and_kept
     assert error["code"] == "INVALID_ARGUMENT"
     assert "name the row by its id as text" in error["message"]
     assert error["kept"]["ref"].startswith(write_intake.REF_PREFIX)
+
+
+def test_a_creation_cut_short_before_its_table_does_not_stop_later_keeps(vault: Path, monkeypatch) -> None:
+    """The file exists after such a creation, so only its table tells that the store is still to be made."""
+    ensure_schema = kept.ensure_schema
+
+    def cut_short(_conn: sqlite3.Connection) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(kept, "ensure_schema", cut_short)
+    assert kept.keep(vault, _owner_attempt(title="First")).not_kept == "unavailable"
+    assert write_intake.store_path(vault).exists()
+    monkeypatch.setattr(kept, "ensure_schema", ensure_schema)
+
+    keeping = kept.keep(vault, _owner_attempt(title="Second"))
+
+    assert keeping.not_kept is None and keeping.intake_id is not None
+
+
+def test_two_keeps_that_meet_a_store_without_its_table_both_keep_their_input(vault: Path, monkeypatch) -> None:
+    """The slower keep fails on the missing table, and the other has made it before the slower one tries again."""
+    path = write_intake.store_path(vault)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+    write, other = kept._keep, []  # noqa: SLF001
+
+    def slower(*args, **kwargs):
+        monkeypatch.setattr(kept, "_keep", write)
+        try:
+            return write(*args, **kwargs)
+        except sqlite3.OperationalError:
+            other.append(kept.keep(vault, _owner_attempt(title="Other")))
+            raise
+
+    monkeypatch.setattr(kept, "_keep", slower)
+
+    keeping = kept.keep(vault, _owner_attempt(title="Slower"))
+
+    assert [found.not_kept for found in (keeping, *other)] == [None, None]
+    assert keeping.intake_id != other[0].intake_id

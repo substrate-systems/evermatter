@@ -215,11 +215,16 @@ def number(text):
     return int(text) if text and text.isdigit() else None
 cg = '/sys/fs/cgroup/'
 current, peak, limit = (number(read(cg + name)) for name in ('memory.current', 'memory.peak', 'memory.max'))
-anon = None
-for line in (read(cg + 'memory.stat') or '').splitlines():
-    key, _, value = line.partition(' ')
-    if key == 'anon':
-        anon = int(value)
+def counters(name):
+    pairs = (line.partition(' ') for line in (read(cg + name) or '').splitlines())
+    return {key: int(value) for key, _, value in pairs if value.isdigit()}
+memory, events = counters('memory.stat'), counters('memory.events')
+anon = memory.get('anon')
+kinds = {key: memory[key] for key in ('anon', 'file', 'shmem', 'file_mapped', 'file_dirty', 'file_writeback', 'slab_reclaimable',
+                                      'slab_unreclaimable', 'kernel_stack', 'pagetables', 'percpu', 'sock') if key in memory}
+# What the kernel cannot reclaim at the limit. It counts shmem as file memory, so anon does not hold it.
+unreclaimable = None if anon is None else sum(memory.get(key, 0) for key in (
+    'anon', 'shmem', 'slab_unreclaimable', 'kernel_stack', 'pagetables', 'sec_pagetables', 'percpu', 'sock'))
 if current is None:
     current, peak, limit = (number(read(cg + 'memory/' + name)) for name in
                             ('memory.usage_in_bytes', 'memory.max_usage_in_bytes', 'memory.limit_in_bytes'))
@@ -291,6 +296,10 @@ try:
 except Exception:  # a stopped or starting server leaves the sample without readiness, never without memory
     pass
 print(json.dumps({'memory_current': current, 'memory_anon': anon, 'memory_peak': peak, 'memory_limit': limit,
+                  'memory_unreclaimable': unreclaimable, 'memory_limit_hits': events.get('max'),
+                  # Pages freed by a task that waited for memory. kswapd's are left out: a full node raises them too.
+                  'memory_freed_pages': memory.get('pgsteal_direct'),
+                  'memory_kills': events.get('oom_kill'), 'memory_kinds': kinds,
                   'cpu_usage_usec': cpu, 'mono': time.monotonic(),
                   'cpu_pressure_some_usec': cpu_pressure.get('some'), 'io_pressure_some_usec': io_pressure.get('some'),
                   'io_pressure_full_usec': io_pressure.get('full'), 'io_read_bytes': io_read, 'io_write_bytes': io_write,
@@ -1146,16 +1155,24 @@ def enospc_count(ctx: Context, seen: dict[str, int]) -> None:
         seen[key] = max(seen.get(key, 0), count)
 
 
+def container_health(pod: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each container's restarts and how it last ended, whether it has started again since or not (`ended`)."""
+    found = []
+    for item in pod.get("status", {}).get("containerStatuses") or []:
+        state = item.get("state") or {}
+        last = state.get("terminated") or (item.get("lastState") or {}).get("terminated") or {}
+        found.append({"name": item["name"], "ready": item.get("ready"), "restarts": item.get("restartCount") or 0,
+                      "ended": bool(last) and "running" not in state, "last_termination_reason": last.get("reason"),
+                      "last_exit_code": last.get("exitCode"), "last_finished_at": last.get("finishedAt")})
+    return found
+
+
 def pod_health(ctx: Context) -> dict[str, Any]:
     """The cell pod's restarts and the reason of its last termination (an OOM kill shows here)."""
     pod = ctx.runtime_pod(ctx.a.cell_id)
     if pod is None:
         return {"pod": None}
-    statuses = pod["status"].get("containerStatuses") or []
-    return {"pod": pod["metadata"]["name"], "containers": [
-        {"name": item["name"], "ready": item["ready"], "restarts": item["restartCount"],
-         "last_termination_reason": ((item.get("lastState") or {}).get("terminated") or {}).get("reason")}
-        for item in statuses]}
+    return {"pod": pod["metadata"]["name"], "containers": container_health(pod)}
 
 
 def save_cell_logs(ctx: Context) -> None:
@@ -1168,6 +1185,11 @@ def save_cell_logs(ctx: Context) -> None:
     (ctx.stack.workdir / "diagnostics" / "cell-pod.log").write_text(logs.stdout + logs.stderr, encoding="utf-8")
 
 
+def kernel_log() -> Any:
+    """The runner's kernel log, which names a memory-cgroup kill and the process it chose."""
+    return run(["sudo", "--non-interactive", "dmesg", "--ctime"], check=False, timeout=60)
+
+
 def save_import_failure_evidence(ctx: Context) -> dict[str, Any]:
     """Keep what decides an out-of-memory kill of the import Job, before the run is torn down.
 
@@ -1177,7 +1199,7 @@ def save_import_failure_evidence(ctx: Context) -> dict[str, Any]:
     """
     diagnostics = ctx.stack.workdir / "diagnostics"
     diagnostics.mkdir(exist_ok=True)
-    kernel = run(["sudo", "--non-interactive", "dmesg", "--ctime"], check=False, timeout=60)
+    kernel = kernel_log()
     (diagnostics / "runner-dmesg.txt").write_text(kernel.stdout + kernel.stderr, encoding="utf-8")
     controller = ctx.kubectl("logs", "--namespace", platform.CLOUD_NAMESPACE, "deployment/cellctl", "--tail=-1", check=False)
     controller_log = controller.stdout + controller.stderr

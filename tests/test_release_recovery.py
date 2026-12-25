@@ -273,6 +273,130 @@ def test_upload_file_refuses_to_replace_a_published_file_with_other_bytes(tmp_pa
         recovery.main()
 
 
+X86_WHEEL = "evermatter_core-1.2.3-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+ARM_WHEEL = "evermatter_core-1.2.3-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"
+
+
+def _engine_release(monkeypatch, *, released=(), published=(), version="1.2.3"):
+    """A tag with a read engine, its GitHub release and PyPI: each a name to its bytes. Uploads change the release."""
+    released, published = dict(released), dict(published)
+
+    def run(*args):
+        if args[:2] == ("git", "ls-tree"):
+            return recovery.ENGINE_PROJECT if version else ""
+        if args[:2] == ("git", "show"):
+            return f'[project]\nname = "evermatter-core"\nversion = "{version}"'
+        assert args[:4] == ("gh", "release", "upload", "v1.2.3")
+        assert Path(args[4]).name not in released, "replaced a published wheel"
+        released[Path(args[4]).name] = Path(args[4]).read_bytes()
+        return ""
+
+    def download(tag, names, directory):
+        directory.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (directory / name).write_bytes(released[name])
+
+    monkeypatch.setattr(recovery, "run", run)
+    monkeypatch.setattr(recovery, "release_assets", lambda tag: [{"name": name} for name in released])
+    monkeypatch.setattr(recovery, "download_release", download)
+    monkeypatch.setattr(
+        recovery,
+        "pypi_files",
+        lambda package, asked: [
+            {"filename": name, "digests": {"sha256": recovery.hashlib.sha256(data).hexdigest()}}
+            for name, data in published.items()
+        ],
+    )
+    return released
+
+
+def _publish_engine(monkeypatch, directory, built):
+    """Run the `engine` command as the release does; returns the step's answer and the files left for PyPI."""
+    directory.mkdir()
+    for name, data in built.items():
+        (directory / name).write_bytes(data)
+    answer = directory.with_suffix(".output")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(answer))
+    monkeypatch.setattr("sys.argv", ["release-recovery", "engine", "--tag", "v1.2.3", "--directory", str(directory)])
+    recovery.main()
+    return answer.read_text().strip(), {path.name: path.read_bytes() for path in (directory / "missing").iterdir()}
+
+
+def test_a_retry_publishes_the_engine_wheels_of_the_first_build(tmp_path, monkeypatch):
+    """PyPI refused the first upload. A rebuilt wheel must not reach PyPI or replace the release's copy."""
+    first = {X86_WHEEL: b"first build", ARM_WHEEL: b"first arm build"}
+    released = _engine_release(monkeypatch)
+    assert _publish_engine(monkeypatch, tmp_path / "first", {**first, "notes.txt": b"x"}) == ("publish=true", first)
+    assert released == first
+
+    assert recovery.engine_status("v1.2.3", dry_run=False) == {"state": "missing", "build": [], "differs": []}
+    assert _publish_engine(monkeypatch, tmp_path / "retry", {X86_WHEEL: b"rebuilt"}) == ("publish=true", first)
+    assert released == first
+
+
+def test_only_a_target_without_a_published_engine_wheel_is_built_later(tmp_path, monkeypatch):
+    """One failed target must not cost the other its wheel, nor its own chance on a retry."""
+    x86 = {X86_WHEEL: b"x86"}
+    released = _engine_release(monkeypatch, released=x86, published=x86)
+    assert recovery.engine_status("v1.2.3", dry_run=False) == {
+        "state": "missing", "build": ["aarch64-unknown-linux-gnu"], "differs": []
+    }
+    assert _publish_engine(monkeypatch, tmp_path / "nothing-built", {}) == ("publish=false", {})
+    assert _publish_engine(monkeypatch, tmp_path / "arm", {ARM_WHEEL: b"arm"}) == ("publish=true", {ARM_WHEEL: b"arm"})
+    assert set(released) == {X86_WHEEL, ARM_WHEEL}
+
+
+def test_engine_status_of_a_published_a_dry_and_an_older_release(monkeypatch):
+    both = {X86_WHEEL: b"x86", ARM_WHEEL: b"arm"}
+    _engine_release(monkeypatch, released=both, published=both)
+    assert recovery.engine_status("v1.2.3", dry_run=False) == {"state": "present", "build": [], "differs": []}
+    monkeypatch.setattr(recovery, "pypi_files", lambda *_: pytest.fail("a dry run asked PyPI"))
+    assert recovery.engine_status("v1.2.3", dry_run=True)["build"] == list(recovery.ENGINE_ARCHITECTURES)
+    _engine_release(monkeypatch, version="")
+    assert recovery.engine_status("v1.2.3", dry_run=False) == {"state": "not part of this release", "build": [], "differs": []}
+    _engine_release(monkeypatch, version="1.2.2")
+    with pytest.raises(ValueError, match="version differs"):
+        recovery.engine_status("v1.2.3", dry_run=False)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "evermatter-1.2.3-py3-none-any.whl",
+        "evermatter_core-1.2.4-py3-none-manylinux_2_17_x86_64.whl",
+        "evermatter_core-1.2.3-py3-none-linux_x86_64.whl",
+        "evermatter_core-1.2.3-py3-none-macosx_11_0_arm64.whl",
+        "evermatter_core-1.2.3.tar.gz",
+    ],
+)
+def test_only_this_release_s_portable_linux_wheels_are_engine_wheels(name):
+    """A plain `linux_x86_64` wheel is a local build that PyPI refuses."""
+    assert recovery.engine_target(name, "1.2.3") is None
+
+
+@pytest.mark.parametrize(
+    ("released", "published", "differs"),
+    [
+        ({X86_WHEEL: b"x86", ARM_WHEEL: b"arm"}, {X86_WHEEL: b"x86", ARM_WHEEL: b"other"}, [ARM_WHEEL]),
+        # The release keeps its copy before PyPI gets it, so a file that only PyPI holds came another way.
+        ({X86_WHEEL: b"x86"}, {X86_WHEEL: b"x86", ARM_WHEEL: b"arm"}, [ARM_WHEEL]),
+        ({}, {"evermatter_core-1.2.3.tar.gz": b"source"}, ["evermatter_core-1.2.3.tar.gz"]),
+    ],
+)
+def test_engine_status_compares_the_bytes_on_pypi_with_the_release_s_copies(monkeypatch, released, published, differs):
+    """Names alone would call another file under this release's name `present`."""
+    _engine_release(monkeypatch, released=released, published=published)
+    assert recovery.engine_status("v1.2.3", dry_run=False) == {
+        "state": "differs from the GitHub release", "build": [], "differs": differs
+    }
+
+
+def test_a_different_engine_wheel_on_pypi_stops_the_publication(tmp_path, monkeypatch):
+    _engine_release(monkeypatch, released={X86_WHEEL: b"release copy"}, published={X86_WHEEL: b"other bytes"})
+    with pytest.raises(ValueError, match="immutable distribution differs"):
+        _publish_engine(monkeypatch, tmp_path / "dist", {})
+
+
 def test_partial_release_receipts_can_be_completed_from_original_artifact(tmp_path):
     release = tmp_path / "release"
     artifact = tmp_path / "artifact"
@@ -1112,3 +1236,12 @@ def test_a_fork_pull_request_run_cannot_seed_the_build_cache(monkeypatch) -> Non
     }
 
     assert recovery.build_cache_run("av-lgpl-cache-amd64", "99", responses.__getitem__) is None
+
+
+def test_the_engine_package_carries_the_released_name_and_version():
+    """release-please raises the version. A file it does not know would keep the old one, and the publication stops."""
+    source = (ROOT / recovery.ENGINE_PROJECT).read_text()
+    assert recovery.tomllib.loads(source)["project"]["name"] == recovery.ENGINE_PACKAGE
+    assert "# x-release-please-version" in next(line for line in source.splitlines() if line.startswith("version"))
+    extra = json.loads((ROOT / "release-please-config.json").read_text())["packages"]["."]["extra-files"]
+    assert recovery.ENGINE_PROJECT in [entry["path"] for entry in extra if isinstance(entry, dict)]

@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from .prominence import CAPTURE_RULES_KEY
@@ -149,6 +150,29 @@ def for_packet(packet: dict[str, Any], policy: Policy | None, key: str = PACKET_
     except Exception:  # noqa: BLE001 - optional guidance never breaks an activation
         log.debug("capture policy unavailable (non-fatal)", exc_info=True)
         packet.pop(key, None)
+
+
+def with_owed(
+    packet: dict[str, Any], vault_root: Path, continuity: str | None, *, purpose: str | None,
+) -> dict[str, Any]:
+    """`packet` with each block that its caller is owed and does not get in it, named in its token as if delivered.
+
+    For the connector's fit (`recall_fit`), which shortens what has no room and takes the token's claim back. An
+    engine leaves a block out whole and without a word when a small request has no room to reserve for it.
+    """
+    from . import prominence, working_set
+
+    packet = dict(packet)
+    room = working_set.MAX_BUDGET_CHARS
+    with prominence.request_scope(Path(vault_root)):
+        for key, policy in (
+            (PACKET_KEY, current(continuity, room=room)),
+            (SCOPES_KEY, scopes_current(vault_root, continuity, purpose=purpose, room=room)),
+        ):
+            if policy is not None and policy.reserve and key not in packet:
+                packet[key] = policy.block
+                stamp(packet, policy, key)
+    return packet
 
 
 def stamp(packet: dict[str, Any], policy: Policy | None, key: str = PACKET_KEY) -> None:

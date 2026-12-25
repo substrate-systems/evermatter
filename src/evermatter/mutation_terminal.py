@@ -63,6 +63,9 @@ _RECORD_RECEIPT_FIELDS = (
     "payload_hash",
     "outcome",
     "audit_correlation",
+    "named_item_hash",
+    # An edit by a stale id that the store applied to the row's current version names both ids.
+    "applied_to_current",
     # A Records append or update says when it took effect and where each changed field landed.
     "timeline",
     "continuity",
@@ -81,11 +84,15 @@ _RECORD_RECEIPT_FIELDS = (
     "recurrence",
     # Each supplied value that the write stored in its field's type (`records.with_coerced`).
     "coerced",
+    # Each measured value that the write stored in its field's declared unit (`measurement_units.convert_values`).
+    "conversions",
 )
 _RECORD_RECEIPT_MARKER = "exomem.records-mutation"
 _RECORD_RECEIPT_VERSION = 1
 _LIFECYCLE_RECEIPT_VERSION = 2
 _PLAN_RECEIPT_MARKER = "exomem.planning-mutation"
+#: A new collection names the most: its manifest, its rows' source and the `summary.MAX_PAGES` (16) generated pages.
+_RECEIPT_MAX_PATHS = 18
 _EPISODE_RECEIPT_FIELDS = (
     "operation",
     "episode",
@@ -351,8 +358,9 @@ def _without_graph_rebuild_handoff(result: Any) -> Any:
 #: for one release, reporting `already_stored` as `stored`, so a reader that
 #: needs to tell a fresh commit from a duplicate reads `state`.
 _ARTIFACT_STATES = frozenset({"stored", "already_stored", "failed"})
-#: How many families, and how many characters of a `fields_not_applied` value, one projected row carries.
+#: How many families, how many `fields_not_applied` entries and how many characters of a value one projected row carries.
 _FAMILIES_SHOWN = 64
+_NOT_APPLIED_FIELDS = 16
 _NOT_APPLIED_CHARS = 300
 
 
@@ -726,6 +734,88 @@ def matched_earlier_capture(result: Any) -> bool:
     return isinstance(result, Mapping) and result.get("capture_outcome") == "reused"
 
 
+def files_already_stored(result: Any) -> int | None:
+    """How many files a save that wrote nothing found stored with their own bytes; 0 for a capture that sends no file.
+
+    None where the vault does not hold all of it, such as a batch in which another file failed or a text that the
+    earlier copy lacks (`input_not_recorded`). Read this before the reply's projection, which leaves the capture's
+    outcome out of a file save.
+    """
+    from .client_artifacts import reused_copy
+
+    leaf = result["leaf_result"] if is_canonical_terminal(result) else result
+    if not matched_earlier_capture(leaf) or input_not_recorded(leaf):
+        return None
+    # A hand-over does not store the files that it did not select.
+    rows = [row for row in leaf.get("files") or () if row.get("outcome") != "unselected"]
+    # A replayed hand-over says with `fields_not_applied` that its page was compared with this call.
+    found = all(reused_copy(row) or row.get("outcome") == "replayed" and "fields_not_applied" in row for row in rows)
+    return len(rows) if found else None
+
+
+def input_not_recorded(result: Any) -> list[str]:
+    """The arguments of a save that the vault does not hold after it: its file or text was there already without them.
+
+    Read from the full result or from its public reply. A file's name is not listed: the bytes identify the file.
+    """
+    leaf = result["leaf_result"] if is_canonical_terminal(result) else result
+    if not isinstance(leaf, Mapping):
+        return []
+    files = leaf.get("files")
+    names: list[str] = []
+    for part in (leaf, *(files if isinstance(files, (list, tuple)) else ())):
+        if not isinstance(part, Mapping):
+            continue
+        text, differing = part.get("transcription"), part.get("fields_not_applied")
+        if isinstance(text, Mapping) and text.get("state") == "not_recorded":
+            names.append("transcription")
+        for entry in differing if isinstance(differing, (list, tuple)) else ():
+            if isinstance(entry, Mapping) and isinstance(entry.get("field"), str) and entry["field"] != "filename":
+                names.append(entry["field"])
+    return list(dict.fromkeys(names))
+
+
+def says_what_it_left_out(result: Mapping[str, Any]) -> bool:
+    """Whether the kept answer of a save that can find an earlier copy shows what `input_not_recorded` would name.
+
+    A shortened outcome drops those names, and an answer that gives only its receipt never had them. Each still
+    counts where it shows that the save wrote everything new. A replayed hand-over without `fields_not_applied` rests
+    on a page that was not compared with this call.
+    """
+    files = result.get("files")
+    if isinstance(files, (list, tuple)):
+        shortened = result.get("details_omitted")
+        return not any(row.get("state") == "already_stored" and shortened
+                       or row.get("outcome") == "replayed" and (shortened or "fields_not_applied" not in row)
+                       for row in files if isinstance(row, Mapping))
+    if matched_earlier_capture(result) or result.get("state") == "already_stored":
+        return "fields_not_applied" in result
+    return result.get("mutated") is True and result.get("reply_recorded") is not False
+
+
+def answers_for_its_files(result: Any) -> bool:
+    """Whether the answer of a save of files has their rows and shows what it left out of each. One that was rebuilt
+    from the commit alone has no rows."""
+    leaf = result["leaf_result"] if is_canonical_terminal(result) else result
+    return isinstance(leaf, Mapping) and bool(leaf.get("files")) and says_what_it_left_out(leaf)
+
+
+def not_recorded_step(leaf_result: Any) -> str | None:
+    """What a save left out because an earlier copy answered it, and how to keep that."""
+    if not (names := input_not_recorded(leaf_result)):
+        return None
+    leaf = leaf_result["leaf_result"] if is_canonical_terminal(leaf_result) else leaf_result
+    rows = [row for row in leaf.get("files") or () if isinstance(row, Mapping)]
+    chosen = {**leaf, "files": [row for row in rows if row.get("outcome") != "unselected"]}
+    steps = [f"Not saved: {', '.join(names)}."]
+    if input_not_recorded(chosen):
+        steps.append("The page that already holds this file or text keeps its own. "
+                     "To keep what was not saved, put it in a note that cites that page.")
+    if any(row.get("outcome") == "unselected" and "transcription" in row for row in rows):
+        steps.append("To keep the text of a file that was not selected, hand that file over with its text.")
+    return " ".join(steps)
+
+
 def is_reused_capture(leaf_result: Any) -> bool:
     """Whether a capture or file hand-over matched an earlier copy and wrote nothing."""
     return matched_earlier_capture(leaf_result) and leaf_result.get("mutated") is False
@@ -821,7 +911,7 @@ def _duplicate_outcome_projection(outcome: Mapping[str, Any]) -> dict[str, Any] 
         differing = outcome["fields_not_applied"]
         if not (
             isinstance(differing, (list, tuple))
-            and len(differing) <= 8
+            and len(differing) <= _NOT_APPLIED_FIELDS
             and all(
                 isinstance(entry, Mapping)
                 and set(entry) == {"field", "provided", "kept"}  # nosemgrep: ep-word-set -- the three field names of a `fields_not_applied` row, a closed record shape.
@@ -1048,6 +1138,8 @@ def _artifact_receipt_projection(result: Any) -> dict[str, Any]:
                 row["unverified_fields"] = unverified
         elif outcome == "unselected":
             row = {"file_id": item["file_id"], "outcome": "unselected"}
+            if (text := transcription(item.get("transcription"))) is not None:
+                row["transcription"] = text
         elif (
             outcome == "failed"
             and string(item.get("code"), limit=64)
@@ -2836,7 +2928,7 @@ def _is_adoption_leaf(leaf: Any) -> bool:
 #: installs, upgrades or switches parts whose pages the reply lists itself, so its own sentence leads.
 #: `saving_without_asking` is a domain's saving value, which `memory_settings` writes to the domain registry.
 #: `create_skill` (`skill_notes.OPERATION`) says that the page is a skill and how to add its reference files.
-_STATED_OUTCOME_OPERATIONS = frozenset({"approve_procedure", "project_binding", "manage_packs", "create_skill", "saving_without_asking"})  # nosemgrep: ep-word-set -- leaf operation names that this module and commands define.
+_STATED_OUTCOME_OPERATIONS = frozenset({"approve_procedure", "project_binding", "manage_packs", "create_skill", "saving_without_asking", "save_view"})  # nosemgrep: ep-word-set -- leaf operation names that this module and commands define.
 
 
 def _stated_outcome(leaf: Any) -> str | None:
@@ -3338,6 +3430,8 @@ def project_terminal(
         compact["next_action"] = _correction_next_action(flagged[0][0], len(flagged))
     elif (filing_step := _unfiled_record_step(records_routing)) is not None:
         compact.setdefault("next_action", filing_step)
+    if (left_out := not_recorded_step(leaf)) is not None:
+        compact["next_action"] = " ".join(filter(None, (left_out, compact.get("next_action"))))
     reply, operational = _agent_reply(
         compact,
         result,
@@ -3543,7 +3637,7 @@ def valid_record_receipt(value: Any) -> bool:
         or value.get("receipt_version") != _RECORD_RECEIPT_VERSION
         or not _normalized_uuid(value.get("collection_id"))
         or not isinstance(value.get("affected_paths"), list)
-        or len(value["affected_paths"]) > 16
+        or len(value["affected_paths"]) > _RECEIPT_MAX_PATHS
         or not all(
             isinstance(path, str) and 0 < len(path) <= 1024 for path in value["affected_paths"]
         )
@@ -3755,7 +3849,7 @@ def valid_planning_receipt(value: Any) -> bool:
         or operation not in {"create", "add", "update", "triage"}
         or not _normalized_uuid(value.get("collection_id"))
         or not isinstance(value.get("affected_paths"), list)
-        or len(value["affected_paths"]) > 16
+        or len(value["affected_paths"]) > _RECEIPT_MAX_PATHS
         or not all(
             isinstance(path, str) and 0 < len(path) <= 1024 for path in value["affected_paths"]
         )

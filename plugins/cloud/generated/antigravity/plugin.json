@@ -1,0 +1,26 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "evermatter",
+  "displayName": "Evermatter",
+  "version": "0.261.1",
+  "description": "Living memory and knowledge for your AI assistants, grounded in the sources you saved. Recalls past work and saves decisions at the level you choose.",
+  "logo": "assets/icon.png",
+  "suggestedPrompts": [
+    "Where did we leave off on this project, and what changed?",
+    "What have we decided, and what evidence supports it?",
+    "Review this work and preserve the conclusions that matter."
+  ],
+  "author": {
+    "name": "Substrate Systems OÜ",
+    "url": "https://evermatter.ai"
+  },
+  "homepage": "https://evermatter.ai",
+  "repository": "https://github.com/substrate-systems/evermatter",
+  "license": "Apache-2.0",
+  "keywords": [
+    "memory",
+    "knowledge-base",
+    "mcp",
+    "notes"
+  ]
+}

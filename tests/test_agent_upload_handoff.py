@@ -13,7 +13,7 @@ from io import BytesIO
 
 import httpx
 import pytest
-from _curl_send import curl_request
+from _send_request import send_request
 from fastmcp import FastMCP
 
 from evermatter import auth_sessions, held_uploads, server_auth, server_transfer
@@ -1545,7 +1545,7 @@ def test_a_source_reply_names_the_send_that_holds_the_file(upload_env, tmp_path,
                 "upload_files", {"lane": "source", "expected_sha256": digest})).structured_content
             attachments, send, save = reply["next"]
             assert "files" in attachments["text"] and "save_source" in attachments["text"]
-            url, request = curl_request(send["shell"], token=reply["token"], file=str(original))
+            url, request = send_request(reply["send"], original, lane=reply["lane"])
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=receiver)) as http:
                 sent = await http.post(url, **request)
             assert sent.status_code == 201, sent.text
@@ -2595,7 +2595,7 @@ def _upload_files(upload_env, monkeypatch, tmp_path, arguments):
     return {**reply, "is_error": reply["is_error"] or "error" in reply}
 
 
-def test_four_files_get_four_tickets_and_one_send_line_in_one_call(upload_env, monkeypatch, tmp_path):
+def test_four_files_get_four_tickets_and_one_send_step_in_one_call(upload_env, monkeypatch, tmp_path):
     # Catches an agent that must call upload_files once per file and so stops after the first or second.
     files = _files(4)
 
@@ -2604,10 +2604,11 @@ def test_four_files_get_four_tickets_and_one_send_line_in_one_call(upload_env, m
     assert not reply["is_error"], reply["text"]
     assert [ticket["filename"] for ticket in reply["tickets"]] == [name for name, _ in files]
     assert len({ticket["token"] for ticket in reply["tickets"]}) == 4
+    # Each ticket holds its own two send values; the one send step is text that tells the agent to use them.
+    assert all(set(ticket["send"]) == {"url", "ticket"} and ticket["send"]["ticket"] == ticket["token"]
+               for ticket in reply["tickets"])
     [send] = [step for step in reply["next"] if step["step"] == "send"]
-    assert send["shell"].count("curl ") == 4
-    assert all(f"<token {number}>" in send["shell"] and f"<file {number}>" in send["shell"] for number in range(1, 5))
-    assert send["cli"].startswith("evermatter attach <file 1> <file 2> <file 3> <file 4> --handoff-file")
+    assert set(send) == {"step", "text"} and "4 files" in send["text"]
 
 
 def test_a_terminal_status_write_waits_for_a_busy_lock(upload_env, monkeypatch):
@@ -2659,7 +2660,7 @@ def test_a_batch_sends_an_item_above_one_request_in_parts(upload_env, monkeypatc
     small, large = reply["tickets"]
     assert "resumable" not in small
     assert large["size_bytes"] == size and large["resumable"]["max_bytes"] == upload_sessions.max_bytes_from_env()
-    assert [step["step"] for step in large["next"]] == ["attachments", "open", "send", "check", "save"]
+    assert [step["step"] for step in large["next"]] == ["attachments", "send", "save"]
 
 
 def test_a_batch_item_above_the_per_file_cap_is_refused_with_no_ticket(upload_env, monkeypatch):

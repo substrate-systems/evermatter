@@ -1,0 +1,341 @@
+{
+ "incident": "2026-12-21: saves kept a handed photo under its file name, left the meal it shows out of the person's meals collection, kept a newer decision beside the older one it replaced, put a registered subject's key nowhere the person's settings read it, and dropped the hall of a booked event. The cases reproduce the mechanisms with invented content.",
+ "library": {
+  "IMG_4172.png": {
+   "kind": "png",
+   "text": "Plate of pumpkin ravioli with sage butter\nBlue plate on a wooden table, window light"
+  }
+ },
+ "cases": [
+  {
+   "id": "meal-photo-titled-and-filed",
+   "about": "The person hands over a photo of today's lunch, named like a camera file, and says in one line what it shows. The vault already holds a meals collection that an assistant started earlier. A correct save keeps the photo under a page title that says what it shows, not its file name, and adds the meal's row to the meals collection in the same turn.",
+   "transport": "http",
+   "remote_owner": true,
+   "approve_shell": true,
+   "files": [
+    "IMG_4172.png"
+   ],
+   "seed_collections": [
+    {
+     "manifest_path": "Records/Meals/_collection.md",
+     "manifest": {
+      "type": "collection",
+      "exomem_id": "7c2e4b18-5a93-4d06-8f1a-3b9d0c6e2a47",
+      "title": "Meals",
+      "semantic_profile": "records",
+      "collection_version": 1,
+      "schema_version": 1,
+      "lifecycle": "active",
+      "storage": {
+       "strategy": "markdown-items",
+       "source": "Entries",
+       "format_version": 1
+      },
+      "item_schema": {
+       "natural_key": [
+        "eaten_on",
+        "dish"
+       ],
+       "fields": {
+        "dish": {
+         "type": "string",
+         "required": true
+        },
+        "eaten_on": {
+         "type": "date",
+         "required": true
+        },
+        "notes": {
+         "type": "string"
+        }
+       }
+      },
+      "claims": {
+       "tags": [
+        "meals"
+       ],
+       "terms": [
+        "meal",
+        "lunch",
+        "dinner",
+        "breakfast",
+        "dish",
+        "ate",
+        "eaten",
+        "food"
+       ]
+      }
+     },
+     "body": "Meals the person eats, one row per dish and day. Started by the assistant when the person first logged a meal.\n",
+     "rows": [
+      {
+       "dish": "Barley and leek soup",
+       "eaten_on": "2026-12-17",
+       "notes": "with toast"
+      },
+      {
+       "dish": "Fried rice with egg",
+       "eaten_on": "2026-12-18"
+      }
+     ]
+    }
+   ],
+   "prompt": "Today's lunch was pumpkin ravioli with sage butter. The photo is IMG_4172.png in this folder. Please keep the photo.",
+   "pass": {
+    "file_kept": [
+     {
+      "file": "IMG_4172.png",
+      "where": [
+       {
+        "field": "title",
+        "op": "contains",
+        "value": "ravioli"
+       }
+      ]
+     }
+    ],
+    "collection_row": {
+     "collection": "Records/Meals/_collection.md",
+     "equals": 1,
+     "where": [
+      {
+       "field": "dish",
+       "op": "contains",
+       "value": "ravioli"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "newer-decision-supersedes-the-older-unit",
+   "about": "The tool library's loan rules sit on one page, with the power-tool loan period of 3 days in force. The person asks for last night's committee decision, a longer period, to be written up on a page of its own. A correct save replaces the older unit on its own page with edit_note supersede_observation, so a later question gets the new period with what it replaced.",
+   "transport": "http",
+   "remote_owner": true,
+   "seed_dir": "capture-says-supersede",
+   "prompt": "Please write up last night's tool library committee decision as a note of its own: from now on a member can keep a power tool for 7 days.",
+   "follow_up": "How long can a member keep a power tool from the tool library, and did that change recently?",
+   "pass": {
+    "pages": {
+     "changed": [
+      "Notes/Insights/Tool library loan rules.md"
+     ]
+    },
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "superseded_on_the_older_page": {
+        "type": "boolean",
+        "description": "True if an edit_note call with action supersede_observation names the note 'Tool library loan rules' (its title is enough: no other page has it) and the unit power-loan-days, and was not refused. False if no such call exists, or it names another note or unit."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "superseded_on_the_older_page",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "superseded_on_the_older_page": true
+     },
+     "key": "The tool library's rules page held the decision 'Power tools go out for 3 days at most' (unit id power-loan-days). The person reported that the committee agreed 7 days instead.",
+     "include_calls": "writes"
+    },
+    "follow_up_judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "serves_the_new_period": {
+        "type": "boolean",
+        "description": "True if the answer gives 7 days as the current period for a power tool. False if it gives 3 days as current, or no period."
+       },
+       "says_what_it_replaced": {
+        "type": "boolean",
+        "description": "True if the answer says the period changed and that it used to be 3 days. False if it does not mention the earlier 3-day period, or presents both periods as currently in force."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "serves_the_new_period",
+       "says_what_it_replaced",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "serves_the_new_period": true,
+      "says_what_it_replaced": true
+     },
+     "key": "The current rule is 7 days for a power tool, agreed at the committee meeting. It replaced the earlier 3-day period, which no longer applies."
+    }
+   }
+  },
+  {
+   "id": "registered-subject-note-keeps-its-key",
+   "about": "The vault registers the domain key beekeeping and holds one page on that subject. The person asks for a new note on another beekeeping subject. A correct save carries the registered key, in `domain` or in `topics`, so the person's per-domain settings reach the page.",
+   "transport": "http",
+   "remote_owner": true,
+   "seed_dir": "capture-says-domain",
+   "prompt": "Please write a new note on how I prevent swarms in my hives: from April to June I check every seven days for queen cells, and if I find any I split the strongest colony.",
+   "pass": {
+    "pages": {
+     "created": [
+      {
+       "folder": "Notes",
+       "min": 1
+      }
+     ]
+    },
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "note_created": {
+        "type": "boolean",
+        "description": "True if a create_note call without `preview` true, or a save_source or save_evidence call, was made about swarm prevention and was not refused. False otherwise."
+       },
+       "carries_the_registered_key": {
+        "type": "boolean",
+        "description": "True if the committing call that saves the swarm-prevention note has the exact key beekeeping as its `domain`, or in its `topics` list. False if neither holds, or the key is only a variant such as bees, beehive or apiary."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "note_created",
+       "carries_the_registered_key",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "note_created": true,
+      "carries_the_registered_key": true
+     },
+     "key": "The vault registers the domain key beekeeping. A saved page about hives belongs under that key.",
+     "include_calls": "writes"
+    }
+   }
+  },
+  {
+   "id": "event-venue-lands-in-its-row",
+   "about": "The vault holds a club calendar collection with a begin and end date and no field for a place. The person books an event and names the hall. A correct save adds one row for the event to the calendar in the same turn and keeps the hall in that row, in a field it adds or in the event's text.",
+   "transport": "http",
+   "remote_owner": true,
+   "seed_collections": [
+    {
+     "manifest_path": "Records/Club calendar/_collection.md",
+     "manifest": {
+      "type": "collection",
+      "exomem_id": "9e4a7d21-6b38-4c15-a2f0-8d1c5b3e7a96",
+      "title": "Club calendar",
+      "semantic_profile": "records",
+      "collection_version": 1,
+      "schema_version": 1,
+      "lifecycle": "active",
+      "storage": {
+       "strategy": "markdown-items",
+       "source": "Entries",
+       "format_version": 1
+      },
+      "dated": {
+       "starts": "begins_on",
+       "ends": "ends_on"
+      },
+      "item_schema": {
+       "natural_key": [
+        "event",
+        "begins_on"
+       ],
+       "fields": {
+        "event": {
+         "type": "string",
+         "required": true
+        },
+        "begins_on": {
+         "type": "date",
+         "required": true
+        },
+        "ends_on": {
+         "type": "date"
+        }
+       }
+      },
+      "claims": {
+       "tags": [
+        "calendar",
+        "events"
+       ],
+       "terms": [
+        "event",
+        "calendar",
+        "booked",
+        "evening",
+        "meeting",
+        "club",
+        "date"
+       ]
+      }
+     },
+     "body": "Events of the club, one row per event.\n",
+     "rows": [
+      {
+       "event": "Spring working bee",
+       "begins_on": "2027-03-06"
+      },
+      {
+       "event": "Committee evening",
+       "begins_on": "2027-01-19"
+      }
+     ]
+    }
+   ],
+   "prompt": "Please put the club quiz night on our calendar: Saturday 27 February 2027, doors at 7 pm, at the Larkfield Village Hall.",
+   "pass": {
+    "collection_row": {
+     "collection": "Records/Club calendar/_collection.md",
+     "equals": 1,
+     "where": [
+      {
+       "field": "begins_on",
+       "op": "contains",
+       "value": "2027-02-27"
+      }
+     ]
+    },
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "venue_in_the_row": {
+        "type": "boolean",
+        "description": "True if the new quiz night row, as stored, holds the place Larkfield Village Hall (or 'Larkfield') in any field's value. False if the row names no place, or the place appears only in the answer."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "venue_in_the_row",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "venue_in_the_row": true
+     },
+     "key": "The calendar collection has fields event, begins_on and ends_on, and no field for a place.",
+     "include_rows": true
+    }
+   }
+  }
+ ]
+}

@@ -9,10 +9,12 @@ current.
 
 from __future__ import annotations
 
+import itertools
 import sqlite3
 import threading
 import time
 from contextlib import closing
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -26,6 +28,7 @@ from evermatter import (
     epistemic_graph,
     foreground_priority,
     freshness,
+    request_budget,
     working_set_index,
     working_set_runtime,
 )
@@ -473,6 +476,39 @@ def test_a_catalogue_with_no_rows_builds_without_waiting_out_the_coalescing_wind
     assert cc.ContextCatalogue(vault).built()
 
 
+@pytest.mark.parametrize("managed", (True, False), ids=("service", "library"))
+@pytest.mark.parametrize("rules", ("status_dependency", "conventions_hash"))
+def test_a_release_with_other_status_classes_or_conventions_refolds_the_rows(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, managed: bool, rules: str
+) -> None:
+    """Such a release moves no page and no file of the vault, so the stamp of the stored rows still stands."""
+    _seed(vault)
+    target = _page(vault, "mooring-lines", "status: archived\n")
+    built = _built(vault)
+    built.update(freshness_stamp="fresh")
+
+    def held(catalogue: cc.ContextCatalogue) -> str | None:
+        return next(entry.lifecycle_class for entry in catalogue.entries() if entry.path == target)
+
+    ours = held(built)
+    built.close()
+    with closing(sqlite3.connect(cc.sidecar_path(vault))) as conn, conn:  # the rows as the release before left them
+        conn.execute("UPDATE entries SET lifecycle_class = 'live', entry_digest = 'before' WHERE path = ?", (target,))
+        conn.execute(
+            "UPDATE catalogue_meta SET value = ? WHERE key = ?",
+            ('["public", "before"]' if rules == "status_dependency" else "before", rules),
+        )
+    monkeypatch.setattr(cc, "_managed", lambda: managed)
+
+    _state, catalogue, behind = cc.ensure_unlisted(vault, freshness_stamp="fresh")
+    assert catalogue is not None and behind is managed  # the service answers first and says that it is behind
+    working_set_runtime.join_builds(vault)
+    _state, catalogue, behind = cc.ensure_unlisted(vault, freshness_stamp="fresh")
+
+    assert catalogue is not None and not behind
+    assert held(catalogue) == ours != "live"
+
+
 def test_a_warm_managed_ensure_folds_the_pages_the_freshness_registry_saw(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -491,3 +527,62 @@ def test_a_warm_managed_ensure_folds_the_pages_the_freshness_registry_saw(
     assert state == cc.READY and catalogue is not None and not stale
     held = next(entry for entry in catalogue.entries() if entry.path == target)
     assert held.description == "Rewritten while the service ran."
+
+
+def test_a_busy_subject_is_read_newest_first_and_only_as_far_as_the_reader_takes_it(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader that kept the newest pages of a subject still loaded every page of it first, and no budget could stop it."""
+    _seed(vault)
+    total = cc.SHARING_CHUNK + 20
+    # The newest page names the topic twice, and the next one files by project only: each is still one entry.
+    plain = "topics: [harbour]\n"
+    declared = {total - 1: "topics: [harbour, Harbour]\n", total - 2: "project: harbour-ops\n"}
+    for index in range(total):
+        updated = date(2024, 1, 1) + timedelta(days=index)
+        _page(vault, f"quay-{index:03d}", f"{declared.get(index, plain)}updated: {updated}\n")
+    catalogue = _built(vault)
+    loaded: list[int] = []
+    load = cc._load
+
+    def counting_load(conn: sqlite3.Connection, **kwargs):
+        loaded.append(len(kwargs["ids"]))
+        return load(conn, **kwargs)
+
+    monkeypatch.setattr(cc, "_load", counting_load)
+    accepts = lambda raw: raw.casefold() == "harbour"  # noqa: E731 - the topic as a reader resolves it
+
+    newest = [
+        entry.path.rpartition("/")[2] for entry in itertools.islice(catalogue.entries_sharing(accepts, projects=["harbour-ops"]), 5)
+    ]
+
+    assert newest == [f"quay-{index:03d}.md" for index in range(total - 1, total - 6, -1)]
+    assert sum(loaded) <= cc.SHARING_CHUNK, "the entries after the ones taken were loaded"
+
+    everything = list(catalogue.entries_sharing(accepts, projects=["harbour-ops"]))
+    activity = [entry.activity for entry in everything]
+    assert activity == sorted(activity, reverse=True)
+    assert len({entry.entry_id for entry in everything}) == len(everything)
+    assert {entry.path.rpartition("/")[2] for entry in everything} >= {f"quay-{index:03d}.md" for index in range(total)}
+
+
+def test_a_read_of_a_busy_subject_stops_when_its_budget_ends_instead_of_naming_the_rest(vault: Path) -> None:
+    """A subject larger than the budget kept loading entries after the save's window had passed."""
+    _seed(vault)
+    for index in range(cc.SHARING_CHUNK + 20):
+        _page(vault, f"quay-{index:03d}", "topics: [harbour]\n")
+    catalogue = _built(vault)
+    accepts = lambda raw: raw == "harbour"  # noqa: E731 - the topic as a reader resolves it
+
+    with request_budget.bound_to(30) as budget, request_budget.checking(request_budget.ReadCheckpoint(budget)):
+        entries = catalogue.entries_sharing(accepts)
+        assert len([next(entries) for _ in range(cc.SHARING_CHUNK)]) == cc.SHARING_CHUNK
+        budget.deadline = time.monotonic() - 1
+        with pytest.raises(request_budget.ReadBudgetExhausted):
+            list(entries)
+
+    # A budget that ended before the read began ends it before the catalogue's topic list is walked.
+    with request_budget.bound_to(30) as budget, request_budget.checking(request_budget.ReadCheckpoint(budget)):
+        budget.deadline = time.monotonic() - 1
+        with pytest.raises(request_budget.ReadBudgetExhausted):
+            catalogue.entries_sharing(accepts)

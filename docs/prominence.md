@@ -166,15 +166,42 @@ Only a retrieve hook installed in MCP activation mode (`--activation-mode mcp`) 
 fetch. A hook installed without that mode resolves from the environment and the configuration file
 alone, as before.
 
+A tool-result hook (`PostToolUse`, matched to Evermatter tools) gives the hooks a second way to learn
+the level. When the assistant calls `read_instructions`, the hook reads the engagement block in the
+result and stores the saved coding level the same way, under the same rules: in a local install it never
+stores a default, a configuration or environment level, or an unavailable answer. A server that places the client in the
+conversation context still names the saved coding level, under `preference`, and the hook reads it there. A
+`memory_settings` reply has no engagement block, so the hook stores the level that the call changed, once the
+reply shows that level in force for coding. A reset stores nothing, so the old level can hold for up to a
+day. Only a hook in MCP activation mode stores a level, and only from its own connection: the plugin's own
+server, or the connection named exactly Evermatter. A second connection, for a work account for example, does
+not change the level. It also records each successful write and episode record, so the
+capture hook sees a save that happened inside a Codex code-mode script. A Cloud plugin's hooks
+hold no service credential and cannot fetch the session context, so this is how a saved
+`maximal` reaches them.
+
+Those hooks run with `--account-level`, and never take the level from this machine's configuration file. They
+store every level that the server reports, also one that nobody saved: the server's default, its configuration
+or its environment. When the server could not read the saved level, the reply stores nothing and the level
+stored before stays, unless the server's environment sets the level. With no stored level, or one older than a
+day, they serve the level-neutral text and ask for no save. In a conversation longer than a day they can stay neutral until the
+assistant calls `read_instructions` again.
+
+At `maximal`, the episode ask is due after a few turns that a person typed even when no commit, push or
+file landed, once the reply is substantial and no Stop-hook continuation is pending. An ask that
+the assistant does not answer with a record makes the next one wait twice as many typed turns, up to
+24. A recorded episode returns the wait to the preset. Below `maximal`, the ask is unchanged.
+
 `bootstrap()`, `memory_settings` and `configure_memory` serve a `hook_cadence` block to every
 client in the **coding** context -- Claude Code, Codex, and any client Evermatter does not
 recognise, since an unrecognised client is far more likely to be a hooked CLI than a web
-connector. It says which of these the hooks read, and that only hooks in MCP activation mode receive
-the saved level.
+connector. It says which of these the hooks of a local install read, and that only hooks in MCP activation
+mode receive the saved level. For the plugin of a remote account it names `read_instructions` as the source
+and `memory_settings` as the way to change the level.
 Conversational clients get nothing, because there is genuinely no cadence there to be out of
 step with.
 
-Run `evermatter prominence <level>` **on the machine running the hooks** to set that
+In a local install, run `evermatter prominence <level>` **on the machine running the hooks** to set that
 machine's configuration file. It moves the hooks only where no saved level reaches them, and
 nothing else: your saved preference still decides what the server serves, and a saved level
 outranks the file in the hooks too.
@@ -227,11 +254,25 @@ at every level, Off included: it asks for nothing until a recall has listed a sk
 My Evermatter keeps skills: my written procedures for tasks I repeat, such as writing a message in my name, so that you do them my way. When Evermatter has listed a skill in this conversation whose description fits what I ask, on this turn or an earlier one, read it and follow it before you write anything I will see. If you cannot read it, tell me before you go on.
 ```
 
+### The decision instruction — paste it after the skills instruction at Balanced and Maximal
+
+Your recorded decisions answer questions an assistant would otherwise ask you again. This instruction asks it to
+look them up before it asks you to choose, shows you a plan, moves the work on or stops, and to keep asking you
+about money, live systems, permanent steps and anything made public. Paste it after the skills instruction where
+the field has room, as claude.ai's does. ChatGPT's two fields are already full with the other instructions and the
+level block, so leave it out there: Evermatter's recall tool tells ChatGPT the same once the
+ChatGPT app refreshes its tool list. `evermatter setup` offers the
+same text for Claude Code and Codex. Leave it out at Light and Off: those levels recall only when you ask.
+
+```text
+I record my decisions in Evermatter so that you do not have to ask me again. Before you ask me to choose, present a plan, move the work to a new phase or stop, recall what Evermatter holds on that decision. When one of my decisions settles a routine choice that can be undone, and I have not said I am reconsidering it, apply it and tell me which decision you applied and its date. When what you plan goes against one, tell me before you act. Always ask me about spending money, changing production systems, steps that cannot be undone and anything made public.
+```
+
 ### The learning instruction — paste it after the skills instruction at Balanced and Maximal
 
 The level blocks state policy. This instruction is your own request to recall
 before a task and to save what the task establishes. Paste it ahead of the
-Balanced or Maximal block, after the skills instruction. With either block it is longer than one 1,500-character
+Balanced or Maximal block, after the skills instruction and any decision instruction. With either block it is longer than one 1,500-character
 field, so on ChatGPT give it a field of its own. `evermatter setup` offers the same
 text for Claude Code and Codex. Leave it out at Light and Off: those levels save
 only when you ask.

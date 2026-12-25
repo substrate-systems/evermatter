@@ -21,7 +21,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from . import lifecycle_statuses
+from . import lifecycle_statuses, source_corrections
 from .collection_store.preview import (
     QUERY_RECEIPT_BOUNDARY,
     bound_writer,
@@ -113,9 +113,19 @@ def _named_current_page(
         stem = path.removesuffix(".md")
         if target in (normalize(stem), normalize(stem.rsplit("/", 1)[-1])):
             matches.append(path)
+    # A page that a correction replaced is not one of two candidates; when it is the only one, its
+    # replacement holds the state, though nothing links to that page yet.
+    replaced = source_corrections.silence(vault_root)
+    speaking = sorted(replaced.without(matches))
+    if len(matches) == 1 and not speaking:
+        try:
+            successor = source_corrections.speaking_path(vault_root, matches[0])
+        except source_corrections.SourceCorrectionUnavailable:
+            return ""
+        speaking = [successor] if visible is None or visible(successor) else []
     # A bare name shared by two pages names neither unambiguously. The author
     # can use the full path to declare which page holds current state.
-    return matches[0] if len(matches) == 1 else ""
+    return speaking[0] if len(speaking) == 1 else ""
 
 
 def _from_canonical_page(
@@ -607,7 +617,9 @@ def _from_neighbourhood(
     status_basis: lifecycle_statuses.Basis,
 ) -> dict[str, Any] | None:
     best: tuple[str, str, str] | None = None
-    for rel in sorted(getattr(anchor, "neighbourhood", ()) or ()):
+    # A page that a correction replaced can still link to the anchor, and its title is no state.
+    speaking = source_corrections.silence(vault_root).without(getattr(anchor, "neighbourhood", ()) or ())
+    for rel in sorted(speaking):
         if not rel.endswith(".md") or (visible is not None and not visible(rel)):
             continue
         profile = _profile_data(vault_root, rel)

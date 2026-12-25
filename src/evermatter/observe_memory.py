@@ -434,6 +434,7 @@ def observe_memory(
                 current.document,
                 existing_anchors,
                 historical_names=historical_names,
+                by_view=egress.stored_values_by_view(vault_root),
             )
             if span is not None
             else _resolved_claim(
@@ -715,12 +716,13 @@ def observe_memory(
             kind is not None
             and semantic_language_registry.normalize_label(kind) not in compact_kinds
         )
-        if normalized_relations and not explicit_rich_kind and not store_edges:
+        if normalized_relations and not explicit_rich_kind:
             sent_metadata = _governed_names(
                 verdict=normalized_verdict, check_by=normalized_check_by,
                 as_of=normalized_as_of, until=normalized_until,
             )
-            if (sent_metadata and selected_kind in compact_kinds
+            # A store refuses a compact unit's metadata below, with or without relations.
+            if (sent_metadata and not store_edges and selected_kind in compact_kinds
                     and (base_unit is None or base_unit.form != "rich")):
                 # The call's own metadata condemns a compact unit whatever its relations do, so it
                 # is refused before the lift, as the busy reply refuses it from the arguments alone.
@@ -747,7 +749,7 @@ def observe_memory(
                     vault_root=vault_root,
                     resolver=lift_resolver,
                 )
-            if lifted_frontmatter is None:
+            if lifted_frontmatter is None and not store_edges:
                 raise ObserveMemoryError(
                     "COMPACT_RELATIONS_REQUIRE_RICH_KIND",
                     "typed unit relations require an explicit governed non-observation kind",
@@ -759,8 +761,10 @@ def observe_memory(
                     ),
                 )
             # Every relation is a provenance link to captured material, so the unit commits
-            # compact and each target lands in its page field in the same atomic write.
-            normalized_relations = ()
+            # compact and each target lands in its page field in the same atomic write. A store
+            # keeps any other set of links as stored rows of the unit, below.
+            if lifted_frontmatter is not None:
+                normalized_relations = ()
         if reclassified is not None and relations is None:
             normalized_relations = tuple(
                 (edge.kind, edge.target) for edge in reclassified.relations
@@ -1162,7 +1166,7 @@ def observe_memory(
             and relation_disposition is None and relation_review_hash is None
         )
         if previewing or relationship_noop:
-            return _result(
+            unchanged = _result(
                 operation=op,
                 path=editable.rel_path,
                 before_hash=editable.raw_hash,
@@ -1182,6 +1186,11 @@ def observe_memory(
                 suffix_outcome=suffix_outcome,
                 warnings=link_warnings,
             )
+            if previewing or op != "assess":
+                return unchanged
+            # Every link this call adds is already recorded. No commit wraps a write that changed
+            # nothing, so the reply states that itself and keeps the write's own record apart.
+            return _already_linked_reply(unchanged, links=len(stored_arguments))
 
         if stored_page is not None:
             from .vault_store.write import Expect
@@ -1592,15 +1601,22 @@ def _claim_anchor_edit(
 def _span_claim_target(
     body: str, span: str, document: Any, existing_anchors: set[str | None],
     *, historical_names: unit_anchors.NameReservations | None = None,
+    by_view: Callable[[list[Any]], list[Any]] | None = None,
 ) -> _ResolvedClaim:
-    """The claim an exact span names: a unit it sits in, or the list item it converts."""
+    """The claim an exact span names: a unit it sits in, or the list item it converts.
+
+    `by_view` gives the items as a restricted caller reads them, so its span
+    confirms no hidden name.
+    """
     targets = [
         target
         for target in semantic_units.claim_targets(body, document.units)
         # A rich unit's list rows are its metadata, not claims: `unit` names a rich unit.
         if target.unit is None or target.unit.form != "rich"
     ]
-    matches = [target for target in targets if span in target.item.text]
+    texts = [target.item.text for target in targets]
+    readable = texts if by_view is None else by_view(texts)
+    matches = [target for target, text in zip(targets, readable, strict=True) if span in text]
     if len(matches) > 1:
         raise ObserveMemoryError(
             "SUPERSEDE_TARGET_AMBIGUOUS",
@@ -2844,7 +2860,7 @@ def _liftable_frontmatter_targets(
         # rich form is the honest answer, where the commit's closure refusal would say to drop it.
         source = source_closure.resolve_reference(
             vault_root, target, resolver=resolver, visible=visible
-        )
+        ) or source_closure.governed_page(vault_root, target, resolver=resolver, visible=visible)
         if source is None:
             return None
         lifted.append((sources_field, target))
@@ -3637,6 +3653,23 @@ def _dropped_relations_outcome(dropped: tuple[tuple[str, str], ...], *, compact:
         f"This update drops {count} the unit had ({named}). An update replaces a unit's "
         f"relations: {restore}."
     )
+
+
+#: The fields of an unchanged link reply that the agent's next call may take.
+#: The rest are diagnostics.
+_ALREADY_LINKED_FIELDS = ("path", "mutated", "unit_ref", "unit_id", "warnings")
+
+
+def _already_linked_reply(result: dict[str, Any], *, links: int) -> dict[str, Any]:
+    """The reply to a link call whose every link the unit already holds: one outcome line first."""
+    summary = ("The link is already recorded" if links == 1 else "The links are already recorded")
+    return {
+        "user_summary": f"{summary}; nothing changed.",
+        **{key: result[key] for key in _ALREADY_LINKED_FIELDS if key in result},
+        "diagnostics": {
+            key: value for key, value in result.items() if key not in _ALREADY_LINKED_FIELDS
+        },
+    }
 
 
 def _result(

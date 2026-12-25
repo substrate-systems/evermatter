@@ -43,8 +43,10 @@ To score messy input, and an import into a vault that already holds pages, use a
 3. Check the scorer on the raw key (about 1 minute). Every line must print `ok`:
    `python control.py --collection $SCRATCH/raw --key $SCRATCH/raw.key.json --workdir $SCRATCH/control-raw --python $SCRATCH/venv/bin/python --out $SCRATCH/control-raw.metrics.json`
 
-`--workdir` must be empty. All server state, logs and bytecode go under it. Nothing is written
-to the repository. Use `umask 022`: permission checks fail under `0002`.
+`--workdir` must be empty. All server state and logs go under it. Nothing is written
+to the repository. Compiled Python goes to `evermatter-bench-pycache` in `$XDG_CACHE_HOME`
+(default `~/.cache`), which all runs share and you can delete between runs. Use `umask 022`:
+permission checks fail under `0002`.
 
 ## Generator
 

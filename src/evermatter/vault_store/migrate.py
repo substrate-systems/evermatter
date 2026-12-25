@@ -266,7 +266,10 @@ def _derive_without_projected_blocks(
         for target in (staged, comparison):
             target.execute("BEGIN IMMEDIATE" if target is staged else "BEGIN")
             try:
-                derive.rederive_pages(target, root, paths, include_relationships=False)
+                # Lineage waits for the install, which derives it over every stored page and queues each
+                # page that holds a class. Here only the staged side has its tables, so its queue entries
+                # would be ones that the proof's side cannot derive.
+                derive.rederive_pages(target, root, paths, include_relationships=False, include_lineage=False)
                 target.execute("COMMIT")
             except BaseException:
                 target.execute("ROLLBACK")

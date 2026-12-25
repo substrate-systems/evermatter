@@ -1,10 +1,12 @@
 """The catalogue-prewarm mode: rehearse `cellctl.cataloguePrewarm` on a disposable cluster
-(warm-cell-catalogue task 3.1).
+(warm-cell-catalogue tasks 3.1 and 3.4).
 
-After provisioning, the mode adds a second tenant whose cell holds a synthetic vault, then runs three
-scenarios against that cell. Each scenario publishes a release whose cell image has a new catalogue
+After provisioning, the mode adds a second tenant, stops its cell, writes a synthetic vault to the stopped
+cell's volume and starts it, so the cell finds its vault as a restored cell does. It then runs one set of
+scenarios against that cell. What the mode measures is the upgrade of such a cell. It does not cover a client
+that writes many files straight into a running cell's vault. Each scenario publishes a release whose cell image has a new catalogue
 identity (the parser version, raised one step per release), opens the cell's upgrade window on demand
-and watches the cell's namespace until the cell runs the new image:
+and watches the cell's namespace until the cell runs the new image. The `upgrade` set:
 
 1. completed build: the idle cell's attempt waits for the running build, the cell adopts the staged
    catalogue, an edit made after the build is caught up at restart, and nothing but the edit changes
@@ -12,7 +14,16 @@ and watches the cell's namespace until the cell runs the new image:
 2. unfinished build: the forced-attempt boundary falls while the build runs, cellctl cancels the build
    before the stop, and the cell rebuilds cold;
 3. insufficient capacity: a filler pod leaves the node too little CPU for the build, the waiting build
-   does not defer the idle attempt, and cellctl cancels it before the stop.
+   defers the idle attempt only for cellctl's placement grace, and cellctl cancels it before the stop.
+
+The `memory-limit` set runs scenario 1, then two builds whose memory limit follows from what that build could
+not reclaim: one just above it, which finishes with its page cache reclaimed, and one below it, which the
+kernel kills. The killed build is not repeated in its window, the cell keeps serving, and the upgrade rebuilds
+cold with cellctl's log line and alert. The `vault-size` set first watches the cell serve on its own, then runs
+scenario 1, adds pages full of links and open brackets to the vault, and runs it again.
+
+A serving container that ends outside a planned stop fails its scenario at once with the reason. Every few
+seconds the mode samples the serving container of both cells: restarts, last end, and memory by kind.
 
 The cell's own structured log events (`staged_catalogue_adoption`, `lexical_catalogue_materialized`)
 are the adoption and rebuild evidence; they keep their fields through a cloud cell's log redaction.
@@ -22,30 +33,41 @@ timings, hashes and the synthetic fixture's invented names; it never holds note 
 
 After each scenario a gate reads whether the cell is fit for the next one; a gate that stays failed marks
 the scenarios left BLOCKED. The harness never resumes the rollout or clears a hold. The run's diagnostics
-artifact holds cellctl's log for the whole stage and, for each scenario, the cell's StatefulSet with its
-field owners, the namespace's events and the log of each pod that replaced the serving one.
+artifact holds cellctl's log and the cells' samples for the whole stage and, for each scenario, the cell's
+StatefulSet with its field owners, the namespace's events and the log of each pod that replaced the serving one.
+A failure adds each cell's current and previous container log and its lexical repair events.
 """
 
 from __future__ import annotations
 
 import asyncio
+import copy
 import datetime as dt
+import hashlib
+import importlib.util
 import json
+import math
+import re
 import secrets
 import subprocess
+import sys
 import tempfile
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
+from cellctl.alerts import CATALOGUE_BUILD_MISSED_ALERT
 from cellctl.capacity import quantity
+from cellctl.catalogue_build import PLACEMENT_GRACE
 from cellctl.cell_readiness import CELL_HEALTH_PORT, CELL_READINESS_PATH
 from cellctl.manifests import (
     CATALOGUE_BUILD_CANCELLED_ANNOTATION,
     CATALOGUE_BUILD_OUTCOME_ANNOTATION,
+    CELL_CONTAINER_NAME,
     HOLD_ANNOTATION,
     HOLD_STARTED_ANNOTATION,
     JOB_KIND_CATALOGUE_BUILD,
@@ -58,23 +80,24 @@ from cellctl.manifests import (
     namespace_name,
 )
 
+from . import images
 from . import substrate as substrate_mod
-from .large_import import SAMPLE_SCRIPT
+from .large_import import SAMPLE_SCRIPT, container_health, kernel_log
 from .operator_restore_abort import MCP_PROBE
 from .platform import CLOUD_NAMESPACE, CataloguePrewarm
 from .report import StepFailure
-from .scenarios import _running_ready
+from .scenarios import _running_ready, cell_summary
 
 if TYPE_CHECKING:
     from .scenarios import Context
 
 DEFAULT_NOTES = 12000
-# A cold rebuild of more notes would outlast the rehearsal's 10-minute upgrade ready deadline if the build
-# time scales from the default's (an unverified estimate until a run measures it).
+# The spans of a run with more notes would outlast the workflow's 140-minute step if they scale from the default's
+# (an unverified estimate until a run measures it).
 MAX_NOTES = 30000
 SECTIONS_PER_NOTE = 12  # about 4 KiB a note
-# One release per scenario. Substrate takes ascending vMAJOR.MINOR.PATCH tags and the P3 steps that use
-# v0.0.1 to v0.0.4 do not run in this mode.
+# A scenario that publishes a release takes the one at its own place in the set. Substrate takes ascending
+# vMAJOR.MINOR.PATCH tags and the P3 steps that use v0.0.1 to v0.0.4 do not run in this mode.
 RELEASES = ("v0.0.2", "v0.0.3", "v0.0.4")
 CELLCTL_DEPLOYMENT = "cellctl"
 STATEFULSET = "cell"  # CellManifestSpec.statefulset_name
@@ -88,11 +111,12 @@ CELLCTL_SETTINGS = ("CELLCTL_CATALOGUE_PREWARM", TIMEOUT_ENV, RESOURCES_ENV, "CE
 # lexstore._log_catalogue_materialized): protocol names, not a reading of anyone's words.
 ADOPTION_EVENT = "staged_catalogue_adoption"
 ROUTE_EVENT = "lexical_catalogue_materialized"
+REPAIR_EVENTS = ("lexical_repair_started", "lexical_repair_finished")
 DEFER_MARGIN = 35  # idle seconds beyond the idle minutes that cover cellctl's longest wait between passes (30 s)
 SHORT_BUILD_SECONDS = 120  # below this the build can end before the deferral has been observed
-LONG_BUILD_SECONDS = 330  # above this a cold rebuild risks the 10-minute upgrade ready deadline
-WINDOW_BUDGET_SECONDS = LONG_BUILD_SECONDS + 240  # the longest scenario 1 needs inside one window
-CAPACITY_BUDGET_SECONDS = 360
+LONG_BUILD_SECONDS = 330  # the longest build of the default vault that the scenarios' windows and spans allow for
+WINDOW_OVERHEAD_SECONDS = 240  # what scenario 1 needs inside one window beside its build
+CAPACITY_BUDGET_SECONDS = 360 + int(PLACEMENT_GRACE.total_seconds())
 FORCE_RESTART_MARGIN = 120  # cellctl's Recreate rollout after its force minutes change
 WINDOW_OPEN_MARGIN = 5
 DAY_MARGIN = dt.timedelta(minutes=5)  # cellctl re-dates the window annotations after 00:00 UTC; start after it
@@ -100,14 +124,36 @@ DAY_MARGIN = dt.timedelta(minutes=5)  # cellctl re-dates the window annotations 
 # estimate); it also ends a watch the harness could not stop.
 WATCH_SECONDS = 2700
 POLL_SECONDS = 2.0
+ROW_POLL_SECONDS = 3.0
 TOUCH_SECONDS = 15.0  # well inside the idle minute, so a touch keeps the cell busy
 BIND_TIMEOUT = 240
 READY_TIMEOUT = 1500
+STOP_TIMEOUT = 600
+# Between two samples of the serving containers. Each sample starts a process inside the cell's own memory limit, so the
+# samples stay further apart than the polls; the kernel keeps the total peak between two of them.
+SAMPLE_SECONDS = 5.0
+# The reading of a cell that serves on its own, before any build runs beside it.
+ALONE_SECONDS, ALONE_SEARCH_SECONDS, ALONE_EDIT_SECONDS = 600.0, 60.0, 150.0
 SEED_TIMEOUT = 1200
 CATCH_UP_TIMEOUT = 300
 CATCH_UP_SLACK = 150  # seconds beyond the idle minute within which an undeferred attempt must start
+# The memory-limit set's limits, as shares of the memory that the first build could not reclaim. Above it, the 30%
+# covers a peak between two samples. Below it, the kernel must kill the build, because a container has no swap.
+NEAR_LIMIT_SHARE, KILL_LIMIT_SHARE = 1.3, 0.7
+EDIT_TIMEOUT = 120  # within which an accepted save must be applied and its note be on disk
+EDIT_POLL_SECONDS = 2.0
+NEAR_LIMIT_SLOWDOWN = 3  # how much longer a build that keeps losing its page cache may take (an unverified estimate)
+REPEAT_WATCH_SECONDS = 100.0  # three of cellctl's 30-s passes, in which a failed build must not start again
+LARGE_PAGE_LINES = 40000  # links or open brackets in each large page
 FILLER_FREE_FRACTION = Decimal("0.75")  # the filler leaves this share of the build's CPU request free
 MAX_LISTED_PATHS = 20
+# A cell's governance journal, and the one kind of event that its background work adds. After a committed save the cell
+# rebuilds the owner's map in the background, and each state that this reads records a disclosure. The rebuild waits until
+# a while after the last index build, so its events can come after the manifest that measures the edit.
+JOURNAL = re.compile(r"(^|/)_Governance/events/[0-9a-f]{32}/[0-9]{4}-[0-9]{2}(\.[0-9]{19})?\.jsonl$")
+JOURNAL_EVENTS = frozenset({"disclosure/recorded"})
+NOT_YET_COUNTED = "anchor_lag"  # the product's name for a journal line past the recorded head, so nothing was lost
+MAX_SAID = 1000  # characters of a failed check's detail that the report keeps
 # cellctl's own names for an upgrade hold's StatefulSet annotations (cellctl.manifests). A start beside a
 # catalogue build writes them by merge patch, and one left after the hold ends makes cellctl hold the cell
 # again. The harness lists them apart from cellctl's own cleanup, so a key that cellctl forgets to remove still shows.
@@ -117,7 +163,16 @@ GATE_POLL_SECONDS = 5.0
 ROLLOUT_GATE = "rollout_not_paused"  # only an operator resumes a paused rollout, so waiting cannot pass this gate
 DIAGNOSTICS_DIR = "catalogue-prewarm"  # under the run's diagnostics folder, which the workflow uploads
 LOG_FOLLOW_SECONDS = 9000  # longer than the workflow's 140-minute step; it also ends a stream the harness could not stop
+SAMPLES_FILE = "serving-samples.jsonl"  # one line for each sample of a serving or a build container
+REPAIRS_LISTED = 40  # the newest repair events that a scenario's receipt keeps for each cell
+SEED_POD = "cell-restore-helper"  # the operator restore's own name for the pod that writes a stopped cell's volume
+# The control row's ordinary stop and start, which cellctl acts on.
+DESIRED_STATE_SQL = ("UPDATE exomem_cloud_cells SET desired_state = $3 WHERE cell_id = $1 AND desired_state = $2 "
+                     "RETURNING cell_id")
 DEVIATIONS = (
+    "the notes are written to the stopped cell's volume by the operator restore's helper pod, so the cell starts on a "
+    "full vault as a restored cell does; no snapshot is restored, and the catalogue it starts with is the one of its "
+    "first, nearly empty start",
     "the build's resource profile and timeout are the chart's values, read back from cellctl's Deployment; "
     "the upgrade window's idle and force minutes are the schema's 1-minute floor, so a scenario fits inside "
     "one UTC hour",
@@ -126,28 +181,32 @@ DEVIATIONS = (
     "background work after each start that a real parser release would add too",
     "each scenario pins the cell's upgrade window to the current UTC hour by writing the StatefulSet "
     "annotations cellctl keeps, and parks it twelve hours away between scenarios",
-    "scenario 2 reaches the unfinished build through the forced-attempt boundary (`forceMinutes`); the "
+    "the unfinished-build scenario reaches its state through the forced-attempt boundary (`forceMinutes`); the "
     "build timeout path is covered by cellctl's unit tests, and the timeout is recorded, not reached",
     "peaks come from the build container's own cgroup, read with `kubectl exec` about every poll: memory is "
     "the kernel's high-water mark (`memory.peak`, which includes page cache), or the highest sampled "
     "`memory.current` where the kernel keeps no peak; CPU is the highest mean rate between two samples, so "
-    "a shorter burst reads lower",
+    "a shorter burst reads lower; the non-reclaimable peak is the highest sample, so a peak between two samples "
+    "reads lower, and it includes the reading process, which runs in the same cgroup",
     "the order of the build pod's deletion and the serving pod's stop comes from one pod watch on the cell's "
     "namespace, whose events arrive in commit order; Job times have the Kubernetes API's one-second precision",
+    "the memory-limit set lowers the build's memory request and limit instead of growing the vault to the chart's "
+    "limit: it rewrites cellctl's setting and the admission policy that pins it, as a platform upgrade with other "
+    "values does, and puts them back after each scenario",
+    "the alert is read from cellctl's log, where it starts to fire; the cluster has no alert receiver, so its "
+    "delivery is not rehearsed",
     "the cell serves no tenant traffic besides the rehearsal's own in-pod MCP calls, which keep it busy "
     "or idle on purpose",
 )
 
 # The cell's settings carry EVERMATTER_ names from release 0.206.0 and EXOMEM_ names before it, so the
 # in-cell scripts read either.
-# Runs inside the cell: the synthetic vault. Every note has several sections and observation bullets, so
+# Runs in the helper pod on the stopped cell's volume: the synthetic vault. Every note has several sections and observation bullets, so
 # the catalogue parses a realistic shape. The sentinel sits in note 0 for the recall check.
 SEED = r"""
-import json, os, random, sys
+import json, random, sys
 from pathlib import Path
-from evermatter.vault import kb_root
-count, folder, sentinel, sections = int(sys.argv[1]), sys.argv[2], sys.argv[3], int(sys.argv[4])
-root = kb_root(Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))) / 'Notes' / folder
+count, root, sentinel, sections = int(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], int(sys.argv[4])
 root.mkdir(parents=True, exist_ok=True)
 words = ('amber basalt cedar delta ember fjord glacier harbor island juniper kestrel lantern meadow nebula '
          'orchard pebble quartz ridge summit tundra umber valley willow xenon yarrow zephyr almond birch '
@@ -168,7 +227,30 @@ for index in range(count):
 print(json.dumps({'notes': count, 'bytes': size}))
 """
 
-# Runs inside the cell: its catalogue identity, whether the live catalogue holds it, and the catalogue files.
+# Runs inside the cell: one page for each shape of text that costs a page scanner the square of the page's length when
+# it rereads the rest of the page, or of the line, from every link or opener. Prints each page's path and size.
+LARGE_PAGES = r"""
+import json, os, sys
+from pathlib import Path
+from evermatter.vault import kb_root
+folder, lines = sys.argv[1], int(sys.argv[2])
+vault = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
+shapes = {
+    'wikilinks': '- see [[Page {}]] and more\n',
+    'addresses': '- see https://example.com/page/{} and more\n',
+    'markdown-links': '- see [page {0}](page-{0}.md) and more\n',
+    'open-brackets': 'text [[ open\n',
+    'open-brackets-one-line': '[[ open ',
+}
+written = {}
+for name, line in shapes.items():
+    page = kb_root(vault) / 'Notes' / folder / f'large-{name}.md'
+    page.write_text(f'# Large page of {name}\n\n' + ''.join(line.format(index) for index in range(lines)))
+    written[str(page.relative_to(vault))] = page.stat().st_size
+print(json.dumps(written))
+"""
+
+# Runs inside the cell: the size of its vault, its catalogue identity, whether the live catalogue holds it, and the catalogue files.
 FACTS = """
 import json, os
 from pathlib import Path
@@ -176,7 +258,9 @@ from evermatter import catalogue_prewarm, lexstore
 vault = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
 store = lexstore.LexicalStore(vault)
 identity = lexstore.catalog_semantic_identity(vault)
-print(json.dumps({'identity': identity,
+sizes = [page.stat().st_size for page in vault.rglob('*.md')]
+print(json.dumps({'vault': {'notes': len(sizes), 'bytes': sum(sizes)},
+                  'identity': identity,
                   'live_matches': catalogue_prewarm._catalog_valid(store, store.path, 'lexical-store', identity),
                   'files': sorted(entry.name for entry in store.path.parent.glob('.lexical*')),
                   'staged': [path.name for path in catalogue_prewarm._staged_copies(store)]}))
@@ -191,6 +275,75 @@ store = lexstore.LexicalStore(Path((os.environ.get('EVERMATTER_VAULT_PATH') or o
 conn = sqlite3.connect(store.path.as_uri() + '?mode=ro', uri=True)
 print(json.dumps({path: conn.execute('SELECT 1 FROM pages WHERE path = ?', (path,)).fetchone() is not None
                   for path in sys.argv[1:]}))
+"""
+
+# Runs inside the cell, read-only: how many pages of one folder the live catalogue holds.
+HELD_PAGES = """
+import json, os, sqlite3, sys
+from pathlib import Path
+from evermatter import lexstore
+store = lexstore.LexicalStore(Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH'])))
+conn = sqlite3.connect(store.path.as_uri() + '?mode=ro', uri=True)
+print(json.dumps(conn.execute('SELECT count(DISTINCT path) FROM pages WHERE instr(path, ?) > 0', (f'/{sys.argv[1]}/',)).fetchone()[0]))
+"""
+
+# Runs inside the cell: the folder that holds its notes, for the pod that writes them while the cell is stopped.
+NOTES_ROOT = """
+import json, os
+from pathlib import Path
+from evermatter.vault import kb_root
+print(json.dumps(str(kb_root(Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))) / 'Notes')))
+"""
+
+# Runs inside the cell, read-only: the vault's notes whose file name holds the harness's own token. A note's file is named
+# by its title as written, spaces included.
+TOKEN_NOTES = """
+import json, os, sys
+from pathlib import Path
+root = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
+print(json.dumps([str(path.relative_to(root)) for path in root.rglob(f'*{sys.argv[1]}*.md')]))
+"""
+
+# Runs inside the cell, read-only: what was added to each journal since the first of its earlier [size, hash] pairs. The
+# content at every pair must be unchanged. `error` says why a journal did more than grow by whole events. A line that was
+# written after the last pair and lost at the stop does not show here; JOURNAL_CHAINS finds it.
+JOURNAL_GROWTH = """
+import hashlib, json, os, sys
+from collections import Counter
+from pathlib import Path
+root = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
+found = {}
+for name, earlier in json.loads(sys.argv[1]).items():
+    content = (root / name).read_bytes()
+    new = content[earlier[0][0]:]
+    growth = found[name] = {'events': {}, 'error': None}
+    if any(hashlib.sha256(content[:size]).hexdigest() != digest for size, digest in earlier):
+        growth['error'] = 'its earlier content changed'
+    elif not new.endswith(b'\\n'):
+        growth['error'] = 'it does not end with a whole event'
+    else:
+        try:
+            events = [json.loads(line) for line in new.splitlines()]
+            growth['events'] = Counter(event['event_type'] + '/' + event['phase'] for event in events)
+            growth['with_outcomes'] = sum(bool(event.get('outcomes')) for event in events)
+            growth['first_at'], growth['last_at'] = events[0]['timestamp'], events[-1]['timestamp']
+        except (KeyError, TypeError, ValueError) as error:
+            growth['error'] = f'an added line is not an event: {type(error).__name__}'
+print(json.dumps(found))
+"""
+
+# Runs inside the cell, read-only: every journal against its own chain of numbers and hashes, and against the head that the
+# cell records outside the vault. The head counts an event of any kind once its line is written, so a counted line that a
+# stop lost shows even when no line follows it. An event that the stop prevented before that was never recorded, and
+# nothing can show it.
+JOURNAL_CHAINS = """
+import json, os
+from pathlib import Path
+from evermatter.governance import receipts
+checked = receipts.verify_chain(Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH'])))
+print(json.dumps({'events': sum(chain['tail_seq'] for chain in checked['instances'].values()),
+                  'journals_without_a_head': checked['unanchored_instances'],
+                  'issues': sorted({issue['code'] for issue in checked['issues']})}))
 """
 
 # Runs inside the cell: size, mtime and hash of every vault file, to compare across the scenario.
@@ -245,13 +398,23 @@ print(json.dumps({'traffic': json.loads(body).get('traffic')}))
 """
 
 STAGED_PREFIX = ".lexical-staged-"  # reserved_paths' staged-copy name, a closed set the product fixes
+MIB = 1048576
+POD_OVERHEAD_BYTES = 2 * MIB  # what a build's pod may hold beside its one container: the sandbox and the kernel's own
+# How the chart's admission policy pins the build's resources (infra/helm/platform/templates/cellctl.yaml).
+BUILD_PINS = re.compile(r"(c\.resources\.(requests|limits) == )\{[^{}]*\}")
 
 
 @dataclass(frozen=True)
 class CataloguePlan:
     notes: int
     images: tuple[str, ...]
+    scenarios: str = "upgrade"  # a key of SCENARIO_SETS
     settings: CataloguePrewarm = field(default_factory=CataloguePrewarm)
+
+    def scaled(self, seconds: float) -> float:
+        """A span measured at the default vault, for this plan's: a build reads every note once."""
+
+        return seconds * max(1.0, self.notes / DEFAULT_NOTES)
 
 
 @dataclass(frozen=True)
@@ -311,6 +474,7 @@ def pod_view(pod: dict[str, Any]) -> dict[str, Any]:
     container = next(iter(status.get("containerStatuses") or []), {})
     state = container.get("state") or {}
     unschedulable = scheduled.get("status") == "False" and scheduled.get("reason") == "Unschedulable"
+    limits = [((c.get("resources") or {}).get("limits") or {}).get("memory") for c in pod.get("spec", {}).get("containers") or []]
     return {
         "name": pod["metadata"]["name"],
         "node": pod.get("spec", {}).get("nodeName"),
@@ -321,6 +485,8 @@ def pod_view(pod: dict[str, Any]) -> dict[str, Any]:
         "started_at": (state.get("running") or state.get("terminated") or {}).get("startedAt"),
         "finished_at": (state.get("terminated") or {}).get("finishedAt"),
         "exit_code": (state.get("terminated") or {}).get("exitCode"),
+        "ended_reason": (state.get("terminated") or {}).get("reason"),
+        "memory_limit_bytes": int(quantity(limits[0])) if limits and limits[0] else None,
     }
 
 
@@ -471,6 +637,9 @@ def reduce_samples(samples: list[dict[str, Any]]) -> dict[str, Any]:
     peaks = [s["memory_peak"] for s in samples if s.get("memory_peak") is not None]
     current = [s["memory_current"] for s in samples if s.get("memory_current") is not None]
     anon = [s["memory_anon"] for s in samples if s.get("memory_anon") is not None]
+    unreclaimable = [s["memory_unreclaimable"] for s in samples if s.get("memory_unreclaimable") is not None]
+    hits = [s["memory_limit_hits"] for s in samples if s.get("memory_limit_hits") is not None]
+    freed = [s["memory_freed_pages"] for s in samples if s.get("memory_freed_pages") is not None]
     span = cpu[-1]["mono"] - cpu[0]["mono"] if len(cpu) > 1 else 0
     unknown = {}
     if not rates:
@@ -484,8 +653,82 @@ def reduce_samples(samples: list[dict[str, Any]]) -> dict[str, Any]:
         "memory_peak_bytes": max(peaks) if peaks else max(current) if current else None,
         "memory_peak_source": "memory.peak" if peaks else "memory.current, highest sample" if current else None,
         "anon_peak_bytes": max(anon) if anon else None,
+        # The highest sample, so a peak between two polls reads lower.
+        "unreclaimable_peak_bytes": max(unreclaimable) if unreclaimable else None,
+        "memory_limit_hits": max(hits) if hits else None,
+        "memory_freed_pages": max(freed) if freed else None,
         "unknown": unknown,
     }
+
+
+def limit_pressure(peaks: dict[str, Any], limit: int) -> dict[str, Any]:
+    """Whether the build reached its memory limit and the kernel freed memory there (`used` names the evidence, or None).
+
+    The build's pod has the same limit as its one container and holds the sandbox's memory too, so a charge fails at the
+    pod first. The kernel then counts the hit (`max` in memory.events) on the pod, which the container cannot read. The
+    container does read its own peak and the pages that its waiting tasks freed. Neither is proof alone: a build can
+    come near its limit without a hit, and a full node also makes tasks free pages.
+    """
+
+    hits, peak, freed = (peaks.get(key) for key in ("memory_limit_hits", "memory_peak_bytes", "memory_freed_pages"))
+    used = None
+    if hits:
+        used = "memory.events max"
+    elif freed and peak is not None and peak >= limit - POD_OVERHEAD_BYTES:
+        used = f"{peaks['memory_peak_source']} at the limit, with memory.stat pgsteal_direct"
+    read = {"memory.events max": hits, "memory.peak": peak, "memory.stat pgsteal_direct": freed}
+    return {"used": used, "limit_bytes": limit, "peak_bytes": peak, "limit_hits": hits, "freed_pages": freed,
+            "unreadable": [name for name, value in read.items() if value is None]}
+
+
+def serving_pods(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The pods that run a cell's serving container; a Job's pod and the seeding pod do not."""
+
+    return [item for item in items if JOB_KIND_LABEL not in _labels(item)
+            and any(c.get("name") == CELL_CONTAINER_NAME for c in item.get("spec", {}).get("containers") or [])]
+
+
+def serving_health(pod: dict[str, Any]) -> dict[str, Any]:
+    """The serving container's restarts and last end, with how often it ended outside a planned stop (`ends`).
+
+    A pod with a deletion time is in a planned stop, so its container's end there does not count. A failed pod counts
+    even when it lists no container, as an evicted one does.
+    """
+
+    status, stopping = pod.get("status", {}), bool(pod["metadata"].get("deletionTimestamp"))
+    health = next((c for c in container_health(pod) if c["name"] == CELL_CONTAINER_NAME),
+                  {"name": CELL_CONTAINER_NAME, "ready": None, "restarts": 0, "ended": False,
+                   "last_termination_reason": None, "last_exit_code": None, "last_finished_at": None})
+    failed = status.get("phase") == "Failed"
+    return {**health, "phase": status.get("phase"), "stopping": stopping, "pod_reason": status.get("reason"),
+            "ends": health["restarts"] + ((health["ended"] or failed) and not stopping)}
+
+
+def serving_summary(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What the samples say of each serving pod: its restarts and last end, and its memory. An unread figure is None."""
+
+    pods: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        pods.setdefault(row["uid"], []).append(row)
+    found = []
+    for seen in pods.values():
+        read = [row["cgroup"] for row in seen if row.get("cgroup")]
+
+        def highest(key: str, read: list[dict[str, Any]] = read) -> int | None:
+            return max((sample[key] for sample in read if sample.get(key) is not None), default=None)
+
+        kinds = sorted({kind for sample in read for kind in sample.get("memory_kinds") or {}})
+        last = seen[-1]
+        found.append({
+            **{key: last[key] for key in ("role", "pod", "restarts", "last_termination_reason", "last_exit_code", "last_finished_at")},
+            "samples": len(seen), "samples_with_memory": len(read), "first_at": seen[0]["at"], "last_at": last["at"],
+            "memory_current_last_bytes": read[-1].get("memory_current") if read else None,
+            **{f"{key}_bytes": highest(key) for key in ("memory_current", "memory_peak", "memory_limit", "memory_unreclaimable")},
+            "memory_limit_hits": highest("memory_limit_hits"), "memory_kills": highest("memory_kills"),
+            "memory_kinds_highest_bytes": {
+                kind: max(sample["memory_kinds"][kind] for sample in read if kind in (sample.get("memory_kinds") or {}))
+                for kind in kinds}})
+    return found
 
 
 def catalogue_log(events: list[dict[str, Any]]) -> dict[str, Any]:
@@ -637,11 +880,138 @@ def build_profile(environment: dict[str, str | None]) -> dict[str, Any]:
     return {"timeout_seconds": timeout, "cpu_request": cpu}
 
 
+def near_limit_mib(unreclaimable: int) -> int:
+    return math.ceil(unreclaimable * NEAR_LIMIT_SHARE / MIB)
+
+
+def kill_limit_mib(unreclaimable: int) -> int:
+    return math.floor(unreclaimable * KILL_LIMIT_SHARE / MIB)
+
+
+def with_build_resources(policy: dict[str, Any], resources: dict[str, Any]) -> dict[str, Any] | None:
+    """The admission policy with the catalogue build's pinned requests and limits replaced, or None when it pins none."""
+
+    changed, found = copy.deepcopy(policy), 0
+    for rule in changed["spec"].get("validations") or []:
+        rule["expression"], count = BUILD_PINS.subn(
+            lambda pin: pin[1] + json.dumps(resources[pin[2]], separators=(",", ":"), sort_keys=True), rule["expression"])
+        found += count
+    return changed if found else None
+
+
+def count_lines(text: str, since: dt.datetime, *parts: str) -> int:
+    """The `kubectl logs --timestamps` lines from `since` on that hold every part."""
+
+    count = 0
+    for line in text.splitlines():
+        stamp, _, said = line.partition(" ")
+        try:
+            count += dt.datetime.fromisoformat(stamp) >= since and all(part in said for part in parts)
+        except (ValueError, TypeError):
+            continue  # kubectl's own error lines carry no time
+    return count
+
+
 def _iso(moment: dt.datetime | None) -> str | None:
     return moment.isoformat(timespec="seconds") if moment else None
 
 
 # --- the run ---
+
+
+class ServingDeath(Exception):
+    """A cell's serving container ended outside a planned stop.
+
+    Not a StepFailure: the harness takes that for one refused request where a busy cell may refuse one, and a death
+    must never be retried as if it were a refusal.
+    """
+
+
+class Cells:
+    """The serving container of every cell in this mode: its samples, and its ends outside a planned stop."""
+
+    def __init__(self, ctx: Context, diagnostics: Diagnostics | None = None) -> None:
+        self.ctx, self.diagnostics = ctx, diagnostics
+        self.during = "provision"
+        self.rows: list[dict[str, Any]] = []
+        self.known: dict[str, int] = {}  # each pod's ends that have failed a scenario already, or came before the mode
+        self.looked_at: float | None = None
+
+    def namespaces(self) -> dict[str, str]:
+        """The cells of this mode: the canary takes each release first, and the scenarios run against the other one."""
+
+        return {role: namespace_name(tenant.cell_id)
+                for role, tenant in (("canary", self.ctx.a), ("scenario-cell", self.ctx.b)) if tenant.cell_id}
+
+    def pods(self) -> dict[str, list[dict[str, Any]]]:
+        found = serving_pods(self.ctx.kube_json("get", "pods", "--all-namespaces", f"--selector=!{JOB_KIND_LABEL}")["items"])
+        return {role: [pod for pod in found if pod["metadata"].get("namespace") == namespace]
+                for role, namespace in self.namespaces().items()}
+
+    def baseline(self) -> dict[str, int]:
+        """Take the restarts from before the mode as known; the receipt names them."""
+
+        found = {}
+        for role, pods in self.pods().items():
+            for pod in pods:
+                self.known[pod["metadata"]["uid"]] = found[role] = serving_health(pod)["ends"]
+        return found
+
+    def look(self, *, force: bool = False) -> None:
+        """Sample every serving container when a sample is due, and raise when one has ended outside a planned stop."""
+
+        now = time.monotonic()
+        if not force and self.looked_at is not None and now - self.looked_at < SAMPLE_SECONDS:
+            return
+        self.looked_at = now
+        deaths = []
+        for role, pods in self.pods().items():
+            for pod in pods:
+                health, uid = serving_health(pod), pod["metadata"]["uid"]
+                self._sample(role, pod, health)
+                if health["ends"] > self.known.get(uid, 0):
+                    self.known[uid] = health["ends"]
+                    deaths.append(f"the {role}'s serving container ended outside a planned stop: reason "
+                                  f"{health['last_termination_reason'] or health['pod_reason'] or 'unknown'}, exit code "
+                                  f"{health['last_exit_code']}, at {health['last_finished_at']}, restarts {health['restarts']}")
+        if deaths:
+            raise ServingDeath("; ".join(deaths))
+
+    def _sample(self, role: str, pod: dict[str, Any], health: dict[str, Any]) -> None:
+        metadata = pod["metadata"]
+        row = {"at": _iso(dt.datetime.now(dt.UTC)), "during": self.during, "role": role, "pod": metadata["name"],
+               "uid": metadata["uid"], **health, "cgroup": None}
+        if health["phase"] == "Running" and not health["ended"]:
+            read = self.ctx.exec_in(metadata["namespace"], metadata["name"], "python3", "-c", SAMPLE_SCRIPT, check=False)
+            if read.returncode == 0 and read.stdout.strip():
+                row["cgroup"] = _without_threads(read.stdout)
+            else:
+                row["unread"] = f"the read exited {read.returncode}"
+        self.rows.append(row)
+        if self.diagnostics is not None:
+            self.diagnostics.sample(row)
+
+    def log_events(self, *names: str) -> dict[str, Any]:
+        """The named events in each serving pod's own log, or why they could not be read. It never raises."""
+
+        found: dict[str, Any] = {}
+        try:
+            for role, pods in self.pods().items():
+                if not pods:
+                    found[role] = "unread: no serving pod"
+                for pod in pods:
+                    metadata = pod["metadata"]
+                    read = self.ctx.exec_in(metadata["namespace"], metadata["name"], "python3", "-c", LOG, *names, check=False)
+                    found[role] = json.loads(read.stdout) if read.returncode == 0 else f"unread: exit code {read.returncode}"
+        except Exception as error:  # noqa: BLE001 - evidence beside the scenario's own outcome
+            found["unread"] = _where(error)
+        return found
+
+
+def _without_threads(output: str) -> dict[str, Any]:
+    """A `SAMPLE_SCRIPT` reading without its thread list, which would be most of every line."""
+
+    return {key: value for key, value in json.loads(output.strip().splitlines()[-1]).items() if key != "threads"}
 
 
 def _end(process: subprocess.Popen) -> None:
@@ -715,13 +1085,33 @@ class Diagnostics:
         except Exception as error:  # noqa: BLE001 - a diagnostics read never replaces the stage's own outcome
             self.errors.append(f"following cellctl's log: {_where(error)}")
 
+    def cellctl_lines(self, since: dt.datetime, *parts: str) -> int:
+        """How many lines cellctl has logged since then that hold every part, over all of its pods."""
+
+        return sum(count_lines((self.root / f"{name}.log").read_text(encoding="utf-8", errors="replace"), since, *parts)
+                   for name in self.streams)
+
     def stop(self) -> dict[str, Any]:
         """End every stream; the record names the files and any read that failed."""
 
         for process in self.streams.values():
             _end(process)
         return {"directory": f"{DIAGNOSTICS_DIR} in the diagnostics artifact",
-                "cellctl_logs": [f"{name}.log" for name in sorted(self.streams)], "errors": self.errors}
+                "cellctl_logs": [f"{name}.log" for name in sorted(self.streams)], "samples": SAMPLES_FILE, "errors": self.errors}
+
+    def sample(self, row: dict[str, Any]) -> None:
+        """Keep one sample at once, so that a run that is cut short keeps the samples before it."""
+
+        with (self.root / SAMPLES_FILE).open("a", encoding="utf-8") as output:
+            output.write(json.dumps(row, separators=(",", ":")) + "\n")
+
+    def _keep(self, name: str, read: Callable[[], Any]) -> str:
+        try:
+            result = read()
+            (self.root / name).write_text(result.stdout + result.stderr, encoding="utf-8")
+            return name
+        except Exception as error:  # noqa: BLE001 - a diagnostics read never replaces the scenario's own outcome
+            return f"{name}: not written, {type(error).__name__}"
 
     def capture(self, label: str, namespace: str, pods: list[str]) -> list[str]:
         """The cell's StatefulSet with its field owners, the namespace's events and each named pod's log."""
@@ -733,25 +1123,39 @@ class Diagnostics:
             **{f"{label}-pod-{pod}.log": ("logs", "--namespace", namespace, f"pod/{pod}", "--all-containers",
                                           "--prefix", "--timestamps") for pod in pods},
         }
+        return [self._keep(name, lambda command=command: self.ctx.kubectl(*command, check=False))
+                for name, command in reads.items()]
+
+    def capture_failure(self, label: str, cells: Cells) -> list[str]:
+        """What says why a serving container ended, read before anything replaces it: for each cell its pods, its current
+        and its previous container's log and its catalogue events, and the runner's kernel log."""
+
         written = []
-        for name, command in reads.items():
-            try:
-                result = self.ctx.kubectl(*command, check=False)
-                (self.root / name).write_text(result.stdout + result.stderr, encoding="utf-8")
-                written.append(name)
-            except Exception as error:  # noqa: BLE001 - a diagnostics read never replaces the scenario's own outcome
-                written.append(f"{name}: not written, {type(error).__name__}")
-        return written
+        for role, namespace in cells.namespaces().items():
+            name = f"{label}-{role}"
+            written.append(self._keep(f"{name}-pods.json", lambda namespace=namespace: self.ctx.kubectl(
+                "get", "pods", "--namespace", namespace, "--output=json", check=False)))
+            for suffix, flags in (("current", ()), ("previous", ("--previous",))):
+                written.append(self._keep(f"{name}-{suffix}.log", lambda namespace=namespace, flags=flags: self.ctx.kubectl(
+                    "logs", "--namespace", namespace, f"{STATEFULSET}-0", "--container", CELL_CONTAINER_NAME, "--timestamps",
+                    *flags, check=False)))
+        events = cells.log_events(*REPAIR_EVENTS, ADOPTION_EVENT, ROUTE_EVENT)
+        (self.root / f"{label}-catalogue-events.json").write_text(json.dumps(events, indent=2), encoding="utf-8")
+        return [*written, f"{label}-catalogue-events.json", self._keep(f"{label}-runner-dmesg.txt", kernel_log)]
 
 
 class Run:
     """One scenario's view of the cell: polls, timeline, checks and the cell's in-pod probes."""
 
     def __init__(self, ctx: Context, plan: CataloguePlan, record: dict[str, Any], name: str,
-                 profile: dict[str, Any] | None = None, diagnostics: Diagnostics | None = None) -> None:
-        self.ctx, self.plan, self.name = ctx, plan, name
+                 profile: dict[str, Any] | None = None, diagnostics: Diagnostics | None = None, index: int = 0,
+                 cells: Cells | None = None) -> None:
+        self.ctx, self.plan, self.name, self.index = ctx, plan, name, index
+        self.began = dt.datetime.now(dt.UTC)
         self.profile = profile or {}
         self.diagnostics = diagnostics
+        self.cells = cells or Cells(ctx, diagnostics)
+        self.first_row = len(self.cells.rows)
         self.cell_id = ctx.b.cell_id or ""
         self.namespace = namespace_name(self.cell_id)
         self.record = record
@@ -768,6 +1172,9 @@ class Run:
         self.outcome_seen: str | None = None
         self.cancelled_seen: str | None = None
         self.last_touch = 0.0
+        self.refused_touches = 0
+        self.memory_limit: int | None = None  # the build container's, from its pod
+        self.ended_reason: str | None = None
         self.pinned: str | None = None
         self.window_hour: dt.datetime | None = None
         self.pod_watch: PodWatch | None = None
@@ -788,6 +1195,7 @@ class Run:
         self.checks[name] = passed
         if not passed:
             self.problems.append(name)
+            self.record.setdefault("failed_checks", {})[name] = said[:MAX_SAID] or "no detail"
             if blocking:
                 raise StepFailure(f"scenario {self.name}: check {name!r} failed{': ' + said if said else ''}")
 
@@ -799,6 +1207,7 @@ class Run:
             raise StepFailure(f"the runtime is absent during {what}")
         result = self.ctx.exec_in(self.namespace, pod["metadata"]["name"], "python3", "-c", script, *args, check=False)
         if result.returncode != 0:
+            self.cells.look(force=True)  # a serving container that ended is the cause, not this read
             tail = result.stderr.strip().splitlines()[-1:] or [""]
             raise StepFailure(f"{what} exited {result.returncode}: {tail[0][:300]}")
         return json.loads(result.stdout.strip().splitlines()[-1])
@@ -809,9 +1218,15 @@ class Run:
         try:
             self.in_cell(MCP_PROBE, "rehearsal touch", "search", what="a touch")
         except StepFailure:
+            self.refused_touches += 1
             return False
         self.last_touch = time.monotonic()
         return True
+
+    def start_idle_clock(self) -> None:
+        """One ordinary request after a planned restart: cellctl reads no idle age from a process that has had none."""
+
+        self.record.setdefault("requests_after_restart", []).append("answered" if self.touch() else "refused")
 
     # polling
 
@@ -830,6 +1245,7 @@ class Run:
         if self.pinned is not None and tick.annotations["window"] != self.pinned:
             self.unpinned_ticks += 1
         self._mark(tick)
+        self.cells.look()
         if sample and build["state"] in ("running", "waiting") and any(p["container_running"] for p in build["pods"]):
             self._sample(build)
         if idle and serving["old"] == "serving":
@@ -841,6 +1257,9 @@ class Run:
 
     def _mark(self, tick: Tick) -> None:
         build, serving, row = tick.build, tick.serving, tick.row
+        for pod in build["pods"]:
+            self.memory_limit = pod["memory_limit_bytes"] or self.memory_limit
+            self.ended_reason = pod["ended_reason"] or self.ended_reason
         if build["state"] != "absent":
             self.last_view, self.vanished_at = build, None
         elif self.last_view is not None and self.vanished_at is None and not build["pods"]:
@@ -890,7 +1309,11 @@ class Run:
         result = self.ctx.kubectl("exec", "--namespace", self.namespace, pod["name"], "--container",
                                   JOB_KIND_CATALOGUE_BUILD, "--", "python3", "-c", SAMPLE_SCRIPT, check=False)
         if result.returncode == 0 and result.stdout.strip():
-            self.samples.append(json.loads(result.stdout.strip().splitlines()[-1]))
+            reading = _without_threads(result.stdout)
+            self.samples.append(reading)
+            if self.diagnostics is not None:
+                self.diagnostics.sample({"at": _iso(dt.datetime.now(dt.UTC)), "during": self.name, "role": "build",
+                                         "pod": pod["name"], "cgroup": reading})
 
     async def watch(self, done: Callable[[Tick], bool], *, timeout: float, what: str, touch: bool = False,
                     idle: bool = False) -> Tick:
@@ -910,11 +1333,25 @@ class Run:
 
     # the cell and its window
 
+    async def wait_row(self, cell_id: str, done: Callable[[dict[str, Any]], bool], *, timeout: float,
+                       description: str) -> dict[str, Any]:
+        """`Context.wait_cell`, which also ends at once when a serving container ends outside a planned stop."""
+
+        deadline = time.monotonic() + timeout
+        while True:
+            row = await self.ctx.cell(cell_id)
+            if done(row):
+                return row
+            self.cells.look()
+            if time.monotonic() >= deadline:
+                raise StepFailure(f"timed out after {timeout:.0f} s waiting for {description}; last row: {cell_summary(row)}")
+            await asyncio.sleep(ROW_POLL_SECONDS)
+
     async def settle(self) -> None:
         """Wait until the cell serves with no hold, and take its serving pod as the one to watch."""
 
-        await self.ctx.wait_cell(self.cell_id, _running_ready(), timeout=READY_TIMEOUT, interval=3,
-                                 description=f"scenario {self.name}'s cell to serve with no hold")
+        await self.wait_row(self.cell_id, _running_ready(), timeout=READY_TIMEOUT,
+                            description=f"scenario {self.name}'s cell to serve with no hold")
         pod = self.ctx.runtime_pod(self.cell_id)
         if pod is None:
             raise StepFailure("the runtime is absent after the cell reported ready")
@@ -951,21 +1388,33 @@ class Run:
         self.record["window"] = {"annotation": self.pinned, "pinned_at": _iso(dt.datetime.now(dt.UTC))}
 
     def set_force_minutes(self, minutes: int) -> None:
-        self.ctx.kubectl("set", "env", f"deployment/{CELLCTL_DEPLOYMENT}", "--namespace", CLOUD_NAMESPACE,
-                         f"CELLCTL_UPGRADE_WINDOW_FORCE_MINUTES={minutes}")
+        self._set_cellctl(FORCE_ENV, str(minutes))
+
+    def set_build_resources(self, resources: dict[str, Any]) -> None:
+        """Have cellctl build with these resources. The admission policy pins them, so it changes first."""
+
+        policies = self.ctx.kube_json("get", "validatingadmissionpolicies")["items"]
+        changed = [policy for item in policies if (policy := with_build_resources(item, resources))]
+        if len(changed) != 1:
+            raise StepFailure(f"{len(changed)} admission policies pin the build's resources, expected 1")
+        self.ctx.kubectl("replace", "--filename=-", input_text=json.dumps(changed[0]))
+        self._set_cellctl(RESOURCES_ENV, json.dumps(resources, separators=(",", ":"), sort_keys=True))
+
+    def _set_cellctl(self, name: str, value: str) -> None:
+        self.ctx.kubectl("set", "env", f"deployment/{CELLCTL_DEPLOYMENT}", "--namespace", CLOUD_NAMESPACE, f"{name}={value}")
         self.ctx.kubectl("rollout", "status", f"deployment/{CELLCTL_DEPLOYMENT}", "--namespace", CLOUD_NAMESPACE,
                          "--timeout=180s")
         if self.diagnostics is not None:
             self.diagnostics.follow_cellctl()  # the change replaced cellctl's pod
 
-    async def release(self, index: int) -> None:
+    async def release(self) -> None:
         """Publish the release for this scenario and wait for the canary to run it, so the cell is next."""
 
-        image = self.plan.images[index]
-        self.record["release"], self.record["image"] = RELEASES[index], image
-        await self.ctx.admin_release({"cellImage": image, "release": RELEASES[index]})
-        await self.ctx.wait_cell(self.ctx.a.cell_id or "", _running_ready(image), timeout=READY_TIMEOUT, interval=3,
-                                 description=f"the canary to run release {RELEASES[index]}")
+        image, name = self.plan.images[self.index], RELEASES[self.index]
+        self.record["release"], self.record["image"] = name, image
+        await self.ctx.admin_release({"cellImage": image, "release": name})
+        await self.wait_row(self.ctx.a.cell_id or "", _running_ready(image), timeout=READY_TIMEOUT,
+                            description=f"the canary to run release {name}")
 
     def facts(self, what: str) -> dict[str, Any]:
         return self.in_cell(FACTS, what=what)
@@ -976,6 +1425,11 @@ class Run:
         log = catalogue_log(self.in_cell(LOG, ADOPTION_EVENT, ROUTE_EVENT, what="the catalogue log read"))
         self.record["new_pod_catalogue_log"] = log
         return log
+
+    def cellctl_lines(self, *parts: str) -> int:
+        """How many of cellctl's log lines since the scenario began name this cell and hold every part."""
+
+        return self.diagnostics.cellctl_lines(self.began, self.cell_id, *parts) if self.diagnostics else 0
 
     def watch_pods(self) -> None:
         self.pod_watch = PodWatch(self.ctx.stack.k3s.container, self.namespace)
@@ -992,6 +1446,7 @@ class Run:
     def finish(self) -> dict[str, Any]:
         build = build_outcome(self.last_view, self.vanished_at)
         build["timeout_seconds"] = self.profile.get("timeout_seconds")
+        build["memory_limit_bytes"], build["ended_reason"] = self.memory_limit, self.ended_reason
         stop = {
             "hold_started_at": _iso(self.hold_started),
             "old_pod_stop_seen_at": (self.events.get("old_stopping") or {}).get("at"),
@@ -1008,6 +1463,7 @@ class Run:
                                         "build_and_serving_events": relevant[:40]}
         self.record.update({"build": build, "stop": stop,
                             "peaks": reduce_samples(self.samples) if ran else {"state": "no build container ran"},
+                            "serving": serving_summary(self.cells.rows[self.first_row:]),
                             "build_annotations": {"outcome": self.outcome_seen, "cancelled": self.cancelled_seen},
                             "polls": self.ticks, "timeline": {k: v["at"] for k, v in self.events.items()}})
         return self.record
@@ -1030,7 +1486,7 @@ def _node_capacity(run: Run) -> dict[str, Any]:
             "free_cpu": float(free_cpu(nodes[0], pods)) if len(nodes) == 1 else None}
 
 
-async def _begin(run: Run, index: int) -> None:
+async def _begin(run: Run) -> None:
     run.record["phase"] = "release"
     force = _cellctl_environment(run.ctx)[FORCE_ENV]
     if force != str(run.plan.settings.force_minutes):
@@ -1039,8 +1495,9 @@ async def _begin(run: Run, index: int) -> None:
     await run.settle()
     run.park_window()
     run.record["before"] = run.facts("the catalogue facts before the release")
+    run.record["vault"] = run.record["before"]["vault"]
     run.record["capacity"] = _node_capacity(run)
-    await run.release(index)
+    await run.release()
     run.record["phase"] = "window"
 
 
@@ -1058,14 +1515,17 @@ def _after_restart(run: Run) -> dict[str, Any]:
 
 async def _wait_ready_on_target(run: Run) -> Tick:
     image = run.record["image"]
-    return await run.watch(
+    ready = await run.watch(
         lambda t: t.row["observed_image"] == image and t.row["ready"] is True and t.row["hold_kind"] is None
         and t.serving["new_ready_at"] is not None,
         timeout=READY_TIMEOUT, what="the cell to run the target image and be ready")
+    run.start_idle_clock()
+    return ready
 
 
 def _common_checks(run: Run, tick: Tick, *, peaks: bool = True) -> None:
-    run.check("cell_runs_the_target_image", tick.row["observed_image"] == run.record["image"])
+    run.check("cell_runs_the_target_image", tick.row["observed_image"] == run.record["image"],
+              said=f"the cell ran {tick.row['observed_image']}")
     run.check("window_stayed_pinned", run.unpinned_ticks == 0, blocking=False,
               said=f"{run.unpinned_ticks} poll(s) saw another window annotation than the one pinned")
     if peaks:
@@ -1077,11 +1537,25 @@ def _manifest(run: Run, when: str) -> dict[str, list]:
     return run.in_cell(MANIFEST, what=f"the vault manifest {when}")
 
 
-async def _completed_build(run: Run, shared: dict[str, Any]) -> None:
-    idle_seconds = run.plan.settings.idle_minutes * 60
-    await _begin(run, 0)
+def _journal_growth(run: Run, touched: list[str], *manifests: dict[str, list]) -> dict[str, dict[str, Any]]:
+    """What was added to each touched journal since the first manifest, and whether the check accepts it: only whole events
+    of a named kind, after content that no later manifest saw differently."""
+
+    absent = [0, None, hashlib.sha256(b"").hexdigest()]
+    asked = {path: [[size, digest] for size, _, digest in (manifest.get(path, absent) for manifest in manifests)]
+             for path in touched if JOURNAL.search(path)}
+    if not asked:
+        return {}
+    found = run.in_cell(JOURNAL_GROWTH, json.dumps(asked), what="the journals' growth")
+    return {path: {**growth, "accepted": growth["error"] is None and set(growth["events"]) <= JOURNAL_EVENTS}
+            for path, growth in found.items()}
+
+
+async def _completed_build(run: Run, shared: dict[str, Any], *, slowdown: int = 1) -> None:
+    idle_seconds, long_build = run.plan.settings.idle_minutes * 60, run.plan.scaled(LONG_BUILD_SECONDS) * slowdown
+    await _begin(run)
     baseline = _manifest(run, "before the window opens")
-    await run.open_window(need_seconds=WINDOW_BUDGET_SECONDS)
+    await run.open_window(need_seconds=long_build + WINDOW_OVERHEAD_SECONDS)
 
     # The checks before the stop record their outcome and never end the scenario, so it still watches the
     # stop and the upgrade; any of them that failed fails the scenario at the end.
@@ -1112,23 +1586,33 @@ async def _completed_build(run: Run, shared: dict[str, Any]) -> None:
 
     run.record["phase"] = "build_end"
     # A pod that has succeeded reads as waiting until the Job controller marks the Job complete; wait for that.
-    await run.watch(lambda t: t.build["state"] in ("complete", "failed", "absent"), timeout=LONG_BUILD_SECONDS * 2,
+    await run.watch(lambda t: t.build["state"] in ("complete", "failed", "absent"), timeout=long_build * 2,
                     touch=True, what="the build Job to end")
     run.touch()
     view = run.last_view or {}
     run.check("build_completed", view.get("state") == "complete", blocking=False, said=f"the build ended as {view.get('state')}")
+    if view.get("state") == "complete":
+        # Kept here, so that a check of this scenario that fails later leaves the memory scenarios their measurement.
+        shared.setdefault("unreclaimable_bytes", reduce_samples(run.samples)["unreclaimable_peak_bytes"])
     seconds = _seconds(view.get("started_at"), view.get("completed_at"))
     shared["build_seconds"] = seconds
-    run.observe("build_time_in_range", seconds is not None and SHORT_BUILD_SECONDS <= seconds <= LONG_BUILD_SECONDS,
-                f"the build took {seconds} s; {SHORT_BUILD_SECONDS} to {LONG_BUILD_SECONDS} s lets scenario 2 end it "
-                "unfinished and keeps a cold rebuild inside the ready deadline")
+    run.observe("build_time_in_range", seconds is not None and SHORT_BUILD_SECONDS <= seconds <= long_build,
+                f"the build took {seconds} s; {SHORT_BUILD_SECONDS} to {long_build:.0f} s lets the next scenarios end one "
+                "unfinished and fit their windows")
 
     run.record["phase"] = "evidence_before_stop"
-    prefix, footprint = None, {"added": [], "changed": [], "removed": []}
+    # Two readings, each with its own outcome, so that one lost reading leaves the other's proof whole. An in-cell read
+    # fails once the stop has begun.
+    prefix, footprint, unread = None, {"added": [], "changed": [], "removed": []}, ""
     try:
-        prefix, footprint = _evidence_before_stop(run, view)
-    except StepFailure as error:  # an in-cell read failed, as it does once the stop has begun
-        run.check("evidence_before_stop_read", False, blocking=False, said=str(error)[:300])
+        prefix = _staged_before_stop(run, view)
+    except StepFailure as error:
+        run.check("staged_copy_read_before_stop", False, blocking=False, said=_said(error))
+    try:
+        footprint = await _edit_before_stop(run)
+    except StepFailure as error:
+        unread = _said(error)
+        run.check("edit_read_before_stop", False, blocking=False, said=unread)
 
     run.record["phase"] = "attempt"
     attempt = await run.watch(lambda t: t.attempting, timeout=idle_seconds + CATCH_UP_SLACK + 60,
@@ -1138,12 +1622,15 @@ async def _completed_build(run: Run, shared: dict[str, Any]) -> None:
     _common_checks(run, ready)
     after = _after_restart(run)
     run.check("staged_catalogue_is_the_new_identity", prefix is not None and after["identity"].startswith(prefix),
-              said="no single staged copy was read before the stop" if prefix is None else "")
-    run.check("live_catalogue_holds_the_new_identity", after["live_matches"])
+              blocking=False, said="no single staged copy was read before the stop" if prefix is None
+              else f"the staged copy was {prefix}, and the cell now serves {after['identity']}")
+    run.check("live_catalogue_holds_the_new_identity", after["live_matches"],
+              said=f"the live catalogue does not hold {after['identity']}")
 
     run.record["phase"] = "catch_up"
     notes, began, held = [footprint["note"]] if footprint.get("note") else [], time.monotonic(), False
     while notes and not held and time.monotonic() - began < CATCH_UP_TIMEOUT:
+        run.cells.look()
         run.touch()  # a request lets a lazy catch-up run, as a user's would
         held = run.in_cell(CATALOGUED, notes[0], what="the live catalogue read")[notes[0]]
         if not held:
@@ -1152,9 +1639,9 @@ async def _completed_build(run: Run, shared: dict[str, Any]) -> None:
     log = run.catalogue_log()
     run.check("staged_catalogue_adopted", "adopted" in log["adoption"], said=f"the adoption events read {log['adoption']}")
     run.check("no_full_parse_after_adoption", not log["rebuilt"], said=json.dumps(log["rebuilt"][:3]))
-    run.check("edit_caught_up_in_the_live_catalogue", held,
+    run.check("edit_caught_up_in_the_live_catalogue", held, blocking=False,
               said=f"the live catalogue held no page for the edit {CATCH_UP_TIMEOUT} s after the restart" if notes
-              else "no edit was written before the stop, so none could be caught up")
+              else "no note of the edit was read before the stop, so none could be looked for")
     parsed = [r.get("reparsed", 0) + r.get("inserted", 0) for r in log["reconciled"]]
     limit = max(10, run.plan.notes // 20)
     run.observe("catch_up_parsed_only_the_changes", all(n <= limit for n in parsed) if parsed else None,
@@ -1162,11 +1649,19 @@ async def _completed_build(run: Run, shared: dict[str, Any]) -> None:
                 else "unknown: the new pod logged no reconciled catalogue build")
     run.check("build_outcome_recorded_succeeded", run.outcome_seen == "succeeded", blocking=False,
               said=f"the outcome annotation read {run.outcome_seen}")
+    run.check("no_missed_build_alert", not run.cellctl_lines(CATALOGUE_BUILD_MISSED_ALERT), blocking=False,
+              said="cellctl reported a missed build although the cell adopted one")
 
     run.record["phase"] = "unrelated_state"
+    chains = run.record["governance_journals"] = run.in_cell(JOURNAL_CHAINS, what="the check of the governance journals")
+    run.check("governance_journals_lost_no_event",
+              not set(chains["issues"]) - {NOT_YET_COUNTED} and not chains["journals_without_a_head"],
+              blocking=False, said=json.dumps(chains))
     changes = diff_manifests(baseline, _manifest(run, "after the restart"))
-    edited = set(footprint["added"]) | set(footprint["changed"])
-    touched = set(changes["added"]) | set(changes["changed"])
+    journals = _journal_growth(run, [*changes["added"], *changes["changed"]], baseline, footprint.get("after", {}))
+    accepted = {path for path, growth in journals.items() if growth["accepted"]}
+    edited = (set(footprint["added"]) | set(footprint["changed"])) - set(journals)
+    touched = (set(changes["added"]) | set(changes["changed"])) - accepted
     unexpected = {"removed": changes["removed"], "beyond_the_edit": sorted(touched - edited),
                   "edit_lost": sorted(edited - touched)}
     folder = f"/{shared['fixture_folder']}/"
@@ -1174,15 +1669,186 @@ async def _completed_build(run: Run, shared: dict[str, Any]) -> None:
         "files_before": len(baseline), "edit": sorted(edited)[:MAX_LISTED_PATHS],
         "seeded_notes_changed_or_removed": sum(folder in f"/{path}" for path in [*changes["changed"], *changes["removed"]]),
         "unexpected": {key: value[:MAX_LISTED_PATHS] for key, value in unexpected.items()},
-        "counts": {key: len(value) for key, value in unexpected.items()}}
+        "counts": {key: len(value) for key, value in unexpected.items()}, "journals": journals}
     run.check("vault_changed_only_by_the_edit", not any(unexpected.values()),
-              said=json.dumps(run.record["vault_changes"]["counts"]))
+              said=json.dumps([run.record["vault_changes"]["unexpected"], journals])
+              + ("; the edit's own changes were not read, so they count here" if unread else ""))
     run.finish()
 
 
-def _evidence_before_stop(run: Run, view: dict[str, Any]) -> tuple[str | None, dict[str, list[str]]]:
-    """The staged copy the build left and an edit written after it. Returns the copy's identity prefix, None
-    unless exactly one copy was staged, and the edit's footprint on the vault."""
+async def _serving_alone(run: Run, _shared: dict[str, Any]) -> None:
+    """The cell for ten minutes with a few searches and edits and no build beside it, so that a serving container that
+    ends here ended on its own."""
+
+    await run.settle()
+    run.park_window()
+    run.record["vault"] = run.facts("the catalogue facts before the reading")["vault"]
+    run.record["phase"] = "serving_alone"
+    began = search_at = edit_at = time.monotonic()
+    alone = run.record["alone"] = {"seconds": 0.0, "searches": 0, "searches_refused": 0, "edits": []}
+    while (now := time.monotonic()) - began < ALONE_SECONDS:
+        run.cells.look()
+        if now >= search_at:
+            alone["searches"] += 1
+            alone["searches_refused"] += not run.touch()
+            search_at = now + ALONE_SEARCH_SECONDS
+        if now >= edit_at:
+            saved: dict[str, Any] = {}
+            alone["edits"].append(saved)
+            token = secrets.token_hex(4)
+            try:
+                saved["written"], said = await _save_edit(run, f"Edited while alone {token}", token, saved)
+                saved.update({} if saved["written"] else {"failure": said})
+            except StepFailure as error:  # one refused call is a reading; the ten minutes go on
+                saved.update({"written": False, "failure": _said(error)})
+            edit_at = now + ALONE_EDIT_SECONDS
+        alone["seconds"] = round(time.monotonic() - began, 1)
+        await asyncio.sleep(POLL_SECONDS)
+    run.cells.look(force=True)
+    run.check("every_search_answered", not alone["searches_refused"], blocking=False,
+              said=f"{alone['searches_refused']} of {alone['searches']} searches had no answer")
+    run.check("every_edit_written", all(saved["written"] for saved in alone["edits"]), blocking=False,
+              said=json.dumps([saved for saved in alone["edits"] if not saved["written"]]))
+    run.finish()
+
+
+async def _large_page_build(run: Run, shared: dict[str, Any]) -> None:
+    """The completed build again, over the same vault with the large pages in it."""
+
+    run.record["phase"] = "large_pages"
+    pages = run.in_cell(LARGE_PAGES, shared["fixture_folder"], str(LARGE_PAGE_LINES), what="the large-page seed")
+    run.record["large_pages"], began = {"lines_each": LARGE_PAGE_LINES, "bytes": pages}, time.monotonic()
+    # The serving cell takes the pages in first, so that only the edit changes the vault afterwards.
+    while not all(run.in_cell(CATALOGUED, *pages, what="the large pages' catalogue read").values()):
+        run.cells.look()
+        if time.monotonic() - began > SEED_TIMEOUT:
+            raise StepFailure(f"the serving cell's catalogue held no page for each large page within {SEED_TIMEOUT} s")
+        run.touch()
+        await asyncio.sleep(5)
+    run.record["large_pages"]["catalogued_seconds"] = round(time.monotonic() - began, 1)
+    await _completed_build(run, shared)
+
+
+@contextmanager
+def _build_memory(run: Run, shared: dict[str, Any], limit_mib: Callable[[int], int]) -> Iterator[int]:
+    """Lower the build's memory request and limit for the scenario, from what the first build could not reclaim."""
+
+    if (unreclaimable := shared.get("unreclaimable_bytes")) is None:
+        raise StepFailure(f"scenario {run.name} sizes its limit from the completed build's non-reclaimable memory, which "
+                          "was not measured")
+    mib, chart = limit_mib(unreclaimable), shared["build_resources"]
+    run.record["lowered_memory"] = {"limit_mib": mib, "completed_build_unreclaimable_bytes": unreclaimable}
+    try:
+        run.set_build_resources({kind: {**values, "memory": f"{mib}Mi"} for kind, values in chart.items()})
+        yield mib * MIB
+    finally:
+        try:
+            run.set_build_resources(chart)
+        except Exception as error:  # noqa: BLE001 - recorded, so that it never hides the scenario's own failure
+            run.record["build_resources_restore_failure"] = _where(error)
+    if failure := run.record.get("build_resources_restore_failure"):
+        raise StepFailure(f"scenario {run.name}: the build's resources were not restored: {failure}")
+
+
+async def _near_limit_build(run: Run, shared: dict[str, Any]) -> None:
+    """A build whose limit leaves little room for page cache still finishes inside its timeout."""
+
+    with _build_memory(run, shared, near_limit_mib) as limit:
+        await _completed_build(run, shared, slowdown=NEAR_LIMIT_SLOWDOWN)
+    run.check("build_ran_under_the_lowered_limit", run.memory_limit == limit, said=f"the build's limit was {run.memory_limit}")
+    pressure = run.record["limit_pressure"] = limit_pressure(run.record["peaks"], limit)
+    run.check("page_cache_reclaimed_at_the_limit", pressure["used"] is not None,
+              said=f"nothing read shows that the build reached its limit and freed memory there: {json.dumps(pressure)}")
+
+
+async def _killed_build(run: Run, shared: dict[str, Any]) -> None:
+    """A build that needs more memory than its limit costs its cell a cold rebuild and nothing else."""
+
+    idle_seconds, long_build = run.plan.settings.idle_minutes * 60, run.plan.scaled(LONG_BUILD_SECONDS)
+    with _build_memory(run, shared, kill_limit_mib) as limit:
+        await _begin(run)
+        run.watch_pods()
+        await run.open_window(need_seconds=long_build + REPEAT_WATCH_SECONDS + idle_seconds + CATCH_UP_SLACK)
+        run.record["phase"] = "killed_build"
+        await run.watch(lambda t: t.build["bound"] or t.attempting, timeout=BIND_TIMEOUT, touch=True,
+                        what="the build Job's pod to be bound to the node")
+        await run.watch(lambda t: t.build["state"] in ("complete", "failed", "absent"), timeout=long_build * 2, touch=True,
+                        what="the build to end")
+        view = run.last_view or {}
+        run.check("build_killed_at_its_memory_limit",
+                  view.get("state") == "failed" and run.ended_reason == "OOMKilled" and run.memory_limit == limit,
+                  said=f"the build ended as {view.get('state')} ({run.ended_reason}) under a limit of {run.memory_limit}")
+
+        run.record["phase"] = "window_after_the_failure"
+        quiet = time.monotonic() + REPEAT_WATCH_SECONDS
+        seen = await run.watch(lambda t: t.attempting or time.monotonic() >= quiet, timeout=REPEAT_WATCH_SECONDS + 60,
+                               touch=True, what="cellctl's passes after the failed build")
+        run.check("cell_kept_serving", not seen.attempting and not run.refused_touches, blocking=False,
+                  said=f"{run.refused_touches} request(s) refused, attempt begun {seen.attempting}")
+
+        run.record["phase"] = "attempt"
+        run.touch()
+        await run.watch(lambda t: t.attempting, timeout=idle_seconds + CATCH_UP_SLACK + 60, what="the idle attempt to start")
+        ready = await _wait_ready_on_target(run)
+    _common_checks(run, ready, peaks=False)
+    _cold_fallback(run, outcome="failed")
+    builds = {event["uid"] for event in (run.stop_watch() or {}).get("events", []) if event["build"]}
+    run.check("build_not_repeated_in_its_window", len(builds) == 1, blocking=False, said=f"the pod watch saw {len(builds)} build pods")
+    run.finish()
+
+
+def _body(reply: dict[str, Any]) -> dict[str, Any]:
+    """A tool's own answer, which some calls wrap in `result`."""
+
+    body = reply["result"]
+    return nested if isinstance(nested := body.get("result"), dict) else body
+
+
+async def _save_edit(run: Run, phrase: str, token: str, saved: dict[str, Any]) -> tuple[bool, str]:
+    """Write the edit and wait until its save has settled and its note is on disk; false with the last answer if not.
+
+    The reply alone proves no file: a cell with a busy boundary answers a save with a refusal that says when to send it
+    again, without the tool-error flag, or accepts it into its durable queue and applies it later. The wait keeps sending
+    requests, because reading the vault's files is none and an idle cell stops for its upgrade. `saved` records how it went.
+    """
+
+    began = time.monotonic()
+    settled, landed, resend = False, [], True
+    saved["busy_answers"] = 0
+    while True:
+        if resend:
+            edit = run.in_cell(MCP_PROBE, phrase, "write", what="the edit")
+            run.last_touch = time.monotonic()
+            answer, said = _body(edit), json.dumps(edit["result"])[:300]
+            error = answer.get("error") or {}
+            after = (error.get("retry") or {}).get("after_s")
+            resend = after is not None
+            receipt = (answer.get("queued_write") or {}).get("ref")
+            settled = not (error or edit["is_error"] or receipt)
+            saved["answered"] = "accepted" if receipt else "committed" if settled else "busy" if resend else "refused"
+            saved["busy_answers"] += resend
+            if saved["answered"] == "refused":
+                break
+        elif not settled:
+            reply = run.in_cell(MCP_PROBE, receipt, "receipt", what="the edit's receipt")
+            run.last_touch = time.monotonic()
+            state = (_body(reply).get("queued_write") or {}).get("state")
+            settled, said = state == "applied", json.dumps(reply["result"])[:300]
+            if state in ("failed", "kept"):  # the save's two ends that write nothing further
+                break
+        elif time.monotonic() - run.last_touch >= TOUCH_SECONDS:
+            run.touch()
+        landed = run.in_cell(TOKEN_NOTES, token, what="the edit's note on disk")
+        if settled and landed or time.monotonic() - began >= EDIT_TIMEOUT:
+            break
+        run.cells.look()
+        await asyncio.sleep(max(EDIT_POLL_SECONDS, after or 0))
+    saved.update({"settled": settled, "notes_on_disk": len(landed), "seconds": round(time.monotonic() - began, 1)})
+    return settled and bool(landed), said
+
+
+def _staged_before_stop(run: Run, view: dict[str, Any]) -> str | None:
+    """The identity prefix of the staged copy that the build left; None unless exactly one copy was staged."""
 
     output = run.ctx.kubectl("logs", "--namespace", run.namespace, f"job/{view.get('job')}", "--tail=2", check=False)
     run.record["build_output"] = output.stdout.strip().splitlines()[-1:] if output.returncode == 0 else "unavailable"
@@ -1191,22 +1857,31 @@ def _evidence_before_stop(run: Run, view: dict[str, Any]) -> tuple[str | None, d
     copies = staged["staged"]  # the product's own reading of its reserved names: the build lock is not a copy
     run.check("one_staged_copy_after_the_build", len(copies) == 1, blocking=False, said=f"staged files: {copies}")
     prefix = copies[0].removeprefix(STAGED_PREFIX).split(".")[0] if len(copies) == 1 else None
-    run.check("staged_copy_is_a_new_identity", bool(prefix) and not run.record["before"]["identity"].startswith(prefix),
-              blocking=False)
+    before = run.record["before"]["identity"]
+    run.check("staged_copy_is_a_new_identity", bool(prefix) and not before.startswith(prefix), blocking=False,
+              said=f"the staged copy was {prefix}, and the cell served {before}")
+    return prefix
+
+
+async def _edit_before_stop(run: Run) -> dict[str, Any]:
+    """An edit written after the build, and its footprint on the vault."""
+
     before_edit = _manifest(run, "before the edit")
     token = secrets.token_hex(4)
     phrase = f"Edited after the build {token}"
-    edit = run.in_cell(MCP_PROBE, phrase, "write", what="the edit after the build")
-    run.last_touch = time.monotonic()
-    run.check("edit_after_the_build_written", not edit["is_error"], blocking=False, said=json.dumps(edit["result"])[:300])
+    saved = run.record.setdefault("edit", {})
+    written, said = await _save_edit(run, phrase, token, saved)
+    run.check("edit_after_the_build_written", written, blocking=False, said=f"{json.dumps(saved)}; the last answer read {said}")
     # The edit's own footprint: what it wrote is the only change the vault may show after the restart.
-    footprint = diff_manifests(before_edit, _manifest(run, "after the edit"))
+    after_edit = _manifest(run, "after the edit")
+    footprint = diff_manifests(before_edit, after_edit)
     # A governed write also updates indexes and the log, so the edit is found by the harness's own random title token.
-    notes = [path for path in footprint["added"] if path.endswith(f"-{token}.md")]
+    notes = [path for path in footprint["added"] if token in path.rsplit("/", 1)[-1] and path.endswith(".md")]
     footprint["note"] = notes[0] if len(notes) == 1 else None
     run.check("edit_created_its_note", footprint["note"] is not None and not footprint["removed"], blocking=False,
               said=json.dumps({key: value[:MAX_LISTED_PATHS] for key, value in footprint.items() if key != "note"}))
-    return prefix, footprint
+    footprint["after"] = after_edit
+    return footprint
 
 
 def _restore_force_minutes(run: Run) -> bool:
@@ -1222,7 +1897,7 @@ def _restore_force_minutes(run: Run) -> bool:
 
 async def _unfinished_build(run: Run, shared: dict[str, Any]) -> None:
     seconds = shared.get("build_seconds")  # recorded beside the boundary, so a lost race can be read against it
-    await _begin(run, 1)
+    await _begin(run)
     # The build pod runs about 6-12 s after the window opens. cellctl's attempt follows the boundary within one
     # idle pass (30 s), and a build that ignores SIGTERM can run on through its 30 s grace period. A 35 s lead
     # puts the boundary about 25 s into the build, so even that worst case ends before the fastest observed
@@ -1260,20 +1935,27 @@ async def _unfinished_build(run: Run, shared: dict[str, Any]) -> None:
     run.finish()
 
 
-def _cold_fallback(run: Run) -> None:
-    """The checks both cancelled-build scenarios share: the build ended cancelled, its pods were deleted
-    before the stop, and the new pod rebuilt its catalogue cold without adopting a staged copy."""
+def _cold_fallback(run: Run, *, outcome: str = "cut-short") -> None:
+    """The checks the scenarios without a finished build share: how the build ended, that its pods were deleted
+    before the stop, that cellctl reported it, and that the new pod rebuilt its catalogue cold without adopting a
+    staged copy."""
 
     view = run.last_view or {}
-    run.check("build_ended_as_cancelled", view.get("state") in ("running", "waiting") and run.vanished_at is not None,
+    ended, states = ("failed", ("failed",)) if outcome == "failed" else ("cancelled", ("running", "waiting"))
+    run.check(f"build_ended_as_{ended}", view.get("state") in states and run.vanished_at is not None,
               said=f"last build state {view.get('state')}, gone {run.vanished_at is not None}")
     watched = run.stop_watch() or {"events": [], "ended_by_itself": None}
     gone_first, detail = stop_order(watched["events"], run.old_uid)
     run.check("build_gone_before_the_stop", gone_first, said=detail)
-    run.check("build_outcome_recorded_cancelled", run.outcome_seen == "cancelled", blocking=False,
+    run.check(f"build_outcome_recorded_{outcome}", run.outcome_seen == outcome, blocking=False,
               said=f"the outcome annotation read {run.outcome_seen}")
     named = view.get("job") in (json.loads(run.cancelled_seen).get("jobs", []) if run.cancelled_seen else [])
     run.check("cancelled_job_recorded", named, blocking=False, said=f"the cancellation record read {run.cancelled_seen}")
+    logged = run.cellctl_lines("no finished catalogue build", f"({outcome})")
+    run.check("missing_build_logged_once", logged == 1, blocking=False, said=f"cellctl logged it {logged} times")
+    # cellctl logs the alert when it starts to fire, which needs the upgrade's hold and a rebuild of the target.
+    run.check("missed_build_alert_fired", run.cellctl_lines(CATALOGUE_BUILD_MISSED_ALERT) > 0, blocking=False,
+              said="cellctl's log holds no such alert for the cell")
     after = _after_restart(run)
     log = run.catalogue_log()
     # The build publishes its staged copy in one move once complete, so an adoption here means the cancelled build
@@ -1283,16 +1965,19 @@ def _cold_fallback(run: Run) -> None:
               said=("the cancelled build published a complete staged copy before it ended, and the cell adopted it; "
                     "the boundary fell too late in the build to reach the cold path" if raced else
                     f"adoption events {log['adoption']}, full catalogue builds {len(log['rebuilt'])}"))
-    run.check("live_catalogue_holds_the_new_identity", after["live_matches"])
+    run.check("live_catalogue_holds_the_new_identity", after["live_matches"],
+              said=f"the live catalogue does not hold {after['identity']}")
 
 
 async def _insufficient_capacity(run: Run, shared: dict[str, Any]) -> None:
     settings, idle_seconds = run.plan.settings, run.plan.settings.idle_minutes * 60
+    # The grace counts from the build's creation, before the last touch, so this bounds the wait from above.
+    latest = idle_seconds + PLACEMENT_GRACE.total_seconds() + CATCH_UP_SLACK
     request = run.profile.get("cpu_request")
     if request is None:
         raise StepFailure(f"scenario insufficient_capacity sizes its filler from the build's CPU request, and "
                           f"cellctl's {RESOURCES_ENV} could not be read")
-    await _begin(run, 2)
+    await _begin(run)
     namespace = f"exo-filler-{run.ctx.stack.run_id}"
     try:
         if run.record["capacity"]["nodes"] != 1:
@@ -1321,10 +2006,10 @@ async def _insufficient_capacity(run: Run, shared: dict[str, Any]) -> None:
 
         run.record["phase"] = "attempt"
         run.touch()
-        attempt = await run.watch(lambda t: t.attempting, timeout=idle_seconds + CATCH_UP_SLACK + 60,
+        attempt = await run.watch(lambda t: t.attempting, timeout=latest + 60,
                                   what="the idle attempt to start")
         run.record["idle_to_attempt_seconds"] = round(attempt.mono - run.last_touch, 1)
-        run.check("waiting_build_did_not_defer_the_attempt", run.record["idle_to_attempt_seconds"] <= idle_seconds + CATCH_UP_SLACK,
+        run.check("waiting_build_deferred_only_for_the_grace", run.record["idle_to_attempt_seconds"] <= latest,
                   said=f"the attempt began {run.record['idle_to_attempt_seconds']} s after the last request")
         run.check("build_never_bound", not (run.last_view or {}).get("bound"), said="the build was scheduled during the scenario")
         ready = await _wait_ready_on_target(run)
@@ -1337,7 +2022,7 @@ async def _insufficient_capacity(run: Run, shared: dict[str, Any]) -> None:
     finally:
         run.ctx.kubectl("delete", "namespace", namespace, "--ignore-not-found", "--wait=false", check=False)
     _common_checks(run, ready, peaks=False)
-    _cold_fallback(run)
+    _cold_fallback(run, outcome="unplaced")
     run.finish()
 
 
@@ -1360,42 +2045,103 @@ def _create_filler(run: Run, namespace: str, millicores: int, image: str) -> Non
 
 
 # Each scenario's runner and its longest span from parking the window to the new pod's readiness, which must
-# not cross 00:00 UTC (unverified estimates until a run measures them).
+# not cross 00:00 UTC (unverified estimates until a run measures them). A scenario without an upgrade may cross it.
 SCENARIOS: dict[str, tuple[Callable[[Run, dict[str, Any]], Any], int]] = {
+    "serving_alone": (_serving_alone, 0),
     "completed_build": (_completed_build, 45 * 60),
     "unfinished_build": (_unfinished_build, 55 * 60),
-    "insufficient_capacity": (_insufficient_capacity, 35 * 60),
+    "insufficient_capacity": (_insufficient_capacity, 40 * 60),
+    "large_page_build": (_large_page_build, 50 * 60),
+    "near_limit_build": (_near_limit_build, 65 * 60),
+    "killed_build": (_killed_build, 45 * 60),
+}
+# What one run holds: every scenario in one run would outlast the workflow's step.
+SCENARIO_SETS: dict[str, tuple[str, ...]] = {
+    "upgrade": ("completed_build", "unfinished_build", "insufficient_capacity"),
+    "memory-limit": ("completed_build", "near_limit_build", "killed_build"),
+    "vault-size": ("serving_alone", "completed_build", "large_page_build"),
 }
 
 
-async def _provision(ctx: Context, plan: CataloguePlan, record: dict[str, Any]) -> str:
-    """Tenant B's cell with the synthetic vault, searchable, on the release under test. Returns the fixture folder."""
+def _restore_tools() -> Any:
+    """The operator restore's own renderer (infra/scripts), so that the notes are written by the pod that a restore uses."""
+
+    spec = importlib.util.spec_from_file_location(
+        "cloud_restore_manifests", images.REPO_ROOT / "infra/scripts/cloud_restore_manifests.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # its dataclasses look up the module that defines them
+    spec.loader.exec_module(module)
+    return module
+
+
+async def _want_state(run: Run, was: str, wanted: str) -> None:
+    if await run.ctx.fetchrow(DESIRED_STATE_SQL, run.cell_id, was, wanted) is None:
+        raise StepFailure(f"the scenario cell was not asked to be {was}, so it was not set to {wanted}")
+
+
+def _write_notes(run: Run, *arguments: str) -> dict[str, Any]:
+    """Run SEED on the stopped cell's volume, in the pod that the operator's restore writes it with."""
+
+    ctx, namespace = run.ctx, run.namespace
+    statefulset = ctx.kube_json("get", "statefulset", STATEFULSET, "--namespace", namespace)
+    pod = _restore_tools().helper_pod(cell_id=run.cell_id, namespace=namespace, statefulset=statefulset, name=SEED_POD)
+    ctx.kubectl("apply", "--filename=-", input_text=json.dumps(pod))
+    try:
+        ctx.kubectl("wait", "--namespace", namespace, "--for=condition=Ready", f"pod/{SEED_POD}", "--timeout=180s")
+        seeded = ctx.kubectl("exec", "--namespace", namespace, SEED_POD, "--", "python3", "-c", SEED, *arguments)
+    finally:
+        ctx.kubectl("delete", "pod", SEED_POD, "--namespace", namespace, "--ignore-not-found", "--wait=true")
+    return json.loads(seeded.stdout.strip().splitlines()[-1])
+
+
+async def _provision(ctx: Context, plan: CataloguePlan, record: dict[str, Any], cells: Cells) -> str:
+    """Tenant B's cell with the synthetic vault, searchable, on the release under test. Returns the fixture folder.
+
+    The notes are written while the cell is stopped, by the pod that an operator's restore writes a volume with, and the
+    cell then starts on them. That is how a restored cell meets its vault: whole, before the process starts, with one
+    catalogue pass at the start and no file events. Files written into a live vault instead reach the cell as a flood of
+    events beside its own catch-up pass, which is another case than the upgrade that this mode measures.
+    """
 
     token = await substrate_mod.seed_invite(ctx.substrate, ctx.b.email, paid=False)
     ctx.b.session = await ctx.browser.redeem_invite(token)
     await ctx.identify(ctx.b)
     if not ctx.b.cell_id:
         raise StepFailure("tenant B's redemption left no cell")
-    await ctx.wait_cell(ctx.b.cell_id, _running_ready(), timeout=600, description="tenant B's cell to be running and ready")
-    run = Run(ctx, plan, {"checks": {}}, "provision")
+    run = Run(ctx, plan, {"checks": {}}, "provision", cells=cells)
     record["cell_id"] = ctx.b.cell_id
-    sentinel = f"sentinel-{secrets.token_hex(4)}"
-    folder = f"Catalogue {ctx.stack.run_id}"
+    await run.wait_row(run.cell_id, _running_ready(), timeout=600, description="tenant B's cell to be running and ready")
+    sentinel, folder = f"sentinel-{secrets.token_hex(4)}", f"Catalogue {ctx.stack.run_id}"
+    notes = f"{run.in_cell(NOTES_ROOT, what='the notes folder read')}/{folder}"
+
+    await _want_state(run, "running", "stopped")
+    await run.wait_row(run.cell_id, lambda row: row.get("observed_state") == "stopped" and row.get("hold_kind") is None,
+                       timeout=STOP_TIMEOUT, description="tenant B's cell to stop")
     began = time.monotonic()
-    seeded = run.in_cell(SEED, str(plan.notes), folder, sentinel, str(SECTIONS_PER_NOTE), what="the note seed")
-    record["fixture"] = {**seeded, "folder": folder, "seed_seconds": round(time.monotonic() - began, 1)}
+    seeded = _write_notes(run, str(plan.notes), notes, sentinel, str(SECTIONS_PER_NOTE))
+    fixture = record["fixture"] = {**seeded, "folder": folder, "written_while": "stopped",
+                                   "seed_seconds": round(time.monotonic() - began, 1)}
     began = time.monotonic()
+    await _want_state(run, "stopped", "running")
+    await run.wait_row(run.cell_id, _running_ready(), timeout=plan.scaled(READY_TIMEOUT),
+                       description="tenant B's cell to serve the vault it was started on")
+    fixture["start_to_ready_seconds"] = round(time.monotonic() - began, 1)
     while True:
+        cells.look()
         try:
+            # The search is also the first request after this planned start, which gives the idle clock its start.
             reply = run.in_cell(MCP_PROBE, sentinel, "search", what="the first recall of the seeded notes")
-            if sentinel in json.dumps(reply["result"]):
+            found = sentinel in json.dumps(reply["result"])
+            fixture["pages_held"] = run.in_cell(HELD_PAGES, folder, what="the seeded pages' catalogue read")
+            if found and fixture["pages_held"] == plan.notes:
                 break
         except StepFailure:
             pass  # the first search may hold the cell for the whole catalogue sync, past the client's timeout
-        if time.monotonic() - began > SEED_TIMEOUT:
-            raise StepFailure(f"the seeded notes were not searchable within {SEED_TIMEOUT} s")
+        if time.monotonic() - began > plan.scaled(SEED_TIMEOUT):
+            raise StepFailure(f"the search did not hold every seeded note within {plan.scaled(SEED_TIMEOUT):.0f} s: "
+                              f"{fixture.get('pages_held')} of {plan.notes} pages")
         await asyncio.sleep(5)
-    record["fixture"]["searchable_seconds"] = round(time.monotonic() - began, 1)
+    fixture["searchable_seconds"] = round(time.monotonic() - began, 1)
     return folder
 
 
@@ -1418,6 +2164,30 @@ def _where(error: BaseException) -> str:
     return f"{type(error).__name__} at {frame.name}:{frame.lineno}: {str(error)[:200]}" if frame else type(error).__name__
 
 
+def _said(error: BaseException) -> str:
+    """What a failure's receipt says: the harness's own sentence, or the frame of an unexpected error."""
+
+    return str(error)[:400] if isinstance(error, (StepFailure, ServingDeath)) else _where(error)
+
+
+async def _cause(run: Run, error: Exception) -> str:
+    """The failure's own words, led by a serving container's end when that is what lay behind it.
+
+    The cluster shows an end a moment after the read that met it failed, so this looks once more.
+    """
+
+    if isinstance(error, ServingDeath):
+        return _said(error)
+    try:
+        await asyncio.sleep(POLL_SECONDS)
+        run.cells.look(force=True)
+    except ServingDeath as death:
+        return f"{death}; the scenario met it as: {_said(error)}"[:600]
+    except Exception:  # noqa: BLE001 - the look only adds to the failure it explains
+        pass
+    return _said(error)
+
+
 async def _gate(run: Run, image: str | None) -> dict[str, Any]:
     """Read the cell, its StatefulSet and the rollout until the next scenario may start or the gate settles failed.
 
@@ -1435,35 +2205,68 @@ async def _gate(run: Run, image: str | None) -> dict[str, Any]:
         await asyncio.sleep(GATE_POLL_SECONDS)
 
 
-async def run_catalogue_prewarm(ctx: Context, plan: CataloguePlan) -> dict:
-    """Provision the scenario cell, run the three scenarios, and fail the stage on any unmet check.
+async def _recover(run: Run, image: str | None) -> dict[str, Any]:
+    """Let the cell of a scenario that stopped early serve again on the published release, which the next one starts from.
 
-    After each scenario a gate reads whether the cell is fit for the next one; when it is not, the scenarios
-    left are BLOCKED at once instead of each waiting for a cell that will not settle.
+    It opens the cell's window as a scenario does, and it resumes no rollout and clears no hold. It never raises: the
+    gate after it judges the cell.
+    """
+
+    began, recovery = time.monotonic(), {"image": image}
+    try:
+        row, rollout = await run.ctx.cell(run.cell_id), await run.ctx.rollout()
+        if rollout.get("paused") or _running_ready(image)(row):
+            return {**recovery, "outcome": "not_attempted" if rollout.get("paused") else "not_needed"}
+        if image is not None and row.get("observed_image") != image and row.get("hold_kind") is None:
+            await run.open_window(need_seconds=0)
+        await run.wait_row(run.cell_id, _running_ready(image), timeout=READY_TIMEOUT,
+                           description=f"the cell to serve again, on the release that {run.name} left behind")
+        run.start_idle_clock()
+        recovery["outcome"] = "recovered"
+    except Exception as error:  # noqa: BLE001 - recorded; cancellation passes through
+        recovery.update({"outcome": "failed", "failure": _said(error)[:300]})
+    return {**recovery, "seconds": round(time.monotonic() - began)}
+
+
+async def run_catalogue_prewarm(ctx: Context, plan: CataloguePlan) -> dict:
+    """Provision the scenario cell, run the plan's scenarios, and fail the stage on any unmet check.
+
+    A scenario that stops early may leave its release untaken, so the cell takes it before the next scenario. After
+    each scenario a gate reads whether the cell is fit for the next one; when it is not, the scenarios left are
+    BLOCKED at once instead of each waiting for a cell that will not settle.
     """
 
     if len(plan.images) != len(RELEASES):
         raise StepFailure(f"the mode needs {len(RELEASES)} catalogue images, got {len(plan.images)}")
-    record: dict[str, Any] = {"state": "RUNNING", "phase": "provision", "plan": {"notes": plan.notes},
+    record: dict[str, Any] = {"state": "RUNNING", "phase": "provision",
+                              "plan": {"notes": plan.notes, "scenarios": plan.scenarios},
                               "scenarios": {}, "deviations": list(DEVIATIONS)}
     ctx.report.overlays.append(
-        "catalogue-prewarm: the cluster's cellctl Deployment gets CELLCTL_UPGRADE_WINDOW_FORCE_MINUTES changed for "
-        "scenario 2 and restored; each scenario writes the scenario cell's StatefulSet upgrade-window annotations")
+        "catalogue-prewarm: the cluster's cellctl Deployment gets CELLCTL_UPGRADE_WINDOW_FORCE_MINUTES changed for the "
+        "unfinished build, and CELLCTL_CATALOGUE_BUILD_RESOURCES with the admission policy that pins it for the near-limit "
+        "and killed builds, and restored; each scenario writes the scenario cell's StatefulSet upgrade-window annotations")
 
     def save() -> None:
         ctx.report.stages["catalogue_prewarm"]["evidence"] = record
 
     diagnostics = Diagnostics(ctx)
+    cells = Cells(ctx, diagnostics)
     failures: list[str] = []
     save()
     try:
         diagnostics.follow_cellctl()
+        record["restarts_before_the_mode"] = cells.baseline()
         record["configuration"] = _configuration(ctx, plan)
-        shared: dict[str, Any] = {"fixture_folder": await _provision(ctx, plan, record)}
+        shared: dict[str, Any] = {
+            "build_resources": json.loads(record["configuration"]["cellctl_environment"][RESOURCES_ENV] or "null"),
+            "fixture_folder": await _provision(ctx, plan, record, cells)}
+        record["provision_serving"] = serving_summary(cells.rows)
         save()
         blocked: str | None = None
         published: str | None = None  # the last release the stage published, which the cell should run
-        for name, (runner, span) in SCENARIOS.items():
+        names = SCENARIO_SETS[plan.scenarios]
+        for index, name in enumerate(names):
+            runner, span = SCENARIOS[name]
             if blocked:
                 record["scenarios"][name] = {"state": "BLOCKED", "failure": blocked, "checks": {}}
                 failures.append(f"{name}: {blocked}")
@@ -1473,31 +2276,40 @@ async def run_catalogue_prewarm(ctx: Context, plan: CataloguePlan) -> dict:
             record["scenarios"][name] = scenario
             record["phase"] = name
             save()
-            if wait := seconds_until_day_fits(dt.datetime.now(dt.UTC), span):
+            if wait := seconds_until_day_fits(dt.datetime.now(dt.UTC), plan.scaled(span)):
                 # cellctl re-dates the window annotations at 00:00 UTC, which would move the pinned window.
                 scenario["waits"] = [{"for": "00:05 UTC, so the scenario does not cross a date change", "seconds": round(wait)}]
                 save()
                 await asyncio.sleep(wait)
             diagnostics.follow_cellctl()
-            run = Run(ctx, plan, scenario, name, record["configuration"]["build_profile"], diagnostics)
+            cells.during = name
+            run = Run(ctx, plan, scenario, name, record["configuration"]["build_profile"], diagnostics, index, cells)
             try:
                 await runner(run, shared)
                 scenario["state"] = "PASS" if not run.problems else "PARTIAL"
-            except StepFailure as error:
-                scenario["state"] = "FAILED"
-                scenario["failure"] = str(error)[:400]
-                run.finish()
             except Exception as error:  # noqa: BLE001 - any failure leaves a receipt; cancellation passes through
                 scenario["state"] = "FAILED"
-                scenario["failure"] = _where(error)
+                scenario["failure"] = await _cause(run, error)
+                # Before the recovery, which can replace the pod whose previous log says why its container ended.
+                scenario["failure_diagnostics"] = diagnostics.capture_failure(f"{name}-failure", cells)
                 run.finish()
             save()
             published = run.record.get("image") or published
+            if scenario["state"] == "FAILED" and name != names[-1]:
+                scenario["recovery"] = await _recover(run, published)
+                save()
             gate = scenario["gate_after"] = await _gate(run, published)
             run.check("cell_settled_after_the_scenario", not gate["failed"], blocking=False,
                       said="; ".join(f"{key}: {value}" for key, value in gate["failed"].items()))
             if gate["failed"] and scenario["state"] == "PASS":
                 scenario["state"] = "PARTIAL"
+            try:
+                cells.look(force=True)
+            except ServingDeath as death:  # it ended after the scenario's last look, or during the recovery
+                scenario["state"], scenario["failure"] = "FAILED", "; ".join(filter(None, [scenario.get("failure"), str(death)]))
+                scenario["late_failure_diagnostics"] = diagnostics.capture_failure(f"{name}-late-failure", cells)
+            scenario["lexical_repairs"] = {role: events[-REPAIRS_LISTED:] if isinstance(events, list) else events
+                                           for role, events in cells.log_events(*REPAIR_EVENTS).items()}
             scenario["diagnostics"] = diagnostics.capture(name, run.namespace, run.new_pods)
             if scenario["state"] != "PASS":
                 failures.append(f"{name}: {scenario.get('failure') or 'checks failed: ' + ', '.join(run.problems)}")
@@ -1506,9 +2318,11 @@ async def run_catalogue_prewarm(ctx: Context, plan: CataloguePlan) -> dict:
             save()
     except Exception as error:  # noqa: BLE001 - any failure leaves a PARTIAL receipt; cancellation passes through
         record["state"] = "PARTIAL"
-        record["failure"] = str(error)[:400] if isinstance(error, StepFailure) else _where(error)
+        record["failure"] = _said(error)
+        record["provision_serving"] = record.get("provision_serving") or serving_summary(cells.rows)
         if ctx.b.cell_id:
-            record["failure_diagnostics"] = diagnostics.capture("stage", namespace_name(ctx.b.cell_id), [])
+            record["failure_diagnostics"] = [*diagnostics.capture_failure("stage", cells),
+                                             *diagnostics.capture("stage", namespace_name(ctx.b.cell_id), [])]
         raise StepFailure(f"catalogue prewarm stopped during {record['phase']}: {record['failure'][:300]}") from None
     finally:
         record["diagnostics"] = diagnostics.stop()

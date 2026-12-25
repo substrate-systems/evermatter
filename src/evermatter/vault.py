@@ -508,8 +508,84 @@ def in_excluded_scan_dir(rel_path: str) -> bool:
     return False
 
 
-# `[[Target]]` or `[[Target|Alias]]`.
+# `[[Target]]` or `[[Target|Alias]]`. Scan a page with `iter_wikilinks`, never `finditer`.
 _WIKILINK_PATTERN = re.compile(r"\[\[([^\]\|\n]+?)(?:\|[^\]\n]*)?\]\]")
+
+
+@functools.lru_cache
+def _wikilink_stop(pattern: re.Pattern[str]) -> re.Pattern[str]:
+    """What no target or alias of `pattern` may hold, so where its links can only close."""
+    return re.compile(r"\]" if pattern.match("[[a\na]]") else r"[\]\n]")
+
+
+def iter_wikilinks(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:
+    """`pattern.finditer(text)` for a `[[target]]` pattern, in linear time.
+
+    `finditer` tries every `[[` and reads on to the next `]` or line end each time, so a text of
+    unclosed openers costs the square of its length. `pattern` must let no `]` into a target or an
+    alias, and refuse one only for being empty: then every `[[` before the next stop can only close
+    there.
+    """
+    position, stop, stops = 0, -1, _wikilink_stop(pattern)
+    while (start := text.find("[[", position)) >= 0:
+        if stop < start + 2:
+            found = stops.search(text, start + 2)
+            stop = found.start() if found else len(text)
+        if not text.startswith("]]", stop):
+            position = stop  # No `[[` before it can close.
+        elif match := pattern.match(text, start):
+            yield match
+            position = match.end()
+        else:
+            # An empty target leaves a later `[[` free to open one; else none before the stop can.
+            position = start + 2 if text.startswith("|", start + 2) else stop
+
+
+@functools.lru_cache
+def _markdown_link_stops(pattern: re.Pattern[str]) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """What no label, and what no target, of `pattern` may hold."""
+    return (
+        re.compile(r"\]" if pattern.match("[a\na](a)") else r"[\]\n]"),
+        re.compile(r"\)" if pattern.match("[a](a\na)") else r"[)\n]"),
+    )
+
+
+def iter_markdown_links(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:
+    """`pattern.finditer(text)` for a `[label](target)` pattern, in linear time.
+
+    As for `iter_wikilinks`, a text of unclosed openers costs `finditer` the square of its length.
+    `pattern` must let no `]` into a label and no `)` into a target, and refuse either only for being
+    empty: then every `[` before the next stop can only close there.
+    """
+    position, target_stop = 0, -1
+    label_stops, target_stops = _markdown_link_stops(pattern)
+    while (start := text.find("[", position)) >= 0:
+        found = label_stops.search(text, start + 1)
+        if found is None:
+            return
+        position = found.start()
+        if not text.startswith("](", position):
+            continue
+        if target_stop < position + 2:
+            found = target_stops.search(text, position + 2)
+            target_stop = found.start() if found else len(text)
+        if text.startswith(")", target_stop) and (match := pattern.match(text, start)):
+            yield match
+            position = match.end()
+
+
+def replace_matches(
+    text: str, matches: Iterable[re.Match[str]], replace: Callable[[re.Match[str]], str],
+) -> str:
+    """`pattern.sub(replace, text)`, over matches that one of the scans above finds."""
+    parts: list[str] = []
+    end = 0
+    for match in matches:
+        parts += (text[end : match.start()], replace(match))
+        end = match.end()
+    return "".join((*parts, text[end:]))
+
+
 # Markdown fences delimit YAML; the optional UTF-8 BOM stays outside the YAML block.
 _FM_OPEN = "(?:\ufeff)?---\\r?\\n"
 # An empty YAML block shares the opening fence's newline with the closing fence.
@@ -6141,6 +6217,19 @@ def _create_missing_guard_parents(
             _after_batch_parent_created(vault_root, relative)
 
 
+def _schedule_index_build(vault_root: Path | None) -> None:
+    """Ask for the activation index build of a batch that the live registry already holds.
+
+    The build records the registry's key as it starts. Asked for earlier, it can record the key from before the
+    batch, and the next recall then finds the index behind and answers without the page that was just saved.
+    """
+    if vault_root is None:
+        return
+    from . import working_set_runtime
+
+    working_set_runtime.schedule_after_write(Path(vault_root))
+
+
 def post_commit_batch_fanout(
     vault_root: Path | None,
     replaced: list[Path],
@@ -6157,6 +6246,7 @@ def post_commit_batch_fanout(
     if store_mode.store_mode_for_reads(Path(vault_root)):
         # The store commit derived every row of a store-mode vault; the sidecars this fan-out
         # refreshes belong to file mode, and nothing in store mode reads them.
+        _schedule_index_build(vault_root)
         return True
     # Register the self-authored replacements so the live watcher drops
     # their echo instead of re-embedding the same files a second time.
@@ -6171,6 +6261,7 @@ def post_commit_batch_fanout(
         corpus_publication = file_watcher.register_self_write_and_close(
             vault_root, replaced, publication_intents
         )
+    _schedule_index_build(vault_root)
     try:
         from . import index_sync
 
@@ -7689,6 +7780,9 @@ def _batch_atomic_write_locked(
 
         # A recall serves the catalogue's stored rows, so a skill page this batch wrote is folded once the command commits.
         context_catalogue.fold_written_skills(vault_root, _under_vault(vault_root, replaced))
+        if fast_receipt is None and not post_commit_fanout and publication_intents_out is None:
+            # Nothing below registers this batch and no caller owes its fan-out, so the build is asked for here.
+            _schedule_index_build(vault_root)
 
     if fast_receipt is not None:
         if canonical_commit_monotonic is None:  # pragma: no cover - receipt implies a batch
@@ -7708,6 +7802,7 @@ def _batch_atomic_write_locked(
                     vault_root, replaced, publication_intents
                 )
             publication_intents.clear()
+        _schedule_index_build(vault_root)
         with call_spans.span("commit_tail.batch_complete"):
             complete_active_derived_batch(
                 fast_receipt,
@@ -8154,7 +8249,8 @@ def folder_variants(names: Iterable[str], name: str) -> list[str]:
 
 
 def respell_new_path(
-    vault_root: Path, rel: str, *, replacing: str | None = None, leaf_is_folder: bool = False
+    vault_root: Path, rel: str, *, replacing: str | None = None, leaf_is_folder: bool = False,
+    holds_outside_files: bool = False,
 ) -> str:
     """The spelling under which a path that a writer is about to create joins the vault.
 
@@ -8178,9 +8274,12 @@ def respell_new_path(
     renames it. Each component costs one `lstat`, and each folder on the way
     one listing; the destination's own folder is not listed when the leaf is an
     existing file. Fails open to `rel` when a component cannot be read.
+
+    Where the store holds a folder, a spelling that only the disk shows does not count. It counts for a folder that
+    holds files a person put there (`holds_outside_files`, the advice for an outside edit).
     """
     parts = [part for part in str(rel).replace("\\", "/").split("/") if part]
-    stored = _respell_in_store(Path(vault_root), parts, replacing, leaf_is_folder)
+    stored = _respell_in_store(Path(vault_root), parts, replacing, leaf_is_folder, holds_outside_files)
     if stored is not None:
         return stored
     root = Path(vault_root)
@@ -8370,15 +8469,32 @@ def _steered_folder(
     return targets[0] if len(targets) == 1 else canonical_variant(vault_root, prefix, targets, entries)
 
 
+def _respells_folder(replacing: str | None, prefix: str, part: str) -> bool:
+    """Whether the move out of `replacing` has changed only the spelling of a folder by `part` below `prefix`.
+
+    It stays true below that folder: the rest of the path then lies in the spelling that the move chose.
+    """
+    if replacing is None:
+        return False
+    asked = [*filter(None, prefix.split("/")), part]
+    for depth, (left, new) in enumerate(zip(replacing.split("/")[:-1], asked, strict=False)):
+        if left != new:
+            return vault_name_key(left) == vault_name_key(new) or (
+                separator_rule_applies("/".join(asked[:depth]))
+                and folder_lookalike_key(left) == folder_lookalike_key(new)
+            )
+    return False
+
+
 def _respell_in_store(
-    vault_root: Path, parts: list[str], replacing: str | None, leaf_is_folder: bool
+    vault_root: Path, parts: list[str], replacing: str | None, leaf_is_folder: bool, holds_outside_files: bool = False
 ) -> str | None:
-    """``respell_new_path`` for a stored page, reading folders from the store and the disk.
+    """``respell_new_path`` for a stored page, reading folders from the store, and the disk where the store has none.
 
     It returns None for a path that the store does not serve: a page that it owns, or with
     `leaf_is_folder` a folder whose pages it owns. A stored page may have no file yet,
-    so a folder that only the store knows would read as new. A folder that holds no page (one with
-    only binaries) is not in the store, so the disk adds its names.
+    so a folder that only the store knows would read as new. The disk adds the names of folders that hold nothing
+    stored.
     """
     from .vault_store import mode, ownership, read
 
@@ -8393,16 +8509,28 @@ def _respell_in_store(
     spelled: list[str] = []
     with read.snapshot(vault_root) as view:
 
-        def names_in(prefix: str) -> set[str]:
-            names = {child.name for child in view.children(prefix)}
-            names.update(_listed(vault_root / prefix if prefix else vault_root))
-            return names
+        def names_in(prefix: str, part: str, rest: list[str]) -> set[str]:
+            folder = (bool(rest) or leaf_is_folder) and not (
+                holds_outside_files or _respells_folder(replacing, prefix, part)
+            )
+            names = stored_names(view, prefix) if folder else {child.name for child in view.children(prefix)}
+            held = part in names or held_fs.name_variants(names, part) or (
+                separator_rule_applies(prefix) and folder_variants(names, part)
+            )
+            # The store decides between the spellings of a folder that it holds: a folder that only the disk shows
+            # would take the write into a spelling that the commit refuses. A file that exists as asked keeps its path,
+            # and a move out of the stored spelling (the merge of a split) may choose the one on disk.
+            if held and folder and not (
+                rest and _stored_or_on_disk(vault_root, view, "/".join(filter(None, (prefix, part, *rest))))
+            ):
+                return names
+            return names | set(_listed(vault_root / prefix if prefix else vault_root))
 
         for index, part in enumerate(parts):
             prefix = "/".join(spelled)
-            names = names_in(prefix)
+            rest = parts[index + 1 :]
+            names = names_in(prefix, part, rest)
             if part in names:
-                rest = parts[index + 1 :]
                 part = _split_spelling(
                     vault_root, names, part, prefix, replacing,
                     exists=lambda name, prefix=prefix, rest=rest: _stored_or_on_disk(
@@ -8427,6 +8555,14 @@ def _respell_in_store(
                 break
             spelled.append(variant)
     return "/".join(spelled)
+
+
+def stored_names(view: Any, prefix: str) -> set[str]:
+    """The names that the store holds in a folder: its pages, its binaries and the folders that hold either."""
+    names = {child.name for child in view.children(prefix)}
+    keys = {vault_name_key(name) for name in names}
+    # `child_names` adds the binaries, but gives one spelling for each key; the pages' own spellings stand.
+    return names | {name for name in view.child_names(prefix) if vault_name_key(name) not in keys}
 
 
 def folder_entries(vault_root: Path, view: Any, rel: str) -> set[str] | None:
@@ -8559,6 +8695,31 @@ def _write_target_withheld(vault_root: Path, resolved: Path, vault_resolved: Pat
     return egress.write_target_withheld(vault_root, rel)
 
 
+def not_a_file(vault_root: Path, rel: str) -> VaultPathError:
+    """The refusal of a folder where a file is needed. A folder can exist only to hold pages withheld from a restricted
+    caller, so that caller is told that the path is absent."""
+    from .governance import egress
+
+    if egress.caller_restricted(vault_root):
+        return VaultPathError(code="NOT_FOUND", reason=missing_path_reason(rel))
+    return VaultPathError(code="NOT_A_FILE", reason=f"path is not a regular file: {rel}")
+
+
+def excluded_path(vault_root: Path, path: str) -> bool:
+    """Whether `_access.yaml` excludes the place that `path` names, as spelled or as a link leads to it."""
+    from . import access
+
+    indexable = access.indexable_filter(vault_root)[1]
+    if indexable is None:
+        return False
+    try:
+        place = resolve_under_vault(vault_root, path, return_details=True)
+    except VaultPathError:
+        return False
+    assert isinstance(place, VaultPathResolution)
+    return not (indexable(place.relative) and indexable(place.resolved_relative))
+
+
 def missing_path_reason(path: str) -> str:
     """The NOT_FOUND text for a vault path that does not exist.
 
@@ -8638,7 +8799,8 @@ def resolve_under_vault(
     first, from scope sets alone, so a withheld, an absent and a read-only target
     raise the same `WRITE_REFUSED`. For any other caller, with `must_exist`, an
     existing file it may not see (`egress.write_target_withheld`) raises exactly
-    the NOT_FOUND an absent path raises.
+    the NOT_FOUND an absent path raises; for every caller, so does any path in an
+    `excluded` folder of `_access.yaml`.
 
     Raises VaultPathError with code in {INVALID_PATH, NOT_FOUND,
     NOT_A_FILE, NOT_A_DIR}.
@@ -8719,8 +8881,14 @@ def resolve_under_vault(
             )
         raise VaultPathError(code="INVALID_PATH", reason=reason)
 
+    excluded = False
     if refuse_withheld:
+        from . import access
+
         admit_write_target(vault_root, rel, resolved)
+        excluded = any(
+            access.refuse_if_excluded(vault_root, form) for form in (rel, resolved.relative_to(vault_resolved).as_posix())
+        )
     if stored and (must_exist or must_be_file or must_be_dir):
         key = resolved.relative_to(vault_resolved).as_posix()
         with store_read.snapshot(vault_root) as view:
@@ -8730,16 +8898,13 @@ def resolve_under_vault(
         exists = is_file or is_dir
     if must_exist and (
         not (exists if stored else _path_exists(candidate))
-        or (refuse_withheld and _write_target_withheld(vault_root, resolved, vault_resolved))
+        or (refuse_withheld and (excluded or _write_target_withheld(vault_root, resolved, vault_resolved)))
     ):
         raise VaultPathError(code="NOT_FOUND", reason=missing_path_reason(rel))
     if must_be_file and (exists if stored else _path_exists(candidate)) and not (
         is_file if stored else candidate.is_file()
     ):
-        raise VaultPathError(
-            code="NOT_A_FILE",
-            reason=f"path is not a regular file: {rel}",
-        )
+        raise not_a_file(vault_root, rel)
     if must_be_dir and (exists if stored else _path_exists(candidate)) and not (
         is_dir if stored else candidate.is_dir()
     ):
@@ -9948,7 +10113,7 @@ def _scan_wikilinks(text: str) -> list[tuple[int, str, str]]:
 
     out: list[tuple[int, str, str]] = []
     for lineno, line in enumerate(provenance.without_carriers(text).splitlines(), start=1):
-        for m in _WIKILINK_PATTERN.finditer(line):
+        for m in iter_wikilinks(_WIKILINK_PATTERN, line):
             out.append((lineno, line.strip()[:240], m.group(1).strip()))
     return out
 
@@ -10804,7 +10969,7 @@ def find_inbound_wikilinks(
 
     `visible` is a reader's view (see `egress.visible_page_filter`; `None`
     for the owner): uniqueness is then counted over the pages it admits, as
-    in a vault without the others. Only a basename that is shared is decided.
+    in a vault without the others.
 
     `target_has_no_file` says the target is a page that the vault holds but has no file yet (a
     store page that the projector has not written): the basename count includes it, so a bare
@@ -11081,7 +11246,7 @@ def _select_inbound_wikilinks(
     )
 
     stem_count = data.stem_counts.get(target_basename, 0)
-    if visible is not None and stem_count > 1:
+    if visible is not None and stem_count:
         stem_count = sum(
             1
             for rel in data.stem_paths.get(target_basename, ())
@@ -12021,20 +12186,23 @@ def writer_link_visibility(vault_root: Path) -> Callable[[str], bool] | None:
     """The pages a writer's own links may resolve to, or `None` for every page.
 
     `None` for the owner and on an ungoverned vault, so their writes resolve
-    exactly as before. For any other writer under a policy, a link resolves
+    exactly as before, unless `_access.yaml` excludes a folder: no writer's link
+    leads there. For any other writer under a policy, a link resolves
     only over the pages that writer may see: a stem, title or path that
     matches only withheld pages resolves as it would if those pages were
     absent, and an ambiguity names only visible pages.
     """
+    from . import access
     from .governance import egress
     from .governance.principal import effective_principal
 
     # A bound store hands every caller a release filter, the owner's too; "restricted" is the question this answers.
     # The explicit principal keeps a caller that no surface bound restricted: without it, no armed connector
     # boundary reads that caller as unrestricted.
-    if not egress.caller_restricted(vault_root, principal=effective_principal()):
-        return None
-    return egress.visible_page_filter(vault_root)
+    restricted = egress.caller_restricted(vault_root, principal=effective_principal())
+    return access.outside_excluded(
+        vault_root, egress.visible_page_filter(vault_root) if restricted else None
+    )
 
 
 def normalize_wikilink(
@@ -12536,7 +12704,7 @@ def iter_body_wikilinks(
     if "[[" not in text:
         return
     masked = _mask_code_spans(text, check=check)
-    for match in _WIKILINK_PATTERN.finditer(masked):
+    for match in iter_wikilinks(_WIKILINK_PATTERN, masked):
         if check is not None:
             check()
         yield match
@@ -12698,9 +12866,14 @@ def render_title_links(
     holds none of the characters a link cannot carry, and `[[Title]]` written back resolves, by the
     same order and stem priority as a write (`normalize_wikilink`), to that same page. A duplicate
     title, a title that is another page's filename stem, and a withheld page therefore stay as
-    stored, and a withheld page's title is never read. Skips code, fences and origin carriers, as
-    a write does. The cost is one pass over the body and in-memory lookups.
+    stored, and a withheld page's title is never read. So does a link to a Source that a correction
+    replaced: its title can hold what the replacement leaves out. And so does a link to a page that the
+    access rules exclude, for the owner too: the resolver holds its title, and the exclusion covers it.
+    Skips code, fences and origin carriers, as a write does. The cost is one pass over the body and
+    in-memory lookups.
     """
+    from . import access, source_corrections
+
     admitted: dict[str, bool] = {}
 
     def keep(path: str) -> bool:
@@ -12720,13 +12893,22 @@ def render_title_links(
         return None if warning else candidate
 
     shown_by_target: dict[str, str | None] = {}
+    replaced = functools.cache(lambda: source_corrections.silence(vault_root))
+    indexable = functools.cache(lambda: access.indexable_filter(vault_root)[1])
+
+    def excluded(path: str) -> bool:
+        admits = indexable()
+        return admits is not None and not admits(path)
 
     def shown(target: str) -> str | None:
         if target not in shown_by_target:
             shown_by_target[target] = None
             candidate = resolve(target)
             title = candidate.display_title if candidate is not None else None
-            if candidate is not None and title and _LINK_TITLE_REFUSED.isdisjoint(title):
+            if (
+                candidate is not None and title and _LINK_TITLE_REFUSED.isdisjoint(title)
+                and not excluded(candidate.path) and not replaced().covers(candidate.path)
+            ):
                 link = f"[[{title}]]"
                 # A writer reads the link through the same masking, so it must come out whole.
                 whole = [found.group(0) for found in _rewritable_wikilinks(link)] == [link]

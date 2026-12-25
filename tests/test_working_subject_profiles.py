@@ -486,6 +486,18 @@ def test_an_agent_without_hooks_that_sends_its_folder_path_is_served_the_bound_p
     assert elsewhere["domain_profiles"]["state"] == "empty"
 
 
+@pytest.mark.parametrize("share", ["//host/share/atlas", "\\\\host\\share\\atlas", "/\\host\\share\\atlas"])
+def test_a_recall_never_probes_a_network_share(share, monkeypatch) -> None:
+    """Probing a share would make a Windows service connect out to the named host with its own credentials."""
+    from evermatter import project_binding
+
+    probed: list[str] = []
+    monkeypatch.setattr(project_binding.os.path, "isdir", lambda path: probed.append(path) or True)
+
+    assert project_binding.recall_folder(share) is not None
+    assert probed == []
+
+
 @pytest.mark.parametrize(("bound", "sent"), [
     ("/srv/elsewhere/atlas", "/srv/elsewhere/atlas/"),
     ("C:\\example\\atlas", "C:\\example\\atlas"),
@@ -726,6 +738,18 @@ def test_the_subject_cap_lists_the_project_it_cut_and_a_single_repository_lists_
     assert touched["domain_profiles"]["state"] == "ready"
     # The compact reply every MCP client gets by default names the cut profile too.
     assert recall_summary.project(touched)["domain_profiles"]["omitted"] == touched["domain_profiles"]["omitted"]
+
+
+def test_a_subject_the_cap_cut_that_is_served_as_an_ancestor_says_ancestor(profiles_vault, tmp_path) -> None:
+    """Defect: a subject domain that the subject cap cut but the turn's domain brought in as its parent said it came
+    from the subject, a route that did not serve it."""
+    atlas, harbor = _two_projects(profiles_vault, tmp_path)
+    _set_budgets(profiles_vault, profile_subject_domains_max=1)
+
+    block = _activate(profiles_vault, GAMES_TURN, repositories=[atlas, harbor])["domain_profiles"]
+
+    media = next(entry for entry in block["profiles"] if entry["domain"] == "media")
+    assert media["basis"] == {"route": "ancestor", "of": "games"} and "subjects" not in media
 
 
 def test_a_subject_the_cap_cut_leaves_no_trace_for_a_caller_who_cannot_see_its_profile(profiles_vault, tmp_path) -> None:

@@ -25,6 +25,7 @@ from typing import Any
 import httpx
 
 from . import wire_headers
+from .read_door_ingress import Copy, DoorReply, DoorUpstream, held_body
 
 ASGIMessage = dict[str, Any]
 Receive = Callable[[], Awaitable[ASGIMessage]]
@@ -281,6 +282,18 @@ async def _reply(send: Send, status: int, body: bytes, content_type: bytes) -> N
     await send({"type": "http.response.body", "body": body})
 
 
+async def _send_whole(send: Send, reply: DoorReply) -> None:
+    try:
+        await send({"type": "http.response.start", "status": reply.status, "headers": _headers(reply.headers)})
+        await send({"type": "http.response.body", "body": reply.body})
+    except Exception:  # noqa: BLE001 - downstream is gone
+        pass
+
+
+async def _to_nobody(_message: ASGIMessage) -> None:
+    """The caller's end of a read that only the shadow asked for: its reply goes to the copy alone."""
+
+
 def _jsonrpc_error(request_id: object, message: str, data: dict | None = None) -> bytes:
     error: dict[str, object] = {"code": -32000, "message": message}
     if data is not None:
@@ -347,6 +360,8 @@ class ServiceIngress:
         self, limits: IngressLimits | None = None, *, ingress_key: str | None = None
     ) -> None:
         self.limits = limits or IngressLimits()
+        #: The read door, when this service runs one. It is offered a request before the worker is.
+        self.door: DoorUpstream | None = None
         # The stamp is written under both spellings; the worker-side guards
         # strip a caller's copies of either before it is applied.
         self._local_stamp: tuple[tuple[bytes, bytes], ...] = (
@@ -453,6 +468,8 @@ class ServiceIngress:
         await asyncio.gather(
             *self._active, *(s.task for s in streams if s.task), return_exceptions=True
         )
+        if self.door is not None:
+            await self.door.aclose()
 
     async def __call__(self, scope: ASGIMessage, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
@@ -595,6 +612,54 @@ class ServiceIngress:
                 headers.append((b"forwarded", b"for=unknown"))
         elif scope.get(LOCAL_INGRESS_SCOPE_KEY) is True:
             headers.extend(self._local_stamp)
+        copy = None
+        if self.door is not None and self.door.may_want(scope):
+            if body is None:
+                body, receive = await held_body(receive)
+            if body is not None:
+                async def ask_worker(
+                    again: Copy, asked: tuple[tuple[bytes, bytes], ...] = tuple(headers), body: bytes = body,
+                ) -> None:
+                    await self._ask_worker(
+                        scope, receive, _to_nobody, client, url, [*asked, *again.headers], body, False,
+                        _Admitted(time.monotonic(), scope), again)
+
+                if not self.door.wants(scope, body):
+                    copy = self.door.copy(scope, target, headers, body, ask_worker)
+                else:
+                    answer = await self.door.offer(scope, target, headers, body)
+                    if isinstance(answer, DoorReply):
+                        try:
+                            await _send_whole(send, answer)
+                        finally:  # also for a caller who is gone, or no later reply would be compared
+                            if answer.sample is not None:
+                                self.door.compare_served(answer.sample, scope, target, headers, ask_worker)
+                        return
+                    # The door passed, so the worker answers. It receives this request for the first time.
+                    passed, copy = answer
+                    headers.append(passed)
+        if copy is not None:
+            headers.extend(copy.headers)
+        try:
+            await self._ask_worker(scope, receive, send, client, url, headers, body, is_get_stream, admitted, copy)
+        finally:
+            if copy is not None:
+                copy.end()
+
+    async def _ask_worker(
+        self,
+        scope: ASGIMessage,
+        receive: Receive,
+        send: Send,
+        client: httpx.AsyncClient,
+        url: httpx.URL,
+        headers: list[tuple[bytes, bytes]],
+        body: bytes | None,
+        is_get_stream: bool,
+        admitted: _Admitted,
+        copy: Copy | None,
+    ) -> None:
+        """Send the request to the worker and its reply to the caller, and to ``copy`` as it passes."""
         body_complete = asyncio.Event()
         if body is not None:
             body_complete.set()
@@ -645,6 +710,8 @@ class ServiceIngress:
             if not self._active:
                 self._idle.set()
 
+        if copy is not None:
+            copy.status = response.status_code
         deliver = True
         try:
             try:
@@ -670,6 +737,8 @@ class ServiceIngress:
                 )
                 try:
                     async for chunk in chunks:
+                        if copy is not None:
+                            copy.part(chunk)
                         if deliver:
                             try:
                                 await send(
@@ -701,6 +770,9 @@ class ServiceIngress:
                             )
                         except Exception:  # noqa: BLE001 - downstream is gone
                             deliver = False
+                else:
+                    if copy is not None:
+                        copy.whole = True
             if deliver:
                 try:
                     await send({"type": "http.response.body", "body": b"", "more_body": False})

@@ -458,6 +458,42 @@ def test_partial_pending_sidecar_is_canonically_repaired_with_prose(vault: Path)
     assert f"## Preserved notes\n\n{prose}" in body
 
 
+@pytest.mark.parametrize(
+    ("marker", "expected_title"),
+    [
+        ("title_set_by: capture\n", "Voice memo about the kiln schedule"),
+        ("", "Evidence: titled.m4a"),
+    ],
+)
+def test_extraction_keeps_only_a_title_that_capture_set(vault: Path, marker: str, expected_title: str) -> None:
+    """Extraction overwrote the title an agent chose for a recording with the file name once it re-rendered the page."""
+    media_processing = _media_processing()
+    binary = _drop_media(vault, "titled.m4a")
+    sidecar = binary.with_name(binary.name + ".md")
+    sidecar.write_text(
+        "---\n"
+        "type: source\n"
+        "media_type: audio\n"
+        "extracted_by: pending\n"
+        "title: Voice memo about the kiln schedule\n"
+        f"{marker}"
+        "topics: [kilns]\n"
+        "---\n\n"
+        "# Voice memo about the kiln schedule\n\n"
+        "Recorded in the studio.\n",
+        encoding="utf-8",
+    )
+
+    media_processing.reconcile_media(vault, binary)
+
+    frontmatter, body = _frontmatter_and_body(sidecar)
+    assert frontmatter["title"] == expected_title
+    assert frontmatter["topics"] == ["kilns"]
+    assert "Recorded in the studio." in body
+    # The page's own heading is not carried into the preserved notes as if the person had written it.
+    assert body.count("# Voice memo about the kiln schedule") <= 1
+
+
 @pytest.mark.parametrize("terminal_state", ["pending", "completed"])
 def test_revalidates_binary_before_no_write_terminal_paths(
     vault: Path, monkeypatch: pytest.MonkeyPatch, terminal_state: str
@@ -1661,7 +1697,7 @@ def test_reconciliation_honors_access_policy_and_allows_normal_evidence(
         assert not binary.with_name(binary.name + ".md").exists()
         with pytest.raises(media_processing.MediaProcessingError) as exc:
             media_processing.reconcile_media(vault, binary, explicit=True)
-        assert exc.value.code == "MEDIA_PATH_ACCESS_DENIED"
+        assert exc.value.code == ("MEDIA_NOT_FOUND" if binary == excluded else "MEDIA_PATH_ACCESS_DENIED")
 
     evidence = _drop_media(vault, "allowed.m4a")
     result = media_processing.reconcile_media(vault, evidence, explicit=False)
@@ -2747,7 +2783,7 @@ def test_targeted_retry_rechecks_access_policy_inside_guard(
     with pytest.raises(media_processing.MediaProcessingError) as exc:
         media_processing.retry_media(vault, binary, commit_guard=_policy_drift)
 
-    assert exc.value.code == "MEDIA_PATH_ACCESS_DENIED"
+    assert exc.value.code == ("MEDIA_NOT_FOUND" if tier == "excluded" else "MEDIA_PATH_ACCESS_DENIED")
     assert sidecar.read_bytes() == before
     _assert_retained_workspace_unchanged(workspace, workspace_before)
     durable = store.get(reconciled.job_id)

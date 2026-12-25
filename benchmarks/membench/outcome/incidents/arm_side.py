@@ -244,14 +244,15 @@ def seed_clock(instant: str | None):
 def seed_collections(vault: Path, collections: list[dict]) -> list[dict]:
     """Create each Records collection as the arm's own records command does, with its method page and rows.
 
-    A collection is ``{manifest_path, manifest, body?, rows?, method_page?, seeded_at?}``. ``manifest_path`` is relative to
+    A collection is ``{manifest_path, manifest, body?, rows?, method_page?, seeded_at?, automatic?}``. ``manifest_path`` is relative to
     the knowledge base. ``manifest`` is the manifest's frontmatter (the arm's own serializer writes it) or its
     whole text. A method page is ``{title, note_type, content, revisions?, link?}``: it is written before the
     manifest, which then declares ``capture.method`` as the page's ``link`` form (``ref`` by default), so the
     link resolves by construction. An arm that does not parse ``capture`` (``parses_capture``) gets the same page
     as a note and a manifest without the block, and reports ``capture_supported: false``. Each revision replaces the page's body through the arm's edit command, so
     its current version is the last one. ``seeded_at`` (an ISO instant with its offset) writes the whole collection,
-    its method page included, at that earlier instant (``seed_clock``). A refused write raises: a case whose seed is missing would measure
+    its method page included, at that earlier instant (``seed_clock``). ``automatic: true`` creates the collection
+    as an agent's silent capture does, so the server's bounds for agent-made collections apply to it. A refused write raises: a case whose seed is missing would measure
     nothing. The arm's own due-state heal then runs, as the maintenance job of a vault that has held its
     collections for a while would have run it: the write path routes by that projection.
 
@@ -321,7 +322,8 @@ def _seed_collection(vault: Path, spec: dict, why: str, capture_supported: bool)
             serialize_frontmatter(manifest), spec.get("body", ""), blank_line=True
         )
     path = (kb_root(vault) / spec["manifest_path"]).relative_to(vault).as_posix()
-    retried(lambda: record_memory(vault, action="create", manifest_path=path, manifest_text=manifest, why=why))
+    retried(lambda: record_memory(vault, action="create", manifest_path=path, manifest_text=manifest, why=why,
+                                **({"automatic": True} if spec.get("automatic") else {})))
     for item in spec.get("rows", ()):
         appended = retried(lambda item=item: record_memory(vault, action="append", collection=path, item=item, why=why))
         if appended.get("error") or appended.get("operation") != "append":
@@ -817,6 +819,17 @@ def collections(vault: Path) -> dict:
                     "semantic_profile": manifest.semantic_profile,
                     "natural_key": list(manifest.schema.natural_key),
                     "fields": list(manifest.schema.fields),
+                    # What each field holds, for a judge that grades the schema: an arm whose fields declare no
+                    # unit (one built before units) reports none, so the two arms compare on the same keys.
+                    "schema": {
+                        name: {
+                            "type": spec.type,
+                            **({"unit": spec.unit} if getattr(spec, "unit", None) else {}),
+                            **({"references": spec.references.collection} if spec.references is not None else {}),
+                        }
+                        for name, spec in manifest.schema.fields.items()
+                    },
+                    "views": sorted(manifest.views),
                     "automatic": automatic.get(manifest.path),
                     "rows": rows,
                 }
@@ -1239,12 +1252,15 @@ def sources(vault: Path) -> dict:
         relative = page.relative_to(vault).as_posix()
         frontmatter, _, _ = parse_frontmatter(page.read_text(encoding="utf-8"))
         if evidence_dir in page.parents and page.name != "index.md":
-            # An Evidence page describes the original beside it, named without the `.md`.
+            # An Evidence page describes the original beside it: the page's own companion names it (a Markdown
+            # original keeps its `.md`), else it is the page's name without the `.md`.
+            companion = frontmatter.get("governance_companion")
+            named = companion.get("artifact_path") if isinstance(companion, dict) else None
             evidence_rows.append(
                 {
                     "path": relative,
                     "frontmatter": frontmatter,
-                    "original_sha256": original_digest(relative.removesuffix(".md")),
+                    "original_sha256": original_digest(named or relative.removesuffix(".md")),
                 }
             )
         if sources_dir in page.parents:

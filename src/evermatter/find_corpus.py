@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
@@ -30,6 +31,7 @@ from .vault import (
 )
 
 if TYPE_CHECKING:
+    from . import source_corrections
     from .note_types import Basis
     from .reserved_paths import GenericFileSnapshot
     from .vault_store.read import PageMeta, StoredPage
@@ -650,23 +652,85 @@ class CorpusSource:
         )
 
 
+#: The most page bytes that one batch of a bulk pass's corpus read holds. An allowance.
+BULK_BATCH_BYTES = 8 * 1024 * 1024
+#: How often a bulk pass lists the store's pages at most: once, then again for the pages that arrived under a new path
+#: while it read. Without a bound, saves that keep arriving would keep the pass from ending.
+BULK_LISTINGS = 4
+
+
+def _page_key(meta: PageMeta) -> str:
+    """What a page keeps when it moves: its identity, or its bytes where it has none."""
+    from . import memory_refs
+
+    fields = json.loads(meta.frontmatter_json) if meta.frontmatter_json else None
+    return memory_refs.read_identity(fields).id or meta.sha256
+
+
+def _bulk_sources(root: Path, scope: str) -> Iterator[CorpusSource]:
+    """The stored pages of a bulk pass, in batches, each read in a snapshot that closes before the pass gets it.
+
+    A bulk pass parks for requests between its pages. A snapshot that stayed open meanwhile would keep the store's
+    WAL from being copied back for as long as the whole pass takes. Each page has the bytes of its own batch's
+    revision. A page that moves before its batch is read is gone from its old path, so the pass lists the store again
+    until no new path is left, ``BULK_LISTINGS`` times at most. A page that moves after its batch keeps its old path:
+    the pass got it once already, and under two paths it would read as two pages with one identity.
+    """
+    from .vault_store import read
+
+    given: dict[str, str] = {}
+    for _ in range(BULK_LISTINGS):
+        stored, new = set(), []
+        with read.snapshot(root) as view:
+            for meta in view.pages():
+                if read.corpus_member(meta.path, scope):
+                    stored.add(meta.path)
+                    if meta.path not in given:
+                        new.append((meta.path, meta.size, _page_key(meta) if given else None))
+        moved = {key for path, key in given.items() if path not in stored}
+        listed = [(path, size) for path, size, key in new if key not in moved]
+        if not listed:
+            return
+        start = 0
+        while start < len(listed):
+            batch, held = [], 0
+            for path, size in listed[start:start + read.KEYS_PER_QUERY]:
+                if batch and held + size > BULK_BATCH_BYTES:
+                    break
+                batch.append(path)
+                held += size
+            start += len(batch)
+            with read.snapshot(root) as view:
+                view.prefetch_pages(batch)
+                sources = [source for path in batch if (source := view.page(path)) is not None]
+            for source in sources:
+                given[source.meta.path] = _page_key(source.meta)
+                request_budget.checkpoint()
+                yield CorpusSource(root / source.meta.path, root, source)
+
+
 def corpus_sources(
     vault_root: Path, scope: str, disk_walk: Callable[..., Iterable[Path]],
 ) -> Iterable[CorpusSource]:
-    """Read a corpus's stored bytes and metadata in one query, then its unowned files.
+    """Read a corpus's stored bytes and metadata, then its unowned files.
 
+    The stored pages come from one query at one revision, except in a bulk pass (``_bulk_sources``).
     File mode keeps the caller's walk. A source reads a file only when the consumer asks for it,
     so admission still precedes parsing and an unreadable file can still count as a link target.
     """
+    from . import foreground_priority
     from .vault_store import read
 
     root = Path(vault_root)
     if store_serves(root):
-        with read.snapshot(root) as view:
-            for source in view.page_sources():
-                request_budget.checkpoint()
-                if read.corpus_member(source.meta.path, scope):
-                    yield CorpusSource(root / source.meta.path, root, source)
+        if foreground_priority.in_bulk() and not read.snapshot_open():
+            yield from _bulk_sources(root, scope)
+        else:
+            with read.snapshot(root) as view:
+                for source in view.page_sources():
+                    request_budget.checkpoint()
+                    if read.corpus_member(source.meta.path, scope):
+                        yield CorpusSource(root / source.meta.path, root, source)
         _corpus_read_ran(root)
         paths = disk_walk(skip=lambda path: _store_owned_path(path, root))
     else:
@@ -683,8 +747,17 @@ def corpus_pages(
     file_page: Callable[[Path], ParsedPage | None],
     *,
     keep: Callable[[str, bytes | None], bool],
+    replaced: source_corrections.Silence | None = None,
 ) -> Iterable[ParsedPage]:
-    """Parse admitted corpus sources without a query or a file probe per stored page."""
+    """Parse admitted corpus sources without a query or a file probe per stored page.
+
+    A replaced Source is not among them: the walk asks for them itself. A caller that must read those
+    pages too passes `source_corrections.READS_REPLACED_PAGES` and says why.
+    """
+    if replaced is None:
+        from . import source_corrections
+
+        replaced = source_corrections.silence(vault_root)
     for source in corpus_sources(vault_root, scope, disk_walk):
         content = source.stored.body if source.stored is not None else None
         if not keep(source.path.relative_to(vault_root).as_posix(), content):
@@ -693,7 +766,7 @@ def corpus_pages(
             page = source.parse(file_page)
         except OSError:
             continue
-        if page is not None:
+        if page is not None and not replaced.covers_page(page):
             yield page
 
 

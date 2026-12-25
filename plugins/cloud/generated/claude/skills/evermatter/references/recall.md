@@ -51,8 +51,8 @@ Read diagnostics with care. A recall reply leads with `user_summary` and `limits
 - Read timings with the compute mode, embedding backend, cache state and rerank flag the reply names.
   One slow CPU rerank does not make the service slow. `read_instructions(profile="diagnostics")`
   describes the compute setup.
-- A `latency` block on a `read_instructions` reply means this client's recent recalls were slow.
-  It names the stage responsible.
+- A `latency` block on the session reply means a command is slow on this service, or this
+  client's recent recalls were. It names the stage responsible.
 - A relation filter can be refused while the typed graph rebuilds. Retry, or drop the filter.
   A graph rebuild never stops ordinary recall.
 
@@ -115,13 +115,11 @@ after activation, use `search_memory` and then `read_page` on selected refs.
   beyond the packet. A map lists what exists; it does not claim that its items fit the turn. A hook
   shows the index once per generation and a pointer on later turns.
 - **Recorded positions.** A `positions` block holds the person's own recorded positions on the pages
-  in reach. When the turn bears on one, follow the block's `about` passage. An empty or unavailable
+  in reach. When the turn bears on one, judge as follows. The person's own recorded positions on this subject, from their notes. When the turn bears on one, open your first answer with it: state the position, attributed to them and dated. Keep what the observation itself shows apart from any cause attributed to it, and do not answer inside a premise the position disputes. Then judge the evidence yourself: say plainly whether it supports the position, leaves it open or contradicts it. When it contradicts the position, say that it does, and do not keep the position alive with a possibility the evidence gives no reason for. Rank no other explanation above it without naming the evidence that ranks it. A recorded position stays theirs for the rest of this conversation: when they question your reading, re-examine the evidence and keep their position, attributed to them, in view. When the question asks you to confirm a cause, state the recorded position before you answer yes or no. An empty or unavailable
   block does not mean that the person holds no position.
 - **Rules in force.** A `standing_rules` block holds the decisions, constraints and other rules recorded
   on the pages the turn's leads reached, each with its page and, when it replaced an earlier entry there,
-  that entry as `replaced`. Follow the block's `about` passage. Apply a rule that settles the turn and
-  name its title and date; do not ask the question again. When `supersession` is `unchecked`, a later
-  change may not be shown. A `partial` or `unavailable` block means rules may exist that are not shown.
+  that entry as `replaced`. Rules in force recorded on the pages this turn reached, each with its date when it has one and its page; the page says whose rule it is. Where a rule settles the question, apply it, name it by its title and date, and do not ask the person to decide it again. When the person says they are revisiting a rule, or no rule here settles the question, ask them; never apply a rule that does not settle the question. `replaced` is the earlier entry it replaced on the same page, which need not have been a rule. When `supersession` is unchecked, say that a later change to a rule may not be shown. When this block is partial or unavailable, say that rules may exist that are not shown.
 - **Recent context.** `recent_context` leads every packet, abstained ones too. It is chosen by
   recency, not by the turn. Its date marks the last contact, not the event. A recap entry carries its
   `episode` key; open it with `read_page`. Pass `session` or `workspace` so that this conversation's
@@ -181,26 +179,3 @@ Before consequential output, or after a continuation is restored, check held epi
 Planning refs against newer closure evidence. Refresh only for a gap that remains. Memory replies
 and rephrased summaries never justify another refresh. Tool-only clients start refresh on a best
 effort; if refresh is unavailable, keep ordinary reads within their bounds.
-
-### Native checkpoint controller
-
-A hook installed with an explicit memory binding reports a checkpoint controller: its arguments, an
-opaque `scope_id`, the limits and the coverage.
-
-1. Send `controller.declare_input` as JSON on standard input through `controller.argv` and
-   `controller.declare_args`. Change its `task_revision` or `source_versions` only when they changed.
-   Expect a checkpoint association; a refusal names the field to change.
-2. Make the memory reads the gap needs. Expect each covered read to reserve its allowance first.
-3. End with `scope_id` and `checkpoint_id` through `controller.argv` and `controller.end_args`.
-   Expect the association to clear; totals do not renew.
-
-The declaration is JSON with `schema_version: 1`, `kind: "checkpoint"`, the `scope_id`, a
-`task_revision`, a `basis`, `boundary_ids` and at most twelve `source_versions`. Add no prompt,
-focus, summary or result. The basis is `external_evidence`, `source_correction`, `task_transition`
-or `continuation_restore`. Name only boundaries that the hook observed in this scope. A memory reply
-never creates an external boundary.
-
-An exhausted association refuses only covered reads and says how to end it. Writes, imports and
-reads outside the association stay available. Missing metadata reports accounting as unavailable;
-it creates no gate. The controller cannot prove what a task revision means or that a turn came
-from a person.

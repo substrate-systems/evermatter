@@ -681,9 +681,13 @@ def _restart_on_previous_image(
     )
 
 
-# automate-cloud-releases D10: how long the last progress read keeps a waiting target's extension. It spans many
-# passes (5 to 30 s) at the 3 s read timeout, so one slow or lost read during a CPU-bound rebuild does not end it.
-REBUILD_PROGRESS_TOLERANCE = timedelta(minutes=5)
+# automate-cloud-releases D10: how long the last progress read keeps a waiting target's extension. It covers the
+# longest silence that one liveness restart makes: the failed probes, the stop, the back-off and the startup probe's
+# whole budget (test_manifests.py keeps them in step). It also spans many passes (5 to 30 s) at the 3 s read timeout.
+REBUILD_PROGRESS_TOLERANCE = timedelta(minutes=10)
+# D10: one restart does not prove a broken release: a node can reboot, and a long stall inside the process can fail
+# its liveness probes. A second one shows that the rebuild, which starts again from nothing, does not survive.
+REBUILD_RESTARTS_TOLERATED = 1
 # How often a waiting target's progress time is rewritten on its StatefulSet; well inside the tolerance.
 REBUILD_SEEN_REFRESH = timedelta(minutes=1)
 
@@ -701,20 +705,23 @@ def _readiness_missed(observation: ClusterObservation, now: datetime, anchor: da
     """Whether a target that is not ready has missed its deadline (D6 step 4, D10).
 
     Past the readiness deadline the attempt keeps waiting only on positive evidence that the target is
-    rebuilding its catalogue: progress read within the tolerance, no failed repair read this pass, and no
-    restart of the target pod. The rebuild deadline bounds every wait. Anything else, an unread answer
-    included, misses as before."""
+    rebuilding its catalogue: progress read within the tolerance, no failed repair read this pass, and at most
+    REBUILD_RESTARTS_TOLERATED restarts of the target pod. A restarted target must show progress again before the
+    tolerance of its last progress ends. A release that crashes at start restarts more often than that before the
+    readiness deadline, so it misses there. The rebuild deadline bounds every wait. Anything else, an unread
+    answer included, misses as before."""
 
     waited = now - anchor
     if waited <= config.upgrade_ready_deadline:
         return False
     if waited > config.upgrade_rebuild_deadline:
         return True
-    if observation.target_rebuild_evidence == REBUILD_FAILED or (observation.target_pod_restarts or 0) > 0:
+    if (observation.target_rebuild_evidence == REBUILD_FAILED
+            or (observation.target_pod_restarts or 0) > REBUILD_RESTARTS_TOLERATED):
         return True
     seen = _rebuild_seen_at(observation, now)
     # The recorded time lags the last progress read by under REBUILD_SEEN_REFRESH, so a wait can end up to that much
-    # before the tolerance; the spec's 5 minutes is an upper bound, and adding the refresh would exceed it.
+    # before the tolerance; the spec's 10 minutes is an upper bound, and adding the refresh would exceed it.
     return seen is None or now - seen > REBUILD_PROGRESS_TOLERANCE
 
 

@@ -272,7 +272,8 @@ def find_duplicate(
     The one call every storing door makes under its mutation boundary. A candidate counts only after its
     bytes are read again and re-derived (a text payload) or re-hashed (an original), and only when the
     current caller may read the page in full. A candidate that fails either test reads as absent, so the
-    answer equals the answer of a vault without that page. `available` is False when the catalogue cannot
+    answer equals the answer of a vault without that page. A Source that a correction replaced is no home for a
+    new save either: nothing answers from it, so the content is stored again. `available` is False when the catalogue cannot
     answer; the door then stores the content as new and carries `duplicate_check_unavailable`.
 
     `keeps_original` narrows the hit to one form of page: True admits only a page that keeps the bytes as a file
@@ -282,15 +283,18 @@ def find_duplicate(
     qualifies. `rehash` False checks an original by `original_recorded` instead of reading its bytes, for an
     advisory read that reuses nothing.
     """
-    from . import lexstore
+    from . import lexstore, source_corrections
 
     if not originals.is_sha256(sha256):
         return DuplicateLookup()
     candidates = lexstore.payload_candidates(vault_root, sha256)
     if candidates is None:
         return DuplicateLookup(available=False)
+    replaced = source_corrections.silence(vault_root)
     first: Duplicate | None = None
     for rel in candidates:
+        if replaced.covers(rel):
+            continue
         hit = named_duplicate(
             vault_root, rel, sha256=sha256, lane=lane, protected=protected, keeps_original=keeps_original,
             rehash=rehash,
@@ -365,7 +369,7 @@ def sources_by_url(
     The second item is False when the index could not answer, so "no match" and "unknown" stay apart.
     `require_complete` also refuses overflow before reading pages or an incomplete check of any candidate.
     """
-    from . import lexstore
+    from . import lexstore, source_corrections
 
     canonical = canonical_url(url)
     if canonical is None:
@@ -373,8 +377,12 @@ def sources_by_url(
     candidates = lexstore.source_url_candidates(vault_root, canonical, limit=limit + 1 if require_complete else None)
     if require_complete and (candidates is None or len(candidates) > limit):
         return None, False
+    replaced = source_corrections.silence(vault_root)
     found: list[Duplicate] = []
     for rel in candidates or ():
+        # A Source that a correction replaced is hidden on purpose, so it is skipped, never an incomplete check.
+        if replaced.covers(rel):
+            continue
         eligible = vault.in_append_only_tree(rel) == SOURCES and (include_protected or not raw_protection.marked(rel))
         payload = readable_page(vault_root, rel) if eligible else None
         if payload is None or payload.source_url != canonical or payload.ref is None:

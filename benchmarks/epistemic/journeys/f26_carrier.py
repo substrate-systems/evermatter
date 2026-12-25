@@ -107,6 +107,7 @@ class Envelope:
                 # failure would look like a product one.
                 **dict(extra_env or {}),
                 "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+                "EVERMATTER_DISABLE_QUERY_LOG": "1",
                 # State roots are part of a vault's identity. Keep the one that
                 # completed the seed migration when each journey step starts a
                 # fresh installed CLI process.

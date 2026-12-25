@@ -10,6 +10,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import foreground_signal
+
 _PAUSE_BUDGET_SECONDS = 0.050
 _PAUSE_INCREMENT_SECONDS = 0.005
 _LOCK = threading.RLock()
@@ -141,12 +143,14 @@ def background_scope(
 
 
 def foreground_active(vault_root: os.PathLike[str] | str) -> bool:
-    """Test seam for a live foreground holder of one canonical vault."""
+    """Whether a foreground holder of one canonical vault is live: a thread here, or the read door's request."""
     canonical = _canonical(vault_root)
     if canonical is None:
         return False
     with _LOCK:
-        return bool(_FOREGROUND.get(canonical))
+        if _FOREGROUND.get(canonical):
+            return True
+    return foreground_signal.active(canonical)
 
 
 def foreground_active_on_this_thread(vault_root: os.PathLike[str] | str) -> bool:
@@ -164,6 +168,8 @@ def idle_seconds(vault_root: os.PathLike[str] | str) -> float:
     0.0 while one is live. A vault no foreground has touched in this process
     has been idle since the process started. One dict read under the lock the
     foreground scope already takes, so a background gate can poll it freely.
+    The read door's requests count too (``foreground_signal``): the later of this
+    process's last end and the door's.
     """
     canonical = _canonical(vault_root)
     if canonical is None:
@@ -173,7 +179,9 @@ def idle_seconds(vault_root: os.PathLike[str] | str) -> float:
         if _FOREGROUND.get(canonical):
             return 0.0
         last = _LAST_EXIT.get(canonical, _STARTED)
-    return max(0.0, now - last)
+    idle = max(0.0, now - last)
+    door_idle = foreground_signal.idle_seconds(canonical)
+    return idle if door_idle is None else min(idle, door_idle)
 
 
 def foreground_since(vault_root: os.PathLike[str] | str, since: float) -> bool:
@@ -190,7 +198,9 @@ def foreground_since(vault_root: os.PathLike[str] | str, since: float) -> bool:
         if _FOREGROUND.get(canonical):
             return True
         last = _LAST_EXIT.get(canonical)
-    return last is not None and last >= since
+    if last is not None and last >= since:
+        return True
+    return foreground_signal.since(canonical, since)
 
 
 def background_active(vault_root: os.PathLike[str] | str) -> bool:

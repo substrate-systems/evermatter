@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -880,18 +882,74 @@ def test_exact_v4_public_loader_never_builds_namespace_on_request(
         projection_runtime.load_active_projection_runtime(tmp_path)
 
 
-def test_proven_v3_still_uses_the_legacy_reader(monkeypatch, tmp_path) -> None:
-    legacy = sqlite3.connect(":memory:")
+def _no_external_custody(monkeypatch) -> None:
     monkeypatch.delenv(authorization_custody.KEYRING_FILE_ENV, raising=False)
     monkeypatch.delenv(authorization_custody.CONTROL_FILE_ENV, raising=False)
-    monkeypatch.setattr(
-        store,
-        "open_active_governance_read_connection",
-        lambda _root: (_ for _ in ()).throw(store.UnsupportedGovernanceSchema()),
-    )
-    monkeypatch.setattr(store, "open_readonly_connection", lambda _root: legacy)
+
+
+def test_proven_v3_still_uses_the_legacy_reader(monkeypatch, tmp_path) -> None:
+    _no_external_custody(monkeypatch)
+    store.open_connection(tmp_path).close()
 
     assert projection_runtime.load_active_projection_runtime(tmp_path) is None
+
+
+def test_a_store_in_creation_is_not_unknown_authority(monkeypatch, tmp_path) -> None:
+    _no_external_custody(monkeypatch)
+    paused, finish = threading.Event(), threading.Event()
+    migrate = store._migrate_v3
+
+    def stop_before_the_version(connection) -> None:
+        migrate(connection)  # every table is made; `user_version` is set after this returns
+        paused.set()
+        assert finish.wait(30)
+
+    monkeypatch.setattr(store, "_migrate_v3", stop_before_the_version)
+    creator = threading.Thread(target=lambda: store.open_connection(tmp_path).close())
+    creator.start()
+    try:
+        assert paused.wait(30)
+        assert store.sidecar_path(tmp_path).is_file()
+        assert projection_runtime.load_active_projection_runtime(tmp_path) is None
+        assert projection_runtime.classify_projected_completion_boundary(tmp_path) is False
+    finally:
+        finish.set()
+        creator.join(30)
+
+    assert store.authorization_session_schema_version(tmp_path) == store.SCHEMA_USER_VERSION
+    assert projection_runtime.load_active_projection_runtime(tmp_path) is None
+    assert projection_runtime.classify_projected_completion_boundary(tmp_path) is False
+
+
+@pytest.mark.parametrize(
+    "found", ["corrupt", "newer-version", "unfinished-with-tables", "contended", "custody-unreadable"]
+)
+def test_a_store_that_cannot_be_proven_keeps_the_projected_boundary(monkeypatch, tmp_path, found) -> None:
+    _no_external_custody(monkeypatch)
+    sidecar = store.sidecar_path(tmp_path)
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    holder = None
+    if found == "corrupt":
+        sidecar.write_bytes(b"future-or-corrupt" * 400)
+    elif found in ("newer-version", "unfinished-with-tables"):
+        with closing(sqlite3.connect(sidecar)) as made:
+            made.execute("CREATE TABLE governance_proposals (proposal_id TEXT)")
+            made.execute(f"PRAGMA user_version = {5 if found == 'newer-version' else 0}")
+            made.commit()
+    elif found == "contended":
+        store.open_connection(tmp_path).close()
+        holder = sqlite3.connect(sidecar, isolation_level=None)
+        assert holder.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+        holder.execute("BEGIN EXCLUSIVE")
+    else:
+        monkeypatch.setenv(authorization_custody.KEYRING_FILE_ENV, str(tmp_path / "missing-keyring"))
+    try:
+        assert projection_runtime._unsupported_schema_requires_projected_boundary(tmp_path) is True
+        with pytest.raises(projection_runtime.ProjectionRuntimeUnavailable):
+            projection_runtime.load_active_projection_runtime(tmp_path)
+    finally:
+        if holder is not None:
+            holder.close()
 
 
 def test_unknown_present_schema_never_falls_into_raw_retrieval(

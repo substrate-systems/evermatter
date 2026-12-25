@@ -13,6 +13,7 @@ from . import (
     memory_refs,
     note_types,
     relation_registry,
+    source_corrections,
     topic_carrier_considerations,
     vault,
     vocabulary_evidence,
@@ -285,9 +286,10 @@ def _visible(vault_root: Path, item: Mapping[str, Any]) -> bool:
     if len(refs) > 16:
         return False
     try:
+        replaced = source_corrections.silence(vault_root)
         return all(
-            egress.release_level_for(vault_root, _path(vault_root, item, ref)) == DISCLOSURE_MAX
-            for ref in refs
+            egress.release_level_for(vault_root, path) == DISCLOSURE_MAX and not replaced.covers(path)
+            for path in (_path(vault_root, item, ref) for ref in refs)
         )
     except (ValueError, OSError):
         return False
@@ -298,7 +300,10 @@ def _read(vault_root: Path, item: Mapping[str, Any], ref: str) -> dict[str, Any]
     if spec is not None:
         return _read_registry_overlay(vault_root, spec, ref)
     path = _path(vault_root, item, ref)
-    if egress.release_level_for(vault_root, path) != DISCLOSURE_MAX:
+    if (
+        egress.release_level_for(vault_root, path) != DISCLOSURE_MAX
+        or source_corrections.silence(vault_root).covers(path)
+    ):
         raise ValueError("VOCABULARY_ITEM_NOT_FOUND: refresh observed work")
     try:
         raw = get_page.get_page(vault_root, path=path)
@@ -513,6 +518,7 @@ def context(
 
     def bounded(page_ref):
         page = pages[page_ref]
+        body = egress.text_by_view(vault_root, page["body"])
         return {
             "ref": page_ref,
             "path": page["path"],
@@ -522,8 +528,8 @@ def context(
                 for key in ("type", "title", *memory_refs.IDENTITY_KEYS)
                 if key in page["frontmatter"]
             },
-            "body": page["body"][:max_body_chars],
-            "truncated": len(page["body"]) > max_body_chars,
+            "body": body[:max_body_chars],
+            "truncated": len(body) > max_body_chars,
         }
 
     evidence_refs = [entry.ref for entry in page_evidence]

@@ -37,6 +37,22 @@ _REQUIRED = {  # nosemgrep: ep-word-set -- the closed argument names of held-res
 RESOLVE_FIELDS = tuple(_REQUIRED)
 
 
+def how_to_answer(choice: str) -> str:
+    """The sentences that lead the owner to a held item and to its `choice`, for the refusals of other modules."""
+    return (
+        "While the service runs, list the item with inspect_memory operation review.held. "
+        f"Answer it with manage_memory operation maintenance.held_resolve and {choice}."
+    )
+
+
+#: What follows each time that the owner takes the file of a stored page out of the vault: the store keeps the page
+#: until this answer. Every text that asks for such a step ends with these sentences.
+REMOVE_THE_PAGE_TOO = (
+    "When the file of a page is gone, Evermatter holds the deletion and keeps the page. "
+    + how_to_answer("choice keep-mine, which removes the page")
+)
+
+
 def _may_see(vault_root: Path) -> Callable[[str], bool]:
     """A test of whether this caller may see the held item at a path: a held item is its business.
 

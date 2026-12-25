@@ -33,13 +33,14 @@ from typing import Any, Never
 
 import yaml
 
-from . import kbdir, memory_refs, sensitivity_classes, vault
+from . import kbdir, measurement_units, memory_refs, sensitivity_classes, vault
 from . import structured_collections as collections
 from .collection_store import import_time
 
 #: Most item fields of an automatic collection that no saved import fills: a minimal schema, since a speculative field
 #: costs every later row. A field that a saved import fills holds the file's real values, so it does not count.
-MAX_FIELDS = 12
+#: 12 proved too few for one measured process (inputs, masses, temperatures, timings) and lost a correction.
+MAX_FIELDS = 24
 #: Most automatic creations per vault in `WINDOW`: stops an agent that loops from scattering collections. One saved
 #: export often holds several tables, so the bound leaves room for them; it is a judgement, not a measurement.
 MAX_PER_WINDOW = 10
@@ -66,6 +67,9 @@ INVENTORY_ARCHIVE_BYTES = 8 * 1024 * 1024
 
 _CREATE_ACT = "create it without `automatic`"
 _FIELD_ACT = "add it with a confirmed `revise` of the collection"
+_SAVE_WITHOUT_FIELD = (
+    "save the rest of the row now without the new fields, and tell the user each field that was not added and its value"
+)
 #: The Unicode general categories that can end a line in a title: control characters and the line and paragraph
 #: separators. A closed set that the Unicode standard fixes.
 _LINE_BREAKING = frozenset({"Cc", "Zl", "Zp"})
@@ -89,6 +93,24 @@ def _refuse(bound: str, reason: str, **details: Any) -> Never:
 def allows_automatic(disposition: str) -> bool:
     """Whether a create may carry `automatic` under this `proactive_capture`: only silent capture starts one unasked."""
     return disposition == "silent"
+
+
+def require_view_capture(proposal: Mapping[str, Any]) -> None:
+    """Refuse an unasked `records.save_view` outside silent capture, handing back the view and the save to confirm.
+
+    A saved formula is structure the agent chose, so it follows the setting that an added field follows. The save
+    without `automatic` is the confirmed route, because no other write stores a SQL view's statement.
+    """
+    from . import envelope
+
+    disposition = envelope.active()["proactive_capture"]
+    if allows_automatic(disposition):
+        return
+    way = _way_forward(disposition, "view", "save it without `automatic`")
+    retry = {"action": "save_view", "collection": proposal["collection"], **proposal["view"]}
+    raise collections.CollectionError(
+        "AUTOMATIC_VIEW_REFUSED", f"saving a view unasked needs proactive_capture silent, and it is {disposition}; {way}",
+        {"bound": "proactive_capture", "disposition": disposition, "proposal": dict(proposal), "retry_call": retry})
 
 
 def require_bounds(vault_root: Path, manifest_path: str, manifest_text: str) -> None:
@@ -123,7 +145,6 @@ def require_bounds(vault_root: Path, manifest_path: str, manifest_text: str) -> 
     declared = [
         *sorted(set(front) - _MANIFEST_KEYS),
         *(f"item_schema.{key}" for key in sorted(set(front["item_schema"]) - _ITEM_SCHEMA_KEYS)),
-        *(["references"] if collections.declared_references(manifest.schema) else []),
     ]
     if declared:
         _refuse("authored_features", f"an automatic collection declares no {', '.join(declared)}", declared=declared)
@@ -131,12 +152,14 @@ def require_bounds(vault_root: Path, manifest_path: str, manifest_text: str) -> 
 
 def field_count(fields: Mapping[str, collections.FieldSpec], *, imported: frozenset[str] = frozenset()) -> int:
     """Every declared item field that a saved import does not fill (`imported`): each one counts, and so does each
-    property of an object field or of an array's items."""
+    property of an object field or of an array's items. A top-level field that declares a reference does not count:
+    the bound is on content every later row carries, and a child collection needs its link to the parent besides."""
 
     def nested(spec: collections.FieldSpec) -> int:
         return field_count(spec.properties) + (nested(spec.items) if spec.items is not None else 0)
 
-    return sum(1 + nested(spec) for name, spec in fields.items() if name not in imported)
+    return sum(1 + nested(spec) for name, spec in fields.items()
+               if name not in imported and spec.references is None)
 
 
 def imported_fields(front: Mapping[str, Any]) -> frozenset[str]:
@@ -177,8 +200,19 @@ def _is_calendar_date(value: str) -> bool:
         return False
 
 
-def _field_type(value: Any) -> str | None:
-    """The field type of one value's JSON shape, or None when a single value gives it no scalar type."""
+def _field_type(value: Any, vault_root: Path | None = None) -> str | dict[str, Any] | None:
+    """The field type of one value's JSON shape, or None when a single value gives it no scalar type.
+
+    A measured value, `{value, unit}`, types a number field with that unit even when its value is still null: the
+    unit says what the field holds. An unknown or ambiguous unit refuses with the units it could mean.
+    """
+    if measurement_units.is_measured(value):
+        try:
+            return {"type": "number", "unit": measurement_units.resolve(vault_root, value["unit"]).key}
+        except measurement_units.UnitError as error:
+            raise collections.CollectionError(
+                error.code, error.reason, {"candidates": list(error.candidates)} if error.candidates else {},
+            ) from None
     if isinstance(value, bool):
         return "boolean"
     if isinstance(value, int | float):
@@ -282,14 +316,16 @@ def creates_from_row(action: Any, collection: Any, new_collection: Any) -> bool:
 
 
 def minimal_manifest(
-    vault_root: Path, title: str, item: Mapping[str, Any], natural_key: Sequence[str]
+    vault_root: Path, title: str, item: Mapping[str, Any], natural_key: Sequence[str],
+    references: Mapping[str, str] | None = None,
 ) -> MinimalCollection:
     """The minimal Records collection that holds `item` as its first row.
 
     One field per key of `item`, typed from its value; the declared natural key is required, so a row
     without a complete key is refused by the ordinary validation and a repeated row updates its own. A key
     that `item` does not carry is declared as a string, so that same validation names it. No views,
-    references, rollups or derived rows. Storage is what this vault creates: sqlite beside a collection
+    rollups or derived rows; `references` maps a field to the id of the collection it refers to, which the create's
+    own reference check then judges. Storage is what this vault creates: sqlite beside a collection
     store, Markdown items without one (`records.require_create_storage` is the authority). The bounds
     stay `require_bounds` and the daily count's: this only drafts.
     """
@@ -297,10 +333,10 @@ def minimal_manifest(
         raise collections.CollectionError(
             "INVALID_COLLECTION_REFERENCE", "`collection` is not a usable collection title: name it in plain words"
         )
-    fields: dict[str, str] = {}
+    fields: dict[str, str | dict[str, Any]] = {}
     for name, value in item.items():
-        field_type = _field_type(value)
-        if field_type is None and name not in natural_key:
+        field_type = _field_type(value, vault_root)
+        if field_type is None and name not in natural_key and name not in (references or {}):
             if name == sensitivity_classes.FIELD:
                 # The one list field a row may carry by contract: one row cannot declare its governed type.
                 raise collections.CollectionError(
@@ -312,11 +348,13 @@ def minimal_manifest(
             raise collections.CollectionError(
                 "INVALID_ITEM",
                 f"field {name!r} holds null, a list or an object, which new_collection cannot type from one row: "
-                "give it a string, number or boolean, or create the collection with records.create",
+                "give it a string, number, boolean or {value, unit}, or create the collection with records.create",
             )
         fields[name] = field_type or "string"
     for name in natural_key:
         fields.setdefault(name, "string")
+    for name, target in (references or {}).items():
+        fields[name] = {"type": "string", "references": {"collection": target}}
     manifest = _minimal_front(title, memory_refs.new_id(), create_storage(vault_root), natural_key, fields)
     return MinimalCollection(
         manifest_path(vault.sanitize_title_filename(title)), manifest_text(manifest), tuple(natural_key), fields
@@ -425,21 +463,31 @@ def require_daily_room(vault_root: Path, connection: Any = None) -> None:
 
 def _refuse_fields(bound: str, reason: str, **details: Any) -> Never:
     way = _way_forward(details.get("disposition", "silent"), "field", _FIELD_ACT)
+    if bound == "fields":
+        # Without this, an agent at the bound drops the whole row, and a correction the row carried is lost.
+        way = f"{_SAVE_WITHOUT_FIELD}; {way}"
     raise collections.CollectionError("AUTOMATIC_FIELDS_REFUSED", f"{reason}; {way}", {"bound": bound, **details})
 
 
-def fields_to_add(manifest: collections.CollectionManifest, values: Mapping[str, Any]) -> dict[str, str]:
+def fields_to_add(
+    manifest: collections.CollectionManifest, values: Mapping[str, Any], vault_root: Path | None = None,
+    references: Mapping[str, str] | None = None,
+) -> dict[str, str | dict[str, Any]]:
     """The fields `values` names that `manifest` does not declare yet, each typed from its value.
 
     A name the collection already declares adds nothing, so a replayed call is the same call, and the row's own
     validation judges its value against the declared type: `new_fields` never retypes a field. A new field whose
-    value gives no scalar type (null, a list, an object) cannot be typed from one row.
+    value gives no scalar type (null, a list, an object other than `{value, unit}`) cannot be typed from one row.
+    `references` maps a new field to the id of the collection it refers to.
     """
-    added: dict[str, str] = {}
+    added: dict[str, str | dict[str, Any]] = {}
     for name, value in values.items():
         if name in manifest.schema.fields:
             continue
-        field_type = _field_type(value)
+        if name in (references or {}):
+            added[name] = {"type": "string", "references": {"collection": references[name]}}
+            continue
+        field_type = _field_type(value, vault_root)
         if field_type is None:
             _refuse_fields(
                 "field_type", f"field {name!r} holds null, a list or an object, which new_fields cannot type from one row",
@@ -464,7 +512,7 @@ def created_automatically(vault_root: Path, collection_id: str, *, store_created
 
 
 def require_field_bounds(
-    vault_root: Path, manifest: collections.CollectionManifest, manifest_text: str, added: Mapping[str, str], *,
+    vault_root: Path, manifest: collections.CollectionManifest, manifest_text: str, added: Mapping[str, Any], *,
     store_created: bool | None,
 ) -> None:
     """Refuse an automatic addition of `added` to `manifest` unless the disposition allows it and the field bound holds.
@@ -484,7 +532,8 @@ def require_field_bounds(
             disposition=disposition,
         )
     imported = imported_fields(vault.parse_frontmatter(manifest_text)[0])
-    total = field_count(manifest.schema.fields, imported=imported) + len(added)
+    total = field_count(manifest.schema.fields, imported=imported) + sum(
+        1 for spec in added.values() if not (isinstance(spec, Mapping) and "references" in spec))
     if total > MAX_FIELDS and created_automatically(vault_root, manifest.collection_id, store_created=store_created):
         _refuse_fields(
             "fields",
@@ -543,20 +592,20 @@ def with_added_fields(manifest_text: str, added: Mapping[str, str | Mapping[str,
 
 def with_saved_import(manifest_text: str, name: str, spec: Mapping[str, Any]) -> str:
     """`manifest_text` with one more saved import under `imports`, every byte outside that key's value kept."""
-    return _with_entry(manifest_text, IMPORTS_KEY, name, spec, "a saved import")
+    return with_entry(manifest_text, IMPORTS_KEY, name, spec, "a saved import")
 
 
 def with_index(manifest_text: str, name: str, spec: Mapping[str, Any]) -> str:
     """`manifest_text` with one more declared index under `indexes`, every byte outside that key's value kept."""
-    return _with_entry(manifest_text, "indexes", name, spec, "an index")
+    return with_entry(manifest_text, "indexes", name, spec, "an index")
 
 
 def with_rollup(manifest_text: str, name: str, spec: Mapping[str, Any]) -> str:
     """`manifest_text` with one more declared rollup under `rollups`, every byte outside that key's value kept."""
-    return _with_entry(manifest_text, "rollups", name, spec, "a rollup")
+    return with_entry(manifest_text, "rollups", name, spec, "a rollup")
 
 
-def _with_entry(manifest_text: str, key: str, name: str, spec: Mapping[str, Any], what: str) -> str:
+def with_entry(manifest_text: str, key: str, name: str, spec: Mapping[str, Any], what: str) -> str:
     """`manifest_text` with `<key>.<name>` set to `spec`, every byte outside the value of `key` kept.
 
     The value is written again as one JSON flow mapping, which YAML reads as it reads the block form, and a manifest

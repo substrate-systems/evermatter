@@ -1321,7 +1321,7 @@ def test_a_blank_title_is_refused_before_the_fetch(upload_env, origin, monkeypat
 
     reply = _save(upload_env, monkeypatch, tmp_path, {"title": "   ", "url": origin.url("/article")})
 
-    assert "Title is empty (missing: ['title'])" in reply["error"]["message"]
+    assert "`title` is required" in reply["error"]["message"]
     assert origin.requests == []
 
 
@@ -1333,6 +1333,16 @@ def test_a_bad_sensitivity_label_is_refused_before_the_fetch(
         "title": "Notes on tides", "url": origin.url("/article"), "sensitivity": ["not-a-class"]})
 
     assert "SENSITIVITY" in reply["error"]["code"]
+    assert origin.requests == []
+
+
+def test_a_project_key_that_no_save_takes_is_refused_before_the_fetch(upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/article", ARTICLE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {
+        "title": "Notes on tides", "url": origin.url("/article"), "projects": ["Harbor Light"]})
+
+    assert "Use 'harbor-light'" in reply["error"]["message"]
     assert origin.requests == []
 
 

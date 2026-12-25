@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 from collections.abc import Callable, Container, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TypeVar
@@ -106,7 +107,7 @@ def unknown_title_refusal(
         return None
 
     def absent() -> bool:
-        matches, unread = _titled(vault_root, selector, profile)
+        matches, unread, _ = _titled(vault_root, selector, profile)
         return not matches and not unread
 
     return refusal if _read_on_declaration(vault_root, budget, absent, profile=profile) is True else None
@@ -115,25 +116,30 @@ def unknown_title_refusal(
 def unmanifested_path_refusal(
     vault_root: Path, selector: object, budget: request_budget.RequestBudget, *, profile: str,
 ) -> OpError | None:
-    """The refusal of a collection path whose last part is no manifest name, as the commit gives it, or None where that
-    is not certain.
+    """The refusal of a collection path that names no collection, as the commit gives it, or None where that is not certain.
 
     A path such as a collection's folder is no manifest path whatever the vault holds, so the commit refuses it with
     `INVALID_COLLECTION_PATH`; what it holds decides only the remediation, which names the folder's manifest where one
-    exists. This resolves the path as the commit does, beside the store thread, and gives that refusal. It answers None
-    for a title, a reference, a UUID or a manifest path, which the vault decides. It does not say whether a queued
-    save can bring a manifest into being: the caller decides that (`commands._unknown_collection_title_refusal`).
+    exists. A manifest path that names no file is refused with `COLLECTION_NOT_FOUND`, and only that: a manifest that
+    is there, readable or not, is the vault's to judge. This resolves the path as the commit does, beside the store
+    thread, and gives that refusal. It answers None for a title, a reference or a UUID. It does not say whether a
+    queued save can bring a manifest into being: the caller decides that (`commands._unknown_collection_title_refusal`).
     """
     if not isinstance(selector, str) or "/" not in selector or not names_a_manifest(selector.strip()):
         return None
-    if memory_refs.names_reference(selector.strip()) or Path(selector.strip()).name == collections.MANIFEST_FILENAME:
+    if memory_refs.names_reference(selector.strip()):
         return None
+    is_manifest = Path(selector.strip()).name == collections.MANIFEST_FILENAME
+    # Only the check of a name that no file holds pays for a resolution: the usual save names a manifest that exists.
+    if is_manifest and os.path.lexists(Path(vault_root) / selector.strip()):
+        return None
+    refused_code = "COLLECTION_NOT_FOUND" if is_manifest else "INVALID_COLLECTION_PATH"
 
     def refused() -> OpError | None:
         try:
             record_governance.resolve_collection_without_receipt(vault_root, selector)
         except collections.CollectionError as error:
-            if error.code == "INVALID_COLLECTION_PATH":
+            if error.code == refused_code:
                 return OpError(error.code, error.reason, collections.collection_remediation(error))
         return None
 
@@ -168,7 +174,7 @@ class TitleAmbiguity(OpError):
 
 def resolve_collection(
     vault_root: Path, selector: str | None, *, profile: str, unserved: Callable[[], str | None] | None = None,
-    certain: bool = False,
+    certain: bool = False, unfinished: Callable[[str], str | None] | None = None,
 ) -> str | None:
     """The manifest path of the collection `selector` names by title; `selector` otherwise.
 
@@ -180,24 +186,35 @@ def resolve_collection(
     in a store this thread does not serve, so whether it carries the title is unknown here. With
     `certain`, it answers there even when one readable collection carries the title, because an
     unread one may carry it too.
+
+    A collection whose create or import has not finished carries its title too, so the call that names
+    it goes on as one that names its path, and hears that path's refusal. `unfinished` answers instead
+    of the path for such a collection, for a call that must do more first.
     """
     if selector is None or names_a_manifest(selector.strip()):
         return selector
-    matches, unread = _titled(vault_root, selector, profile)
+    matches, unread, being_made = _titled(vault_root, selector, profile)
     if len(matches) > 1:
         # The refusal names these manifests, so each is recorded as released, as the inventory records it.
-        raise TitleAmbiguity(selector, record_governance.released_manifest_paths(vault_root, matches))
+        released = record_governance.released_manifest_paths(
+            vault_root, [path for path in matches if path not in being_made],
+            unfinished=being_made.intersection(matches))
+        raise TitleAmbiguity(selector, sorted(released))
     if unread and unserved is not None and (certain or not matches):
         return unserved()
+    if unfinished is not None and matches and matches[0] in being_made:
+        return unfinished(matches[0])
     return matches[0] if matches else selector
 
 
-def _titled(vault_root: Path, title: str, profile: str) -> tuple[list[str], int]:
-    """The manifest paths of the visible collections of `profile` that carry `title`, and how many more live in a store
-    this thread does not serve. Titles compare as the vault compares every title (`vault.title_key`)."""
+def _titled(vault_root: Path, title: str, profile: str) -> tuple[list[str], int, frozenset[str]]:
+    """The manifest paths of the visible collections of `profile` that carry `title`, how many more live in a store
+    this thread does not serve, and which paths name an unfinished collection. Titles compare as the vault compares
+    every title (`vault.title_key`)."""
     key = vault.title_key(title)
-    titles, unread = record_governance.visible_collection_titles(vault_root, semantic_profile=profile, title=title)
-    return sorted(path for found, path in titles if vault.title_key(found) == key), unread
+    titles, unread, being_made = record_governance.visible_collection_titles(
+        vault_root, semantic_profile=profile, title=title)
+    return sorted(path for found, path in titles if vault.title_key(found) == key), unread, being_made
 
 
 def row_id(profile: str, row: Mapping[str, Any]) -> str | None:
@@ -319,6 +336,19 @@ def unbindable_row_refusal(item_id: object, *, profile: str) -> OpError | None:
     return no_such_row(named)
 
 
+def stale_row(item_id: str, current: str, moved: Sequence[str] = ()) -> tuple[str, dict[str, Any]]:
+    """The reason and the details of the `STALE_ITEM` refusal of `item_id`, whose row now has the id `current`.
+
+    `moved` names what an edit by that id writes and a later change also wrote, where the store can tell.
+    """
+    if not moved:
+        return (f"id {item_id} is stale: the row has changed and now has id {current}. "
+                "Query it again and retry with the current id."), {"current_id": current}
+    return (f"id {item_id} is stale: a later change also wrote {', '.join(moved)}, which this edit writes, and the "
+            f"row now has id {current}. Query it again and retry with the current id."
+            ), {"current_id": current, "moved_fields": list(moved)}
+
+
 def bound_row(
     item_id: str, matches: Sequence[tuple[str, str]], snapshot: str | None, *, profile: str, stale_ok: bool = False
 ) -> dict[str, str]:
@@ -348,12 +378,8 @@ def bound_row(
     key, version = matches[0]
     current = page_ids.part_id(key, version)
     if current != item_id and not stale_ok:
-        raise OpError(
-            "STALE_ITEM",
-            f"id {item_id} is stale: the row has changed and now has id {current}. "
-            "Query it again and retry with the current id.",
-            details={"current_id": current},
-        )
+        reason, details = stale_row(item_id, current)
+        raise OpError(ROW_STALE, reason, details=details)
     return {"item_key": key, "expected_item_version": version, "expected_container_hash": snapshot}
 
 
@@ -404,21 +430,51 @@ ROW_STALE = "STALE_ITEM"
 
 
 def snapshot_row_refusal(
-    vault_root: Path, selector: str, item_id: str, *, profile: str
+    vault_root: Path, selector: str, item_id: str, *, profile: str, stale_ok: bool = False
 ) -> tuple[OpError | None, dict[str, str] | None]:
     """The refusal or the binding of `item_id` in the served snapshot, read by the store's binder.
 
     Run inside `decide_on_declaration`'s read. `(None, None)` where the binder cannot answer or its
-    refusal is not one the snapshot proves.
+    refusal is not one the snapshot proves. `stale_ok` binds a stale id, for a caller that holds the edit to the
+    version it names.
     """
     from .collection_store import preview
 
     try:
         named = row_reference(item_id, profile=profile)
-        bound = preview.bind_row(vault_root, selector, named, profile=profile)
+        bound = preview.bind_row(vault_root, selector, named, profile=profile, stale_ok=stale_ok)
     except OpError as error:
         return (error if error.code in (ROW_NOT_FOUND, ROW_STALE) else None), None
     return None, bound
+
+
+def file_row_binding(
+    vault_root: Path, manifest: collections.CollectionManifest, item_id: str, *, profile: str,
+) -> dict[str, str] | None:
+    """The binding that `item_id` stands for in a file-backed collection's snapshot, or None.
+
+    The leaf binds such an id by a query of the collection (`bind_item`), which records what it reads. This reads
+    the collection as the file writer does and answers only the clean case: one readable row of the id's head,
+    at the version that the id names. Every refusal of the binder, a missing, stale or ambiguous row, is left to
+    the save, so it answers None for each of them.
+    """
+    try:
+        named = row_reference(item_id, profile=profile)
+    except OpError:
+        return None
+    from . import record_formats
+
+    snapshot = record_formats.load_adapter(
+        vault_root, manifest, authorize_path=record_governance.full_release_filter(vault_root),
+    ).read()
+    head = id_head(named)
+    found = [record for record in snapshot.records if page_ids.part_head(record.identity.key) == head]
+    if len(found) != 1 or found[0].ambiguous:
+        return None
+    key, version = found[0].identity.key, found[0].source.hash
+    if page_ids.part_id(key, version) != named:
+        return None
+    return {"item_key": key, "expected_item_version": version, "expected_container_hash": snapshot.snapshot}
 
 
 class DeclaredValueError(OpError):

@@ -1,8 +1,9 @@
 """An agent imports a folder by sending one archive and repeating one call until it is filed.
 
 Every case runs the published tools, the real upload receiver, the real unpacker and a real vault. The send
-step is the reply's own `curl` line, parsed and run against the receiver. Only the session identity is
-synthetic, as in `test_agent_upload_handoff.py`; the receiver needs one, and a stdio session has none.
+step is the request that the upload block makes from the reply's `send` values, posted to the receiver. Only the
+session identity is synthetic, as in `test_agent_upload_handoff.py`; the receiver needs one, and a stdio session has
+none.
 """
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from _curl_send import curl_request
+from _send_request import send_request
 from fastmcp import Client, FastMCP
 from test_adoption_paging import PDF
 
@@ -100,10 +101,10 @@ class _Agent:
         return result.structured_content
 
     async def send(self, step: dict, archive: bytes) -> httpx.Response:
-        """Run the reply's `send` line with `<token>` and `<archive>` filled in, as its text tells the agent."""
+        """Send the archive with the reply's `send` values and lane, as the upload block does for a small file."""
         path = self.scratch / "archive.bin"
         path.write_bytes(archive)
-        url, request = curl_request(step["next"][0]["shell"], token=step["token"], archive=str(path))
+        url, request = send_request(step["send"], path, lane=step["lane"])
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.receiver)) as http:
             return await http.post(url, **request)
 
@@ -461,7 +462,7 @@ def test_the_import_lane_is_refused_on_exomem_cloud(agent):
     with principal.request_scope(cloud), pytest.raises(ValueError) as refused:
         upload_handoff.prepare_upload(agent.vault, lane="import", expected_sha256="0" * 64)
 
-    assert "UPLOAD_LANE_UNAVAILABLE" in str(refused.value) and "evermatter cloud import" in str(refused.value)
+    assert "UPLOAD_LANE_UNAVAILABLE" in str(refused.value) and "evermatter cloud import" not in str(refused.value)
 
 
 @pytest.mark.parametrize("lane", ["source", "evidence"])

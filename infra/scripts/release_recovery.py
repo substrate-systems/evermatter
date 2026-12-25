@@ -717,6 +717,80 @@ def stage_cloud(tag: str, directory: Path) -> None:
         shutil.copyfile(source, directory / target)
 
 
+# The read engine is an optional companion of the main package, with one wheel for each of these platforms.
+ENGINE_PACKAGE = "evermatter-core"
+ENGINE_PROJECT = "native/read-engine/pyproject.toml"
+ENGINE_ARCHITECTURES = {"x86_64-unknown-linux-gnu": "x86_64", "aarch64-unknown-linux-gnu": "aarch64"}
+
+
+def engine_version(tag: str) -> str | None:
+    """The version of the engine package at `tag`, or None for a tag cut before the engine was published."""
+    if not run("git", "ls-tree", "--name-only", tag, ENGINE_PROJECT):
+        return None
+    package = tomllib.loads(run("git", "show", f"{tag}:{ENGINE_PROJECT}"))["project"]
+    if Version(package["version"]) != Version(tag.removeprefix("v")):
+        raise ValueError("the read engine's version differs from the release tag")
+    return package["version"]
+
+
+def engine_target(filename: str, version: str) -> str | None:
+    """The target of one of the engine's wheels, or None for any other file."""
+    if distribution_kind(filename, ENGINE_PACKAGE, version) != "wheel":
+        return None
+    platforms = {tag.platform for tag in parse_wheel_filename(filename)[3]}
+    for target, architecture in ENGINE_ARCHITECTURES.items():
+        if all(p.startswith("manylinux") and p.endswith(f"_{architecture}") for p in platforms):
+            return target
+    return None
+
+
+def engine_status(tag: str, *, dry_run: bool) -> dict:
+    """Whether PyPI holds the engine's wheels, and the targets that no published wheel exists for yet.
+
+    A wheel on the GitHub release is the original of its target, so that target is never built again. Every file on
+    PyPI came from there, so `differs` names each one whose bytes are not those of the release's copy.
+    """
+    version = engine_version(tag)
+    if version is None:
+        return {"state": "not part of this release", "build": [], "differs": []}
+    if dry_run:
+        return {"state": "dry run", "build": list(ENGINE_ARCHITECTURES), "differs": []}
+    names = [asset["name"] for asset in release_assets(tag) if engine_target(asset["name"], version)]
+    rows = pypi_files(ENGINE_PACKAGE, version)
+    with tempfile.TemporaryDirectory() as temporary:
+        copies = [name for name in names if any(row["filename"] == name for row in rows)]
+        download_release(tag, copies, Path(temporary))
+        released = {name: sha256(Path(temporary) / name) for name in copies}
+    differs = sorted(row["filename"] for row in rows if released.get(row["filename"]) != row["digests"]["sha256"])
+    if differs:
+        return {"state": "differs from the GitHub release", "build": [], "differs": differs}
+    published = {engine_target(row["filename"], version) for row in rows}
+    originals = {engine_target(name, version) for name in names}
+    return {
+        "state": "present" if published.issuperset(ENGINE_ARCHITECTURES) else "missing",
+        "build": [target for target in ENGINE_ARCHITECTURES if target not in originals],
+        "differs": [],
+    }
+
+
+def publish_engine(tag: str, directory: Path) -> list[Path]:
+    """Keep new engine wheels on the GitHub release, then return the release's wheels that PyPI lacks.
+
+    `directory` holds the wheels this run built. The release's own copy goes to PyPI, so a retry after a
+    failed PyPI upload publishes the bytes of the first build.
+    """
+    version = engine_version(tag)
+    if version is None:
+        raise ValueError(f"{tag} has no read engine to publish")
+    originals = {engine_target(asset["name"], version) for asset in release_assets(tag)}
+    built = [path for path in sorted(directory.iterdir()) if engine_target(path.name, version)]
+    upload_missing(tag, [path for path in built if engine_target(path.name, version) not in originals])
+    names = [asset["name"] for asset in release_assets(tag) if engine_target(asset["name"], version)]
+    release = directory / "release"
+    download_release(tag, names, release)
+    return missing_distributions(sorted(release.iterdir()), pypi_files(ENGINE_PACKAGE, version))
+
+
 def upload_missing(tag: str, paths: Iterable[Path]) -> None:
     """Upload caller-selected assets without replacing existing release bytes."""
     assets = {a["name"]: a for a in release_assets(tag)}
@@ -1222,6 +1296,8 @@ def main() -> None:
             "upload",
             "upload-file",
             "pypi",
+            "engine-status",
+            "engine",
             "qualify-python",
             "images",
             "finish-images",
@@ -1302,13 +1378,19 @@ def main() -> None:
         if args.file is None or not args.file.is_file():
             parser.error("upload-file requires --file to name a file that exists")
         upload_missing(args.tag, [args.file])
-    elif args.command == "pypi":
-        package = project(args.tag)
-        files = list(args.directory.iterdir())
-        missing = missing_distributions(
-            files,
-            release_pypi_files(package_names(package), package["version"]),
-        )
+    elif args.command == "engine-status":
+        print(json.dumps(engine_status(args.tag, dry_run=args.dry_run)))
+    elif args.command in ("pypi", "engine"):
+        if args.command == "engine":
+            if args.dry_run:
+                parser.error("engine uploads release assets and cannot run in a dry run")
+            missing = publish_engine(args.tag, args.directory)
+        else:
+            package = project(args.tag)
+            missing = missing_distributions(
+                list(args.directory.iterdir()),
+                release_pypi_files(package_names(package), package["version"]),
+            )
         destination = args.directory / "missing"
         destination.mkdir()
         for path in missing:

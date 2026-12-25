@@ -1,0 +1,5 @@
+# Vault overlay on the shipped source-taxonomy registry: the domains this vault adds.
+schema_version: 1
+domains:
+  beekeeping:
+    label: Beekeeping

@@ -18,6 +18,6 @@
 
 ## 4. Proof
 
-- [x] 4.1 Measure prompt wall time, time per `cd` and switch, switches per session and profile bytes on matched transcripts. The standalone hook used a local test service. A switch moved the new profile to the command result. The next prompt did not repeat it. A `cd` within the repository started the hook without a service call.
+- [ ] 4.1 Measure prompt wall time, time per `cd` and switch, switches per session and profile bytes on matched transcripts. Still open: the wall times and byte counts are not recorded yet. The behaviour checks so far used the standalone hook and a local test service. A switch moved the new profile to the command result. The next prompt did not repeat it. A `cd` within the repository started the hook without a service call.
 - [ ] 4.2 Replay the cross-repository shape on real clients: a Claude Code session in one bound repository enters another bound repository's worktree inside its working directories with `cd`, and works there through shell commands; record whether the other profile arrives mid-turn (MCP mode) and at the next prompt. Repeat on Codex. Claude Code: after `cd` the repository-switch hook served the other profile mid-turn, before any recall, and the agent applied its rule (one draw). Codex: not run yet.
 - [x] 4.3 Check whether a tool-only client uses `repositories` from the `recall_context` description alone. Given both remote URLs, Codex passed both in `repositories` and received both profiles. The prompt asked for recall without naming the argument.

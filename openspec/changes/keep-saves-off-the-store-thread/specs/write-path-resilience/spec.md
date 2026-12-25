@@ -43,7 +43,7 @@ In a split save of a store-mode vault, the validity stamp SHALL key on a value t
 
 ### Requirement: A Corpus Context Advances In Proportion To What Changed
 
-In a store-mode vault, a save SHALL advance a resident corpus context by applying the existing page delta for the Markdown pages that the audit log names since the context's point. It SHALL read that point, pin its revision at or after it, then advance forward only. The cost MUST follow the pages changed. A delta over the page-delta limit, or a changed registry, policy or lineage input, is left to the background builder.
+In a store-mode vault, a save SHALL advance a resident corpus context by applying the existing page delta for the Markdown pages that the audit log names since the context's point. It SHALL read that point, pin its revision at or after it, then advance forward only. On the store thread the cost MUST follow the pages changed: an advance there takes at most a fixed limit of them and never derives the whole corpus.
 
 #### Scenario: A save follows a few commits
 
@@ -53,7 +53,7 @@ In a store-mode vault, a save SHALL advance a resident corpus context by applyin
 
 #### Scenario: Attachments do not count toward the limit
 
-- **WHEN** one commit records more attachments than the page-delta limit and no page
+- **WHEN** one commit records more attachments than the fixed limit and no page
 - **AND** at most 1024 audit rows follow the context's point
 - **THEN** the context advances without a rebuild
 
@@ -67,15 +67,37 @@ In a store-mode vault, a save SHALL advance a resident corpus context by applyin
 - **WHEN** a Markdown file that the store does not own changes on disk
 - **THEN** the disk proof finds it and the context patches that file by the page delta, without a rebuild
 
-#### Scenario: A bulk change exceeds the limit
+### Requirement: A Wide Change Is Derived Off The Store Thread Before A Rebuild
 
-- **WHEN** more pages changed than the page-delta limit allows
-- **THEN** the save does not reconcile the context itself
-- **AND** the background builder brings it current
+A change over the fixed limit SHALL be derived off the store thread before a rebuild: by the request of a save refused for it, inside that save's wait, by another reader, or by the builder. Such an advance takes at most half of the corpus, reads only the changed pages and MAY derive all of it from states in memory. A wider change, or a changed registry, policy or lineage input, needs the builder's rebuild. Until then a save is refused as retryable, or queued where the write intake accepts it.
+
+#### Scenario: A save follows a wide change
+
+- **WHEN** more pages changed than the fixed limit and at most half of the corpus
+- **AND** the store thread refuses a save that can wait and run again
+- **THEN** the save's request advances the context and runs the save again
+- **AND** the save lands without a rebuild
+
+#### Scenario: The wait ends during the derivation
+
+- **WHEN** a save's wait ends while its request derives a wide change
+- **THEN** the save is refused with `MUTATION_WARMING` and `committed: false`, or queued where the write intake accepts it, and nothing is committed
+- **AND** the background builder that the refusal woke still derives the change
+
+#### Scenario: A wide change commits while the background builder runs
+
+- **WHEN** a change over the fixed limit commits after the builder's running pass has read the pages
+- **THEN** the builder looks again after that pass and brings the context to the change, without a save or a read
+
+#### Scenario: More than half of the corpus changed
+
+- **WHEN** more pages changed than half of the corpus
+- **THEN** no advance takes the change, and the background builder rebuilds the context
+- **AND** a save before that ends is refused with `MUTATION_WARMING` and the reason, or queued where the write intake accepts it
 
 ### Requirement: No Corpus Build Or Reconcile Runs On The Store Thread
 
-While the corpus cache is on, a corpus build or reconcile SHALL run only on the background builder, which reads in bounded snapshots and re-reads changed pages in bounded rounds. Store-thread work that needs a context that is not current SHALL be refused at once with retryable `MUTATION_WARMING` and `committed: false`, and SHALL wake the builder. A save on its worker SHALL join the builder's build for at most its answer budget and MUST NOT own it. A page delta within the limit is not a build.
+While the corpus cache is on, a corpus build or reconcile SHALL run only on the background builder, which reads in bounded snapshots and re-reads changed pages in bounded rounds. Store-thread work that needs a context that is not current SHALL be refused at once with retryable `MUTATION_WARMING`, `committed: false` and the reason, and SHALL wake the builder. A save on its worker SHALL join the builder's build for at most its answer budget and MUST NOT own it. An advance is not a build.
 
 #### Scenario: The corpus cache is turned off
 
@@ -84,8 +106,9 @@ While the corpus cache is on, a corpus build or reconcile SHALL run only on the 
 
 #### Scenario: Store-thread work meets a context that is not current
 
-- **WHEN** work on the store thread needs a corpus context that is cold or behind by more than the limit
+- **WHEN** work on the store thread needs a corpus context that is cold or behind by more than the fixed limit
 - **THEN** it is refused with `MUTATION_WARMING` and `committed: false`
+- **AND** the refusal says that memory is starting up when no context is resident, and otherwise that it re-reads the notes after a change
 - **AND** no build or reconcile starts on the store thread, and the builder wakes
 
 #### Scenario: A non-owned file changes during a build
@@ -108,5 +131,5 @@ While the corpus cache is on, a corpus build or reconcile SHALL run only on the 
 #### Scenario: The builder does not pin the write log
 
 - **WHEN** the builder reads a large vault
-- **THEN** it reads in bounded snapshots, then re-reads the pages that the audit log names after its first read, in rounds until one round's delta is within the limit
+- **THEN** it reads in bounded snapshots, then re-reads the pages that the audit log names after its first read, in rounds until one round's delta is within the fixed limit
 - **AND** no one snapshot stays open for the whole build

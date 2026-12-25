@@ -27,11 +27,19 @@ from contextlib import (
     nullcontext,
     suppress,
 )
+from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
-from .. import call_spans, foreground_priority, mutation_lock, request_budget, state_paths
+from .. import (
+    call_spans,
+    foreground_priority,
+    mutation_lock,
+    read_gate,
+    request_budget,
+    state_paths,
+)
 from . import connection, legacy_originals, reader_gate, replica, schema
 
 logger = logging.getLogger(__name__)
@@ -136,6 +144,15 @@ class _LeaseLockWaits:
 
 # Producer-bound runtimes by vault: the export flush and the in-service owner route find them.
 _SERVING = weakref.WeakValueDictionary()
+#: What a service derives from its store in the background: each is called with the vault root when this process admits
+#: the store and after a commit, and must not wait.
+_FOLLOWERS: list[Callable[[Path], object]] = []
+
+
+def follow_commits(follower: Callable[[Path], object]) -> None:
+    """Call `follower` from now on when this process admits a store and after each commit."""
+    if follower not in _FOLLOWERS:
+        _FOLLOWERS.append(follower)
 
 
 class _Publisher:
@@ -336,14 +353,45 @@ class _Publisher:
                 self.retry = None
 
 
+#: The readers of the read that runs now, in a process that serves no runtime (``one_reads_pool``).
+_ONE_READS_POOL: ContextVar[connection.ReaderPool | None] = ContextVar("collection_store_one_reads_pool", default=None)
+
+
+@contextmanager
+def one_reads_pool(root) -> Iterator[None]:
+    """Lend the steps of one read each other's readers of the store, in a process that has no writer to lend them.
+
+    They close as the block ends. A reader that outlived it would keep the last commits in the WAL, and would stop the
+    writer from replacing the file (``connection.ReaderPool``).
+    """
+    pool = connection.ReaderPool(connection.store_path(root))
+    token = _ONE_READS_POOL.set(pool)
+    try:
+        yield
+    finally:
+        _ONE_READS_POOL.reset(token)
+        pool.close()
+
+
 def reader_pool(root, path):
-    """The reader pool of the serving runtime's cached writer for the store at ``path``, else None.
+    """The reader pool of the serving runtime's cached writer for the store at ``path``, else the one of the read that
+    runs now (``one_reads_pool``), else None.
 
     None means open a fresh reader, as every read did before the pool: no runtime serves ``root``
     here, it holds no live writer, or that writer is not on this store file (R2).
     """
     runtime = _SERVING.get(root) or _SERVING.get(Path(root).resolve())
-    return None if runtime is None else runtime.reader_pool(path)
+    if runtime is not None:
+        return runtime.reader_pool(path)
+    pool = _ONE_READS_POOL.get()
+    return pool if pool is not None and Path(path) == pool.path else None
+
+
+def admitted(root) -> bool:
+    """Whether this process holds the writer lease of the store at ``root`` and admitted the store for this tenure."""
+    runtime = _SERVING.get(root) or _SERVING.get(Path(root).resolve())
+    token = None if runtime is None else runtime.manager._fencing_token
+    return token is not None and bool(runtime.reporting_ready(token))
 
 
 def flush_for_export(vault_root, *, timeout=30.0):
@@ -587,6 +635,8 @@ class CollectionStoreRuntime:
         # The (code, reason) of a routine create's last failed cutover, which its collection refuses with
         # until a cutover succeeds (`admission.create_refusal`).
         self.create_failure = None
+        # Before this worker opens the store, so no door window of the last one admits a release (``read_gate``).
+        read_gate.reset(self.root)
         if not (_bootstrap and not self.path.exists()):
             # Only a producer adopting a copied vault starts before its live store exists.
             initial = self.sample_head()
@@ -599,7 +649,17 @@ class CollectionStoreRuntime:
     def record_acquisition(self, record):
         if self._acquisition is None or self._acquisition.fencing_token != record.fencing_token:
             self._acquisition = record
-            self._admitted_token = None
+            self.withdraw_admission()
+
+    def withdraw_admission(self):
+        """Every un-admission: the read door's gate gets a new epoch, closed, so no window opened before admits."""
+        self._admitted_token = None
+        read_gate.reset(self.root)
+
+    def readmit(self, token):
+        """Give back the admission a step withdrew and then did not need to replace."""
+        self._admitted_token = token
+        read_gate.publish(self.root, self.door_state())
 
     def rebind(self, identity):
         """Serve ``identity``, the ``(store_id, instance_id)`` an owner step made live under the boundary.
@@ -611,6 +671,7 @@ class CollectionStoreRuntime:
         with self.manager._report_lock:
             self._identity = identity
             self._takeover = self._refused = None
+            read_gate.publish(self.root, self.door_state())
 
     def admission_recorded(self, token):
         """Whether ``record_admission(token)`` would change nothing, as for a tenure that kept its admission."""
@@ -623,6 +684,34 @@ class CollectionStoreRuntime:
         self._handed_off = False
         if self._publisher is None:
             self._publisher = _Publisher(self)
+        read_gate.publish(self.root, self.door_state())
+        self._tell_followers()
+
+    def door_state(self):
+        """``(store_id, instance_id, fencing_token)`` that a read door may serve under, or None while it may not."""
+        manager = self.manager
+        token = manager._fencing_token if manager.config.enabled else 0
+        admitted = token is not None and (not self._bootstrap or self._admitted_token == token)
+        if not admitted or self._identity is None or manager._store_released or manager._store_closed:
+            return None
+        return (*self._identity, token)
+
+    def door_transition(self):
+        """This runtime's transition on the read door's gate: every step that waits on release pins takes one."""
+        return read_gate.transition(self.root, self.door_state)
+
+    def _note_commit(self):
+        """Start what follows a commit of this store in the background: the replica copy and each follower."""
+        if self._publisher is not None:
+            self._publisher.note_commit()
+        self._tell_followers()
+
+    def _tell_followers(self):
+        for follow in _FOLLOWERS:
+            try:
+                follow(self.root)
+            except Exception:  # noqa: BLE001 - the commit stands whatever a derived index does with it
+                logger.warning("a follower of the collection store could not start", exc_info=True)
 
     def publication_held(self, reason):
         """An admission whose publication kept entries hold: the replica stays pending and the publisher retries."""
@@ -721,12 +810,20 @@ class CollectionStoreRuntime:
         if handle is not None:
             if self.manager._store_release_pins or handle.connection.in_transaction:
                 return False
-            # Quiescent close and the reader pool are the only cross-thread handle operations. The pool
-            # has its own lock and lends one reader to one borrower at a time; close leaves a lent
-            # reader to close when its lend ends.
-            self._handle = None
-            self._writer_token = None
-            handle.close()
+            # No bound here: a caller that waits for the door's windows holds its own transition around this one.
+            door = self.door_transition()
+            try:
+                door.begin(time.monotonic())
+                door.ready()
+                door.bump()
+                # Quiescent close and the reader pool are the only cross-thread handle operations. The pool
+                # has its own lock and lends one reader to one borrower at a time; close leaves a lent
+                # reader to close when its lend ends.
+                self._handle = None
+                self._writer_token = None
+                handle.close()
+            finally:
+                door.end()
             # The commit's resident resolver belongs to the writer that held the store, and so do the kept page cuts:
             # a store that another writer replaces may repeat the revisions that key them.
             from ..governance import admitted_view
@@ -746,6 +843,7 @@ class CollectionStoreRuntime:
         """
         manager = self.manager
         until = time.monotonic() + drain_seconds
+        door = self.door_transition()
         if drain_seconds:
             with manager._store_condition:
                 self._retire_drain_until, self._retire_drain_cause = until, drain_cause
@@ -756,16 +854,18 @@ class CollectionStoreRuntime:
                         # Nothing to close, so skip `_report_lock`: a store renewal holds it across its coordinator
                         # call, and a create under the vault boundary retires here after it asks for one (D11).
                         return True
+                door.begin(until)
                 # The report lock comes before the manager lock, so the wait holds neither.
                 with manager._report_lock, manager._lock:
                     if (not (manager._store_borrowers or manager._store_handoff)
-                            and self._retire_handle()):
+                            and door.ready() and self._retire_handle()):
                         return True
                 with manager._store_condition:
                     if (left := until - time.monotonic()) <= 0:
                         return False
                     manager._store_condition.wait(min(0.05, left))
         finally:
+            door.end()
             if drain_seconds:
                 with manager._store_condition:
                     self._retire_drain_until = self._retire_drain_cause = None
@@ -956,9 +1056,8 @@ class CollectionStoreRuntime:
         try:
             yield CollectionWriter(self.root, handle)
         finally:
-            if (not handle._closed and handle.connection.total_changes != before
-                    and self._publisher is not None):
-                self._publisher.note_commit()
+            if not handle._closed and handle.connection.total_changes != before:
+                self._note_commit()
 
     @contextmanager
     def checkout(self):
@@ -1036,8 +1135,8 @@ class CollectionStoreRuntime:
                         # this borrower lent the store to its producer (``StoreServer.lent``).
                         changed = not handle._closed and handle.connection.total_changes != before
             finally:
-                if changed and self._publisher is not None:
-                    self._publisher.note_commit()
+                if changed:
+                    self._note_commit()
 
     @contextmanager
     def _publication_writer(self, token, *, borrow_cached=False):
@@ -1101,7 +1200,7 @@ class CollectionStoreRuntime:
         holds meanwhile (`StoreServer.publication_turn`). Each resumed step first
         renews the lease with the coordinator, so a host that lost it while copying
         abandons the swap. Returns the published head (possibly older than the live one),
-        or None when the store is busy or a verification-only attempt needs a retry.
+        or None when the store or another publication is busy, or a verification-only attempt needs a retry.
         """
         from ..cli_ops import OpError
         from ..writer_lease import CollectionStoreHead
@@ -1146,7 +1245,8 @@ class CollectionStoreRuntime:
             if error.code == "COLLECTION_STORE_BUSY" and not getattr(error, "gate_held", False):
                 return None
             raise
-        if not stage_new and result.status == "retry_pending":
+        # Another publication in this process ends soon, and a pending create or pack install waits for the next copy.
+        if result.running or not stage_new and result.status == "retry_pending":
             return None
         if result.status == "held":
             raise connection.CollectionStoreError(replica.HELD_CODE, result.reason)
@@ -1331,6 +1431,9 @@ def wal_limit_bytes() -> int:
 #: frames it could not copy (``vault_store.wal_record``).
 WAL_RETRY_SECONDS = 1.0
 WAL_RECORD_SECONDS = 30.0
+#: How that record names a read beside the store thread, whose work can keep its snapshot for as long as it runs.
+#: ``@`` and the asking site (``_call_site``) follow it.
+READ_BESIDE_HOLDER = "a read beside the store thread"
 _SERVERS: dict[Path, StoreServer] = {}
 _SERVED: dict[Path, object] = {}  # vault root -> the lease manager of the service serving it
 _SERVERS_LOCK = threading.Lock()
@@ -1497,7 +1600,8 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
     even where a file collection carries the title, because the open store may call it ambiguous. A
     vault with no store, a process that serves no store, a title that names no visible
     collection, and a call that may create its collection (``creates_from_row``) leave `arguments` as they are,
-    and the facade answers.
+    and the facade answers. The store's answer that a title names no visible collection stands only while the
+    collections are the ones it was looked up under (``proven_look_up``).
     """
     from .. import automatic_collection, collection_refs
     from ..cli_ops import OpError
@@ -1528,10 +1632,30 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
     title_preflight = (selector, profile, command, arguments)
     opened = server.runtime is not None
 
+    def proven_look_up():
+        """The look-up, once more where the collections changed between its routing proof and its snapshot.
+
+        The proof hides a collection whose create or import it saw unfinished, and one it never saw. Where that work
+        finished before the snapshot began, the title names nothing here, though its collection answers. A match needs
+        no such check: the request it routes proves its own binding.
+        """
+        from . import ownership
+
+        routed = proof
+        for _again in (False, True):
+            path = server.read_beside(resolve, initial=routed, progress=False, borrow=False,
+                                      title_preflight=title_preflight, slot=not write)
+            if path != selector:
+                return path
+            current = ownership.fresh_proof(root)
+            if current.binding == routed.binding:
+                return path
+            routed = current
+        raise connection.release_changed("the collections changed again while this title was looked up")
+
     def look_up():
         try:
-            return server.read_beside(resolve, initial=proof, progress=False, borrow=False,
-                                      title_preflight=title_preflight, slot=not write)
+            return proven_look_up()
         except OpError as error:
             if not write or error.details.get("status") != "retryable":
                 raise
@@ -1601,23 +1725,114 @@ def read_served(vault_root, work, *, queue=False):
 
     A background pass, such as the service's activation index build, otherwise reads every store
     collection as unserved and leaves it out. The work reads one snapshot of the store's last commit
-    beside the store thread (``StoreServer.read_beside``), so keep it short. By default it never
+    beside the store thread (``StoreServer.read_beside``), so keep it short: a create, a publication and
+    a takeover wait for it, and it never parks for requests (``foreground_priority.borrowing``). By default it never
     queues on the store thread: where no admitted writer is open, as while the store opens or after
     it released its lease when idle, it is refused as busy (`COLLECTION_STORE_BUSY`). Work that this
     process owes to its own commits, such as a round of the due-state projection queue, passes
     ``queue`` True: there a read with no admitted writer sends one empty admission unit to the store
     thread, whose checkout opens a writer, and ``work`` then reads beside that writer on the caller's
     thread. A call that a request already binds, a vault whose store owns nothing, a process that
-    serves no store for it and a rolled-back store run ``work`` as it is.
+    serves no store for it and a rolled-back store run ``work`` as it is. Inside a ``WholePass`` the read
+    waits for a store that refuses it.
     """
     from . import capability
+    from .preview import bound_writer
 
     root = Path(vault_root).resolve()
-    served = _unbound_server(root)
-    if served is None or capability.records_summary_disabled(root):
-        return work()
-    server, proof = served
-    return server.read_beside(work, initial=proof, progress=False, queue=queue)
+
+    def read(work=work):
+        served = _unbound_server(root)
+        if served is None or capability.records_summary_disabled(root):
+            return work()
+        server, proof = served
+
+        def borrowed():
+            with foreground_priority.borrowing():
+                return work()
+
+        return server.read_beside(borrowed, initial=proof, progress=False, queue=queue)
+
+    whole = getattr(_PASSES, "whole", None)
+    return read() if whole is None or bound_writer(root) is not None else whole.read(read, work)
+
+
+#: How long a read of a ``WholePass`` waits for a store that refuses it. A handoff, a publication or a takeover ends
+#: well inside it. When it runs out, the pass is refused and starts again from nothing, so its cost is one pass.
+PASS_WAIT_SECONDS = 60.0
+PASS_RETRY_SECONDS = 1.0
+
+
+class WholePass:
+    """A pass that reads the store in slices, and whose result replaces what a whole earlier pass published.
+
+    Such a pass must not take a store that is busy for a collection that is empty or unreadable. Each ``read_served``
+    inside ``reading`` waits for the store, up to ``PASS_WAIT_SECONDS``. After that the pass is ``refused``: its reads
+    wait no more, and its owner drops the result and starts again. An error that the read's own work raises twice is
+    that collection's own state. It raises as it does outside a pass, and refuses nothing.
+
+    Between two slices the pass holds no borrow and no snapshot of the store. ``read_served`` ends the borrow with
+    each slice; a snapshot left open would keep the WAL from being copied back for the whole pass, so the pass says so.
+    """
+
+    def __init__(self, stopped=lambda: False):
+        self.stopped, self.refused, self.pinned = stopped, False, False
+
+    @contextmanager
+    def reading(self):
+        _PASSES.whole = self
+        try:
+            yield self
+        finally:
+            _PASSES.whole = None
+
+    def read(self, read, work):
+        from ..cli_ops import OpError, _AuditBudgetExhausted
+        from ..vault_store import read as vault_store_read
+
+        own = []
+
+        def watched():
+            try:
+                return work()
+            except Exception as error:
+                own.append(error)
+                raise
+
+        self.require_whole()
+        if not self.pinned and vault_store_read.snapshot_open():
+            self.pinned = True
+            logger.warning("a pass over the whole store keeps a page snapshot open across its slices")
+        until = time.monotonic() + PASS_WAIT_SECONDS
+        while True:
+            request_budget.checkpoint()
+            failed = len(own)
+            try:
+                return read(watched)
+            except _AuditBudgetExhausted:
+                raise
+            except (connection.CollectionStoreError, OpError):
+                if len(own) > failed:
+                    if failed:
+                        raise  # the store may have closed under the work the first time, so it is asked twice
+                elif self.stopped() or time.monotonic() >= until:
+                    self.refused = True
+                    raise
+            time.sleep(PASS_RETRY_SECONDS)
+
+    def require_whole(self):
+        if self.refused:
+            raise connection.busy("the collection store refused a read of this pass, so the pass starts again")
+
+
+#: The pass that this thread runs. Not a context variable: a thread that the pass starts is no part of it.
+_PASSES = threading.local()
+
+
+def require_whole_pass():
+    """Raise busy inside a ``WholePass`` that the store refused, before the pass writes a result of its own."""
+    if (whole := getattr(_PASSES, "whole", None)) is not None:
+        whole.require_whole()
 
 
 def read_slice(vault_root, work):
@@ -1715,6 +1930,11 @@ def _pack_route(root):
     return Routed(server, proof)
 
 
+#: What decides an owned page in a process that serves no store: the read door's own reader of the store's last commit,
+#: with ``read_beside`` and ``missed_read`` of a ``StoreServer`` (``read_door_serve._owned_pages``).
+READER_BESIDE: ContextVar[Any] = ContextVar("reader_beside", default=None)
+
+
 def projection_route(vault_root, path):
     """Route only canonically owned paths; a view never substitutes for an unavailable store."""
     import os
@@ -1741,7 +1961,7 @@ def projection_route(vault_root, path):
     entry = ownership.owned(root, path)
     if entry is None:
         return None
-    server = _server(root)
+    server = _server(root) or READER_BESIDE.get()
     if server is None:
         raise OpError("COLLECTION_STORE_UNAVAILABLE", "canonical projections require the serving collection store")
     return server
@@ -2006,6 +2226,13 @@ def on_store_thread(vault_root) -> bool:
     return server is not None and server.thread is threading.current_thread()
 
 
+def between_turns(vault_root) -> bool:
+    """Whether the store thread of ``vault_root`` runs no request and no tick now, so that each commit that a reader
+    could see before this call has ended its turn, with what the turn does after its commit. A plain dict read."""
+    server = _SERVERS.get(Path(vault_root).resolve())
+    return server is not None and (server._occupant is None or server._occupant is _IDLE)
+
+
 #: The process's arm of the S1 switch, pinned by its first read (``worker_writes_enabled``).
 _WORKER_WRITES: bool | None = None
 
@@ -2155,6 +2382,19 @@ def _same_writer(request, via, client):
     if request.connection is not None and via is not None:
         return request.connection == via
     return request.client == client
+
+
+def owed_to_request(vault_root, collection):
+    """How many saves of this request's login on ``collection`` the worker's store thread still owes, as a read door
+    sees them; None when the worker's word is absent."""
+    from .. import client_saves
+
+    owed = client_saves.owed(vault_root)
+    if owed is None:
+        return None
+    read = client_saves.save(_request_connection(), reader_gate.request_client(), collection)
+    return sum(_same_writer(written, read.connection, read.client)
+               and _may_share_collection(written.collection, read.collection) for written in owed)
 
 
 def _may_share_collection(written, read):
@@ -2374,6 +2614,7 @@ class StoreServer:
         self._occupant = None
         self._closed = False
         self._condition = threading.Condition()
+        self._tell_door()  # nothing owed: a saves file that an ended worker left would hold every read of its logins
         self.thread = threading.Thread(target=self._run, name="exomem-collection-store", daemon=True)
         self.thread.start()
 
@@ -2650,6 +2891,8 @@ class StoreServer:
                         self._record_requests.add(request)
                     request.queued_at = time.monotonic()
                     self._requests.append(request)
+                    if client_write:
+                        self._tell_door()
                     self._condition.notify_all()
         if refusal is not None:
             raise refuse(refusal)
@@ -2663,9 +2906,7 @@ class StoreServer:
                 if withdraw_when is not None and not self._closed and withdraw_when():
                     # Only the empty admission unit passes this. Untaken, it never ran, so
                     # dropping it changes nothing.
-                    if request in self._requests:
-                        self._requests.remove(request)
-                        self._record_requests.discard(request)
+                    self._withdraw(request)
                     withdrawn = True
                     break
                 now = time.monotonic()
@@ -2677,17 +2918,13 @@ class StoreServer:
                         later = extend(completion_deadline)
                     except BaseException:
                         # A caller that sees an error must leave nothing queued to run later.
-                        if request in self._requests:
-                            self._requests.remove(request)
-                            self._record_requests.discard(request)
+                        self._withdraw(request)
                         raise
                     if later is not None and later > deadline:
                         deadline = min(later, take_before) if take_before is not None else later
                         continue
                 if remaining <= 0 or self._closed:
-                    if request in self._requests:
-                        self._requests.remove(request)
-                        self._record_requests.discard(request)
+                    self._withdraw(request)
                     # Built here, where the queue is stable; journaled below, off the lock the store thread takes.
                     wait_name = "intake wait" if intake_expired else "mutation timeout"
                     if terminal_read:
@@ -2751,6 +2988,8 @@ class StoreServer:
                     request.redeem_owner = write_intake_redeem.detach(self.root)
                     if receipt is not None:
                         request.receipt = receipt
+                        if request.attempt is not None:
+                            request.attempt.receipted = True
                     elif request.attempt is not None:
                         request.attempt.abandoned = True
             if completed and receipt is not None:
@@ -2998,12 +3237,8 @@ class StoreServer:
                 fields["refused"] = 1
                 from ..governance import store as governance_store
 
-                if isinstance(error, governance_store.LineageUnsettled):
-                    raise connection.readers_busy(
-                        "the store is still deciding which items inherit a sensitivity class "
-                        f"({error.reason}); send the same read again in a moment") from None
                 if isinstance(error, governance_store.GovernanceStoreBusy):
-                    raise connection.governance_store_busy() from None
+                    raise connection.stopped_read(error) from None
                 if sql_profile:
                     from ..query_engine import route, sql_copy
 
@@ -3210,6 +3445,7 @@ class StoreServer:
                 refreshed=refreshed, accept_until=accept_until, lock_waits=lock_waits,
                 unit_ran=unit_ran)
 
+        holder = f"{READ_BESIDE_HOLDER}@{_call_site(sys._getframe(1))}"
         # The snapshot route takes no checkout and no reader of the writer handle (design D2).
         borrow = borrow and not records_query
         snapshot_release = not borrow and not records_query and title_preflight is None
@@ -3376,6 +3612,7 @@ class StoreServer:
                     request_budget.checkpoint()
                     query_scope = scope.enter_context(ExitStack())
                     with call_spans.span("store.snapshot_open"):
+                        query_scope.enter_context(connection.pinned_read(runtime.path, holder))
                         query = query_scope.enter_context(query_runtime.query_snapshot(
                             runtime.path, limits=query_runtime.QueryLimits(profile="records"), deadline=deadline,
                             wait_for_lock=False))
@@ -3411,6 +3648,7 @@ class StoreServer:
                     return read_inside(scope, records_exit)
             else:
                 with call_spans.span("store.snapshot_open"):
+                    scope.enter_context(connection.pinned_read(runtime.path, holder))
                     reader = scope.enter_context(
                         connection.store_reader(runtime.path, handle.readers if borrow else None))
             with call_spans.span("store.snapshot_bind"):
@@ -3613,12 +3851,10 @@ class StoreServer:
                         raise connection.readers_busy("Records needs another reader to finish this query") from None
                     return ordinary(scope, exit.reason, bounded_records=True)
                 except _StaleQueryHistoryProjection:
-                    deadline = snapshot.query_deadline
+                    # Also before the query began: a create that ended after routing refuses its collection there.
                     if refreshed:
                         raise connection.release_changed(
                             "the collection changed again before the query could be released") from None
-                    if deadline is None:
-                        raise
                     refreshed.append(True)
                     return _StaleSnapshot(True)
             if snapshot_release:
@@ -3761,7 +3997,7 @@ class StoreServer:
                 candidates = record_governance.require_current_title_candidates(
                     root, paths, selector=selector, profile=profile,
                 )
-                egress.postfilter_error(command, error, root, request_kwargs=arguments)
+                egress.postfilter_error(command, error, root, request_kwargs=arguments, released=paths)
             if tuple(error.details.get("candidates", ())) != paths:
                 raise proof_changed()
 
@@ -3842,11 +4078,32 @@ class StoreServer:
         or without, until task 6.1's block names it: that receipt promises the outcome on the next call.
         """
         with self._condition:
-            return [request for request in (self._running, *self._requests)
-                    if request is not None and request.client_write and not request.outcome_named
-                    and not request.done.is_set()
-                    and _same_writer(request, via, client)
+            return [request for request in self._owed_writes()
+                    if _same_writer(request, via, client)
                     and _may_share_collection(request.collection, collection)]
+
+    def _owed_writes(self):
+        """Every write that a read of its connection waits for (`_own_writes`), under the condition."""
+        return [request for request in (self._running, *self._requests)
+                if request is not None and request.client_write and not request.outcome_named
+                and not request.done.is_set()]
+
+    def _withdraw(self, request):
+        """Take ``request`` off the queue, under the condition, unless the store thread already took it."""
+        if request in self._requests:
+            self._requests.remove(request)
+            self._record_requests.discard(request)
+            if request.client_write:
+                self._tell_door()
+
+    def _tell_door(self):
+        """Tell a read door which writes this thread owes, under the condition, each time that they change."""
+        from .. import client_saves
+
+        if client_saves.told():
+            client_saves.publish(self.root, [
+                client_saves.save(request.connection, request.client, request.collection)
+                for request in self._owed_writes()])
 
     def _await_own_writes(self, until, collection):
         """Wait beside the store thread until the writes of the caller's connection end (design D9).
@@ -4119,7 +4376,8 @@ class StoreServer:
                     # written with it open. A truncating attempt follows the passive copy of the last turn, so it
                     # copies only the frames past the oldest snapshot's mark and the commits since.
                     with reader_gate.gate_for(runtime.path).checkpoint(
-                            due=retry_due, refusal=connection.copying_busy) as truncating:
+                            due=retry_due, refusal=connection.copying_busy,
+                            door=runtime.door_transition()) as truncating:
                         finished, self._wal_pending = writer.handle.checkpoint_frames(passive=not truncating)
                     metrics.set_gauge("evermatter_store_wal_frames_last_copy", self._wal_pending)
                     if truncating:
@@ -4161,7 +4419,8 @@ class StoreServer:
                 return
         elif self._wal_recorded is None:
             return
-        pin = connection.oldest_pin(store_path)
+        # Once no frame waits past the limit, no snapshot holds one, whichever reader happens to be open.
+        pin = connection.oldest_pin(store_path) if over else None
         wal_record.record(
             handle, pending_frames=self._wal_pending, limit_frames=CHECKPOINT_WAL_PAGES, pin=pin
         )
@@ -4611,6 +4870,8 @@ class StoreServer:
             with self._condition:
                 self._running = None
                 request.done.set()
+                if request.client_write:
+                    self._tell_door()
             self._after_request(request)
 
     @contextmanager
@@ -5109,8 +5370,9 @@ class StoreServer:
 
         The job is ``vault_store.rederive``: one bounded transaction per tick, resumed from the
         store's own cursor after a restart. A batch holds the thread for about one derivation slice
-        (``derivation.SLICE_SECONDS``) and ends sooner between its pieces when a request waits
-        (``_aside``), so a save sent during a batch waits for one piece, not the whole batch. A
+        (``derivation.SLICE_SECONDS``), or for one piece of up to four pages where that takes longer. It
+        ends sooner between its pieces when a request waits (``_aside``), so a save sent during a batch
+        waits for one piece, not the whole batch. A
         plain read decides first, as the import and derived
         ticks do: a file-mode vault costs one stat of the manifest, and a store-mode vault whose
         rows already reflect the overlay, or that waits for the projector, costs one read. Only a
@@ -5141,7 +5403,7 @@ class StoreServer:
                       state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot(),
                       derivation.scope(self.root)):
                     # The drain's slice, below the intake wait (`write_intake.intake_wait_seconds`) that a save
-                    # waits for this thread: a longer batch makes a save sent during it queue.
+                    # waits for this thread: a longer batch, such as one long piece, makes a save sent during it queue.
                     outcome = rederive.settle(self.root, writer, deadline=time.monotonic() + derivation.SLICE_SECONDS,
                                               stop=self._aside)
                 self._registry_yield_since = None
@@ -5224,7 +5486,8 @@ class StoreServer:
                 with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
                       state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot(),
                       derivation.scope(self.root)):
-                    outcome = sensitivity_lineage.settle(self.root, writer)
+                    outcome = sensitivity_lineage.settle(
+                        self.root, writer, deadline=time.monotonic() + derivation.SLICE_SECONDS, stop=self._window_stop())
         except Exception:  # noqa: BLE001 - a refused batch leaves the debt rows, and a later tick retries
             logger.warning("the sensitivity lineage of the vault store could not advance; retrying later", exc_info=True)
             return IMPORT_RETRY_SECONDS
@@ -5258,7 +5521,7 @@ class StoreServer:
             return _mutate(self.root, method, *args, _holder_kind="background", **kwargs)
 
     def _window_stop(self):
-        """The stop test of one views window: `_aside`, but only once the window has run its minimum.
+        """The stop test of one views window or lineage batch: `_aside`, but only once it has run its minimum.
 
         The clock starts at the first question, which a window asks at its entry, so a window that
         starts always does its first rows however busy the store is (`VIEWS_WINDOW_MIN_SECONDS`).
@@ -5556,6 +5819,7 @@ class StoreServer:
                 request.done.set()
                 self._record_requests.discard(request)
             self._requests.clear()
+            self._tell_door()
             self._condition.notify_all()
         with _SERVERS_LOCK:
             if _SERVERS.get(self.root) is self:

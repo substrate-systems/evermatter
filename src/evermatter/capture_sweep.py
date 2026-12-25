@@ -679,6 +679,21 @@ def _referent_entries(
     return entries
 
 
+def referents_rule(disposition: str | None) -> str | None:
+    """What to do with an open name under one `proactive_capture` value. The Claude directory edition copies it."""
+    from . import envelope
+
+    if disposition == "silent":
+        return REFERENTS_GUIDANCE
+    if disposition == "advisory":
+        offer = envelope.PROACTIVE_CAPTURE_MEANING[disposition]
+        return (
+            "Resolve each name first. If the identity is stable and central to this text or "
+            f"recurring, {offer}. Otherwise leave the name open."
+        )
+    return None
+
+
 def referents_guidance(lowered: str | None = None) -> str | None:
     """The action the current capture policy permits, including when a receipt is replayed.
 
@@ -690,15 +705,7 @@ def referents_guidance(lowered: str | None = None) -> str | None:
     disposition = envelope.active().get("proactive_capture")
     if lowered in envelope.RANGES["proactive_capture"]:
         disposition = capture_scopes.lowest(disposition, lowered)
-    if disposition == "silent":
-        return REFERENTS_GUIDANCE
-    if disposition == "advisory":
-        offer = envelope.PROACTIVE_CAPTURE_MEANING[disposition]
-        return (
-            "Resolve each name first. If the identity is stable and central to this text or "
-            f"recurring, {offer}. Otherwise leave the name open."
-        )
-    return None
+    return referents_rule(disposition)
 
 
 def _referent_block(
@@ -778,7 +785,7 @@ def _eligible_page(source: str, page: Any, *, root: Path, identity: str) -> bool
     """Whether one page, already resolved to its state, is eligible evidence.
 
     Mirrors the `entity_recurrence` wikilink lane's own exclusions: ineligible
-    evidence (retired status, excluded access tier), a navigation page, the
+    evidence (retired status, excluded access tier, a Source that a correction replaced), a navigation page, the
     `Entities/` subtree, and a page whose own title or filename stem is the
     identity. `page` is `None` when no state could be found for `source`, in
     which case it is never eligible -- a page this advisory cannot see is a
@@ -786,7 +793,7 @@ def _eligible_page(source: str, page: Any, *, root: Path, identity: str) -> bool
     """
     if page is None:
         return False
-    from . import access
+    from . import access, source_corrections
     from .entity_recurrence import counts_as_evidence, entities_prefix, identity_key
     from .find_corpus import NAVIGATION_BASENAMES
 
@@ -802,7 +809,7 @@ def _eligible_page(source: str, page: Any, *, root: Path, identity: str) -> bool
 
     return counts_as_evidence(
         page,
-        indexable=access.is_indexable(root, source),
+        indexable=access.is_indexable(root, source) and not source_corrections.silence(root).covers(source),
         status_basis=lifecycle_statuses.Basis(root),
     )
 

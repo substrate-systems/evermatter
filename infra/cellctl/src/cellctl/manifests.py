@@ -65,10 +65,15 @@ logger = logging.getLogger("cellctl")
 
 # D4: part of every cell's render digest. Bump it whenever the manifests this
 # module renders change, so a new cellctl release reaches cells that have
-# already converged.
+# already converged. A bump restarts them, so a change that can wait for each
+# cell's next restart keeps the live value instead (LIVENESS_TIMING).
 RENDER_VERSION = 5
 
 GATEWAY_NAMESPACE = "exomem-cloud"
+# D5: one long native call can hold a server's interpreter, and so /health, for a while. That stall ends by itself and
+# one successful answer resets the count, so only about three minutes of failed probes restart the server. A 503 is a
+# failed probe too. Readiness takes such a cell out of the gateway within seconds either way.
+LIVENESS_TIMING = {"periodSeconds": 10, "timeoutSeconds": 10, "failureThreshold": 18}
 # The protected executor serves the import registration from its own namespace, which the chart passes in
 # (spec.protected_executor_namespace); the name and port are fixed by the chart's executor Service.
 IMPORT_EXECUTOR_NAME = "exomem-protected-executor"
@@ -477,6 +482,8 @@ class CellManifestSpec:
     render_digest: str | None = None
     render_digest_applied_at: str | None = None
     row_generation: int | None = None
+    # The live StatefulSet's liveness timing, set only while its serving pod stays; None renders LIVENESS_TIMING.
+    liveness_timing: Mapping[str, int] | None = None
 
     # D5: CIDR ranges the job-egress NetworkPolicy excepts from its
     # otherwise-0.0.0.0/0 rule to object storage on 443.
@@ -1460,9 +1467,7 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
                             },
                             "livenessProbe": {
                                 "httpGet": {"path": "/health", "port": "http"},
-                                "periodSeconds": 10,
-                                "timeoutSeconds": 2,
-                                "failureThreshold": 3,
+                                **(spec.liveness_timing or LIVENESS_TIMING),
                             },
                             # D5: 5 minutes (period 10s x failure threshold
                             # 30) before liveness applies, so a slow cold

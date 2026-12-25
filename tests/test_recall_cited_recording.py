@@ -32,11 +32,13 @@ from evermatter import (
     context_fit,
     context_task,
     embeddings,
+    find,
     lexstore,
     readiness,
     recall_space,
     recall_summary,
     served_context,
+    source_corrections,
     working_set,
     working_set_runtime,
 )
@@ -46,6 +48,7 @@ TURN = "What did the Quillmere growers say about keeping autumn rain for the dry
 NOTE = "Knowledge Base/Notes/Insights/shed-meeting-tool-book.md"
 SKILL = "Knowledge Base/Skills/shed-meeting/SKILL.md"
 ENTITY = "Knowledge Base/Entities/Groups/Quillmere growers.md"
+RECORDING_ID = "0b5a7c1e-3d2f-4c6a-9e18-7f4b2d6c8a90"
 CITES = 'sources:\n  - "[[Evidence/Talks/audio/hill-growers-evening.wav]]"\n'
 
 
@@ -58,7 +61,7 @@ def _competitor(number: int) -> tuple[str, str]:
 
 def _recording() -> str:
     return (
-        f'---\ntype: source\ntitle: "{RECORDING_TITLE}"\nsource_type: unclassified\nmedia_type: audio\n'
+        f'---\ntype: source\nexomem_id: {RECORDING_ID}\ntitle: "{RECORDING_TITLE}"\nsource_type: unclassified\nmedia_type: audio\n'
         "evidence_file: Knowledge Base/Evidence/Talks/audio/hill-growers-evening.wav\n"
         "extracted_by: faster-whisper:large-v3+timed+diarized\nasr_language: pt\n"
         "speakers: [Speaker A, Speaker B, Speaker C]\n---\n\n"
@@ -275,6 +278,37 @@ def test_a_note_that_lists_its_recording_as_evidence_carries_the_passage(
 
     assert _cited(block)["outcome"] == "brought_in"
     assert [passage["source_ref"] for passage in _carried(block)] == [RECORDING]
+
+
+@pytest.mark.parametrize(
+    ("link", "competitors"),
+    [
+        ("Evidence/Talks/audio/hill-growers-evening.wav", 3),
+        ("hill-growers-evening.wav", 3),
+        # Fourteen pages outrank the note, so its recording's row alone would bring it in past the leads.
+        ("Evidence/Talks/audio/hill-growers-evening.wav", 14),
+    ],
+    ids=["by-a-lead", "by-a-leads-short-link", "past-the-leads"],
+)
+def test_a_replaced_recording_supplies_no_passage(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, link: str, competitors: int
+) -> None:
+    """Catches a note's link that brings back the words of a recording page that a successor replaced."""
+    note = _note().replace("Evidence/Talks/audio/hill-growers-evening.wav", link)
+    ranked = _vault(vault, monkeypatch, competitors=competitors, citing={NOTE: (note, 0.5)})
+    find.shared_resolver(vault)
+    assert _carried(_activate(vault, turn=TURN, max_chars=8000)["task_context"]), "control: the link carries the passage"
+
+    receipts = source_corrections.receipt_root(vault)
+    receipts.mkdir(parents=True, exist_ok=True)
+    (receipts / f"{RECORDING_ID}.json").write_bytes(b"")  # The file name alone silences the page.
+    working_set_runtime.reset_caches_for_tests()
+    packet = _activate(vault, turn=TURN, max_chars=8000)
+    assert not _carried(packet["task_context"]) and MATCHED_LINE not in json.dumps(packet, default=str, ensure_ascii=False)
+    # A silent recording takes no lead's place either.
+    assert "displaced" not in _cited(packet["task_context"])
+    leads = [item["source_ref"] for item in packet["task_context"]["candidates"] if item["source_ref"] in ranked]
+    assert leads == ranked[: context_task.MAX_CANDIDATES]
 
 
 def test_a_restricted_caller_gets_its_leads_and_no_passage(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:

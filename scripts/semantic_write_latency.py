@@ -32,6 +32,7 @@ from evermatter import (  # noqa: E402
     derived_drain,
     derived_receipts,
     find,
+    foreground_priority,
     freshness,
     graph_sync,
     lexstore,
@@ -41,6 +42,7 @@ from evermatter import (  # noqa: E402
     semantic_contract,
     semantic_writes,
     vault,
+    working_set_runtime,
     writer_lease,
 )
 from evermatter.vault import walk_vault_md  # noqa: E402
@@ -479,12 +481,17 @@ def _immediate_reads(
     Each asserts the new generation is actually visible before returning its
     cost. A fast-but-stale read has to fail this gate, not pass it -- that is
     the whole difference between deferring derived work and losing it.
+
+    The searches carry the foreground mark that every dispatched command
+    carries, so the background builds that a write starts give way to them as
+    they do to a caller's request.
     """
     marker = f"Synthetic write latency version {version} "
     keyword_started = time.perf_counter()
-    keyword_hits = find.find(
-        vault_root, query=marker.strip(), scope="kb", mode="keyword", limit=5
-    )
+    with foreground_priority.request_foreground():
+        keyword_hits = find.find(
+            vault_root, query=marker.strip(), scope="kb", mode="keyword", limit=5
+        )
     keyword_ms = (time.perf_counter() - keyword_started) * 1_000.0
     if not any(marker in (hit.excerpt or "") for hit in keyword_hits):
         raise RuntimeError(
@@ -492,9 +499,10 @@ def _immediate_reads(
         )
 
     hybrid_started = time.perf_counter()
-    hybrid_hits = find.find(
-        vault_root, query=marker.strip(), scope="kb", mode="hybrid", limit=5
-    )
+    with foreground_priority.request_foreground():
+        hybrid_hits = find.find(
+            vault_root, query=marker.strip(), scope="kb", mode="hybrid", limit=5
+        )
     hybrid_ms = (time.perf_counter() - hybrid_started) * 1_000.0
     if not any(hit.path == rel_path for hit in hybrid_hits):
         raise RuntimeError(
@@ -659,6 +667,8 @@ def _measure(
     manager = writer_lease.LeaseManager(
         writer_lease.LeaseConfig(state_dir=vault_root.parent / "lease-state")
     )
+    # As a serving process does, so that no build outlives this phase.
+    working_set_runtime.bind_shutdown(vault_root, threading.Event())
     # The pending overlay is deliberately scoped to managed recall: an offline
     # caller keeps its exact source-walk fallback. This gate is about what a
     # served request sees, so it stands up the same admission a served process
@@ -706,6 +716,10 @@ def _measure(
                 paired.append(public_ms + max(keyword_ms, hybrid_ms))
         finally:
             readiness.unmanage_runtime()
+            # A build that a write started would run on beside the rows below, and past the
+            # scratch root's removal it writes into the caller's own state root.
+            working_set_runtime.stop_builds(vault_root)
+            working_set_runtime.join_builds(vault_root)
             # Converge the custody this phase created before anything else is
             # measured. The cold rows below read through the persistent
             # catalogues, and leaving a burst of exact receipts outstanding
@@ -927,6 +941,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     for name in (
         "EVERMATTER_DISABLE_EMBEDDINGS",
+        "EVERMATTER_DISABLE_QUERY_LOG",
         "EVERMATTER_DISABLE_CLIP",
         "EVERMATTER_DISABLE_MEDIA_EXTRACTION",
         "EVERMATTER_DISABLE_RANKING",

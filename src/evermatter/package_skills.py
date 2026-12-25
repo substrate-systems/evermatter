@@ -63,12 +63,14 @@ def release_version() -> str:
 
 
 def render_shipped_markdown(text: str, release: str | None = None) -> str:
-    """Fill the release placeholder in shipped skill markdown.
+    """Fill the release placeholder, and the upload block's constants, in shipped skill markdown.
 
     A template that is rendered again at run time passes ``RELEASE_PLACEHOLDER``
     as its release, so it keeps the placeholder.
     """
-    return text.replace(RELEASE_PLACEHOLDER, release or release_version())
+    from .upload_block import fill
+
+    return fill(text.replace(RELEASE_PLACEHOLDER, release or release_version()))
 
 
 def copy_shipped_file(src: Path, dest: Path) -> None:
@@ -332,6 +334,8 @@ _PLUGIN_HOOKS: tuple[tuple[str, str | None, str], ...] = (
     ("SessionEnd", None, "evermatter-continuation-checkpoint.sh"),
     ("SessionStart", "compact|resume", "evermatter-continuation-checkpoint.sh"),
     ("SessionStart", "startup", "evermatter-sign-in-notice.sh"),
+    # Synchronous, so its mark lands before the Stop hook reads the session state.
+    ("PostToolUse", client_config.TOOL_RESULT_MATCHER, "evermatter-tool-result.sh"),
 )
 # The checkpoint core requires --client; the nudge cores infer it, so only this wrapper
 # needs it. The value comes from the installer's own continuation command.

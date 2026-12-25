@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
-import os
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,6 +43,7 @@ from . import (
     request_budget,
     reserved_paths,
     sensitivity_classes,
+    source_corrections,
     source_coverage,
     source_taxonomy,
     temporal,
@@ -200,8 +200,7 @@ def group_pages(
 ) -> list[_Revision]:
     """The recap pages of episode `key` and filename group `group` in `folder`, oldest first."""
     try:
-        with os.scandir(folder) as entries:
-            names = [entry.name for entry in entries if entry.is_file()]
+        names = episode_coverage.file_names(vault_root, folder)
     except FileNotFoundError:
         if diagnostics is not None:
             diagnostics.update(listed_files=0, matched_files=0, failed_reads=0)
@@ -394,7 +393,8 @@ def _write(
     nothing is written. A different recap rewrites the page in place
     (`revise_page`), whatever superseded files an older layout left beside it.
     An episode with no live page gets a new one, ordered after every file
-    listed. A page another writer changed after this listing fails the call;
+    listed. A page that a correction replaced is not live: it stays as it is, and
+    the next recap goes to its replacement. A page another writer changed after this listing fails the call;
     the listing is then read again and the write retried once.
     """
     for attempt in range(2):
@@ -402,9 +402,11 @@ def _write(
         revision_counts: dict[str, int] = {}
         with call_spans.span("episode.revisions", revision_counts):
             revisions = _revisions(vault_root, recap.key, audience, diagnostics=revision_counts)
-            live = [item for item in revisions if item.live]
+            replaced = source_corrections.silence(vault_root)
+            speaking = [item for item in revisions if not replaced.covers(item.path)]
+            live = [item for item in speaking if item.live]
             revision_counts["live_revisions"] = len(live)
-        paths = [item.path for item in revisions]
+        paths = [item.path for item in speaking]
         head = live[-1] if live else None
         kept_report = None
         if head is not None:

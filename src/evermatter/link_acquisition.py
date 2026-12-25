@@ -718,7 +718,7 @@ def acquire(
             "fix": f"sign in as the owner, or {_SAVE_TEXT}"}, title=title)
     _check_kind(vault_root, source_kind)
     _check_fields(vault_root, title=title, source_kind=source_kind, document_form=document_form,
-                  sensitivity=sensitivity, domain=domain)
+                  sensitivity=sensitivity, domain=domain, projects=projects)
     try:
         grant = cloud_grant(address.raw)
     except _Stop as stop:
@@ -873,13 +873,13 @@ def _check_kind(vault_root: Path, supplied: str | None) -> None:
 
 def _check_fields(
     vault_root: Path, *, title: str | None, source_kind: str | None, document_form: object,
-    sensitivity: object, domain: object,
+    sensitivity: object, domain: object, projects: list[str] | None,
 ) -> None:
     """The capture arguments a fetch call carries, checked before the job starts, with a `content` save's errors.
 
     `document_form` is not part of a url-only fetch — the row that keeps the link picks the
-    record's form — so it is refused, not dropped. `sensitivity` and `domain` take the same
-    checks a `content` save gives; `tags` and `projects` cannot refuse a value. `domain` is
+    record's form — so it is refused, not dropped. `sensitivity`, `domain` and `projects` take the
+    same checks a `content` save gives; `tags` cannot refuse a value. `domain` is
     resolved under the caller's kind when one was supplied, as a `content` save does.
     """
     if not title or not title.strip():
@@ -905,6 +905,13 @@ def _check_fields(
             raise ValueError(f"INVALID_SOURCE: {error}") from error
         except vocabulary_resolution.VocabularyResolutionError as error:
             raise ValueError(f"{error.code}: {vocabulary_resolution.capture_refusal_reason(vault_root, error)}") from error
+    if projects:
+        from . import add
+
+        try:
+            add.plan_projects(vault_root, projects)
+        except add.AddError as error:
+            raise ValueError(f"{error.code}: {error.reason}") from error
 
 
 def _earlier_save_check(

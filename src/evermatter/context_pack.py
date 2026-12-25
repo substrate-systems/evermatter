@@ -34,7 +34,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import chain
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import (
     contradiction_stance,
@@ -47,11 +47,15 @@ from . import (
     recall_space,
     semantic_index,
     semantic_units,
+    source_corrections,
 )
 from . import find as find_module
 from . import vault as vault_module
 from .cli_ops import OpError
 from .find_types import Hit, ParsedPage, SemanticUnitHit
+
+if TYPE_CHECKING:
+    from .governance import egress
 
 #: The clock the deadline check reads, named so a test can substitute one.
 _monotonic = time.monotonic
@@ -348,17 +352,37 @@ def _lifecycle_links(values: list[str], *, whole: bool) -> list[str]:
 
 
 def _parent_context(
-    page: ParsedPage, parent_ref: str | None, *, whole: bool = False
+    page: ParsedPage, parent_ref: str | None, *, whole: bool = False,
+    by_view: egress.StoredValuesByView | None = None,
 ) -> tuple[dict, int]:
+    """The parent's fields, cut to the pack's bounds. `by_view` reads each value as a restricted caller's read of the
+    page shows it, before the cut and before an entry that is no text becomes one. Under a release strip a hidden
+    entry goes, because the strip leaves no source trail."""
+    from .governance import egress
+
+    def stored(name: str) -> Any:
+        value = page.frontmatter.get(name)
+        shown = value if by_view is None else by_view.frontmatter(name, value)
+        if not whole or shown == value:
+            return shown
+        return [entry for entry in (shown if isinstance(shown, list) else [shown])
+                if egress.UNAVAILABLE_REFERENCE not in str(entry)]
+
+    def pointers(name: str, written: list[str]) -> list[str]:
+        shown = stored(name)
+        if shown == page.frontmatter.get(name):
+            return written
+        return [str(entry) for entry in (shown if isinstance(shown, list) else [shown])]
+
     sources, dropped_sources = _bounded_values(
-        page.frontmatter.get("sources"),
+        stored("sources"),
         limit=_MAX_PARENT_PROVENANCE,
         chars=_MAX_PARENT_PROVENANCE_CHARS,
         whole=whole,
     )
     evidence_values: list[Any] = []
     for key in ("evidence", "evidence_file"):
-        value = page.frontmatter.get(key)
+        value = stored(key)
         if isinstance(value, list):
             evidence_values.extend(value)
         elif value is not None:
@@ -369,8 +393,8 @@ def _parent_context(
         chars=_MAX_PARENT_PROVENANCE_CHARS,
         whole=whole,
     )
-    supersedes = _lifecycle_links(page.supersedes, whole=whole)
-    superseded_by = _lifecycle_links(page.superseded_by, whole=whole)
+    supersedes = _lifecycle_links(pointers("supersedes", page.supersedes), whole=whole)
+    superseded_by = _lifecycle_links(pointers("superseded_by", page.superseded_by), whole=whole)
     return (
         {
             "path": page.rel_path,
@@ -614,12 +638,13 @@ def _neighborhood(
     from .governance import egress
 
     visible = egress.reader_view(vault_root, purpose=purpose)
+    replaced = source_corrections.silence(vault_root)
     packed_canon = {corpus_aware._canon(p.rel_path) for p in packed_pages}
     # canon -> {"path", "directions": set, "referenced_by": set}
     neigh: dict[str, dict] = {}
 
     def _touch(target_path: str, packed_rel: str, direction: str) -> None:
-        if not recall_policy.is_recall_candidate(vault_root, vault_root / target_path):
+        if replaced.covers(target_path) or not recall_policy.is_recall_candidate(vault_root, vault_root / target_path):
             return
         if visible is not None and not visible(target_path):
             return
@@ -740,9 +765,17 @@ def _wikilink_target(raw: str) -> str:
 
 
 def _supersession_edges(
-    packed_pages: list[ParsedPage], deadline_reached: Callable[[], bool],
+    vault_root: Path, packed_pages: list[ParsedPage], deadline_reached: Callable[[], bool],
+    *, purpose: str | None = None,
 ) -> list[dict]:
     """Recorded supersession edges among the set, read straight from frontmatter."""
+    from . import epistemic_graph
+    from .governance import egress
+
+    if not any(page.superseded_by for page in packed_pages):
+        return []
+    visible = egress.reader_view(vault_root, purpose=purpose)
+    resolver = find_module.borrow_query_resolver(vault_root, visible, schedule_rebuild=False)
     by_canon = {corpus_aware._canon(p.rel_path): p.rel_path for p in packed_pages}
     edges: list[dict] = []
     for page in packed_pages:
@@ -750,9 +783,14 @@ def _supersession_edges(
         for raw in page.superseded_by:
             if deadline_reached():
                 return edges
-            canon = corpus_aware._canon(_wikilink_target(raw))
-            if canon in by_canon and by_canon[canon] != page.rel_path:
-                edges.append({"from": page.rel_path, "to": by_canon[canon], "kind": "supersession"})
+            for path in epistemic_graph.frontmatter_link_paths(
+                raw, vault_root, resolver=resolver, visible=visible
+            ):
+                canon = corpus_aware._canon(path)
+                if canon in by_canon and by_canon[canon] != page.rel_path:
+                    edges.append(
+                        {"from": page.rel_path, "to": by_canon[canon], "kind": "supersession"}
+                    )
     return edges
 
 
@@ -1039,6 +1077,7 @@ def assemble_pack(
     }
     references = tuple(reference for hit in hits for reference in _selected_unit_refs(hit))
     visible = unit_corrections.reader_view(vault_root, purpose)
+    by_view = egress.stored_values_by_view(vault_root)
     tentative: dict[str, SemanticUnitHit] = {}
     projected_bundles: dict[str, dict[str, Any]] = {}
     projected_drops: dict[str, int] = {}
@@ -1056,7 +1095,7 @@ def assemble_pack(
         packed, dropped = _pack_unit(unit, unit_chars=unit_chars, whole=whole)
         packed.update({key: candidate[key] for key in ("corrects", "relation", "family")})
         block, dropped_metadata = _legacy_block_from_packed_unit(unit, packed, whole=whole)
-        parent, _dropped_parent = _parent_context(held.page, held.state.parent_ref, whole=whole)
+        parent, _dropped_parent = _parent_context(held.page, held.state.parent_ref, whole=whole, by_view=by_view)
         # Membership uses the prose actually emitted, not clipped-away source bytes.
         prose_hit = replace(hit, content=packed["excerpt"], excerpt=packed["excerpt"])
         if not working_set.hits_in_view([prose_hit], visible):
@@ -1176,7 +1215,7 @@ def assemble_pack(
             selected_ids = {id(item[2]) for item in selected}
             whole = under_strip(page.rel_path)
             parent, dropped_provenance = _parent_context(
-                page, semantic_states[page.rel_path].parent_ref, whole=whole
+                page, semantic_states[page.rel_path].parent_ref, whole=whole, by_view=by_view
             )
             if page.rel_path in correction_parents:
                 # `admit_counterpart` built it with the page's own whole-value rule and projected it already.
@@ -1325,7 +1364,9 @@ def assemble_pack(
     measured = _Tension([], 0, False, 0, False)
     if not deadline_reached():
         with find_module._span(timings, "pack.tension"):
-            superseded = _supersession_edges(packed_pages, deadline_reached)
+            superseded = _supersession_edges(
+                vault_root, packed_pages, deadline_reached, purpose=purpose
+            )
             measured = _tension_pairs(vault_root, packed_pages, max_tension, deadline_reached)
     tension, t_dropped = measured.pairs, measured.dropped
     embeddings_available, uncovered = measured.embeddings_available, measured.uncovered

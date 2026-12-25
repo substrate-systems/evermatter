@@ -5564,6 +5564,37 @@ def test_a_save_waiting_for_the_store_queues_within_the_intake_budget(service, m
         write_intake.stop(root)
 
 
+def test_a_row_whose_claim_stays_unread_passes_no_queued_row(service, monkeypatch):
+    """Defect: behind a queue, a row whose claim could not be read in time was saved ahead of the rows that waited. It
+    waits its turn, and a saved row sent again on an unread claim stays one row."""
+    from evermatter import write_intake
+
+    root, resume, claim_head = service.root, threading.Event(), write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda vault: claim_head(vault) if resume.is_set() else 0.05)
+
+    def append(title):
+        return call(root, "record_memory", action="append", collection=CID, item={"title": title},
+                    why="record the row", idempotency_key=title)
+
+    try:
+        assert append("Saved before")["outcome"] == "committed"
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            assert append("Waits first")["state"] == "queued"
+            assert "an identical save already landed" in append("Saved before")["user_summary"]
+        with monkeypatch.context() as unread:
+            unread.setattr(writer_lease, "_FOREGROUND_CLAIM_READ_SECONDS", 0.0)
+            queued = [append(title) for title in ("Sent second", "Saved before")]
+        assert [(answer["state"], answer["committed"]) for answer in queued] == [("queued", None)] * 2
+        assert titles(root, CID) == ["Canonical", "Saved before"]
+        resume.set()
+        _until(lambda: not write_intake.drainer_for(root).has_backlog())
+        states = [write_intake.read(root, ref=answer["queued_write"]["ref"])["queued_write"]["state"] for answer in queued]
+        assert states == ["applied", "applied"]
+        assert titles(root, CID) == ["Canonical", "Saved before", "Sent second", "Waits first"]
+    finally:
+        write_intake.stop(root)
+
+
 def test_a_save_the_intake_cannot_queue_waits_out_long_store_work_and_commits(service, monkeypatch):
     """Only the caller can retry a save that the intake never queues, here one with no idempotency identity. A busy
     answer at the intake wait, while the store thread runs other work, would lose a save that lands a moment later."""
@@ -6125,6 +6156,32 @@ def test_a_committed_active_add_without_the_parent_its_kind_requires_is_refused_
             named = _busy_call(root, "plan_memory", "principal:session-b",
                                **{**add, "item": {**add["item"], "parent": "platform"}})
             assert named["state"] == "queued"
+    finally:
+        write_intake.stop(root)
+
+
+def test_a_refused_move_of_an_inbox_item_says_all_it_needs_while_the_store_is_busy(service, monkeypatch):
+    """The check at call time names what the whole item lacks, as the commit does, so the two texts are equal and
+    the move is refused at once instead of being queued to fail."""
+    from evermatter import write_intake
+
+    root = service.root
+    _create_release_plan_with_effort(root)
+    call(root, "plan_memory", action="add", collection=RELEASE_PLAN, why="keep it", item={"title": "Return the ladder"})
+    (row,) = call(root, "plan_memory", action="query", collection=RELEASE_PLAN)["rows"]
+    move = dict(action="triage", collection=RELEASE_PLAN, item_id=row["id"], transition={"status": "done"},
+                why="it is back")
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "plan_memory")
+    with pytest.raises(OpError) as direct:
+        call(root, "plan_memory", **move)
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), request_scope(OWNER):
+            with pytest.raises(OpError) as busy:
+                writer_lease.invoke_command(
+                    command, root, implicit_idempotency_scope="principal:session-b", **move)
+        assert (busy.value.code, busy.value.message) == (direct.value.code, direct.value.message)
+        assert "each needs horizon week" in busy.value.message
+        assert _queue_listing(root) == []
     finally:
         write_intake.stop(root)
 

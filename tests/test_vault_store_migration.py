@@ -620,6 +620,113 @@ def test_a_migration_strips_projected_relationship_text_before_indexing(vault):
         ).fetchone()).encode()
 
 
+VIDEO_PAGE = "Knowledge Base/Evidence/Video/clip.mp4.md"
+FRAME = "Knowledge Base/Evidence/Video/clip.mp4.frames/scene-001.jpg.md"
+
+
+def _with_block(body):
+    """A page that still carries the managed relationships block in file mode, as a copied store-mode file does."""
+    return relationship_files.splice_block(body.encode(), ["A relationship line."])
+
+
+def _classed_video_with_a_frame(root):
+    """A video page that has a relationships block and a sensitivity class, and one frame that inherits from it."""
+    (root / FRAME).parent.mkdir(parents=True)
+    (root / VIDEO_PAGE.removesuffix(".md")).write_bytes(b"\0video")
+    (root / VIDEO_PAGE).write_bytes(_with_block("---\ntitle: Clip\ntype: source\nsensitivity: [health]\n---\n\nA clip.\n"))
+    (root / FRAME).write_text(
+        "---\ntitle: Frame\ntype: source\nparent_media: Knowledge Base/Evidence/Video/clip.mp4\n---\n\nA frame.\n"
+    )
+
+
+def _queued_scope_rows(root):
+    with closing(connection.open_reader(connection.store_path(root), governed=False)) as store:
+        return {path for (path,) in store.execute("SELECT path FROM scope_set_queue")}
+
+
+@pytest.mark.parametrize("selector", [None, "tags: [secret]", 'sensitivity: ["health"]'],
+                         ids=["no-policy", "tag-scope", "class-scope"])
+def test_a_page_with_a_relationships_block_and_a_class_migrates_queued_and_migrates_again(
+    vault, tmp_path, capsys, selector,
+):
+    from test_vault_store_readers import restrict_external
+
+    source = "---\ntitle: Alpha\ntype: note\nsensitivity: [health]\n---\n# Alpha\n\nA tide log.\n"
+    if selector:
+        restrict_external(vault, selector)
+
+    # Twice: the block can reach a vault again after a rollback.
+    for attempt in ("first", "after-rollback"):
+        (vault / ALPHA).write_bytes(_with_block(source))
+        build_indexes(vault)
+        assert migrate_apply(vault) == 0, capsys.readouterr().err
+        with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
+            assert store.execute("SELECT body FROM store_pages WHERE path = ?", (ALPHA,)).fetchone() == (source.encode(),)
+            assert store.execute(
+                "SELECT s.class FROM sensitivity_items i JOIN sensitivity_support s USING (item_id) WHERE i.key = ?",
+                (ALPHA,),
+            ).fetchall() == [("health",)]
+        # The install derives every page's lineage and queues each page that holds a class.
+        assert ALPHA in _queued_scope_rows(vault)
+        if attempt == "first":
+            assert rollback_apply(vault, tmp_path / "export") == 0, capsys.readouterr().err
+
+
+@pytest.mark.parametrize("selector", [None, "tags: [secret]"], ids=["no-policy", "tag-scope"])
+def test_a_frame_under_a_classed_block_page_migrates_queued_and_the_store_passes_make_its_row_current(
+    vault, capsys, selector,
+):
+    from test_vault_store_readers import restrict_external
+
+    from evermatter.governance import scope_sets
+    from evermatter.vault_store import rederive, scope_pass, sensitivity_lineage
+
+    _classed_video_with_a_frame(vault)
+    if selector:
+        restrict_external(vault, selector)
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+    # The migration stripped the parent's block, so the frame's row is owed again.
+    assert {VIDEO_PAGE, FRAME} <= _queued_scope_rows(vault)
+
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+        held, retry = CollectionWriter(vault, handle), scope_pass.Retry()
+        for _ in range(100):
+            outcomes = (sensitivity_lineage.settle(vault, held), scope_pass.settle(vault, held, retry))
+            if rederive.ADVANCED not in outcomes:
+                break
+    assert _queued_scope_rows(vault) == set()
+    with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
+        epoch = scope_sets.current_basis(vault).epoch
+        assert set(scope_sets.current_rows(store, epoch, [VIDEO_PAGE, FRAME])) == {VIDEO_PAGE, FRAME}
+
+
+@pytest.mark.parametrize(("tamper", "page", "difference"), [
+    ("INSERT INTO scope_set_queue(path) VALUES (?)", BETA, "scope_set_queue: 1 row(s)"),
+    ("DELETE FROM scope_set_queue WHERE path = ?", FRAME, "scope_set_queue: 1 row(s)"),
+    # A changed row differs from both sides of the comparison.
+    ("UPDATE page_scope_set SET sha256 = '0' WHERE path = ?", BETA, "page_scope_set: 2 row(s)"),
+], ids=["wrong-queue-entry", "missing-queue-entry", "wrong-scope-row"])
+def test_the_migration_proof_still_refuses_a_staged_queue_or_scope_row_that_the_files_do_not_derive(
+    vault, capsys, monkeypatch, tamper, page, difference,
+):
+    _classed_video_with_a_frame(vault)
+    build_indexes(vault)
+    proof = migrate.verify_staged
+
+    def tampered(conn, expected, work):
+        assert conn.execute(tamper, (page,)).rowcount == 1
+        return proof(conn, expected, work)
+
+    monkeypatch.setattr(migrate, "verify_staged", tampered)
+    capsys.readouterr()
+    assert migrate_apply(vault) == 1
+    refusal = capsys.readouterr().err
+    assert "VAULT_STORE_VERIFICATION_FAILED" in refusal
+    assert f"nothing was installed. {difference} differ, e.g. {page}" in refusal
+    assert not mode.store_mode_active(vault)
+
+
 def test_fresh_migration_refuses_a_marker_free_projection_with_a_portable_relationship(vault, capsys):
     from test_vault_store_readers import EXTERNAL, restrict_external
 

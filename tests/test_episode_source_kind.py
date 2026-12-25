@@ -308,7 +308,7 @@ def test_existing_kinds_render_byte_identically() -> None:
 
     assert article == (
         "---\ntype: source\nevermatter_id: 0123456789abcdef0123456789abcdef\n"
-        "title: Harbor Lamp purchase\nsource_type: article\ndomain: equipment\n"
+        "title: Harbor Lamp purchase\nsource_type: article\ndomain: equipment\ntopics: [equipment]\n"
         "projects: [project-alpha]\ncaptured: 2026-05-18T09:12:33Z\n"
         'url: "https://example.com/lamp"\ntags: [lamp, harbor]\ningested_into: []\n'
         "---\n\n# Harbor Lamp purchase\n\n> Useful for Project Alpha.\n\n"
