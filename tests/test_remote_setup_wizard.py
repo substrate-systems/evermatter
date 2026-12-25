@@ -13,6 +13,7 @@ performs. See the module docstring and docs/remote-quickstart.md.
 from __future__ import annotations
 
 import os
+import re
 import stat
 from pathlib import Path
 from types import SimpleNamespace
@@ -955,7 +956,7 @@ def test_a_text_that_cannot_be_stored_leaves_the_file_as_it_was(tmp_path: Path) 
 @pytest.mark.parametrize("writer", ["setup", "script"])
 @pytest.mark.parametrize("text, name", [
     ("EXOMEM_VAULT_PATH=/synthetic/vault\nEVERMATTER_STATE_ROOT=${EXOMEM_VAULT_PATH}/state\n", "EVERMATTER_STATE_ROOT"),
-    ('EVERMATTER_VAULT_PATH=/old\nOTHER_TEXT="first\nEVERMATTER_VAULT_PATH=x\nlast"\n', "OTHER_TEXT"),
+    ('EVERMATTER_VAULT_PATH=/old\nOTHER_TEXT="first\nEVERMATTER_VAULT_PATH=x\nlast"\n', "the setting on line 2"),
 ], ids=["a line that uses a renamed one", "a line inside another program's value"])
 def test_a_setting_that_the_writer_does_not_own_keeps_its_value(tmp_path: Path, monkeypatch, writer, text, name) -> None:
     env_path = tmp_path / ".env"
@@ -967,6 +968,31 @@ def test_a_setting_that_the_writer_does_not_own_keeps_its_value(tmp_path: Path, 
         said = _ended(_script("set-env.py", env_path, monkeypatch, "EVERMATTER_VAULT_PATH", "/synthetic/vault").main)[1]
     assert env_path.read_text(encoding="utf-8") == text
     assert f"would not set {name} as intended" in said and "No changes were written." in said, said
+
+
+_PIECE = "c3ludGhldGljLXBpZWNlLW9mLWEta2V5="
+
+
+@pytest.mark.parametrize("text, key, value, line", [
+    (f'EVERMATTER_JWT_SIGNING_KEY="first\n{_PIECE}\nlast"\n', "EVERMATTER_JWT_SIGNING_KEY", "synthetic", None),
+    (f'GITHUB_CLIENT_SECRET="first\n{_PIECE}\nlast"\n', "GITHUB_CLIENT_SECRET", "synthetic", None),
+    (f'# a note\n\nOTHER_KEY="first\n{_PIECE}\nlast\n', "EVERMATTER_REST_API_KEY", 'synthetic"', 4),
+], ids=["our key", "the sign-in secret", "another program's open quote"])
+def test_a_refusal_never_prints_a_piece_of_a_value(tmp_path: Path, text, key, value, line) -> None:
+    said = rsw.merged_env(tmp_path / ".env", text, {key: value})[1]
+    assert said is not None and _PIECE.rstrip("=") not in said and "last" not in said, said
+    assert key in said or f"line {line}" in said, said
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file owners")
+def test_a_file_exchanged_after_the_look_is_judged_when_it_is_open(tmp_path: Path, monkeypatch) -> None:
+    env_path = tmp_path / ".env"
+    env_path.write_text("OTHER=1\n", encoding="utf-8")
+    mine, asked = os.geteuid(), []
+    monkeypatch.setattr(os, "geteuid", lambda: asked.append(1) or (mine if len(asked) == 1 else mine + 1))
+    with pytest.raises(rsw.ForeignFileError):
+        rsw.write_env(env_path, "A=1\n")
+    assert len(asked) == 2 and env_path.read_text(encoding="utf-8") == "OTHER=1\n"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file owners")
@@ -984,7 +1010,8 @@ def test_no_secret_goes_into_a_file_of_another_user(tmp_path: Path, monkeypatch,
     assert f"{env_path} belongs to another user" in said and "No changes were written." in said, said
 
 
-@pytest.mark.parametrize("after", ["synthetic # a note", '"synthetic" # a note', '"a\\tb"', "'it' # is \\ it"])
+@pytest.mark.parametrize("after", [
+    "synthetic # a note", '"synthetic" # a note', '"a\\tb"', "'it' # is \\ it", '"a\\\\b\\tc \\" d"'])
 def test_the_advice_for_a_key_line_keeps_the_key_that_the_service_has(tmp_path: Path, monkeypatch, after: str) -> None:
     """Another key would end every session of the service."""
     monkeypatch.setattr(os, "environ", os.environ.copy())
@@ -994,10 +1021,11 @@ def test_the_advice_for_a_key_line_keeps_the_key_that_the_service_has(tmp_path: 
     kept = env_compat.service_file_settings(path.read_text(encoding="utf-8"))
     name, _, said = _read_a_setting("agenda key", path, monkeypatch)
     for advice in ("the quotes hold everything that stands after = now, except quotes around the whole of it",
-                   'with a \\ before each \\ and each " inside'):
+                   'with a \\ before each \\ and each " inside', "a line with export sets nothing for the service"):
         assert advice in said, said
-    whole = after[1:-1] if after[0] == after[-1] == '"' else after
-    escaped = whole.replace("\\", "\\\\").replace('"', '\\"')
+    quoted = after[0] == after[-1] == '"'
+    whole = after[1:-1] if quoted else after
+    escaped = re.sub(r'\\[\\"]|[\\"]' if quoted else r'[\\"]', lambda m: m[0] if len(m[0]) == 2 else "\\" + m[0], whole)
     path.write_text(f'{name}="{escaped}"\n', encoding="utf-8")
     assert env_compat.service_file_settings(path.read_text(encoding="utf-8")) == kept
     assert env_compat.dotenv_settings(path)[0] == kept

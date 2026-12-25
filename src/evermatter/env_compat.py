@@ -409,6 +409,22 @@ def expanded_in(text: str) -> dict[str, str | None]:
     return values
 
 
+def setting_lines(text: str) -> dict[str, int]:
+    """The line of `.env` text on which each name is last set, for a message that must not print the name: where the
+    quotes are broken, a name can be a piece of a secret."""
+    import re
+    from io import StringIO
+
+    from dotenv.parser import parse_stream
+
+    lines: dict[str, int] = {}
+    for binding in parse_stream(StringIO(text)):
+        if binding.key is not None:
+            blank = re.match(r"\s*", binding.original.string).group()
+            lines[binding.key] = binding.original.line + len(re.findall(r"\r\n|\n|\r", blank))
+    return lines
+
+
 def service_file_settings(text: str) -> dict[str, str]:
     """The `KEY=value` assignments of a service's environment file, as the managed service gives them to its worker.
 

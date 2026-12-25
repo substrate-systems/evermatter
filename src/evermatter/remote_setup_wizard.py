@@ -206,10 +206,11 @@ def _without_held(text: str, updates: dict[str, str | None]) -> dict[str, str | 
 
 
 def _misread(before: str, patched: str, updates: dict[str, str | None], text: str) -> list[str]:
-    """The names that the server's reader does not find in `patched` as `before` with `updates` applied gives them, and
-    every other name of the whole old `text`, another program's included, whose expanded value is not the same.
+    """What the server's reader does not find in `patched` as `before` with `updates` applied gives it, and what else
+    of the whole old `text`, another program's settings included, has not the same expanded value.
 
-    A name without a value sets nothing, so it counts as absent.
+    A name without a value sets nothing, so it counts as absent. Only this product's names and those of `updates` are
+    given: any other can be a piece of a secret whose quotes are broken, so its line in `text` stands for it.
     """
     rewritten = {name for key in updates for name in env_compat.names_for(key)}
     expected = {name: value for name, value in env_compat.settings_in(before, *updates).items()
@@ -219,8 +220,11 @@ def _misread(before: str, patched: str, updates: dict[str, str | None], text: st
     wrong = {name for name in expected.keys() | found.keys() if expected.get(name) != found.get(name)}
     old, new = env_compat.expanded_in(text), env_compat.expanded_in(patched)
     changed = {name for name in old.keys() | new.keys() if name not in rewritten and old.get(name) != new.get(name)}
-    # A name that only the new text has can be a piece of a value, so the old names are given when there is one.
-    return sorted(wrong | (changed & old.keys() or changed))
+    ours = {name for name in changed if name.startswith(env_compat.SETTING_PREFIXES)}
+    lines = env_compat.setting_lines(text)
+    others = sorted({lines[name] for name in changed - ours if name in lines})
+    said = sorted(wrong | ours) + [f"the setting on line {line}" for line in others]
+    return said or sorted(env_compat.emitted_name(key) for key in updates) if changed else said
 
 
 def merged_env(
@@ -258,11 +262,17 @@ def write_env(env_path: Path, text: str) -> str | None:
     A file of another user would give that user the secrets, so it raises `ForeignFileError` before it writes.
     """
     text.encode("utf-8")  # a text that cannot be stored leaves the file as it was
-    if os.name == "posix" and env_path.exists() and env_path.stat().st_uid != os.geteuid():
-        raise ForeignFileError(f"{folder_settings.shown(env_path)} belongs to another user of this computer, who could read "
-                               "the secrets. Run the command as that user, or make the file your own.")
+    foreign = ForeignFileError(f"{folder_settings.shown(env_path)} belongs to another user of this computer, who could "
+                               "read the secrets. Run the command as that user, or make the file your own.")
+    new = not os.path.lexists(env_path)
+    if not new and os.name == "posix" and env_path.exists() and env_path.stat().st_uid != os.geteuid():
+        raise foreign
     problem = None
-    with os.fdopen(os.open(env_path, os.O_WRONLY | os.O_CREAT, 0o600), "w", encoding="utf-8") as handle:
+    # A file that appears now is not taken for the new one, and the file that is open is the one that is judged.
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_EXCL if new else 0)
+    with os.fdopen(os.open(env_path, flags, 0o600), "w", encoding="utf-8") as handle:
+        if not new and os.name == "posix" and os.fstat(handle.fileno()).st_uid != os.geteuid():
+            raise foreign
         try:
             env_path.chmod(0o600)
             shared = os.name == "posix" and bool(env_path.stat().st_mode & 0o077)

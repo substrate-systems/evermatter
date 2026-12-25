@@ -49,9 +49,10 @@ Reader = Callable[..., tuple[int, dict]]
 #: Why a line of `service.env` tells this command nothing, and how to write one that does.
 #: The remedy keeps the value that the service has: another signing key would end its sessions.
 _READ_DIFFERENTLY = ("in a way that the service reads differently; to keep the service's value, write the line as "
-                     "NAME=\"value\", without export, where the quotes hold everything that stands after = now, except "
-                     "quotes around the whole of it, with a \\ before each \\ and each \" inside; if it holds ${, set "
-                     "the name in this command's environment instead")
+                     "NAME=\"value\", where the quotes hold everything that stands after = now, except quotes around the "
+                     "whole of it, with a \\ before each \\ and each \" inside; a \\\\ or \\\" that stood inside such "
+                     "quotes stays as it is; if it holds ${, set the name in this command's environment instead; a "
+                     "line with export sets nothing for the service, so remove it or drop the word export")
 _UNKNOWN_HOME = f"sets FASTMCP_HOME to a path that is not a full one, or {_READ_DIFFERENTLY}"
 _NO_SESSION_BY_DEADLINE = "the command could not open its own session by the call's deadline; it sent no request"
 
