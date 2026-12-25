@@ -56,6 +56,12 @@
       Verify: `tests/test_excluded_scope_parent.py`, `tests/test_page_deciders.py` and `tests/test_governance_bridges.py` pass.
 - [x] 1.28 Show the record of a deletion to a restricted caller only with what was deleted.
       Verify: `test_the_record_of_a_deletion_shows_with_what_was_deleted` passes.
+- [x] 1.29 Keep a recall item whose text names an excluded page, also in a vault with rules.
+      Verify: `test_a_recall_keeps_an_item_whose_text_names_an_excluded_page` passes.
+- [x] 1.30 Decide a kept revision that links an excluded page as if that page were absent.
+      Verify: `test_a_kept_revision_shows_beside_an_excluded_page_of_the_name_it_links` passes.
+- [x] 1.31 Give an import only the files that its caller may see, when it scans, plans and copies.
+      Verify: `test_an_import_copies_no_file_that_its_caller_may_not_see` passes.
 
 ## 2. Verify the released package
 

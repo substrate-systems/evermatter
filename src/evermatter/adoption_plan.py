@@ -821,9 +821,10 @@ def read_facts(
     artifact is only sized and its ``original_sha256`` is None, for a caller whose copy hashes it.
     An artifact whose identity equals ``vouched`` (a stage manifest's identity and SHA-256) takes that
     SHA-256, is not bound by the ceiling and is not read: adoption files it by rename, not by copy.
-    An original in an `excluded` folder is refused as a missing one: the folder can close after the scan.
+    An original that this caller may not see is refused as a missing one: a folder can close, or a rule can come, after
+    the scan.
     """
-    if access.refuse_if_excluded(root, original_path):
+    if access.refuse_if_excluded(root, original_path) or egress.write_target_withheld(root, original_path):
         return source_failure(FileNotFoundError())
     from .add import AddError, artifact_identity
 

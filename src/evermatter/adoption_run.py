@@ -67,7 +67,7 @@ from . import (
 from . import adopt as adopt_module
 from . import overview as overview_module
 from .adopt import _TEXT_IMPORT_SUFFIXES
-from .governance import raw_protection
+from .governance import egress, raw_protection
 from .kbdir import is_in_managed_root, managed_root, managed_root_label
 from .log_events import log_event
 from .mutation_terminal import as_reused
@@ -76,7 +76,6 @@ from .vault import (
     ContentHashMismatchError,
     PlannedWrite,
     batch_atomic_write,
-    excluded_path,
     is_import_id,
     kb_root,
     parse_frontmatter,
@@ -931,7 +930,23 @@ def _judged_where_it_lies(
     place, lies = root.resolve(), scan_root.resolve()
     if indexable is None or lies == place / _rel(root, scan_root) or not lies.is_relative_to(place):
         return indexable
-    return lambda rel: indexable(rel) and indexable(_rel(place, lies / (root / rel).relative_to(scan_root)))
+
+    def judged(rel: str) -> bool:
+        path = root / rel
+        return indexable(rel) and (
+            not path.is_relative_to(scan_root) or indexable(_rel(place, lies / path.relative_to(scan_root))))
+
+    return judged
+
+
+def _importable(root: Path, scan_root: Path) -> Callable[[str], bool] | None:
+    """The originals under `scan_root` that this caller may see, or None when all are.
+
+    An import copies what it selects into a page that its caller can read, so a file that a rule withholds from the
+    caller has no row, no count and no place in a plan, like one in an `excluded` folder.
+    """
+    keep = egress.restricted_release_filter(root) if egress.caller_restricted(root) else None
+    return _judged_where_it_lies(root, scan_root, access.outside_excluded(root, keep))
 
 
 def walk_inventory(
@@ -951,8 +966,8 @@ def walk_inventory(
     with its file count; ``hidden_files`` counts skipped hidden files. Rows are
     stat-only (no file reads); per-source sha256 is deferred to ``plan``. A file above the ceiling stays
     eligible when ``stage`` (a run that consumes) records an identity that its stat equals: adoption files
-    it by rename and copies nothing. A file in an `excluded` folder has no row and is in no count, as if it
-    were not there.
+    it by rename and copies nothing. A file that the caller may not see has no row and is in no count, as if
+    it were not there (`_importable`).
     """
     from . import client_artifacts
 
@@ -962,7 +977,7 @@ def walk_inventory(
     rows: list[dict] = []
     folders: list[dict] = []
     hidden_files = 0
-    indexable = _judged_where_it_lies(root, scan_root, access.indexable_filter(root)[1])
+    indexable = _importable(root, scan_root)
     if scan_root.is_dir():
         for dirpath, dirnames, filenames in os.walk(scan_root):
             dirnames.sort()
@@ -1070,10 +1085,11 @@ def probe_staleness(root: Path, run: dict) -> list[str]:
     reads = _CallReads()
     outcomes = run.get("outcomes") or {}
     items = {item["original_path"]: item for item in (run.get("plan") or {}).get("items") or []}
+    importable = _importable(root, root / (run.get("source_root") or ""))
     for p in selected:
         fpath = root / p
         row = inv.get(p)
-        if not fpath.exists() or access.refuse_if_excluded(root, p) or excluded_path(root, p):
+        if not fpath.exists() or (importable is not None and not importable(p)):
             # Adoption removes a staged copy after it files it; that copy is not missing, it is consumed.
             # The flag settles it at once; the index is read only for a call that stopped before it saved.
             if not (outcomes.get(p) or {}).get("consumed") and (

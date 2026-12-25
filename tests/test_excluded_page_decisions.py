@@ -20,24 +20,34 @@ from test_derived_identifier_egress import (
     NOTES,
     WITHHELD_DIR,
     _call,
+    _govern,
     _materialize,
     _page,
     _principal,
     _reset,
     _text,
+    _writer,
 )
+from test_derived_identifier_egress import granted_writer as granted_writer
 from test_governance_egress import _hit
 
 from evermatter import (
     deferred_write_advisory,
     duplicates,
     lexstore,
+    semantic_index,
     working_set_index,
     working_set_runtime,
 )
 from evermatter.governance import egress
-from evermatter.governance.principal import effective_principal, owner_principal, request_scope
+from evermatter.governance.principal import (
+    effective_principal,
+    library_scope,
+    owner_principal,
+    request_scope,
+)
 from evermatter.published_admission import admission_of
+from evermatter.vault import content_hash
 from evermatter.vault_store import read as store_read
 
 OPEN, HIDDEN, ABSENT = f"{NOTES}/open.md", f"{WITHHELD_DIR}/plan.md", f"{WITHHELD_DIR}/none.md"
@@ -200,6 +210,70 @@ def test_the_key_of_a_kept_verdict_names_the_access_file_that_withholds_a_page(
     assert keys(external) == plain[0]
 
 
+def test_a_kept_revision_shows_beside_an_excluded_page_of_the_name_it_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A history that went for it would tell a caller who can write a link that the excluded page exists."""
+    shared, page = "tidal rota", f"{NOTES}/history.md"
+    body = "# History\n\n## Claim\n- category: rule\n- id: stable\n\nFirst wording by [[{}]].\n"
+    files = {f"{NOTES}/Open/{shared}.md": _page("Tidal rota", "The open rota.", type="insight"),
+             page: "---\ntype: insight\nstatus: active\nexomem_id: 0f5b9f3e-1111-4a4a-8a8a-000000000001\n---\n" + body.format(shared)}
+    histories = []
+    for name, held in {"there": {HIDDEN.replace("plan", shared): _page("Tidal rota", "Marmalade.", type="insight")}, "gone": {}}.items():
+        vault = _materialize(tmp_path / name / "vault", files | held, "external", "Notes/Nowhere/**")
+        (vault / KB / "_access.yaml").write_text(
+            f"excluded:\n  - {Path(HIDDEN).parent.relative_to(KB).as_posix()}\n", encoding="utf-8")
+        with library_scope():
+            unit = semantic_index.current_parent_index_state(vault, page).document.units[0]
+        _call(vault, None, "observe_memory", path=page, operation="update", category="rule", content="Second wording.",
+              kind="claim", unit_ref=unit.unit_ref, expected_fingerprint=unit.fingerprint, reason="Clearer.",
+              expected_hash=content_hash((vault / page).read_text(encoding="utf-8")))
+        lexstore.ensure_fresh(vault)
+        working_set_index.WorkingSetIndex(vault).rebuild()
+        working_set_runtime.reset_caches_for_tests()
+        # As under a running service, whose index of names is current.
+        monkeypatch.setattr(working_set_runtime, "name_lookup", lambda _root: working_set_runtime.NameLookup(
+            working_set_runtime.LOOKUP_CURRENT, None, "", ""))
+        answer = _call(vault, _principal("external"), "read_memory", path=page, include_history=True)
+        told = answer.get("revision_history") or answer["diagnostics"]["revision_history"]
+        histories.append((told["status"], told["coverage"], len(told["revisions"])))
+        assert "Marmalade" not in _text(answer)
+    assert histories[0] == histories[1]
+    assert histories[0][0] == "retained" and histories[0][2] == 1
+
+
+@pytest.mark.parametrize("hidden_when", ("before the scan", "after the plan"))
+def test_an_import_copies_no_file_that_its_caller_may_not_see(
+    tmp_path: Path, granted_writer: None, hidden_when: str
+) -> None:
+    """The copy is a page that the caller can read, so a copied file would hand over its text."""
+    draft, late = "Loose/Closed/draft.md", hidden_when == "after the plan"
+    files = {OPEN: _page("Open", "Plain notes.", type="insight"), "Loose/open.md": "# Open\n\nPlain words.\n",
+             draft: "# Draft\n\nMarmalade.\n"}
+    vault = _materialize(tmp_path / "vault", files, "external", "Loose/Elsewhere/**" if late else "Loose/Closed/**")
+
+    def step(command: str, **asked: object) -> dict:
+        return _call(vault, _writer("external"), command, response_detail="full", **asked)
+
+    run = step("adoption_studio", action="start", path="Loose")["run_id"]
+    told = [step("adoption_studio", action="select", run_id=run, include=[{"path": "Loose"}])]
+    planned = step("adoption_studio", action="plan", run_id=run)
+    if late:
+        assert draft in _text(planned)
+        _govern(vault, "external", "Loose/Closed/**")
+    else:
+        told.append(planned)
+    plan = planned.get("plan_id") or planned["diagnostics"]["plan"]["plan_id"]
+    told.append(step("adoption_studio", action="apply", run_id=run, plan_id=plan))
+    told.extend(step("adopt_vault", mode=mode, selected_paths=[draft]) for mode in ("copy-as-sources", "compile-selected"))
+    copies = [path.read_text(encoding="utf-8") for path in (vault / KB / "Sources").rglob("*.md")]
+    assert "Marmalade" not in "".join([*copies, *map(_text, told)])
+    if not late:
+        assert any("Plain words." in copy for copy in copies)
+        assert draft not in "".join(map(_text, told[:-2]))
+
+
+
 @pytest.mark.parametrize("packet", ["maps", "anchors"])
 @pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The guard reads the packet, not the backend.
 def test_a_recall_keeps_an_item_whose_text_names_an_excluded_page(
@@ -212,9 +286,12 @@ def test_a_recall_keeps_an_item_whose_text_names_an_excluded_page(
         f"{NOTES}/harbour crane.md": _page("Harbour crane beside [[plan]]", "- [fact] The crane lifts oak. ^c-1", type="hub"),
         f"{NOTES}/oak ledge.md": _page(f"Oak ledge by [[{link}]]", "- [fact] The ledge is dry. ^o-1", type="hub"),
         f"{NOTES}/quay board.md": _page("Quay board", f"- [decision] The tally is in [[{HIDDEN}]]. ^q-1", type="hub"),
+        # A path field names the page here, and a line names it by its title, which no file name spells.
+        f"{NOTES}/gauge hut.md": _page(
+            "Gauge hut", "- [fact] The gauge moved off the [[Tidal rota]] list. ^g-1", type="hub", superseded_by=[HIDDEN]),
     }
     vaults = [tmp_path / name / "vault" for name in ("there", "gone")]
-    for vault, held in zip(vaults, ({HIDDEN: _page("Plan", "- [fact] Marmalade. ^s-1", type="insight")}, {}), strict=True):
+    for vault, held in zip(vaults, ({HIDDEN: _page("Tidal rota", "- [fact] Marmalade. ^s-1", type="insight", title="Tidal rota")}, {}), strict=True):
         _materialize(vault, files | held, "external", f"{NOTES}/Nowhere/**".removeprefix(f"{KB}/"))
         (vault / KB / "_access.yaml").write_text(f"excluded:\n  - {Path(link).parent.as_posix()}\n", encoding="utf-8")
         lexstore.ensure_fresh(vault)
@@ -224,12 +301,14 @@ def test_a_recall_keeps_an_item_whose_text_names_an_excluded_page(
     for vault in vaults:
         told = {
             turn: _call(vault, _principal("external"), "activate_context", turn=turn)
-            for turn in ("Tell me about the harbour crane", "Tell me about the oak ledge", "What about the quay board?")
+            for turn in ("Tell me about the harbour crane", "Tell me about the oak ledge", "What about the quay board?",
+                         "Tell me about the gauge hut")
         }
         answers.append({turn: _text({key: answer.get(key) for key in ("map", "turn_slice", "anchors", "units", "limits")})
                         for turn, answer in told.items()})
     assert answers[0] == answers[1]
     assert "crane" in answers[0]["Tell me about the harbour crane"].casefold()
+    assert "tally" in answers[0]["What about the quay board?"]
     assert "Marmalade" not in "".join(answers[0].values())
 
 

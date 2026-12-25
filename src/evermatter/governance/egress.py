@@ -1443,6 +1443,9 @@ def direct_text_references_verdict(
             for name in names:
                 if name not in resolved and (paths_here := resolved_here(name)):
                     resolved[name] = paths_here
+        # An excluded page counts as an absent one, so a name that a visible page has too counts for that page.
+        resolved = {name: seen for name, found in resolved.items()
+                    if (seen := tuple(path for path in found if not _access_withholds(root, path, who)))}
         if any(name not in resolved for name in names):
             return TEXT_REFUSED
         resolved_paths = {path for name in names for path in resolved[name]}
@@ -5311,7 +5314,8 @@ def _packet_release(
     named_paths, prose_names, interpretations, unresolvable = _working_set_paths(packet)
 
     # An excluded page that only a text names counts as an absent one. The terminal guard shows both alike in the text,
-    # and an item that went for it would tell that the page exists. A page that a path field names still decides.
+    # and an item that went for it would tell that the page exists. A page that a path field names still decides, by its
+    # path: a name never leads to an excluded page, whatever another item's field holds.
     excludes = access.request_indexable_filter(vault_root)[1] is not None
     in_fields = _working_set_paths(_without_prose(packet))[0] if excludes else set()
 
@@ -5346,7 +5350,7 @@ def _packet_release(
     # Prose resolution happens only now, when the decision loop below (or the
     # already-withheld set) will actually use it.
     prose_resolved = {
-        name: tuple(path for path in paths if not as_absent(path))
+        name: tuple(path for path in paths if not (excludes and path and _access_withholds(vault_root, path, who)))
         for name, paths in _resolved_prose_names(vault_root, prose_names).items()
     }
     resolved_paths = {path for paths in prose_resolved.values() for path in paths}

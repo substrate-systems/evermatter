@@ -35,6 +35,7 @@ from . import (
 )
 from . import compile_proposal as compile_proposal_module
 from . import overview as overview_module
+from .governance import egress
 from .kbdir import managed_join, managed_relative, managed_root, managed_root_label, managed_split
 from .source_coverage import CAPTURE_HEADING, fence_for, fenced_capture
 from .vault import (
@@ -776,11 +777,24 @@ def create_draft_notes(
     return [settled[index] for index in range(len(notes))]
 
 
+def _skipped(root: Path, row: dict, place: int) -> dict:
+    """A skipped row. A restricted caller gets the place of a missing file in its own list, not the path.
+
+    The release gate drops a row that names a withheld file and keeps one that names no file, so the path would tell
+    the two apart.
+    """
+    if row["code"] != "NOT_FOUND" or not egress.caller_restricted(root):
+        return row
+    return {"selected": place, "code": "NOT_FOUND", "reason": "this entry of selected_paths names no file"}
+
+
 def _resolve_selected_text_file(root: Path, raw: str) -> tuple[Path, str] | dict:
     try:
         if excluded_path(root, raw):
             raise VaultPathError("NOT_FOUND", missing_path_reason(raw))
         abs_path, rel = resolve_under_vault(root, raw, must_exist=True, must_be_file=True)
+        if egress.write_target_withheld(root, rel):
+            raise VaultPathError("NOT_FOUND", missing_path_reason(raw))
     except VaultPathError as e:
         return {"path": raw, "code": e.code, "reason": e.reason}
     if managed_split(rel) is not None:
@@ -903,10 +917,10 @@ def plan_import_items(
     texts: dict[str, str] = {}
     seen: dict[tuple[str, bool], dict] = {}
 
-    for raw in selected_paths or []:
+    for place, raw in enumerate(selected_paths or [], 1):
         resolved = _resolve_selected_text_file(root, raw)
         if isinstance(resolved, dict):
-            skipped.append(resolved)
+            skipped.append(_skipped(root, resolved, place))
             continue
         _abs_path, rel = resolved
         result = adoption_plan.plan_item(
@@ -1401,6 +1415,8 @@ def _resolve_compile_selection(root: Path, raw: str) -> dict:
         if excluded_path(root, raw):
             raise VaultPathError("NOT_FOUND", missing_path_reason(raw))
         abs_path, rel = resolve_under_vault(root, raw, must_exist=True, must_be_file=True)
+        if egress.write_target_withheld(root, rel):
+            raise VaultPathError("NOT_FOUND", missing_path_reason(raw))
     except VaultPathError as e:
         return {"kind": "skip", "path": raw, "code": e.code, "reason": e.reason}
 
@@ -1445,7 +1461,7 @@ def _compile_selected(
     warnings: list[str] = []
     copied_sources: list[dict] = []
 
-    for raw in selected_paths:
+    for place, raw in enumerate(selected_paths, 1):
         resolved = _resolve_compile_selection(root, raw)
         kind = resolved.get("kind")
         if kind == "governed_source":
@@ -1466,7 +1482,7 @@ def _compile_selected(
         else:
             item = dict(resolved)
             item.pop("kind", None)
-            skipped.append(item)
+            skipped.append(_skipped(root, item, place))
 
     if legacy_paths:
         copy_result = _copy_as_sources(root, selected_paths=legacy_paths, today=today)
