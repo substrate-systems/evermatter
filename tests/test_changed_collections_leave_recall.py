@@ -225,7 +225,9 @@ def test_a_renamed_and_an_archived_collection_read_as_they_are_now(kept, monkeyp
 
 def test_a_collection_that_a_reader_may_not_see_leaves_its_map_as_it_was(kept, monkeypatch):
     _withhold(kept.root, ROPE, ceiling=0)
-    _reset_caches()
+    _reset_caches()  # this empties the registry of changes too, and without one no lag of a vault of files can be named
+    if not kept.live:
+        pages._watched(kept.root)
     kept.warm()
     before = _recall(kept.root, "", _external())
     assert "map" in before and ROPE_TITLE not in str(before), "control"
