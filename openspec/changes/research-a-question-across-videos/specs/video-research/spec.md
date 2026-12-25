@@ -174,7 +174,7 @@ The server SHALL bound the captions that it keeps of one video, the words of one
 
 ### Requirement: An Unread Video Is Never Silence
 
-A reply that read captions SHALL state how many videos were read, the dates they span, and each unread video with its reason. It SHALL NOT say that nothing was said. A withheld video SHALL NOT read as missing captions. A video without captions SHALL be read a second time in the call. After a bounded run of withheld videos, the server SHALL stop asking, SHALL name the rest as not asked, and SHALL ask those first in the next call. For a bounded time after that stop, a call SHALL ask for one video before the others. A video that the site gives only to some people, by its own mark, SHALL count neither for nor against that run. A read without words SHALL NOT replace kept words. It SHALL NOT use a login or cookie.
+A reply that read captions SHALL state how many videos were read, the dates they span, and each unread video with its reason. It SHALL NOT say that nothing was said. A withheld video SHALL NOT read as missing captions. A video without captions SHALL be read a second time in the call. A read without words SHALL NOT replace kept words. It SHALL NOT use a login or cookie.
 
 #### Scenario: The site gives only some videos
 
@@ -186,6 +186,10 @@ A reply that read captions SHALL state how many videos were read, the dates they
 - **WHEN** the site withholds a video, and the answer still lists stream entries and no captions
 - **THEN** the video reads as not readable now, not as a video without captions
 
+### Requirement: A Refusing Site Is Left Alone
+
+After a bounded run of withheld videos, the server SHALL stop asking, SHALL name the rest as not asked, and SHALL ask those first in the next call. For a bounded time after that stop, a call SHALL ask for one video before the others. A video that the site gives only to some people, by its own mark, SHALL count neither for nor against that run.
+
 #### Scenario: The next call after a stop
 
 - **WHEN** a call stopped after a run of withheld videos and the agent calls again
@@ -196,6 +200,15 @@ A reply that read captions SHALL state how many videos were read, the dates they
 
 - **WHEN** the site marks the first candidates as given to members only
 - **THEN** the reply names each with that reason, and the asking goes on with the others
+
+### Requirement: Advice After A Refusal
+
+When the site ended the asking, the reply SHALL advise to try again later and SHALL NOT advise the same call at once. When no video could be read, the reply SHALL NOT advise another word.
+
+#### Scenario: The site refuses every video
+
+- **WHEN** the site withholds the candidates until the asking ends
+- **THEN** the reply advises to try again later, and names no other word to try
 
 ### Requirement: A Search Failure Names What To Do
 
