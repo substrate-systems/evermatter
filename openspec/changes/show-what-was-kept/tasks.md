@@ -13,7 +13,7 @@
 - [x] 3.3 Add the operation with its reply, limits and refusals, in memories kept in files and in the store.
 - [x] 3.4 Test closed folders, removed and moved facts and pages, rows that are gone, imports, other logins, the owner inside a read of the store, archives, bare dates, the time zone and a record that cannot be read. Test each row of the table of marks in decision 3: a queued note followed by its own call and by a corrected note, a queued fact followed by a different one, and a refused fact followed by its own call and by another change on its page.
 - [x] 3.5 Measure the reply on a large made-up memory.
-- [ ] 3.6 Real assistant: the proof of the design.
+- [x] 3.6 Real assistant: the proof of the design. The marks are met; the design names what the runs did not show.
 
 ## 4. Delivery
 

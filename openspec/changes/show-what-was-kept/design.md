@@ -89,3 +89,5 @@ The opening rules of the connector are full, so no rule goes there. The descript
 Marks set before the runs. Each case runs three times with a real assistant and the connector alone. The runs use a subscription, so they cost no metered money.
 
 "What did you keep yesterday?" and "did you save X last week?" on a made-up memory with a kept fact, a removed fact, a moved fact, a moved page, a row, a failed save and a closed folder: in every run each named item is right, and nothing closed or removed is named.
+
+The marks are met. Not shown: that the assistant opens the list when the answer to "did you save X?" is no. It may rest on a search instead, so the list does not yet settle "never saved, or not found?" by itself. A later change has to lead the assistant to it.
