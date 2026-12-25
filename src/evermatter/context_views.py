@@ -1689,10 +1689,13 @@ def _owner_map_pass(root: Path) -> None:
         index_key = index.freshness_stamp()
     finally:
         index.close()
+    # A request's own key that differs from the vault's was read before a save that the index has. The next request
+    # reads the vault's, so the map is built for that. While the index is behind, the map waits for its next build.
+    current = bool(index_key) and index_key == working_set_runtime._live_stamp(root)
     for position, (family, (asker, freshness_key)) in enumerate(due):
         try:
             foreground_priority.check_cancelled()
-            _refresh_logged(root, asker, freshness_key or index_key, family)
+            _refresh_logged(root, asker, index_key if current else freshness_key or index_key, family)
         except BaseException as stop:
             # The slot never reruns an ended job: what it did not finish stays owed to the next pass. A request
             # cancels it; a build that failed is not retried on every pass.

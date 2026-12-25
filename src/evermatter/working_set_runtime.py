@@ -378,7 +378,7 @@ class _Pending:
 
     #: The newest trigger's job; None runs the activation index pass.
     job: Callable[[], None] | None
-    #: The newest non-empty freshness key a trigger brought; the index pass records it.
+    #: The newest non-empty freshness key a trigger brought; the index pass records it when it cannot read the vault's.
     stamp: str
     #: When the trigger that brought `stamp` came, by `time.monotonic()`: a deferred trigger keeps its own time.
     stamp_at: float
@@ -387,7 +387,7 @@ class _Pending:
     #: When the first cold trigger came, or None while no trigger was cold.
     cold_since: float | None
     #: Whether a trigger was a committed write's (`schedule_after_write`), or came for a change that moves no key: the
-    #: build records the key it reads at start.
+    #: build then runs even when the index records the vault's key.
     live: bool = False
 
 
@@ -395,9 +395,6 @@ class _Pending:
 _PENDING: dict[Path, dict[str, _Pending]] = {}
 #: When each job's last build in a vault's slot ended, by label: its next build waits out its gap from there.
 _JOB_ENDS: dict[Path, dict[str, float]] = {}
-#: When the key of each job's last build taken from the slot arrived, by label: a trigger held back to its request's
-#: end that brings an older key than that build's is already covered by it.
-_TAKEN_STAMPS: dict[Path, dict[str, float]] = {}
 #: Wakes a slot thread that waits out a gap: a trigger or a stop may change what it runs next.
 _SLOT_WAKE = threading.Condition(_CACHE_LOCK)
 #: When the build in a vault's slot started, which job it runs, and how the last ones failed.
@@ -407,13 +404,19 @@ _BUILD_SHUTDOWNS: dict[Path, threading.Event] = {}
 
 @dataclass(slots=True)
 class _IndexBuild:
-    """A vault's running index build, or its last one that landed: a trigger for the key it records needs no other."""
+    """The last index build that a vault's slot took, unless it failed: a trigger that it covers needs no other."""
 
+    #: The key it records, and when that key was read or a trigger brought it, by `time.monotonic()`.
     stamp: str
-    #: When it landed, by `time.monotonic()`; until then it covers each trigger that comes.
+    stamp_at: float
+    #: When it landed, by `time.monotonic()`; until then it covers each trigger for its key that comes.
     landed: float = math.inf
     #: The triggers it covers while it runs: a build that fails gives them back.
     covered: list[Callable[[], None]] = field(default_factory=list)
+
+    def covers(self, stamp: str, at: float, live: bool) -> bool:
+        """Whether its walk read what a trigger of time `at` is for: an older state, or its own key and nothing more."""
+        return at < self.stamp_at or (not live and stamp == self.stamp and at <= self.landed)
 
 
 _INDEX_BUILDS: dict[Path, _IndexBuild] = {}
@@ -1267,7 +1270,6 @@ def reset_caches_for_tests(*, packets_only: bool = False) -> None:
         _BUILD_SHUTDOWNS.clear()
         _PENDING.clear()
         _JOB_ENDS.clear()
-        _TAKEN_STAMPS.clear()
         _INDEX_BUILDS.clear()
         _REEMBED_SCHEDULED.clear()
         _INLINE_LOCKS.clear()
@@ -3214,17 +3216,18 @@ def _schedule_build(
 ) -> None:
     """Run a cold or stale build away from the request thread, in the vault's one background slot.
 
-    The build records the freshness key it was scheduled for, exactly as the
-    unmanaged inline update does. Without it the catalogue never stops reading
-    as stale: every request reports `index_stale` and, with no build in flight,
-    schedules another whole-vault walk.
+    The build records a freshness key, as the unmanaged inline update does:
+    the vault's own when it starts (`_build_index`), and the newest that a
+    trigger brought when that cannot be read. Without it the catalogue never
+    stops reading as stale: every request reports `index_stale` and, with no
+    build in flight, schedules another whole-vault walk.
 
     Each job, by `label`, has at most one pending build. A trigger replaces it
-    with its own job and the newest freshness key a trigger brought, so the
-    build that runs records that key. The walk starts after every trigger it
-    folds read its key, so what it writes is at least as new as the key it
-    records. A trigger while the job's build runs leaves one pending rerun, so
-    a save that the running walk missed is folded by the next one.
+    with its own job and the newest freshness key a trigger brought. The walk
+    starts after every trigger it folds read its key, so what it writes is at
+    least as new as each of them. A trigger while the job's build runs leaves
+    one pending rerun, so a save that the running walk missed is folded by the
+    next one.
 
     The slot's one thread runs one pending build at a time, in the order they
     became ready. A build is ready at once when it is `cold`, because its
@@ -3251,11 +3254,10 @@ def _schedule_build(
     in the log and in `background_build_state`.
 
     `live` is a committed write's trigger (`schedule_after_write`), which reads
-    no key on the writer's thread: the index build reads the live key when it
-    starts and records it, which is at least as new as any key a trigger brought.
-    So is a trigger for a change that moves no key. Any other index trigger that
-    came while the index was built for the key it brings is covered by that
-    build and starts none.
+    no key on the writer's thread. So is a trigger for a change that moves no
+    key. Any other index trigger is for its key alone: it starts no build when
+    the index was built for that key, or for a newer one, while it came, or
+    when the index records the vault's key as its turn comes (`_build_index`).
     """
     root = Path(vault_root).absolute()
     deferred = _DEFERRED_BUILDS.get()
@@ -3277,13 +3279,11 @@ def _schedule_build(
         jobs = _PENDING.setdefault(root, {})
         prior = jobs.get(label)
         at = now if triggered_at is None else triggered_at
-        if prior is None and freshness_stamp and at < _TAKEN_STAMPS.get(root, {}).get(label, 0.0):
-            return  # the build taken last, or running now, was asked for a newer key than this late trigger
-        build = _INDEX_BUILDS.get(root) if label == _INDEX_LABEL and freshness_stamp and not live else None
-        if build is not None and freshness_stamp == build.stamp and at <= build.landed:
+        build = _INDEX_BUILDS.get(root) if label == _INDEX_LABEL and freshness_stamp else None
+        if build is not None and build.covers(freshness_stamp, at, live):
             if build.landed == math.inf:
                 build.covered.append(partial(
-                    _schedule_build, root, freshness_stamp=freshness_stamp, cold=cold, triggered_at=at))
+                    _schedule_build, root, freshness_stamp=freshness_stamp, cold=cold, triggered_at=at, live=live))
             return
         newer = bool(freshness_stamp) and (prior is None or at >= prior.stamp_at)
         jobs[label] = entry = _Pending(
@@ -3315,13 +3315,23 @@ def _schedule_build(
             log.warning("%s background build could not start", label, exc_info=True)
 
 
-def _build_index(root: Path, stamp: str, stop: threading.Event | None) -> None:
-    """Run the slot's index build for this key; the triggers it covered ask again when it does not land."""
-    build, landed = _IndexBuild(stamp), False
-    with _CACHE_LOCK:
-        _INDEX_BUILDS[root] = build
+def _build_index(root: Path, entry: _Pending, build: _IndexBuild, stop: threading.Event | None) -> bool:
+    """Bring the index to the vault for the triggers that `entry` folds; False when they needed no build.
+
+    It records the vault's key, read before the walk, so what the walk writes is at least as new. A trigger's own key
+    can be older than the index, for a request can end after a save that was indexed meanwhile: that key would take the
+    index back, and the next request would find it behind. It counts only when the vault's cannot be read. The triggers
+    that the build covered ask again when it does not land.
+    """
+    read_at = time.monotonic()
+    live = _live_stamp(root)
+    if live:
+        with _CACHE_LOCK:
+            build.stamp, build.stamp_at = live, read_at
+    needed, landed = True, False
     try:
-        landed = _warm_index(root, stamp, stop) is not False
+        needed = entry.live or not entry.stamp or not _index_records(root, build.stamp)
+        landed = not needed or _warm_index(root, build.stamp, stop) is not False
     finally:
         with _CACHE_LOCK:
             covered, build.covered = build.covered, []
@@ -3332,6 +3342,13 @@ def _build_index(root: Path, stamp: str, stop: threading.Event | None) -> None:
         if not landed:
             for trigger in covered:
                 trigger()
+    return needed
+
+
+def _index_records(root: Path, stamp: str) -> bool:
+    """Whether the activation index has rows and was built for this key."""
+    with closing(working_set_index.WorkingSetIndex(root)) as index:
+        return index.freshness_stamp() == stamp and bool(index.anchors())
 
 
 def _run_slot(root: Path) -> None:
@@ -3369,32 +3386,27 @@ def _run_slot(root: Path) -> None:
                     if remaining <= 0.0:
                         del jobs[label]
                         taken = now
-                        if entry.stamp:
-                            _TAKEN_STAMPS.setdefault(root, {})[label] = entry.stamp_at
+                        if label == _INDEX_LABEL:
+                            last = _INDEX_BUILDS.get(root)
+                            # An entry with no key says nothing of the time that the last build's key has.
+                            build = _INDEX_BUILDS[root] = _IndexBuild(
+                                entry.stamp, max(entry.stamp_at, last.stamp_at if last is not None else 0.0))
                         _BUILD_RECORD.started(root, job=label)
                         break
                     if shown != label:
                         _BUILD_RECORD.waiting(root, job=label)
                         shown = label
                     _SLOT_WAKE.wait(remaining)  # a trigger or `stop_builds` wakes it sooner
-            outcome = "failed"
+            outcome, ran = "failed", True
             try:
                 # A bulk pass: its walks yield to a request in flight, never under a lock one waits on.
                 with foreground_priority.bulk(stop=stop):
                     if entry.job is None:
-                        stamp = entry.stamp
-                        if entry.live:
-                            # Read here, before the walk, so what the walk writes is at least as new as the key.
-                            stamp = _live_stamp(root) or stamp
-                            if stamp != entry.stamp:
-                                with _CACHE_LOCK:
-                                    # A trigger held back with a key read before this build was taken is covered.
-                                    _TAKEN_STAMPS.setdefault(root, {})[label] = taken
-                        _build_index(root, stamp, stop)
+                        ran = _build_index(root, entry, build, stop)
                     else:
                         entry.job()
                 _BUILD_RECORD.succeeded(root, job=label)
-                outcome = "done"
+                outcome = "done" if ran else "not needed"
                 if entry.job is None:
                     _follow_index_build(root)
             except foreground_priority.BulkCancelled:
@@ -3404,8 +3416,9 @@ def _run_slot(root: Path) -> None:
                 _BUILD_RECORD.failed(root, error, job=label)
                 log.warning("%s background build failed", label, exc_info=True)
             ended = time.monotonic()
-            with _CACHE_LOCK:
-                _JOB_ENDS.setdefault(root, {})[label] = ended
+            if ran:  # else the next save's build would wait out a gap after nothing
+                with _CACHE_LOCK:
+                    _JOB_ENDS.setdefault(root, {})[label] = ended
             # What a save waits for before a recall reads it from this job. The gap bounds the number of lines.
             log.info(
                 "background build of the %s: waited %.2f s, ran %.2f s, %s",

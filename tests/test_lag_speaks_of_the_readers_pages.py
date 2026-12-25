@@ -32,6 +32,7 @@ from test_deleted_pages_leave_recall import (  # noqa: F401 - fixtures
     Served,
     _apart,
     _delete,
+    _recall,
     _set,
     _view,
     coordinator_url,
@@ -50,6 +51,7 @@ from evermatter import (
     working_set_index,
     working_set_runtime,
 )
+from evermatter.governance import principal
 from evermatter.vault_store import derivation, read
 
 pytestmark = pytest.mark.timeout(300)  # a vault with a store starts slowly on a busy machine
@@ -174,6 +176,35 @@ def test_a_reader_still_hears_of_a_change_that_it_may_see(served, monkeypatch, r
     after = _replies(served, caller, monkeypatch)
     assert after["maps"]["abstention"]["reason"] == "index_warming"
     assert after["anchors"]["generation"]["index_stale"] is True and _is_behind(after["anchors"])
+
+
+@STORE
+def test_a_request_from_before_a_save_makes_no_reader_wait_again_for_it(served, monkeypatch):  # noqa: F811
+    """Defect: its key took the index or the catalogue back behind the vault, though no page had changed since."""
+    with pytest.MonkeyPatch.context() as frozen:
+        _settled(served, frozen)
+    root, caller = served.root, _external()
+    older = working_set_runtime._live_stamp(root)
+    _set(served, MILL, "summary", "Grinds nothing now")
+    served.warm()
+    assert "map" in _recall(root, "", caller), "control: the save is indexed"
+    with context_views._OWNER_MAPS_LOCK:
+        family, asker = next((f, a) for f, a in context_views._ASKERS.items() if f[0] == root.absolute())
+
+    def ask_for_the_map() -> None:
+        with principal.request_scope(asker.who):
+            context_views._schedule_refresh(root, asker.caller, asker.purpose, older, asker.map_chars, family)
+
+    for ask in (
+        lambda: working_set_runtime._schedule_build(root, freshness_stamp=older),
+        lambda: context_catalogue._schedule(root, older, None),
+        ask_for_the_map,
+    ):
+        ask()
+        working_set_runtime.join_builds(root)
+        assert _index_state(root)[0] == working_set_runtime._live_stamp(root) != older
+        assert "map" in (reply := _recall(root, "", caller)), reply["abstention"]
+        working_set_runtime.join_builds(root)
 
 
 @STORE

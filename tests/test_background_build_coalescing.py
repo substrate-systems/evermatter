@@ -9,6 +9,7 @@ and a write whose rebuild waits for a recall, which is then answered from before
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import os
 import threading
@@ -25,6 +26,7 @@ from evermatter import (
     commands,
     context_catalogue,
     context_views,
+    embeddings,
     foreground_priority,
     freshness,
     readiness,
@@ -616,20 +618,24 @@ def test_a_request_for_the_key_that_the_running_index_build_records_starts_no_se
     assert not _ask_restricted(root)
 
 
+@pytest.mark.parametrize("key", ["key", "older-key"])
 def test_a_request_that_a_running_index_build_covers_does_not_hurry_the_build_that_another_save_asked_for(
-    tmp_path: Path, builds, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, builds, monkeypatch: pytest.MonkeyPatch, key: str,
 ) -> None:
     """The save's own build waits out its gap. The request waits for the catalogue, which that build would keep out."""
     builds(60, tmp_path)
     working_set_runtime.bind_shutdown(tmp_path, foreground_priority.StopEvent())  # the build left waiting ends with it
+    monkeypatch.setattr(working_set_runtime, "_live_stamp", lambda _root: "key")
     runs: list[str] = []
-    folded = threading.Event()
+    folded, before = threading.Event(), time.monotonic()
 
-    def index_build(root: Path, stamp: str, _stop) -> None:
+    def index_build(root: Path, _stamp: str, _stop) -> None:
         runs.append("index")
         if len(runs) == 1:
             working_set_runtime._schedule_build(root, live=True)
-            working_set_runtime._schedule_build(root, freshness_stamp=stamp, cold=True)
+            # A request with an older key asked before this build started, and it ends now.
+            working_set_runtime._schedule_build(
+                root, freshness_stamp=key, cold=True, triggered_at=before if key == "older-key" else None)
             working_set_runtime._schedule_build(
                 root, job=lambda: (runs.append("catalogue"), folded.set()), label="context catalogue", cold=True)
 
@@ -690,3 +696,203 @@ def test_a_request_that_finds_the_project_registry_changed_during_an_index_build
 
     assert len(build.stamps) == 2 and build.stamps[0] == build.stamps[1]
     assert not _ask_restricted(root)
+
+
+def _an_owner(root: Path) -> tuple:
+    """The family and the last request of an owner whose map this vault holds."""
+    with context_views._OWNER_MAPS_LOCK:
+        return next((family, asker) for family, asker in context_views._ASKERS.items() if family[0] == root.absolute())
+
+
+def _index_stamps(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The key of each index build that runs from now on."""
+    stamps: list[str] = []
+    warm = working_set_runtime._warm_index
+    monkeypatch.setattr(
+        working_set_runtime, "_warm_index", lambda root, stamp, stop: (stamps.append(stamp), warm(root, stamp, stop))[1])
+    return stamps
+
+
+def _index_key(root: Path) -> str:
+    return _built_from(root)[0]
+
+
+def test_a_map_that_its_owner_asked_for_before_a_save_is_built_from_the_index_of_that_save(
+    served, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: the pass had the index built back to the key of the request, so the index was behind the vault again.
+
+    A restricted caller was then refused once more, though nothing was saved in between.
+    """
+    root, call = served
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "60")  # the map waits for no further build
+    working_set_runtime.bind_shutdown(root, foreground_priority.StopEvent())
+    family, asker = _an_owner(root)
+    older = working_set_runtime._live_stamp(root)
+    _save_unasked(call, "2026-03-02")
+    newer = working_set_runtime._live_stamp(root)
+    working_set_index.WorkingSetIndex(root).update(freshness_stamp=newer)
+    stamps, passed = _index_stamps(monkeypatch), threading.Event()
+    owner_map_pass = context_views._owner_map_pass
+    monkeypatch.setattr(context_views, "_owner_map_pass", lambda root: (owner_map_pass(root), passed.set()))
+    with principal.request_scope(asker.who):
+        context_views._schedule_refresh(root, asker.caller, asker.purpose, older, asker.map_chars, family, cold=True)
+    assert passed.wait(30)
+
+    assert context_views._OWNER_MAPS[family][1].freshness_key == newer != older
+    assert stamps == [] and _index_key(root) == newer
+    assert not _ask_restricted(root)
+
+
+@pytest.mark.parametrize("behind", [False, True], ids=["index at the vault's key", "index behind the vault"])
+def test_a_request_with_an_older_key_never_takes_the_index_back(served, monkeypatch: pytest.MonkeyPatch, behind: bool) -> None:
+    """A request can end after a save that was indexed meanwhile, and it brings the key from before that save."""
+    root, call = served
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "0")
+    older = working_set_runtime._live_stamp(root)
+    _save_unasked(call, "2026-03-02")
+    working_set_index.WorkingSetIndex(root).update(freshness_stamp=working_set_runtime._live_stamp(root))
+    if behind:
+        _save_unasked(call, "2026-03-03")
+    live = working_set_runtime._live_stamp(root)
+    stamps, ends = _index_stamps(monkeypatch), dict(working_set_runtime._JOB_ENDS[root.absolute()])
+    family, asker = _an_owner(root)
+    context_views._owe(family, asker, "")  # a pass that found the index behind left this map to the pass after its build
+    working_set_runtime._schedule_build(root, freshness_stamp=older)
+    working_set_runtime.join_builds(root)
+
+    assert _index_key(root) == live != older
+    assert stamps == ([live] if behind else [])
+    assert context_views._OWNER_MAPS[family][1].freshness_key == live
+    # The next save's build waits out its gap from the last build that ran, not from a request that needed none.
+    label = working_set_runtime._INDEX_LABEL
+    assert (working_set_runtime._JOB_ENDS[root.absolute()][label] == ends[label]) is not behind
+
+
+def test_a_request_with_an_older_key_never_takes_the_catalogue_back(served, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, call = served
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "0")
+    older = working_set_runtime._live_stamp(root)
+    _save_unasked(call, "2026-03-02")
+    working_set_runtime.schedule_after_write(root)
+    working_set_runtime.join_builds(root)
+    context_catalogue._schedule(root, older, "asked before the save")
+    working_set_runtime.join_builds(root)
+
+    assert context_catalogue.ContextCatalogue(root).freshness_stamp() == working_set_runtime._live_stamp(root) != older
+
+
+@pytest.mark.parametrize("ends", ["during the build", "after the build"])
+def test_a_request_from_before_an_index_build_that_fails_still_gets_its_build(
+    served, monkeypatch: pytest.MonkeyPatch, ends: str,
+) -> None:
+    """Defect: the slot dropped it, as if the build that started after it had landed."""
+    root, call = served
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "0")
+    build = _FirstIndexBuild(monkeypatch, fails=True)
+    _save_unasked(call, "2026-03-02")
+    with working_set_runtime.defer_index_refreshes():
+        assert _ask_restricted(root)
+        contextvars.Context().run(working_set_runtime.schedule_after_write, root)  # another request's, which ends first
+        assert build.running.wait(30)
+        if ends == "after the build":
+            build.let_end.set()
+            working_set_runtime.join_builds(root)
+    build.let_end.set()
+    working_set_runtime.join_builds(root)
+
+    assert len(build.stamps) == 2
+    assert not _ask_restricted(root)
+
+
+@pytest.mark.parametrize(("beyond_the_key", "runs"), [(False, 1), (True, 2)])
+def test_a_running_index_build_covers_a_request_only_for_the_key_that_it_records(
+    tmp_path: Path, builds, monkeypatch: pytest.MonkeyPatch, beyond_the_key: bool, runs: int,
+) -> None:
+    """A project registry that changed moves no key, so the running build can have read the older one."""
+    builds(0, tmp_path)
+    stamps: list[str] = []
+
+    def index_build(root: Path, stamp: str, _stop) -> None:
+        stamps.append(stamp)
+        if len(stamps) == 1:
+            working_set_runtime._schedule_build(root, freshness_stamp=stamp, live=beyond_the_key)
+
+    monkeypatch.setattr(working_set_runtime, "_warm_index", index_build)
+    working_set_runtime._schedule_build(tmp_path, freshness_stamp="key")
+    working_set_runtime.join_builds(tmp_path)
+    assert stamps == ["key"] * runs
+
+
+@pytest.mark.parametrize("fails", [True, False], ids=["the build fails", "the index cannot be written"])
+def test_a_request_that_an_index_build_covered_gets_its_own_at_once_when_that_one_does_not_land(
+    tmp_path: Path, builds, monkeypatch: pytest.MonkeyPatch, fails: bool,
+) -> None:
+    builds(60, tmp_path)  # a request that lost its hurry would wait this out
+    working_set_runtime.bind_shutdown(tmp_path, foreground_priority.StopEvent())
+    stamps: list[str] = []
+    again = threading.Event()
+
+    def update(_index, *, freshness_stamp: str, load_encoder: bool) -> dict:
+        stamps.append(freshness_stamp)
+        if len(stamps) > 1:
+            again.set()
+            return {}
+        working_set_runtime._schedule_build(tmp_path, freshness_stamp=freshness_stamp, cold=True)
+        if fails:
+            raise OSError("the first build fails")
+        return {"unavailable": True}
+
+    monkeypatch.setattr(working_set_index.WorkingSetIndex, "update", update)
+    working_set_runtime._schedule_build(tmp_path, freshness_stamp="key")
+    assert again.wait(30)
+    assert stamps == ["key", "key"]
+
+
+@pytest.mark.parametrize("gone", ["the index", "its rows"])
+def test_a_request_for_the_key_of_an_index_build_that_landed_gets_another_when_its_rows_are_gone(
+    vault: Path, builds, monkeypatch: pytest.MonkeyPatch, gone: str,
+) -> None:
+    builds(0, vault)
+    stamps = _index_stamps(monkeypatch)
+    working_set_runtime._schedule_build(vault, freshness_stamp="key", cold=True)
+    working_set_runtime.join_builds(vault)
+    index = working_set_index.WorkingSetIndex(vault)
+    assert index.anchors() and index.freshness_stamp() == "key"
+    if gone == "the index":
+        index.reset()
+    else:
+        monkeypatch.setattr(working_set_index.WorkingSetIndex, "anchors", lambda _index: ())
+    working_set_runtime._schedule_build(vault, freshness_stamp="key", cold=True)
+    working_set_runtime.join_builds(vault)
+    assert stamps == ["key", "key"]
+
+
+def test_a_build_that_reads_no_key_lets_no_request_from_before_the_last_one_take_the_index_back(vault: Path, builds) -> None:
+    """A vault whose key cannot be read without a walk: a save's build then keeps the key that the index has."""
+    builds(0, vault)
+    with working_set_runtime.defer_index_refreshes():
+        working_set_runtime._schedule_build(vault, freshness_stamp="older-key")
+        for trigger in ({"freshness_stamp": "newer-key"}, {"live": True}):
+            contextvars.Context().run(working_set_runtime._schedule_build, vault, **trigger)
+            working_set_runtime.join_builds(vault)
+    working_set_runtime.join_builds(vault)
+
+    assert working_set_index.WorkingSetIndex(vault).freshness_stamp() == "newer-key"
+
+
+def test_an_index_with_no_vectors_of_the_resident_encoder_is_built_at_the_key_that_it_already_records(
+    served, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, _call = served
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "0")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setattr(embeddings, "activation_fingerprint", lambda: "another-encoder")
+    stamps: list[str] = []
+    monkeypatch.setattr(working_set_runtime, "_warm_index", lambda _root, stamp, _stop: stamps.append(stamp))
+    key = working_set_runtime._live_stamp(root)
+    assert _index_key(root) == key
+    working_set_runtime.ensure_index(root, freshness_stamp=key)
+    working_set_runtime.join_builds(root)
+
+    assert stamps == [key]

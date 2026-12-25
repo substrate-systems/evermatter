@@ -2445,15 +2445,18 @@ def _schedule(root: Path, freshness_stamp: str, reason: str | None, *, cold: boo
     thread, so a vault never runs both passes at once and a stopping runtime
     waits for either one. `reason` names the trigger that the pass logs. `cold`
     starts the pass without its gap, for a catalogue that has no rows to serve
-    or a reader that answers warming until the pass lands. A later trigger
-    replaces a pending pass, so the pass that runs records its newer key.
+    or a reader that answers warming until the pass lands. The pass records the
+    key the vault has when it runs, as an index build does: the request's own can
+    be older than the catalogue by then. It counts only when that one cannot be
+    read; a later trigger replaces a pending pass, so its newer key is recorded.
     """
     def advance() -> None:
+        key = working_set_runtime._live_stamp(root) or freshness_stamp
         if reason is not None:
-            _fold_all(root, freshness_stamp, reason)
+            _fold_all(root, key, reason)
         else:
             with closing(ContextCatalogue(root)) as catalogue:
-                _advance_by_store_log(root, catalogue, freshness_stamp)
+                _advance_by_store_log(root, catalogue, key)
 
     working_set_runtime._schedule_build(
         root,
