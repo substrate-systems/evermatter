@@ -313,7 +313,7 @@ def test_a_page_that_the_core_created_has_its_question_whose_it_is_opened(follow
         write.commit(writer, put(tide, identified("Tide table").replace(b"---\n", b"---\nproject: harbour\n", 1)))
     reply = save_protocol.SaveReply(
         save_protocol.SAVED, None, terminal={"path": tide, "leaf_result": {}},
-        intents=[{"wrote": [tide], "created": [tide] if created else []}])
+        intents=[{"wrote": [tide], "created": [tide] if created else [], "advice_skipped": ["ownership"]}])
 
     def follow() -> None:
         writer_lease._ACTIVE_MUTATION_TRACE.set(("a-request", "create_note", "none"))
@@ -345,7 +345,7 @@ def test_a_name_without_a_page_that_a_core_save_links_is_offered(followed, write
         write.commit(writer, put(tide, page("Tide table", "See the [[Lantern ferry]].")))
     terminal = {"_terminal": "exomem.mutation-terminal", "version": 1, "ok": True, "state": "committed", "path": tide,
                 "leaf_result": {"path": tide, "semantic": {"kept": True}}}
-    said = {"wrote": [tide], "created": [], "page_ref": REFERENCE,
+    said = {"wrote": [tide], "created": [], "page_ref": REFERENCE, "advice_skipped": ["ownership"],
             "named_before": ["lantern ferry"] if linked == "before the save too" else []}
     if linked == "before, and names take long":
         del said["named_before"]  # as the engine says of a save that links no new name

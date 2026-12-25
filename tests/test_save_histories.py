@@ -89,8 +89,10 @@ def test_every_kind_occurs_in_each_history(seed: int) -> None:
     assert max(Counter(str(remark["note"]) for remark in remarks).values()) >= REMARKS
     assert max(Counter((str(remark["note"]), remark["text"]) for remark in remarks).values()) > 1
     assert {"files.move", "files.delete"} <= {call[1].get("operation") for call in calls}
-    # A second writer comes in one save of eight, and as often between two; one save of twenty is refused.
-    assert len(made.between) == STEPS // 8 and sum(bool(save.other) for save in made.saves) >= STEPS // 8 - 1
+    # A second writer comes in one save of eight, and as often between two; one save of twenty is refused. A header that a
+    # person has edited comes before each note that cites its source, besides those.
+    drawn = [kind for kind in made.between.values() if kind not in histories._BY_HAND]
+    assert len(drawn) == STEPS // 8 and sum(bool(save.other) for save in made.saves) >= STEPS // 8 - 1
     assert STEPS // 25 <= sum(step.expect != SAVED for step in steps) <= STEPS // 10
 
 

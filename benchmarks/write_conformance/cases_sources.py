@@ -147,7 +147,7 @@ CASES: tuple[Case, ...] = (
     )),
     # What another writer commits between the plan and the commit.
     Case("save_source/meanwhile_index_pages", (
-        _keep("Ice saw note", "The saw is blunt.", meanwhile=(_letter("Letter on the saw", 0xE8), _RECENT, _CAPTURED)),
+        _keep("Ice saw note", "The saw is blunt.", meanwhile=(_letter("Letter on the saw", 0x4E8), _RECENT, _CAPTURED)),
         _search("blunt"),
     ), python=_OVERTAKEN),
     Case("save_source/meanwhile_same_page", (  # the first name is free, and the second page of it comes later
@@ -157,11 +157,11 @@ CASES: tuple[Case, ...] = (
     )),
     Case("save_source/meanwhile_same_title", (  # another writer takes the name that the engine planned
         _keep("Ice rake note", "The rake is long."),
-        _keep("Ice rake note", "The rake is short.", meanwhile=(_page("Ice rake note", 0xE9, _RAKE),)),
+        _keep("Ice rake note", "The rake is short.", meanwhile=(_page("Ice rake note", 0x4E9, _RAKE),)),
         _search("rake"),
     )),
     Case("save_source/spelled_folder", (  # the folder of a domain is there under another spelling than the registry's
-        _keep("Tar duty", "The duty of one winter.", meanwhile=(_page("Tar duty of old", 0xEA, f"{_NOTES}/FOOD/Tar duty of old"),)),
+        _keep("Tar duty", "The duty of one winter.", meanwhile=(_page("Tar duty of old", 0x4EA, f"{_NOTES}/FOOD/Tar duty of old"),)),
         _keep("Tar levy", "The levy of one winter.", domain="food"), _read("Tar levy"),
     )),
 )

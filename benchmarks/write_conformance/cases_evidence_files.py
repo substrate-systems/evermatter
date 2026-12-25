@@ -152,7 +152,7 @@ CASES = (
     Case("save_evidence_file/settled", (
         _keep("rigging.csv", b"rope\n9\n"), _keep("rigging.html", b"<p>Nine ropes</p>"),
         _keep("rigging-cost.csv", b"rope\n7\n", "WRITE_FAILED", fails=True,
-              meanwhile=(_letter("Letter on the rope", 0x1F1), _RECENT, _CAPTURED)),
+              meanwhile=(_letter("Letter on the rope", 0x4F1), _RECENT, _CAPTURED)),
         _keep("rigging-cost.csv", b"rope\n7\n"),
         _all_let_go(f"Evidence/{_SCOPE}/{_CATEGORY}/rigging-cost.csv.md", ("rigging.csv", True), ("rigging.html", True),
                     ("rigging-cost.csv", False), ("rigging-cost.csv", True)),
