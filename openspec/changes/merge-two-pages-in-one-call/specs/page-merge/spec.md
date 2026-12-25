@@ -158,11 +158,16 @@ The merged page SHALL return with the bytes that it had before the merge. When t
 
 ### Requirement: An added class stays on a page that changed
 
-An undo SHALL remove the sensitivity classes that the merge added. They SHALL stay on the kept page when it was changed after the merge in any way. A class that the caller may not remove SHALL stay. The reply SHALL name each class that stays or goes.
+An undo SHALL remove the sensitivity classes that the merge added. They SHALL stay on the kept page after a merge by `files.move`, and when it was changed after the merge in any way. A class that the caller may not remove SHALL stay. The reply SHALL name each class that stays or goes.
 
 #### Scenario: The kept page was changed
 
 - **WHEN** the merge added the class `health` to "Bryony Vale", a fact was added there, and the merge is undone
+- **THEN** the class stays on "Bryony Vale", and the reply says so
+
+#### Scenario: The text was copied before a hand merge
+
+- **WHEN** health text of "Bryony" was copied to "Bryony Vale", `files.move` then merged the two and added the class `health`, nothing else was written, and the merge is undone
 - **THEN** the class stays on "Bryony Vale", and the reply says so
 
 #### Scenario: The caller may not remove a class

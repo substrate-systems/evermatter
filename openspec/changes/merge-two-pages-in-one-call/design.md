@@ -49,7 +49,7 @@ Of two claims in one row, the older wins. In row 3 a claim wins, and the file-na
 **The way back.** An undo restores exactly what stood before the merge, apart from text written later. So only the latest merge that the kept page took part in, as kept or as merged page, can be undone. For an earlier one the answer names the later ones and gives the undo call of the latest.
 
 - If the archived page was edited, the edited text returns, without the notice and with `prior`, and the reply says so. An id that the merge gave stays, because the answer "two people" binds it.
-- An added class stays when the kept page was changed after the merge in any way, or when the caller may not remove it. The reply names each class that stays or goes.
+- An added class stays after a hand merge, because text is often copied before the move that records it. It also stays when the kept page was changed after the merge in any way, or when the caller may not remove it. The reply names each class that stays or goes.
 
 After a hand merge, `files.move` brings the page back. Its preflight refuses a page from `_archive` today. It will judge one as a page that enters the corpus, as recovery from the trash does. Text that was copied by hand stays, and the reply says so. For a page that `curation.merge` archived, `files.move` refuses and gives the ready `curation.revert` call.
 
