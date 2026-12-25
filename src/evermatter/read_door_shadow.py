@@ -944,13 +944,15 @@ class Shadow:
         self._forget_old_requests()
 
     def _forget_old_requests(self) -> None:
-        """Take the requests out of the rows of a release that kept them as they came, or cut less out of them."""
-        earlier = "cut" not in {column[1] for column in self._connection.execute("PRAGMA table_info(reads)")}
-        if earlier:
-            # Its deleted rows can stand in the file though no row is left.
+        """Take the requests out of the rows of a release that kept them as they came, or cut less out of them.
+
+        The file's own mark (``user_version``) names the rule by which all of this was last done. It is set as the last
+        step, so a file whose process ended half-way is done again by the next one. The new column is no such mark: it
+        stands as soon as it is added, and the rows that are gone from the table can still stand in the file then."""
+        if "cut" not in {column[1] for column in self._connection.execute("PRAGMA table_info(reads)")}:
             self._connection.execute("ALTER TABLE reads ADD COLUMN cut INTEGER")
         older = self._connection.execute("SELECT 1 FROM reads WHERE coalesce(cut, 0) < ? LIMIT 1", (_RULE,)).fetchone()
-        if not earlier and older is None:
+        if older is None and self._connection.execute("PRAGMA user_version").fetchone()[0] == _RULE:
             return
         with self._connection:
             self._connection.execute("UPDATE reads SET request = NULL, input = NULL WHERE coalesce(cut, 0) < ?", (_RULE,))
@@ -961,6 +963,7 @@ class Shadow:
             return  # somebody reads the store: the next start tries again
         with self._connection:
             self._connection.execute("UPDATE reads SET cut = ? WHERE coalesce(cut, 0) < ?", (_RULE, _RULE))
+        self._connection.execute(f"PRAGMA user_version = {_RULE}")
 
     def close(self) -> None:
         self._connection.close()

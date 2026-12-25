@@ -1197,7 +1197,8 @@ def test_a_store_of_an_earlier_release_forgets_its_requests(vault, monkeypatch):
         store.keep([deleted] * 200 + [row] * 200, [])
         # The earlier release had no rule, and deleted rows without wiping them.
         store._connection.executescript("PRAGMA secure_delete = OFF; DELETE FROM reads WHERE id <= 200;"
-                                        "ALTER TABLE reads DROP COLUMN cut; PRAGMA wal_checkpoint(TRUNCATE)")
+                                        "ALTER TABLE reads DROP COLUMN cut; PRAGMA user_version = 0;"
+                                        "PRAGMA wal_checkpoint(TRUNCATE)")
         assert held(store) == {said, gone, digest}, "control"
     with closing(Shadow(vault)) as store:
         rows = store._connection.execute("SELECT verdict, request, input FROM reads").fetchall()
@@ -1216,16 +1217,33 @@ def test_a_store_of_an_earlier_release_forgets_its_requests(vault, monkeypatch):
         assert kept[0] == ("0.0.1", 0) and sum(count for _, count in kept) == 1 and gone not in held(store)
 
 
-def test_a_store_of_an_earlier_release_forgets_a_request_whose_row_is_gone(vault):
-    """Catches a store without a row that still holds the text of the rows that an earlier release deleted."""
+@pytest.mark.parametrize("ended", ["before the new column", "after it"])
+def test_a_store_of_an_earlier_release_forgets_a_request_whose_row_is_gone(vault, ended):
+    """Catches a store without a row that still holds the text of the rows that an earlier release deleted, also when an
+    earlier start ended between the new column, which stands at once, and the file that is written anew."""
     gone = "The seal came back at dawn"
     with closing(Shadow(vault)) as store:
         store.keep([Read("read_memory", compared=Compared("differs", ("truth",)), request=gone)] * 200, [])
-        store._connection.executescript("PRAGMA secure_delete = OFF; DELETE FROM reads; ALTER TABLE reads DROP COLUMN cut;"
+        column = "" if ended == "after it" else "ALTER TABLE reads DROP COLUMN cut;"
+        store._connection.executescript(f"PRAGMA secure_delete = OFF; DELETE FROM reads; {column} PRAGMA user_version = 0;"
                                         "PRAGMA wal_checkpoint(TRUNCATE)")
         assert gone.encode() in store.path.read_bytes(), "control"
     with closing(Shadow(vault)) as store:
         assert not [file for file in store.path.parent.glob(f"{store.path.name}*") if gone.encode() in file.read_bytes()]
+
+
+def test_a_store_that_a_start_has_done_is_not_written_anew_by_the_next(vault):
+    """Catches a mark that is never set, after which each start writes the whole file once more."""
+    row = Read("read_memory", compared=Compared("differs", ("truth",)), request="The heron left the harbour")
+    with closing(Shadow(vault)) as store:
+        store.keep([row], [])
+    said = []
+    with closing(Shadow(vault)) as store:
+        store._connection.set_trace_callback(said.append)
+        store._forget_old_requests()
+        store._connection.set_trace_callback(None)
+        assert said and not [one for one in said if one.startswith(("UPDATE", "VACUUM", "ALTER"))], said
+        assert store._connection.execute("SELECT count(request) FROM reads").fetchall() == [(1,)]
 
 
 def test_a_name_that_is_cut_belongs_to_a_numbered_rule():
