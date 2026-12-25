@@ -3378,7 +3378,7 @@ def preserve_pending_managed_repair(vault_root: Path) -> None:
         return
     try:
         # One record write at shutdown: a waiting stop's marker must not lose the queued repair.
-        permit = managed_stop.claim_work(past_stop_marker=True)
+        permit = managed_stop.claim_work(past_stop_marker=True, name="exomem-lexical-repair-record")
     except (OSError, ValueError):
         log.warning("could not claim the managed repair record at shutdown", exc_info=True)
         return
@@ -3868,7 +3868,7 @@ def _schedule_repair(
         # Whether the flight's full pass is waiting for space. A targeted pass after it must not hide the wait.
         waiting = False
 
-        def flight_result(default: str) -> str:
+        def flight_result(default: str | None = None) -> str | None:
             return _WAITING_FOR_SPACE if waiting else (outcome or default)
 
         # The pass whose finish event is still owed, and when it started.
@@ -3879,6 +3879,14 @@ def _schedule_repair(
             store = get_store(vault_root)
             while True:
                 with _REPAIRS_LOCK:
+                    if permit.stop_waits() and _pending_repair_lag(key) is not None:
+                        # Each pass before this one is committed, and what is still queued stays queued: for this
+                        # worker's next flight if the stop is withdrawn, else in the managed repair record.
+                        _FULL_REBUILD_REOBSERVED.pop(key, None)
+                        _REPAIRS_IN_FLIGHT.discard(key)
+                        _set_repair_progress(key, "idle", result=flight_result())
+                        log.info("lexical background repair paused between two passes: a managed stop waits")
+                        return
                     published_handoff = False
                     lag_only = False
                     full_requested = key in _FULL_REBUILD_REQUESTED
@@ -4012,6 +4020,18 @@ def _schedule_repair(
                         (time.monotonic() - targeted_started) * 1000.0,
                     )
                 if full_pass:
+                    if permit.stop_waits():
+                        # A full pass publishes once, at its end, so one that a stop waits for is not begun.
+                        with _REPAIRS_LOCK:
+                            _request_full_rebuild(key, lag_only=lag_only)
+                            _REPAIR_CAUSES.setdefault(key, set()).update(causes)
+                            if paths:
+                                _DEFERRED_UPSERTS.setdefault(key, set()).update(paths)
+                            _FULL_REBUILD_REOBSERVED.pop(key, None)
+                            _REPAIRS_IN_FLIGHT.discard(key)
+                            _set_repair_progress(key, "idle", result=flight_result())
+                        log.info("lexical full rebuild not begun: a managed stop waits")
+                        return
                     if full_passes >= _MAX_FULL_REBUILDS_PER_FLIGHT:
                         # A targeted retry after this worker's full pass just
                         # proved that another full repair is necessary. Keep
@@ -9860,7 +9880,7 @@ class LexicalStore:
         """Fence the legacy reader's full rebuild before its first schema change."""
         from . import managed_stop
 
-        permit = managed_stop.claim_work()
+        permit = managed_stop.claim_work(name="exomem-lexical-rebuild")
         if permit is None:
             return False
         with contextlib.closing(permit):
@@ -11167,7 +11187,7 @@ class LexicalStore:
         from . import managed_stop
         from .vault import VaultLockError
 
-        permit = managed_stop.claim_work()
+        permit = managed_stop.claim_work(name="exomem-lexical-refresh")
         if permit is None:
             serves = _store_serves(self.vault_root)
             if serves is None:

@@ -25,13 +25,16 @@ LOCK_NAME = "stop-reservation.lock"
 INTENT_NAME = "stop-intent.json"
 STOP_WANTED_NAME = "stop-wanted.json"
 STOP_HOLDERS_NAME = "stop-holders.json"
-#: How long a stop waits for background work to reach the end of the units it is running. One unit can be a whole media
-#: job, and an upgrade has prepared for much longer than this when it gets here, so giving up early wastes all of that.
-#: Requests are served during the wait; only new background work is held back. The wait ends as soon as the units do.
-STOP_DRAIN_SECONDS = 900.0
+#: How long a stop waits for background work to reach the end of the units it is running. Work that can end early is told
+#: that the stop waits (`WorkPermit.stop`), so the bound is for a unit that cannot.
+STOP_DRAIN_SECONDS = 60.0
 # A stop that dies mid-wait leaves its marker. Its process identity frees the work at once; the expiry is the backstop.
 _STOP_WANTED_SLACK_SECONDS = 30.0
 STOP_DRAIN_POLL_SECONDS = 0.05
+#: How often a worker with open permits looks for a waiting stop: one failed open of a small file, however many permits.
+STOP_WATCH_SECONDS = 0.1
+#: What a repeated wait keeps of a bound that earlier waits used up: the worker needs a moment to end or name its work.
+STOP_ANSWER_SECONDS = 1.0
 WORKER_SOCKET_NAME = "worker.sock"
 STANDBY_SOCKET_NAME = "worker-standby.sock"
 EXPECTED_PLACEMENT_ENV = "EVERMATTER_MANAGED_EXPECTED_PLACEMENT"
@@ -415,7 +418,8 @@ class StopDrain:
 
     A shared-lock holder never blocks a new shared claim, so a stop that only retries its exclusive
     lock can wait forever on a busy vault. The marker makes `WorkerReservation.claim` refuse new work
-    for this worker, so the lock comes free once the permits already granted close.
+    for this worker, so the lock comes free once the permits already granted close. The worker answers
+    it: it tells the work that holds a permit, and names that work for `holders` (`_watch_for_stops`).
     """
 
     directory: Path
@@ -517,21 +521,82 @@ def _stop_wanted(reservation: WorkerReservation) -> str | None:
     return token
 
 
+@dataclass
+class _OpenWork:
+    """The work under one open permit, as a waiting stop sees it."""
+
+    name: str
+    stop: threading.Event
+    reservation: WorkerReservation
+
+
 _permits_guard = threading.Lock()
-# Open permits by descriptor, named for the work that holds them, so a stop that times out can name it.
-_open_permits: dict[int, str] = {}
-_published_holders: tuple[str, tuple[str, ...]] | None = None
+# The work under each open permit, by descriptor.
+_open_permits: dict[int, _OpenWork] = {}
+# The one thread that looks for a waiting stop; it ends once no permit is open.
+_stop_watch: threading.Thread | None = None
+# The permit's stop signal, on a thread that `WorkPermit.start_thread` started.
+_work = threading.local()
 
 
-def _publish_holders(directory: Path, token: str) -> None:
-    global _published_holders
+def work_stop() -> threading.Event | None:
+    """The event that is set while a stop waits for the background work of this thread; None outside such work.
+
+    Work that can end early hands it to `foreground_priority.cancellable`. It clears when the stop is withdrawn.
+    """
+    return getattr(_work, "stop", None)
+
+
+def _open_permit(descriptor: int, reservation: WorkerReservation, name: str) -> WorkPermit:
+    global _stop_watch
+    from .foreground_priority import StopEvent
+
+    work = _OpenWork(name, StopEvent(), reservation)
     with _permits_guard:
-        holders = tuple(sorted(_open_permits.values()))
-        if _published_holders == (token, holders):
-            return
-        _published_holders = (token, holders)
+        _open_permits[descriptor] = work
+        if _stop_watch is None or not _stop_watch.is_alive():
+            _stop_watch = threading.Thread(target=_watch_for_stops, name="exomem-stop-watch", daemon=True)
+            try:
+                _stop_watch.start()
+            except RuntimeError:
+                _stop_watch = None
+                logging.getLogger(__name__).warning("background work cannot be told of a waiting stop", exc_info=True)
+    return WorkPermit(descriptor, work.stop)
+
+
+def _watch_for_stops() -> None:
+    """While work holds a permit: tell it when a stop waits, and tell the stop what it waits for.
+
+    Its own thread, because one long unit asks for no second permit and may reach no point where it could look.
+    """
+    global _stop_watch
+    published: tuple[str, list[str]] | None = None
+    while True:
+        time.sleep(STOP_WATCH_SECONDS)
+        with _permits_guard:
+            open_work = list(_open_permits.values())
+            if not open_work:
+                _stop_watch = None
+                return
+        for reservation in {work.reservation for work in open_work}:
+            held = [work for work in open_work if work.reservation == reservation]
+            token = _stop_wanted(reservation)
+            if token is None:
+                for work in held:
+                    work.stop.clear()
+                continue
+            holders = (token, sorted(work.name for work in held))
+            if holders != published:
+                _publish_holders(reservation.directory, *holders)
+                published = holders
+            for work in held:
+                if not work.stop.is_set():  # setting it wakes every parked bulk pass
+                    work.stop.set()
+
+
+def _publish_holders(directory: Path, token: str, holders: list[str]) -> None:
     try:
-        write_record(directory / STOP_HOLDERS_NAME, {"token": token, "holders": list(holders)})
+        write_record(directory / STOP_HOLDERS_NAME, {"token": token, "holders": holders})
     except OSError:
         logging.getLogger(__name__).debug("could not publish the background work a stop waits for", exc_info=True)
 
@@ -539,6 +604,8 @@ def _publish_holders(directory: Path, token: str) -> None:
 @dataclass(frozen=True)
 class WorkPermit:
     descriptor: int | None = None
+    #: Set while a stop waits for this permit to close; None where no stop can wait for it.
+    stop: threading.Event | None = None
 
     def close(self) -> None:
         if self.descriptor is not None:
@@ -546,8 +613,12 @@ class WorkPermit:
                 _open_permits.pop(self.descriptor, None)
             os.close(self.descriptor)
 
+    def stop_waits(self) -> bool:
+        return self.stop is not None and self.stop.is_set()
+
     def start_thread(self, target: Callable[[], None], *, name: str) -> threading.Thread:
         def run() -> None:
+            _work.stop = self.stop
             try:
                 target()
             finally:
@@ -556,7 +627,7 @@ class WorkPermit:
         if self.descriptor is not None:
             with _permits_guard:
                 if self.descriptor in _open_permits:
-                    _open_permits[self.descriptor] = name
+                    _open_permits[self.descriptor].name = name
         try:
             thread = threading.Thread(target=run, name=name, daemon=True)
             thread.start()
@@ -573,13 +644,13 @@ class WorkerReservation:
     boot: str
     control_group: str
 
-    def claim(self, *, past_stop_marker: bool = False) -> WorkPermit | None:
+    def claim(self, *, past_stop_marker: bool = False, name: str | None = None) -> WorkPermit | None:
         """Return a permit, or None when the work has to wait for a stop or for a reservation it cannot verify.
 
         `past_stop_marker` lets a short unit through a waiting stop's marker; the exclusive lock still refuses it.
+        `name` is what a stop that waits for this work calls it, else the name of the thread that does the work.
         """
-        if not past_stop_marker and (token := _stop_wanted(self)) is not None:
-            _publish_holders(self.directory, token)
+        if not past_stop_marker and _stop_wanted(self) is not None:
             return None
         try:
             descriptor = try_lock(self.directory, self.identity.lock, exclusive=False)
@@ -590,9 +661,8 @@ class WorkerReservation:
         if descriptor is None:
             return None
         # A marker posted between the first check and the lock: refuse now, not after the stop waits out one more unit.
-        if not past_stop_marker and (token := _stop_wanted(self)) is not None:
+        if not past_stop_marker and _stop_wanted(self) is not None:
             os.close(descriptor)
-            _publish_holders(self.directory, token)
             return None
         try:
             intent = read_intent(self.directory)
@@ -601,9 +671,7 @@ class WorkerReservation:
                 # With a shared lock, the old holder of a prepared intent cannot have dispatched a stop.
                 or not intent.applies(self.identity, self.boot, self.control_group)
             ):
-                with _permits_guard:
-                    _open_permits[descriptor] = threading.current_thread().name
-                return WorkPermit(descriptor)
+                return _open_permit(descriptor, self, name or threading.current_thread().name)
         except (OSError, ValueError):
             os.close(descriptor)
             logging.getLogger(__name__).warning("the managed stop intent could not be read; background work waits")
@@ -671,7 +739,7 @@ def _settle_repair_record(record: Path, attempt: str, lag_only: bool | None) -> 
         write_record(record, {"lag_only": previous is not False and lag_only is not False, "owner": None})
 
 
-def claim_work(*, past_stop_marker: bool = False) -> WorkPermit | None:
+def claim_work(*, past_stop_marker: bool = False, name: str | None = None) -> WorkPermit | None:
     reservation = _worker_reservation
     if reservation is None:
         return _unmanaged
@@ -680,7 +748,7 @@ def claim_work(*, past_stop_marker: bool = False) -> WorkPermit | None:
 
     if service_standby.in_standby():
         return _unmanaged
-    return reservation.claim(past_stop_marker=past_stop_marker)
+    return reservation.claim(past_stop_marker=past_stop_marker, name=name)
 
 
 def start_work_thread(

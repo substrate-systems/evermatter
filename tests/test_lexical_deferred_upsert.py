@@ -157,11 +157,11 @@ def test_managed_recovery_defers_the_stop_repair_until_the_backend_is_enabled(
     claimed_while_disabled = False
     claim_work = managed_stop.claim_work
 
-    def observe_claim():
+    def observe_claim(**options):
         nonlocal claimed_while_disabled
         if lexstore.backend() == "python":
             claimed_while_disabled = True
-        return claim_work()
+        return claim_work(**options)
 
     def recovery_ticks():
         monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")

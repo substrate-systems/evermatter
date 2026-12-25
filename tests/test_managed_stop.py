@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import os
 import shlex
 import shutil
@@ -985,7 +986,7 @@ def test_a_stop_that_waits_out_its_bound_names_the_work_and_lets_it_resume(tmp_p
     long_unit = reservation.claim()
     assert long_unit is not None
     running = long_unit.start_thread(finish.wait, name="example-long-unit")
-    drain = managed_stop.StopDrain(tmp_path, reservation.identity, seconds=0.5)
+    drain = managed_stop.StopDrain(tmp_path, reservation.identity, seconds=2.0)
     refused = []
 
     def claim_while_the_stop_waits() -> None:
@@ -1013,6 +1014,51 @@ def test_a_stop_that_waits_out_its_bound_names_the_work_and_lets_it_resume(tmp_p
     resumed = reservation.claim()
     assert resumed is not None, "background work claims again once the stop gives up"
     resumed.close()
+
+
+def test_a_stop_names_one_long_holder_when_no_other_work_asks_for_a_permit(tmp_path: Path) -> None:
+    """Fails when the name waits for a second piece of work to be refused, so a stop that one long unit holds
+    names nothing."""
+    reservation = _serving_reservation(tmp_path)
+    finish = threading.Event()
+    long_unit = reservation.claim()
+    assert long_unit is not None
+    running = long_unit.start_thread(finish.wait, name="example-long-unit")
+    try:
+        with pytest.raises(managed_stop.BackgroundWorkBusy) as busy:
+            managed_stop.StopDrain(tmp_path, reservation.identity, seconds=2.0).wait()
+    finally:
+        finish.set()
+        running.join()
+
+    assert busy.value.holders == ("example-long-unit",)
+    assert str(busy.value) == "the serving worker has background work in progress (example-long-unit)"
+
+
+def test_a_stop_names_each_holder_that_stays_and_tells_them_all(tmp_path: Path) -> None:
+    """Fails when the work is not told that a stop waits, or is still told after the stop gave up, or when work
+    that ended during the wait is named beside the work that stays."""
+    reservation = _serving_reservation(tmp_path)
+    finish, told = threading.Event(), []
+    long_unit, ends_early = reservation.claim(), reservation.claim()
+    synchronous = reservation.claim(name="example-refresh")
+    assert long_unit is not None and ends_early is not None and synchronous is not None
+    running = long_unit.start_thread(finish.wait, name="example-long-unit")
+    yielding = ends_early.start_thread(lambda: told.append(managed_stop.work_stop().wait(30)), name="example-load")
+    try:
+        with contextlib.closing(synchronous), pytest.raises(managed_stop.BackgroundWorkBusy) as busy:
+            managed_stop.StopDrain(tmp_path, reservation.identity, seconds=3.0).wait()
+        yielding.join(30)
+        assert told == [True]
+        assert busy.value.holders == ("example-long-unit", "example-refresh")
+
+        deadline = time.monotonic() + 30
+        while long_unit.stop_waits() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not long_unit.stop_waits()
+    finally:
+        finish.set()
+        running.join()
 
 
 def test_a_marker_left_by_a_stop_that_died_holds_no_work_back(tmp_path: Path) -> None:

@@ -461,15 +461,16 @@ job must read them.
 ### A busy service defers the run
 
 Before a stop, the stopper holds new background work back and waits up to 60 s for the
-running units to end. If the work still runs after the wait, the stopper lets it resume
-and changes nothing. An unattended run then ends with exit status 75, and its report
-says `deferred` with `unit_state` `unchanged` or `serving`. The run is not broken: the
+running units to end. A load that only fills the worker's memory gives up, a passage-terms
+backfill and a lexical repair end after the batch or pass they are writing, and the stop waits
+for a full lexical rebuild or a reconcile that has begun. If work still runs after the wait,
+the stopper lets it resume and changes nothing. An unattended run then ends with exit
+status 75, and its report says `deferred` with `unit_state` `unchanged` or `serving`. The run is not broken: the
 next scheduled run retries, systemd records the transient unit as succeeded, and
 `evermatter doctor` reports `pass`. The report's `deferred_since` keeps the start of a
 run of deferrals. After 24 hours of deferrals, doctor reports `warn`: run the install at
-a quiet time. A failed handoff
-names the work that held the stop, where the worker can name it, under
-`last_transition.handoff.background_work` in `--status`.
+a quiet time. The report's `detail` names the work that held the stop, and so does a failed
+handoff, under `last_transition.handoff.background_work` in `--status`.
 
 A report with `unit_state: stopped` means the service is down. Read the journal of the
 service id named in the report, then follow `next_step`.
@@ -965,6 +966,7 @@ list after a promotion means the worker is paying the whole warm again.
 | Cutover (pause to the stop's first signal) | 40 s | supervisor `transition_timeout` |
 | Drain of active finite requests | 30 s per attempt, up to 3 attempts | within the cutover budget |
 | Drain retries (patience window) | the standby warm budget | `EVERMATTER_STANDBY_WARM_SECONDS` |
+| Wait for background work, before the stop | 60 s | none |
 | Stop grace (SIGTERM to SIGKILL) | what remains of the cutover, never under 10 s | `EVERMATTER_UPGRADE_STOP_GRACE_SECONDS` sets the floor, 5 to 120 |
 | Stop proof window (after SIGKILL) | 60 s | `EVERMATTER_UPGRADE_STOP_PROOF_SECONDS`, 10 to 600 |
 | Held-upload cleanup, and the offline migrator | 15 s each, from the start of its step | none |

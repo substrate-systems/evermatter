@@ -1419,10 +1419,15 @@ def _warm_embedding_matrix(vault_root: Path) -> None:
                 return
             loading.join()
         # The load logs its own failure and records it on the index; joining it proves it ended, not that it worked.
-        failed = index.matrix_load_failed()
+        held, failed = index.background_load_held(), index.matrix_load_failed()
     except Exception:  # noqa: BLE001 - a warm is never load-bearing
         log.info("embedding matrix warm failed", exc_info=True)
         readiness.set_matrix_warm("failed")
+        return
+    if held:
+        # The recovery owner starts the warm again when the stop is withdrawn.
+        log.info("embedding matrix warm deferred: a managed stop waits")
+        readiness.set_matrix_warm("deferred")
         return
     if failed:
         log.warning("embedding matrix warm failed")

@@ -1013,7 +1013,10 @@ class Supervisor:
             try:
                 stop_lock = await self._drain_background_work(
                     expected,
-                    max(self.stop_drain_timeout - background_waited, managed_stop.STOP_DRAIN_POLL_SECONDS),
+                    max(
+                        self.stop_drain_timeout - background_waited,
+                        min(self.stop_drain_timeout, managed_stop.STOP_ANSWER_SECONDS),
+                    ),
                 )
             except managed_stop.BackgroundWorkBusy as error:
                 error.waited_s = background_waited + time.monotonic() - waiting_since
