@@ -142,27 +142,32 @@ With `read=true`, `find_videos` SHALL read the captions of a bounded number of c
 
 ### Requirement: Passages Are Matched By The Topic's Words
 
-A passage that holds any word of the topic SHALL count, and rarer words SHALL weigh more. Once four videos are read, a word that most of their passages hold SHALL NOT make a passage count, unless every word of the topic is that common. The reply SHALL say that the order is a word match, and SHALL name the words that no video held and the words that were too common, except as the next requirement says. No list of common words SHALL live in code.
+A passage that holds any word of the topic SHALL count, and rarer words SHALL weigh more. Once four videos are read, a word that most of their passages hold SHALL NOT make a passage count, unless every word of the topic is that common. The reply SHALL say that the order is a word match, and SHALL name the words that did not match as written and the words that were too common. No list of common words SHALL live in code.
 
 #### Scenario: The maker uses another word
 
-- **WHEN** no video read holds one of the topic's words
-- **THEN** the reply names that word, so the agent can try another
+- **WHEN** one of the topic's words matches in no video read
+- **THEN** the reply names that word as not matched, so the agent can try another
 
 #### Scenario: A common word in the topic
 
 - **WHEN** the topic holds "of", and nearly every passage of the videos read holds it too
 - **THEN** a passage that holds only "of" does not count
-- **AND** when nobody said the other word of the topic, the reply gives no passage and says that the videos do hold "of"
+- **AND** when the other word of the topic matches nowhere, the reply gives no passage and says that the videos do hold "of"
 
-### Requirement: A Script Without Spaces Is Not Called Silent
+### Requirement: A Reply Claims What Matched, Not What Was Said
 
-In a script without spaces, a word of the topic SHALL be looked for inside the text. One that was not found as written SHALL be named apart, never as a word that was not said.
+The search compares words as they are written. When a topic word does not match, the reply SHALL say that it did not match as written, and SHALL NOT say or imply that nobody said it. In a script without spaces, a topic word SHALL be looked for inside the text, and a word of another script inside that text SHALL count as a word of its own.
+
+#### Scenario: Captions that spell a name differently
+
+- **WHEN** the topic is "wifi" and the captions write "Wi-Fi"
+- **THEN** the reply says that no passage matches as written and that this does not show that nobody spoke of it, and advises another spelling
 
 #### Scenario: A topic written without spaces
 
 - **WHEN** the topic is one run of a script without spaces, and the videos hold its words apart from each other
-- **THEN** the reply says that this does not show that nobody spoke of it, and asks for the topic with a space between its words
+- **THEN** the reply makes no claim about what was said, and advises a space between whole words
 
 ### Requirement: The Owner's Override Turns The Search Off
 
@@ -189,7 +194,7 @@ A reply that read captions SHALL state how many videos were read, the dates they
 #### Scenario: The site gives only some videos
 
 - **WHEN** the site does not give two of the candidates and no passage in the others holds a word of the topic
-- **THEN** the reply says that no passage in the videos read holds it, and names the two videos as not readable now
+- **THEN** the reply says that no passage in the videos read matches it as written, and names the two videos as not readable now
 
 #### Scenario: A withheld video that shows preview images
 

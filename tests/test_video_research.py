@@ -241,7 +241,7 @@ def test_a_passage_comes_from_a_title_that_does_not_name_the_topic(vault, site):
     (passage,) = reply["passages"]
     assert (passage["at"], passage["link"]) == ("16:02", f"https://www.youtube.com/watch?v={_id(1)}&t=962s")
     assert "pegs snapped" in passage["text"] and passage["date"] == "2026-11-04"
-    assert (reply["videos_read"], reply["words_not_said"]) == (2, ["failure"])
+    assert (reply["videos_read"], reply["words_not_matched_as_written"]) == (2, ["failure"])
     assert sorted(vault.rglob("*")) == pages
 
 
@@ -296,7 +296,7 @@ def test_no_passage_is_never_reported_as_nothing_said(vault, site):
 
     reply = _find(vault, topic="pegs", read=True)
 
-    assert "No passage in the 1 video read" in reply["user_summary"]
+    assert "Read 1 video, and no passage matches" in reply["user_summary"]
     assert {entry["link"][-11:]: entry["reason"] for entry in reply["not_read"]} == {
         _id(2): "the video could not be read now", _id(3): "no captions could be read for this video"}
 
@@ -547,13 +547,30 @@ def test_forms_of_one_word_match(asked, said, same):
     assert video_research._same_word(asked, said) is same
 
 
-def test_words_that_were_not_said_are_named_and_words_without_spaces_are_found():
+def test_words_that_did_not_match_are_named_and_words_without_spaces_are_found():
     near = video_research.rank({_id(1): _speech((0, "My WH-1000XM4 hinge broke when he came home."))}, "1000XM5 hinge camera")
     unspaced = video_research.rank({_id(1): _speech((0, "今年显卡的价格会下降"))}, "显卡 价格 内存")
 
-    assert near.passages and near.not_said == ["1000xm5", "camera"]
-    # The reply claims nothing about the word that it did not find in a script without spaces.
-    assert set(unspaced.passages[0].held) == {"显卡", "价格"} and unspaced.not_said == []
+    assert near.passages and near.not_matched == ["1000xm5", "camera"]
+    assert set(unspaced.passages[0].held) == {"显卡", "价格"} and unspaced.not_matched == ["内存"]
+
+
+def test_a_product_name_inside_a_script_without_spaces_is_found():
+    assert video_research.rank({_id(1): _speech((0, "我觉得iPhone的价格会下降"))}, "iPhone").passages
+
+
+@pytest.mark.parametrize(("topic", "said"), [
+    ("wifi", "the Wi-Fi drops"), ("RTX4090 thermals", "the RTX 4090 runs hot"), ("price", "it is cheap"), ("内存 主板", "今年显卡的价格会下降")])
+def test_a_reply_claims_what_matched_and_never_what_was_said(vault, site, topic, said):
+    """Videos that spoke of Wi-Fi throughout were reported as never saying "wifi"."""
+    site.lists(1)
+    site.videos = {_id(1): _speech((0, said))}
+
+    reply = _find(vault, topic=topic, read=True)
+
+    assert reply["passages"] == [] and "as written" in reply["user_summary"] and "does not show that nobody" in reply["user_summary"]
+    assert "words_not_said" not in reply and reply["words_not_matched_as_written"] == topic.casefold().split()
+    assert "another spelling" in reply["next_step"]
 
 
 @pytest.mark.parametrize("topic", ["显卡价格", "of 显卡价格"])
@@ -566,9 +583,9 @@ def test_a_topic_without_spaces_that_was_not_matched_is_no_word_that_nobody_said
     whole = _find(vault, topic=topic, read=True)
     spaced = _find(vault, topic="显卡 价格", read=True)
 
-    assert whole["passages"] == [] and whole["words_not_matched_as_written"] == ["显卡价格"]
-    assert "does not show that nobody" in whole["user_summary"] and "space between" in whole["next_step"]
-    assert "显卡价格" not in whole.get("words_not_said", []) and spaced["passages"]
+    assert whole["passages"] == [] and whole["words_not_matched_as_written"] == topic.split()
+    assert "does not show that nobody" in whole["user_summary"] and "space between whole words" in whole["next_step"]
+    assert spaced["passages"]
 
 
 def test_a_long_passage_keeps_the_word_that_it_was_chosen_for(vault, site):
@@ -587,7 +604,7 @@ def test_filler_words_alone_make_no_passage_when_the_real_word_was_not_said(vaul
 
     reply = _find(vault, topic="price of", read=True)
 
-    assert reply["passages"] == [] and (reply["words_not_said"], reply["words_too_common"]) == (["price"], ["of"])
+    assert reply["passages"] == [] and (reply["words_not_matched_as_written"], reply["words_too_common"]) == (["price"], ["of"])
     # The videos do hold "of", so the headline does not deny every word of the topic.
     assert 'hold "of"' in reply["user_summary"] and "No passage" not in reply["user_summary"]
     assert "another word" in reply["next_step"]
