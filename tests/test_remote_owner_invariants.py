@@ -95,8 +95,11 @@ def test_only_the_operator_setup_wizard_writes_an_environment_file() -> None:
     assert importers("remote_setup_wizard") <= {"setup_wizard.py", "__main__.py"}
     # `rename_migration` is the operator's `setup --migrate` body: only the setup wizard runs it
     # (never a product command, route or server), so it may reach the wizard it belongs to.
-    assert importers("setup_wizard") <= {"__main__.py", "rename_migration.py"}
+    # `antigravity_plugin` is the body of `install-hook --client antigravity`. It asks the wizard for the route to
+    # the server and writes no environment file.
+    assert importers("setup_wizard") <= {"__main__.py", "rename_migration.py", "antigravity_plugin.py"}
     assert importers("rename_migration") <= {"setup_wizard.py"}
+    assert importers("antigravity_plugin") <= {"__main__.py"}
 
 
 #: Every in-process `.env` loader must resolve its file through one of these
