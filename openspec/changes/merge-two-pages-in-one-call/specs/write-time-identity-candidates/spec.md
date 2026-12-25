@@ -19,6 +19,16 @@ When an active entity page of the same type has a name that contains the new nam
 - **WHEN** the assistant creates the person "Vale" and the organisation "Vale Foods" exists
 - **THEN** the page is created without a question
 
+### Requirement: A second person can have a merged name
+
+When an accepted `distinct` creates an entity whose path a live page reserves, the creation SHALL take the next free numbered file name and keep the title. It SHALL NOT refuse with `ENTITY_EXISTS`, and SHALL NOT take the reserved path. Without an accepted decision the creation SHALL be questioned or refused as before.
+
+#### Scenario: A second Bryony after a merge
+
+- **WHEN** "Bryony" was merged into "Bryony Vale", and the assistant creates another "Bryony" with an accepted `distinct`
+- **THEN** a page with the title "Bryony" is created under a numbered file name
+- **AND** the old path still leads to "Bryony Vale"
+
 ### Requirement: The person's own answer at creation is remembered
 
 An identity decision with the outcome `distinct` SHALL accept a mark that the person said so. With the mark, the new page and each candidate SHALL be recorded as different, as a no to a merge offer is. Without it, the decision SHALL let only this creation pass.

@@ -2,7 +2,7 @@
 
 ### Requirement: Only the server derives a merge step
 
-The merge step and its inverse SHALL run in the curation lane as private step kinds. `curation.merge` SHALL derive and seal their plan, and `curation.revert` SHALL derive its undo. A plan that an agent proposes SHALL NOT contain either kind. The sealed plan SHALL hold both pages' changes in both directions and SHALL commit both pages, the claims and the archive move as one step.
+The merge step and its inverse SHALL run in the curation lane as private step kinds. `curation.merge` SHALL derive and seal their plan, and `curation.revert` SHALL derive its undo. A plan that an agent proposes SHALL NOT contain either kind. Each SHALL commit both pages, the claims and the move as one step. `curation.revert` SHALL keep its present behaviour for a promotion.
 
 #### Scenario: An agent writes a merge step
 

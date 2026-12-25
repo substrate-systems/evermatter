@@ -2,7 +2,7 @@
 
 ### Requirement: Two pages that are probably one are a review family
 
-The audit registry SHALL add the category `page_merge`. An open pair SHALL be one item with one reference, found from either page, and SHALL be served only to a caller who may see both. Its fingerprint SHALL hold only the two memory ids. The item SHALL carry the question, the evidence and the ready call. It SHALL sort after every dated item and before `ownership_review`, and SHALL join the default listing.
+The audit registry SHALL add the category `page_merge`. An open pair SHALL be one item, found from either page, and SHALL be served only to a caller who may see both. Its fingerprint SHALL hold the two memory ids and whether it is an offer or a check. A no to the offer SHALL close the check too. The item SHALL carry its question or check, its signs and its ready call. It SHALL sort after every dated item and before `ownership_review`, and SHALL join the default listing.
 
 #### Scenario: The queue lists a pair once
 
