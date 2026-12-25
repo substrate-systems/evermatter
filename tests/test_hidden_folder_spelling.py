@@ -17,6 +17,7 @@ from _vault_backend import vault_backend as vault_backend
 from test_derived_identifier_egress import KB, NOTES, _materialize, _page, _reset, _writer
 from test_derived_identifier_egress import granted_writer as granted_writer
 
+from evermatter import project_keys
 from evermatter import vault as vault_module
 from evermatter.create_directory import create_directory
 from evermatter.create_file import create_file
@@ -81,6 +82,19 @@ def test_a_hidden_folder_in_another_letter_case_is_neither_used_nor_named(way, w
     ):
         assert "Orchard" not in _answer(vault, caller, write)
     assert [path.name for path in (vault / NOTES / "Orchard").iterdir()] == ["plan.md"]
+
+
+@pytest.mark.parametrize("way, who", [("rule", GUEST), ("excluded", GUEST), ("excluded", None)])
+def test_no_advice_and_no_new_project_takes_the_name_of_a_hidden_folder(way, who, tmp_path) -> None:
+    caller = owner_principal(surface="library") if who is None else _writer(who)
+    vault = _vault(tmp_path, way, closed=CLOSED)
+    (vault / NOTES / ASKED).mkdir()
+    with request_scope(caller):
+        assert not vault_module.folder_split_warnings(vault, vault / NOTES / ASKED)
+        assert project_keys.child_folder_names(vault, vault / NOTES) == [ASKED, "Shed"]
+    if way == "rule":
+        with request_scope(owner_principal(surface="library")):
+            assert CLOSED in project_keys.child_folder_names(vault, vault / NOTES)
 
 
 def test_a_caller_who_sees_the_folder_still_lands_in_it(tmp_path) -> None:

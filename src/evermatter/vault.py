@@ -6444,14 +6444,17 @@ def sibling_name_variants(parent: Path, name: str) -> list[str]:
     The key is NFKC: a derived name is NFKC, and a path opens only one name with that spelling, so a
     sibling that NFKC folds onto `name` is its twin. Sorted, empty when `parent` is unreadable or absent.
     """
-    key = free_name_key(name)
     try:
         with os.scandir(parent) as entries:
-            return sorted(
-                entry.name for entry in entries if entry.name != name and free_name_key(entry.name) == key
-            )
+            return name_twins((entry.name for entry in entries), name)
     except OSError:
         return []
+
+
+def name_twins(names: Iterable[str], name: str) -> list[str]:
+    """The `names` that share `name`'s `free_name_key` but not its spelling, sorted."""
+    key = free_name_key(name)
+    return sorted(other for other in names if other != name and free_name_key(other) == key)
 
 
 def folder_split_warnings(vault_root: Path, directory: Path) -> list[str]:
@@ -6459,29 +6462,51 @@ def folder_split_warnings(vault_root: Path, directory: Path) -> list[str]:
 
     A variant shares the folder's `vault_name_key`, or is a folder that shares its `folder_lookalike_key`.
 
-    An old split never blocks a write; it is named so the owner can merge it.
+    An old split never blocks a write; it is named so the owner can merge it. In store mode a split is
+    two folders that both hold stored pages; an empty folder that a merge left on disk is none.
+    The advice is the owner's: a restricted caller could learn from it of a folder that is withheld from it.
+    It names no folder that `_access.yaml` excludes.
     """
     try:
         relative = Path(os.path.abspath(directory)).relative_to(os.path.abspath(vault_root))
     except ValueError:
         return []
+    from . import access
     from .capabilities import active_call_text
+    from .governance import egress
+    from .vault_store import mode, read
 
+    if egress.caller_restricted(vault_root):
+        return []
+    indexable = access.indexable_filter(vault_root)[1]
+    stored = mode.store_mode_for_reads(vault_root)
+    levels: list[dict[str, bool]] = []
+    if stored:
+        with read.snapshot(vault_root) as view:
+            levels = [
+                {child.name: child.is_dir for child in view.children("/".join(relative.parts[:index]))}
+                for index in range(len(relative.parts))
+            ]
     warnings: list[str] = []
     current = Path(vault_root)
     for index, part in enumerate(relative.parts):
-        try:
-            with os.scandir(current) as entries:
-                listed = {entry.name: entry.is_dir() for entry in entries}
-        except OSError:
-            listed = {}
-        separated = separator_rule_applies("/".join(relative.parts[:index]))
+        if stored:
+            listed = levels[index]
+        else:
+            try:
+                with os.scandir(current) as entries:
+                    listed = {entry.name: entry.is_dir() for entry in entries}
+            except OSError:
+                listed = {}
+        above = "/".join(relative.parts[:index])
+        separated = separator_rule_applies(above)
         variants = sorted(
-            set(held_fs.name_variants(listed, part))
+            name for name in set(held_fs.name_variants(listed, part))
             | {name for name in folder_variants(listed, part) if separated and listed[name]}
+            if indexable is None or indexable(f"{above}/{name}" if above else name)
         )
         # A folding volume may answer for a spelling it does not list.
-        if variants and (listed[part] if part in listed else (current / part).is_dir()):
+        if variants and (listed[part] if part in listed else not stored and (current / part).is_dir()):
             preview_call = active_call_text("maintain_memory", {"mode": "path-variants"})
             warnings.append(
                 f"folder '{part}' also exists as {', '.join(repr(v) for v in variants)}; "
@@ -8592,7 +8617,24 @@ def _siblings_seen(vault_root: Path, view: Any) -> Callable[[Iterable[str], str,
     """What leaves out of the names in a folder those that are other spellings of a name and hidden from this caller.
 
     The name as the caller wrote it stays, because the write itself decides what that path answers. Only the other
-    spellings are judged, a folder by the rules on its path and a file as a write to it is.
+    spellings are judged (`_hidden_name`).
+    """
+    hidden = _hidden_name(vault_root, view)
+    if hidden is None:
+        return lambda names, _part, _prefix: names if isinstance(names, Collection) else list(names)
+
+    def seen(names: Iterable[str], part: str, prefix: str) -> Collection[str]:
+        listed = set(names)
+        spellings = {*held_fs.name_variants(listed, part), *folder_variants(listed, part)} - {part}
+        return listed - {name for name in spellings if hidden(f"{prefix}/{name}" if prefix else name)}
+
+    return seen
+
+
+def _hidden_name(vault_root: Path, view: Any) -> Callable[[str], bool] | None:
+    """Whether a file or folder is hidden from this caller, or None when nothing can be.
+
+    A folder is judged by the rules on its path, and a file as a write to it is.
     """
     from . import access
     from .governance import egress
@@ -8600,7 +8642,7 @@ def _siblings_seen(vault_root: Path, view: Any) -> Callable[[Iterable[str], str,
     indexable = access.indexable_filter(vault_root)[1]
     restricted = egress.caller_restricted(vault_root)
     if indexable is None and not restricted:
-        return lambda names, _part, _prefix: names if isinstance(names, Collection) else list(names)
+        return None
     concealed = egress.browse_path_concealment(vault_root, undecided=True)
 
     def hidden(rel: str) -> bool:
@@ -8612,12 +8654,19 @@ def _siblings_seen(vault_root: Path, view: Any) -> Callable[[Iterable[str], str,
             return concealed(rel, True)
         return egress.write_target_withheld(vault_root, rel)
 
-    def seen(names: Iterable[str], part: str, prefix: str) -> Collection[str]:
-        listed = set(names)
-        spellings = {*held_fs.name_variants(listed, part), *folder_variants(listed, part)} - {part}
-        return listed - {name for name in spellings if hidden(f"{prefix}/{name}" if prefix else name)}
+    return hidden
 
-    return seen
+
+def folders_seen(vault_root: Path, parent: str, names: Iterable[str]) -> list[str]:
+    """The folders in `names` under `parent` that this caller may know of, in their order."""
+    from .vault_store import mode, read
+
+    if not mode.store_mode_for_reads(vault_root):
+        hidden = _hidden_name(vault_root, None)
+        return [name for name in names if hidden is None or not hidden(f"{parent}/{name}")]
+    with read.snapshot(vault_root) as view:
+        hidden = _hidden_name(vault_root, view)
+        return [name for name in names if hidden is None or not hidden(f"{parent}/{name}")]
 
 
 def stored_names(view: Any, prefix: str) -> set[str]:

@@ -3920,8 +3920,7 @@ def _attempt(
             raise RelationReviewError(
                 "DRAFT_ID_IN_USE", "draft identity is already reserved"
             )
-    destination_exists = os.path.lexists(destination_path)
-    if destination_exists:
+    if os.path.lexists(destination_path):
         try:
             destination_info = destination_path.lstat()
         except OSError as error:
@@ -3938,6 +3937,11 @@ def _attempt(
             raise RelationReviewError(
                 "DRAFT_DESTINATION_OCCUPIED", "draft destination is already occupied"
             )
+    from .vault_store import read as store_read
+
+    # The store answers for its own pages: one that has no file yet takes the path, and a file that no page owns
+    # does not.
+    destination_exists = store_read.page_exists(root, destination)
     # Commit-only inputs (auxiliaries, disposition, reason, predecessor) are
     # read only by the exact-destination branch below, which runs on every
     # attempt, reused or not; everything else the verdict read is named here.
