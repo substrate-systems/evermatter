@@ -113,6 +113,7 @@ def test_no_profile_or_skill_of_a_closed_folder_is_offered(
         (vault / KB / "_access.yaml").write_text(f"{RULES}  - Skills/{SECRET}\n", encoding="utf-8")
         if rebuilt:
             _refresh(vault)
+        lexstore.ensure_fresh(vault)  # Else a busy machine answers one vault before its word index has caught up.
     _check(vaults, calls)
 
 
