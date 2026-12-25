@@ -1830,6 +1830,29 @@ only remove the line, for the reason given for the turn slice. A value other tha
 `on` or `off` logs one warning,
 `invalid EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS; using off`.
 
+### Words inside Records rows
+
+Recall reaches a Records collection by its title, an alias or a link. It can also find
+rows by the words inside them, for the unrestricted owner of a vault whose Records are in
+the collection store. This is off by default. To switch it on, add this line to the
+service environment and restart the service as described for the turn slice:
+
+```bash
+EVERMATTER_RECALL_RECORD_WORDS=on
+```
+
+The service then builds a derived index of those words in its state directory and keeps it
+in step with each write. An entry that words found has `reached_by` set to `words`. Any
+value other than `on` leaves the lookup off. With it off, the service builds no index and
+recall reads none.
+
+The index is the file `.record-words.sqlite` in the vault's state directory. It is derived
+from the stored rows, so you can delete it safely. To do that, set the lookup to `off`,
+restart the service, and delete the file and its `-wal` and `-shm` companions. When
+you switch the lookup on again, the service builds a new index. With the lookup off, an index
+from an earlier period is not read, updated or deleted. It keeps the words that the rows
+held then, also of rows that you changed or retracted since, until you delete it.
+
 ### Optional context-fit interpretation
 
 Interpretation is disabled unless the process environment names an operator-owned
@@ -1930,6 +1953,21 @@ Two consequences follow:
   multilingual fixture this reranking can put a same-language look-alike above
   the English answer. This is an open gap.
 - A Japanese query written mostly in kanji reads as Han and is reranked.
+
+## Words on pictures
+
+A hybrid search that is restricted to pictures ranks them mostly by how they look. It can
+also give the lead to a picture whose own text holds every word of the query. This is off
+by default. To switch it on, add this line to the service environment and restart the
+service:
+
+```bash
+EVERMATTER_SEARCH_PICTURE_WORDS=on
+```
+
+Pictures with the words and the other pictures then take turns, and equally similar
+pictures rank by path. Any value other than `on` leaves the order as it is. The setting
+stores nothing, so you can switch it at any restart.
 
 ## GPU notes (CUDA / Blackwell / Apple Silicon MPS)
 

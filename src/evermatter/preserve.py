@@ -1968,6 +1968,7 @@ _LEGACY_ARTIFACT_BLOCK_RE = re.compile(
     r"(?m)^## Artifact\n\n- Original filename: `[^`\n]+`\n"
     r"- SHA-256: `[0-9a-f]{64}`(?:\n- Bytes: \d+)?\n?\Z"
 )
+_LOWERED_ARTIFACT_BLOCK_RE = re.compile(_LEGACY_ARTIFACT_BLOCK_RE.pattern, re.IGNORECASE)
 
 
 #: What ends the extracted text. The sentinels and the legacy artifact block are machine-owned;
@@ -1979,10 +1980,11 @@ _END_LEGACY_NOTES = "legacy-notes"
 _END_OF_FILE = "end-of-file"
 
 
-def _extraction_end(content: str, start: int) -> tuple[int, str]:
+def _extraction_end(content: str, start: int, *, lowered: bool = False) -> tuple[int, str]:
     """Where the extracted text that starts at `start` ends, and what ends it.
 
-    The offset is that of the newline before the boundary, or the end of the content.
+    The offset is that of the newline before the boundary, or the end of the content. `lowered` reads content
+    in lower case; the sentinels are in lower case already.
     """
     boundaries = (
         content.rfind(f"\n{SIDECAR_PRESERVED_NOTES_SENTINEL}\n", start),
@@ -1991,10 +1993,11 @@ def _extraction_end(content: str, start: int) -> tuple[int, str]:
     after = max(boundaries)
     if after != -1:
         return after, _END_NOTES_SENTINEL if after == boundaries[0] else _END_ARTIFACT_SENTINEL
-    legacy_artifact = _LEGACY_ARTIFACT_BLOCK_RE.search(content, start)
+    legacy_artifact = (_LOWERED_ARTIFACT_BLOCK_RE if lowered else _LEGACY_ARTIFACT_BLOCK_RE).search(content, start)
     if legacy_artifact is not None:
         return legacy_artifact.start() - 1, _END_LEGACY_ARTIFACT
-    notes = content.find("\n## Preserved notes\n", start)
+    title = "\n## Preserved notes\n"
+    notes = content.find(title.lower() if lowered else title, start)
     if notes != -1:
         return notes, _END_LEGACY_NOTES
     return len(content), _END_OF_FILE
@@ -2011,23 +2014,24 @@ def _low_confidence_start(content: str, start: int, end: int) -> int | None:
     return None if found == -1 else found + 1
 
 
-def extracted_text(content: str) -> str:
+def extracted_text(content: str, *, lowered: bool = False) -> str:
     """The text under `## Extracted text`, up to the sidecar's machine-owned boundary.
 
     The low-confidence OCR section is not part of it: it is the words the extraction withheld.
+    `lowered` reads content in lower case, as a stored ranking row holds it.
     """
     content = with_newline(content, "\n")
-    bounds = extracted_text_bounds(content)
+    bounds = extracted_text_bounds(content, lowered=lowered)
     return "" if bounds is None else content[bounds[0] : bounds[1]]
 
 
-def extracted_text_bounds(content: str) -> tuple[int, int] | None:
+def extracted_text_bounds(content: str, *, lowered: bool = False) -> tuple[int, int] | None:
     """Where `extracted_text` stands in `content`, which holds LF line endings; None when it has no such section."""
-    heading = content.find(_EXTRACTED_HEADING)
+    heading = content.find(_EXTRACTED_HEADING.lower() if lowered else _EXTRACTED_HEADING)
     if heading == -1:
         return None
     start = heading + len(_EXTRACTED_HEADING)
-    end = _extraction_end(content, start)[0]
+    end = _extraction_end(content, start, lowered=lowered)[0]
     section = _low_confidence_start(content, start, end)
     stop = end if section is None else section
     raw = content[start:stop]

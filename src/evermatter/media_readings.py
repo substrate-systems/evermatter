@@ -414,6 +414,24 @@ def neutral(text: str) -> str:
     return text.translate(_NEUTRAL)
 
 
+def sure_texts(body: str, frontmatter: Mapping[str, object]) -> list[str]:
+    """The current client and person texts of a page that their reader did not doubt, in block order.
+
+    A reader doubts a text whose confidence lies under the floor that withholds a printed word from search. A text
+    without a confidence counts: nobody doubted it. Empty when the page holds no block that reads.
+    """
+    from . import ocr_models
+
+    block = read(body, frontmatter) if COUNT_FIELD in frontmatter else None
+    if block is None or block.damaged is not None:
+        return []
+    floor = ocr_models.word_floor() / 100
+    return [
+        unit.text for _batch, unit in block.current(frontmatter.get("binary_sha256"))
+        if unit.confidence is None or unit.confidence >= floor
+    ]
+
+
 def searched_body(body: str, frontmatter: Mapping[str, object]) -> str:
     """`body` as search reads it: the block replaced by the current client and person texts, one per line.
 
