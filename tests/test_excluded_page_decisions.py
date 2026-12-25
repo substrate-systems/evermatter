@@ -211,9 +211,18 @@ def test_the_key_of_a_kept_verdict_names_the_access_file_that_withholds_a_page(
     assert keys(external) == plain[0]
 
 
+def _names_are_current(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """As under a running service, whose index of names is current."""
+    lexstore.ensure_fresh(vault)
+    working_set_index.WorkingSetIndex(vault).rebuild()
+    working_set_runtime.reset_caches_for_tests()
+    monkeypatch.setattr(working_set_runtime, "name_lookup", lambda _root: working_set_runtime.NameLookup(
+        working_set_runtime.LOOKUP_CURRENT, None, "", ""))
+
+
 @pytest.mark.parametrize(("folder", "shown"), (("Open", 1), ("Closed", 0)))
 def test_a_page_that_moved_shows_its_earlier_versions_unless_it_came_from_a_hidden_folder(
-    tmp_path: Path, hidden_by: str, folder: str, shown: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hidden_by: str, folder: str, shown: int
 ) -> None:
     page, moved = f"{NOTES}/{folder}/history.md", f"{NOTES}/Later/history.md"
     text = ("---\ntype: insight\nstatus: active\nexomem_id: 0f5b9f3e-1111-4a4a-8a8a-000000000001\n---\n"
@@ -227,7 +236,7 @@ def test_a_page_that_moved_shows_its_earlier_versions_unless_it_came_from_a_hidd
     _call(vault, None, "manage_memory_file", operation="move", old_path=page, new_path=moved, update_wikilinks=False)
     if hidden_by == "excluded":  # The folder closes after the page left it: a closed page cannot be edited or moved.
         (vault / KB / "_access.yaml").write_text("excluded:\n  - Notes/Closed\n", encoding="utf-8")
-    lexstore.ensure_fresh(vault)
+    _names_are_current(vault, monkeypatch)
     counts = []
     for who in (None, _principal("external")):
         answer = _call(vault, who, "read_memory", path=moved, include_history=True)
@@ -254,12 +263,7 @@ def test_a_kept_revision_shows_beside_an_excluded_page_of_the_name_it_links(
         _call(vault, None, "observe_memory", path=page, operation="update", category="rule", content="Second wording.",
               kind="claim", unit_ref=unit.unit_ref, expected_fingerprint=unit.fingerprint, reason="Clearer.",
               expected_hash=content_hash((vault / page).read_text(encoding="utf-8")))
-        lexstore.ensure_fresh(vault)
-        working_set_index.WorkingSetIndex(vault).rebuild()
-        working_set_runtime.reset_caches_for_tests()
-        # As under a running service, whose index of names is current.
-        monkeypatch.setattr(working_set_runtime, "name_lookup", lambda _root: working_set_runtime.NameLookup(
-            working_set_runtime.LOOKUP_CURRENT, None, "", ""))
+        _names_are_current(vault, monkeypatch)
         answer = _call(vault, _principal("external"), "read_memory", path=page, include_history=True)
         told = answer.get("revision_history") or answer["diagnostics"]["revision_history"]
         histories.append((told["status"], told["coverage"], len(told["revisions"])))

@@ -15114,6 +15114,11 @@ def filter_withheld_entries(
         return _named_paths(entry, directory, location)
 
     def _named_paths(entry, directory, location=()):
+        if (_current_parent_binding is not None and location[:2] == ("revision_history", "revisions")
+                and len(location) == 3 and isinstance(entry, Mapping) and "path" in entry):
+            # A kept revision names the path that the bound page had then. The history admitted it at that path,
+            # and after a move no file has it, so here it is decided as the page it belongs to.
+            entry = {**entry, "path": _current_parent_binding[1]}
         return _entry_candidate_paths(
             entry, directory,
             reference_markup=_reference_markup if explicit_reference_markup else None,
