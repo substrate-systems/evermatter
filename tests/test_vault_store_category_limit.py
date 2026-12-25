@@ -96,7 +96,7 @@ def unit_rows(root, rel):
 def domain_paths(root):
     """Every path that a pass walks, in its order: the stored pages and the files the store does not own."""
     with closing(connection.open_reader(connection.store_path(root), governed=False)) as reader:
-        return [path for (path,) in reader.execute(f"{rederive._page_domain(reader)} ORDER BY path")]
+        return [path for (path,) in reader.execute(f"{rederive.page_domain(reader)} ORDER BY path")]
 
 
 def derive_under_8(root, bound, monkeypatch, *, then=None):

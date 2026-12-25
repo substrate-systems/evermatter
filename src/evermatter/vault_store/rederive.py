@@ -791,7 +791,7 @@ def _settle_category_limit(
     """Scan one batch of pages after the limit cursor and derive those whose text holds a longer list.
 
     A store derived under a lower category limit read a longer list as plain Markdown, and the limit enters
-    no generation, so only those pages change. The batch walks the full pass's page domain (``_page_domain``:
+    no generation, so only those pages change. The batch walks the full pass's page domain (``page_domain``:
     stored pages and the files the store does not own), reads up to ``BATCH_PAGES`` of them in path order from
     the derivation's own source (``read.page_source``), keeps each that
     ``semantic_units.holds_longer_category_list`` finds, derives them in the batch's transaction and saves
@@ -807,7 +807,7 @@ def _settle_category_limit(
         scanned = [
             row[0]
             for row in tx.execute(
-                f"{_page_domain(tx, 'WHERE path > ?1')} ORDER BY path LIMIT ?2", (found, BATCH_PAGES)
+                f"{page_domain(tx, 'WHERE path > ?1')} ORDER BY path LIMIT ?2", (found, BATCH_PAGES)
             )
         ]
         kept = [path for path in scanned if _holds_longer_list(page_source(tx, root, path), floor)]
