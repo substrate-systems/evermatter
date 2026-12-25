@@ -171,9 +171,10 @@ def candidate_id(kind: str, subject_path: str, proposal_key: str) -> str:
     return review_state.item_id(f"upkeep:{kind}:{subject_path}:{proposal_key}")
 
 
-def encode_sig(signature: Iterable[int] | None) -> str | None:
-    if signature is None:
-        return None
+def encode_sig(signature: Iterable[int] | str | None) -> str | None:
+    """A file signature as text. A signature that is text already passes through."""
+    if signature is None or isinstance(signature, str):
+        return signature
     return ":".join(str(int(part)) for part in signature)
 
 
@@ -461,7 +462,7 @@ class DreamerStore:
         return None if row is None else str(row[0])
 
     @staticmethod
-    def seen_set(conn: sqlite3.Connection, path: str, signature: Iterable[int]) -> None:
+    def seen_set(conn: sqlite3.Connection, path: str, signature: Iterable[int] | str) -> None:
         conn.execute(
             "INSERT OR REPLACE INTO seen(path, sig) VALUES (?, ?)",
             (path, encode_sig(signature)),
@@ -492,8 +493,9 @@ class DreamerStore:
 
     @staticmethod
     def pending_hold(conn: sqlite3.Connection, path: str) -> None:
-        """Keep `path` pending, behind every page that can run now."""
-        conn.execute("UPDATE pending SET held=1 WHERE path=?", (path,))
+        """Keep `path` pending, behind every page that was held less often: pages that
+        can never run must not keep a held page that now can from its turn."""
+        conn.execute("UPDATE pending SET held=held+1 WHERE path=?", (path,))
 
     @staticmethod
     def pending_remove(conn: sqlite3.Connection, path: str) -> None:
@@ -502,6 +504,11 @@ class DreamerStore:
     @staticmethod
     def pending_count(conn: sqlite3.Connection) -> int:
         return int(conn.execute("SELECT count(*) FROM pending").fetchone()[0])
+
+    @staticmethod
+    def pending_ready(conn: sqlite3.Connection) -> bool:
+        """Whether a pending page has not been held yet."""
+        return conn.execute("SELECT 1 FROM pending WHERE held=0 LIMIT 1").fetchone() is not None
 
     # ------------------------------------------------------------------
     # capacity

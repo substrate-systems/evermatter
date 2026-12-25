@@ -21,6 +21,7 @@ from evermatter import (
     dreamer_store,
     foreground_activity,
     freshness,
+    graph_drain,
 )
 from evermatter import vault as vault_module
 
@@ -555,3 +556,123 @@ def test_the_worker_thread_serves_an_overlay_label_on_a_governed_vault(
         ), (produced(), dreamer.status(vault).get("waiting_reason"))
     finally:
         dreamer.stop(timeout=5.0)
+
+
+@pytest.fixture
+def standing(tmp_path: Path, monkeypatch, recorder):
+    """A hosted worker whose loop the test runs by hand, and the hours that the test adds."""
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
+    monkeypatch.setattr(foreground_activity, "idle_seconds", lambda _vault: 3600.0)
+    monkeypatch.setattr(dreamer, "_run", lambda _vault, stop: stop.wait(60))
+    hours = [0.0]
+    clock = dreamer.Clock
+
+    def moved() -> dreamer.Clock:
+        return clock(
+            time=lambda: time.time() + hours[0] * 3600.0,
+            monotonic=lambda: time.monotonic() + hours[0] * 3600.0,
+        )
+
+    monkeypatch.setattr(dreamer, "Clock", moved)
+    vault = _vault(tmp_path, 2)
+    dreamer.start(vault)
+    return vault, hours
+
+
+def _upkeep(vault: Path) -> dict:
+    from evermatter import upkeep
+
+    return upkeep.review(vault)
+
+
+def test_a_standstill_is_reported_after_two_hours_whatever_the_worker_waits_for(
+    standing, monkeypatch
+) -> None:
+    vault, hours = standing
+    dreamer.run_once(vault)
+    began = time.strftime("%Y-%m-%dT%H", time.gmtime())
+    assert "waiting" not in _upkeep(vault)
+
+    waits = set()
+    # The gate holds every tick, and its reason flips, which restarts `waiting_since`.
+    for step in range(1, 20):
+        hours[0] = step / 10
+        graph, budget = (True, 3600.0) if step % 2 else (False, -1.0)
+        monkeypatch.setattr(graph_drain, "debt_pending", lambda _root, held=graph: held)
+        monkeypatch.setattr(dreamer_policy, "HOURLY_CPU_SECONDS", budget)
+        dreamer._loop_once(vault, dreamer.Clock())
+        waits.add(dreamer.status()["waiting_reason"])
+    assert waits == {"graph_debt", "budget_exhausted"}
+    assert dreamer.failure() is None
+
+    hours[0] = 2.0
+    since = dreamer.failure()["since"]
+    assert since.startswith(began)
+    assert dreamer.status()["stalled_since"] is not None
+    answer = _upkeep(vault)
+    assert answer["status"] == "available"
+    assert answer["waiting"] == {
+        "message": f"Background upkeep has made no progress since {since}. "
+        "Saving and recall are not affected.",
+        "since": since,
+        "source": "worker",
+    }
+    assert answer["diagnostics"] == {"waiting_reason": "graph_debt"}
+
+    # A run that finds nothing left is progress.
+    dreamer.run_once(vault)
+    assert dreamer.failure() is None and "waiting" not in _upkeep(vault)
+
+
+def test_ticks_that_only_defer_are_a_standstill(standing, monkeypatch) -> None:
+    vault, hours = standing
+
+    def defers(*_args) -> None:
+        raise dreamer_families.Deferred("records_unavailable")
+
+    family = _Recorder(defers).family()
+    monkeypatch.setattr(dreamer_families, "REGISTRY", [family])
+    for hour in (0.5, 1.0, 1.5, 2.1):
+        assert dreamer.failure() is None
+        hours[0] = hour
+        assert dreamer.run_once(vault).stop_reason == "deferred"
+    assert dreamer.failure() is not None
+    assert _upkeep(vault)["diagnostics"] == {"waiting_reason": "records_unavailable"}
+
+
+def test_a_worker_that_never_ticked_reports_its_standstill_too(standing) -> None:
+    vault, hours = standing
+    hours[0] = 2.0
+    answer = _upkeep(vault)
+    assert (answer["status"], answer["reason"]) == ("unavailable", "no_tick_yet")
+    assert answer["waiting"]["message"].startswith("Background upkeep has made no progress since ")
+
+
+@pytest.mark.parametrize("posture", ["off", "paused", "standby"])
+def test_a_worker_that_may_not_run_reports_no_standstill(standing, monkeypatch, posture) -> None:
+    from evermatter import service_standby
+
+    vault, hours = standing
+    dreamer.run_once(vault)
+    service_standby.reset_for_tests()
+    try:
+        if posture == "standby":
+            service_standby.enter_standby()
+        else:
+            monkeypatch.setenv("EVERMATTER_DREAMER", posture)
+        hours[0] = 3.0
+        dreamer._loop_once(vault, dreamer.Clock())
+        hours[0] = 6.0
+        assert dreamer.failure() is None and "waiting" not in _upkeep(vault)
+
+        # The time it was not allowed to run does not count once it may run again.
+        dreamer._loop_once(vault, dreamer.Clock())
+        service_standby.reset_for_tests()
+        monkeypatch.setenv("EVERMATTER_DREAMER", "on")
+        monkeypatch.setattr(graph_drain, "debt_pending", lambda _root: True)
+        dreamer._loop_once(vault, dreamer.Clock())
+        assert dreamer.failure() is None
+        hours[0] = 8.1
+        assert dreamer.failure() is not None
+    finally:
+        service_standby.reset_for_tests()

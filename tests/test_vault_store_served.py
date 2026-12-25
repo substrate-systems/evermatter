@@ -46,6 +46,9 @@ from test_vault_store_write_path import bm25_paths, store_rows
 from evermatter import (
     commands,
     deferred_index,
+    dreamer,
+    dreamer_policy,
+    dreamer_store,
     epistemic_graph,
     extract,
     extraction_parts,
@@ -4665,6 +4668,93 @@ def test_a_served_start_runs_no_whole_vault_graph_rebuild_over_file_modes_graph_
     assert [r.getMessage() for r in caplog.records if "graph rebuild" in r.getMessage()] == []
     assert deferred_index.graph_full_rebuild_pending(stored) is None
     assert epistemic_graph.EpistemicGraphIndex(stored).available()
+
+
+@contextmanager
+def upkeep_on(monkeypatch):
+    """Switch the upkeep worker on, with waits short enough for a test."""
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
+    monkeypatch.setattr(dreamer_policy, "IDLE_SECONDS", 0.1)
+    monkeypatch.setattr(dreamer_policy, "POLL_SECONDS", 0.1)
+    monkeypatch.setattr(dreamer_policy, "MIN_SLEEP_SECONDS", 0.1)
+    monkeypatch.setattr(dreamer_policy, "settle_seconds", lambda _last_pass: 0.1)
+    dreamer.reset_for_tests()
+    dreamer_store.clear_reader_memo()
+    try:
+        yield
+    finally:
+        dreamer.reset_for_tests()
+        dreamer_store.clear_reader_memo()
+
+
+def recorded_by_upkeep(root, rel, seconds=60):
+    """Wait until the worker has processed the bytes that the store holds at ``rel`` now."""
+    want = f"sha256:{sha(read.owned_bytes(root, rel))}"
+    deadline = time.monotonic() + seconds
+    while True:
+        side = dreamer_store.open_readonly(root)
+        if side is not None:
+            with closing(side):
+                if dreamer_store.DreamerStore.seen_get(side, rel) == want:
+                    return
+        assert time.monotonic() < deadline, dreamer.status()
+        time.sleep(0.1)
+
+
+def test_a_served_start_processes_upkeep_over_a_graph_receipt_that_file_mode_left(
+    stored, service, monkeypatch
+):
+    """Upkeep read its changes from the registry of file events, which store mode never fills, and
+    waited for a graph receipt of file mode that store mode never drains: it processed no page."""
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
+    deferred_index.add_graph(stored, [ALPHA])
+    later = f"{NOTES}/Later.md"
+    activation = server_runtime.LocalRuntimeActivation(stored, fallback_seconds=600.0)
+
+    async def serve():
+        async with activation.lifespan()(SimpleNamespace()):
+            activation.start()
+            await asyncio.to_thread(activation._thread.join, 120)
+            await asyncio.to_thread(recorded_by_upkeep, stored, ALPHA)
+            commit(stored, puts=(write.PagePut(later, b"# Later\n\nA later page.\n"),))
+            await asyncio.to_thread(recorded_by_upkeep, stored, later)
+            return call(stored, "review_memory", mode="upkeep")
+
+    with upkeep_on(monkeypatch):
+        answer = asyncio.run(serve())
+
+    assert answer["status"] == "available"
+    assert deferred_index.graph_queue_pending(stored), "the receipt still stands"
+
+
+def test_a_promoted_standby_processes_a_commit_in_upkeep(stored, monkeypatch):
+    """A standby seeds the registry of file events while it warms. After the promotion that registry
+    looks live and nothing feeds it, so a worker that trusted it saw no commit."""
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
+    service_standby.reset_for_tests()
+    readiness.reset()
+    service_standby.enter_standby()
+    activation = server_runtime.LocalRuntimeActivation(stored, deferred=True, fallback_seconds=600.0)
+    service_standby.register_activation(activation)
+    promoted_page = f"{NOTES}/Promoted.md"
+
+    async def serve():
+        async with activation.lifespan()(SimpleNamespace()):
+            await asyncio.to_thread(service_standby.warm, stored)
+            assert freshness.is_live(stored, "vault") and not dreamer.hosting()
+            assert (await asyncio.to_thread(service_standby.promote, stored, migrated=False))["ok"]
+            activation.start()
+            await asyncio.to_thread(activation._thread.join, 120)
+            await asyncio.to_thread(recorded_by_upkeep, stored, ALPHA)
+            commit(stored, puts=(write.PagePut(promoted_page, b"# Promoted\n\nA new page.\n"),))
+            await asyncio.to_thread(recorded_by_upkeep, stored, promoted_page)
+
+    try:
+        with upkeep_on(monkeypatch), store_thread(stored):
+            asyncio.run(serve())
+    finally:
+        service_standby.reset_for_tests()
+        readiness.reset()
 
 
 def test_store_mode_restart_admits_retrieval_without_a_file_catalogue(stored, monkeypatch):

@@ -460,6 +460,7 @@ def review(
     return {
         **base,
         "status": "available",
+        **_stalled(),
         "items": [item for _key, item in collected[:bound]],
         "families": families,
         "evidence_complete": {
@@ -488,9 +489,13 @@ def _unavailable(view: dreamer_store.StoreView | None, refusal: str | None) -> d
             return {"reason": "worker_not_running"}
         if view is None and refusal != "missing":
             return {"reason": refusal}
+        stalled = _stalled().get("waiting") or {}
         return {
             "reason": "no_tick_yet",
-            "waiting": _waiting(live["waiting_reason"], live["waiting_since"], "worker"),
+            "waiting": {
+                **stalled,
+                **_waiting(live["waiting_reason"], live["waiting_since"], "worker"),
+            },
         }
     if view is not None:
         recorded = view.health
@@ -500,6 +505,24 @@ def _unavailable(view: dreamer_store.StoreView | None, refusal: str | None) -> d
         return {"reason": "no_tick_yet", "waiting": waiting}
     # A running worker records its first wait, so no file means no worker has run.
     return {"reason": "worker_not_running" if refusal == "missing" else refusal}
+
+
+def _stalled() -> dict[str, Any]:
+    """The `waiting` object of a worker that stands still, and why, for the diagnostics. Empty otherwise."""
+    from . import dreamer
+
+    since = _stamp(dreamer.stalled_since())
+    if since is None:
+        return {}
+    return {
+        "waiting": {
+            "message": f"Background upkeep has made no progress since {since}. "
+            "Saving and recall are not affected.",
+            "since": since,
+            "source": "worker",
+        },
+        "diagnostics": {"waiting_reason": dreamer.status()["waiting_reason"]},
+    }
 
 
 def _waiting(reason: Any, since: Any, source: str) -> dict[str, Any]:
@@ -959,20 +982,17 @@ def _row_paths(row: dict[str, Any]) -> set[str]:
 def _signatures_live(vault_root: Path, row: dict[str, Any]) -> tuple[bool, float]:
     """Whether every evidence signature still equals the live one, and the
     newest modification time among them (seconds; 0.0 when none)."""
-    from . import dreamer_delta, freshness
+    from . import dreamer_delta
 
     evidence = [item for item in row.get("evidence") or () if item.get("path")]
-    live = freshness.live_signatures(
-        vault_root, dreamer_delta.SCOPE, [Path(vault_root) / str(item["path"]) for item in evidence]
-    )
+    live = dreamer_delta.page_states(vault_root, [str(item["path"]) for item in evidence])
     if live is None:
         return False, 0.0
     fresh = all(
-        signature is not None and dreamer_store.encode_sig(signature) == item.get("sig")
-        for item, signature in zip(evidence, live, strict=True)
+        (state := live.get(str(item["path"]))) is not None and state.sig == item.get("sig")
+        for item in evidence
     )
-    newest = max((int(signature[0]) for signature in live if signature is not None), default=0)
-    return fresh, newest / 1e9
+    return fresh, max((state.mtime_ns for state in live.values()), default=0) / 1e9
 
 
 def _released_decision_open(vault_root: Path, row: dict[str, Any]) -> bool:

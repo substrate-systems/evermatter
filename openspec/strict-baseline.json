@@ -1007,7 +1007,6 @@
     "too-long spec/command-surface :: The f23 family runs against the real runtime",
     "too-long spec/command-surface :: The generic Records command exposes exact child expansion and presentation refresh",
     "too-long spec/command-surface :: The source location is a deterministic projection of canonical semantic metadata",
-    "too-long spec/command-surface :: The upkeep review states why it is unavailable",
     "too-long spec/command-surface :: Validate-Only Edit Is Classified Read-Only",
     "too-long spec/command-surface :: Write-path advisories are suppressed for exactly-dismissed fingerprints",
     "too-long spec/compaction-continuation-checkpoints :: A full state root evicts its oldest sessions",

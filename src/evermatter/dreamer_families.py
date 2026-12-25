@@ -76,6 +76,7 @@ class Deferred(Exception):
 #: Closed Deferred.reason protocol: why a page is held, as status reports it.
 DEFERRAL_REASONS = frozenset(
     {
+        "derivation_pending",
         "graph_unavailable",
         "identity_cache_cold",
         "identity_unavailable",

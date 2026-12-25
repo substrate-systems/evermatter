@@ -86,6 +86,11 @@ BACKOFF_CAP_SECONDS = 3600.0
 #: Health reports `failed` from this many consecutive failed ticks.
 FAILED_AFTER = 3
 
+#: The worker reports a standstill once it has achieved nothing for this long while it
+#: may run. Longer than the longest failure backoff, so one waited-out backoff is no
+#: standstill.
+STALLED_SECONDS = 7200.0
+
 
 @dataclass(frozen=True)
 class TickSignals:

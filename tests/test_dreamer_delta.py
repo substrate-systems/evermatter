@@ -232,3 +232,58 @@ def test_governance_trash_and_non_markdown_are_skipped(tmp_path: Path) -> None:
         work = dreamer_delta.next_paths(store, conn, vault, limit=50)
     assert work.paths == [kept]
     conn.close()
+
+
+def test_a_held_page_does_not_stop_a_later_change(tmp_path: Path) -> None:
+    """The queue took new changes only once it was empty, so a page held for ever hid them all."""
+    vault = _vault(tmp_path, 3)
+    held, edited, fresh = (
+        f"Knowledge Base/Notes/Insights/page-{index:02d}.md" for index in (0, 1, 7)
+    )
+    store = dreamer_store.DreamerStore(vault)
+    conn = store.connect()
+
+    def queue() -> list[str]:
+        with store.write(conn):
+            return dreamer_delta.next_paths(store, conn, vault, limit=10).paths
+
+    def process(rel: str) -> None:
+        with store.write(conn):
+            dreamer_delta.mark_processed(store, conn, vault, rel)
+            dreamer_delta.advance_if_drained(store, conn)
+
+    for rel in queue():
+        if rel != held:
+            process(rel)
+    with store.write(conn):
+        store.pending_hold(conn, held)
+
+    freshness.on_files_changed(vault, changed=[_write(vault, edited, "edited")])
+    assert queue() == [edited, held]
+    process(edited)
+    freshness.on_files_changed(vault, changed=[_write(vault, fresh)])
+    assert queue() == [fresh, held], "each change is queued once, from where discovery got to"
+    process(fresh)
+    assert queue() == [held]
+    assert dreamer_delta.checkpoint(store, conn) is None, "the held page is not covered yet"
+
+    process(held)
+    covered = dreamer_delta.checkpoint(store, conn)
+    assert covered is not None and covered.generation == freshness.generation(vault, "vault")
+    assert queue() == []
+    conn.close()
+
+
+def test_a_page_held_for_ever_leaves_the_others_their_turn(tmp_path: Path) -> None:
+    vault = _vault(tmp_path, 4)
+    store = dreamer_store.DreamerStore(vault)
+    conn = store.connect()
+    tried: list[str] = []
+    for _ in range(4):
+        with store.write(conn):
+            work = dreamer_delta.next_paths(store, conn, vault, limit=2)
+            for rel in work.paths:
+                store.pending_hold(conn, rel)
+        tried += work.paths
+    assert sorted(tried) == sorted(tried[:4] * 2) and len(set(tried)) == 4
+    conn.close()
