@@ -1630,6 +1630,8 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
         return collection_refs.resolve_collection(root, selector, profile=profile, unserved=unserved,
                                                   certain=certain)
 
+    # Before the look-up, as `resolve_collection` does it for a read in process.
+    queued = not write and collection_refs.queued_create(root, selector, profile)
     title_preflight = (selector, profile, command, arguments)
     opened = server.runtime is not None
 
@@ -1684,6 +1686,8 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
             return look_up()
 
         path = resolve(unserved=resolve_once_open, certain=certain)
+    if queued and path == selector and (refusal := collection_refs.create_queued()) is not None:
+        raise refusal
     return arguments if path == selector else {**arguments, "collection": path}
 
 

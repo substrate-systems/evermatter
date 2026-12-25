@@ -78,6 +78,7 @@ from . import capture_inventory as capture_inventory_module
 from . import capture_scopes as capture_scopes_module
 from . import client_config as client_config_module
 from . import cloud_cell as cloud_cell_module
+from . import collection_refs as collection_refs_module
 from . import compile_proposal as compile_proposal_module
 from . import context_pack as context_pack_module
 from . import (
@@ -10853,15 +10854,38 @@ def _refuse_upload_extras(sent: Mapping[str, Any], *inputs: str) -> None:
 def _bind_source_correction(vault_root: Path, *_injected: object, **arguments: Any) -> dict[str, Any]:
     """Name the corrected Source by its path before the save holds the boundary, and refuse a bad correction there.
 
-    A ref or a title resolves by a walk of the vault, which no other save should wait for. The leaf prepares the
+    A ref or a title resolves by a walk of the vault, which no other save should wait for: the thread that sends the
+    save ran it already (`_look_up_source_correction`), except inside another write. The leaf prepares the
     correction again under the boundary, so `expected_hash` still binds it to the page as it is at the commit. A file
     capture prepares its correction before its own guard, and a signed upload prepares it when the bytes arrive.
     """
     correction = arguments.get("correction")
     if correction is None or arguments.get("files") or arguments.get("upload") is not None:
         return arguments
+    named = request_side.sent(_source_correction_key(vault_root, correction))
+    return {**arguments, "correction": named or _named_source_correction(vault_root, correction)}
+
+
+def _named_source_correction(vault_root: Path, correction: Any) -> dict[str, Any]:
+    """`correction` with the path of the Source that it corrects, once every check of it passed."""
     plan = source_corrections.prepare_correction(vault_root, correction)
-    return {**arguments, "correction": {**plan.correction, "supersedes": plan.old_path}}
+    return {**plan.correction, "supersedes": plan.old_path}
+
+
+def _source_correction_key(vault_root: Path, correction: Any) -> tuple[str, str, str]:
+    return "source correction", str(vault_root), json.dumps(correction, sort_keys=True, default=str)
+
+
+def _look_up_source_correction(vault_root: Path, arguments: Mapping[str, Any]) -> Any:
+    """The read that finds the Source of a correction (`Command.look_up_first`), so that no other save waits for it.
+
+    The leaf prepares the correction again by that path before it commits (`_bind_source_correction`).
+    """
+    correction = arguments.get("correction")
+    if correction is None or arguments.get("files") or arguments.get("upload") is not None:
+        return None
+    return (_source_correction_key(vault_root, correction),
+            lambda: _named_source_correction(vault_root, correction))
 
 
 def op_capture_source(
@@ -19262,8 +19286,10 @@ _ARGUMENT_REFUSALS: Mapping[str, Callable[[Path, Mapping[str, Any]], Exception |
     "remember": lambda _vault, arguments: _note_argument_refusal(arguments),
     "observe_memory": _observation_argument_refusal,
     "episode_memory": lambda _vault, arguments: episode_memory_module.argument_refusal(dict(arguments)),
-    operation_entries.RECORDS.command: lambda _vault, arguments: record_memory_module.reference_refusal(arguments),
-    operation_entries.PLANS.command: lambda _vault, arguments: plan_memory_module.reference_refusal(arguments),
+    operation_entries.RECORDS.command: lambda vault, arguments: (
+        collection_refs_module.unwritable_create_refusal(vault, arguments) or record_memory_module.reference_refusal(arguments)),
+    operation_entries.PLANS.command: lambda vault, arguments: (
+        collection_refs_module.unwritable_create_refusal(vault, arguments) or plan_memory_module.reference_refusal(arguments)),
     "capture_source": _source_kind_refusal,
     "add": _source_kind_refusal,
     "connect_memory": _connect_required_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
@@ -20258,6 +20284,7 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
                          capabilities_module.SERVICE_CAPABILITIES_META_KEY: ("declared_passages", "capture_attempt_commit")},
             "takes_upload": True,
             "prepare_arguments": _bind_source_correction,
+            "look_up_first": _look_up_source_correction,
         },
     ),
     (

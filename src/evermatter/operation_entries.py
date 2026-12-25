@@ -515,6 +515,11 @@ class CommandOperations:
     def actions(self) -> frozenset[str]:
         return frozenset(entry.action for entry in self.entries)
 
+    def reads(self, action: object) -> bool:
+        """Whether every operation that `action` names only reads."""
+        effects = [entry.effect for entry in self.entries if entry.action == action]
+        return bool(effects) and all(effect == "read" for effect in effects)
+
     def outcome_verb(self, action: object, arguments: Mapping[str, object]) -> OutcomeVerb | None:
         """The verb the write that `action` and `arguments` select declares; None for a read."""
         for entry in self.entries:

@@ -125,16 +125,20 @@ class _Served:
             return read_write.stored_body(self.root, path).decode()
         return (self.root / path).read_text(encoding="utf-8")
 
-    def create_collection(self, title, folder, *, profile="records", fields=_ROW_FIELDS):
+    def manifest(self, title, *, profile="records", fields=_ROW_FIELDS, collection_id="3f0c8a52-6d1e-4b7a-9c35-1e2d4f6a8b90"):
         strategy, source = ("sqlite", "Summary") if self.mode == "store" else ("markdown-items", "Items")
+        return (
+            f"---\ntype: collection\nexomem_id: {collection_id}\n"
+            f"title: {json.dumps(title)}\nsemantic_profile: {profile}\ncollection_version: 1\nschema_version: 1\n"
+            f"lifecycle: active\nstorage:\n  strategy: {strategy}\n  source: {source}\n  format_version: 1\n"
+            f"{fields}---\n\nRows.\n")
+
+    def create_collection(self, title, folder, **declared):
+        profile = declared.get("profile", "records")
         parent, operation = ("Records", "records.create") if profile == "records" else ("Planning", "plans.create")
         return self.call("manage_memory", operation=operation, arguments={
             "manifest_path": f"Knowledge Base/{parent}/{folder}/_collection.md", "why": "keep a list",
-            "manifest_text": (
-                "---\ntype: collection\nexomem_id: 3f0c8a52-6d1e-4b7a-9c35-1e2d4f6a8b90\n"
-                f"title: {json.dumps(title)}\nsemantic_profile: {profile}\ncollection_version: 1\nschema_version: 1\n"
-                f"lifecycle: active\nstorage:\n  strategy: {strategy}\n  source: {source}\n  format_version: 1\n"
-                f"{fields}---\n\nRows.\n"),
+            "manifest_text": self.manifest(title, **declared),
         })
 
 
@@ -187,6 +191,11 @@ def _refused_for_its_value(reply):
     assert '"open", "closed"' in reply["error"]["message"], reply
 
 
+def _ruling(reply):
+    """What a refusal says is wrong, without its lead and without what became of the input."""
+    return reply["error"]["code"], reply["error"]["message"].removeprefix("Not saved: ").split(". ")[0]
+
+
 def test_a_new_row_with_a_value_outside_the_list_is_refused_while_saves_wait(served):
     served.create_collection("Repairs", "Repairs")
     with served.busy():
@@ -196,15 +205,20 @@ def test_a_new_row_with_a_value_outside_the_list_is_refused_while_saves_wait(ser
     assert served.rows("Repairs") == []
 
 
-@pytest.mark.parametrize("served", ["store"], indirect=True)
-def test_an_edit_to_a_value_outside_the_list_is_refused_while_the_store_is_busy(served):
+def test_an_edit_to_a_value_outside_the_list_is_refused_while_saves_wait(served):
     served.create_collection("Repairs", "Repairs")
     served.call("add_record", collection="Repairs", item={"title": "Gate", "status": "open"}, why="log")
     row = served.rows("Repairs")[0]["id"]
+    edit = {"collection": "Repairs", "record": row, "why": "log"}
+    direct = served.call("edit_record", changes={"status": "broken"}, **edit)
+    _refused_for_its_value(direct)
     with served.busy():
-        reply = served.call("edit_record", collection="Repairs", record=row, changes={"status": "broken"}, why="log")
+        waiting = served.call("create_note", **_note("Clay soil"))
+        reply = served.call("edit_record", changes={"status": "broken"}, **edit)
+    assert waiting["state"] == "queued", waiting
     _refused_for_its_value(reply)
-    assert served.settle() == ["kept"]
+    assert _ruling(reply) == _ruling(direct)
+    assert sorted(served.settle()) == ["applied", "kept"]
     assert served.rows("Repairs")[0]["status"] == "open"
 
 
@@ -279,6 +293,68 @@ def test_a_row_saved_by_title_while_its_collection_is_queued_lands_without_anoth
     assert [reply.get("state") for reply in waiting] == ["queued", "queued"], waiting
     assert served.settle() == ["applied", "applied"]
     assert {row["place"] for row in served.rows("Visits")} == {"North bed", "South bed"}
+
+
+def _reads_by_title(served, title="Repairs"):
+    """What each read that names a collection by its title answers."""
+    return [served.call("query_records", collection=title),
+            served.call("inspect_memory", operation="records.inspect", arguments={"collection": title})]
+
+
+@pytest.mark.parametrize("way", ["manifest", "first_row"])
+def test_a_read_by_title_says_that_its_collection_is_still_being_created(served, way):
+    with served.busy():
+        waiting = (served.create_collection("Repairs", "Repairs") if way == "manifest" else served.call(
+            "add_record", collection="Repairs", item={"title": "Gate"}, why="log",
+            new_collection={"natural_key": ["title"]}))
+        replies = _reads_by_title(served, " repairs ")
+        plans = served.call("query_plan_items", collection="Repairs")
+        unknown = served.call("query_records", collection="Visits")
+    assert waiting["state"] == "queued", waiting
+    for reply in replies:
+        assert "still being created" in reply["error"]["message"], reply
+        assert reply["error"]["code"] == "COLLECTION_STORE_BUSY", reply
+    # The title names no plan, and no save gives the other title.
+    assert [reply["error"]["code"] for reply in (plans, unknown)] == ["INVALID_COLLECTION_PATH"] * 2, (plans, unknown)
+    assert served.settle() == ["applied"]
+    assert [row["title"] for row in served.rows("Repairs")] == (["Gate"] if way == "first_row" else [])
+
+
+def test_a_title_that_a_queued_revision_gives_is_not_being_created(served):
+    served.create_collection("Repairs", "Repairs")
+    with served.busy():
+        waiting = served.call("manage_memory", operation="records.revise", arguments={
+            "collection": "Repairs", "manifest_text": served.manifest("Garden repairs"), "why": "a clearer name",
+            "expected_manifest_hash": "0" * 64, "expected_container_hash": "0" * 64})
+        reply = served.call("query_records", collection="Garden repairs")
+    assert waiting.get("state") == "queued", waiting
+    assert reply["error"]["code"] == "INVALID_COLLECTION_PATH", reply
+
+
+def test_another_login_hears_nothing_of_a_collection_that_is_being_created(served, monkeypatch):
+    from fastmcp.server import dependencies
+    from test_session_oauth import _proxy
+
+    from evermatter import auth_sessions, server_auth
+
+    mine, authority = dependencies.get_access_token(), server_auth.build_session_authority()
+
+    async def another():
+        access, _, _ = await authority.issue_offline(
+            client_id="another-reader", scopes=("offline_access", "exomem:read", "exomem:write"),
+            identity=auth_sessions.SessionIdentity(42, "fixture-owner"))
+        return await _proxy(authority=authority).load_access_token(access)
+
+    other = asyncio.run(another())
+    with served.busy():
+        assert served.create_collection("Repairs", "Repairs")["state"] == "queued"
+        monkeypatch.setattr(dependencies, "get_access_token", lambda: other)
+        replies = _reads_by_title(served)
+        unknown = _reads_by_title(served, "Visits")
+        monkeypatch.setattr(dependencies, "get_access_token", lambda: mine)
+    assert "still being created" not in json.dumps(replies), replies
+    assert [reply["error"]["message"] for reply in replies] == [reply["error"]["message"] for reply in unknown]
+    assert served.settle() == ["applied"]
 
 
 @pytest.mark.parametrize("what", ["page", "row"])
@@ -400,6 +476,40 @@ def test_a_collection_folder_that_holds_a_colon_is_refused_at_once_with_the_char
     assert "error" in served.call("query_records", collection="Repairs")
 
 
+def test_a_collection_folder_that_holds_a_colon_is_refused_at_once_while_saves_wait(served):
+    kinds = {"records": _ROW_FIELDS, "planning": _PLAN_FIELDS}
+
+    def refusals():
+        return [served.create_collection("Repairs", "Repairs: garden", profile=profile, fields=fields)
+                for profile, fields in kinds.items()]
+
+    with served.busy():
+        waiting = served.create_collection("Visits", "Visits")
+        refused = refusals()
+    # The store may still be applying the first create.
+    direct = refusals()
+    assert waiting["state"] == "queued", waiting
+    for early, late in zip(refused, direct, strict=True):
+        assert early["error"]["code"] == "INVALID_COLLECTION_PATH", early
+        assert "'Repairs: garden' (character ':')" in early["error"]["message"], early
+        assert _ruling(early) == _ruling(late), (early, late)
+    assert sorted(set(served.settle())) == ["applied", "kept"]
+
+
+def test_a_note_of_an_entity_type_names_the_call_that_creates_the_entity(served):
+    for named, entity_type in (("person", "person"), ("People", "person"), ("company", "organization")):
+        note = {**_note("Ada Lovelace"), "type": named}
+        for reply in (served.call("create_note", preview=True, **note), served.call("create_note", **note)):
+            said = json.dumps(reply, ensure_ascii=False).replace('\\"', '"')
+            assert 'operation="connections.create_entity"' in said, reply
+            assert f'arguments={{"entity_type": "{entity_type}", "name": ..., "summary": ...}}' in said, reply
+    assert served.pages("Ada") == []
+    created = served.call("manage_memory", operation="connections.create_entity", arguments={
+        "entity_type": "person", "name": "Ada Lovelace", "summary": "She wrote about engines."})
+    assert "error" not in created, created
+    assert len(served.pages("Ada")) == 1
+
+
 def _correction(served, named_by):
     """A stored Source as it reads, and the call that corrects it."""
     first = served.call("save_source", title="Gauge log", source_kind="session", content="The gauge read 4.")
@@ -441,9 +551,31 @@ def _save_during_the_lookup_of_a_correction(served, monkeypatch):
     return corrected, other, before
 
 
-@pytest.mark.parametrize("served", ["files"], indirect=True)
 def test_a_source_correction_by_path_holds_up_no_other_save(served, monkeypatch):
     corrected, other, answered_before = _save_during_the_lookup_of_a_correction(served, monkeypatch)
     assert answered_before == [True]
     assert other["user_summary"].startswith("Saved"), other
     assert corrected["user_summary"].startswith("Saved"), corrected
+
+
+def test_a_source_that_is_corrected_after_its_lookup_gets_no_second_successor(served, monkeypatch):
+    old, (tool, correction) = _correction(served, "ref")
+    rival = (tool, {**correction, "title": "Gauge log by another", "content": "The gauge read 6."})
+    looked_up, landed = threading.Event(), threading.Event()
+    prepare = source_corrections.prepare_correction
+
+    def wait_after_the_first(root, value):
+        plan = prepare(root, value)
+        if not looked_up.is_set():
+            looked_up.set()
+            landed.wait(8)
+        return plan
+
+    monkeypatch.setattr(source_corrections, "prepare_correction", wait_after_the_first)
+    refused, first = served.during(looked_up, landed, (tool, correction), rival)
+
+    assert first["user_summary"].startswith("Saved"), first
+    assert "SOURCE_ALREADY_CORRECTED" in json.dumps(refused["error"]), refused
+    current = served.call("read_page", page=old["path"])
+    assert "The gauge read 6." in current["body"] and current["frontmatter"]["supersedes"] == old["ref"], current
+    assert served.pages("Gauge log corrected") == []

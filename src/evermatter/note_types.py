@@ -993,15 +993,19 @@ def write_refusal(basis: Basis, value: object, definition: NoteType | None) -> s
             "or give this save a note type that is not a skill."
         )
     valid = list(basis.keys(lambda note_type: writable(note_type) or agent_skill(note_type)))
-    if definition is not None and entity_role(definition):
+    category = _line_category(basis, value) if definition is None else None
+    # A word that names both, such as `decision`, stays a line on the page of its subject.
+    entity_type = _entity_type(basis, value) if definition is None and category is None else None
+    if entity_type is not None or definition is not None and entity_role(definition):
         # The type list alone sent an agent to `profile`, the owner's own page, for a fact about another person.
         return (
             f"{field} {value!r} is an entity page, which create_note does not write. Find the entity with "
             "inspect_memory operation=\"connections.resolve_entity\"; add the fact to it with "
             f"{capabilities.active_tools_text('observe_memory')}, or create it with manage_memory "
-            "operation=\"connections.create_entity\" when no entity matches."
+            f"operation=\"connections.create_entity\" and arguments={_entity_arguments(entity_type)} when no entity "
+            "matches."
         )
-    if definition is None and (category := _line_category(basis, value)) is not None:
+    if category is not None:
         # A stated decision or constraint lands as a line on its subject's page (where recall's
         # standing-rules block reads it), not as a page; the type list alone sent agents to a note-only fallback.
         return (
@@ -1024,6 +1028,31 @@ def write_refusal(basis: Basis, value: object, definition: NoteType | None) -> s
         return f"{field} {value!r} is deprecated. Write new pages as one of {valid}."
     named = "its replacement" if definition.replaced_by else "its parent type"
     return f"{field} {value!r} is deprecated. Write new pages as {current.key!r}, {named}."
+
+
+def _entity_type(basis: Basis, value: object) -> str | None:
+    """The id of the entity type that `value` names in the registry this caller may read, or None.
+
+    A caller who may not read the vault's overlay, or whose overlay cannot be selected, gets the shipped types.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    from . import entity_types
+    from .vocabulary.contract import selected_admission_refusal
+
+    readable = basis.root is not None and selected_admission_refusal(basis.root, entity_types.SPEC) is None
+    found = entity_types.load_entity_types(basis.root if readable else None).resolve(value)
+    return found.id if found is not None else None
+
+
+def _entity_arguments(entity_type: str | None) -> str:
+    """The arguments that the entity create requires, with the type where it is known."""
+    from . import operation_entries
+
+    known = {"entity_type": entity_type} if entity_type is not None else {}
+    required = sorted(operation_entries.operation_required_fields("connect_memory", "create-entity"))
+    return "{" + ", ".join(
+        f'"{name}": ' + (f'"{known[name]}"' if name in known else "...") for name in required) + "}"
 
 
 def _line_category(basis: Basis, value: object) -> str | None:

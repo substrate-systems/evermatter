@@ -503,6 +503,71 @@ def collection_titles_given(command: Any, arguments: Any) -> frozenset[str] | No
     return frozenset(keys)
 
 
+def queues_collection(vault_root: Path, title: str, tool: str) -> bool:
+    """Whether a save of `tool` that waits here, sent by this request's login, creates a collection titled `title`.
+
+    False also where that is not certain, such as a queue that cannot be read in time or a stored title that cannot
+    be read. A revision that gives the title creates nothing, so it does not count. It opens no store while this
+    process's queue is empty. A caller confirms the login before it tells what this found (`login_confirmed`).
+    """
+    from . import vault
+    from .governance.principal import effective_principal
+
+    drainer = drainer_for(vault_root)
+    if drainer is not None and not drainer.has_backlog():
+        return False
+    caller = principal_record(effective_principal())
+    command = command_named(tool)
+    if caller is None or command is None or not (allowed := write_intake_access.scopes(caller)):
+        return False
+    budget = request_budget.current()
+    seconds = _UNSETTLED_READ_SECONDS if budget is None else min(_UNSETTLED_READ_SECONDS, budget.remaining())
+    if seconds <= 0:
+        return False
+    deadline = time.monotonic() + seconds
+    key = vault.title_key(title)
+    try:
+        with _store(vault_root, mode="read", deadline=deadline) as conn:
+            _limit_sqlite_work(conn, deadline)
+            conn.execute("BEGIN")
+            rows = {row["id"]: row for row in conn.execute(
+                "SELECT id, principal, arguments FROM intake "
+                "WHERE state IN (?, ?) AND command = ? AND declaration_change IS NOT 0", (*_OPEN_STATES, tool))}
+            own = write_intake_access.exact_lookup_matches_many(conn, rows, caller, allowed)
+    except FileNotFoundError:
+        return False
+    except Exception:  # noqa: BLE001 - a queue that cannot be read leaves the read's own answer
+        log.debug("write intake could not look a queued collection up by title", exc_info=True)
+        return False
+    return any(_creates_title(command, rows[found]["arguments"], key) for found in own)
+
+
+def _creates_title(command: Any, stored: Any, title_key: str) -> bool:
+    """Whether a save of `command`, whose stored JSON arguments are `stored`, creates a collection titled `title_key`."""
+    from .commands import save_custody
+
+    try:
+        arguments = json.loads(stored)
+        titles = collection_titles_given(command, arguments)
+        if titles is None or title_key not in titles:
+            return False
+        custody = save_custody(command, arguments)
+    except Exception:  # noqa: BLE001 - a save that cannot be read is not known to create anything
+        return False
+    return arguments.get("new_collection") is not None or custody is not None and custody.effect == "create"
+
+
+def login_confirmed() -> bool:
+    """Whether this request's login can be confirmed now, before a reply tells what one of its queued saves does."""
+    from .governance.principal import effective_principal
+
+    try:
+        _check_login(effective_principal(), record_delivery=True)
+    except _ReceiptUnavailable:
+        return False
+    return True
+
+
 def _may_give_title(command: Any, stored: Any, title_key: str) -> bool:
     """Whether a save of `command`, whose stored JSON arguments are `stored`, may bring a collection titled `title_key`
     into being. A save that has ended keeps no arguments, so it may."""

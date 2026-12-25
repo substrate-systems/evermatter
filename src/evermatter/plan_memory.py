@@ -113,7 +113,8 @@ def plan_memory(
             expected_item_version and expected_container_hash, which the call reads under
             the writer lease. A stale id is refused with the current one.
     """
-    collection = collection_refs.resolve_collection(vault_root, collection, profile="planning")
+    collection = collection_refs.resolve_collection(
+        vault_root, collection, profile="planning", reading=operation_entries.PLANS.reads(action))
     guards = _bound_item(
         vault_root, action, collection, item_id, (plan_id, expected_container_hash, expected_item_version)
     )
@@ -124,6 +125,8 @@ def plan_memory(
     plan_id = values["plan_id"]
     _validate_arguments(action, values)
     _require_plan_guards(action, values)
+    if (unwritable := collection_refs.unwritable_create_refusal(vault_root, {"action": action, **values})) is not None:
+        raise unwritable
     assigned_id = None
     if action in {"create", "validate"} and collection is None and isinstance(manifest_text, str):
         manifest_text, assigned_id = structured_collections.assign_missing_id(manifest_text)

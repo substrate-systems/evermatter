@@ -175,7 +175,7 @@ class TitleAmbiguity(OpError):
 
 def resolve_collection(
     vault_root: Path, selector: str | None, *, profile: str, unserved: Callable[[], str | None] | None = None,
-    certain: bool = False, unfinished: Callable[[str], str | None] | None = None,
+    certain: bool = False, unfinished: Callable[[str], str | None] | None = None, reading: bool = False,
 ) -> str | None:
     """The manifest path of the collection `selector` names by title; `selector` otherwise.
 
@@ -192,6 +192,9 @@ def resolve_collection(
     it goes on as one that names its path, and hears that path's refusal. `unfinished` answers instead
     of the path for such a collection, for a call that must do more first.
 
+    A read (`reading`) of a title that no visible collection carries, but that a queued create of the same login
+    gives, hears that the collection is still being created (`queued_create`).
+
     A save that names a collection which another save in flight creates hears that it is busy, and not that the
     collection is unknown: a create reads the vault's files before its turn, so nothing holds it yet.
     """
@@ -203,6 +206,7 @@ def resolve_collection(
         if awaited and not _is_there(Path(vault_root), selector.strip()):
             raise create_running()
         return selector
+    queued = reading and queued_create(Path(vault_root), selector, profile)
     matches, unread, being_made = _titled(vault_root, selector, profile)
     if len(matches) > 1:
         # The refusal names these manifests, so each is recorded as released, as the inventory records it.
@@ -216,6 +220,8 @@ def resolve_collection(
         return unfinished(matches[0])
     if awaited and not matches:
         raise create_running()
+    if queued and not matches and (refusal := create_queued()) is not None:
+        raise refusal
     return matches[0] if matches else selector
 
 
@@ -234,6 +240,54 @@ def create_running() -> OpError:
     from .collection_store import connection
 
     return connection.busy("another save is still running; retry shortly")
+
+
+def unwritable_create_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> OpError | None:
+    """The refusal of a create, or of its validation, whose manifest path or `storage.source` no file can have
+    (`structured_collections.require_writable_paths`); None for every other call and for a manifest that does not parse.
+
+    The arguments alone decide it. So a reply gives it whatever the store does and whatever is queued, and the facade
+    asks it before any check that reads the vault: both give the same refusal, which says nothing of what is there.
+    """
+    from . import planning
+
+    path, text = arguments.get("manifest_path"), arguments.get("manifest_text")
+    if arguments.get("collection") is not None or not isinstance(path, str) or not isinstance(text, str):
+        return None  # Only a create and its validation name a path and a text, and no collection.
+    text = planning._with_core_fields(collections.assign_missing_id(text)[0])[0]
+    try:
+        manifest = collections.parse_manifest_bytes(vault_root, path, text.encode())
+    except collections.CollectionError:
+        return None
+    try:
+        collections.require_writable_paths(manifest)
+    except collections.CollectionError as refusal:
+        return OpError(refusal.code, refusal.reason, collections.collection_remediation(refusal),
+                       details=dict(refusal.details))
+    return None
+
+
+def queued_create(root: Path, selector: object, profile: str) -> bool:
+    """Whether the save queue holds a create, sent by this login, of the collection of `profile` titled `selector`.
+
+    A read asks before it looks the title up, so that a create that ends between the two is found by one of them.
+    """
+    from . import write_intake
+
+    return names_a_title(selector) and write_intake.queues_collection(
+        Path(root), selector, collection_profiles.profile_for(profile).tool)
+
+
+def create_queued() -> OpError | None:
+    """The answer to a read by title of a collection whose create waits in the save queue, or None where this login
+    cannot be confirmed now: the read then answers as for any title that it does not find."""
+    from . import write_intake
+    from .collection_store import connection
+
+    if not write_intake.login_confirmed():
+        return None
+    return connection.busy("this collection is still being created; read it again shortly",
+                           lead="This collection is still being created")
 
 
 def _is_there(root: Path, manifest_path: str) -> bool:

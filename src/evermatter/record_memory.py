@@ -270,7 +270,8 @@ def record_memory(
 
         creating = automatic_collection.creates_from_row(action, collection, new_collection)
         collection = collection_refs.resolve_collection(
-            vault_root, collection, profile="records", unfinished=keep_title if creating else None)
+            vault_root, collection, profile="records", unfinished=keep_title if creating else None,
+            reading=operation_entries.RECORDS.reads(action))
     named_row: AbstractContextManager[None] = nullcontext()
     if item_id is not None:
         reads_history = action == "history"
@@ -367,6 +368,8 @@ def record_memory(
     _require_row_guards(action, values)
     from .query_engine.errors import QueryError
 
+    if (unwritable := collection_refs.unwritable_create_refusal(vault_root, {"action": action, **values})) is not None:
+        raise unwritable
     assigned_id = None
     if action in {"create", "validate"} and collection is None and isinstance(manifest_text, str):
         manifest_text, assigned_id = structured_collections.assign_missing_id(manifest_text)
@@ -1785,8 +1788,9 @@ def value_refusal(
     `new_fields` or only `delete_fields`; a bound row then has its values checked as the plain update it stands for.
     A served save with `new_fields`, and no `references` or `held`, has its row checked as that save checks it before
     it declares any field (`_refuse_row_save`), under the manifest that the fields make. A file-backed collection's
-    edit by `item_id` is refused only for an undeclared field, and only once its row is bound in the file snapshot
-    (`collection_refs.file_row_binding`); the binder's refusals and every other value refusal stay the replay's.
+    edit by `item_id` is refused only for an undeclared field or a declared value's own refusal, and only once its row
+    is bound in the file snapshot (`collection_refs.file_row_binding`); the binder's refusals and every other value
+    refusal stay the replay's.
     """
     from . import write_intake_kept
     from .collection_store import preview, record_inputs, timeline
@@ -1895,8 +1899,9 @@ def value_refusal(
                 first = records.file_save_value_refusal(root, manifest, action, file_call)
             except CollectionError as error:
                 first = error
-            if item_id is not None and first is not None and first.code not in records.DECLARED_NAME_CODES:
-                return None  # An edit by id is refused before queueing only for a field that the collection does not declare.
+            if (item_id is not None and first is not None and first.code not in records.DECLARED_NAME_CODES
+                    and not _same_value_refusal(first, expected)):
+                return None  # What else refuses an edit by id depends on the stored row, which an open save may change.
         elif expected is None and not snapshot_checks:
             return None
         else:
@@ -1914,11 +1919,11 @@ def value_refusal(
             by_declaration = first.code in records.DECLARED_NAME_CODES and (
                 served or first.details.get("field") in checked)
             return route(first, manifest, served)
-        if expected is None or (first.code, first.reason) != (expected.code, expected.reason):
+        if not _same_value_refusal(first, expected):
             return None
-        if first.details.get("field") != expected.details.get("field"):
-            return None
-        by_declaration = served  # A file-backed collection's check reads the file's own row.
+        # An edit by id sends its own values only, so the declaration refuses them whatever the row becomes. A file
+        # edit by key and guards is left to the replay while a save is open.
+        by_declaration = served or item_id is not None
         return route(first, manifest, served)
 
     refusal = collection_refs.decide_on_declaration(
@@ -1933,6 +1938,13 @@ def value_refusal(
     kind = collection_refs.DeclaredValueError if by_declaration else OpError
     # The direct call's remediation for the same refusal: its own, else the code's (`OpError` fills it in).
     return kind(refusal.code, reason, collection_remediation(refusal), details=details)
+
+
+def _same_value_refusal(first: CollectionError, expected: CollectionError | None) -> bool:
+    """Whether the write's first refusal `first` is `expected`, the one that the supplied values get from the
+    declaration alone (`records.supplied_value_refusal`)."""
+    return expected is not None and (first.code, first.reason, first.details.get("field")) == (
+        expected.code, expected.reason, expected.details.get("field"))
 
 
 def _declared_by_call(
