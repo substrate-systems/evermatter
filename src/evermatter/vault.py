@@ -11388,6 +11388,14 @@ def _keyed_title(title: object) -> tuple[str | None, str | None]:
     return title_key(str(title)), str(title).strip()
 
 
+def _resolver_entries(
+    entries: Iterable[tuple[str, str | None]],
+) -> Iterator[tuple[str, str | None, str | None]]:
+    """Each entry as the resolver files it: its path, its title's key, and the title as spelled."""
+    for rel_path, title in entries:
+        yield (str(rel_path).replace("\\", "/").lstrip("/"), *_keyed_title(title))
+
+
 #: The folders that Obsidian shows and the resolver's corpus skips: a name of `CORPUS_EXCLUDED_DIR_NAMES` with
 #: no leading dot, because Obsidian hides a dot-named folder.
 _MACHINERY_FOLDER_NAMES = tuple(
@@ -11643,14 +11651,37 @@ class WikilinkResolver:
             candidates_by_key={},
             link_index={},
         )
-        normalized = sorted(
-            (str(rel_path).replace("\\", "/").lstrip("/"), *_keyed_title(title))
-            for rel_path, title in entries
-        )
-        for rel_path, title_lower, display in normalized:
+        for rel_path, title_lower, display in sorted(_resolver_entries(entries)):
             request_budget.checkpoint()
             resolver._add_entry(rel_path, title_lower, display)
         return resolver
+
+    def holds_build_of(self, entries: Iterable[tuple[str, str | None]]) -> bool:
+        """Whether `from_entries` would build these very maps from `entries`, so the resolver can serve in its place.
+
+        A candidate holds its page's path and title, and every other map follows from the candidates and
+        the managed root's name. A patch may run on another thread meanwhile, which the caller must rule
+        out afterwards.
+        """
+        groups, stripped = dict(self.candidates_by_key), set(self.kb_stripped)
+        held = {candidate.path: candidate for group in groups.values() for candidate in group}
+        asked: set[str] = set()
+        for rel_path, title_lower, display in _resolver_entries(entries):
+            request_budget.checkpoint()
+            candidate = held.get(rel_path)
+            if candidate is None or (candidate.title_key, candidate.display_title) != (
+                title_lower, display
+            ):
+                return False
+            asked.add(rel_path)
+        root = managed_join("")
+        return len(asked) == len(held) and stripped == {key.removeprefix(root) for key in groups}
+
+    def drop_kept_reads(self) -> None:
+        """Drop what was read from the vault or the index beside these maps, which a build of them would lack."""
+        self._prior_claims = None
+        self._link_names = None
+        self.folder_memo = {}
 
     def _build(self) -> None:
         from . import find_corpus, foreground_priority, runtime_resources

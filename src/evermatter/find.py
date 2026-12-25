@@ -10934,14 +10934,23 @@ def recall_resolver_snapshot(
                 page = _CACHE.get(path, root)
                 if page is not None:
                     entries.append((page.rel_path, page.title))
-        resolver = WikilinkResolver.from_entries(root, entries)
+        resident = _RECALL_RESOLVER_CACHE.get(root)
+        resolver = _resident_build(resident, entries)
+        if resolver is not None:
+            with request_budget.locked(_RESOLVER_LOCK):
+                # Each patch, publication and eviction replaces the entry, so the same entry held the maps throughout.
+                if _RECALL_RESOLVER_CACHE.get(root) is not resident:
+                    resolver = None
+        if resolver is None:
+            resolver = WikilinkResolver.from_entries(root, entries)
         with request_budget.locked(_RESOLVER_LOCK):
             # The supplied freshness key names this immutable resolver snapshot.
             # A later caller with changed disk/policy identity cannot reuse it;
             # graph rebuild performs its stronger direct before/after proof
             # around sidecar publication.
             if _RECALL_RESOLVER_GENERATIONS.get(root) == generation:
-                resolver.publication = object()
+                if resolver.publication is None:
+                    resolver.publication = object()
                 _RECALL_RESOLVER_CACHE[root] = (identity, resolver, resolver.publication)
                 if checkpoint is not None:
                     _RECALL_RESOLVER_CHECKPOINTS[root] = checkpoint
@@ -10959,6 +10968,26 @@ def recall_resolver_snapshot(
             if done is not None:
                 done.set()
     return forked
+
+
+def _resident_build(resident: tuple[tuple, Any, object] | None, entries: list[tuple[str, str | None]]):
+    """A copy of the `resident` resolver when a build from `entries` would give its maps, else None.
+
+    A registry batch moves the store's checkpoint and no page's name, so the next reader misses on the checkpoint and
+    reads entries that the resident maps already hold. The copy keeps the maps' token, and with it what a reader
+    derived from the maps alone, such as the names that pages share. It is a copy because a reader at the older
+    checkpoint may still hold the resident resolver, and it leaves behind what that resolver read beside its maps.
+    The caller must check that `resident` is still the published entry, because a patch changes the maps in place.
+    """
+    if resident is None:
+        return None
+    _identity, resolver, publication = resident
+    if publication is None or resolver.bound_claims is not None or not resolver.holds_build_of(entries):
+        return None
+    copy = resolver.fork()
+    copy.drop_kept_reads()
+    # A resolver that something patched since its publication holds no token, and then neither does its copy.
+    return copy if copy.publication is publication else None
 
 
 def publish_proved_recall_resolver(
