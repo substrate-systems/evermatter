@@ -612,7 +612,7 @@ A keyed covered save has its input on disk while its command runs: the claim hol
 - After the gate, with no commit proven, nobody can tell. The seam raises `MUTATION_OUTCOME_UNKNOWN` from the error, so the reply leads with "Not confirmed" and the row carries that code: the target check of decision 9, else a `failed` row with its arguments that no redeem runs. The first error's code and targets go in the diagnostics.
 - With a commit proven, today's answer stays.
 
-`BATCH_ROLLBACK_INCOMPLETE` goes the second way, although it states `committed: false`, because files of the batch may remain. `commit_answer` reads this code as unknown, so the seam, a redeem and a late error on an open receipt agree, and none of them runs the save again.
+`BATCH_ROLLBACK_INCOMPLETE` goes the second way, although it states `committed: false`, because files of the batch may remain. `commit_answer` reads this code as unknown, so the seam, a redeem and a late error on an open receipt agree, and none of them runs the save again. The link acquirer asks again under the same key while the outcome is unknown, because the claim replays a stored result (`link_acquisition.py:1338-1352`). After an unknown outcome that left no claim it does not ask again, for this code and for an error after the gate.
 
 **Files.** A `held` row has arguments only. The files that a call staged stay under their upload's own retention. When the call had files, the reply names them as not held.
 
