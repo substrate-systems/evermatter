@@ -238,19 +238,10 @@ downloads only what the provider rows allow, and you download nothing here.
    folder.
 3. A personal server: give the person the reply's link, which opens in any browser. Compare the file's size and
    SHA-256 with the reply before you say it is back.
-4. Evermatter Cloud, when you need the files yourself, your shell has network and `uvx`, and there is a browser on
-   the same computer as that shell that the person can sign in to: tell the person that a sign-in page may open, then
-   run this once, with one `--link 'LINK'` for each file, eight at most in one run.
-
-   ```sh
-   uvx evermatter@<exomem-release> cloud download --out "$HOME/.evermatter/downloads" --link 'LINK'
-   ```
-
-   `LINK` is a reply's `link`, exactly as it gives it, in single quotes. Never put a file's name or path in the
-   command, and leave out a link that holds a quote or a space. The command asks for one sign-in and waits up to five
-   minutes for it, and its first run installs the client: give the shell call ten minutes. It prints one result for
-   each link, in their order. A result with `ok` true names the file's `path`, and its size and SHA-256 matched. For
-   every other file, give the person its link; after `LINK_NOT_ACCEPTED`, only when a download reply gave that link.
+4. Evermatter Cloud, when a file holds `fetch` and your shell has network and `curl`: fetch it yourself. Run the
+   packaged block once for each such file, as "Fetch a saved file" in [the upload block](upload-block.md) says. No
+   sign-in opens, and the block keeps a file only when its SHA-256 equals the reply's. Never show the person a
+   `fetch` value. When the block keeps no file, give the person that file's link.
 5. Otherwise give the person the link. It opens while they are signed in: if it asks for sign-in, they sign in, and
    only if the download does not start do they open the link again.
 

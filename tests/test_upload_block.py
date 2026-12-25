@@ -469,9 +469,9 @@ def test_two_skill_versions_on_one_machine_both_keep_uploading(upload_env, monke
             results.append(box.send(server.save(file), file))
 
     assert [(rc, _body(output)["outcome"]) for rc, output in results] == [(TOOK, SAVED)] * 4
-    # Each version's own copy instruction names the file that its run command reads.
+    # Each version's own copy instruction names the file that its two run commands read.
     for markdown in (ours, other):
-        assert markdown.count(f"upload-block-{upload_block.digest(markdown)[:12]}.sh") == 3
+        assert markdown.count(f"upload-block-{upload_block.digest(markdown)[:12]}.sh") == 4
 
 
 @needs_shell

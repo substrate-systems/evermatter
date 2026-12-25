@@ -19,8 +19,9 @@ from markdown_it import MarkdownIt
 from evermatter import package_skills, upload_block, upload_sessions
 
 SOURCE = package_skills._SKILL_SRC / "references" / "upload-block.md"
-#: The words the run command carries where an agent puts the reply's values.
+#: The words the two run commands carry where an agent puts the reply's values.
 URL_WORD, TICKET_WORD, FILE_WORD = "'URL'", "'TICKET'", "'/absolute/path/of/the/file'"
+SHA256_WORD = "'SHA256'"
 
 
 def built(change: tuple[str, str] | None = None) -> str:
@@ -32,12 +33,22 @@ def built(change: tuple[str, str] | None = None) -> str:
     return package_skills.render_shipped_markdown(text)
 
 
-def run_command(markdown: str) -> str:
-    """The skill's run command, from its plain `sh` fence."""
+def _command_with(markdown: str, word: str) -> str:
+    """The one command of the reference's plain `sh` fences that carries `word`."""
     found = [token.content.strip() for token in MarkdownIt().parse(markdown)
-             if token.type == "fence" and token.info.strip() == "sh"]
+             if token.type == "fence" and token.info.strip() == "sh" and word in token.content]
     assert len(found) == 1, found
     return found[0]
+
+
+def run_command(markdown: str) -> str:
+    """The skill's run command for a file to send."""
+    return _command_with(markdown, FILE_WORD)
+
+
+def fetch_command(markdown: str) -> str:
+    """The skill's run command for a saved file to fetch."""
+    return _command_with(markdown, SHA256_WORD)
 
 
 class Sandbox:
@@ -109,6 +120,16 @@ class Sandbox:
             self.install()
         send = reply["send"]
         return self.run(self.command(send["url"], send["ticket"], file, *more), extra_path=extra_path, stdin=stdin)
+
+    def fetch(self, url: str, ticket: str, sha256: str, **how) -> tuple[int, str]:
+        """Run the block on the `fetch` values and the digest of a download reply; `how` goes to `run`."""
+        if not self.block_file.exists():
+            self.install()
+        command = fetch_command(self.markdown)
+        for word, value in ((URL_WORD, url), (TICKET_WORD, ticket), (SHA256_WORD, sha256)):
+            assert command.count(word) == 1
+            command = command.replace(word, shlex.quote(value))
+        return self.run(command, **how)
 
     def record(self, ticket: str) -> Path:
         """The private folder that the block keeps for a ticket."""
