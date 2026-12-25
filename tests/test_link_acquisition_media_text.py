@@ -451,6 +451,27 @@ def test_a_repeat_save_whose_wait_ends_first_reads_no_video_and_says_pending(sav
     assert _steps(video).count("text") == 1
 
 
+@pytest.mark.parametrize("broken", ["parts", "record_id"])
+def test_a_fault_in_the_wait_for_comments_never_fails_a_repeat_save(saves, video, slow_comments, monkeypatch, broken):
+    """The state of the comments could not be read, so the save failed with the service's own path in the error."""
+    video.behave(answers={"text": text_answer(with_captions=False), "comments": comments_answer(3)})
+    first = saves.save()
+    real, failed = getattr(link_comments, broken), []
+
+    def once(*args, **kwargs):
+        if not failed:
+            failed.append(True)
+            raise PermissionError(13, "Permission denied", "/service/record.json")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(link_comments, broken, once)
+
+    again = saves.save()
+
+    assert failed and again["outcome"] == "saved_link_only" and _same_page(again, first)
+    assert "/service/" not in json.dumps(again)
+
+
 @pytest.mark.parametrize("lines", [100, 700, 1500])
 def test_a_page_read_says_that_captions_of_any_length_are_present(saves, video, lines):
     """A long page is read in windows, whose text has no heading, so the reply said that the captions it held were missing."""

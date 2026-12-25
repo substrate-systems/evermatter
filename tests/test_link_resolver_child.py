@@ -122,7 +122,7 @@ def test_a_track_without_a_webvtt_format_is_not_chosen() -> None:
 
 
 @pytest.mark.parametrize("message", [
-    "failed https://example.test/a?sig=SECRET and more", r"no file C:\Users\SECRET\captions.vtt", "x" * 1000])
+    "failed https://example.test/a?sig=SECRET and more", "no file " + "\\".join(["C:", "Users", "SECRET", "captions.vtt"]), "x" * 1000])
 def test_a_diagnostic_line_holds_no_address_and_stays_short(message: str) -> None:
     """A signed address in the stored diagnostics, or an unbounded line from a site's own error text."""
     scrubbed = child.scrub(message)

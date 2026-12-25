@@ -737,7 +737,9 @@ def acquire(
             _ask_again(vault_root, address, title=title, principal=principal, scopes=scopes, source=found["source"])
         _wait_for_comments(vault_root, address, principal, deadline=comments_deadline)
         return _with_parts(vault_root, address.canonical, _reply_for(None, found, title=title))
-    found = _after_open_comments(vault_root, address, principal, link_only, deadline=comments_deadline)
+    found = None
+    with _beside_the_filing("the wait for the comments of a saved video failed"):
+        found = _after_open_comments(vault_root, address, principal, link_only, deadline=comments_deadline)
     if found is not None:
         return _with_parts(vault_root, address.canonical, _reply_for(None, found, title=title))
     job_id = uuid.uuid4().hex
