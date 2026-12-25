@@ -100,5 +100,5 @@ def typed(made: note_types.NoteType, known: list[str], outcomes: tuple[str, ...]
         "fields": [_field(name, made, outcomes) for name in made.fields],
         "topics": known,
         # The value in `fields` that files the page and that its header names after its projects.
-        "filed_by": made.partition if made.partition in {"domain", "medium"} else None,
+        "filed_by": made.partition if made.partition == "domain" else None,
     }

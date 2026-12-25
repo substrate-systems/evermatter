@@ -20,7 +20,7 @@ use crate::save::Refusal;
 /// `note.summary_refusal`.
 const MAX_SUMMARY: usize = 1_024;
 /// How much of a date says its month.
-pub const MONTH: usize = "2026-03".len();
+const MONTH: usize = "2026-03".len();
 
 /// What a new note of one type takes.
 #[derive(Deserialize)]
@@ -29,7 +29,7 @@ pub struct Takes {
     fields: Vec<Field>,
     /// The registered topics. Any other word changes a registry, or stands for one of these.
     topics: BTreeSet<String>,
-    /// The field with the domain or the medium by which the type files its pages.
+    /// The field with the domain by which the type files its pages.
     filed_by: Option<String>,
 }
 

@@ -487,19 +487,16 @@ def test_the_engine_files_no_note_by_its_domain_where_python_refuses_to(tmp_path
         vocabulary_resolution.resolve_notes_domain(tmp_path, "food")
 
 
-def test_the_folder_of_a_domain_or_a_medium_is_known_to_the_next_save(door):
-    """Catches a note beside the folder that another program just made for its domain, and a medium that stays unknown."""
-    def by_part(key: str) -> dict[str, str]:
-        return door.now()["new"]["types"][key]["by_part"]
+def test_the_folder_of_a_domain_is_known_to_the_next_save(door):
+    """Catches a note beside the folder that another program just made for its domain."""
+    def folder() -> str:
+        return door.now()["new"]["types"]["experiment"]["by_part"]["equipment"]
 
-    assert by_part("experiment")["equipment"].endswith("/Equipment") and "Posts" not in by_part("production-log")
+    assert folder().endswith("/Equipment")
 
     (kb_root(door.root) / "Notes" / "Experiments" / "equipment").mkdir(parents=True)
-    call(door.root, "remember", title="Quokka film", note_type="production-log", medium="posts", relation_disposition="reviewed_none",
-         relation_review_reason=WHY, content="## Observations\n\n- [finding] The quokkas look up.\n")
 
-    assert by_part("experiment")["equipment"].endswith("/equipment")
-    assert by_part("production-log")["Posts"].endswith("/Posts")
+    assert folder().endswith("/equipment")
 
 
 def test_the_index_pages_are_the_ones_that_the_last_save_left(door):

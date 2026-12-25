@@ -35,7 +35,6 @@ from . import (
     lifecycle_statuses,
     memory_refs,
     memory_schema,
-    note,
     note_types,
     page_fields,
     positions,
@@ -350,29 +349,26 @@ def _areas(vault_root: Path) -> dict[str, tuple[note_types.NoteType, str]]:
     for key in basis.keys(note_types.writable):
         made = basis.resolve(key).note_type
         if (area := layout.area_folder(made, lay)) is not None:
-            # What a project, a domain or a medium adds is looked up below, once for all of them.
+            # What a project or a domain adds is looked up below, once for all of them.
             found[key] = made, vault.respell_new_path(vault_root, managed_join(area), leaf_is_folder=True)
     return found
+
+
+#: What files a page below the folder of its type, where the engine may save it.
+_PARTS = frozenset({"project", "domain"})
 
 
 def _by_part(
     vault_root: Path, made: note_types.NoteType, folder: str, domains: Mapping[str, str],
 ) -> dict[str, str] | None:
-    """The folder of each project, domain or medium by which the type files its pages. None where the type alone does.
-
-    The media are open, so only one whose folder holds a page is named. Python makes the first page of the others.
-    """
-    if made.partition == "none" or layout.of(vault_root) is layout.Layout.ROOT:
+    """The folder of each project or domain by which the type files its pages. None where the type alone does."""
+    if made.partition not in _PARTS or layout.of(vault_root) is layout.Layout.ROOT:
         return None
     if made.partition == "project":
         projects = project_keys.load_project_registry(vault_root)
         named = {project: projects.folder_for(project) or project.capitalize() for project in projects.keys}
-    elif made.partition == "domain":
-        named = dict(domains)
     else:
-        with snapshot(vault_root) as view:
-            names = [child.name for child in view.children(folder) if child.is_dir]
-        named = {name: name for name in names if note._medium_folder(name) == name}
+        named = dict(domains)
     return {part: f"{folder}/{name}" for part, name in named.items()}
 
 
@@ -400,7 +396,7 @@ def siblings(vault_root: Path) -> list[str]:
     named = {vocabulary_resolution._experiments_parent(vault_root).relative_to(vault_root).as_posix()}
     for made, folder in _areas(vault_root).values():
         named.update(at.as_posix() for at in PurePosixPath(folder).parents)
-        if made.partition != "none" and not is_flat:
+        if made.partition in _PARTS and not is_flat:
             named.add(folder)
     return sorted(named - {"."}) + [""]
 
@@ -419,12 +415,17 @@ def _lone(names: frozenset[str], paths: Mapping[str, str]) -> dict[str, str]:
 
 
 def _new_types(vault_root: Path, owners: tuple[indexes._NotesOwner, ...]) -> dict[str, dict[str, object]]:
-    """Each type that a new page may have, with its folder and its values."""
+    """Each type that a new page may have, with its folder and its values.
+
+    Python alone saves a page that is filed by its medium or named by the month of its save. Such a page starts with a
+    status that waits, and its save has no review and another answer.
+    """
     found = {}
     topics, verdicts = save_state_typed.topics(vault_root), save_state_typed.verdicts(vault_root)
     domains = save_state_typed.domains(vault_root)
     for key, (made, folder) in _areas(vault_root).items():
-        if made.skill_folder or note_types.profile(made) \
+        if made.skill_folder or note_types.profile(made) or made.stem == "dated" \
+                or made.partition not in {"none", *_PARTS} \
                 or made.partition == "domain" and domains is None \
                 or made.stem == "started" and "started" not in made.required_fields:
             continue
@@ -445,8 +446,6 @@ def _new_types(vault_root: Path, owners: tuple[indexes._NotesOwner, ...]) -> dic
             "partition": made.partition,
             "by_part": by_part,
             "domains": domains if made.partition == "domain" else None,
-            # The name of a page starts with the month of its save, or with the one that a field names (`typed`).
-            "is_dated": made.stem == "dated",
             "row": owner.token,
             "status": made.statuses[0],
             "shows_status": made.statuses != note_types.default_statuses(),

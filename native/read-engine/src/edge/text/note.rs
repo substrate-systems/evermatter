@@ -31,7 +31,7 @@ pub struct New<'a> {
     pub classes: Classes<'a>,
     /// The one project of a type that has one.
     pub project: Option<&'a str>,
-    /// The field with the domain or the medium of a type that files its pages by one, and the value.
+    /// The field with the domain of a type that files its pages by one, and the value.
     pub filed: Option<(&'a str, &'a str)>,
     pub status: &'a str,
     /// The time to the second, such as `2026-03-10T09:00:21Z`.

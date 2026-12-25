@@ -106,13 +106,10 @@ pub struct NewType {
     folder: String,
     /// What files the pages of the type below its folder.
     pub partition: Partition,
-    /// The folder of each project, domain or medium, in a vault that files the pages by it. Of the media, which are open,
-    /// only those are here whose folder holds a page.
+    /// The folder of each project or domain, in a vault that files the pages by it.
     by_part: Option<BTreeMap<String, String>>,
     /// The domains that a page of the type may have. None for a type that asks for none.
     pub domains: Option<Domains>,
-    /// Whether the name of a page starts with the month of its save.
-    pub is_dated: bool,
     /// How the index pages name the type (`Listing`).
     pub row: String,
     /// The status of a new page, and whether the log and the index name it.
@@ -127,29 +124,26 @@ pub struct NewType {
 }
 
 impl NewType {
-    /// The folder of a new page of these projects and of the domain or medium `filed`, and the name that an index gives
-    /// it below the folder of its type. None where Python would spell the folder after another one, or make the first
-    /// page of a medium.
+    /// The folder of a new page of these projects and of the domain `filed`, and the name that an index gives it below the
+    /// folder of its type. None where Python would spell the folder after another one.
     pub fn folder(&self, projects: &[String], filed: Option<&str>) -> Option<(&str, Option<&str>)> {
         let Some(by_part) = &self.by_part else { return Some((&self.folder, None)) };
         let folder = match self.partition {
             Partition::None => None,
             Partition::Project => by_part.get(projects.first()?),
             Partition::Domain => by_part.get(filed?),
-            Partition::Medium => by_part.get(&medium_folder(filed?)),
         }?;
         Some((folder, folder.rsplit('/').next()))
     }
 }
 
-/// `note_types.PARTITIONS`.
+/// `note_types.PARTITIONS`, without the medium: such a page starts with a status that waits, and Python saves it.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Partition {
     None,
     Project,
     Domain,
-    Medium,
 }
 
 /// The domains by which a page is filed (`vocabulary_resolution.resolve_notes_domain`).
@@ -176,16 +170,6 @@ impl Domains {
             ("snapshot", &self.snapshot),
         ])
     }
-}
-
-/// `note._medium_folder`.
-fn medium_folder(medium: &str) -> String {
-    let mut name = String::new();
-    for c in medium.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-') {
-        let is_inside = name.ends_with(|before: char| before.is_ascii_alphabetic());
-        name.push(if is_inside { c.to_ascii_lowercase() } else { c.to_ascii_uppercase() });
-    }
-    if name.is_empty() { "Misc".to_owned() } else { name }
 }
 
 /// The index pages, and what in them counts a new note, by `NewType::row`.

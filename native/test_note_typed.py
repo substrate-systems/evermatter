@@ -75,15 +75,15 @@ def _lines(root: Path, key: str, made: note_types.NoteType, call: dict[str, Any]
         if plan.writes or told:
             raise ValueError("a registry changes")
     asked = {name: fields.get(name) for name in ("started", "duration", "severity", "pattern_type")}
-    filed = {name: TypeAdapter(str | None).validate_python(fields.get(name)) for name in ("domain", "medium")}
-    if refused := note.type_field_refusal(key, made, project="harbor", **filed, **asked):
+    filed = {"domain": TypeAdapter(str | None).validate_python(fields.get("domain"))}
+    if refused := note.type_field_refusal(key, made, project="harbor", medium="Posts", **filed, **asked):
         raise refused
     if "outcome" in made.fields:
         fields["outcome"] = note._outcome_key(root, "Oak hull.md", note_type=key, outcome=fields.get("outcome"), frontmatter={})
     # The page as Python writes it, from which the lines that the engine takes from elsewhere are cut out.
     page = note._render_note(
         definition=made, note_type=key, title="Oak hull", project="harbor", projects=["harbor"], status="active",
-        date_iso="2026-03-10", sources=[], tags=[], content="Oak.", exomem_id="0" * 32, **filed,
+        date_iso="2026-03-10", sources=[], tags=[], content="Oak.", exomem_id="0" * 32, medium="Posts", **filed,
         summary=summary, topics=topics, **{name: fields.get(name) for name in made.fields})
     if not vault.parse_frontmatter(page)[0]:
         raise ValueError("the header does not read back")
@@ -116,10 +116,10 @@ class _Context:
 
 def _calls(made: note_types.NoteType) -> list[dict[str, Any]]:
     """Each value of each field beside the values that the type needs, and some calls with many fields."""
-    needed = {"started": "2026-02-03", "duration": "nine days", "domain": "equipment", "medium": "Posts"}
+    needed = {"started": "2026-02-03", "duration": "nine days", "domain": "equipment"}
     needed = {name: needed[name] for name in needed if name in made.required_fields or name == made.partition}
     values = {name: [*TEXTS, *DAYS, *NUMBERS, *KEYS, *OTHER, *(made.values_of(name) or ())] for name in made.fields}
-    values |= {made.partition: [*TEXTS, *NUMBERS, *OTHER, "equipment"]} if made.partition in ("domain", "medium") else {}
+    values |= {"domain": [*TEXTS, *NUMBERS, *OTHER, "equipment"]} if made.partition == "domain" else {}
     values |= {"summary": [*TEXTS, *OTHER], "topics": [*TOPICS, *OTHER], "no such field": ["oak", None]}
     calls = [{"fields": {**needed, name: value}, "domain": domain} for name, all_ in values.items() for value in all_
              for domain in ((None, "food", "net") if name == "topics" else (None,))]
@@ -163,7 +163,7 @@ def test_typed_fields_have_the_lines_that_python_writes(binary, shipped, tmp_pat
         if ours != theirs:
             differ.append((key, call["fields"], call["domain"], theirs, ours))
     assert not differ, f"{len(differ)} of {len(calls)}: {differ[:5]}"
-    assert all(taken[name] > 9 for name in (*shipped, *note_types.WRITER_FIELDS, "summary", "topics", "domain", "medium")), taken
+    assert all(taken[name] > 9 for name in (*shipped, *note_types.WRITER_FIELDS, "summary", "topics", "domain")), taken
     # What the engine hands back although Python takes it.
     assert ("hypothesis", "a: b") not in over_careful and ("n", "7") not in over_careful and ("n", "-3") not in over_careful
     assert {("hypothesis", "a\nb"), ("published", "soon"), ("n", str(2**64)), ("n", "7.0")} <= over_careful
@@ -184,11 +184,9 @@ def test_typed_states_only_topics_that_change_no_registry(tmp_path):
 #: The steps that the engine saves. It hands back every other save of these cases for its arguments.
 CORE = {
     "typed_summary": {0, 3, 5, 6, 8, 9, 11, 12, 13}, "typed_topics": {0, 3, 4, 5, 7, 8, 9, 10},
-    "typed_types": {0, 1, 3, 4, 6, 8, 9, 10, 12, 13, 14, 15, 17, 18, 19}, "typed_refused": {0, 1},
-    "typed_filed": {0, 1, 2, 3, 4, 5, 10, 11, 12},
+    "typed_types": {0, 1, 3, 4, 6, 8, 9, 10, 12, 13, 14, 15}, "typed_refused": {0, 1},
+    "typed_filed": {0, 1, 2, 3, 4, 5},
 }
-#: The first note of a medium, where each has a folder of its own. Python makes that folder.
-FIRST = {"typed_types": 17, "typed_filed": 10}
 
 
 @pytest.mark.timeout(1500)
@@ -202,9 +200,8 @@ def test_typed_notes_are_saved_as_python_saves_them(case, layout, tmp_path, caps
     assert told == 0, said
     board = json.loads((tmp_path / "conformance.json").read_text(encoding="utf-8"))
     assert (board["different"], board["broken"]) == (0, [])
-    first = {FIRST[case]} if layout == "nested" and case in FIRST else set()
-    assert board["layouts"][layout]["commits"]["core"] == len(CORE[case] - first) > 0
+    assert board["layouts"][layout]["commits"]["core"] == len(CORE[case]) > 0
     steps = pickle.loads(next(tmp_path.rglob("candidate.pickle")).read_bytes())["steps"]
     made = {step["at"][1]: step["python_made"] for step in steps if (step["tool"], step["says"]) == ("create_note", "saved")}
-    assert {step for step, by in made.items() if by is None} == CORE[case] - first, made
-    assert {step: by for step, by in made.items() if by and by != BACK} == dict.fromkeys(first, "vault_layout"), made
+    assert {step for step, by in made.items() if by is None} == CORE[case], made
+    assert {by for by in made.values() if by} <= {BACK}, made

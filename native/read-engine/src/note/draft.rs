@@ -17,7 +17,7 @@ use super::review::{base64url, fingerprint};
 use super::routing::Basis;
 use super::rules::{New, Projects, Rules};
 use super::stated::{gained, in_prose, rows, stated, Row};
-use super::{back, clock, is_shared, require, tags, typed, units, Vault};
+use super::{back, clock, is_shared, require, tags, units, Vault};
 use crate::derive::inputs::{Headings, Inputs};
 use crate::derive::interpret::recognised;
 use crate::derive::page::Page;
@@ -139,9 +139,7 @@ pub fn draft<'a>(
     tags::check(store, &call.tags, new, &rules.routing.words)?;
     let mut names = Resolver::over(store, inputs, rules)?;
     let holds = |path: &str| holds_name(vault, store, path);
-    // The name of some types starts with a month, which the call gives or the day of the save.
-    let month = call.typed.month.as_deref().or(if made.is_dated { given.day.get(..typed::MONTH) } else { None });
-    let prefix = month.map(|month| format!("{month}-")).unwrap_or_default();
+    let prefix = call.typed.month.as_ref().map(|month| format!("{month}-")).unwrap_or_default();
     let named = new.names.free(store, names.names(), call.folder.0, &prefix, &call.title, holds)?;
     let path = format!("{}/{}.md", call.folder.0, named.stem);
     names.add(&path, &call.title);
