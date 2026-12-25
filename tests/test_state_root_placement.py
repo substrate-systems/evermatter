@@ -51,6 +51,7 @@ def _constructor_map():
         memory_refs,
         ownership_rotation,
         read_door_shadow,
+        record_word_index,
         release_notes,
         review_state,
         served_context,
@@ -116,6 +117,7 @@ def _constructor_map():
         "access-rules": (lambda root: state_paths.vault_state_dir(root) / access.KEPT_RULES_FILENAME,),
         "review-state": (review_state.state_path,),
         "brief-watermarks": (brief_watermarks.sidecar_path,),
+        "record-words": (record_word_index.sidecar_path,),
         "served-context": (served_context.sidecar_path,),
         "read-door-shadow": (lambda root: state_paths.vault_state_dir(root) / read_door_shadow.SIDECAR_NAME,),
         "source-import-intents": (source_import._pending_path,),
@@ -193,6 +195,7 @@ _SOURCE_DESCRIBED_EXTERNAL_FAMILIES = {
     "source-import-intents",
     "voice-profile-store",
     "brief-watermarks",
+    "record-words",
     "write-intake-store",
 }
 
