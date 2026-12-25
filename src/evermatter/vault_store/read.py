@@ -2116,7 +2116,8 @@ def held_lookup(vault_root: Path, rels: Iterable[str]) -> Callable[[str], bool |
     if unread:
         with snapshot(root) as view:
             found = view.held_pages(unread)
-        held.update((rel, rel in found) for rel in unread)
+        held.update(dict.fromkeys(unread, False))
+        held.update(dict.fromkeys(found, True))
 
     def lookup(rel: str) -> bool | None:
         served = classified.get(rel)
