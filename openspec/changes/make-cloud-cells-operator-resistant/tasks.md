@@ -38,7 +38,7 @@ These tasks stay open until their named live evidence exists.
 - 4.1 (The early check of the deploy tier's image-only changes.) Moved on 2026-12-01 to task 4.1 of `require-attested-cloud-deploys`.
 - [ ] 4.2 Early check: find the FIDO2 path from the operator's workstation, including under WSL, for OpenSSH `-sk` keys that need a touch on every login. Evidence: a login that succeeds with a touch and fails without the authenticator, and a second login that needs a second touch.
 - [ ] 4.3 Move the everyday identity's kubeconfig to the operator's machine, and rewrite the routine procedures to use it with no node login. Evidence: every runbook step marked routine runs from the operator machine. A search of the runbooks finds no node login in a routine step.
-  - [ ] 4.3.1 Issue the standing routine reader of the D6 amendment (2026-11-27):
+  - [x] 4.3.1 Issue the standing routine reader of the D6 amendment (2026-11-27):
     - the ServiceAccount and its binding as their own chart template, and the `exomem:operators` binding removed, with the chart tests and the live suite moved to the new subject;
     - the issue and revoke steps in the operator-access runbook, a re-issue step after every datastore restore (`cloud-node-loss.md`, `cloud-dedicated-host.md`), and the node-side kubeconfig reads in other runbooks replaced;
     - a contract test that every rule admitting 6443 names an interface or a source;
