@@ -202,9 +202,7 @@ pub(crate) fn serve(request: &Request, admitted: &Admitted, window: &mut Window)
         };
         list.add(&reference, page, ledger, &rules.findings);
     }
-    if Files::read(rules, *cap, *deadline)? != *files {
-        return Err(Reason::Approval);
-    }
+    files.confirm(rules, *cap, *deadline)?;
     control.stop_reason().map_or(Ok(()), Err)?;
     Ok(Reply {
         id: Some(request.id.clone()),
@@ -536,6 +534,13 @@ struct Files {
 }
 
 impl Files {
+    fn confirm(&self, rules: &Rules, cap: usize, deadline: Instant) -> Result<(), Reason> {
+        if Files::read(rules, cap, deadline)? != *self {
+            return Err(Reason::Approval);
+        }
+        Ok(())
+    }
+
     fn shown(&self, cap: usize) -> &[String] {
         &self.refs[..self.refs.len().min(cap)]
     }
@@ -970,6 +975,36 @@ fn token(written: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_entry_that_leaves_and_returns_between_passes_invalidates_the_list() {
+        use std::fs;
+
+        let root = std::env::temp_dir().join(format!("approval-pass-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let folder = root.join("ledger/00000000-0000-4000-8000-000000000001");
+        fs::create_dir_all(&folder).unwrap();
+        let entry = folder.join("entry");
+        let aside = root.join("aside");
+        fs::write(&entry, b"{}").unwrap();
+        let rules: Rules = serde_json::from_value(serde_json::json!({
+            "default_limit": 1, "max_limit": 1,
+            "ledger": {"anchor": root, "folders": ["ledger"]},
+            "key": {"anchor": root, "folders": []}, "key_file": "key", "key_held_fs": true,
+            "temporary": "tmp-", "entry_limit": 64, "ref_prefix": "", "ref_prefixes": [],
+            "findings": {"unavailable": ["", ""], "unreadable": ["", ""], "foreign": ["", ""]},
+            "pages": null
+        }))
+        .unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        let files = Files::read(&rules, 1, deadline).unwrap();
+        assert_eq!(files.refs.len(), 1);
+        fs::rename(&entry, &aside).unwrap();
+        fs::rename(&aside, &entry).unwrap();
+        let result = files.confirm(&rules, 1, deadline);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(result, Err(Reason::Approval));
+    }
 
     /// RFC 4231, cases 1, 2 and 3. A key is filled with zeros up to a block, so a short one is these 32 bytes.
     #[test]
