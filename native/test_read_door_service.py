@@ -588,7 +588,8 @@ def test_a_shadowed_read_gets_the_workers_reply_and_is_compared(service, query):
         assert "marks_unknown" not in found["not_compared"] and {"engine", "filter", "receipt", "worker", "door"} <= found["ms"].keys()
         assert found["reads"] == found["answered"]["count"] + sum(part["count"] for part in found["handed_back"].values())
     assert pages["handed_back"]["surface"]["count"] >= 1 and pages["not_an_owners_read"]["not_owner"] >= 1
-    assert records["handed_back"]["args_unported"]["count"] >= 1
+    # A copy that comes while another one still holds the copies' place is counted as ``slots``, so the read is asked again.
+    handed_back(service, "args_unported", calls["an unknown column"], "record_memory")
 
     service.fault({"body": "Text of the engine's own", "truncated": True})
     try:
