@@ -14,6 +14,7 @@ mod journal;
 pub mod lease;
 mod lineage;
 mod names;
+mod original;
 pub mod plan;
 #[cfg(test)]
 mod proof;
@@ -102,15 +103,15 @@ fn decider(command: Command) -> Option<Decide> {
         Command::EditNote => Some(crate::note::edit_note),
         Command::SupersedeNote => Some(crate::note::supersede_note),
         Command::SaveEpisode => Some(crate::source::save_episode),
+        Command::SaveSource => Some(crate::source::save_source),
+        Command::SaveEvidence => Some(crate::source::save_evidence),
         Command::AddRecord => Some(crate::record::add_record),
         Command::EditRecord => Some(crate::record::edit_record),
         Command::AddPlanItem => Some(crate::record::add_plan_item),
         Command::EditPlanItem => Some(crate::record::edit_plan_item),
         Command::ChangeRecords => Some(crate::record::change_records),
         Command::ManageMemoryFile => Some(crate::note::manage_memory_file),
-        Command::SaveSource
-        | Command::SaveEvidence
-        | Command::DecideReviewItem
+        Command::DecideReviewItem
         | Command::DismissSaves
         | Command::MemorySettings
         | Command::ConfigureMemory
@@ -191,6 +192,9 @@ pub enum Refusal {
     TokenOld,
     /// COMMIT failed in a way that does not say whether the save stands.
     CommitUnknown,
+    /// A file of the save may have its name in the vault, and the save has no commit. Whoever settles the token takes the
+    /// file back (`save_place.py`).
+    FilesUnsettled,
 }
 
 impl From<Reason> for Refusal {
@@ -230,12 +234,13 @@ impl Refusal {
             Refusal::TokenUsed => "token_used",
             Refusal::TokenOld => "token_old",
             Refusal::CommitUnknown => "commit_unknown",
+            Refusal::FilesUnsettled => "files_unsettled",
         }
     }
 
     pub fn status(self) -> Status {
         match self {
-            Refusal::TokenUsed | Refusal::TokenOld | Refusal::CommitUnknown => Status::Unsettled,
+            Refusal::TokenUsed | Refusal::TokenOld | Refusal::CommitUnknown | Refusal::FilesUnsettled => Status::Unsettled,
             _ => Status::Refused,
         }
     }
@@ -661,7 +666,7 @@ mod tests {
     /// Calling one of these refused would let Python save again beside a save that stands.
     #[test]
     fn a_token_whose_outcome_is_not_known_is_never_called_free() {
-        for refusal in [Refusal::TokenUsed, Refusal::TokenOld, Refusal::CommitUnknown] {
+        for refusal in [Refusal::TokenUsed, Refusal::TokenOld, Refusal::CommitUnknown, Refusal::FilesUnsettled] {
             assert_eq!(refusal.status(), Status::Unsettled, "{}", refusal.as_str());
         }
     }

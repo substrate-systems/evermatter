@@ -105,6 +105,14 @@ LINES = _named(HARBOR, "Line works", 0xE5).replace("\n", "\r\n")
 TITLED = _named(HARBOR, "Titled works", 0xEA)
 #: The reader of the engine takes no comment here, so no save of the collection is its.
 BESIDE = _named(HARBOR.replace("item_schema:\n", "item_schema: # the columns\n"), "Beside works", 0xE9)
+#: The rows of a field have columns of their own, which a new field of the collection changes nothing about.
+SOUNDED = _named(HARBOR.replace("item_schema:\n", """record_presentation:
+  version: 1
+  summary: [vessel]
+  tables:
+    - {field: soundings, columns: [{field: depth, type: number}, {field: source, type: link, link_kind: note}]}
+item_schema:
+""").replace("    note:", "    soundings: {type: array, items: {type: object}}\n    note:"), "Sounded works", 0xEB)
 INDEXED = _named(VESSELS, "Indexed works", 0xE6)
 #: A plan that says when a window ends and not when it starts, one that says both, and one that dates its items otherwise.
 HALF = _named(SMALL_PLAN.replace("    parent: {type: string}\n", "    parent: {type: string}\n    window_end: {type: date}\n"), "Half plan", 0xE7)
@@ -116,6 +124,7 @@ COLLECTIONS = {
     f"{RECORDS}/Flow/_collection.md": (FLOW, []), f"{RECORDS}/Wide/_collection.md": (WIDE, []),
     f"{RECORDS}/Indexed/_collection.md": (INDEXED, []),
     f"{RECORDS}/Beside/_collection.md": (BESIDE, []), f"{RECORDS}/Titled/_collection.md": (TITLED, []),
+    f"{RECORDS}/Sounded/_collection.md": (SOUNDED, []),
     f"{RECORDS}/Pilots/_collection.md": (LINKS, []),
 }
 PLANS = {SMALL: SMALL_PLAN, f"{PLANNING}/Half plan/_collection.md": HALF, f"{PLANNING}/Dated plan/_collection.md": DATED}
@@ -149,6 +158,9 @@ CASES = [
     add("fields_at_the_end", collection="Last works", item={"vessel": "Heron", "draught": 2}, options=new("draught")),
     add("a_random_key", collection=BOOK, item={"vessel": "Dunlin", "draught": "deep"}, options=new("draught")),
     edit("a_key_of_three_parts", "Dunlin", collection=BOOK, changes={"built": "1998-05-04", "crew": 2, "keel": "oak"}, options=new("keel")),
+    add("beside_a_child_table", collection="Sounded works", options=new("keel"),
+        item={"vessel": "Heron", "soundings": [{"depth": 4.5, "source": "[[Quay]]"}], "keel": "oak"}),
+    edit("a_child_table_and_a_field", "Heron", collection="Sounded works", changes={"soundings": [{"depth": 7}], "mast": 2}, options=new("mast")),
     # A row that was taken back comes back with a field that it did not have.
     change("taken_back", "retract", collection="Last works", row="Avocet"),
     add("back_with_a_field", collection="Last works", item={"vessel": "Avocet", "keel": True}, options=new("keel")),
@@ -414,7 +426,8 @@ def test_a_save_that_adds_fields_stores_what_python_stores(served, binary):  # n
         "a_field_of_an_edit": {"pilot": "string"}, "a_field_at_a_past_time": {"depth": "number"},
         "one_that_exists_and_one_new": {"keel": "boolean"}, "comments_and_a_view": {"draught": "string"},
         "comments_and_a_view_again": {"seen": "date"}, "fields_at_the_end": {"draught": "number"},
-        "a_random_key": {"draught": "string"}, "a_key_of_three_parts": {"keel": "string"}, "back_with_a_field": {"keel": "boolean"},
+        "a_random_key": {"draught": "string"}, "a_key_of_three_parts": {"keel": "string"},
+        "beside_a_child_table": {"keel": "string"}, "a_child_table_and_a_field": {"mast": "number"}, "back_with_a_field": {"keel": "boolean"},
         "both_window_fields": ["window_start", "window_end"], "an_end_alone": ["window_start"],
         "a_start_beside_other_dates": ["window_start"],
         **{f"named_{name}": {name: "string"} for name in ("title", "updated", "evermatter_id", "sensitivity", "tags", "projects")},

@@ -200,6 +200,22 @@ def loose(vault_root: Path, store: sqlite3.Connection) -> dict[str, tuple[str | 
     return {path: ((title or "").strip() or None, holds_name(path)) for path, title in titles.items()}
 
 
+def has_torn_file(vault_root: Path, store: sqlite3.Connection) -> bool:
+    """Whether the file of a row that Records refused has a header that the census of ids refuses.
+
+    A build of the corpus then refuses every note, and a corpus that was built before goes on taking them. Only Python
+    knows which one it has, and the store has no text of that file, so the engine leaves the notes to Python.
+    """
+    for (path,) in store.execute("SELECT path FROM projection_state WHERE kind = 'held'"):
+        try:
+            semantic_contract._strict_page_identity(path, semantic_contract._read_corpus_source(vault_root, vault_root / path))
+        except FileNotFoundError:
+            continue
+        except (OSError, UnicodeDecodeError, activation_manifest.ActivationManifestError):
+            return True
+    return False
+
+
 #: The review family of the pages that a collection claims and no row cites.
 CLAIMED = "unreflected_observations"
 
@@ -582,6 +598,7 @@ def state(vault_root: Path, store: sqlite3.Connection) -> dict[str, object]:
         **rules(vault_root),
         "editor": editor(vault_root),
         "loose": loose(vault_root, store),
+        "has_torn_file": has_torn_file(vault_root, store),
         "routing": routing(vault_root, store),
         "new": new(vault_root),
         "listing": listing(vault_root, store),

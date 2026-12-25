@@ -2,12 +2,13 @@
 //! row, custody, path keys, the relations and the two queues, in Python's order.
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde_json::Value;
 
 use super::plan::{Base, Plan, Write};
 use super::{names, relations, Refusal};
 use crate::derive::unicode::{casefold, nfc, require_assigned, Version};
 use crate::edge::text::fields::{changed, claim, fields};
-use crate::edge::text::{shared, superseded, Body};
+use crate::edge::text::{evidence, shared, superseded, Body};
 use crate::model::PageRef;
 use crate::protocol::Reason;
 use crate::sha256::hex_digest;
@@ -55,7 +56,7 @@ pub struct Image {
     body: Body,
 }
 
-/// Every page of the plan as the turn finds it and leaves it. Refuses a page that is not what the command read, and
+/// Every page of the plan as the turn finds it and leaves it. A file that is no page has no image. Refuses a page that is not what the command read, and
 /// one whose old text the same plan does not keep.
 pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
     let matches = |before: Option<&Stored>, base: Option<&Base>| {
@@ -73,6 +74,10 @@ pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
     let mut trim = None;
     for (at, write) in first.into_iter().chain(last) {
         let page = write.page();
+        if matches!(write, Write::Original { .. }) {
+            untaken(tx, plan, at)?;
+            continue;
+        }
         if images.iter().flatten().any(|image| image.page == *page) {
             return Err(Refusal::Conflict); // the second change was decided without the first
         }
@@ -88,6 +93,7 @@ pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
                 let held = std::str::from_utf8(&before.as_ref().ok_or(Refusal::Conflict)?.body).ok();
                 held.and_then(|held| superseded::marked(held, link, second)).ok_or(Refusal::EdgeCheck)?
             }
+            Write::Original { .. } => continue,
             Write::Prepared { record, .. } => {
                 let written = |page: &PageRef| images.iter().flatten().find(|image| image.page == *page);
                 record
@@ -111,6 +117,17 @@ pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
     Ok(images.into_iter().flatten().collect())
 }
 
+/// Refuse a file at a path that the store knows already, or that the plan names twice.
+fn untaken(tx: &Connection, plan: &Plan, at: usize) -> Result<(), Refusal> {
+    let page = plan.writes[at].page();
+    if in_schema(page) || page.is_markdown() {
+        return Err(Refusal::ReservedTree);
+    }
+    let held = "SELECT 1 FROM store_binaries WHERE path = ?1 UNION ALL SELECT 1 FROM store_pages WHERE path = ?1";
+    let twice = plan.writes.iter().enumerate().any(|(other, write)| other != at && write.page() == page);
+    if twice || exists(tx, held, [page.as_str()])? { Err(Refusal::Conflict) } else { Ok(()) }
+}
+
 fn in_schema(page: &PageRef) -> bool {
     page.as_str().split('/').any(|part| part == SCHEMA_FOLDER)
 }
@@ -130,7 +147,7 @@ fn kept(plan: &Plan, write: &Write, before: &Stored) -> Result<(), Refusal> {
         // The review state holds no text of a person, and the other two keep the text themselves.
         Write::State { page, .. } | Write::Prepared { page, .. } => page.as_str().ends_with(".json"),
         Write::Shared { .. } | Write::Anchors { .. } => true,
-        Write::Create { .. } | Write::History(_) => false,
+        Write::Create { .. } | Write::History(_) | Write::Original { .. } => false,
     };
     if proven { Ok(()) } else { Err(Refusal::BytesUnkept) }
 }
@@ -148,17 +165,29 @@ pub fn write(
     tx: &Connection, plan: &Plan, images: &[Image], stamp: &Stamp, unicode: Option<Version>,
 ) -> Result<(), Refusal> {
     let reason = format!("{ORIGIN}: {}", plan.operation);
-    let created: Vec<&PageRef> = images.iter().filter(|image| image.before.is_none()).map(|image| &image.page).collect();
+    let mut created: Vec<&PageRef> =
+        images.iter().filter(|image| image.before.is_none()).map(|image| &image.page).collect();
+    let originals = plan.writes.iter().filter(|write| matches!(write, Write::Original { .. })).map(Write::page);
+    created.extend(originals.clone());
     let folders = new_folders(tx, &created)?;
-    for image in images {
-        free(tx, &image.page)?;
+    for page in images.iter().map(|image| &image.page).chain(originals) {
+        free(tx, page)?;
     }
     let mut queued = Vec::with_capacity(images.len());
     let mut names_entities = false;
-    for image in images {
+    let mut pages = images.iter();
+    for write in &plan.writes {
+        if let Write::Original { page, sha256, size, .. } = write {
+            original(tx, page, (sha256, *size as i64), stamp, &reason)?;
+            continue;
+        }
+        let image = pages.next().ok_or(Reason::StoreError)?;
         let (path, bytes) = (image.page.as_str(), image.body.bytes());
         let (sha256, size) = (hex_digest(bytes), bytes.len() as i64);
-        let held = fields(&image.page, &image.body)?;
+        let held = match plan.writes.iter().find(|write| is_original_of(write, path)) {
+            Some(file) if image.before.is_none() => evidence::fields(&image.page, &image.body, file.page())?,
+            _ => fields(&image.page, &image.body)?,
+        };
         if path.starts_with(&plan.entities) {
             names_entities = true;
             let before = image.before.as_ref().and_then(|before| before.fields.as_deref());
@@ -230,6 +259,58 @@ pub fn write(
         )?;
     }
     Ok(())
+}
+
+/// Whether `write` is the file whose page is at `path` (`originals.sidecar_key`).
+fn is_original_of(write: &Write, path: &str) -> bool {
+    matches!(write, Write::Original { page, .. } if path.strip_suffix(".md") == Some(page.as_str()))
+}
+
+/// `write._record_binary`: the rows of a file that is no page. Nothing projects or derives it.
+fn original(tx: &Connection, page: &PageRef, (sha256, size): (&str, i64), stamp: &Stamp, reason: &str) -> Result<(), Refusal> {
+    let path = page.as_str();
+    tx.execute(
+        "INSERT INTO store_binaries(path, sha256, size, revision) VALUES (?1, ?2, ?3, ?4)",
+        params![path, sha256, size, stamp.revision],
+    )?;
+    // The file is there when this commits, so a queued removal of an earlier one must not run.
+    tx.execute("DELETE FROM store_projection_queue WHERE path = ?1", [path])?;
+    tx.execute(
+        "INSERT INTO store_audit(revision, path, operation, origin, sha256, reason, at, from_path) \
+         VALUES (?1, ?2, 'write', ?3, ?4, ?5, ?6, NULL)",
+        params![stamp.revision, path, ORIGIN, sha256, reason, stamp.at],
+    )?;
+    let stated = companion(tx, path, sha256, size)?;
+    tx.execute(
+        "INSERT INTO store_canonicity(path, origin, sha256, size, format, derivation, revision) \
+         VALUES (?1, ?2, ?3, ?4, ?5, 'original', ?6) ON CONFLICT(path) DO UPDATE SET origin = excluded.origin, \
+         sha256 = excluded.sha256, size = excluded.size, format = excluded.format, revision = excluded.revision",
+        params![path, ORIGIN, sha256, size, stated.as_deref().unwrap_or(format(page)), stamp.revision],
+    )?;
+    Ok(())
+}
+
+/// The format that the file's page states of these very bytes (`canonicity.custody_for_binary`).
+fn companion(tx: &Connection, path: &str, sha256: &str, size: i64) -> Result<Option<String>, Refusal> {
+    let page = "SELECT frontmatter_json FROM store_pages WHERE path = ?1 || '.md'";
+    let held: Option<String> = tx.query_row(page, [path], |row| row.get(0)).optional()?.flatten();
+    let Some(Value::Object(fields)) = held.and_then(|held| serde_json::from_str(&held).ok()) else { return Ok(None) };
+    let descriptor = fields.get("governance_companion").and_then(Value::as_object);
+    let within = |name: &str| descriptor.and_then(|descriptor| descriptor.get(name));
+    // A frame of a film names the bytes that it comes from, and has other rows.
+    if within("parent_sha256").is_some() {
+        return Err(Reason::PageUnported.into());
+    }
+    // `originals.binary_binding`: every field that names the file, its hash or its size says the same.
+    let agree = |stated: [Option<&Value>; 3], is: Value| {
+        let mut stated = stated.into_iter().flatten().peekable();
+        stated.peek().is_some() && stated.all(|value| *value == is)
+    };
+    let is_bound = agree([fields.get("evidence_file"), fields.get("data_file"), within("artifact_path")], path.into())
+        && agree([fields.get("binary_sha256"), within("artifact_sha256"), None], sha256.into())
+        && agree([fields.get("binary_size"), within("artifact_size"), None], size.into());
+    let stated = ["media_type", "format"].into_iter().filter_map(|name| fields.get(name)?.as_str());
+    Ok(stated.filter(|stated| is_bound && !stated.is_empty()).map(str::to_owned).next())
 }
 
 /// Refuse a page whose file, or whose derived rows, wait for something that Python settles first.
@@ -330,7 +411,7 @@ fn single_spelling(tx: &Connection, created: &[&PageRef], folders: &[&str]) -> R
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::edge::text::history::{Change, HistoryEntry};
     use crate::json::J;
@@ -375,7 +456,11 @@ mod tests {
             let held = params![path, 3, hex_digest(text.as_bytes()), text.as_bytes()];
             store.execute("INSERT INTO store_pages VALUES (?1, ?2, ?3, ?4, NULL)", held).unwrap();
         }
-        let plan = Plan {
+        images(&store, &plan(writes)).map(|images| images.len())
+    }
+
+    pub fn plan(writes: Vec<Write>) -> Plan {
+        Plan {
             operation: "edit_memory".into(),
             writes,
             reads: Vec::new(),
@@ -388,8 +473,7 @@ mod tests {
             collection_free: true,
             intents: Vec::new(),
             finish: Box::new(|_| J::Null),
-        };
-        images(&store, &plan).map(|images| images.len())
+        }
     }
 
     /// The type only names an entry. A wrong one would lose the page's text for good, with every hash in order.

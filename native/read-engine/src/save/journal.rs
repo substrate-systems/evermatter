@@ -1,9 +1,10 @@
 //! The private journal: each save's request and the bytes that it replaces, written before the save starts.
 //!
 //! One file per save, named by its token, with one JSON object on each line: the request first, then every page that
-//! the save changes, as it was. A save that begins anew, or whose plan is made anew, writes its request again, so what
-//! counts is the last request and the pages after it. It lies outside the vault and is kept as long as the save's
-//! outcome.
+//! the save changes, as it was, and the path, the hash and the file number (inode) of every file that is no page, by
+//! which Python takes back a file that it placed for no commit. A save that begins anew, or whose plan is made anew,
+//! writes its request again, so what counts is the last request and what follows it. It lies outside the vault and is
+//! kept as long as the save's outcome.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -70,6 +71,13 @@ impl Journal {
         self.file.write_all(format!("{line}\n").as_bytes()).map_err(failed)?;
         self.kept.insert(page.clone(), stored.revision);
         Ok(true)
+    }
+
+    /// Say which file Python is about to place for the save, with the number that it keeps under its new name, so that
+    /// it can be taken back when no commit follows (`save_settle`). The line has no `path`, which the line of a page has.
+    pub fn note(&mut self, page: &PageRef, sha256: &str, inode: i64) -> Result<(), Refusal> {
+        let line = json!({"original": page.as_str(), "sha256": sha256, "inode": inode});
+        self.file.write_all(format!("{line}\n").as_bytes()).map_err(failed)
     }
 
     pub fn sync(&self) -> Result<(), Refusal> {

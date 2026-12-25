@@ -696,6 +696,60 @@ def test_the_reminder_after_a_pause_comes_once_whoever_makes_the_saves(service: 
     told("add_record", "core", paused=True)
 
 
+#: The files of refused rows whose classes the store has marked as unknown.
+REFUSED = """
+import json, os, sqlite3
+from pathlib import Path
+from evermatter.collection_store import connection
+store = sqlite3.connect(f"file:{connection.store_path(Path(os.environ['EVERMATTER_VAULT_PATH']))}?mode=ro", uri=True)
+print(json.dumps([path for (path,) in store.execute(
+    "SELECT p.path FROM projection_state p JOIN sensitivity_items i ON i.key = p.path JOIN sensitivity_support s "
+    "USING (item_id) WHERE p.kind = 'held' AND i.retired = 0 AND s.basis = 'own' AND s.class = '?unknown'")]))
+"""
+
+
+def test_the_file_of_a_refused_row_leaves_the_notes_to_the_core(service: Service) -> None:
+    """Catches a vault in which one refused row gives every later note to Python, and a note that the core saves though
+    Python may refuse all notes, because the file of that row has a header with two ids."""
+    def moor(buoy: str, tons: object, **more: object) -> dict:
+        return service.mcp("add_record", {"collection": "Invented lockers", "why": "An invented round.",
+                                          "item": {"buoy": buoy, "tons": tons}, **more}, service.owner)
+
+    def remark() -> tuple[str | None, Counter[str]]:
+        """The code of the refusal, and who made the save or gave it back."""
+        before = _made(service)
+        while True:
+            result = result_of(service.post_mcp("add_observation", {
+                "note": service.pages[0], "category": "finding", "text": "The invented locker was opened.",
+                "unlinked_reason": "An invented remark stands alone."}, service.owner))
+            # An error of the tool has a text and no fields.
+            reply = result.get("structuredContent") or {"error": {"code": result["content"][0]["text"]}}
+            if not (reply.get("error") or {}).get("retryable"):
+                return (reply.get("error") or {}).get("code"), _made(service) - before
+
+    _on_core(service, service.pages[0])
+    first = moor("first buoy", 3, new_collection={"natural_key": ["buoy"]})
+    assert "error" not in first, (first, service.tail())
+    assert "error" in moor("second buoy", "many")
+    service.until(lambda: service.run(REFUSED), 60)
+    _on_core(service, service.pages[0])
+
+    (path,) = service.run(REFUSED)
+    file = service.root / "vault" / path
+    service.until(file.exists, 60)
+    whole = file.read_text(encoding="utf-8")
+    ids = "".join(f"evermatter_id: 00000000-0000-4000-8000-00000000000{number}\n" for number in (1, 2))
+    try:
+        file.write_text(whole.replace("---\n", f"---\n{ids}", 1), encoding="utf-8")
+        assert file.read_text(encoding="utf-8") != whole
+        code, made = remark()
+        print("Python answers a note beside a torn file with", code, made)
+        assert made["page_unported"] and not made["core"], (code, made)
+    finally:
+        file.write_text(whole, encoding="utf-8")
+    _on_core(service, service.pages[0])
+
+
 @pytest.mark.parametrize(("point", "title", "code"), [
     ("title", "Invented berths", "AMBIGUOUS_COLLECTION"), ("involvement", "Invented slips", "AUTOMATIC_FIELDS_REFUSED")])
 def test_what_changes_beside_the_store_in_a_save_gives_the_row_to_python(

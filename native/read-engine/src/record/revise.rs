@@ -28,9 +28,9 @@ const STEP: &str = ":fields";
 const MAX_SCHEMA_FIELDS: usize = 128;
 const MAX_MANIFEST_BYTES: usize = 512 * 1024;
 /// The keys of a manifest beside which a new field changes nothing else. Python checks or carries on any other.
-const KEYS: [&str; 18] = [
+const KEYS: [&str; 19] = [
     "type", "evermatter_id", "exomem_id", "title", "description", "tags", "projects", "governance", "semantic_profile", "collection_version",
-    "schema_version", "lifecycle", "storage", "item_schema", "view_mode", "views", "dated", "follow_up",
+    "schema_version", "lifecycle", "storage", "item_schema", "view_mode", "views", "dated", "follow_up", "record_presentation",
 ];
 const SCHEMA_KEYS: [&str; 2] = ["natural_key", "fields"];
 /// The ids of a revision and of its row at most: two transitions, the basis of the cursors and a random row id.

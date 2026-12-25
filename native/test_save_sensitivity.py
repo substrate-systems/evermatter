@@ -164,14 +164,14 @@ from evermatter.governance import policy
 
 confirmed = save_protocol._confirmed
 
-def arriving(question, confirm):
+def arriving(question, confirm, place):
     arrives = Path(os.environ["EVERMATTER_LOG_DIR"]).with_name("arrives")
     if arrives.exists():
         scope = policy.governance_root(Path(os.environ["EVERMATTER_VAULT_PATH"])) / "scopes/oar-ledgers.yaml"
         scope.parent.mkdir(parents=True, exist_ok=True)
         scope.write_text(arrives.read_text())
         arrives.unlink()
-    return confirmed(question, confirm)
+    return confirmed(question, confirm, place)
 
 save_protocol._confirmed = arriving
 """

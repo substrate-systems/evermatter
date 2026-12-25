@@ -12,6 +12,14 @@ use super::{back, require};
 use crate::protocol::Reason::ArgsUnported;
 use crate::save::Refusal;
 
+/// The pages of a list that have one of some tags now, outside some folders. `CROSS JOIN` has SQLite start from the
+/// list: it does not know how short the list is, and else reads it once for each page of the vault.
+const USERS: &str = "SELECT p.path, tag.value FROM json_each(?1) AS held CROSS JOIN pages p ON p.path = held.value \
+       CROSS JOIN json_each(p.tags_json) AS tag \
+     WHERE p.in_kb = 1 AND tag.type = 'text' AND tag.value IN (SELECT value FROM json_each(?2)) \
+       AND NOT ('/' || p.path) GLOB '*/.*/*' \
+       AND NOT EXISTS (SELECT 1 FROM json_each(?3) AS f WHERE instr(lower('/' || p.path), f.value) > 0)";
+
 /// The form in which every writer stores a tag (`tag_variants.written_form`).
 fn written(spelling: &str) -> String {
     spelling.trim_matches([' ', '\t', '\n', '\r', '\x0c', '\x0b']).replace([' ', '_'], "-")
@@ -31,13 +39,7 @@ pub fn check(store: &Connection, tags: &[String], new: &New, words: &Words) -> R
     }
     let listed = |items: &[&str]| serde_json::to_string(items).map_err(|_| back(ArgsUnported));
     let untagged: Vec<&str> = new.untagged.iter().map(String::as_str).collect();
-    let mut pages = store.prepare(
-        "SELECT p.path, tag.value FROM json_each(?1) AS held JOIN pages p ON p.path = held.value, \
-           json_each(p.tags_json) AS tag \
-         WHERE p.in_kb = 1 AND tag.type = 'text' AND tag.value IN (SELECT value FROM json_each(?2)) \
-           AND NOT ('/' || p.path) GLOB '*/.*/*' \
-           AND NOT EXISTS (SELECT 1 FROM json_each(?3) AS f WHERE instr(lower('/' || p.path), f.value) > 0)",
-    )?;
+    let mut pages = store.prepare(USERS)?;
     let (related, paths): (Vec<&str>, Vec<&str>) =
         (related.iter().map(String::as_str).collect(), paths.iter().map(AsRef::as_ref).collect());
     let mut pages = pages.query(params![listed(&paths)?, listed(&related)?, listed(&untagged)?])?;
@@ -56,7 +58,7 @@ pub fn check(store: &Connection, tags: &[String], new: &New, words: &Words) -> R
 
 /// The spellings of the tags that have another form, and the pages that may hold one of them. Nothing where every tag
 /// has one form.
-fn others(
+pub(crate) fn others(
     store: &Connection, tags: &[(&String, String)], words: &Words,
 ) -> Result<(BTreeSet<String>, BTreeSet<Arc<str>>), Refusal> {
     let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
@@ -144,16 +146,12 @@ impl Held {
             return Ok(self);
         }
         let before = serde_json::to_string(&before).map_err(|_| back(ArgsUnported))?;
-        let changed = format!("SELECT path FROM store_audit WHERE seq > {since} UNION SELECT value FROM json_each(?1)");
-        self.with(store, words, &format!("p.path IN ({changed})"), &before)
+        self.with(store, words, &changed(since), &before)
     }
 
     /// The same with the tags of the pages that `which` selects, given `before`.
     fn with(mut self, store: &Connection, words: &Words, which: &str, before: &str) -> Result<Held, Refusal> {
-        let mut rows = store.prepare(&format!(
-            "SELECT p.path, tag.value FROM pages p, json_each(p.tags_json) AS tag \
-             WHERE p.in_kb = 1 AND p.tags_json != '[]' AND tag.type = 'text' AND {which}"
-        ))?;
+        let mut rows = store.prepare(&tagged(which))?;
         let mut rows = rows.query([before])?;
         let (mut path, mut keys): (Arc<str>, HashMap<String, String>) = (Arc::from(""), HashMap::new());
         while let Some(row) = rows.next()? {
@@ -172,6 +170,20 @@ impl Held {
     }
 }
 
+/// The tags of the pages that `which` selects. The `+` leaves the index of `in_kb` out: a few changed pages are found
+/// by their paths, and not among all pages.
+fn tagged(which: &str) -> String {
+    format!(
+        "SELECT p.path, tag.value FROM pages p, json_each(p.tags_json) AS tag \
+         WHERE +p.in_kb = 1 AND p.tags_json != '[]' AND tag.type = 'text' AND {which}"
+    )
+}
+
+/// The pages that changed after an entry of the store's history, and the ones of a list.
+fn changed(since: i64) -> String {
+    format!("p.path IN (SELECT path FROM store_audit WHERE seq > {since} UNION SELECT value FROM json_each(?1))")
+}
+
 fn waiting(store: &Connection) -> rusqlite::Result<Vec<String>> {
     store.prepare(WAITING)?.query_map([], |row| row.get(0))?.collect()
 }
@@ -183,7 +195,8 @@ mod tests {
     use super::*;
 
     const SHAPE: &str = "
-        CREATE TABLE pages(path TEXT PRIMARY KEY, in_kb INTEGER NOT NULL DEFAULT 1, tags_json TEXT);
+        CREATE TABLE pages(path TEXT PRIMARY KEY, in_kb INTEGER NOT NULL DEFAULT 1, tags_json TEXT, mtime_ns INTEGER);
+        CREATE INDEX pages_kb ON pages(in_kb, mtime_ns);
         CREATE TABLE store_derivation_queue(path TEXT PRIMARY KEY);
         CREATE TABLE store_audit(seq INTEGER PRIMARY KEY, at TEXT NOT NULL, path TEXT);
     ";
@@ -193,6 +206,22 @@ mod tests {
         store.execute_batch(SHAPE).unwrap();
         store.execute_batch(steps).unwrap();
         store
+    }
+
+    /// Catches a count that goes through every page of the vault for a tag, or for the pages that changed since the
+    /// last save. SQLite joins from the pages unless the query says otherwise. Only the changed paths are sorted.
+    #[test]
+    fn the_pages_of_a_tag_are_found_by_their_paths() {
+        let store = store("");
+        for (query, is_sorted) in [(USERS, false), (&tagged(&changed(7)), true)] {
+            let mut plan = store.prepare(&format!("EXPLAIN QUERY PLAN {query}")).unwrap();
+            let asked = vec!["[]"; plan.parameter_count()];
+            let plan = plan.query_map(rusqlite::params_from_iter(asked), |row| row.get(3)).unwrap();
+            let plan = plan.collect::<Result<Vec<String>, _>>().unwrap();
+            let pages: Vec<&String> = plan.iter().filter(|step| step.split(' ').nth(1) == Some("p")).collect();
+            assert_eq!(pages, ["SEARCH p USING INDEX sqlite_autoindex_pages_1 (path=?)"], "{plan:?}");
+            assert_eq!(plan.iter().any(|step| step.contains("FOR ORDER BY")), is_sorted, "{plan:?}");
+        }
     }
 
     /// The spellings that the call is warned of beside its own tag.
@@ -208,7 +237,8 @@ mod tests {
     #[test]
     fn a_form_that_comes_later_is_seen() {
         let vault = store(
-            "INSERT INTO pages VALUES ('a.md', 1, '[\"harbor\"]'), ('b.md', 1, '[\"pier\", 7]'), ('c.md', 1, NULL);
+            "INSERT INTO pages(path, in_kb, tags_json) VALUES
+               ('a.md', 1, '[\"harbor\"]'), ('b.md', 1, '[\"pier\", 7]'), ('c.md', 1, NULL);
              INSERT INTO store_audit VALUES (1, 'monday', NULL), (2, 'monday', 'b.md');",
         );
         assert_eq!(others_of(&vault, "harbor"), [""; 0]);
@@ -225,7 +255,7 @@ mod tests {
         assert_eq!(others_of(&vault, "pier"), ["Piers", "pier"]);
 
         let restored = store(
-            "INSERT INTO pages VALUES ('d.md', 1, '[\"harbor\"]'), ('e.md', 1, '[\"quays\"]');
+            "INSERT INTO pages(path, in_kb, tags_json) VALUES ('d.md', 1, '[\"harbor\"]'), ('e.md', 1, '[\"quays\"]');
              INSERT INTO store_audit VALUES (4, 'friday', 'd.md');",
         );
         assert_eq!(others_of(&restored, "harbor"), [""; 0]);

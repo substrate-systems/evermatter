@@ -54,6 +54,8 @@ pub struct Names<'s> {
     /// The names of files that have no row.
     loose: Loose,
     listing: OnceCell<Arc<Listing>>,
+    /// The first folders that hold a page, folded.
+    folders: OnceCell<HashSet<String>>,
     /// The former paths of rows that a collection keeps without files.
     retired: OnceCell<HashSet<String>>,
 }
@@ -146,6 +148,36 @@ fn is_listed(path: &str) -> bool {
     is_markdown(path) && !path.split('/').any(|part| part.starts_with('.'))
 }
 
+/// `obsidian_links.link_form`: the shortest end of `path` that names none of `others`.
+fn shortest<'a>(path: &str, others: impl Iterator<Item = &'a String>) -> String {
+    let folded = |path: &str| format!("/{}", name_key(without_suffix(path)));
+    let (own, named) = (folded(path), format!("/{}", basename(path)));
+    let others = others.filter(|other| *other != path).map(|other| folded(other));
+    let rivals: Vec<String> = others.filter(|other| other.ends_with(&named)).collect();
+    // Without its last `.md`, a name that still ends so would name another file.
+    let stem = without_suffix(path);
+    let text = format!("/{}", if is_markdown(stem) { path } else { stem });
+    let ends = |text: &str| text.rmatch_indices('/').map(|(at, _)| at).collect::<Vec<_>>();
+    let mut tails = ends(&text).into_iter().zip(ends(&own));
+    let unique = tails.find(|&(_, at)| !rivals.iter().any(|rival| rival.ends_with(&own[at..])));
+    text[unique.map_or(0, |(at, _)| at) + 1..].to_owned()
+}
+
+/// The text of a link to the page at `path`, which a save is about to add (`indexes._landing_resolver`). `others`
+/// are the files besides the pages with rows that Python counts. None while a page of the same name still waits for its
+/// rows: it can be on its way in or out.
+pub fn landing(store: &Connection, path: &str, others: &[String]) -> Derived<Option<String>> {
+    let key = basename(path);
+    let mut waiting = store.prepare("SELECT path FROM store_derivation_queue").map_err(unanswered)?;
+    let waiting: Vec<String> =
+        waiting.query_map([], |row| row.get(0)).and_then(Iterator::collect).map_err(unanswered)?;
+    if waiting.iter().any(|page| page != path && basename(page) == key) {
+        return Ok(None);
+    }
+    let listing = Listing::of(store).map_err(unanswered)?;
+    Ok(Some(shortest(path, group(&listing.basenames, &key).iter().chain(others))))
+}
+
 fn basename(path: &str) -> String {
     name_key(last(without_suffix(path)))
 }
@@ -214,6 +246,10 @@ fn group<'n>(groups: &'n Groups, key: &str) -> &'n [String] {
     groups.get(key).map_or(&[], Vec::as_slice)
 }
 
+/// The first page at or after a path. The `+` keeps an index that starts with `in_vault` out of it: each look-up would
+/// read and sort every page.
+const NEXT_PAGE: &str = "SELECT path FROM pages WHERE path >= ?1 AND +in_vault = 1 ORDER BY path LIMIT 1";
+
 /// The first folder of a path that the vault manages.
 fn folder<'p>(path: &'p str, layout: &Layout) -> Option<&'p str> {
     Some(layout.split(path)?.split_once('/')?.0)
@@ -240,6 +276,7 @@ impl<'s> Names<'s> {
             identified: Lookup::new(store, "SELECT 1 FROM identities WHERE path = ?1 AND status = 'valid'")?,
             loose: Loose::default(),
             listing: OnceCell::new(),
+            folders: OnceCell::new(),
             retired: OnceCell::new(),
         })
     }
@@ -324,19 +361,24 @@ impl<'s> Names<'s> {
         if self.loose.folders.contains(&wanted) {
             return Ok(true);
         }
-        let next = "SELECT path FROM pages WHERE path >= ?1 AND in_vault = 1 ORDER BY path LIMIT 1";
-        let mut next = self.store.prepare(next).map_err(unanswered)?;
+        if self.folders.get().is_none() {
+            let _ = self.folders.set(self.first_folders(layout).map_err(unanswered)?);
+        }
+        Ok(self.folders.get().is_some_and(|folders| folders.contains(&wanted)))
+    }
+
+    /// The first folders of the vault's pages, folded. It goes from folder to folder and does not read every page.
+    fn first_folders(&self, layout: &Layout) -> rusqlite::Result<HashSet<String>> {
+        let mut next = self.store.prepare(NEXT_PAGE)?;
         let prefix = layout.join("");
-        let mut from = prefix.clone();
-        while let Some(path) = next.query_row([&from], |row| row.get::<_, String>(0)).optional().map_err(unanswered)? {
+        let (mut from, mut found) = (prefix.clone(), HashSet::new());
+        while let Some(path) = next.query_row([&from], |row| row.get::<_, String>(0)).optional()? {
             let Some(rest) = path.strip_prefix(&prefix) else { break };
-            if folder(&path, layout).is_some_and(|folder| casefold(&nfkc(folder)) == wanted) {
-                return Ok(true);
-            }
+            found.extend(folder(&path, layout).map(|folder| casefold(&nfkc(folder))));
             // `0` follows `/`, so this is past all that the folder holds.
             from = rest.split_once('/').map_or_else(|| format!("{path}\u{1}"), |(name, _)| format!("{prefix}{name}0"));
         }
-        Ok(false)
+        Ok(found)
     }
 
     /// `normalize_wikilink(target, strict=False)` of a target without a fragment. The key is empty for a target that
@@ -472,21 +514,9 @@ impl<'s> Names<'s> {
     /// `WikilinkResolver.short_link`: the shortest end of the path that names only the page at `path` among the pages
     /// and `others`, the files that an editor lists besides them. None for a page that the editor does not list.
     pub fn short(&self, path: &str, others: &[String]) -> Derived<Option<String>> {
-        let folded = |path: &str| format!("/{}", name_key(without_suffix(path)));
-        let (own, key) = (folded(path), basename(path));
-        let pages: Vec<&String> = self.based(&key)?.collect();
-        if !pages.iter().any(|page| *page == path) {
-            return Ok(None);
-        }
-        let is_rival = |other: &&String| *other != path && folded(other).ends_with(&format!("/{key}"));
-        let rivals: Vec<String> = pages.into_iter().chain(others).filter(is_rival).map(|other| folded(other)).collect();
-        // Without its last `.md`, a name that still ends so would name another file.
-        let stem = without_suffix(path);
-        let text = format!("/{}", if is_markdown(stem) { path } else { stem });
-        let ends = |text: &str| text.rmatch_indices('/').map(|(at, _)| at).collect::<Vec<_>>();
-        let mut tails = ends(&text).into_iter().zip(ends(&own));
-        let unique = tails.find(|&(_, at)| !rivals.iter().any(|rival| rival.ends_with(&own[at..])));
-        Ok(Some(text[unique.map_or(0, |(at, _)| at) + 1..].to_owned()))
+        let pages: Vec<&String> = self.based(&basename(path))?.collect();
+        let is_held = pages.iter().any(|page| *page == path);
+        Ok(is_held.then(|| shortest(path, pages.into_iter().chain(others))))
     }
 
     /// `_link_candidates`: whether any page answers to the target by path, file name, title or the end of its path.
@@ -566,5 +596,64 @@ mod tests {
         // One page has the name as its title, and another as its file name.
         assert_eq!(leads(&[(rasp, "File"), (file, "Rasps")], "File"), None);
         assert_eq!(leads(&[], "Rasps").as_deref(), Some(file));
+    }
+
+    /// Catches a first folder that the walk from folder to folder skips, so that a link into it leads elsewhere than
+    /// Python's: some characters of a name sort before the slash that ends another one.
+    #[test]
+    fn a_folder_that_holds_a_page_is_found_whatever_sorts_beside_it() {
+        let ends = ["", " ", "!", "-", ".", "0", "1", "a", "A", "\u{e9}", "e\u{301}", "\u{1}", "\u{1f6a2}", ".md"];
+        let mut seed = 7_u64;
+        let mut drawn = |most: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % most
+        };
+        let mut found = [0, 0];
+        for prefix in ["Knowledge Base/", ""] {
+            let layout = format!(r#"{{"prefix": "{prefix}", "outside": [], "curated": []}}"#);
+            let layout: Layout = serde_json::from_str(&layout).expect("a layout");
+            for _ in 0..200 {
+                let store = Connection::open_in_memory().expect("a store");
+                store.execute_batch(PAGES).expect("the tables");
+                let mut paths = Vec::new();
+                for _ in 0..drawn(9) {
+                    let name = format!("{}{}", ["Pier", "pier", "Quay"][drawn(3)], ends[drawn(ends.len())]);
+                    let managed = ["", prefix][drawn(2)];
+                    let path = format!("{managed}{name}{}", ["/Oar.md", "/Deep/Oar.md", ".md"][drawn(3)]);
+                    let in_vault = drawn(4) > 0;
+                    let page = "INSERT OR IGNORE INTO pages(path, in_vault) VALUES (?1, ?2)";
+                    if store.execute(page, params![path, in_vault]).expect("a page") > 0 && in_vault {
+                        paths.push(path);
+                    }
+                }
+                let names = Names::over(&store).expect("the names");
+                for end in ends {
+                    let wanted = casefold(&nfkc(&format!("PIER{end}")));
+                    let mut held = paths.iter().filter_map(|path| folder(path, &layout));
+                    let is_there = held.any(|name| casefold(&nfkc(name)) == wanted);
+                    found[usize::from(is_there)] += 1;
+                    let said = names.has_folder(&format!("PIER{end}"), &layout).expect("an answer");
+                    assert_eq!(said, is_there, "{end:?} in {paths:?}");
+                }
+            }
+        }
+        assert!(found[0] > 100 && found[1] > 100, "{found:?}");
+    }
+
+    /// The tables and the indexes that the store has beside a page's path.
+    const PAGES: &str = "CREATE TABLE pages(path TEXT PRIMARY KEY, updated TEXT, in_vault INTEGER, mtime_ns INTEGER);
+         CREATE INDEX pages_vault ON pages(in_vault, mtime_ns);
+         CREATE INDEX pages_browse ON pages(in_vault, updated, path);
+         CREATE TABLE identities(path, status); CREATE TABLE wikilink_keys(path, path_key, stem_key, title_key);
+         CREATE TABLE prior_paths(path, prior_path, prior_stem);";
+
+    /// Catches a look-up that reads or sorts every page of the vault, which each save would do for each folder.
+    #[test]
+    fn the_next_page_is_found_by_its_path() {
+        let store = Connection::open_in_memory().expect("a store");
+        store.execute_batch(PAGES).expect("the tables");
+        let mut plan = store.prepare(&format!("EXPLAIN QUERY PLAN {NEXT_PAGE}")).expect("a plan");
+        let plan = plan.query_map([""], |row| row.get(3)).expect("a plan").collect::<Result<Vec<String>, _>>();
+        assert_eq!(plan.expect("a plan"), ["SEARCH pages USING INDEX sqlite_autoindex_pages_1 (path>?)"]);
     }
 }

@@ -287,7 +287,9 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     // An edit that changes nothing has no entry in the history.
     let has_new_tags = new.text.fields.get("tags") != held.text.fields.get("tags");
     require(new.text.body != held.text.body || has_new_tags, PageUnported)?;
-    retires(call.retired.as_deref(), &new.text.body)?;
+    if retires(call.retired.as_deref(), &new.text.body)? {
+        require(!links::may_name_a_unit(store, &inputs.layout, rules, &held.path)?, PageUnported)?;
+    }
 
     let (before, after) = (held.page(store, &vault, &held.text)?, held.page(store, &vault, &new.text)?);
     let (note, units) = (Side::of(&after, rules)?, units(&after)?);

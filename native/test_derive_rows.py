@@ -60,6 +60,10 @@ FIELDS = (
     "sources: ['[[Knowledge Base/Notes/Harbor/Pier-nine]]', '[[Notes/Harbor/Far-shoal.md.md]]', '[[knowledge base/sources/far-shoal.MD#North]]']",
     "sources: ['[[/Harbor/Pier-nine/]]', '[[Knowledge Base/]]', '[[Knowledge Base/.md]]', '[[Harbor / Tide-chart.md]]', Knowledge Base/Notes/Walk/Cafe\u0301-corner]",
     "sources: ['[[Knowledge Base.old/Notes/Harbor/Pier-nine]]', '[[Knowledge Base]]', '[[Quay.md/Mooring-list.MD|moorings]]', ' Quay/Mooring-list', exomem://memory/{id}#north]",
+    # A label that ends with a bar, a link to nothing, and one page named twice.
+    "sources: ['[[Pier-nine|nine|]]', '[[Tide-chart||]]', '[[Log-sheet|]]']", "related: '[[Harbor/Tide-chart|a|b|]] and [[ ]]'",
+    "supersedes: ['[[ ]]', '[[ |x]]', '[[Pier-nine]] [[ ]]', '[[\u3000|]]']", "related: ['[[Pier-nine]]', Knowledge Base/Notes/Harbor/Pier-nine]",
+    "transcripts: ['[[Tide-chart]]', Notes/Harbor/Tide-chart, '[[Tide-chart|again]]']",
     "title: Harbor/Pier-nine", "sensitivity: [health]", "sensitivity:\n  2026-03-01: health",
     "emoji: 🌊 tide", "nested: {a: {b: {c: [1, {d: e}]}}}", "text: 'multi\n\n  line'", "text: \"a\\\n  b\"",
 )
@@ -102,12 +106,17 @@ BLOCKS = (
 
 #: The pages that short links name, some of them by a page of the same name too, and some later or no longer.
 ADA = "---\ntype: entity\nentity_type: person\n---\n# Ada Lovelace\n"
+#: An Entity whose name the prose of other pages holds: it stands in the folder of its type, and is active.
+MASTER = "---\ntype: entity\nentity_type: person\nstatus: active\naliases: [Berth Keeper]\n---\n# Harbor Master\n"
 MET = "# Quay meeting\n\nAda Lovelace met the Harbor Master.\n\n- [finding] The quay stays open\n"
 NAMED = {
     "Notes/Harbor/Pier-nine.md": None, "Notes/Harbor/Tide-chart.md": None, "Sources/Log-sheet.md": None, "Entities/Log-sheet.md": None,
     "Notes/ Quay/Mooring-list.md": None, "Notes/Quay.md/Mooring-list.md.md": None, "Notes/Quay/Deep/\u1e9eTRA\u1e9eE \u0130.MD": None,
     "Notes/Walk/Cafe\u0301-corner.md": None, "Entities/Walk/Ada Lovelace.md": ADA,
+    "Entities/People/Harbor Master.md": MASTER,
     "Notes/quay-meeting.md": MET, "Notes/quay-meeting-linked.md": f"---\nrelated: '[[Walk/Ada Lovelace]]'\n---\n{MET}",
+    "Notes/quay-meeting-named.md": f"---\nrelated: '[[People/Harbor Master]]'\n---\n{MET}",
+    "Notes/quay-meeting-twice.md": f"---\nrelated: ['[[quay-meeting]]', Knowledge Base/Notes/quay-meeting]\n---\n{MET}",
 }
 MOVED = {
     **{path: text for path, text in NAMED.items() if path not in {"Notes/Harbor/Pier-nine.md", "Entities/Log-sheet.md"}},
@@ -227,6 +236,10 @@ def engine(tmp_path_factory) -> Path:
     return target / "debug" / "evermatter-read"
 
 
+#: How many pages the engine may leave to Python, in the large generated vault and in the smaller ones.
+REFUSED, REFUSED_OF_FEW = 75, 25
+
+
 @pytest.fixture(scope="module")
 def derived(tmp_path_factory) -> tuple[Path, Path]:
     """A generated vault's rows as Python derives them, and the inputs that the engine takes."""
@@ -244,28 +257,71 @@ def pythons_rows(work: Path, pages: int, seed: int, named: dict[str, str | None]
     return store, inputs
 
 
-def compared(engine: Path, store: Path, inputs: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([engine, "derive", "--store", store, "--inputs", inputs], capture_output=True, text=True)
+def compared(engine: Path, store: Path, inputs: Path, refused: int = 0) -> subprocess.CompletedProcess[str]:
+    asked = [engine, "derive", "--store", store, "--inputs", inputs, "--refused-at-most", str(refused)]
+    return subprocess.run(asked, capture_output=True, text=True)
 
 
 def test_every_row_equals_pythons(engine, derived):
     """A page that Rust reads differently would change search, units and links once Rust writes them."""
-    result = compared(engine, *derived)
+    result = compared(engine, *derived, REFUSED)
+    print(result.stdout)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert "\npage rows with another time than the stored page 0\n" in result.stdout
+
+
+def test_a_run_that_leaves_more_pages_out_than_stated_is_no_proof(engine, tmp_path):
+    """Catches a comparison that ends well because the engine refused the pages, and so compared nothing."""
+    named = {f"_Schema/Kept rules {number}.md": "# Kept rules\n\nSee [[Pier-nine]].\n" for number in range(3)}
+    made = pythons_rows(tmp_path, 0, 1, named)
+    said = {allowed: compared(engine, *made, allowed) for allowed in (3, 2, 0)}
+    assert {allowed: result.returncode for allowed, result in said.items()} == {3: 0, 2: 1, 0: 1}, said[3].stdout + said[3].stderr
+    assert "\nrefused 3, and at most 2 may be\n" in said[2].stdout
 
 
 def test_every_row_equals_pythons_after_the_linked_pages_moved(engine, tmp_path):
     """An edge that keeps the page a short link named before would show a note under a page that is gone, or not at all
     under the one that came. The engine also says whether the keys of a moved page find every link to it."""
-    result = compared(engine, *pythons_rows(tmp_path, 120, 1, MOVED))
+    result = compared(engine, *pythons_rows(tmp_path, 120, 1, MOVED), REFUSED_OF_FEW)
+    print(result.stdout)
     assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_every_row_equals_pythons_where_the_vaults_root_holds_the_pages(engine, tmp_path):
     """No text shows there that a path is a full one, so a claim that Rust cuts to the full path would leave a page open
     that cites a private one."""
-    result = compared(engine, *pythons_rows(tmp_path, 120, 1, managed=""))
+    result = compared(engine, *pythons_rows(tmp_path, 120, 1, managed=""), REFUSED_OF_FEW)
+    print(result.stdout)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(("page", "managed"), [
+    ("---\nrelated: '[[Tide chart|the chart|]]'\n---\n# Long walk\n", "Knowledge Base"),
+    ("---\ntype: source\nsources: ['[[Tide chart||]]', '[[Tide chart|]]']\n---\n# Long walk\n", "Knowledge Base"),
+    ("---\nrelated: '[[ ]]'\nsources: '[[ |x]]'\nsupersedes: '[[Tide chart]] [[ ]]'\ntranscripts: ['[[ ]]', '[[Tide chart]]']\n---\n# Long walk\n",
+     "Knowledge Base"),
+    ("---\nrelated: ['[[Tide chart]]', Knowledge Base/Notes/Tide chart]\n---\n# Long walk\n\nThe Harbor Master went along.\n", "Knowledge Base"),
+    ("---\nrelated: ['[[#Evening]]', '[[Tide chart]]']\nsupersedes: '[[#^one]] and [[ # ]]'\n---\n# Long walk\n\n"
+     "The Harbor Master went along.\n", "Knowledge Base"),
+    ("# Long walk\n\nSee [[Low water#^low]].\n", ""),
+], ids=["a label that ends with a bar", "two bars", "links to nothing", "one page twice", "links to its own lines",
+        "a folder named as a key"])
+def test_the_links_of_a_page_are_pythons(engine, tmp_path, page, managed):
+    """A header link that Rust misreads leaves the page that it names without a way back, and a wrong count lets a save
+    compute rows anew or keep old ones."""
+    named = {"Notes/Long walk.md": page, "Notes/Tide chart.md": "# Tide chart\n", "Entities/People/Harbor Master.md": MASTER}
+    if not managed:
+        named["file:walk/Low water.md"] = "# Low water\n\n- [finding] The water is low ^low\n"
+    result = compared(engine, *pythons_rows(tmp_path, 0, 1, named, managed))
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_name_in_prose_has_its_row(derived):
+    """Without an active Entity in the folder of its type no name is looked for, and the comparisons say nothing of it."""
+    with closing(sqlite3.connect(derived[0])) as conn:
+        found = {path for (path,) in conn.execute("SELECT source_path FROM graph_edges WHERE origin = 'name_mention'")}
+    pages = {f"Knowledge Base/Notes/quay-meeting{end}.md" for end in ("", "-linked", "-twice", "-named")}
+    assert found & pages == pages - {"Knowledge Base/Notes/quay-meeting-named.md"}
 
 
 def test_a_page_whose_names_python_reads_by_another_rule_is_refused_by_name(engine, tmp_path):
@@ -280,7 +336,7 @@ def test_a_page_whose_names_python_reads_by_another_rule_is_refused_by_name(engi
         "Notes/Plain page.md": ("---\ntype: insight\n---\n# Plain page\n\nIt has a collection_id and an exomem_view.\n", None),
     }
     store, inputs = pythons_rows(tmp_path, 0, 1, {path: text for path, (text, _) in named.items()})
-    asked = [engine, "derive", "--store", store, "--inputs", inputs, "--show"]
+    asked = [engine, "derive", "--store", store, "--inputs", inputs, "--refused-at-most", "4", "--show"]
     result = subprocess.run(asked, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     said = dict(re.findall(r"^refused .*?((?:_Schema|Notes)/.+?\.md): (.+)$", result.stdout, re.MULTILINE))
@@ -298,7 +354,7 @@ def test_a_store_whose_rows_follow_another_category_limit_is_pythons(engine, tmp
     store, inputs = pythons_rows(tmp_path, 1, seed=1)
     with closing(sqlite3.connect(store)) as conn, conn:
         conn.executemany("INSERT INTO store_meta(key, value) VALUES (?, ?)", marks.items())
-    result = compared(engine, store, inputs)
+    result = compared(engine, store, inputs, REFUSED_OF_FEW)
     assert result.returncode == (0 if is_derived else 2), result.stdout + result.stderr
     assert is_derived or "another limit on the categories" in result.stderr
 
@@ -313,7 +369,7 @@ def test_a_raised_limit_asks_for_the_mark_and_then_takes_the_longer_list(engine,
     assert compared(engine, store, inputs).returncode == 2, "the rows of this store are still those of the lower limit"
     with closing(sqlite3.connect(store)) as conn, conn:
         conn.execute("INSERT INTO store_meta(key, value) VALUES ('vault_store_category_limit', '32')")
-    result = compared(engine, store, inputs)
+    result = compared(engine, store, inputs, REFUSED_OF_FEW)
     assert result.returncode == 1, result.stdout + result.stderr
     units = next(line for line in result.stdout.splitlines() if line.startswith("semantic_units ")).split()
     counts = dict(zip(units[1::2], map(int, units[2::2]), strict=True))
@@ -336,5 +392,5 @@ def test_a_changed_row_is_found(engine, derived, tmp_path, change):
     copy.write_bytes(store.read_bytes())
     with closing(sqlite3.connect(copy)) as conn, conn:
         assert conn.execute(change).rowcount == 1
-    result = compared(engine, copy, inputs)
+    result = compared(engine, copy, inputs, REFUSED)
     assert result.returncode == 1, result.stdout + result.stderr

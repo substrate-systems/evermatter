@@ -10,12 +10,12 @@ use serde_json::Value;
 use super::args::{self, has_plain_lines, is_plain, Detail};
 use super::claim::{byte, Act, Asked, Claim};
 use super::existing::{Edit, Held, Sides};
-use super::names::{settled, waiting, Resolver};
+use super::names::{settled, Resolver};
 use super::page::Side;
 use super::relations::{known, Added as Change, Edge, Others, COMPACT};
 use super::rules::Rules;
 use super::terminal::{object, Note};
-use super::{back, clock, require, units, Namer, Vault, COMMAND, OPERATION};
+use super::{back, clock, links, require, units, Namer, Vault, COMMAND, OPERATION};
 use crate::derive::parse::Reading;
 use crate::derive::pyjson::dumps;
 use crate::derive::unicode::strip;
@@ -23,7 +23,7 @@ use crate::derive::units::{Form, Unit};
 use crate::edge::text::observation::{self, LEVEL};
 use crate::json::J;
 use crate::model::{RelationChange, RelationId, Retirement};
-use crate::protocol::Reason::{ArgsUnported, DerivationBehind, PageUnported};
+use crate::protocol::Reason::{ArgsUnported, PageUnported};
 use crate::save::plan::Plan;
 use crate::save::{Refusal, Request};
 use crate::sha256::hex_digest;
@@ -66,7 +66,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let names = Resolver::over(store, inputs, rules)?;
     let held = Held::load(store, inputs, names.page(&wire.note)?)?;
     require(wire.expected_revision.is_none_or(|revision| revision == held.base.revision), ArgsUnported)?;
-    require(!is_linked(store, &held.path, rules)?, PageUnported)?;
+    require(!links::may_name_a_unit(store, &inputs.layout, rules, &held.path)?, PageUnported)?;
     let before = held.page(store, &vault, &held.text)?;
     let side = Side::of(&before, rules)?;
     let all = units(&before)?;
@@ -137,13 +137,6 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
 /// Whether the call says why, in words that Python stores as they are.
 pub fn is_told(why: &str, rules: &Rules) -> bool {
     is_plain(why, rules) && has_plain_lines(why) && !strip(why).is_empty()
-}
-
-/// Whether a link may name a unit of the page (`unit_references.visible_referrers`).
-fn is_linked(store: &Connection, path: &str, rules: &Rules) -> Result<bool, Refusal> {
-    require(waiting(store, rules)?.is_empty(), DerivationBehind)?;
-    let link = "SELECT 1 FROM graph_unit_links WHERE fragment != '' AND ?1 IN (target_path, source_path)";
-    Ok(store.prepare(link)?.exists([path])?)
 }
 
 /// The relations of the note's unit with this name, and those of the rest of the note.

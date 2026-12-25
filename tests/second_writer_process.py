@@ -266,6 +266,7 @@ class Core:
 
     def save(self, workdir: Path, *request: Any) -> Any:
         """Ask a new core for one save. What it says before it stops for `go`, or the code it died with."""
+        self.vault = workdir / "vault"
         self.child = subprocess.Popen(
             [sys.executable, __file__, "core", str(workdir)], text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         return self.tell(request)
@@ -276,7 +277,18 @@ class Core:
             self.child.stdin.write(json.dumps(line) + "\n")
             self.child.stdin.flush()
         said = self.child.stdout.readline()
-        return json.loads(said) if said else {"died": self.child.wait()}
+        if not said:
+            return {"died": self.child.wait()}
+        answered = json.loads(said)
+        if isinstance(answered, dict) and answered.get("op") == "confirm":
+            return self.tell(self.placed(answered))
+        return answered
+
+    def placed(self, question: dict[str, Any]) -> dict[str, Any]:
+        """The service's own answer to the core that asks for the names of its files."""
+        from evermatter import save_place, save_protocol
+
+        return save_protocol._confirmed(question, lambda _token: None, partial(save_place.place, self.vault, []))
 
 
 def register_core(vault: Path, core: Core) -> None:

@@ -20,6 +20,8 @@ from .cases import (
     _create,
     _edit,
     _line,
+    _observe,
+    _page,
     _read,
     _reply,
     _unit,
@@ -69,6 +71,34 @@ def _retire(note: str, line: int, text: str) -> Step:
                  retire_units=lambda replies: [_unit(line, 2)(replies), "*"])
 
 
+#: The headers and the prose of pages that link to two lines of a page `{0}`, each in a way that leaves no row of the graph.
+_LINKING = {
+    "Oar rack": ('related: ["[[{0}#planks]]", "[[{0}#^tar]]"]\n', "It hangs high."),
+    "Sail rack": ('sources: ["[[{0}#planks|the planks]]", "[[{0}#tar]]"]\n', "It hangs high."),
+    "Mast rack": ('summary: "About [[{0}#planks]] and [[{0}#tar]]"\n', "It hangs high."),
+    "Rope rack": ("", "In code: `[[{0}#planks]]` and `[[{0}#^tar]]`."),
+    "Keel rack": ("", "With a second mark: [[{0}##planks]] and [[{0}##^tar]]."),
+}
+
+
+def _linked_lines() -> tuple[Step, ...]:
+    """Two lines of a page leave it, one replaced and one removed, while another page names them; then a line that the page
+    itself names. Python makes the page after the ones of another writer, which the index pages do not count yet."""
+    racks = tuple(_create(rack, f"The {rack.lower()} is full.\n\n## Observations\n{_LINES}") for rack in _LINKING)
+    linking = [_page(f"{rack} log", 0x2A0 + at, front=front.format(rack), text=text.format(rack))
+               for at, (rack, (front, text)) in enumerate(_LINKING.items())]
+    own = _page("Boom rack", 0x2AF, text=f"Its own words name [[##planks]].\n\n{_LINES}")
+    left = [step for rack in _LINKING for step in (
+        _read(rack, "units"),
+        _edit(rack, "replace_text", old_text=_LINES.splitlines()[1], new_text="- [finding] The tar is gone #slipway",
+              retire_units=lambda replies: [_saying("schützt das Holz")(replies)]),
+        _read(rack, "units"), _remove(rack, "Two planks"), _read(rack),
+    )]
+    return (*racks, _observe(_ROSTER, "The racks were counted", meanwhile=(*linking, own)),
+            _create("Rack filler page", "It stands by the racks.\n\n## Observations\n- [finding] It is new #slipway"),
+            *left, _read("Boom rack", "units"), _remove("Boom rack", "Two planks"), _read("Boom rack"))
+
+
 CASES: Sequence[Case] = (
     Case("edit_note/link_line", (  # twice in a row, and the second line is not ASCII
         _with_lines(_ROSTER), _link(_ROSTER, _TIDE, unit="planks"),
@@ -109,6 +139,7 @@ CASES: Sequence[Case] = (
         _read("Boom slip", "units"), _retire("Boom slip", 1, "The tar is gone"), _retire("Boom slip", 0, "The planks are gone"),
         _read("Boom slip"), _read("Boom slip", "history"), _read("Boom yard"),
     )),
+    Case("edit_note/linked_lines", _linked_lines()),  # Python names the pages whose links then lead nowhere
     Case("edit_note/small_edits_back", (  # Python words each refusal
         _with_lines(_UNICODE), _with_rows(_UNICODE, "- Hand pump [take: ]\n- Hand saw [take: ]"), _read(_UNICODE),
         _fill(_UNICODE, "hand", "fine", "AMBIGUOUS_ROW"), _fill(_UNICODE, "foot pump", "fine", "ROW_NOT_FOUND"),

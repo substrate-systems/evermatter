@@ -285,14 +285,15 @@ pub fn reason(written: Option<String>) -> Result<Option<String>, Refusal> {
     Ok(reason)
 }
 
-/// The units that an edit may drop (`retire_units`), and the text that it leaves. `Sides::keeps_names` gives back an
-/// edit that drops a unit which a relation or a stored link names, so Python has no broken link to report, except one
-/// that the new text itself holds (`unit_references.retired_links_report`).
-pub fn retires(units: Option<&[String]>, text: &str) -> Result<(), Refusal> {
-    let Some(units) = units.filter(|units| !units.is_empty()) else { return Ok(()) };
+/// Whether an edit may drop units (`retire_units`). Python then says which links lead nowhere
+/// (`unit_references.retired_links_report`): the ones of the `text` that the edit leaves are looked for here, and the
+/// caller asks `links::may_name_a_unit` for the stored ones.
+pub fn retires(units: Option<&[String]>, text: &str) -> Result<bool, Refusal> {
+    let Some(units) = units.filter(|units| !units.is_empty()) else { return Ok(false) };
     require(units.iter().all(|unit| !unit.is_empty()), ArgsUnported)?;
     let has_part = |link: &str| link.split("]]").next().is_some_and(|target| target.contains('#'));
-    require(!text.split("[[").skip(1).any(has_part), PageUnported)
+    require(!text.split("[[").skip(1).any(has_part), PageUnported)?;
+    Ok(true)
 }
 
 /// Whether Python stores the text as it is: it takes a secret out, reads an origin comment as attribution, and refuses a
@@ -394,9 +395,9 @@ mod tests {
         let units = ["*".to_owned()];
         for text in ["See [[#^one]].", "See [[Tide log#one|it]].", "[[Tide log]] and [[Tide log#^one"] {
             assert!(retires(Some(&units), text).is_err(), "{text}");
-            assert!(retires(None, text).is_ok() && retires(Some(&[]), text).is_ok(), "{text}");
+            assert!(matches!([retires(None, text), retires(Some(&[]), text)], [Ok(false), Ok(false)]), "{text}");
         }
-        assert!(retires(Some(&units), "See [[Tide log]] #harbor").is_ok());
+        assert!(matches!(retires(Some(&units), "See [[Tide log]] #harbor"), Ok(true)));
         assert!(retires(Some(&[String::new()]), "No link").is_err());
     }
 }

@@ -1,16 +1,23 @@
-//! What a save of a source stores and answers, as one plan. Now the recap of a conversation (`episode_memory`).
+//! What a save of a source stores and answers, as one plan: the recap of a conversation (`episode_memory`), and a text
+//! that is kept as a file of its own (`evidence`).
 //!
 //! Python's own save is the reference. The first recap of an episode is a new page. A later one rewrites that page, and
 //! a history entry of the same commit keeps the old text. Whatever Python refuses, repeats or does another way goes
 //! back to it before anything is written.
 
+mod evidence;
+mod evidence_filed;
+mod evidence_page;
+mod filed;
 mod listing;
+mod original;
 pub(crate) mod recap;
 mod rules;
 mod slug;
 
 pub use self::listing::Census;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rusqlite::Connection;
@@ -19,8 +26,9 @@ use self::recap::Recap;
 use self::rules::Rules;
 use crate::derive::carriers;
 use crate::derive::inputs::Inputs;
-use crate::derive::page::{identity, stem, MEMORY};
+use crate::derive::page::{identity, MEMORY};
 use crate::derive::parse;
+use crate::derive::resolve::landing;
 use crate::derive::temporal::DateTime;
 use crate::derive::unicode::casefold;
 use crate::derive::value::V;
@@ -51,8 +59,16 @@ const CAPTURES: &str = "## Recent captures";
 const ACTIVITY: &str = "## Recent activity";
 const SOURCES: &str = "Sources";
 
+pub fn save_source(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
+    Ok(Decision::Commit(Box::new(original::plan(request, store)?)))
+}
+
 pub fn save_episode(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
     Ok(Decision::Commit(Box::new(episode(request, store)?)))
+}
+
+pub fn save_evidence(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
+    Ok(Decision::Commit(Box::new(evidence::evidence(request, store)?)))
 }
 
 pub fn episode(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
@@ -327,8 +343,12 @@ fn activity(
     is_new: bool,
 ) -> Result<Vec<Write>, Refusal> {
     let (kind, page) = (&rules.kind, path.strip_suffix(".md").unwrap_or(path));
-    let link = if inputs.layout.is_root() { stem(path) } else { inputs.layout.linked(path, rules.is_inside) };
-    let [line, asked] = [link, page].map(|link| format!("- {day} — [[{link}]]"));
+    let link = if inputs.layout.is_root() {
+        landing(store, path, &rules.others)?.ok_or_else(|| back(DerivationBehind))?
+    } else {
+        inputs.layout.linked(path, rules.is_inside).to_owned()
+    };
+    let [line, asked] = [link.as_str(), page].map(|link| format!("- {day} — [[{link}]]"));
     let mut sources = vec![SharedEdit::Capture { section: CAPTURES.to_owned(), line, asked }];
     let page = inputs.layout.relative(page);
     let line = format!("- {day} — `{page}` (source, {kind}, mobile capture via evermatter) — \"{title}\"");
@@ -339,14 +359,9 @@ fn activity(
         let index = stored(store, &rules.index)?.ok_or_else(|| back(VaultLayout))?;
         require(rules.listed.stands(store, &index.text)?, DerivationBehind)?;
     }
-    let text = |name| rules.folder_texts.get(name).unwrap_or(&rules.other_text);
-    // Python writes the links of the page anew.
-    require(!counts.keys().any(|name| name.contains("[[") || text(name).contains("[[")), PageUnported)?;
-    let rows = counts.iter().map(|(name, pages)| format!("- {name} — {} ({pages})", text(name))).collect();
-    sources.insert(0, SharedEdit::Folders { section: FOLDERS.to_owned(), rows });
-    let parts: Vec<String> = counts.iter().map(|(name, pages)| format!("{}: {pages}", name.to_lowercase())).collect();
-    let value = format!("{} ({})", counts.values().sum::<u64>(), parts.join(", "));
-    top.push(SharedEdit::Counted { row: SOURCES.to_owned(), value });
+    let (folders, counted) = listed(rules, &counts)?;
+    sources.insert(0, folders);
+    top.push(counted);
     let log = SharedEdit::Log {
         heading: format!("## [{second}] add | {page}"),
         text: format!("Mobile capture via evermatter. source_type={kind}. \"{title}\"."),
@@ -360,6 +375,18 @@ fn activity(
             Ok(Write::Shared { page: named_page(page)?, edits })
         })
         .collect()
+}
+
+/// The rows of the sources' own index, and the row of the vault's index that sums them up.
+fn listed(rules: &Rules, counts: &BTreeMap<String, u64>) -> Result<(SharedEdit, SharedEdit), Refusal> {
+    let text = |name| rules.folder_texts.get(name).unwrap_or(&rules.other_text);
+    // Python writes the links of the page anew.
+    require(!counts.keys().any(|name| name.contains("[[") || text(name).contains("[[")), PageUnported)?;
+    let rows = counts.iter().map(|(name, pages)| format!("- {name} — {} ({pages})", text(name))).collect();
+    let parts: Vec<String> = counts.iter().map(|(name, pages)| format!("{}: {pages}", name.to_lowercase())).collect();
+    let value = format!("{} ({})", counts.values().sum::<u64>(), parts.join(", "));
+    let folders = SharedEdit::Folders { section: FOLDERS.to_owned(), rows };
+    Ok((folders, SharedEdit::Counted { row: SOURCES.to_owned(), value }))
 }
 
 /// Refuses a shared page with a link that Python, which writes each link of the page anew, would make shorter. Where

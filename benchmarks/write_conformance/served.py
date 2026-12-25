@@ -51,6 +51,8 @@ _BUDGET_MS = 60_000
 #: The engine takes back a save that held the store too long or waited too long for it, as a busy machine makes it do. The
 #: comparison is about what the engine writes, so it asks for that save this often before the save is Python's.
 _ASKS, _BUSY = 20, {"deadline", "boundary_busy"}
+#: The same, after the files of the save got their names. These go before the save is asked for again.
+_LATE = "files_unsettled"
 #: Ids that Python draws for the call and for its advice, and not for the save itself.
 _OUTSIDE = ("command_surface.", "write_advice.")
 #: Where the draws of another writer and of no save start.
@@ -287,7 +289,7 @@ class Served(Python):
             save_state_rows,
             semantic_contract,
         )
-        from evermatter.collection_store import connection
+        from evermatter.collection_store import connection, preview
 
         connection.wal_reset_fixed = lambda *_version: True  # as `planned.frame` says of it
         core, vault, stated_now, asks = self.core, self.vault, stated, count()
@@ -334,14 +336,16 @@ class Served(Python):
 
         def asking(command: str, *arguments: Any, **options: Any) -> Any:
             again = partial(ask, command, *arguments, **options)
-            for _ in range(_ASKS):
+            for left in reversed(range(_ASKS)):
                 reply = core.between(again, another()) if self._edits else again()
-                if reply.reason not in _BUSY:
+                if reply.reason == _LATE and left:
+                    save_settle._take_back(vault, preview.bound_writer(vault).connection, options["token"], [])
+                elif reply.reason not in _BUSY:
                     break
             if reply.status == save_protocol.SAVED:
                 self.timings.append(reply.timings)
                 self._derives = any(said.get("wrote") for said in reply.intents)
-            elif reply.status != save_protocol.REFUSED:
+            elif reply.status != save_protocol.REFUSED and reply.reason != _LATE:
                 raise RuntimeError(f"the engine left {command} {reply.status}: {reply.reason}")
             return reply
 
@@ -360,6 +364,7 @@ class Served(Python):
             return serving(token)
 
         core.client.save, save_protocol.Given.here = asking, replayed
+        save_settle._journal = lambda _root, token: core.private / "journal" / f"{token}.jsonl"
         save_settle.serving = handed_back
         # Neither twin keeps the pages in memory (`environment.isolate`), and Python's saves read them for their advice.
         save_door._corpus_at_hand = semantic_contract.build_corpus_context

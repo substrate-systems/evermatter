@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 from conftest import initialize_vault_state_offline
 
-from evermatter import commands
+from evermatter import commands, request_budget
 from evermatter import media_processing as media_processing_module
 
 
@@ -1082,8 +1082,9 @@ def test_preserve_artifacts_keeps_append_only_collision_as_one_failed_outcome(
     assert result["files"][0]["code"] == "ARTIFACT_EXISTS"
 
 
+@pytest.mark.parametrize("fault", [RuntimeError, request_budget.ReadBudgetExhausted])
 def test_preserve_artifacts_marks_commit_before_media_reconciliation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, fault: type[BaseException],
 ) -> None:
     from evermatter import client_artifacts, media_processing
 
@@ -1117,7 +1118,7 @@ def test_preserve_artifacts_marks_commit_before_media_reconciliation(
 
     def reconcile_media(*_args, **_kwargs) -> None:
         events.append("reconcile")
-        raise RuntimeError("worker unavailable")
+        raise fault("worker unavailable")
 
     monkeypatch.setattr(media_processing, "classify_media", lambda _path: "image")
     monkeypatch.setattr(media_processing, "reconcile_media", reconcile_media)

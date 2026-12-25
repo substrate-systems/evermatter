@@ -20,14 +20,16 @@ from . import (
     homes,
     indexes,
     memory_refs,
+    obsidian_links,
     recap_folder,
     save_state_classes,
+    save_state_notes,
     sensitivity_classes,
     source_taxonomy,
     vocabulary_authority,
 )
 from .governance import scrubber
-from .kbdir import managed_join
+from .kbdir import Layout, bound, managed_join
 from .vault import (
     VAULT_SCAN_SKIP_DIR_PREFIXES,
     is_scan_skipped_runtime_name,
@@ -109,6 +111,15 @@ def listed(vault_root: Path, _store: sqlite3.Connection) -> dict[str, Any]:
     writes, new = indexes.compute_subindex_writes(vault_root, top_index_text=text, include_sources_index=False)
     is_same = new is not None and indexes._rewrite_sources_count(new, counts={}) == text
     return {**found, "is_in_step": is_same and not writes}
+
+
+def others(vault_root: Path, store: sqlite3.Connection) -> list[str]:
+    """The files besides the pages with rows that share their names with a new page, where a link is the shortest text that
+    names it (`WikilinkResolver.short_link`): those that a writer's link may name, and those that only an editor lists."""
+    if bound().layout is not Layout.ROOT:
+        return []
+    found = {*save_state_notes.loose(vault_root, store), *save_state_notes.editor(vault_root)["others"]}
+    return sorted(filter(obsidian_links.visible, found))
 
 
 def state(vault_root: Path) -> dict[str, object]:

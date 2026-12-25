@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import pickle
+import random
 import sqlite3
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
@@ -16,7 +17,7 @@ from typing import Any
 
 import pytest
 from read_conformance.fixtures import LAYOUTS, NESTED, ROOT
-from write_conformance import between, cli, compare, report
+from write_conformance import between, cli, compare, drawn, report
 from write_conformance import score as scoring
 from write_conformance.cases import CASES, SAVED, Case, CaseError, Edit, saves
 from write_conformance.change_capture import (
@@ -748,3 +749,16 @@ def test_another_writers_commit_waits_for_background_work(monkeypatch: pytest.Mo
     else:
         commit()
         assert (len(asked), made) == (held + 1, [("writer", edits)])
+
+
+def test_the_draws_fill_the_rows_of_a_child_table() -> None:
+    """Catches draws that leave each such row empty, as the schema alone does, which has none of the table's columns."""
+    schema = {"fields": {"boat": {"type": "string"}, "soundings": {"type": "array", "items": {"type": "object"}}}}
+    manifest = ("---\nrecord_presentation:\n  tables:\n    - field: soundings\n      columns:\n        - {field: name, type: string}\n"
+                "        - {field: depth, type: number}\n---\n")
+    draw = object.__new__(drawn._Draw)  # noqa: SLF001
+    draw._chance = random.Random(1)  # noqa: SLF001
+    field = drawn._with_tables(schema, manifest)["fields"]["soundings"]  # noqa: SLF001
+    rows = [draw._value(field, number)[0] for number in range(40)]  # noqa: SLF001
+    assert {tuple(row) for row in rows} >= {("name", "depth"), ("depth", "name"), ("name",), ("depth",)}
+    assert all(row.get("depth", number + 0.5) == number + 0.5 for number, row in enumerate(rows))

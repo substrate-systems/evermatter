@@ -174,6 +174,8 @@ _NARROW_BOUNDARY_COMMANDS = frozenset(
         "record_memory",
         "plan_memory",
         "preserve_artifacts",
+        # Its leaf holds the boundary around the duplicate lookup and the write (`commands.op_preserve`).
+        "preserve_evidence",
         # The HTTP upload doors' commits (`server_transfer._commit_on_writer`): each leaf takes the
         # absorbing guard itself, so only its acquire waits and the commit body runs once.
         UPLOAD_PRESERVE,
@@ -9368,13 +9370,14 @@ class LeaseManager:
         # stages client handles first -- up to eight network fetches against a
         # batch deadline -- and its leaf takes the mutation boundary itself,
         # once per committed artifact (`client_artifacts.capture_source_artifacts`),
-        # exactly as `preserve_artifacts` does. Its text lane routes to `add`,
-        # which guards nothing and depends on this outer boundary. So the name
-        # cannot join `_NARROW_BOUNDARY_COMMANDS`: narrowing it wholesale would
-        # leave a text capture unguarded, and leaving it out holds the vault
-        # lock across every fetch and blocks all other writers for the
-        # duration. The boundary follows the invocation, not the command.
+        # exactly as `preserve_artifacts` does. Its text lane takes it around
+        # the duplicate lookup and the commit (`commands._add_source`). Its
+        # other lanes, an adoption, a reserved capture and a correction of the
+        # metadata alone, still depend on this outer boundary, so the name cannot join
+        # `_NARROW_BOUNDARY_COMMANDS`. The boundary follows the invocation, not
+        # the command.
         narrow_source_artifact_commit = _narrow_source_artifact_commit(command, kwargs)
+        narrow_source_text_commit = _narrow_source_text_commit(command, kwargs)
         narrow_relation_registry_commit = (
             command.name == "schema_memory"
             and kwargs.get("subject", "contract") == "relations"
@@ -9432,6 +9435,7 @@ class LeaseManager:
             narrow_media_commit
             or narrow_tier2_file_commit
             or narrow_source_artifact_commit
+            or narrow_source_text_commit
             or narrow_relation_registry_commit
             or narrow_tag_variant_commit
             or narrow_maintenance_job_cancel
@@ -13294,6 +13298,20 @@ def _narrow_source_artifact_commit(command: Any, kwargs: Mapping[str, Any]) -> b
     return (
         command.name == "capture_source"
         and bool(kwargs.get("files"))
+        and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
+    )
+
+
+def _narrow_source_text_commit(command: Any, kwargs: Mapping[str, Any]) -> bool:
+    """A source capture of a text: its leaf takes the guard around the duplicate lookup and the commit.
+
+    It fetches nothing before that, so unlike a capture of files it may run again after a busy refusal (`rerun_safe`).
+    """
+    return (
+        command.name == "capture_source"
+        and bool(kwargs.get("content"))
+        # A reservation is judged with the vault held, before any of its text is.
+        and not any(kwargs.get(other) for other in ("files", "adoption", "upload", "capture_reservation"))
         and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
     )
 

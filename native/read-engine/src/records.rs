@@ -185,7 +185,7 @@ impl State {
         let today = calendar::iso_date(&self.day.today).ok_or(Reason::BadFrame)?;
         let query = Query { conn, control, memo: Memo::default(), links: Links::default(), state: self, today, type_name };
         let name = name(raw, &self.ref_prefix)?;
-        let found = query.collection(&name)?;
+        let (found, _) = query.stored(&name)?;
         let selector = if matches!(name, Name::Title(_)) { found.path.clone() } else { raw.to_owned() };
         Ok((found, selector))
     }
@@ -701,8 +701,19 @@ impl Query<'_> {
             .ok_or(Reason::NameUnresolved)
     }
 
-    /// The collection that the caller names (`writer._collection`).
+    /// The collection that a query names. A child table declares the links of its rows and more columns that a query may
+    /// name, so a collection that has one goes back. A save stores the rows inside a field as the value that they are.
     fn collection(&self, name: &Name) -> Result<Collection, Reason> {
+        let (found, manifest) = self.stored(name)?;
+        match child_tables(&manifest, self.control) {
+            Some(false) => Ok(found),
+            Some(true) => Err(Reason::CollectionShape),
+            None => Err(self.control.refusal(Reason::CollectionShape)),
+        }
+    }
+
+    /// The collection that the caller names, and its manifest (`writer._collection`).
+    fn stored(&self, name: &Name) -> Result<(Collection, String), Reason> {
         if self.exists(PENDING_CREATE, [])? {
             return Err(Reason::StoreClosed);
         }
@@ -751,10 +762,6 @@ impl Query<'_> {
         }
         let Schema { fields: mut specs, natural_key } =
             serde_json::from_str(&schema).map_err(|_| Reason::CollectionShape)?;
-        // A child table declares the links of its rows and more columns that a query may name.
-        if child_tables(&manifest, self.control).ok_or_else(|| self.control.refusal(Reason::CollectionShape))? {
-            return Err(Reason::CollectionShape);
-        }
         let order = field_order(&manifest).ok_or(Reason::CollectionShape)?;
         let fields = order
             .into_iter()
@@ -786,7 +793,7 @@ impl Query<'_> {
         } else {
             self.visible_snapshot(&id)?
         };
-        Ok(Collection {
+        let found = Collection {
             id,
             path,
             source,
@@ -798,7 +805,8 @@ impl Query<'_> {
             fields,
             long_text,
             stored,
-        })
+        };
+        Ok((found, manifest))
     }
 
     /// `governance.visible_snapshot` of rows with files under a policy that releases them all: a digest over the

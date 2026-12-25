@@ -2,8 +2,8 @@
 //!
 //! The order is what makes a kill at any point safe. The journal keeps the old bytes before anything else. The first
 //! statement claims T, so T can be saved once. Every row of the save, its outcome and its result share one COMMIT.
-//! Just before it, the lease and the gate must still stand. Locks belong to file descriptors, so they end with the
-//! process.
+//! Just before it, the worker confirms the save and gives its files their names, and then the lease and the gate must
+//! still stand. Locks belong to file descriptors, so they end with the process.
 //!
 //! The plan was made before the turn. Where another writer has changed the store since, the turn makes the plan anew
 //! from its own transaction, so no part of a commit rests on what was read before it.
@@ -20,6 +20,7 @@ use super::canonical::{self, Stamp};
 use super::derived::{self, Known};
 use super::journal::{self, Journal};
 use super::lease::{Grant, Leases};
+use super::original::Stages;
 use super::plan::{Committed, Plan, Turn, Write};
 use super::token::Token;
 use super::{now_ns, rows, Command, Refusal, Timings};
@@ -31,7 +32,7 @@ use crate::store::{hold_gate_under, PROGRESS_STEPS, STORE_FILE, STORE_SCHEMA};
 
 /// How long a save waits for its turn, and how long it may then keep every other writer out.
 const WAIT: Duration = Duration::from_millis(250);
-const HOLD: Duration = Duration::from_millis(250);
+pub(super) const HOLD: Duration = Duration::from_millis(250);
 /// The tokens whose outcome and whose result stay however old the clock makes them, counted by the row numbers that
 /// `store_meta` has given out since: a save takes two, a save of a page puts a third row back (`lineage::keep_naming`),
 /// and each transaction of the records takes one more, Python's too, whose head hash is a new row
@@ -89,9 +90,9 @@ pub struct Saved {
 
 /// Where a proof ends the process, or stops it.
 #[cfg(not(test))]
-fn reached(_: &'static str) {}
+pub fn reached(_: &'static str) {}
 #[cfg(test)]
-use super::proof::reached;
+pub use super::proof::reached;
 
 /// Commit `plan` once under the order's token, or refuse it with nothing written.
 pub fn commit(order: &Order, mut plan: Plan, timings: &mut Timings) -> Result<Saved, Refusal> {
@@ -100,11 +101,13 @@ pub fn commit(order: &Order, mut plan: Plan, timings: &mut Timings) -> Result<Sa
     let mut store = open(order.store)?;
     let known = plan.derived.take().map(Known::of);
     let mut journal = Journal::begin(&grant.journal, order.token, order.command, order.args)?;
-    let saved = keep(&store, &plan, &mut journal).and_then(|()| {
+    let mut stages = Stages::new(order.token);
+    let saved = stages.fill(&plan).and_then(|()| keep(&store, &plan, &stages, &mut journal)).and_then(|()| {
         reached("journal");
-        turn(order, &grant, plan, known, &mut store, &mut journal, timings)
+        turn(order, &grant, plan, known, &mut store, &mut journal, &mut stages, timings)
     });
-    if !matches!(saved, Ok(_) | Err(Refusal::CommitUnknown)) {
+    // Python needs the lines to take the files back.
+    if !matches!(saved, Ok(_) | Err(Refusal::CommitUnknown | Refusal::FilesUnsettled)) {
         journal.discard();
     }
     journal::prune(&grant.journal, &store, super::now_ms());
@@ -115,9 +118,10 @@ fn since(began: Instant) -> f64 {
     began.elapsed().as_secs_f64() * 1000.0
 }
 
-/// Write the present bytes of every page that the plan changes to the journal.
-fn keep(store: &Connection, plan: &Plan, journal: &mut Journal) -> Result<(), Refusal> {
-    for write in &plan.writes {
+/// Write the present bytes of every page that the plan changes to the journal, and what each of its files will be.
+fn keep(store: &Connection, plan: &Plan, stages: &Stages, journal: &mut Journal) -> Result<(), Refusal> {
+    stages.note(&plan.writes, journal)?;
+    for write in plan.writes.iter().filter(|write| !matches!(write, Write::Original { .. })) {
         if let Some(held) = canonical::stored(store, write.page())? {
             journal.keep(write.page(), &held)?;
         }
@@ -125,9 +129,10 @@ fn keep(store: &Connection, plan: &Plan, journal: &mut Journal) -> Result<(), Re
     journal.sync()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn turn(
     order: &Order, grant: &Grant, mut plan: Plan, mut known: Option<Known>, store: &mut Connection, journal: &mut Journal,
-    timings: &mut Timings,
+    stages: &mut Stages, timings: &mut Timings,
 ) -> Result<Saved, Refusal> {
     let asked = Instant::now();
     let until = asked + WAIT;
@@ -156,6 +161,8 @@ fn turn(
         plan = anew(order.again, &tx, &stop, began + HOLD)?;
         known = plan.derived.take().map(Known::of);
         journal.anew()?;
+        stages.fill(&plan)?;
+        stages.note(&plan.writes, journal)?;
     }
     let images = canonical::images(&tx, &plan)?;
     for image in &images {
@@ -168,7 +175,7 @@ fn turn(
     }
 
     let now = order.turn_ns.unwrap_or_else(now_ns);
-    let moves = !images.is_empty() || plan.relations.is_some();
+    let moves = !plan.writes.is_empty() || plan.relations.is_some();
     let turn = Turn { revision: revision + i64::from(moves), at_ns: now };
     let records = plan.records.take().map_or(Ok(J::Null), |stage| stage(&tx, &turn))?;
     if moves {
@@ -187,10 +194,11 @@ fn turn(
     count(&tx, moves, plan.collection_free)?;
     let terminal = (plan.finish)(&Committed { revision: turn.revision, records });
     // The door follows a commit by its pages: their heat, the report on their rows, and what a new page is asked once.
+    // A file has none of these, and Python's batch leaves it out of all three.
     let named = |of: fn(&Write) -> bool| {
         J::Arr(plan.writes.iter().filter(|write| of(write)).map(|write| J::str(write.page().as_str())).collect())
     };
-    let pages = J::obj([("wrote", named(|_| true)), ("created", named(|write| matches!(write, Write::Create { .. })))]);
+    let pages = J::obj([("wrote", named(|write| !matches!(write, Write::Original { .. }))), ("created", named(|write| matches!(write, Write::Create { .. })))]);
     plan.intents.push(pages);
     let kept = J::obj([
         ("terminal", terminal.clone()),
@@ -201,15 +209,22 @@ fn turn(
     set(&tx, &result, &pyjson::dumps(&kept, pyjson::DEFAULT))?;
     forget(&tx, now)?;
 
-    confirmed(order, grant, began + HOLD)?;
-    if order.leases.covering(order.store)?.fencing_token != grant.fencing_token {
-        return Err(Refusal::NoLease);
+    let files = stages.moves(&plan.writes);
+    if !files.is_empty() {
+        reached("placing");
     }
-    let _still_open = hold_gate_under(order.store, Some(grant.fencing_token))?;
-    if began.elapsed() > HOLD {
-        return Err(Reason::Deadline.into());
-    }
+    confirmed(order, grant, &files, began + HOLD)?;
+    reached("placed");
+    let still = || {
+        if order.leases.covering(order.store)?.fencing_token != grant.fencing_token {
+            return Err(Refusal::NoLease);
+        }
+        let gate = hold_gate_under(order.store, Some(grant.fencing_token))?;
+        if began.elapsed() > HOLD { Err(Reason::Deadline.into()) } else { Ok(gate) }
+    };
+    let _still_open = still().map_err(|refusal| if files.is_empty() { refusal } else { Refusal::FilesUnsettled })?;
     reached("whole");
+    // A failed COMMIT may stand, and then its files are the save's.
     tx.commit().map_err(|_| Refusal::CommitUnknown)?;
     reached("committed");
     boundary.advance(&grant.boundary.generation);
@@ -326,23 +341,42 @@ fn stamp(tx: &Connection, turn: &Turn) -> Result<Stamp, Refusal> {
 /// Have the worker confirm what this process cannot see, as Python's writer asks inside its own transaction: that no
 /// other machine took the lease (`validate_fencing_token`), and that the policy is still the one that the command
 /// decided under (`recheck_selected`). A lease that no coordinator gives cannot go to another machine, so a save under
-/// one, whose decision rests on no policy, has nothing to ask.
-fn confirmed(order: &Order, grant: &Grant, until: Instant) -> Result<(), Refusal> {
-    if !grant.coordinated && order.governance.is_none() {
+/// one, whose decision rests on no policy, has nothing to ask, unless it has `files` (`Stages::moves`).
+///
+/// The worker gives the files their names once it has confirmed the save, and says how much of them it placed. Every
+/// other writer waits meanwhile, so the question names what is left of the turn's time. A worker that does not say that
+/// it placed nothing may have placed something, also when its answer never came.
+fn confirmed(order: &Order, grant: &Grant, files: &[Value], until: Instant) -> Result<(), Refusal> {
+    if !grant.coordinated && order.governance.is_none() && files.is_empty() {
         return Ok(());
     }
     let question = json!({
         "id": order.id, "op": CONFIRM, "token": order.token.as_str(), "fencing_token": grant.fencing_token,
+        "governance": order.governance, "moves": files,
+        "within_ms": until.saturating_duration_since(Instant::now()).as_millis() as u64,
     });
-    let answer = (order.ask)(&question, until).ok_or(Reason::Deadline)?;
+    let unsaid = if files.is_empty() { Reason::Deadline.into() } else { Refusal::FilesUnsettled };
+    let answer = (order.ask)(&question, until).ok_or(unsaid)?;
+    let said = |field: &str| answer.get(field).and_then(Value::as_str);
     let is_same = ["id", "op", "token"].iter().all(|field| answer.get(*field) == question.get(*field));
-    if !is_same || answer.get("holds") != Some(&Value::Bool(true)) {
-        return Err(Refusal::NoLease);
-    }
-    match order.governance {
-        Some(read) if answer.get("governance").and_then(Value::as_str) != Some(read) => Err(Refusal::Conflict),
-        _ => Ok(()),
-    }
+    let is_unplaced = files.is_empty() || is_same && said("placed") == Some("none");
+    let refusal = if !is_same || answer.get("holds") != Some(&Value::Bool(true)) {
+        Refusal::NoLease
+    } else if order.governance.is_some_and(|read| said("governance") != Some(read)) {
+        Refusal::Conflict
+    } else if files.is_empty() || said("placed") == Some("all") {
+        return Ok(());
+    } else {
+        match said("refused") {
+            Some("conflict") => Refusal::Conflict,
+            Some("case_twin") => Refusal::CaseTwin,
+            Some("deadline") => Reason::Deadline.into(),
+            Some("args_unported") => Reason::ArgsUnported.into(),
+            Some("bad_frame") => Reason::BadFrame.into(),
+            _ => Reason::StoreError.into(),
+        }
+    };
+    Err(if is_unplaced { refusal } else { Refusal::FilesUnsettled })
 }
 
 fn set(tx: &Transaction, key: &str, value: &str) -> Result<(), Refusal> {
@@ -415,6 +449,57 @@ mod tests {
         let refused = open(&store).err();
         std::fs::remove_dir_all(&root).unwrap();
         assert!(refused == Some(Reason::IdentityMismatch.into()), "another file under the name of the granted one");
+    }
+
+    /// After `refused` nobody looks for a file of the save, so only a worker that says it placed nothing gets that.
+    #[test]
+    fn a_save_whose_files_may_stand_is_never_called_refused() {
+        let store = json!({"root": "/s", "store_id": "a", "instance_id": "b", "gate": {"lock": "/g", "state": "/h"}, "files": {}});
+        let grant: Grant = serde_json::from_value(json!({
+            "store": store, "fencing_token": 1, "follows": true, "coordinated": false, "expires_ns": 1,
+            "sqlite_version": "3.51.3", "journal": "/j",
+            "boundary": {"lock": "/l", "waiters": "/w", "holder": "/o", "generation": "/c"},
+        }))
+        .unwrap();
+        let store: StoreRef = serde_json::from_value(store).unwrap();
+        let (token, leases) = (Token::try_from("0188c4a0b0007abc8def012345678901".to_owned()).unwrap(), Leases::default());
+        let ends = |files: &[Value], changes: Option<Value>| {
+            let ask = |question: &Value, _: Instant| {
+                assert_eq!((&question["governance"], question["moves"].as_array().unwrap().len()), (&json!("p"), files.len()));
+                let mut said = json!({"holds": true, "governance": "p", "placed": "none", "refused": null});
+                for (field, value) in ["id", "op", "token"].iter().map(|field| (*field, &question[*field])) {
+                    said[field] = value.clone();
+                }
+                said.as_object_mut().unwrap().extend(changes.clone()?.as_object().unwrap().clone());
+                said.as_object().cloned()
+            };
+            let order = Order {
+                id: "s1", token: &token, command: Command::SaveEvidence, args: &Value::Null, store: &store, leases: &leases,
+                turn_ns: None, planned_at: Point { pages: 1, collections: None }, again: &|_| Err(Refusal::Conflict),
+                governance: Some("p"), ask: &ask,
+            };
+            confirmed(&order, &grant, files, Instant::now() + HOLD)
+        };
+        let (file, unsettled) = ([json!({})], Err(Refusal::FilesUnsettled));
+        for (said, end) in [
+            (Some(json!({"placed": "all"})), Ok(())),
+            (Some(json!({"refused": "conflict"})), Err(Refusal::Conflict)),
+            (Some(json!({"refused": "case_twin"})), Err(Refusal::CaseTwin)),
+            (Some(json!({"refused": "deadline"})), Err(Reason::Deadline.into())),
+            (Some(json!({"refused": "args_unported"})), Err(Reason::ArgsUnported.into())),
+            (Some(json!({"refused": "store_error"})), Err(Reason::StoreError.into())),
+            (Some(json!({"holds": false})), Err(Refusal::NoLease)),
+            (Some(json!({"governance": "q", "refused": "conflict"})), Err(Refusal::Conflict)),
+            (Some(json!({"governance": "q", "placed": "all"})), unsettled),
+            (Some(json!({"placed": "some", "refused": "conflict"})), unsettled),
+            (Some(json!({"placed": null})), unsettled),
+            (Some(json!({"token": "another"})), unsettled),
+            (None, unsettled),
+        ] {
+            assert_eq!(ends(&file, said.clone()), end, "{said:?}");
+        }
+        assert_eq!(ends(&[], None), Err(Reason::Deadline.into()));
+        assert_eq!(ends(&[], Some(json!({"placed": null}))), Ok(()));
     }
 
     /// A pending create stops every save or only its own collection's, by what it says of itself. A save that comes

@@ -54,6 +54,8 @@ pub struct Rules {
     /// The Markdown files that a caller's link may name though the store has no row for them, by path: the title, and
     /// whether the file keeps its name and its title from a new page.
     pub loose: BTreeMap<String, (Option<String>, bool)>,
+    /// Whether the file of a row that Records refused has a header for which Python saves no note at all.
+    pub has_torn_file: bool,
     pub routing: Routing,
     /// What an answer says of a note that no typed relation connects, and of one that states only relations which say
     /// no more than that two pages are related.

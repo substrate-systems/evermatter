@@ -28,7 +28,7 @@ mod readings;
 pub(crate) mod regions;
 pub(crate) mod resolve;
 pub(crate) mod rows;
-mod rows_lexical;
+pub(crate) mod rows_lexical;
 mod rows_page;
 pub(crate) mod scopes;
 pub mod standing;
@@ -188,5 +188,6 @@ pub fn derive(
     rows.extend(page.graph(catalogue)?);
     rows.extend(page.lineage(&rows, catalogue)?);
     rows.extend(page.scopes(catalogue)?);
+    rows.extend(page.stored_edges(catalogue)?);
     Ok(rows)
 }

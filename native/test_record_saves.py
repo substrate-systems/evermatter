@@ -430,7 +430,9 @@ def captured(
         async with Client(server_module.build_server(require_auth=False)) as server:
             await prepare(server)
             # The projector writes the pages of the collections, and on a busy machine it comes after the first case.
-            await asyncio.to_thread(until, lambda: all((vault_root / folder).is_dir() for folder in (RECORDS, PLANNING)), 60)
+            with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as conn:
+                written = [vault_root / path for (path,) in conn.execute("SELECT manifest_path FROM collections")]
+            await asyncio.to_thread(until, lambda: all(page.is_file() for page in written), 60)
             seen: dict[str, list[str]] = {}
             made: dict[str, dict[str, Any]] = {}
             refused: dict[str, str] = {}

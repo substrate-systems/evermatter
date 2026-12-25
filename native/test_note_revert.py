@@ -171,6 +171,15 @@ CALLS: dict[str, list[Step]] = {
         listed("Cited quay"),
         back_to("Cited quay", 3, 0, "args_unported", retire_units=[shown(9, "named_unit_ref_2")]),  # Python names the citing page
     ],
+    # The graph has no row for a link in code, and Python counts it.
+    "reverted_cited_in_code": [
+        pier("Marked quay"),
+        add("Marked quay", "Three bells", anchor="three"),
+        note("Marking quay", "It is written `[[Marked quay#^three]]`."),
+        listed("Marked quay"),
+        revisions("Marked quay"),
+        back_to("Marked quay", 4, 0, "args_unported", retire_units=[shown(3, "named_unit_ref_2")]),
+    ],
     "reverted_retired": [
         pier("Shed quay"),
         add("Shed quay", "Three bells", anchor="three"),
