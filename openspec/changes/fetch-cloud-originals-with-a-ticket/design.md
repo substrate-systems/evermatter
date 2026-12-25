@@ -1,0 +1,170 @@
+## Context
+
+This design holds the only copy of the wire contract between the gateway and a Cloud cell for agent downloads. The Substrate change of the same name points here.
+
+What exists:
+
+- The gateway serves `GET /download?path=` to an OAuth bearer, or to the web app's browser ticket in `?ticket=`. It checks the login and signs a proof bound to the path. The cell serves the file on that proof.
+- The gateway signs an origin proof for each MCP request that it forwards, with an Ed25519 key that only the gateway holds. For a cell with uploads on it also signs the upload route capsule.
+- The skill holds one fixed `sh` block. The run command checks the block's SHA-256 before it runs it. The ticket reaches the block in the environment and reaches `curl` through a private header file.
+
+Terms: the **agent ticket** is the ticket of this change. The **browser ticket** is the web app's ticket in `?ticket=`. The **ticket key** is the secret K below.
+
+## Goals / Non-Goals
+
+**Goals**
+
+- An agent with a shell gets a saved original with a matching SHA-256, and no browser opens.
+- A stolen agent ticket opens one file, for minutes, while the login lives.
+- No new secret, no new stored state, and one gateway release.
+
+**Non-goals:** see the proposal.
+
+## Wire contract
+
+### The key header
+
+The gateway adds one header to each `/mcp` request that it forwards, when the cell has uploads on and the caller is an OAuth login:
+
+```
+x-evermatter-cloud-download-key: <payload hex>:<K hex>
+```
+
+- All hexadecimal is lowercase.
+- `payload` is a UTF-8 JSON object with exactly five fields: `tenant_id`, `cell_id`, `grant_id`, `family_id` and `exp`. The first four are the values of the request's origin proof. `exp` is an integer in Unix seconds, 900 seconds after the gateway signs.
+- `K` is the 64-byte Ed25519 signature (RFC 8032) over the ASCII label `evermatter-cloud-download:v1`, one zero byte, and the payload's bytes. The key is the gateway's artifact signing key.
+- The gateway writes this one spelling, because no released cell reads an older one. The cell reads it through `wire_headers`, like every internal header.
+- A service credential never gets the header.
+- The gateway makes the header apart from the origin proof and the route capsule. A failure omits this header only.
+
+Nobody parses and re-writes the payload: every check covers the bytes as sent. The contract therefore needs no canonical JSON form.
+
+### The cell
+
+The cell uses the header only after the origin proof verifies. It takes no key when the header is absent, malformed or expired, or when one of its four IDs differs from the proof's. That never refuses the MCP request.
+
+For each file that the reply finds, the cell returns:
+
+| Field | Value |
+|---|---|
+| `fetch.url` | `/download?path=<path>` at the origin of the proof's `resource`. The path is percent-encoded with only `A-Z a-z 0-9 _ . - ~` left as they are |
+| `fetch.ticket` | `evermatter-cloud-download:v1:<payload hex>:<MAC hex>` |
+| `fetch.valid_for_seconds` | `exp` minus the time when the reply is complete, in whole seconds |
+
+`MAC` is HMAC-SHA256 with the 64 bytes of K as the key and the UTF-8 bytes of the vault path as the message. The path is `artifact.path` of the same reply, before percent-encoding.
+
+The cell omits the whole `fetch` object when it has no key, its uploads are off, no time is left, the path has no UTF-8 form, or the output scrubber would change the address or the ticket. The `link` and the `outcome` stay as they are without this change. The ticket stands in no text for the person.
+
+### The gateway's check
+
+The ticket travels only in `Authorization: Bearer` on `GET /download`. The gateway checks in this order:
+
+| Step | Check | Failure |
+|---|---|---|
+| 1 | The caller sent no internal header | 400 `HOSTED_SELECTOR_REJECTED` |
+| 2 | The request has no `?ticket=` beside it | 400 `AMBIGUOUS_CREDENTIAL` |
+| 3 | There is exactly one non-empty `path` | 400 `PATH_REQUIRED` |
+| 4 | The ticket has the prefix and shape above, at most 2048 characters, and a payload with exactly the five fields | 401 `DOWNLOAD_TICKET_INVALID` |
+| 5 | `exp` is in the future, and the MAC over the decoded `path` matches in constant time | 401 `DOWNLOAD_TICKET_INVALID` |
+| 6 | The login of `family_id` and `grant_id` is current, and its tenant and cell equal the payload's | 401 `DOWNLOAD_TICKET_INVALID` |
+| 7 | The rate limit, media pool and cell state admit the request | as for the browser ticket |
+
+Steps 1 to 5 make no database lookup and no cell call. The gateway recomputes K from the payload, so it stores nothing. An answer to step 4, 5 or 6 does not say which check failed. After step 7 the gateway signs the same path-bound proof as today, so the cell's `/download` does not change.
+
+The ticket is not single use: a rerun of the block works, and a read changes nothing.
+
+### The shared fixture
+
+`cloud-download-ticket-v1.json` stands in `infra/contracts/` here and in `contracts/` in Substrate, byte for byte the same. Substrate's existing drift workflow compares the two. The fixture holds:
+
+- the header name, the label, the ticket prefix, the payload fields, the lifetime and the maximum length;
+- a fixed Ed25519 key pair that is for tests only and says so;
+- one payload as exact text, its K, and the header value;
+- one path with a space, a quote and a letter outside ASCII, its `fetch.url`, its MAC and its ticket.
+
+The gateway's test makes the header from the key and admits the ticket. The cell's test makes the address and the ticket from the header.
+
+## The block's download branch
+
+The skill keeps one block. The ticket's prefix picks the branch. The run command is the upload's, with other words after `evermatter`:
+
+```
+T='TICKET' sh -c "$s" evermatter 'URL' 'SHA256'
+```
+
+`SHA256` is the reply's `artifact.sha256`. The branch does this:
+
+1. It checks each value. The address is `https` (or `http` to a loopback host), its path is `/download`, and its query is one `path` of `A-Z a-z 0-9 % . _ ~ -`. The digest is 64 lowercase hexadecimal characters. The ticket has the shape above.
+2. It makes `$HOME/.evermatter/downloads` with mode 700, and applies the block's folder check to it.
+3. It makes one `GET` through the block's own `curl` helper, with the ticket in a mode-600 header file, into a private part file.
+4. It hashes the part file and compares the digest with `SHA256`.
+5. It renames the part file to the digest, plus the extension after the address's last dot when that is one to eight ASCII letters or digits. It prints the path, the size and the digest.
+
+No name from the server or the vault reaches the file system. A second download of the same bytes ends at the same name. Any failure deletes the part file.
+
+| Exit | Meaning for a download |
+|---|---|
+| 0 | The file is kept, and its digest matched |
+| 1 | Evermatter refused, the transfer was cut, or the digest differs. No file is kept |
+| 2 | A value, the folder or a tool failed its check before the request |
+| 3 | `curl` could not reach Evermatter |
+| 5 | The run command found another block text |
+
+On 401 the block says to call `download_files` again. On 429 and 503 it says to try again later. When the block cannot fetch the file, the agent gives the person the `link`.
+
+## Decisions
+
+### D1. K comes from the gateway's artifact signing key
+
+- **Not from the cell bearer.** The Cloud controller holds the fleet key from which every cell's bearer derives. A compromised controller could then make a ticket for any path of any live login. `contain-cloud-controller-compromise` removes exactly that power.
+- **Not from the control-plane key.** The web app holds that key too. A compromised web app could then make agent tickets with no trace. Substrate's `lock-cloud-identity-rows-and-record-issuance` exists to stop that for the browser ticket.
+- **The artifact signing key is on the gateway only.** An Ed25519 signature is deterministic, so the gateway can recompute K. Without the private key nobody can compute K, also not from the payload and the public key.
+- **The label separates uses.** The key also signs JWTs, whose signing input begins with a base64url header. No such input begins with this label.
+- K is secret in this use. The gateway and the cell never log it, and it never leaves the cell.
+
+The alternative is a key derived with HKDF from the private key's seed. It gives the same protection, but must export the private key in code. The credentials review checks this decision.
+
+### D2. The cell binds the ticket to the path
+
+A ticket that the gateway signs once per request and the cell passes on would need no cryptography in the cell. It would open every original whose path the thief knows. Asking the gateway for one ticket per path would add a route and a round trip. One HMAC in the cell avoids both.
+
+### D3. The agent ticket needs no stored row
+
+Substrate requires a stored row for the browser ticket because the web app signs it with a shared key. The gateway makes the ticket key itself, after it has authenticated the bearer. The upload capsule follows the same rule and needs no row either.
+
+## What a stolen ticket or key gives
+
+- **A ticket** gives the bytes of one file, for at most 15 minutes, while the login lives. It gives no list, search, write, other path or MCP call. A disconnected login ends it at the next request. A running stream ends by the gateway's existing download time limit.
+- **A key header**, which only the gateway and the cell see, gives tickets for the paths of one login's own cell for at most 15 minutes. A compromised cell already holds those files.
+- **The person sees the ticket** in the agent's shell call, as with an upload.
+
+## Half-deployed states
+
+| Gateway | Cell | Plugin | Result |
+|---|---|---|---|
+| new | old | any | The cell ignores the header. No `fetch`; the `link` works |
+| old | new | any | No header, so no `fetch`; the `link` works |
+| new | new | old | The old skill ignores `fetch` and uses the `link`, or its `cloud download` command |
+| old, or new with an old cell | — | new | The skill sees no `fetch` and gives the person the `link` |
+| new | new | listed Claude edition | The skill gives the person the `link`, and never uses or shows `fetch` |
+| rolled back while tickets are open | new | new | The gateway answers 401. The next `download_files` reply has no `fetch` |
+
+A personal server never returns `fetch`.
+
+## The listed Claude edition
+
+`src/evermatter/directory_edition.py` builds this edition with no script, shell command or credential to pass on. Its build refuses a file that brings one back. It therefore gets no block and no run command. Its "Recover a stored original" text gains one sentence: never use or show the reply's `fetch` values.
+
+## Risks / Trade-offs
+
+- **The ticket is in the transcript.** Its life, one path and the live login limit the harm.
+- **A rotation of the artifact signing key ends open tickets.** The agent asks again.
+- **A cut download starts again.** Resuming needs a kept part file, a record and a second code path. A large file on a bad connection still has the `link`.
+- **A path that looks like a credential** gets no `fetch`, because the scrubber would blank the address. The agent then follows the skill's rule for the `link`.
+
+## Undo
+
+1. Roll the gateway back. It sends no header, open tickets answer 401, and replies hold no `fetch`. The `link` stays.
+2. Or roll the cells back, with the same result for new replies.
+
+No data, schema or secret changes, so there is nothing else to restore. The plugin can stay: it uses the `link` when there is no `fetch`.
