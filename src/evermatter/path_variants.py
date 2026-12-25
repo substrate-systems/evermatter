@@ -34,7 +34,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
@@ -60,7 +60,11 @@ class _Split:
     refusal: str | None = None
 
     def path(self, name: str) -> str:
-        return f"{self.parent}/{name}" if self.parent else name
+        return _join(self.parent, name)
+
+
+def _join(parent: str, name: str) -> str:
+    return f"{parent}/{name}" if parent else name
 
 
 @contextmanager
@@ -80,41 +84,21 @@ def _exported(rel: str) -> bool:
     return classify_artifact(rel).artifact_class is not ArtifactClass.DISPOSABLE_RUNTIME
 
 
-@dataclasses.dataclass
-class _Projection:
-    pending: dict[str, set[str]] = dataclasses.field(default_factory=dict)
-    vacated: set[str] = dataclasses.field(default_factory=set)
-
-    @classmethod
-    def read(cls, view: Any) -> _Projection:
-        # A split can stop projection before even its parent reaches disk.
-        result = cls()
-        if view is not None:
-            for path, old in view.projection_paths():
-                if old is not None:
-                    result.vacated.add(old)
-                while path:
-                    parent, _, name = path.rpartition("/")
-                    children = result.pending.setdefault(parent, set())
-                    if name in children:
-                        break
-                    children.add(name)
-                    path = parent
-        return result
+def _vacated(view: Any) -> frozenset[str]:
+    """The disk names that the store has given up and the projector has not cleared yet."""
+    return frozenset(old for _path, old in view.projection_paths() if old is not None) if view is not None else frozenset()
 
 
 def sibling_names(
-    root: Path, view: Any = None, projection: _Projection | None = None
+    root: Path, view: Any = None, vacated: Collection[str] = ()
 ) -> Iterator[tuple[str, list[str], list[str]]]:
     """Each folder of the vault as an export sees it: `(parent, its folders, every name in it)`.
 
-    The names are the files an export keeps and the folders that hold one, plus, in store mode,
-    the stored pages and folders below it. A folder that holds only files the export drops (a
-    repository's objects, an editor's cache) is no name here, so its splits are not reported or
-    merged. The `path_variants` audit and the merge both group these names.
+    The names are the files an export keeps and the folders that hold one, plus, in store mode, each page and binary
+    that the store holds and the folders above them, with or without a file on disk. A folder that holds only files
+    the export drops (a repository's objects, an editor's cache) is no name here, so its splits are not reported or
+    merged. The `path_variants` audit and the merge both group these names. A folder comes before those below it.
     """
-    projection = projection or _Projection.read(view)
-    pending = dict(projection.pending)
     folders: list[tuple[str, list[str], list[str]]] = []
     live: set[str] = set()
     for directory, subdirs, files in os.walk(root):
@@ -123,22 +107,30 @@ def sibling_names(
         parent = Path(directory).relative_to(root).as_posix()
         parent = "" if parent == "." else parent
         # The projector owns the old name until it removes its bytes or holds an outside edit.
-        kept = [name for name in files if (rel := f"{parent}/{name}" if parent else name) not in projection.vacated
-                and _exported(rel)]
+        kept = [name for name in files if (rel := _join(parent, name)) not in vacated and _exported(rel)]
         if kept and parent:
             # Every folder above a kept file holds it.
             parts = parent.split("/")
             live.update("/".join(parts[:index]) for index in range(1, len(parts) + 1))
         folders.append((parent, list(subdirs), kept))
+    walked = {parent for parent, _subdirs, _kept in folders}
+    # A split can stop projection before even its parent reaches the disk, so the store leads to its own folders.
+    unwalked: list[str] = []
+
+    def stored(parent: str) -> set[str]:
+        if view is None:
+            return set()
+        children = {child.name: child.is_dir for held in (view.children, view.binary_children) for child in held(parent)}
+        unwalked.extend(rel for name, is_dir in children.items() if is_dir and (rel := _join(parent, name)) not in walked)
+        return set(children)
+
     for parent, subdirs, kept in folders:
-        names = {*kept, *(name for name in subdirs if (f"{parent}/{name}" if parent else name) in live)}
-        if view is not None:
-            names.update(child.name for child in view.children(parent))
-            pending.pop(parent, None)
-        yield parent, subdirs, sorted(names)
-    for parent in sorted(pending):
+        names = {*kept, *(name for name in subdirs if _join(parent, name) in live)}
+        yield parent, subdirs, sorted(names | stored(parent))
+    while unwalked:
         request_budget.checkpoint()
-        yield parent, [], sorted(pending[parent])
+        parent = unwalked.pop()
+        yield parent, [], sorted(stored(parent))
 
 
 def sibling_groups(names: Iterable[str], is_folder: Callable[[str], bool], *, parent: str) -> list[list[str]]:
@@ -170,71 +162,56 @@ def sibling_groups(names: Iterable[str], is_folder: Callable[[str], bool], *, pa
     return groups
 
 
-def _splits(root: Path, view: Any, projection: _Projection) -> list[_Split]:
-    """Every group of sibling names that are one name (`sibling_groups`)."""
-    found: list[_Split] = []
-    for parent, _subdirs, names in sibling_names(root, view, projection):
-        entries = _entries_reader(root, view, parent)
-        for spellings in sibling_groups(names, lambda name, entries=entries: entries(name) is not None, parent=parent):
-            folders = [name for name in spellings if entries(name) is not None]
-            # The store decides between the spellings that it holds files under; one that only the disk shows folds
-            # into them.
-            held = [name for name in folders if view is not None and view.holds_below(f"{parent}/{name}" if parent else name)]
-            canonical = (
-                vault.canonical_variant(root, parent, held or spellings, entries)
-                if len(folders) == len(spellings)
-                else None
-            )
-            if len(folders) < len(spellings):
-                refusal = "a file shares its name with another entry; rename one by hand"
-            elif not kbdir.is_in_managed_root(f"{parent}/_"):
-                # Agents change nothing outside the managed knowledge base.
-                refusal = "it is outside the knowledge base; rename one by hand"
-            elif canonical is None:
-                stored = "stored " if held else ""
-                refusal = f"no {stored}spelling is a declared top-level folder; rename one by hand"
-            else:
-                refusal = None
-            found.append(_Split(parent, tuple(spellings), canonical, refusal))
-    return found
+def _splits(root: Path, view: Any, vacated: Collection[str]) -> tuple[list[_Split], list[str]]:
+    """Every group of sibling names that are one name (`sibling_groups`), and the empty spellings to remove.
 
-
-def _empty_twins(root: Path, view: Any, projection: _Projection) -> list[str]:
-    """Every folder with no file in its tree beside a sibling folder of the same name that holds one.
-
-    An earlier merge can leave one behind: in store mode its files leave the disk only after the moves, so the
-    folder still held them when that merge looked. No export sees it, so it is no split; it only wants removal.
+    `vault.canonical_variant` alone picks the right spelling, among the empty folders too: code or an export can need
+    one that holds nothing yet. A spelling is empty when no file that an export keeps and nothing that the store holds
+    lies below it, so the store's pending writes and renames, whose paths it holds, keep a folder. An earlier merge
+    can leave one behind: in store mode its files leave the disk only after the moves. When every other spelling is
+    empty and one of them is not the right one, there is no split; the empty ones only want removal.
     """
-    found: list[str] = []
-    for parent, subdirs, names in sibling_names(root, view, projection):
-        held = set(names)
-        hollow = {name for name in subdirs if name not in held}
-        if not hollow or not kbdir.is_in_managed_root(f"{parent}/_"):
-            continue
-        # Only a name that a hollow folder could share is read: most folders have a hollow child and no twin.
-        shared = {vault.folder_lookalike_key(name) for name in hollow}
-        alike = [name for name in names if vault.folder_lookalike_key(name) in shared]
-        if not alike:
-            continue
-        entries = _entries_reader(root, view, parent)
-        folders = [name for name in alike if entries(name) is not None]
-        for group in sibling_groups([*folders, *sorted(hollow)], lambda _name: True, parent=parent):
-            if not hollow.issuperset(group):
-                paths = [f"{parent}/{name}" if parent else name for name in group if name in hollow]
-                found.extend(path for path in paths if not access.writable_reason(root, path)
-                             and _empty_tree(root, view, path) is not None)
-    return found
+    found: list[_Split] = []
+    emptied: list[str] = []
+    for parent, subdirs, names in sibling_names(root, view, vacated):
+        def is_folder(name: str, parent: str = parent) -> bool:
+            return vault.folder_entries(root, view, _join(parent, name)) is not None
 
-
-def _entries_reader(root: Path, view: Any, parent: str) -> Callable[[str], set[str] | None]:
-    def entries(name: str) -> set[str] | None:
-        return vault.folder_entries(root, view, f"{parent}/{name}" if parent else name)
-
-    return entries
+        # Agents change nothing outside the managed knowledge base.
+        managed = kbdir.is_in_managed_root(f"{parent}/_")
+        empty: set[str] = set()
+        if managed and (bare := set(subdirs).difference(names)):
+            # Most folders have an empty child and no twin of it: only a name that another shares is read.
+            shared = {vault.folder_lookalike_key(name) for name in names}
+            empty = {name for name in bare if vault.folder_lookalike_key(name) in shared and is_folder(name)}
+        for group in sibling_groups([*names, *sorted(empty)], is_folder, parent=parent):
+            held = [name for name in group if name not in empty]
+            if not all(is_folder(name) for name in held):
+                if len(held) > 1:
+                    reason = "a file shares its name with another entry; rename one by hand"
+                    found.append(_Split(parent, tuple(held), None, reason))
+                continue
+            if not held:
+                continue
+            canonical = vault.canonical_variant(root, parent, group, view)
+            if canonical is None and managed:
+                reason = "no spelling is a declared top-level folder; rename one by hand"
+                found.append(_Split(parent, tuple(group), None, reason))
+                continue
+            spellings = [name for name in group if name in held or name == canonical]
+            if len(spellings) > 1:
+                reason = None if managed else "it is outside the knowledge base; rename one by hand"
+                found.append(_Split(parent, tuple(spellings), canonical, reason))
+            emptied.extend(
+                rel for name in group if name not in spellings
+                and not access.writable_reason(root, rel := _join(parent, name))
+                and _kept_reason(root, view, rel) is None
+            )
+    return found, emptied
 
 
 def _files_under(root: Path, view: Any, folder: str, *, vacated: Iterable[str] = ()) -> list[str]:
-    """Every file below `folder` that an export keeps, hidden ones included, from the disk and the store.
+    """Every file below `folder` that an export keeps, hidden ones included, from the disk and the store's records.
 
     A file the export drops is never moved, so a folder that holds one is never emptied.
     """
@@ -245,20 +222,45 @@ def _files_under(root: Path, view: Any, folder: str, *, vacated: Iterable[str] =
         files.update(rel for name in names if _exported(rel := f"{base}/{name}"))
     if view is not None:
         files.difference_update(vacated)
-        files.update(page.path for page in view.pages(f"{folder}/"))
+        files.update(held.path for records in (view.pages, view.binaries) for held in records(f"{folder}/"))
     return sorted(files)
 
 
-def _candidates(root: Path, view: Any, folder: str, projection: _Projection) -> tuple[dict[str, str | None], list[dict]]:
-    """The files that move out of `folder`, and the hidden files that do not, from one walk.
+def _lost_originals(root: Path, view: Any, folder: str) -> set[str]:
+    """The binaries that the store records below `folder` and whose bytes are neither at that path nor held elsewhere.
+
+    The file is missing, or an earlier move of it is not finished. A move of the record alone, or of its card alone,
+    would leave the bytes in one place and what names them in another.
+    """
+    from . import originals, reserved_paths
+    from .vault_store import targets
+
+    lost: set[str] = set()
+    for record in view.binaries(f"{folder}/"):
+        if (root / record.path).is_file():
+            continue
+        try:
+            held = originals.pooled(root, record.path) or targets.evicted_original(root, record.path)
+        except (ValueError, OpError, reserved_paths.ReservedPathLeafError):
+            held = None  # Nothing proves where its bytes are.
+        if held is None:
+            lost.add(record.path)
+    return lost
+
+
+def _candidates(
+    root: Path, view: Any, folder: str, vacated: Collection[str]
+) -> tuple[dict[str, str | None], list[dict]]:
+    """The files that move out of `folder`, and the ones that do not with the reason, from one walk.
 
     A captured artifact moves with its page, so only the page of a pair is a candidate.
     """
     from .move_file import MoveFileError, _paired_artifact
     from .vault_store import ownership
 
-    files = _files_under(root, view, folder, vacated=projection.vacated)
+    files = _files_under(root, view, folder, vacated=vacated)
     present = set(files)
+    lost = _lost_originals(root, view, folder) if view is not None else set()
     candidates: dict[str, str | None] = {}
     hidden: list[dict] = []
     partners: dict[str, tuple[str, str]] = {}
@@ -274,6 +276,12 @@ def _candidates(root: Path, view: Any, folder: str, projection: _Projection) -> 
                 pair = partners.pop(rel, None) or _paired_artifact(root, rel, held)
             except MoveFileError as error:
                 hidden.append({"path": rel, **error.as_dict()})
+                continue
+            # A card whose picture is missing is no pair, so its name says which one it describes.
+            named = rel if rel in lost else pair[1] if pair is not None else rel.removesuffix(".md")
+            if named in lost:
+                reason = f"the file of {named} is missing; restore it, or merge again once its last move is finished"
+                hidden.append({"path": rel, "code": "MISSING_ORIGINAL", "reason": reason})
                 continue
             if pair is not None:
                 page, original = pair
@@ -314,14 +322,17 @@ def _destinations(
     for unit in units:
         for member in _members(unit):
             path = member["to"]
-            if path in held or os.path.lexists(root / path) or vault.vault_name_key(path) in planned:
+            page = ownership.is_markdown(path)
+            recorded = path in held or view is not None and not page and view.binary(path) is not None
+            if recorded or os.path.lexists(root / path) or vault.vault_name_key(path) in planned:
                 for source in _members(unit):
                     yield {"path": source["from"], "code": "DESTINATION_TAKEN", "reason": f"{path} already exists"}
                 break
             # A page commits without its folder on disk; a binary's bytes need one.
-            on_disk = view is not None and not ownership.is_markdown(path) and os.path.lexists(root / member["from"])
+            on_disk = view is not None and not page and os.path.lexists(root / member["from"])
             if on_disk and (twin := vault.folder_twin_on_disk(root, path)):
-                reason = f"{twin} stands on disk in place of the stored folder; rename it to the stored spelling by hand"
+                folder = "/".join(path.split("/")[: twin.count("/") + 1])
+                reason = vault.barred_folder_reason(root, folder, twin)
                 for source in _members(unit):
                     yield {"path": source["from"], "code": "PATH_VARIANT_EXISTS", "reason": reason}
                 break
@@ -330,22 +341,50 @@ def _destinations(
             yield unit
 
 
-def _empty_tree(root: Path, view: Any, folder: str) -> list[str] | None:
-    """Every folder of a tree that holds no file, deepest first, or None when it holds one."""
-    if _files_under(root, view, folder) or any(files for _directory, _subdirs, files in os.walk(root / folder)):
-        return None
-    folders = [
-        Path(directory).relative_to(root).as_posix() for directory, _subdirs, _files in os.walk(root / folder)
-    ]
+def _kept_reason(root: Path, view: Any, folder: str) -> str | None:
+    """Why the merge may not remove `folder` as an empty tree, or None when its tree is folders only."""
+    if _files_under(root, view, folder):
+        return "files are still under it"
+    for directory, subdirs, files in os.walk(root / folder):
+        request_budget.checkpoint()
+        if any((Path(directory) / name).is_symlink() for name in (*subdirs, *files)):
+            return "a link is under it; remove the folder by hand"
+        if files:
+            # The export drops these files (an editor's or a system's), so the split no longer blocks it; the merge
+            # never deletes a file, so the owner removes the folder.
+            return "only files an export drops are under it; remove the folder by hand"
+    return None
+
+
+def _tree(root: Path, folder: str) -> list[str]:
+    """Every folder of a tree, deepest first."""
+    folders = [Path(directory).relative_to(root).as_posix() for directory, _subdirs, _files in os.walk(root / folder)]
     return sorted(folders, key=lambda rel: (-rel.count("/"), rel))
+
+
+def _spelling_reason(root: Path, view: Any, folder: str) -> str | None:
+    """Why the merge may not remove the spelling `folder`, or None when another spelling beside it is the right one.
+
+    `vault.canonical_variant` answers from what the store and the disk hold now, after the moves.
+    """
+    parent, _, name = folder.rpartition("/")
+    names = {*vault._listed(root / parent), *(vault.stored_names(view, parent) if view is not None else ())}  # noqa: SLF001
+    folders = [other for other in names if vault.folder_entries(root, view, _join(parent, other)) is not None]
+    group = next((group for group in sibling_groups(folders, lambda _name: True, parent=parent) if name in group), None)
+    if group is None:
+        return "it is no longer a split"
+    canonical = vault.canonical_variant(root, parent, group, view)
+    if canonical is None:
+        return "no spelling is a declared top-level folder; rename one by hand"
+    return "it is the right spelling now; merge again" if canonical == name else None
 
 
 def _plan(root: Path) -> dict[str, Any]:
     from .vault_store import read
 
     with read.request_snapshot(root), _store_view(root) as view:
-        projection = _Projection.read(view)
-        splits = _splits(root, view, projection)
+        vacated = _vacated(view)
+        splits, emptied = _splits(root, view, vacated)
         moves: list[dict] = []
         blocked: list[dict] = []
         folders: list[str] = []
@@ -374,7 +413,7 @@ def _plan(root: Path) -> dict[str, Any]:
                     row["variants"].append({"name": name, "canonical": True})
                     continue
                 folders.append(split.path(name))
-                candidates, hidden = _candidates(root, view, split.path(name), projection)
+                candidates, hidden = _candidates(root, view, split.path(name), vacated)
                 blocked.extend(hidden)
                 for unit in _destinations(root, view, split, name, candidates, planned):
                     if "to" in unit:
@@ -385,8 +424,7 @@ def _plan(root: Path) -> dict[str, Any]:
                 row["variants"].append({"name": name, "files": files})
             listed.append(row)
         # Below a spelling that folds, the removal of its emptied tree takes them along.
-        folders.extend(path for path in _empty_twins(root, view, projection)
-                       if not any(path.startswith(f"{folder}/") for folder in folded))
+        folders.extend(path for path in emptied if not any(path.startswith(f"{folder}/") for folder in folded))
     plan_id = maintenance_jobs.plan_identity(MODE, {}, [
         *(("move", unit["from"], unit["to"]) for unit in moves),
         *(("pair", unit["from"], unit["original"]["from"], unit["original"]["to"]) for unit in moves if "original" in unit),
@@ -500,7 +538,13 @@ def apply(vault_root: Path, *, plan_id: str, why: str) -> dict[str, Any]:
     kept: list[dict] = []
     if stopped is None:
         removed, kept, stopped = _remove_emptied(root, plan["folders"], plan_id, why)
-    complete = not skipped and not kept and stopped is None
+    # No merge ends these splits: each reason says what a person does first, and a new preview then follows.
+    remaining = [
+        {"parent": row["parent"], "spellings": [variant["name"] for variant in row["variants"]], "reason": row["reason"]}
+        for row in plan["listed"] if row.get("mergeable") is False
+    ]
+    # A blocked file can lie in a folder that only the store holds, so no kept folder on disk speaks for it.
+    complete = not (skipped or kept or plan["blocked"] or remaining) and stopped is None
     outcome = {
         "outcome": "committed" if complete and (moved or removed) else "partial" if moved or removed else "unchanged",
         "moved_count": len(moved),
@@ -508,6 +552,8 @@ def apply(vault_root: Path, *, plan_id: str, why: str) -> dict[str, Any]:
         "skipped": skipped[:LIST_LIMIT],
         "removed_folders": removed,
         "kept_folders": kept,
+        "remaining_split_count": len(remaining),
+        "remaining_splits": remaining[:LIST_LIMIT],
         **({"stopped": stopped} if stopped is not None else {}),
     }
     # A job's receipt keeps the compact reply of a write, so the merge's own account goes in its notes.
@@ -525,7 +571,7 @@ def apply(vault_root: Path, *, plan_id: str, why: str) -> dict[str, Any]:
 def _remove_emptied(
     root: Path, folders: list[str], plan_id: str, why: str
 ) -> tuple[list[str], list[dict], dict | None]:
-    """Remove each listed spelling that holds no file and is still a split, under the boundary.
+    """Remove each listed spelling that holds nothing and is not the right one, under the boundary.
 
     Returns the folders removed, those kept with why, and why removal stopped, if it did.
     """
@@ -537,29 +583,19 @@ def _remove_emptied(
         with _store_view(root) as view:
             trees: list[list[str]] = []
             for folder in folders:
-                if not (root / folder).is_dir():
-                    continue
                 parent, _, name = folder.rpartition("/")
-                directory = root / parent if parent else root
-                reason = access.writable_reason(root, folder)
-                tree = None if reason else _empty_tree(root, view, folder)
-                if tree is None and reason is None and not _files_under(root, view, folder):
-                    # The export drops these files (an editor's or a system's), so the split no longer
-                    # blocks it; the merge never deletes a file, so the owner removes the folder.
-                    reason = "only files an export drops are under it; remove the folder by hand"
-                if tree is None:
-                    kept.append({"path": folder, "reason": reason or "files are still under it"})
-                elif not any(
-                    name in group
-                    for group in sibling_groups(
-                        vault._listed(directory),  # noqa: SLF001
-                        lambda sibling, directory=directory: (directory / sibling).is_dir(),
-                        parent=parent,
-                    )
-                ):
-                    kept.append({"path": folder, "reason": "it is no longer a split"})
+                # A volume that folds case answers for a spelling that it does not list: that folder is another one.
+                if name not in vault._listed(root / parent):  # noqa: SLF001
+                    continue
+                reason = (
+                    access.writable_reason(root, folder)
+                    or _kept_reason(root, view, folder)
+                    or _spelling_reason(root, view, folder)
+                )
+                if reason is not None:
+                    kept.append({"path": folder, "reason": reason})
                 else:
-                    trees.append(tree)
+                    trees.append(_tree(root, folder))
             if not trees:
                 return None
             if _removal_log(root, plan_id, [tree[-1] for tree in trees], why).warning is not None:
@@ -628,7 +664,8 @@ def _previewed(root: Path, unit: dict) -> dict:
 
     try:
         result = move_file(
-            root, old_path=unit["from"], new_path=unit["to"], update_wikilinks=True, preview=True
+            root, old_path=unit["from"], new_path=unit["to"], update_wikilinks=True, preview=True,
+            folds_into=_fold(unit),
         )
     except (MoveFileError, OpError) as error:
         # A preview writes nothing, so a refusal skips only this unit; a programming error is neither and
@@ -650,6 +687,13 @@ def _previewed(root: Path, unit: dict) -> dict:
         first = refused[0] if refused else {"code": "MOVE_REFUSED", "cause": "the move cannot commit"}
         return {**unit, "code": first.get("code"), "reason": f"{first.get('path', unit['from'])}: {first.get('cause')}"}
     return {**unit, "digest": result.preview_digest}
+
+
+def _fold(unit: dict) -> str:
+    """The folder that the unit's split folds into: its new path up to the first name that the merge respells."""
+    new = unit["to"].split("/")
+    depth = next(index for index, (old, name) in enumerate(zip(unit["from"].split("/"), new, strict=False)) if old != name)
+    return "/".join(new[: depth + 1])
 
 
 def _move(root: Path, unit: dict) -> dict:
@@ -674,6 +718,7 @@ def _move(root: Path, unit: dict) -> dict:
                     preview_digest=digest,
                     # Keeps the bytes of each append-only page the move repoints, owner-only.
                     record_repoints=True,
+                    folds_into=_fold(unit),
                 ),
             )
         except MoveFileError as error:

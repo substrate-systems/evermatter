@@ -73,7 +73,8 @@ class Lifecycle:
 
     ``binary_moves`` move binary records whose files the writer renames right after the commit
     (``binaries.relocated``). ``vacated_folders`` are the folders that a folder trash or recovery
-    moves away as a whole (``StoreChange.vacated_folders``).
+    moves away as a whole (``StoreChange.vacated_folders``). ``folds_into`` is the folder that a merge folds a
+    split into (``StoreChange.folds_into``).
     """
 
     moves: tuple[PageMove, ...] = ()
@@ -82,6 +83,7 @@ class Lifecycle:
     binary_moves: tuple[BinaryMove, ...] = ()
     expect: Mapping[str, Expect] = field(default_factory=dict)
     vacated_folders: tuple[str, ...] = ()
+    folds_into: str | None = None
 
 
 class NoStoreChange(ValueError):
@@ -534,6 +536,7 @@ def _commit(
             binary_deletes=plan.lifecycle.binary_deletes,
             binary_moves=plan.lifecycle.binary_moves,
             vacated_folders=plan.lifecycle.vacated_folders,
+            folds_into=plan.lifecycle.folds_into,
             refresh=tuple(plan.refresh),
             expect=plan.expectations(),
             relationship_change=relationship_change,

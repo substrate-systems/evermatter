@@ -1109,3 +1109,52 @@ def test_no_writer_moves_protected_content_into_a_capture_namespace(configured_b
             commands.op_move_file(vault, old_path=PRIVATE, new_path="Knowledge Base/Capture/private.md")
     assert (vault / PRIVATE).exists()
     assert not (vault / "Knowledge Base/Capture/private.md").exists()
+
+
+def test_a_limited_caller_hears_no_name_of_a_folder_that_it_may_not_see(configured_boundary, vault):
+    """Defect: each write beside a folder split warned with the name of the other spelling, whoever asked."""
+    from evermatter import commands, state_migration
+    from evermatter import vault as vault_module
+    from evermatter.create_directory import create_directory
+    from evermatter.create_file import create_file
+    from evermatter.preserve import preserve
+    from evermatter.vault_store import case_check
+
+    capture, device = "Knowledge Base/Capture", "Knowledge Base/Evidence/Device"
+    config, authenticate = configured_boundary
+    data = json.loads(config.read_text())
+    data["capture_paths"].append(device)
+    config.write_text(json.dumps(data))
+    inbox = vault / "Knowledge Base/_Governance/scopes/inbox.yaml"
+    inbox.write_text(inbox.read_text().replace('["Capture/**"]', '["Capture/**", "Evidence/Device/**"]'))
+    stop = state_migration.assert_offline_migration_authority(source="limited twin stop window")
+    state_migration.arm_connector_boundary_offline(vault, authority=stop)
+    for folder in (capture, device):
+        for rel, project in (("Garden-Beds/a.md", "public"), ("Garden-Beds/b.md", "public"), ("garden_beds/c.md", "private")):
+            page = vault / folder / rel
+            page.parent.mkdir(parents=True, exist_ok=True)
+            page.write_text(f"---\nproject: {project}-project\n---\ninformation\n", encoding="utf-8")
+
+    def heard(name):
+        """What a create, a new folder, a move, a preserve and each refusal text tell the caller."""
+        target, hidden = f"{capture}/Garden-Beds", f"{capture}/garden_beds"
+        made = create_file(vault, path=f"{target}/{name}.md", content="A new bed.\n")
+        folder = create_directory(vault, path=target)
+        moved = commands.op_move_file(vault, old_path=made.path, new_path=f"{target}/{name}-moved.md")
+        kept = preserve(vault, scope="Device", category="Garden-Beds", filename=f"{name}.txt", content=name)
+        barred = vault_module.barred_folder_reason(vault, f"{capture}/Garden_Beds", hidden)
+        twin = case_check.refusal(f"{capture}/Garden_Beds/", f"{hidden}/", vault)
+        return [made.warnings, folder.warnings, moved["warnings"], kept.warnings, barred, str(twin)]
+
+    with principal.request_scope(authenticate("limited")):
+        limited = heard("limited")
+        try:
+            merge = commands.op_maintain_memory(vault, mode="path-variants")
+        except ValueError as refused:
+            merge = refused
+    with principal.request_scope(principal.owner_principal(surface="cli")):
+        owner = heard("owner")
+        named = commands.op_maintain_memory(vault, mode="path-variants")
+
+    assert "garden_beds" not in str([*limited, str(merge)])
+    assert all("garden_beds" in str(answer) for answer in [*owner, named])

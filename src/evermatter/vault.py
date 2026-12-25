@@ -4996,6 +4996,30 @@ def _recheck_bounded_parent_path(path: Path, expected: PathIdentity) -> None:
         raise PathGuardError("PATH_GUARD_CHANGED", "guarded directory changed")
 
 
+#: What opening or reading a folder or a file answers when it was removed or replaced since it was looked at, or
+#: when the process is out of handles or memory or the volume is busy. Each passes; any other error, such as a missing
+#: permission, lasts until a person acts.
+_PASSING_READ_ERRNOS = frozenset({
+    errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ESTALE, errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EBUSY,
+    errno.ETIMEDOUT,
+})
+#: Windows answers this while another process holds the entry open; its errno reads as a missing permission.
+_WINDOWS_ENTRY_IN_USE = 32
+
+
+def read_fault(error: OSError) -> PathGuardError:
+    """The guard error of a folder or a file that could not be read: it changed meanwhile, or it is unreadable.
+
+    A reader's admission check can run into a deadline here. That `TimeoutError` is an `OSError` too, but says nothing
+    about the folder, so it is raised as it is.
+    """
+    if isinstance(error, TimeoutError) and error.errno is None:
+        raise error
+    if error.errno in _PASSING_READ_ERRNOS or getattr(error, "winerror", None) == _WINDOWS_ENTRY_IN_USE:
+        return PathGuardError("PATH_GUARD_CHANGED", "guarded directory changed")
+    return PathGuardError("PATH_GUARD_IO", "guard directory is unreadable")
+
+
 def _bounded_directory_entries(
     path: Path,
     *,
@@ -5011,7 +5035,7 @@ def _bounded_directory_entries(
     try:
         descriptor = _open_directory_path(path)
     except OSError as error:
-        raise PathGuardError("PATH_GUARD_CHANGED", "guarded directory changed") from error
+        raise read_fault(error) from error
     iterator = None
     try:
         opened = os.fstat(descriptor)
@@ -5074,9 +5098,7 @@ def _bounded_directory_entries(
                     else (path / name).lstat()
                 )
             except OSError as error:
-                raise PathGuardError(
-                    "PATH_GUARD_CHANGED", "guarded directory entry changed"
-                ) from error
+                raise read_fault(error) from error
             entry_relative = f"{relative}/{name}"
             entries.append(_identity(entry_relative, info))
         if not _same_identity(expected, os.fstat(descriptor)):
@@ -5208,7 +5230,7 @@ class DirectoryCensusGuard:
                 missing.append(relative)
                 continue
             except OSError as error:
-                raise PathGuardError("PATH_GUARD_IO", "guard directory is unreadable") from error
+                raise read_fault(error) from error
             if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or _is_reparse(info):
                 raise PathGuardError("PATH_GUARD_UNSAFE", "guard directory is unsafe")
             if index < len(parts) - 1:
@@ -6136,14 +6158,12 @@ class _CreatedDirectory:
 
 
 def _refused_parent(
-    error: held_fs.HeldFsError | None, changed: set[str], detail: str
+    vault_root: Path, folder: str, error: held_fs.HeldFsError | None, changed: set[str], detail: str
 ) -> PathGuardError:
-    """The guard error for a refused folder creation; a name variant keeps its own code."""
+    """The guard error for a refused creation of `folder`; a name variant keeps its own code."""
     if error is not None and error.code == "PATH_VARIANT_EXISTS":
-        return PathGuardError(
-            "PATH_VARIANT_EXISTS",
-            f"folder already exists as '{error.existing_leaf}'; use that spelling",
-        )
+        twin = str(PurePosixPath(folder).with_name(error.existing_leaf))
+        return PathGuardError("PATH_VARIANT_EXISTS", barred_folder_reason(vault_root, folder, twin))
     code = "PATH_GUARD_CHANGED" if error is not None and error.code in changed else "PATH_GUARD_UNSAFE"
     return PathGuardError(code, detail)
 
@@ -6199,7 +6219,7 @@ def _create_missing_guard_parents(
             )
             if not created.ok:
                 raise _refused_parent(
-                    created.error,
+                    vault_root, relative, created.error,
                     {"DESTINATION_EXISTS", "MISSING"},
                     "guard ancestor creation was refused",
                 )
@@ -6459,6 +6479,28 @@ def name_twins(names: Iterable[str], name: str) -> list[str]:
     return sorted(other for other in names if other != name and free_name_key(other) == key)
 
 
+def barred_folder_reason(vault_root: Path, folder: str, twin: str) -> str:
+    """Why `folder` cannot be made on disk while `twin`, another spelling of it, stands there: every door's one text.
+
+    Where the store holds `folder`, each spelling of a new path leads back to it (`canonical_variant`), so the text
+    never says to use `twin`: only a rename on disk helps. A caller limited to some folders may not see `twin`, so it
+    hears no name.
+    """
+    from .governance import egress
+    from .vault_store import mode, read
+
+    if egress.caller_restricted(vault_root):
+        return "the vault cannot make this folder on disk; ask the vault owner to look at its folder names"
+    if mode.store_mode_for_reads(vault_root):
+        with read.snapshot(vault_root) as view:
+            if view.holds_below(folder):
+                return (
+                    f"{twin} stands on disk in place of the stored folder {folder}; "
+                    "rename it to the stored spelling by hand"
+                )
+    return f"folder already exists as '{twin}'; use that spelling"
+
+
 def folder_split_warnings(vault_root: Path, directory: Path) -> list[str]:
     """One warning per folder on the way to `directory` that already has a variant sibling.
 
@@ -6510,6 +6552,11 @@ def folder_split_warnings(vault_root: Path, directory: Path) -> list[str]:
                 f"preview a merge with {preview_call}"
             )
         current = current / part
+    if warnings:
+        from .governance import egress
+
+        if egress.caller_restricted(vault_root):
+            return []
     return warnings
 
 
@@ -6557,7 +6604,7 @@ def _create_parent_dirs_held(
             )
             if not created.ok:
                 raise _refused_parent(
-                    created.error, {"DESTINATION_EXISTS"}, "batch directory creation was refused"
+                    root, relative, created.error, {"DESTINATION_EXISTS"}, "batch directory creation was refused"
                 )
             with created.require() as directory:
                 created_dirs.append(
@@ -8302,7 +8349,7 @@ def respell_new_path(
 
     A folder that the walk would create, because more path follows it or the caller says the leaf
     is a folder (`leaf_is_folder`), takes the spelling of an existing sibling folder with the same
-    `folder_lookalike_key` (`_steered_folder`). A file leaf keeps its spelling.
+    `folder_lookalike_key` (`_landing_spelling`). A file leaf keeps its spelling.
 
     `replacing` is the path that a move vacates. It is not a sibling to land
     on, so a move that changes only the case or Unicode form of a name still
@@ -8321,36 +8368,33 @@ def respell_new_path(
     current = root
     spelled: list[str] = []
     for index, part in enumerate(parts):
+        rest = parts[index + 1 :]
         try:
             os.lstat(current / part)
+            stands = True
         except FileNotFoundError:
-            pass
+            stands = False
         except OSError:
             return rel
-        else:
-            rest = parts[index + 1 :]
+        if stands and not rest and _existing_file(current / part):
             # A leaf that is a file keeps its spelling, so its folder needs no listing.
-            if rest or not _existing_file(current / part):
-                part = _split_spelling(
-                    root, _listed(current), part, "/".join(spelled), replacing,
-                    exists=lambda name, base=current, rest=rest: _existing_file(base.joinpath(name, *rest)),
-                    entries=lambda name, base=current: _disk_entries(base / name),
-                )
             spelled.append(part)
-            current = current / part
-            continue
+            break
         names = _listed(current)
         prefix = "/".join(spelled)
-        variant = _sibling_spelling(names, part, prefix, replacing)
-        if variant is None and (index + 1 < len(parts) or leaf_is_folder):
-            variant = _steered_folder(
-                root, names, part, prefix, replacing, lambda name, base=current: _disk_entries(base / name)
+        if stands:
+            part = _split_spelling(
+                root, names, part, prefix, replacing,
+                exists=lambda name, base=current, rest=rest: _existing_file(base.joinpath(name, *rest)),
             )
-        if variant is None:
-            spelled.extend(parts[index:])
-            break
-        spelled.append(variant)
-        current = current / variant
+        else:
+            variant = _landing_spelling(root, names, part, prefix, replacing, folder=bool(rest) or leaf_is_folder)
+            if variant is None:
+                spelled.extend(parts[index:])
+                break
+            part = variant
+        spelled.append(part)
+        current = current / part
     return "/".join(spelled)
 
 
@@ -8373,37 +8417,44 @@ def _disk_entries(directory: Path) -> set[str] | None:
 
 
 def canonical_variant(
-    vault_root: Path,
-    parent: str,
-    spellings: Iterable[str],
-    entries: Callable[[str], set[str] | None],
+    vault_root: Path, parent: str, spellings: Iterable[str], view: Any = None, *, asked: str | None = None
 ) -> str | None:
-    """The spelling of a folder split under `parent` that writes and merges converge on.
+    """The right one among the `spellings` of one folder name under `parent`, or None when no rule decides.
 
-    None when no spelling is a folder. `entries` gives a spelling's folder entries, or None for a
-    spelling that is not a folder. The spelling in NFC wins first, because an export refuses any
-    other form. Next comes a spelling that the layout declares (`layout.declared_folders`) or that
-    the project registry names, because code reads those folders by their exact spelling. Then the
-    folder with the most entries, which a merge into it only grows, and last code-point order.
+    The one answer to that question: a write into a split, the merge, its preview, its clean-up and its refusals
+    all ask here, so none of them works against another. `view` is the store snapshot, None in file mode.
 
-    At the top of the vault or of the managed root, code reads folders that no registry declares
-    (such as the Records tree), so a split there with no declared spelling has no canonical one:
-    a count could send a whole tree into a spelling that code never reads.
+    A spelling that is no folder, in the store or on disk, never wins. The rules, in order:
+
+    1. A name in NFC, because an export refuses any other form.
+    2. A folder that the layout declares (`layout.declared_folders`) or that the project registry names, because
+       code reads it by its exact spelling.
+    3. A folder that the store holds a page or a binary below, because the disk only shows what the store holds.
+       `asked`, a spelling that a person chose, counts as held: the one that a move gives to its own folder
+       (`_chosen_spelling`), or the one that holds a person's files, which the store is about to take there. In
+       a merge that is the spelling chosen here, and never one of a folder below it.
+    4. The folder with the most entries, which a merge into it only grows. An entry that the store holds counts
+       before its file is on disk.
+    5. Code-point order.
+
+    At the top of the vault or of the managed root, code reads folders that no registry declares (such as the
+    Records tree). A split there with no declared spelling has no right one, because a rule below the second
+    could send a whole tree into a spelling that code never reads.
     """
-    counts = {name: len(found) for name in spellings if (found := entries(name)) is not None}
+    paths = {name: f"{parent}/{name}" if parent else name for name in spellings}
+    counts = {name: len(held) for name, path in paths.items() if (held := folder_entries(vault_root, view, path)) is not None}
     if not counts:
         return None
     declared, registered = _exact_spellings(vault_root)
-    if parent in {"", managed_root_key()} and not any(
-        (f"{parent}/{name}" if parent else name) in declared for name in counts
-    ):
+    if parent in {"", managed_root_key()} and declared.isdisjoint(paths[name] for name in counts):
         return None
 
-    def rank(name: str) -> tuple[bool, bool, int, str]:
-        path = f"{parent}/{name}" if parent else name
+    def rank(name: str) -> tuple[bool, bool, bool, int, str]:
+        path = paths[name]
         return (
             unicodedata.normalize("NFC", name) != name,
             path not in declared and name not in registered,
+            view is not None and name != asked and not view.holds_below(path),
             -counts[name],
             name,
         )
@@ -8419,7 +8470,8 @@ def _split_spelling(
     replacing: str | None,
     *,
     exists: Callable[[str], bool],
-    entries: Callable[[str], set[str] | None],
+    view: Any = None,
+    asked: str | None = None,
 ) -> str:
     """The spelling an existing folder `part` on a destination's way takes.
 
@@ -8441,22 +8493,7 @@ def _split_spelling(
     ]
     if not variants or exists(part):
         return part
-    return canonical_variant(vault_root, prefix, [part, *variants], entries) or part
-
-
-def _sibling_spelling(
-    names: Iterable[str], part: str, prefix: str, replacing: str | None
-) -> str | None:
-    """The spelling of the first sibling in ``names`` that shares ``part``'s name key.
-
-    The path that a move vacates is no sibling.
-    """
-    variants = [
-        name
-        for name in held_fs.name_variants(names, part)
-        if (f"{prefix}/{name}" if prefix else name) != replacing
-    ]
-    return variants[0] if variants else None
+    return canonical_variant(vault_root, prefix, [part, *variants], view, asked=asked) or part
 
 
 def _exact_spellings(vault_root: Path) -> tuple[frozenset[str], frozenset[str]]:
@@ -8470,38 +8507,43 @@ def _exact_spellings(vault_root: Path) -> tuple[frozenset[str], frozenset[str]]:
     return layout.declared_folders(vault_root), registered
 
 
-def _steered_folder(
+def _landing_spelling(
     vault_root: Path,
     names: Iterable[str],
     part: str,
     prefix: str,
     replacing: str | None,
-    entries: Callable[[str], set[str] | None],
+    *,
+    folder: bool,
+    view: Any = None,
 ) -> str | None:
-    """The spelling of the sibling folder that a folder `part`, which the walk would create, lands in.
+    """The one of `names`, the names in `prefix`, that `part`, which is none of them, lands in; None when it is new.
 
-    The siblings are `names` under `prefix`. A target is an existing folder (`entries` is not None)
-    with the same `folder_lookalike_key`; the path that a move vacates is no target. One target gives
-    its spelling. Several give their canonical spelling (`canonical_variant`), so the write adds no
-    third spelling. None keeps the caller's spelling: no target, a parent where the rule does not apply
-    (`separator_rule_applies`), a folder the layout declares, or a project
-    folder the registry names in the research folder, the one place code reads it by exact spelling.
+    The candidates are the names with its `vault_name_key` and, for a `folder` where the separator rule applies
+    (`separator_rule_applies`), those with its `folder_lookalike_key`. `canonical_variant` picks the right one, as
+    it does for the merge, so a spelling that a split does not hold lands where the merge sends the split. The path
+    that a move vacates is no candidate.
+
+    Where that rule names none (files, or a split at the top of the vault), the first case variant takes the write,
+    because one more spelling would only widen the split. A folder that the layout declares, or a project folder that
+    the registry names in the research folder, is read by its exact spelling: it stays new beside mere look-alikes.
     """
-    if not separator_rule_applies(prefix):
-        return None
-    targets = [
-        name
-        for name in folder_variants(names, part)
-        if (f"{prefix}/{name}") != replacing and entries(name) is not None
-    ]
-    if not targets:
-        return None
-    from . import project_keys
+    listed = set(names)
 
-    declared, registered = _exact_spellings(vault_root)
-    if f"{prefix}/{part}" in declared or (part in registered and prefix == project_keys.project_parent_rel(vault_root)):
+    def others(found: Iterable[str]) -> list[str]:
+        return [name for name in found if (f"{prefix}/{name}" if prefix else name) != replacing]
+
+    same = others(held_fs.name_variants(listed, part))
+    alike = others(folder_variants(listed, part)) if folder and separator_rule_applies(prefix) else []
+    if alike and not same:
+        from . import project_keys
+
+        declared, registered = _exact_spellings(vault_root)
+        if f"{prefix}/{part}" in declared or (part in registered and prefix == project_keys.project_parent_rel(vault_root)):
+            return None
+    if not same and not alike:
         return None
-    return targets[0] if len(targets) == 1 else canonical_variant(vault_root, prefix, targets, entries)
+    return canonical_variant(vault_root, prefix, {*same, *alike}, view) or (same[0] if same else None)
 
 
 def _respells_folder(replacing: str | None, prefix: str, part: str) -> bool:
@@ -8514,11 +8556,28 @@ def _respells_folder(replacing: str | None, prefix: str, part: str) -> bool:
     asked = [*filter(None, prefix.split("/")), part]
     for depth, (left, new) in enumerate(zip(replacing.split("/")[:-1], asked, strict=False)):
         if left != new:
-            return vault_name_key(left) == vault_name_key(new) or (
-                separator_rule_applies("/".join(asked[:depth]))
-                and folder_lookalike_key(left) == folder_lookalike_key(new)
-            )
+            return _one_folder_name("/".join(asked[:depth]), left, new)
     return False
+
+
+def _chosen_spelling(replacing: str | None, prefix: str, part: str) -> str | None:
+    """`part` when the move out of `replacing` gives this folder itself another spelling, which a person chose.
+
+    A folder that keeps its spelling below the respelled one was not chosen: `shed/Sub/` that a merge takes to
+    `Shed/` says nothing about `Shed/Sub/` beside `Shed/sub/`.
+    """
+    if not _respells_folder(replacing, prefix, part):
+        return None
+    left = replacing.split("/")[:-1]
+    depth = len(prefix.split("/")) if prefix else 0
+    return part if depth < len(left) and left[depth] != part and _one_folder_name(prefix, left[depth], part) else None
+
+
+def _one_folder_name(parent: str, name: str, other: str) -> bool:
+    """Whether two folder names under `parent` are spellings of one name."""
+    return vault_name_key(name) == vault_name_key(other) or (
+        separator_rule_applies(parent) and folder_lookalike_key(name) == folder_lookalike_key(other)
+    )
 
 
 def _respell_in_store(
@@ -8574,20 +8633,13 @@ def _respell_in_store(
                     exists=lambda name, prefix=prefix, rest=rest: _stored_or_on_disk(
                         vault_root, view, "/".join(filter(None, (prefix, name, *rest)))
                     ),
-                    entries=lambda name, prefix=prefix: folder_entries(
-                        vault_root, view, f"{prefix}/{name}" if prefix else name
-                    ),
+                    view=view,
+                    asked=part if holds_outside_files else _chosen_spelling(replacing, prefix, part),
                 )
                 spelled.append(part)
                 continue
-            variant = _sibling_spelling(names, part, prefix, replacing)
-            if variant is None and (index + 1 < len(parts) or leaf_is_folder):
-                variant = _steered_folder(
-                    vault_root, names, part, prefix, replacing,
-                    lambda name, prefix=prefix: folder_entries(
-                        vault_root, view, f"{prefix}/{name}" if prefix else name
-                    ),
-                )
+            folder = bool(rest) or leaf_is_folder
+            variant = _landing_spelling(vault_root, names, part, prefix, replacing, folder=folder, view=view)
             if variant is None:
                 spelled.extend(parts[index:])
                 break

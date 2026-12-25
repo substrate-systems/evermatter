@@ -821,7 +821,7 @@ The names function and folder steering SHALL read the keys of every spelling of 
 - **AND** the second move passes validation
 
 ### Requirement: New paths and merges take the stored folder spelling
-A new page or binary path SHALL take the stored spelling of each folder on its way. A folder is stored when the store holds a page or a binary below it. A spelling that only the disk shows SHALL count only where the store holds none, for a file that exists as asked, and for a move that only respells its own folder. A merge SHALL choose its canonical spelling among the stored ones. The merge and the move SHALL refuse a binary whose stored folder a case twin on disk bars, and name that twin.
+A new page or binary SHALL take the stored spelling of each folder on its way. A folder is stored when the store holds a page or binary below it. A spelling only on disk SHALL count only where the store holds none, for a file that exists as asked, and for a move that only respells its own folder. A merge SHALL use the one canonical rule, and only its moves MAY open that spelling beside a stored one. A merge or move SHALL refuse a binary whose stored folder a twin on disk bars, and name the twin.
 
 #### Scenario: A picture sent to a folder that only the disk shows lands in the stored spelling
 - **WHEN** a governed create or move names `Notes/Garden/tulip.png`, the store holds a page or a binary only in `Notes/garden/`, and `Notes/Garden/` stands on disk with more files
@@ -830,6 +830,11 @@ A new page or binary path SHALL take the stored spelling of each folder on its w
 #### Scenario: A merge folds a folder that only the disk shows into the stored spelling
 - **WHEN** the store holds one page in `Notes/garden/`, and `Notes/Garden/` stands on disk with more files that are not pages
 - **THEN** the path-variants preview names `garden` as canonical, moves those files into it and blocks no stored page
+
+#### Scenario: A merge fills the declared folder that only the disk shows
+- **WHEN** the store holds pages only in `Notes/insights/`, and the declared `Notes/Insights/` stands empty on disk
+- **THEN** the merge moves every page into `Notes/Insights/`, in the store and on disk, and removes `Notes/insights/`
+- **AND** a governed move of one page to `Notes/Insights/` outside the merge is still refused with `CASE_COLLISION`
 
 #### Scenario: A folder on disk that bars the stored folder is named
 - **WHEN** the store holds `Notes/garden/` with no folder on disk, and `Notes/Garden/` stands there with files that are not pages

@@ -301,6 +301,8 @@ class StoreChange:
     #: (``folder_intent``), and the projector removes the folder once nothing queued below it is
     #: left to move and it is empty.
     vacated_folders: tuple[str, ...] = ()
+    #: The folder that a merge folds the other spellings of its name into (``case_check``); no other change has one.
+    folds_into: str | None = None
     relationship_change: relationships.Change | None = None
     anchor_landings: tuple[unit_anchors.AnchorLanding, ...] = ()
     supersessions: tuple[canonicity.Supersession, ...] = ()
@@ -1158,7 +1160,7 @@ def commit(
         )
         if newly_occupied is not None:
             # An outside edit imports at the person's path, so only a governed commit is refused.
-            case_check.verify(tx, newly_occupied)
+            case_check.verify(tx, newly_occupied, writer.root)
         relationship_paths: list[str] = []
         if change.relationship_change is not None:
             affected = relationships.apply(

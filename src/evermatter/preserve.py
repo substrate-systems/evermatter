@@ -75,6 +75,7 @@ from .vault import (
     DefiniteNoEffect,
     FrontmatterError,
     PathGuard,
+    PathGuardError,
     PlannedWrite,
     PreparedBinaryContent,
     _is_reparse,
@@ -1303,6 +1304,9 @@ def preserve(
     except _NativePrepared:
         raise
     except Exception as e:
+        if isinstance(e, PathGuardError) and e.code == "PATH_VARIANT_EXISTS":
+            # The batch wrote nothing: another spelling of the folder stands on disk where the file needs one.
+            raise PreserveError(e.code, [], e.reason) from e
         if privacy_log.content_private_logging_enabled():
             log.error(
                 "hosted preserve failed code=HOSTED_PRESERVE_FAILED artifact_written=%s",

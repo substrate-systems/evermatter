@@ -12,11 +12,12 @@ from __future__ import annotations
 import datetime as dt
 import logging
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import access, held_fs, reserved_paths
 from .vault import (
     VaultPathError,
+    barred_folder_reason,
     folder_split_warnings,
     in_curated_tree,
     kept_name_refusal,
@@ -164,9 +165,10 @@ def create_directory(
                         if created.error is not None and created.error.code == "PATH_VARIANT_EXISTS":
                             raise CreateDirectoryError(
                                 code="PATH_VARIANT_EXISTS",
-                                reason=(
-                                    f"folder already exists as '{created.error.existing_leaf}'; "
-                                    "use that spelling"
+                                reason=barred_folder_reason(
+                                    vault_root,
+                                    current_rel,
+                                    str(PurePosixPath(current_rel).with_name(created.error.existing_leaf)),
                                 ),
                             )
                         raise CreateDirectoryError(
