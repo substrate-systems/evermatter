@@ -35,7 +35,7 @@ from relayout_fixture import (
 )
 
 from evermatter import __main__ as cli
-from evermatter import layout, obsidian_links
+from evermatter import access, layout, obsidian_links
 from evermatter.cli_ops import OpError
 from evermatter.relayout import inventory, plan, preflight, repoint
 
@@ -486,6 +486,8 @@ def test_a_link_to_a_page_in_a_closed_folder_follows_the_page(vault, capsys):
     """Catches a plan that takes the link for one to no page, because replies leave out a page of a closed folder."""
     page, link = vault / LINK_LAB, f"{KB}/Notes/Productions/Video/launch-clip"
     page.write_text(page.read_text(encoding="utf-8") + f"\n[[{link}]]\n", encoding="utf-8")
+    (vault / KB / "_access.yaml").write_text("excluded:\n  - Notes/Productions\n", encoding="utf-8")
+    assert not access.is_indexable(vault, f"{link}.md")
     moved = move_of(report := full_report(capsys, vault), f"{link}.md")["new_path"]
     assert [edit["new"] for edit in items(report["link_edits"]) if edit["old"] == link] == [Path(moved).stem]
 
