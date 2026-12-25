@@ -91,6 +91,8 @@ def _run(
     *flags: str,
 ) -> str:
     monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    for nudge in (hook, retrieve_hook):
+        monkeypatch.setattr(nudge, "_account_level", False)  # `main` sets it for the process; a later test must not see it
     if module is tool_result_hook:
         monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")  # as `--activation-mode mcp` in both editions' commands
     else:

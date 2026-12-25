@@ -1296,8 +1296,10 @@ def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> li
         # A picture's metadata terms are a paragraph of their own (`picture_terms.PICTURE_TERMS_VERSION`).
         terms = getattr(page, "metadata_terms", "")
         return chunk_text(page.title, f"{body}\n\n{terms}" if terms else body)
+    from .preserve import extracted_heading_at
+
     body = page.body or ""
-    idx = body.find("## Extracted text")
+    idx = extracted_heading_at(body)
     if idx == -1:
         return chunk_text(page.title, page.search_body)
     head = body[:idx]

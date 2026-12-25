@@ -136,11 +136,11 @@ def test_a_name_the_pack_does_not_close_fails_when_the_settings_load(setting) ->
 
 
 def test_the_name_sets_are_the_provider_packs() -> None:
-    """cellctl keeps a copy of the pack's closed names (the no-dev runtime cannot import it); this pins them equal."""
+    """cellctl reads the pack's closed names itself (the no-dev runtime cannot import the service); this pins the readers equal."""
     from evermatter import link_providers
 
     assert reconcile.LINK_ACQUISITION_COLUMNS == frozenset(link_providers.COLUMNS)
-    assert reconcile.LINK_ACQUISITION_ROUTES == link_providers.ROUTES
+    assert reconcile.LINK_ACQUISITION_ROUTES == link_providers.routes()
 
 
 def test_the_override_states_and_host_rule_are_the_runtime_packs() -> None:
