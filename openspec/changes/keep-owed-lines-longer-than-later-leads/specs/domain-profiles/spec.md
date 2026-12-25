@@ -10,9 +10,9 @@ In a default connector reply that does not fit as released, the `about` of a pro
 
 - **WHEN** a default reply is too long and holds the `atlas` profile with lines
 - **THEN** `domain_profiles.about` holds the short form, ahead of the profiles
-- **AND** the profile's lines, label and references are as released
+- **AND** the profile's label is as released, and its lines have the short form of "A cut reply words the owed lines shortly"
 
 #### Scenario: The hook gets the long framing
 
 - **WHEN** a hook receives a packet whose connector reply would be cut
-- **THEN** the block's `about` is the long form
+- **THEN** the block's `about` is the long form, and each line keeps its own `ref` and `text`

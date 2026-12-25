@@ -57,53 +57,20 @@ Where owed lines do not all fit, the stance lines beyond the first half SHALL go
 - **WHEN** the first half of the stance fits and only one of two owed entries does
 - **THEN** the reply holds the first half and the first entry, and names the other entry
 
-### Requirement: A cut reply names each lead once
-
-In a default reply that does not fit as released, a lead of `task_context` SHALL lose `read_ref` and keep `ref` when `read_page` opens that `ref` for this caller as the lead's own page. Otherwise it SHALL keep both. This SHALL be the first step, before any block goes. It SHALL NOT count as a cut, and the lead's title SHALL stay. The served-context row SHALL still hold the page's path, and `next_action` SHALL name the reference that the leads hold.
-
-#### Scenario: A page with an id
-
-- **WHEN** a lead's `ref` is the page's id reference and its `read_ref` is the page's path, and the reply is too long
-- **THEN** the lead holds `ref` alone, and `read_page` with it returns the page and its path
-
-#### Scenario: A page without an id
-
-- **WHEN** a lead's `ref` and `read_ref` are the same path, and the reply is too long
-- **THEN** the lead holds `ref` alone
-
-#### Scenario: Two pages hold one id
-
-- **WHEN** two pages that the caller may see hold the same id, one of them is a lead, and the reply is too long
-- **THEN** that lead keeps both references, because a read of the id is refused as ambiguous and a read of the path is not
-
-#### Scenario: The twin is hidden
-
-- **WHEN** a restricted caller is served a lead whose id a page that it may not see holds too
-- **THEN** the lead holds `ref` alone, exactly as without the other page
-
-#### Scenario: One reference is enough
-
-- **WHEN** the reply fits once its leads hold one reference each
-- **THEN** `omitted` is absent, and `user_summary` and `limits` stay as they were
-
-#### Scenario: An approach keeps its read reference
-
-- **WHEN** a cut reply holds one of the owner's approaches in `task_context.methods`
-- **THEN** the approach has the `read_ref` that it was released with
-
 ### Requirement: A cut reply words the owed lines shortly
 
-When a reply does not fit as released, the fit SHALL word the owed blocks shortly before it takes any step, whatever the size. Neighbouring stance lines of one page SHALL share one item `{ref, lines}`: `ref` is the page's reference, without a unit, and `lines` holds the exact texts in their order. The `about` of `domain_profiles` SHALL take its short form. The rewording SHALL NOT count as a cut, and a block's generation SHALL be the one computed before it.
+When a reply does not fit as released, the fit SHALL word the owed blocks shortly before it takes any step, whatever the size. In the stance and in each profile entry, neighbouring lines of one page SHALL share one item `{ref, lines}`: `ref` is the page's reference, without a unit, and `lines` holds the exact texts in order. `domain_profiles.about` SHALL take its short form. The rewording SHALL NOT count as a cut, and a block's generation SHALL be the one computed before it.
 
 #### Scenario: Three lines of one page
 
 - **WHEN** the stance holds "Never uses exclamation marks.", "Gives prices with tax." and "Signs with the first name." from one page, and the reply is too long
 - **THEN** `stance.items` holds one item with the page's reference and the three texts in `lines`
 
-#### Scenario: Profile entries keep their fields
+#### Scenario: A profile entry names its page once
 
-- **WHEN** the owed blocks of a reply are reworded
-- **THEN** each profile entry has its `domain`, `label`, `lines` with their references, `basis` and `subjects`
+- **WHEN** the Cooking profile holds a preference and a goal on one page, the goal has a review date, and the reply is too long
+- **THEN** the entry's `lines` holds one item with the page's reference and two strings, each with its category before the text, and the goal's with its review date, as the hook shows them
+- **AND** the entry has its `domain`, `label`, `basis` and `subjects`
 
 #### Scenario: The rewording alone is enough
 
@@ -113,44 +80,21 @@ When a reply does not fit as released, the fit SHALL word the owed blocks shortl
 #### Scenario: A reply that fits
 
 - **WHEN** the released reply fits its size
-- **THEN** each stance line keeps its own item with `ref` and `text`, and the profiles keep the long framing
+- **THEN** each stance line and each profile line keeps its own item with `ref` and `text`, and the profiles keep the long framing
 
 #### Scenario: The reworded stance is held
 
 - **WHEN** a reply held the whole stance in its short form and the caller returns the token
 - **THEN** the next packet marks the stance `unchanged`
 
-### Requirement: The stance names the pages whose lines did not fit
-
-A `stance` block whose own bound left lines out SHALL carry `omitted_pages`: the references of the pages that hold those lines, each once, in the stance's order, at most three. It SHALL name only pages that this caller may read, under the rule that admits the lines themselves. A block that left nothing out SHALL carry none.
-
-#### Scenario: Another page fills the bound
-
-- **WHEN** the lines of a first page fill the stance's bound, and three lines of the global profile do not fit
-- **THEN** `omitted` is 3 and `omitted_pages` holds the global profile's reference, although the block holds no line of that page
-
-#### Scenario: Every line fits
-
-- **WHEN** the stance's bound holds every line
-- **THEN** the block has no `omitted_pages`
-
-### Requirement: The page list changes no token and may be absent
-
-The stance's generation SHALL NOT depend on `omitted_pages`, so a caller's token from before the field stays valid. A read engine that does not write the field yet SHALL leave it out, and the reply then SHALL give the number and name no page. A comparison of two engines' replies SHALL NOT count this absence as a difference.
-
-#### Scenario: An engine does not write the field yet
-
-- **WHEN** a packet has `omitted` 3 and no `omitted_pages`
-- **THEN** the reply says that three standing lines are missing and names no page, and the stance's generation is the one that an engine with the field gives
-
 ### Requirement: An owed block says what it lacks
 
-A default reply that holds an owed stance SHALL carry `stance.omitted` when it is above zero, also a reply that fits: the number of stance lines that the reply lacks, those that the stance's own bound left out and those that the cut gave up. `omitted_pages` SHALL stand beside it when the bound left lines out. While a cut reply holds a part of the profiles block, `domain_profiles.omitted` SHALL name each entry that it gave up.
+A default reply that holds an owed stance SHALL carry `stance.omitted` when it is above zero, also a reply that fits: the number of stance lines that the reply lacks, those that the stance's own bound left out and those that the cut gave up. While a cut reply holds a part of the profiles block, `domain_profiles.omitted` SHALL name each entry that it gave up.
 
 #### Scenario: The bound left lines out of a reply that fits
 
 - **WHEN** a reply fits as released, and the stance's own bound left three lines out
-- **THEN** `stance.omitted` is 3, and `omitted_pages` names where they are
+- **THEN** `stance.omitted` is 3
 
 #### Scenario: Both causes
 
@@ -159,7 +103,7 @@ A default reply that holds an owed stance SHALL carry `stance.omitted` when it i
 
 ### Requirement: A reply counts the standing lines that it lacks
 
-In a cut reply that lacks owed lines, or that owes a stance whose own bound left lines out, `limits` SHALL count the standing lines that are missing, for both causes, with those of whole entries. It SHALL say what to do for each cause: a new recall for what the cut gave up, `read_page` for what the bound left out. The sentence SHALL take a short form once the agenda gave up its rows for the day, and SHALL be absent in the shortest status, where `omitted` alone names the block.
+In a cut reply that lacks owed lines, or that owes a stance whose own bound left lines out, `limits` SHALL count the standing lines that are missing, for both causes, with those of whole entries. For what the cut gave up it SHALL name a new recall with more room. For what the stance's own bound left out it SHALL say that the list for every chat is full, and SHALL name no page.
 
 #### Scenario: A profile entry was given up
 
@@ -170,27 +114,36 @@ In a cut reply that lacks owed lines, or that owes a stance whose own bound left
 #### Scenario: Both causes in one sentence
 
 - **WHEN** the cut gave up four lines, and the stance's own bound left three out
-- **THEN** `limits` says that 7 standing lines are missing: 4 come with a new recall, 3 with `read_page` and the page that holds them
+- **THEN** `limits` says that 7 standing lines are missing: 4 come with a new recall, and for 3 the list for every chat is full
 
 #### Scenario: Only the bound left lines out
 
 - **WHEN** a cut reply holds every owed line, and the stance's own bound left three lines out
-- **THEN** `limits` counts 3 and names `read_page`, not a new recall
+- **THEN** `limits` counts 3, says that the list for every chat is full, and names no new recall for them
 
 #### Scenario: The largest size was not enough
 
 - **WHEN** the reply that gave up an owed line already had the largest size
 - **THEN** `limits` names `read_page` with the page of the first line that was given up
 
+#### Scenario: Nothing is missing
+
+- **WHEN** a cut reply holds every owed line and the stance's bound left nothing out, or the caller holds the stance
+- **THEN** `limits` says nothing of standing lines
+
+### Requirement: The count costs no first lead and no rule
+
+The sentence on missing standing lines SHALL take a short form once the agenda gave up its rows for the day, and SHALL be absent in the shortest status. Before a rule in force goes, the sentence SHALL take its short form and then leave. Where it is absent, `omitted` alone SHALL name a block that was cut.
+
 #### Scenario: The shortest status
 
 - **WHEN** a small reply holds the first lead, the shortest status and one of three owed stance lines
 - **THEN** `omitted` names `stance`, `stance.omitted` is 2, and `limits` has no sentence on standing lines
 
-#### Scenario: Nothing is missing
+#### Scenario: Rules and no lead
 
-- **WHEN** a cut reply holds every owed line and the stance's bound left nothing out, or the caller holds the stance
-- **THEN** `limits` says nothing of standing lines
+- **WHEN** a packet holds two rules in force, an owed stance and no lead, and both rules fit the size only without the sentence on missing lines
+- **THEN** the reply holds both rules, `omitted` names `stance`, and `limits` has no sentence on standing lines
 
 ### Requirement: A cut reply holds what fits after the fewest steps
 
@@ -211,38 +164,37 @@ A reply that is too long SHALL give up its parts in the order of the scenario "T
 
 - **WHEN** a packet holds every block, and the reply must be shorter and shorter
 - **THEN** its parts go in this order:
-  1. the second reference of each lead, as "A cut reply names each lead once" says;
-  2. a block that this list does not name;
-  3. the text that explains a rules block that was checked and holds no rule;
-  4. `owner_page`;
-  5. `related`;
-  6. `domain_registers`;
-  7. the general list of `skills`, down to the turn's own items and a count;
-  8. `map`;
-  9. `learning`;
-  10. `vocabulary_delta`;
-  11. `episode_due`;
-  12. the longer text of `capture_policy`, never its shortest form;
-  13. the `unchanged` entries of `domain_profiles`, and the block when no entry in it is owed;
-  14. `relevant_due_refs`;
-  15. the turn's own `skills`;
-  16. the text that explains every other rules block, which beside a rule becomes one sentence;
-  17. `records`;
-  18. `subject_records`;
-  19. `positions`;
-  20. the leads after the third;
-  21. the rows of `agenda` other than those for `today` and `overdue`, down to their counts;
-  22. the owed stance lines beyond the first half;
-  23. the owed profile entries;
-  24. the first half of the owed stance;
-  25. the third lead, then the second;
-  26. a rules block that holds no rule;
-  27. the owner's approaches for the task, then the first lead;
-  28. the rules in force;
-  29. `anchors`;
-  30. `ambiguity`;
-  31. `turn_slice`;
-  32. in the shortest status, the first lead, which then does not go at 27
+  1. a block that this list does not name;
+  2. the text that explains a rules block that was checked and holds no rule;
+  3. `owner_page`;
+  4. `related`;
+  5. `domain_registers`;
+  6. the general list of `skills`, down to the turn's own items and a count;
+  7. `map`;
+  8. `learning`;
+  9. `vocabulary_delta`;
+  10. `episode_due`;
+  11. the longer text of `capture_policy`, never its shortest form;
+  12. the `unchanged` entries of `domain_profiles`, and the block when no entry in it is owed;
+  13. `relevant_due_refs`;
+  14. the turn's own `skills`;
+  15. the text that explains every other rules block, which beside a rule becomes one sentence;
+  16. `records`;
+  17. `subject_records`;
+  18. `positions`;
+  19. the leads after the third;
+  20. the rows of `agenda` other than those for `today` and `overdue`, down to their counts;
+  21. the owed stance lines beyond the first half;
+  22. the owed profile entries;
+  23. the first half of the owed stance;
+  24. the third lead, then the second;
+  25. a rules block that holds no rule;
+  26. the owner's approaches for the task, then the first lead;
+  27. the rules in force;
+  28. `anchors`;
+  29. `ambiguity`;
+  30. `turn_slice`;
+  31. in the shortest status, the first lead, which then does not go at 26
 
 #### Scenario: A short reply holds the turn's material
 
@@ -268,7 +220,7 @@ A reply that is too long SHALL give up its parts in the order of the scenario "T
 #### Scenario: No rule is in force
 
 - **WHEN** the rules block holds no rule and the reply is too long
-- **THEN** the text that explains the block goes before any other block, and every other field stays, an empty list too
+- **THEN** the text that explains the block goes before any other block that the order names, and every other field stays, an empty list too
 
 #### Scenario: The rules could not be read
 
@@ -397,3 +349,25 @@ The continuity token SHALL NOT attest a block that the reply cut, and the served
 
 - **WHEN** the caller holds the current Cooking profile, and a cut reply leaves out its `unchanged` entry
 - **THEN** the token still names the profile's generation, and the next recall about cooking does not send its lines again
+
+### Requirement: Recall carries the owner's dated agenda
+Every recall that is not withheld SHALL carry an `agenda` block for the owner, whatever the turn resolves, except
+as "The agenda states what it could not check" says for a vault that keeps its collections in files. Its
+parts SHALL be `today`, `waiting` (status declares `awaits`, any date), `overdue` (past `due`, or past the end
+of a window with no start), `next_days` (the next seven days) and `ended_open`. A row SHALL appear in the first
+part, in that order, whose rule it meets.
+
+#### Scenario: An untopical question gets the agenda
+- **WHEN** the owner asks "What do I have on today?" and recent activity is all engineering work
+- **THEN** the reply carries the agenda with that day's windows, awaited items, overdue items and the next seven
+  days, each with its state and id
+- **AND** only a reply that must be cut may hold less: the rows for `today` and `overdue`, each with its state and
+  id, and a count for every other part, until "A fitted reply keeps its status" lets those rows go too
+
+#### Scenario: An approval awaited beyond the horizon
+- **WHEN** an open item in an `awaits` status is dated ten days ahead
+- **THEN** it appears under `waiting`
+
+#### Scenario: An item retracted from its plan
+- **WHEN** a dated item or row is retracted
+- **THEN** the next agenda does not list it

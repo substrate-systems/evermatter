@@ -39,3 +39,9 @@ Before the hook saves a packet's continuity token, it SHALL take out the field o
 
 - **WHEN** the hook showed a stance in part and cannot decode the packet's token
 - **THEN** it keeps the previous token, so the next request receives the stance again
+
+#### Scenario: The cap never fits the standing blocks
+
+- **WHEN** a client's cap is smaller than the stance and the profiles together, on every prompt
+- **THEN** each request receives the cut block again with all its lines, and the hook shows again what fits, within the same cap, and says that session context was left out
+- **AND** the hook sends no further request and keeps no record of what it cut
