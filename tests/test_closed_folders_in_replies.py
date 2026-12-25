@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from _vault_backend import coordinator_url as coordinator_url
+from _vault_backend import delete_page
 from _vault_backend import vault_backend as vault_backend
 from test_access_doors import (
     _logged,
@@ -20,7 +21,7 @@ from test_access_doors import (
     _told,
     _twins,
 )
-from test_derived_identifier_egress import KB, NOTES, _call, _page, _text
+from test_derived_identifier_egress import KB, NOTES, _call, _govern, _page, _text
 from test_domain_profiles import _refresh
 
 from evermatter import (
@@ -32,6 +33,7 @@ from evermatter import (
     unit_corrections,
 )
 from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.vault import content_hash
 
 SECRET = "tidemarkword"
 CLOSED = f"{NOTES}/Closed/harbour.md"
@@ -46,6 +48,17 @@ def _closed() -> dict[str, str]:
 def _open() -> dict[str, str]:
     body = "See [[harbour]] and [[Notes/Closed/harbour]].\n\n## Relations\n\nIt follows [[Closed/harbour]]."
     return {OPEN: _page("Lantern", body, type="insight")}
+
+
+def _hidden_twins(tmp_path: Path, by: str, hidden: dict[str, str], beside: dict[str, str]) -> tuple[Path, Path]:
+    """Two vaults of which the first holds the `hidden` files. A rule or the access file hides their folders from a restricted caller."""
+    folders = ("Loose/Closed", "Notes/Closed", "Evidence/Closed")
+    vaults = _twins(tmp_path, "excluded:\n" + "".join(f"  - {folder}\n" for folder in folders) if by == "access file" else "readonly: []\n",
+                    hidden, beside)
+    if by == "rule":
+        for vault in vaults:
+            _govern(vault, "external", ",".join(f"{folder}/**" for folder in folders))
+    return vaults
 
 
 def _check(vaults: tuple[Path, Path], calls: list[tuple[str, dict[str, Any]]]) -> None:
@@ -179,7 +192,7 @@ def test_a_list_answers_for_a_page_closed_later_as_for_one_that_is_gone(tmp_path
         assert "Closed/" in json.dumps(answers), "the lists must know the page before"
         (vault / KB / "_access.yaml").write_text(rules, encoding="utf-8")
     for path in closed:
-        (vaults[1] / path).unlink()
+        delete_page(vaults[1], path)  # In a store the file is only a copy of the page.
     for vault in vaults:
         _regraph(vault)
     faults = _told(vaults, LISTS)
@@ -247,3 +260,41 @@ def test_a_closed_page_that_links_to_an_open_one_is_in_no_answer_about_it(tmp_pa
     left = _owner(vaults[0], "read_memory", {"path": page})
     assert left.get("path") != page, f"the control: the change ran: {_owner(vaults[0], 'manage_memory_file', calls[-1])}"
     assert (vaults[0] / CLOSED).read_text(encoding="utf-8") == linked
+
+
+@pytest.mark.parametrize("by", ["rule", "access file"])
+def test_a_hidden_file_answers_as_none_under_each_path_that_leads_to_it(tmp_path: Path, by: str) -> None:
+    """A doubled slash, a step up and a link lead to the same file as its plain path."""
+    vaults = _hidden_twins(tmp_path, by, {"Loose/Closed/plain.txt": f"{SECRET}\n", f"{KB}/Evidence/Closed/rows.csv": f"a,b\n{SECRET},2\n"},
+                           _open() | {"Loose/Open/o.md": "# O\n\nopen\n", "Loose/Closed/.keep": "", f"{KB}/Evidence/Closed/.keep": ""})
+    for vault in vaults:
+        (vault / "Loose/Way").symlink_to("Closed", target_is_directory=True)
+        (vault / "Loose/one.txt").symlink_to("Closed/plain.txt")
+        (vault / KB / "Evidence/Way").symlink_to("Closed", target_is_directory=True)
+    paths = ("Loose/Closed/plain.txt", "Loose//Closed/plain.txt", "Loose/Open/../Closed/plain.txt", "Loose/Way/plain.txt", "Loose/one.txt",
+             f"{KB}/Evidence//Closed/rows.csv", f"{KB}/Evidence/Way/rows.csv")
+    calls = [call for path in paths for call in (
+        ("manage_memory_file", {"operation": "list", "path": path}), ("process_media", {"operation": "status", "path": path}),
+        ("query_dataset", {"path": path}), ("compile_source", {"sources": [path]}),
+        *(("read_media", {"media": media, "path": path}) for media in ("video", "audio", "preview")))]
+    assert not (faults := _told(vaults, calls, "external")), "\n\n".join(faults)
+
+
+@pytest.mark.parametrize("by", ["rule", "access file"])
+def test_a_proposed_plan_reads_a_hidden_page_as_one_that_is_gone(tmp_path: Path, by: str) -> None:
+    """The proposal told by its code whether the page exists, whether a guessed text stands in it, and whether a hash is its own."""
+    hidden, page = next(iter(_closed().items()))
+    vaults = _hidden_twins(tmp_path, by, _closed(), _open())
+
+    def edit(old: str, expected: str) -> dict[str, Any]:
+        return {"kind": "edit", "args": {"path": hidden, "why": "w", "operation": {
+            "kind": "replace_string", "old_string": old, "new_string": "new", "expected_hash": expected,
+            "relation_disposition": "reviewed_none", "relation_review_reason": "No relation changes."}}}
+
+    steps = [edit(SECRET, content_hash(page)), edit("not there", content_hash(page)), edit(SECRET, "0" * 64),
+             {"kind": "delete", "args": {"path": hidden, "confirm": True}}, {"kind": "move", "args": {"old_path": hidden, "new_path": f"{NOTES}/z.md"}},
+             {"kind": "fold-duplicate", "args": {"canonical": OPEN, "copy": hidden, "why": "w"}},
+             {"kind": "supersede", "args": {"old_path": hidden, "title": "N", "content": "# N\n\nx"}}]
+    calls = [("maintain_memory", {"mode": "curation", "curation_action": "propose",
+                                  "plan": {"version": 1, "title": "t", "steps": [{"step_id": "s1", **step}]}}) for step in steps]
+    assert not (faults := _told(vaults, calls, "external")), "\n\n".join(faults)

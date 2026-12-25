@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import time
 from pathlib import Path
 
@@ -426,6 +427,44 @@ def test_each_way_to_write_a_folder_hides_it(vault: Path, text: str) -> None:
     assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
     assert access.access_tier(vault, "Knowledge Base/Notes/open.md") == access.TIER_READ_WRITE
     assert access.unread_rules(vault) is None
+
+
+@pytest.mark.parametrize("name", ["private", "PRIVATE/Inner", "Private/inner", "loose/shut.md"])
+def test_an_entry_in_another_letter_case_is_reported(vault: Path, name: str) -> None:
+    """Catches an entry that closes nothing without a word. The report names no folder, because each reply carries it."""
+    for folder in ("Knowledge Base/Private/Inner", "Loose"):
+        (vault / folder).mkdir(parents=True, exist_ok=True)
+    (vault / "Loose/shut.md").write_text("Shut.", encoding="utf-8")
+    config = _write_cfg(vault, f"readonly:\n  - Notes\nexcluded:\n  - Nowhere\n  - {name}\n")
+    warning = access.unread_rules(vault)
+    assert warning and "Entry 2 under `excluded:`" in warning and "capital letters" in warning
+    assert not [part for part in name.split("/") if part in warning]
+    right = {"private": "Private", "loose/shut.md": "Loose/shut.md"}.get(name, "Private/Inner")
+    config.write_text(f"excluded:\n  - Nowhere\n  - {right}\n", encoding="utf-8")
+    assert access.unread_rules(vault) is None
+
+
+def test_a_report_loses_each_entry_that_names_a_closed_file_and_nothing_else(vault: Path) -> None:
+    closed, opened = "Knowledge Base/Private/a.md", "Knowledge Base/Notes/b.md"
+    report = {"pages": [closed, opened], "links": [{"from": opened, "to": closed}, {"from": opened, "to": opened}],
+              closed: 1, "copied": closed, "kept": {"deep": [[opened, closed]]}, "count": 2}
+    _write_cfg(vault, "readonly: []\nexcluded: []\n")
+    assert access.without_excluded(vault, report) is report and not access.names_excluded(vault, report)
+    _write_cfg(vault, "excluded:\n  - Private\n")
+    assert access.without_excluded(vault, report) == {
+        "pages": [opened], "links": [{"from": opened, "to": opened}], "kept": {"deep": [[opened]]}, "count": 2}
+    assert access.names_excluded(vault, report["kept"]) and not access.names_excluded(vault, {"a": [opened, "Private"]})
+
+
+def test_a_stored_row_that_names_a_closed_file_is_left_out(vault: Path) -> None:
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE edges (source TEXT, target TEXT)")
+    conn.executemany("INSERT INTO edges VALUES (?, ?)", [("Notes/a.md", "Private/b.md"), ("Private/b.md", None), ("Notes/a.md", None)])
+    _write_cfg(vault, "excluded: []\n")
+    assert access.open_rows(conn, vault, "source", "target") == ""  # Such a vault pays nothing.
+    _write_cfg(vault, "excluded:\n  - Private\n")
+    kept = conn.execute(f"SELECT source, target FROM edges WHERE {access.open_rows(conn, vault, 'source', 'target')}").fetchall()
+    assert kept == [("Notes/a.md", None)]
 
 
 @pytest.mark.parametrize("name", ["No", "2024", "2024-01-02", "1.10", "010", "~x"])

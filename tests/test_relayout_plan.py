@@ -482,6 +482,14 @@ def test_each_link_to_a_moved_page_gets_its_file_name_or_its_full_path(vault, ca
     assert report["counts"]["links_with_full_path_text"] == 5
 
 
+def test_a_link_to_a_page_in_a_closed_folder_follows_the_page(vault, capsys):
+    """Catches a plan that takes the link for one to no page, because replies leave out a page of a closed folder."""
+    page = vault / LINK_LAB
+    page.write_text(page.read_text(encoding="utf-8") + f"\n[[{KB}/Notes/Productions/Video/launch-clip]]\n", encoding="utf-8")
+    moved = move_of(report := full_report(capsys, vault), f"{KB}/Notes/Productions/Video/launch-clip.md")["new_path"]
+    assert moved.removesuffix(".md") in [edit["new"] for edit in items(report["link_edits"])]
+
+
 def test_planned_link_spans_repoint_live_links_and_keep_literal_occurrences(vault):
     raw = (
         f"---\r\nsource: '[[{LIVE_PAGE}]]' # Example [[{LIVE_PAGE}]]\r\n---\r\n\r\n"
