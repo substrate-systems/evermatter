@@ -17,7 +17,7 @@ import itertools
 import json
 import logging
 import math
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -485,8 +485,8 @@ class _Cutting:
         if not level or not (gone or bound):
             return []
         subjects = ", ".join([*(str(entry["label"]) for entry in entries), *([_EVERY_CHAT] if lines else [])])
-        page = _page(gone[0]) if gone and not self.grows else None
-        return [_lines_missing(len(gone), bound, subjects, page, short=level < _SHORT)]
+        pages = [] if self.grows else list(dict.fromkeys(_page(line) for line in gone))
+        return [_lines_missing(len(gone), bound, subjects, pages, short=level < _SHORT)]
 
     def _at(self, name: str, block: Any, level: int) -> Any:
         """`block` in its form of this `level`, or with its first `level` items."""
@@ -728,24 +728,24 @@ def _once(leads: list[dict[str, Any]], opens: Collection[str]) -> list[dict[str,
             if lead.get("ref") and (lead["ref"] in opens or lead["ref"] == lead.get("read_ref")) else lead for lead in leads]
 
 
-def _lines_missing(cut: int, bound: int, subjects: str, page: str | None, *, short: bool) -> str:
+def _lines_missing(cut: int, bound: int, subjects: str, pages: Sequence[str], *, short: bool) -> str:
     """How many standing lines a reply lacks: those that it was `cut` by, and those that the stance's own `bound` left out.
 
-    A larger reply brings the first back. No size does so where `page` names the page to read instead.
+    A larger reply brings the first back. At the largest size `pages` names where they stand, and the first is the one to read.
     """
     most = working_set.MAX_BUDGET_CHARS
-    read = f"open {page} with {capabilities.active_spell_call('read_memory', {})[0]}"
+    read = f"open {''.join(pages[:1])} with {capabilities.active_spell_call('read_memory', {})[0]}"
     many = cut + bound > 1
     if short:
         said = f"{cut + bound} standing line{'s are' if many else ' is'} missing: "
         if not cut:
             return said + _STANCE_FULL
         some = cut if bound else "they" if many else "it"
-        said += read if page else f"{some} come{'s' * (cut == 1)} with max_chars {most}"
+        said += read + " for the first" * (len(pages) > 1) if pages else f"{some} come{'s' * (cut == 1)} with max_chars {most}"
         return f"{said}; for {bound} {_STANCE_FULL}" if bound else f"{said}."
     said = f"{cut + bound} of the person's standing lines {'are' if many else 'is'} not in this reply."
     if cut:
-        if page:
+        if pages:
             way = read + (f" for the first of {cut}" if cut > 1 else " for 1 of them" if bound else "")
         else:
             way = f"call {capabilities.active_spell_call('activate_context', {})[0]} again with max_chars {most}"

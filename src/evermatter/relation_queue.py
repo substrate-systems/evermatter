@@ -1745,6 +1745,7 @@ def accept(
             path=str(candidate.get("from") or ""),
             why=why,
             old_string=old_line,
+            stored_old_string=True,
             new_string=bullet,
             expected_hash=expected_hash,
             accepted_relation=accepted_relation,

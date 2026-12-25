@@ -354,10 +354,18 @@ def test_the_parts_go_in_the_order_of_the_design(monkeypatch: pytest.MonkeyPatch
         assert list(dict.fromkeys(gone)) == [name for name in order if name not in absent]
 
 
-def test_the_freed_room_goes_back_in_the_reverse_order() -> None:
+#: One wish in plain words, and one that needs escapes and takes more bytes than characters.
+SPOKEN = (
+    pytest.param("Wish number {n} for every single chat of this person.", id="plain"),
+    pytest.param('Soov "nr {n}"\t\\ igas vestluses öö. 願いは毎回の会話で守ります。 🐟', id="escaped and non-Latin"),
+)
+
+
+@pytest.mark.parametrize("wish", SPOKEN)
+def test_the_freed_room_goes_back_in_the_reverse_order(wish: str) -> None:
     """A long entry that did not fit leaves room: for the third lead, then for the stance, and only then for the rest."""
     long = _entry("Cooking", COOKING, *(f"Dish {n} is served as the notes on it say. " * 8 for n in range(6)))
-    packet = _packet(stance=_stance(*(f"Wish number {n} for every single chat of this person." for n in range(8))),
+    packet = _packet(stance=_stance(*(wish.format(n=n) for n in range(8))),
                      domain_profiles=_profiles(long))
     half = 4 * (len(stance.item_line(packet["stance"]["items"][0])) + 1)
     seen = set()
@@ -382,9 +390,10 @@ def _next_lead(packet: dict[str, Any], reply: dict[str, Any]) -> dict[str, Any]:
     return recall_fit._once([packet["task_context"]["candidates"][_leads_of(reply)]], _refs_open(packet)())[0]
 
 
-def test_the_first_half_outlives_the_profiles_and_they_the_rest() -> None:
+@pytest.mark.parametrize("wish", SPOKEN)
+def test_the_first_half_outlives_the_profiles_and_they_the_rest(wish: str) -> None:
     """A full stance and a small profile: the profile is of this subject, the first lines are for every chat."""
-    packet = _packet(stance=_stance(*(f"Wish number {n} for every single chat of this person." for n in range(20))),
+    packet = _packet(stance=_stance(*(wish.format(n=n) for n in range(20))),
                      domain_profiles=_profiles(_entry("Cooking", COOKING, "Cooks for two.", "Eats fish twice a week.")))
     half = 10 * (len(stance.item_line(packet["stance"]["items"][0])) + 1) + 9
     profile = recall_fit._worded(packet)["domain_profiles"]
@@ -694,22 +703,28 @@ RECALL, READ = "activate_context", "read_memory"
 def test_the_sentence_names_only_the_causes_that_apply(cut: int, bound: int, whole: str, short: str) -> None:
     recall = capabilities.active_spell_call(RECALL, {})[0]
 
-    said = [recall_fit._lines_missing(cut, bound, "Cooking, every chat", None, short=form) for form in (False, True)]
+    said = [recall_fit._lines_missing(cut, bound, "Cooking, every chat", [], short=form) for form in (False, True)]
 
     assert said == [whole.format(recall=recall), short]
 
 
-@pytest.mark.parametrize("cut, bound, whole, short", (
-    (4, 0, "4 of the person's standing lines are not in this reply. Before you write or decide for them, open {page} with {read} "
+@pytest.mark.parametrize("cut, bound, pages, whole, short", (
+    (4, 0, 1, "4 of the person's standing lines are not in this reply. Before you write or decide for them, open {page} with {read} "
      "for the first of 4 (every chat).", "4 standing lines are missing: open {page} with {read}."),
-    (1, 2, "3 of the person's standing lines are not in this reply. Before you write or decide for them, open {page} with {read} "
+    (4, 0, 2, "4 of the person's standing lines are not in this reply. Before you write or decide for them, open {page} with {read} "
+     "for the first of 4 (every chat).", "4 standing lines are missing: open {page} with {read} for the first."),
+    (3, 2, 2, "5 of the person's standing lines are not in this reply. Before you write or decide for them, open {page} with {read} "
+     "for the first of 3 (every chat). The other 2 have no room: the list for every chat is full.",
+     "5 standing lines are missing: open {page} with {read} for the first; for 2 the list for every chat is full."),
+    (1, 2, 1, "3 of the person's standing lines are not in this reply. Before you write or decide for them, open {page} with {read} "
      "for 1 of them (every chat). The other 2 have no room: the list for every chat is full.",
      "3 standing lines are missing: open {page} with {read}; for 2 the list for every chat is full."),
 ))
-def test_at_the_largest_size_the_sentence_names_the_page_to_read(cut: int, bound: int, whole: str, short: str) -> None:
+def test_at_the_largest_size_the_sentence_names_the_page_to_read(cut: int, bound: int, pages: int, whole: str, short: str) -> None:
+    """Where the lines stand on more pages than the one it names, no form says that this page holds them all."""
     named = {"page": HOUSE, "read": capabilities.active_spell_call(READ, {})[0]}
 
-    said = [recall_fit._lines_missing(cut, bound, "every chat", HOUSE, short=form) for form in (False, True)]
+    said = [recall_fit._lines_missing(cut, bound, "every chat", [HOUSE, COOKING][:pages], short=form) for form in (False, True)]
 
     assert said == [whole.format(**named), short.format(**named)]
 

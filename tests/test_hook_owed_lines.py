@@ -1,9 +1,9 @@
 """The owed standing lines in the session context of the hook, and the token that it keeps (OpenSpec
 keep-owed-lines-longer-than-later-leads).
 
-The hook gives up the stance and the profiles last. It keeps a token that names no standing block of which the agent saw
-only a part, so the service sends that block again. The requests here are answered by the real recall over a small
-invented vault; the tests set only the room that the client leaves.
+The hook gives up the stance only after the agenda, the map and the upkeep line, and the profiles last. It keeps a token
+that names no standing block of which the agent saw only a part, so the service sends that block again. The requests here
+are answered by the real recall over a small invented vault; the tests set only the room that the client leaves.
 """
 
 from __future__ import annotations
@@ -35,8 +35,9 @@ from evermatter.governance import principal
 from evermatter.writer_lease import invoke_command
 
 GOALS = tuple(f"{what} before anything new is built." for what in ("Thicken with roux", "Salt the meat", "Rest the braise"))
-#: The parts of a session context in the order in which they give way.
-ORDER = ("agenda", "map", "upkeep", "registers", "stance", "profiles")
+#: The parts of a session context in the order in which they give way, once the descriptions of the skills are gone.
+#: The skills are here by name.
+ORDER = ("agenda", "map", "upkeep", "stance", "skills", "registers", "profiles")
 
 
 def _shown(text: str, lines: tuple[str, ...]) -> list[str]:
@@ -55,23 +56,30 @@ def _fields(message: dict[str, Any]) -> dict[str, Any]:
 
 @pytest.fixture
 def long_parts(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
-    """One session context with three lines in each part, except the upkeep, which is one line."""
-    parts = {name: [f"- {name} {n}: " + "a line of the session context " * 4 for n in range(3)] for name in ORDER}
+    """One session context with three lines in each part, except the upkeep, which is one line.
+
+    All lines are equally long: a shorter line of the skills would fit into the room that a cut line of another part leaves.
+    """
+    parts = {name: [f"- {name:<9} {n}: " + "a line of the session context " * 4 for n in range(3)] for name in ORDER}
     parts["upkeep"] = parts["upkeep"][:1]
     for renderer, name in (
         ("_agenda_in_room", "agenda"), ("_format_stance_block", "stance"), ("_format_map_block", "map"),
         ("_format_domain_registers_block", "registers"), ("_format_domain_profiles_block", "profiles"),
+        ("_skill_names_only", "skills"),
     ):
         text = "\n".join(parts[name])
         monkeypatch.setattr(hook, renderer, lambda *_, _text=(text, True) if name == "map" else text, **__: _text)
     monkeypatch.setattr(hook, "_upkeep_lines", lambda packet: parts["upkeep"])
     monkeypatch.setattr(hook, "_map_floor", lambda block: parts["map"][0])
-    monkeypatch.setattr(hook, "_format_skills_block", lambda block: "- skills: one\n- skills: two")
+    # The whole block names each skill beside its description, and the descriptions go before every other part.
+    monkeypatch.setattr(hook, "_format_skills_block", lambda block: "\n".join([*parts["skills"], "- what a skill does " * 60]))
     return parts
 
 
-def test_the_stance_and_then_the_profiles_give_way_last(long_parts: dict[str, list[str]]) -> None:
-    packet = {"map": {"ref": "evermatter://map", "generation": "one"}, "stance": {"state": "ready"}}
+def test_the_stance_gives_way_after_what_the_session_can_get_again(long_parts: dict[str, list[str]]) -> None:
+    packet = {
+        "map": {"ref": "evermatter://map", "generation": "one"}, "stance": {"state": "ready"}, "skills": {"state": "ready", "items": []},
+    }
     whole, *_ = hook._format_session_context(packet, 6000, "", client_max_chars=6000)
     least = {**dict.fromkeys(ORDER, 0), "map": 1}
     seen: set[str] = set()
@@ -103,12 +111,16 @@ class _Session:
         self.asked: list[dict[str, Any]] = []
         self.packets: list[dict[str, Any]] = []
         self.render = hook._format_session_context
+        #: What runs beside a request, as the client's other entries do.
+        self.meanwhile: Callable[[], object] | None = None
         command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
 
         def answer(request: Any, timeout: float | None = None) -> _Response:
             self.asked.append(json.loads(request.data.decode("utf-8")))
             with principal.library_scope():
                 self.packets.append(json.loads(json.dumps(invoke_command(command, vault, **self.asked[-1]), default=str)))
+            if self.meanwhile:
+                self.meanwhile()
             return _Response(json.dumps({"success": True, "data": self.packets[-1]}).encode("utf-8"))
 
         answer_requests(monkeypatch, answer)
@@ -202,6 +214,27 @@ def test_a_stance_cut_after_a_compaction_is_no_longer_held(chat: _Session) -> No
 
     assert _shown(chat.ask(room, start=True), WISHES) == [*WISHES[:2]] and "continuity" not in chat.asked[-1]
     assert _shown(chat.ask(), WISHES) == [*WISHES]
+
+
+@pytest.mark.parametrize("cut", [None, "the last wish"], ids=["all fits", "the stance is cut"])
+def test_a_profile_that_the_other_entry_printed_counts_as_shown(chat: _Session, cut: str | None) -> None:
+    """`--session-profile` prints the profile on its own, and the session start then leaves it out. Its field stays in the
+    kept token, or the service would send the profile a third time."""
+    chat.ask()
+    domains = [entry["domain"] for entry in chat.packets[0]["domain_profiles"]["profiles"]]
+    without = hook._without_profiles(chat.packets[0]["domain_profiles"], frozenset(domains))
+    room = chat.room_where(CUTS[cut][0], domain_profiles=without) if cut else None
+    chat.meanwhile = lambda: hook._record_printed_profiles(SESSION, domains)
+
+    started = chat.ask(room, start=True)
+
+    assert _shown(started, WISHES + GOALS) == ([*WISHES[:2]] if cut else [*WISHES])
+    sent = _fields(chat.packets[-1])
+    chat.meanwhile = None
+    again = chat.ask()
+    assert "profile_generations" in sent, "the packet itself held the profile"
+    assert _fields(chat.asked[-1]) == {name: value for name, value in sent.items() if not cut or name != "stance_generation"}
+    assert _shown(again, WISHES + GOALS) == ([*WISHES] if cut else [])
 
 
 def test_a_cap_that_never_fits_shows_the_same_part_each_time_and_asks_no_more_often(chat: _Session) -> None:

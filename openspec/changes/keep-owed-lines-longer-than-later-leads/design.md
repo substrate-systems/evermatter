@@ -169,7 +169,7 @@ It says the four things that the `domain-profiles` specification requires. The l
 
 **The definitions.** The block also says what each category means (`category_definitions`, with `definitions_omitted`). The definitions leave at step 22, before any owed line does: a line reads without them, because its string names the category. `definitions_omitted` stays, and counts the ones that left too: it is short, and a reply says what it leaves out. No line is lost by this, so `omitted` does not name the block and the token keeps its field. The cost: a caller that returns the token gets a missing definition only after the profile changed. When they come back, a definition that no entry of the reply uses stays out.
 
-An entry that is given up joins the block's `omitted` list as `{domain, label, ref, basis}`, the shape of an entry that did not fit the block's own bound. `ref` is the page of its first line. When every entry was given up the block goes too, and `limits` alone names the subjects.
+An entry that is given up joins the block's `omitted` list as `{domain, label, ref, basis}`, the shape of an entry that did not fit the block's own bound. `ref` is the page of its first line. When every entry was given up the block goes too. Then only the whole form of the sentence in `limits` names the subjects; beside its short form (decision 6) the reply says how many lines it lacks and, in `omitted`, of which block.
 
 **The shadow comparison** of two engines' replies treats the two forms of one block as equal, as it already does for other reworded fields.
 
@@ -197,9 +197,11 @@ Once the agenda gave up its rows for the day, the sentence is short:
 - only the cut: "4 standing lines are missing: they come with max_chars 8000."
 - only the stance's own bound: "3 standing lines are missing: the list for every chat is full."
 
+The short form counts and names no subject. It stays also where the finished reply would have room for the whole form (decision 2). While an entry of the profiles is still in the reply, `domain_profiles.omitted` names the others.
+
 In the shortest status there is no sentence. `omitted` names the block, and `stance.omitted` holds the number while a part of the block is there.
 
-The sentence counts lines, those of whole entries included, and a single line takes the singular. It names a subject by the entry's label, and stance lines as "every chat". When the reply already had the largest size, the remedy for the cut is `read_page` with the page of the first line that was given up. The other lines can stand on other pages, so with more than one line it says "open <page> with read_page for the first of 4". For the second cause it names no page, because the packet does not say which page the lines stand on.
+The sentence counts lines, those of whole entries included, and a single line takes the singular. The whole form names a subject by the entry's label, and stance lines as "every chat". When the reply already had the largest size, the remedy for the cut is `read_page` with the page of the first line that was given up. The other lines can stand on other pages, so with more than one line the whole form says "open <page> with read_page for the first of 4". The short form says "4 standing lines are missing: open <page> with read_page for the first." where they stand on more than one page, and ends after `read_page` where that page holds them all. For the second cause it names no page, because the packet does not say which page the lines stand on.
 
 **The sentence costs no first lead and no rule.** It takes its short form before the second lead goes (step 27). The shortest status is the form that a reply falls back to so that the first lead or a rule fits, and it is as long as today. In a packet with rules and no lead, the whole status wins as soon as one rule fits, and the sentence could then push out a second rule. So before a rule in force goes (step 30), the sentence takes its short form and then leaves. No size loses a first lead or a rule that it holds today.
 
@@ -220,7 +222,7 @@ A caller that returns no token gets the owed lines on every call. This is accept
 
 ### 8. What arrival promises
 
-- The first half of the stance arrives in every default reply in which it is owed, when it fits beside (a) to (d) of decision 2.
+- The first half of the stance arrives in every default reply in which it is owed, when it fits beside (a) to (d) of decision 2. The one exception is the shortest status, in which a find or a short block of rows can come back before it (decision 2, "In the shortest status").
 - Owed profile entries arrive whole, in the order of the packet, while room remains after that half. After them come the third lead and then the rest of the stance.
 - What is given up is counted and named, never lost in silence. Where the sentence would cost a first lead or a rule, `omitted` alone names the block.
 
@@ -232,15 +234,20 @@ A small request gives up more. At 2,500 characters a full stance goes in part or
 
 A hook receives the full packet and has a limit of its own, so the order of decision 2 does not govern it. Only the session context gives way there. Its order in its own terms, first to go first:
 
-1. the skills list (put back at the end while room remains);
+1. the descriptions of the skills (put back at the end while room remains);
 2. the agenda;
 3. the map, down to its floor;
 4. the upkeep line;
-5. the registers;
-6. the stance;
-7. the profiles.
+5. the stance;
+6. the skills' names, on one line;
+7. the registers;
+8. the profiles.
 
-Today the stance goes second, directly after the agenda. It moves to directly before the profiles, and nothing else moves. The profiles stay last. A session context is sent at the start of the work in a project, and the profile of that project is the reason why it is sent.
+Before this change the stance goes directly after the agenda. It moves to directly before the skills' names, and nothing else moves. The stance must outlive what a session can get again cheaply: the agenda renders on every turn, one call returns the map, and the upkeep is a notice.
+
+The skills' names stay behind the stance. `deliver-session-context-at-session-start` requires that a cut context names the listed skills until only the registers and the goals are left, and that requirement stays word for word. The names are one line, so the order between it and the stance decides only in a narrow band of sizes.
+
+The profiles stay last. A session context is sent at the start of the work in a project, and the profile of that project is the reason why it is sent.
 
 **The token that the hook keeps.** Today the hook saves the packet's token whenever the map was shown. That token also names the stance and the profiles, although the hook may have cut them. The next request returns it, the service answers `unchanged`, and the missing lines never come. Only the hook's own record of a held stance is left unwritten, which does not help.
 
@@ -248,7 +255,9 @@ From now on the hook takes the field of a standing block out of the token before
 
 The hook's own record of a held stance follows the same rule: a stance that was shown in part removes the record that an earlier whole one left. To know which lines it showed, the hook words a line exactly as the service does. `scripts/refresh-skill-contract.py` copies that one function into the generated part of the hook, and the check of that part finds a copy that is out of date.
 
-Two blocks keep their present rule. A map at its floor counts as shown, as "The hook acknowledges a map only after it reached the agent" says. The skills list is exempt: it gives way first by design, it is the longest block, and sent again whole on a prompt it could fill the client's limit alone. The closing line of a cut context says that `recall_context` serves it all.
+**A profile that another entry printed** counts as shown. The hook has a second entry, `--session-profile`, that prints the profile of the session's product on its own at a session start (`print-the-whole-profile-at-session-start`). `--session-start` then leaves this profile out of the packet before it renders. It looks for cut lines in the same shortened packet, so the token keeps the field and the profile does not come a second time with the next prompt. Lines that the other entry left out are counted in its own text.
+
+Two blocks keep their present rule. A map at its floor counts as shown, as "The hook acknowledges a map only after it reached the agent" says. The skills are exempt: their descriptions give way first by design, they are the longest block, and sent again whole on a prompt they could fill the client's limit alone. The closing line of a cut context says that `recall_context` serves it all.
 
 ### 10. One reference per lead
 
@@ -283,13 +292,13 @@ The data are 29 recorded look-ups and the recorded chats of an invented person, 
 | 2 | Leads, a small store with three stance lines | no reply under 4 leads, unless the packet itself holds fewer; mean loss of leads at most 25 % |
 | 3 | A full stance and a touched profile of three lines, first call without a token | the profile whole in at least 25 of 29; the first half of the stance whole in 29 of 29; everything that is missing counted in `limits` in 29 of 29; no reply under 2 leads, unless the packet itself holds fewer. The mean loss of leads is reported |
 | 4 | The same store, second call with the token that the first call really gave | the whole stance in 29 of 29; no reply under 3 leads, unless the packet itself holds fewer |
-| 5 | An agenda: rows in every part, a full stance and ten leads, at the default size | every row for `today` and `overdue` there, with its state and id; the other rows as counts only where an owed line needed the room |
+| 5 | An agenda: rows in every part, a full stance and ten leads, at the default size, once with rows so long that some must go | every row for `today` and `overdue` there, with its state and id; the other rows as counts only where an owed line needed the room |
 | 6 | An approach with a long contract, the three wishes and ten leads, at the default size | the approach and two leads whole; the third lead missing only where a wish needed its room; each wish whole or counted in `limits`. How many arrive is reported |
 | 7 | Sizes from 500 to 8,000, with a packet of rules and no lead among them | no size loses a first lead or a rule that the old version held |
 | 8 | The packets of each read engine, any port of the fit, and the hooks, on the cases of 1 to 6 | the same limits; for the hooks, the order and the token of decision 9 |
 | 9 | With a model: the recorded chats whose text broke a wish, the three wishes on the global profile, old and new, three draws each, scored blind | new has at least two broken chats fewer than old, and in 3 of 3 draws of every chat of new the wishes are in the context of the chat that writes |
 
-**What the baseline is not.** No store with these standing lines was served by the old version, and what a recorded reply had already lost is put back at an assumed size. This change leaves the packet as it is, so both versions cut the same one, and the comparison shows what the cut does and nothing else. Only proof 9 shows that a running engine serves the lines of a stored page and that they arrive in a chat.
+**What the baseline is not.** No store with these standing lines was served by the old version, and what a recorded reply had already lost is put back at an assumed size. This change leaves the packet as it is, so both versions cut the same one, and the comparison shows what the cut does and nothing else. Two points favour the new version. The script assumes that every lead opens by its own reference, and most of the room for the lines in proof 3 comes from there; the recordings do not hold that look-up. And in the look-ups that were recorded at the default size, "old" is the lower of two counts of leads: that of the old cut and that of the recorded reply. A lower "old" makes the measured loss of leads smaller. Only proof 9 shows that a running engine serves the lines of a stored page and that they arrive in a chat.
 
 **The sizes of 3.** The stance: lines of 110 characters each, as many as its shipped bound of 1,600 characters holds, counted as that bound counts them. The profile: one page, three lines of 110 characters each, with one category.
 
@@ -308,7 +317,8 @@ The data are 29 recorded look-ups and the recorded chats of an invented person, 
 - **A conversation that touches a new subject with every message** has a new profile owed each time, so the later lines of a full stance can wait for several calls. → The same.
 - **One given-up profile entry makes all profiles owed again.** → As today. The reply says what is missing, and the stance has a field of its own.
 - **A client whose cap never fits the standing blocks**, for example one that counts bytes, with a non-Latin script. The kept token then never names the block, so the service sends it whole and the hook shows the same first part again on every prompt. → The hook stays within the same cap, keeps no state for it and sends no further request. Its closing line says that `recall_context` serves the rest.
-- **An open change states another order for the hook.** `deliver-session-context-at-session-start` gives up the stance before the map, in its scenario "Parts give way in a fixed order", and stores the token as it was returned. → This change replaces both: the stance goes after the map, the upkeep line and the registers, and the stored token names no standing block that was shown in part. Task 6.2 covers both orders of archiving.
+- **An open change states another place for the stance in the hook.** `deliver-session-context-at-session-start` gives up the stance before the map, in its scenario "Parts give way in a fixed order". → This change alters one thing there: the stance goes after the upkeep. The rest of that order stays, and so does the requirement that a cut context names the listed skills. That change also stores the returned token. Its requirement stays true: this one says what the hook takes out of the token first. Task 6.2 covers both orders of archiving.
+- **The skills' names and the registers can take the room of stance lines.** → The names have a fixed bound and are one line, the registers have a bound of their own, and the kept token brings the whole stance again with the next prompt.
 - **Two open changes say something else about a cut reply.** The scenario on the agenda also stands in `surface-agreed-follow-ups-in-recall`. `type-units-with-several-categories` says that the compact reply keeps the definitions and each line's `categories`. → The change that is archived second takes over the text of the first, with the exception for a cut reply.
 
 ## Migration Plan

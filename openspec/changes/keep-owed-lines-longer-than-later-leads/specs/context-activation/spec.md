@@ -32,7 +32,7 @@ A stance line SHALL be owed when the released packet's `stance` block holds it a
 
 ### Requirement: Owed lines arrive before the later leads
 
-A default reply SHALL hold the owed stance and the owed profile entries whole when they fit beside the reply's status, the agenda's rows for `today` and `overdue`, the rules block with every rule in force, or the block that says that no rule is, the first two leads with the owner's approaches, `anchors`, `ambiguity` and `turn_slice`. For the stance lines beyond the first half the third lead SHALL be one of these too. An owed line SHALL NOT count as something that the turn reached.
+A default reply SHALL hold the owed stance and profile entries whole when they fit beside its status, the agenda's rows for `today` and `overdue`, the rules block with every rule or with none, the first two leads with the owner's approaches, `anchors`, `ambiguity` and `turn_slice`; for the stance lines beyond the first half, also beside the third lead. Only in the shortest status MAY a find or a short block of rows come before them. An owed line SHALL NOT count as something the turn reached.
 
 #### Scenario: A stance beside many leads
 
@@ -188,7 +188,8 @@ In a cut reply that lacks owed lines, or that owes a stance whose own bound left
 
 - **WHEN** the reply holds the stance and one of two owed entries, gave up the entry Cooking with four lines, and the stance's bound left nothing out
 - **THEN** `omitted` names `domain_profiles`, and the block's `omitted` names Cooking with its page
-- **AND** `limits` says that 4 standing lines are missing, for Cooking, and names the recall that has more room, and says nothing of a full list
+- **AND** `limits` says that 4 standing lines are missing and names the recall that has more room, and says nothing of a full list
+- **AND** the whole form of that sentence names Cooking; its short form counts and names no subject, also where the whole form would fit
 
 #### Scenario: Both causes in one sentence
 
@@ -204,6 +205,7 @@ In a cut reply that lacks owed lines, or that owes a stance whose own bound left
 
 - **WHEN** the reply that gave up an owed line already had the largest size
 - **THEN** `limits` names `read_page` with the page of the first line that was given up
+- **AND** when the lines that were given up stand on more than one page, both forms of the sentence say that this page is for the first of them
 
 #### Scenario: Nothing is missing
 
@@ -287,7 +289,7 @@ A reply that is too long SHALL give up its parts in the order of the scenario "T
 
 - **WHEN** a reply of 2,500 characters cannot hold everything
 - **THEN** the skills list and the map are cut and the policy is shortened, and the named pages and the rules in force stay
-- **AND** a line of the stance's first half is missing only when it does not fit in the room of the positions, the rows, the leads after the second and the owed profile entries
+- **AND** a line of the stance's first half is missing only when it does not fit in the room of the positions, the rows, the leads after the second and the owed profile entries, or when the reply has the shortest status and that room goes to a find or to a short block of rows, as "The shortest status gives its room to a find" says
 
 #### Scenario: A large block leaves room
 
@@ -350,6 +352,37 @@ A cut reply SHALL place the first lead before the owner's approaches for the tas
 
 - **WHEN** the approach's contract and the first two leads leave no room for an owed stance
 - **THEN** the approach and the two leads stay, and `limits` counts the stance lines that the reply lacks
+
+### Requirement: Every reply says what may be saved unasked
+
+A default reply to a caller without the current saving policy SHALL carry `capture_policy`, in the longest form that has room: whole, without `rules`, or one sentence each for `disposition` and, except under `off`, `link_acceptance`. A shorter form SHALL name full detail only when that holds the whole. The subjects that the owner quieted SHALL come whole. The continuity token SHALL name only a policy that was sent whole. A refusal SHALL carry none.
+
+#### Scenario: An engine left the policy out
+
+- **WHEN** an agenda takes the room that a packet of 2,500 characters would reserve for the policy
+- **THEN** the reply still holds the disposition with its lead sentence, and the `link_acceptance` disposition with its own
+
+#### Scenario: The rest comes when there is room
+
+- **WHEN** a caller echoes the token of a reply that shortened the policy, and the next reply has room for the whole block
+- **THEN** that reply holds the whole block, its token names the policy, and the reply after it carries none
+
+#### Scenario: Full detail has no policy either
+
+- **WHEN** the packet at the requested size is too small for the policy, so that full detail returns none
+- **THEN** the short form does not name full detail, and `omitted` names `capture_policy`
+
+#### Scenario: Only the policy was shortened
+
+- **WHEN** a reply holds everything but the longer text of the policy
+- **THEN** `omitted` names `capture_policy`, and `user_summary` stays as it was
+- **AND** `limits` stays as it was, and also counts the lines that the stance's own bound left out, when there are any
+- **AND** `next_action` stays as it was, except that it names the reference that the leads hold, when they gave up the second one
+
+#### Scenario: A lowered setting
+
+- **WHEN** the disposition is `off` or `advisory`
+- **THEN** also the shortest form says that the setting outranks every keep-unasked rule
 
 ### Requirement: A fitted reply keeps its status
 

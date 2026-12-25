@@ -659,7 +659,7 @@ def released_text(root, text: str, principal) -> str:
     return text
 
 
-def kept_text(withheld, current, text: str) -> str:
+def kept_text(root, withheld, current, text: str) -> str:
     """The manifest text that a revise of ``current`` to ``text`` stores: each SQL view whose statement is withheld
     from the writer (``withheld``, from `withheld_views`) stays as stored. Sent as it was, or as a page read shows it,
     that view is carried forward; any other change, removal or rename of it gets the reply for a view that does not
@@ -673,7 +673,7 @@ def kept_text(withheld, current, text: str) -> str:
     except ValueError:
         return text  # the revise's own parse names what is wrong
     views = front.get("views") if isinstance(front, Mapping) else None
-    carried = _carried({name: stored(view) for name, view in current.sql_views.items()}, views, withheld)
+    carried = _carried(root, {name: stored(view) for name, view in current.sql_views.items()}, views, withheld)
     for name, view in carried.items():
         text = automatic_collection.with_entry(text, "views", name, view, "the saved view")
     return text
@@ -735,7 +735,7 @@ def _page_carried(root, front: Mapping[str, Any], proposed: object, principal) -
         return {}
     host = memory_refs.read_identity(front).id
     with _shown_to(root, principal) as shown:
-        return _carried(current, views, lambda name: not _entry_shown(shown, host, name, current[name]))
+        return _carried(root, current, views, lambda name: not _entry_shown(shown, host, name, current[name]))
 
 
 def _changed(current: Mapping[str, Any], proposed: object) -> list[str]:
@@ -744,17 +744,22 @@ def _changed(current: Mapping[str, Any], proposed: object) -> list[str]:
     return [name for name, entry in current.items() if is_sql_view(entry) and proposed.get(name) != entry]
 
 
-def _carried(current: Mapping[str, Any], proposed: object, withheld) -> dict[str, Any]:
+def _carried(root, current: Mapping[str, Any], proposed: object, withheld) -> dict[str, Any]:
     """The SQL views of ``current`` that a write proposing the ``views`` mapping ``proposed`` must carry forward: each
     one ``withheld(name)`` holds from the writer and that ``proposed`` holds as a page read shows it, as stored. A
     removal, rename or any other change of a withheld view is refused; a view the writer can see is its to change."""
+    from ..governance import egress
+
     proposed = proposed if isinstance(proposed, Mapping) else {}
     carried: dict[str, Any] = {}
     for name in _changed(current, proposed):
         if not withheld(name):
             continue
         sent = proposed.get(name)
-        if not isinstance(sent, Mapping) or dict(sent) != released(current[name]):
+        shown = released(current[name])
+        # A page read also puts the marker over a reference in the description that the writer may not follow.
+        if not isinstance(sent, Mapping) or (dict(sent) != shown and dict(sent) != egress.gate_artifact_references(
+                root, shown, scan_all=True, by_view=True)):
             raise _withheld_change(name)
         carried[name] = current[name]
     return carried

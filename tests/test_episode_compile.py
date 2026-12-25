@@ -27,7 +27,7 @@ from conftest import _drain_background_threads
 from test_episode_coverage_citation import _cite
 from test_episode_memory_command import _record, _withhold_notes_from
 
-from evermatter import capture_sweep, episode_compile, semantic_contract
+from evermatter import capture_sweep, episode_compile, page_names, semantic_contract
 from evermatter import find as find_module
 from evermatter import server as server_module
 from evermatter import vault as vault_module
@@ -131,6 +131,12 @@ def test_with_a_cold_resolver_a_withheld_citing_page_and_none_give_the_same_bloc
     _cite(vault, cited["source"]["path"], title="Withheld lamp pick")
     monkeypatch.setattr(find_module, "_RESOLVER_CACHE", {})
     monkeypatch.setattr(semantic_contract, "current_writer_resolver_entries", lambda *a, **k: None)
+
+    # The release check of the recap looks titles up too, and a lookup that may build would end the cold state.
+    def warming(*_args, **_kwargs):
+        raise page_names.PageTitlesWarming
+
+    monkeypatch.setattr(page_names, "_default_resolver", warming)
 
     with request_scope(writer):
         withheld_record = _record(vault, episode=cited["episode"], decided=DECIDED, open=["Pick the paint"])

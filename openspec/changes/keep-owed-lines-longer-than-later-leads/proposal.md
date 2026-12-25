@@ -15,8 +15,8 @@ The default connector reply has a fixed size. When it is too long, the fit drops
 - **A lead in a cut reply holds one reference.** It has two today, for the same page. The first step of the order drops the path where the page's own reference opens the page for this caller.
 - **The definitions of the profiles' categories go before a standing line does.** Each line still names its category.
 - **A cut reply words owed lines shortly.** The stance and each profile name a page once for all its lines, and the profiles block opens with one short framing. No line is lost by this.
-- **What is missing is counted and named.** `limits` says how many standing lines the reply lacks, for which subjects, and how to get them before the assistant writes or decides for the person. It counts the lines that the stance's own bound left out too, and says of these that the list for every chat is full, because a larger recall does not bring them back.
-- **The hook keeps the standing lines longer, and stops claiming what it cut.** The stance goes directly before the profiles, which stay last. The token that the hook keeps names no standing block that it showed only in part.
+- **What is missing is counted.** `limits` says how many standing lines the reply lacks, and how to get them before the assistant writes or decides for the person. The sentence also names the subjects, except in its short form, which a reply with little room gets. It counts the lines that the stance's own bound left out too, and says of these that the list for every chat is full, because a larger recall does not bring them back.
+- **The hook keeps the standing lines longer, and stops claiming what it cut.** The stance goes only after the skills' descriptions, the agenda, the map's cut part and the upkeep line. The skills' names, the registers and the profiles outlive it. The token that the hook keeps names no standing block that it showed only in part.
 
 The packet of either engine does not change, so REST, the CLI and `response_detail="full"` stay as they are. A default reply that already fits keeps its form, and gains the number of lines that this bound left out.
 
@@ -30,10 +30,10 @@ None.
 
 ### Modified Capabilities
 
-- `context-activation`, modified requirements: "What the turn reached outlives what rides on every call", "A reply with leads holds the first one before the owner's approaches", "A fitted reply keeps its status", "A cut reply says what it left out", "Only what a reply holds counts as delivered", "Recall carries the owner's dated agenda". The last one promises less than today for a reply that must be cut: the rows for today and the overdue ones, and counts for the rest.
+- `context-activation`, modified requirements: "What the turn reached outlives what rides on every call", "A reply with leads holds the first one before the owner's approaches", "A fitted reply keeps its status", "A cut reply says what it left out", "Only what a reply holds counts as delivered", "Recall carries the owner's dated agenda", "Every reply says what may be saved unasked". The one on the agenda promises less than today for a reply that must be cut: the rows for today and the overdue ones, and counts for the rest. The last one changes in one scenario: a reply that shortened only the policy also counts the lines that the stance's own bound left out.
 - `context-activation`, added requirements: which lines are owed, when they arrive, the order between the stance and the profiles, the short wording, one reference per lead, the definitions of the categories, the numbers in the blocks, the count in `limits` and what it may not cost, and the search for the fewest steps.
 - `domain-profiles`, one added requirement: the short form of the framing for a cut reply. It says the same four things, so "The profiles block frames its lines as goals" stays as it is.
-- `retrieve-inject-hook`, two added requirements: the order in which session context gives way, and the token that the hook keeps. No current requirement fixes that order. The open change `deliver-session-context-at-session-start` states another one, with the stance before the map; this change replaces it.
+- `retrieve-inject-hook`, two added requirements: the order in which session context gives way, and the token that the hook keeps. No current requirement fixes that order. The open change `deliver-session-context-at-session-start` states one, with the stance before the map. This change alters only the place of the stance there; its requirement that a cut context names the listed skills stays word for word.
 
 ## Impact
 

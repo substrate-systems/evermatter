@@ -13,8 +13,10 @@ checks, a break-glass mint, exec and audit trail, and the log canary with its
 negative control all ran on the Cloud node as they were written then. The
 canary-scan-define, canary-scan and canary-control blocks have changed since
 that run, so that evidence does not cover their current form. The routine
-reader's issue, check and revoke blocks have run only on the disposable cluster
-so far.
+reader's issue, check and revoke blocks ran on the disposable cluster. Its check
+also ran live from the administrator workstations (task 4.3.1 of
+`make-cloud-cells-operator-resistant`); its issue and revoke blocks have not run
+on the Cloud node.
 
 That evidence covers the legacy profile below.
 The access record, tenant log and scoped deploy profile remain disabled until their operational checks pass.
@@ -79,11 +81,13 @@ run it over the admin login, with the template on standard input and the output
 piped to the store:
 
 ```bash
-line=$(ssh exomem-admin@<server> "sudo bash -c $(printf %q "$(cat issue-reader.sh)")" < infra/helm/platform/templates/routine-reader.yaml) && test -n "$line" && printf '%s' "$line" | <write one line to the secret store>; unset line
+(set +x; line=$(ssh exomem-admin@<server> "sudo bash -c $(printf %q "$(cat issue-reader.sh)")" < infra/helm/platform/templates/routine-reader.yaml) && test -n "$line" && printf '%s' "$line" | <write one line to the secret store>)
 ```
 
-The `test -n` stops a failed issue from storing an empty line over the old
-credential. The block applies its input as cluster-admin, so it refuses input
+The `&&` after the login stops a failed issue from storing anything over the
+old credential, and `test -n` also refuses an empty line. The subshell turns
+off command tracing, so the token never reaches a trace, and drops the
+variable when it ends. The block applies its input as cluster-admin, so it refuses input
 whose objects are not, by kind and name, the reader's ServiceAccount and its
 ClusterRoleBinding. It does not check their contents: feed it only the
 template from the release checkout.
@@ -141,28 +145,39 @@ NetBird address stays private:
   cluster entry;
 - `tls-server-name: kubernetes`, a name in the K3s serving certificate by
   default, because the NetBird address is not;
-- `proxy-url: socks5://127.0.0.1:21080`, the workstation's NetBird listener.
-  TLS runs end to end through it, so the listener never sees the token.
+- the route for the workstation class in the reader registry. A user-space
+  client needs its registered loopback SOCKS5 listener as `proxy-url`.
+  A native client uses the NetBird interface and omits `proxy-url`.
+  Both routes verify the server certificate.
 
 The NetBird account policy admits TCP 6443 only from the administrator group to
 the server, and UFW on the server admits 6443 only on `wt0` (the K3s role's
 `Evermatter K3s API over NetBird` rule). Do not expose the API publicly or turn
 off certificate checks to make the steps below pass.
 
+Check all effective policies and memberships for the server, including
+overlapping groups. Verify that the public address refuses or drops TCP 6443.
+Where available, repeat the negative probe from an authorised non-administrator peer.
+Run routine reads as `kubectl --kubeconfig "$READER_KUBECONFIG" ...` with
+`KUBECONFIG`, `HTTPS_PROXY` and `https_proxy` unset and `KUBERC=off`, so that
+no local context or preference overrides the verified route; `harness kube check`
+prints the exact form for the workstation class.
+
 1. Let the workstation tooling install the kubeconfig with mode `600`, owned by the workstation user; other users cannot read it.
-2. Set `READER_KUBECONFIG` to the installed file's path, then select it; routine commands then use the reader, not `~/.kube/config`.
+2. Set `READER_KUBECONFIG` to the installed file's path. The checks below select this file explicitly.
 
 ```bash
 export READER_KUBECONFIG=<path of the installed reader kubeconfig>
-export KUBECONFIG="${READER_KUBECONFIG:?}"
 ```
 
-3. Check the reader from the operator's machine. Each check prints nothing and exits 0.
+3. Check the reader from the operator's machine. Expect exit 0 only after every refusal returns `no`.
 
 <!-- rehearsed: check-reader -->
 ```bash
 (
 set -euo pipefail
+unset KUBECONFIG HTTPS_PROXY https_proxy
+export KUBERC=off
 reader() { kubectl --kubeconfig "$READER_KUBECONFIG" "$@"; }
 test "$(stat -c '%a %U' "$READER_KUBECONFIG")" = "600 $(id -un)"
 test "$(reader auth whoami -o jsonpath='{.status.userInfo.username}')" = system:serviceaccount:exomem-platform:exomem-routine-reader
@@ -171,8 +186,11 @@ reader get pods --all-namespaces >/dev/null
 # A subresource needs --subresource: `can-i create pods/exec` asks about a pod
 # named "exec".
 while read -r -a check; do
-  if reader auth can-i "${check[@]}" --all-namespaces >/dev/null; then
+  if answer=$(reader auth can-i "${check[@]}" --all-namespaces); then
     echo "routine reader can ${check[*]}" >&2
+    exit 1
+  elif [[ $? != 1 || "$answer" != no ]]; then
+    echo "could not verify denial for ${check[*]}" >&2
     exit 1
   fi
 done <<'CHECKS'
@@ -195,6 +213,28 @@ impersonate groups
 delete pods
 create pods
 CHECKS
+)
+```
+
+4. Check exec in a cell namespace that exists. The block fails when there is none, because the API answers `no` for a namespace that does not exist.
+
+```bash
+(
+set -euo pipefail
+unset KUBECONFIG HTTPS_PROXY https_proxy
+export KUBERC=off
+reader() { kubectl --kubeconfig "$READER_KUBECONFIG" "$@"; }
+cell=$(reader get namespaces -o name | sed -n 's|^namespace/||; /^exo-cell-/p' | head -n 1)
+test -n "$cell"
+for verb in get create; do
+  if answer=$(reader auth can-i "$verb" pods --subresource=exec -n "$cell"); then
+    echo "routine reader can $verb pods/exec in a cell namespace" >&2
+    exit 1
+  elif [[ $? != 1 || "$answer" != no ]]; then
+    echo "could not verify the $verb denial" >&2
+    exit 1
+  fi
+done
 )
 ```
 

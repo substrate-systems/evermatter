@@ -82,8 +82,11 @@ def part_folder(page_rel: str) -> str:
 
 
 def _read(root: Path, rel: str) -> bytes | None:
+    from .governance import egress
     from .media_store import open_original
 
+    if egress.write_target_withheld(root, rel):
+        return None
     try:
         with open_original(root, rel, physical=True) as source:
             if source.version.size > _READ_CAP:
@@ -333,6 +336,8 @@ class Settled:
     prior_page: str | None
     #: The state of the recording's queued speech job after the write (`speech_attach.retire_speech_stage`).
     speech_job: str
+    #: The vault path of each page that the write changed or made.
+    written: tuple[str, ...] = ()
 
 
 def _holds(vault: Path, kept: Kept, sidecar: Path, before: str) -> bool:
@@ -352,6 +357,10 @@ def _holds(vault: Path, kept: Kept, sidecar: Path, before: str) -> bool:
         except (OSError, ValueError):  # a page or part that does not read is a result that differs
             continue
     return False
+
+
+def _written(vault: Path, *writes: PlannedWrite) -> tuple[str, ...]:
+    return tuple(write.path.relative_to(vault).as_posix() for write in writes)
 
 
 def settle(
@@ -385,7 +394,9 @@ def settle(
                 expected_hash=content_hash(before), guard=guard,
             )
             commit((source, *prior.writes))
-            return Settled(KEPT_OUT, current.sidecar_relative, prior.link + ".md", "none")
+            return Settled(
+                KEPT_OUT, current.sidecar_relative, prior.link + ".md", "none", _written(vault, source, *prior.writes)
+            )
         writes: list[PlannedWrite] = []
         prior_link = None
         if verdict == prior_extraction.REPLACE:
@@ -410,7 +421,8 @@ def settle(
             speech_attach.retire_parts(vault, parts.surplus)
         job = speech_attach.retire_speech_stage(vault, current)
         return Settled(
-            REPLACED if verdict == prior_extraction.REPLACE else FILLED, current.sidecar_relative, prior_link, job
+            REPLACED if verdict == prior_extraction.REPLACE else FILLED, current.sidecar_relative, prior_link, job,
+            _written(vault, source, *writes, *parts.writes),
         )
 
     try:

@@ -2,23 +2,23 @@
 
 ## ADDED Requirements
 
-### Requirement: Session context gives up the standing lines last
+### Requirement: Session context gives up the stance after what a session gets again
 
-When the session context exceeds the client's cap, the hook SHALL give up its parts in this order, by whole rendered lines: the skills list, the agenda, the map down to its floor, the upkeep line, the registers, the stance, the profiles. The skills list SHALL come back only into room that is left after every other part. The hook SHALL say that session context was left out.
+When the session context exceeds the client's cap, the hook SHALL give up its parts in this order, by whole rendered lines: the skills' descriptions, the agenda, the map down to its floor, the upkeep line, the stance, the skills' names, the registers, the profiles. The descriptions SHALL come back only into room that is left after every other part. The hook SHALL say that session context was left out.
 
 #### Scenario: A long agenda and a long map
 
 - **WHEN** the session context is over the cap and holds an agenda, a map, a stance and a project's profile
 - **THEN** the agenda goes first and the map shortens to its floor, while the stance and the profile stay whole
 
-#### Scenario: The stance goes directly before the profiles
+#### Scenario: The stance goes directly before the skills' names
 
-- **WHEN** the context is still over the cap without the agenda, the map's cut part, the upkeep line and the registers
-- **THEN** stance lines go before any profile line
+- **WHEN** the context is still over the cap without the skills' descriptions, the agenda, the map's cut part and the upkeep line
+- **THEN** stance lines go, from the end, before the line with the skills' names, any register and any profile line
 
 ### Requirement: The kept token names no standing block that the hook showed in part
 
-Before the hook saves a packet's continuity token, it SHALL take out the field of the stance, the domain profiles or the domain registers when the packet held lines of that block and the hook did not show all of them. The other fields SHALL stay as the service sent them. When the hook cannot take a field out, it SHALL keep the previous token. The map SHALL keep its own rule, and the skills list SHALL be exempt. The hook's own record of a held stance SHALL follow the same rule.
+Before the hook saves a packet's token, it SHALL take out the field of the stance, the domain profiles or the domain registers when the packet held lines of that block that the hook did not show. A profile that `--session-profile` printed at this start SHALL count as shown. The other fields SHALL stay. When the hook cannot take a field out, it SHALL keep the previous token. The map keeps its own rule; the skills SHALL be exempt. The hook's record of a held stance SHALL follow this rule.
 
 #### Scenario: A stance shown in part is sent again
 
@@ -34,6 +34,12 @@ Before the hook saves a packet's continuity token, it SHALL take out the field o
 
 - **WHEN** the hook showed the stance, the profiles and the registers whole
 - **THEN** it keeps the token as the service sent it, and the next request finds them `unchanged`
+
+#### Scenario: The other entry printed the profile
+
+- **WHEN** `--session-profile` printed the project's profile, `--session-start` therefore leaves it out and shows all other blocks, and the next prompt returns the kept token
+- **THEN** the token still names the profiles, and the profile does not come again
+- **AND** when the session-start entry cut the stance, only the stance comes again
 
 #### Scenario: A token that the hook cannot read
 
