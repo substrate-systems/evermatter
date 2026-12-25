@@ -19,6 +19,7 @@ The intended experience is that a person asks their agent to bring their data in
 - **Large files.** A new adoption ceiling replaces the client-pull cap for staged files on every runtime. Each artifact is copied in one streamed pass that hashes as it copies, so files over 100 MiB adopt on Cloud as they do locally.
 - **Agent guidance.** The import tools and the Adoption Studio next actions guide an agent through the whole flow: import, wait, page, select, plan, apply, finish, review the residual and discard.
 - **Lend the boundary between chunks.** An apply call holds the vault boundary for its whole leaf. Between two committed chunks, it lends the boundary to a waiting derived proof that would otherwise give up. A loan first hands off custody of the call's batches.
+- **Search during the import.** Words of a filed text file are found within five minutes, while the rest still indexes. `keep-recall-available-during-pending-recovery` makes search serve such a page. This change proves it at full size: the rehearsal checks every filed text page, searches for sampled words, allows no restart and wants some progress of meaning search, in place of empty queues.
 
 ## Capabilities
 
@@ -29,7 +30,8 @@ The intended experience is that a person asks their agent to bring their data in
   - page the inventory under one collection identity;
   - bound space, memory and time per chunk;
   - record finished local stages;
-  - report the residual at finish.
+  - report the residual at finish;
+  - find filed text by its words while the import still indexes.
 - `cloud-vault-import`: the import receipt lists each staged member.
 - `hosted-mutation-safety`: a command that holds the boundary across several units lends it between two units to an in-process derived proof or completion.
 

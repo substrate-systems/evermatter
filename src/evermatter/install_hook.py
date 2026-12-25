@@ -107,13 +107,20 @@ _CONTINUATION_EVENTS = {
 # prompt once synchronous SessionStart hooks end. Codex runs them after the prompt is submitted and waits for them.
 SESSION_START_FLAG = "--session-start"
 _SESSION_START_CLIENTS = ("claude", "codex")
+# The entry beside it that prints the product's whole profile (`_session_profile_item`), for the same clients. An entry
+# of its own has the client's whole text cap to itself, and prints without waiting for the session context.
+SESSION_PROFILE_FLAG = "--session-profile"
 # The retrieve hook's repository-switch entry (`_repository_switch_item`). Claude only: its `if` filter starts the
 # hook for a `cd` alone, and a client without one would start an interpreter after every tool call.
 REPOSITORY_SWITCH_FLAG = "--repository-switch"
 _REPOSITORY_SWITCH_CLIENTS = ("claude",)
 # Each flag marks one entry of the retrieve script with a job of its own, which shares its script and event with
 # other entries.
-_FLAG_KINDS = {"session_start": SESSION_START_FLAG, "repository_switch": REPOSITORY_SWITCH_FLAG}
+_FLAG_KINDS = {
+    "session_start": SESSION_START_FLAG,
+    "session_profile": SESSION_PROFILE_FLAG,
+    "repository_switch": REPOSITORY_SWITCH_FLAG,
+}
 # What an entry's client timeout adds to its hook's own budget: the interpreter start and the imports.
 _ENTRY_STARTUP_ROOM_SECONDS = 3
 DEFAULT_CLIENT = "claude"
@@ -670,6 +677,22 @@ def _session_start_item(
     )
 
 
+def _session_profile_item(
+    hook_dir: Path,
+    client: str,
+    home: Path,
+    *,
+    script: str = "evermatter_retrieve_nudge.py",
+    wrapper: str = "evermatter-retrieve-nudge.sh",
+) -> dict:
+    """The retrieve hook's second `SessionStart` entry for every source, which prints the product's whole profile."""
+    from ._hooks import evermatter_retrieve_nudge as retrieve
+
+    return _flagged_item(
+        "session_profile", "SessionStart", retrieve.SESSION_START_BUDGET_SECONDS, hook_dir, client, home, script, wrapper
+    )
+
+
 def _repository_switch_item(
     hook_dir: Path,
     client: str,
@@ -696,6 +719,7 @@ def _native_fetch_items(hook_dir: Path, client: str, home: Path) -> list[dict]:
     items = []
     if client in _SESSION_START_CLIENTS:
         items.append(_session_start_item(hook_dir, client, home))
+        items.append(_session_profile_item(hook_dir, client, home))
     if client in _REPOSITORY_SWITCH_CLIENTS:
         items.append(_repository_switch_item(hook_dir, client, home))
     return items
@@ -1463,6 +1487,7 @@ def check_hooks(
         if activation_mode == "mcp":
             fetch_checks = {
                 "session_start": ("config.SessionStart.session_context", "session-start fetch"),
+                "session_profile": ("config.SessionStart.session_profile", "session-start profile"),
                 "repository_switch": ("config.PostToolUse.repository_switch", "repository-switch fetch"),
             }
             for item in _native_fetch_items(hd, client, home):
