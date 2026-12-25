@@ -563,11 +563,13 @@ impl Files {
     fn read(rules: &Rules, cap: usize, deadline: Instant, watch: Option<&held::Watch>) -> Result<Files, Reason> {
         // Python answers a vault or a ledger that does not read with an error of its own.
         let vault = held::Folder::anchor(&rules.ledger.anchor).map_err(|_| Reason::Approval)?;
-        let ledger = match vault.below(&rules.ledger.folders, watch) {
+        let ledger = match vault.below(&rules.ledger.folders) {
             Ok(ledger) => ledger,
             Err(held::Failure::Missing) => return Ok(Files { refs: Vec::new(), folders: Vec::new(), key: Key::Unread }),
             Err(_) => return Err(Reason::Approval),
         };
+        // The folders above it are not watched: others write there, and that says nothing about the ledger.
+        watch.map_or(Ok(()), |watch| watch.folder(&ledger)).map_err(|_| Reason::Approval)?;
         let children = ledger.children().map_err(|_| Reason::Approval)?;
         let folders = children.into_iter().filter(|child| child.kind == held::Kind::Folder);
         let mut refs: Vec<String> =
@@ -621,7 +623,7 @@ fn entries(ledger: &held::Folder, id: &str, rules: &Rules, watch: Option<&held::
 /// its mode, so a key that others may read counts, and one that this process may not read has failed.
 fn key(rules: &Rules) -> Key {
     let read = held::Folder::anchor(&rules.key.anchor)
-        .and_then(|anchor| anchor.below(&rules.key.folders, None))
+        .and_then(|anchor| anchor.below(&rules.key.folders))
         .and_then(|folder| folder.file(&rules.key_file, KEY_BYTES));
     match read {
         Ok(file) if file.links == 1 => file.data.try_into().map_or(Key::Failed, Key::Held),
@@ -861,16 +863,10 @@ mod held {
             Ok(Folder(open_below(&self.0, &c_text(name)?, FOLDER)?))
         }
 
-        pub fn below(&self, folders: &[String], watch: Option<&Watch>) -> Result<Folder, Failure> {
+        pub fn below(&self, folders: &[String]) -> Result<Folder, Failure> {
             let mut at = Folder(self.0.try_clone()?);
             for name in folders {
-                if let Some(watch) = watch {
-                    watch.folder(&at).map_err(|_| Failure::Refused)?;
-                }
                 at = at.subfolder(name)?;
-            }
-            if let Some(watch) = watch {
-                watch.folder(&at).map_err(|_| Failure::Refused)?;
             }
             Ok(at)
         }
@@ -1082,7 +1078,8 @@ mod tests {
         let deadline = Instant::now() + std::time::Duration::from_secs(30);
         let files = CheckedFiles::read(&rules, 1, deadline).unwrap();
         assert_eq!(files.files.refs.len(), 1);
-        assert_eq!(files.confirm(&rules, 1, deadline), Ok(()));
+        fs::write(root.join("beside the ledger"), b"{}").unwrap();
+        assert_eq!(files.confirm(&rules, 1, deadline), Ok(()), "a write above the ledger changes no entry");
         fs::rename(&entry, &aside).unwrap();
         fs::rename(&aside, &entry).unwrap();
         let result = files.confirm(&rules, 1, deadline);
