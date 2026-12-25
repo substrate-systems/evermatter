@@ -389,7 +389,7 @@ def _judge(order: Order, scratch: Path, report: Report, stop: threading.Event) -
     errors = scratch / "errors.txt"
     with errors.open("wb") as told:
         child = subprocess.Popen(  # noqa: S603 - fixed interpreter and module
-            [sys.executable, "-m", "evermatter.save_audit_child"], env=env, text=True, encoding="utf-8",
+            [sys.executable, "-P", "-m", "evermatter.save_audit_child"], env=env, text=True, encoding="utf-8",
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=told,
         )
     lines: queue.Queue[str | None] = queue.Queue()
