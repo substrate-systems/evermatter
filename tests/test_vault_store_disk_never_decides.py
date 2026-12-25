@@ -19,7 +19,7 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import rows, stored, writer  # noqa: F401
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import add, commands, entity_registry, link, project_keys, vault_skills
+from evermatter import add, commands, entity_registry, link, project_keys, vault_skills, working_set
 from evermatter.governance import egress
 from evermatter.vault_store import projector, write
 
@@ -124,6 +124,13 @@ def test_a_new_project_reuses_the_spelling_of_a_stored_folder(harbour):
 
 def test_a_reference_points_at_the_saved_page(harbour):
     assert egress._resolve_reference_targets(harbour, ["Notes/Insights/Tide clock"]) == {CLOCK}
+
+
+def test_recall_keeps_what_was_meant_when_a_saved_page_proves_it(harbour):
+    for path, status in ((CLOCK, "resolved"), (STRAY, "unavailable")):
+        meant = working_set.IntentResolution(status="resolved", witnesses=[{"path": path}])
+        egress.guard_working_set(harbour, {}, egress.AnnotatedHits(hits=[]), intent_resolution=meant)
+        assert (path, meant.status) == (path, status)
 
 
 def test_a_reference_file_of_a_saved_skill_belongs_to_it(harbour):
