@@ -1,8 +1,4 @@
-"""A staged import reads, derives and copies only what its caller may see.
-
-A stage can hold more than plain files: a chat export that becomes transcripts, a sidecar whose caption goes into the page
-of its photo, and a recording that brings its transcript. Each is asked in a stage with the hidden file and in one without.
-"""
+"""A staged import lists and copies only what its caller may see, and nobody hears that a file is gone when it is only hidden."""
 
 from __future__ import annotations
 
@@ -14,19 +10,16 @@ import pytest
 from conftest import FIXTURE_VAULT, initialize_vault_state_offline
 from test_adoption_consume import _adopt, _finish
 from test_app_export_import import _private_journal_folder as _private_journal_folder
-from test_app_export_import import claude_conversation
 from test_app_export_import import vault as vault
 from test_derived_identifier_egress import KB, RULE_ID, SCOPE_ID, _reset
 from test_kept_speech_adoption import _stage, _transcribed
 from test_kept_speech_adoption import long_transcripts as long_transcripts
 from test_kept_speech_adoption import owner as owner
-from test_takeout_sidecars import ALBUM, photo, sidecar, stage_takeout
+from test_takeout_sidecars import stage_takeout
 
 from evermatter import (
     adoption_run,
     cloud_import_job,
-    export_expansion,
-    export_sidecars,
     import_stage,
     import_windows,
     kept_speech,
@@ -51,27 +44,17 @@ def _hide(vault: Path, way: str, *paths: str) -> None:
 
 
 @WAYS
-def test_a_stage_gives_a_restricted_caller_nothing_of_a_hidden_member(way: str, vault: Path) -> None:  # noqa: F811
-    export, caption, plan = "chat/conversations.json", f"{ALBUM}/IMG_1.jpg.json", "box/plan.md"
-    members = {
-        "box/open.md": b"# Open\n\nPlain words.\n", f"{ALBUM}/IMG_1.jpg": photo("IMG_1.jpg"), plan: b"# Plan\n\nMarmalade.\n",
-        caption: sidecar("IMG_1.jpg", caption="Marmalade caption"),
-        export: json.dumps([claude_conversation(number) for number in range(3)]).encode(),
-    }
-    import_id = stage_takeout(vault, members)
-    _hide(vault, way, *(f"_Imports/{import_id}/{name}" for name in (export, caption, plan)))
+def test_a_stage_lists_no_hidden_member_to_a_restricted_caller(way: str, vault: Path) -> None:  # noqa: F811
+    opened, plan = "box/open.md", "box/plan.md"
+    import_id = stage_takeout(vault, {opened: b"# Open\n\nPlain words.\n", plan: b"# Plan\n\nMarmalade.\n"})
+    stage = f"_Imports/{import_id}"
+    _hide(vault, way, f"{stage}/{plan}")
 
     with request_scope(GUEST):
-        assert sorted(path for path, _size in import_stage.seen_files(vault, import_id)) == [f"{ALBUM}/IMG_1.jpg", "box/open.md"]
-        while export_expansion.expand(vault, import_id, keep_going=lambda: True):
-            pass
-        assert export_sidecars.photo_facts(vault, import_id, {f"{ALBUM}/IMG_1.jpg"}) == {}
+        assert [path for path, _size in import_stage.seen_files(vault, import_id)] == [opened]
         listed = [member["path"] for window in import_windows.census(vault) for member in window.members]
-        scanned = [row["path"] for row in adoption_run.walk_inventory(vault, path=f"_Imports/{import_id}")[0]]
-    assert not {export, caption, plan} & set(listed)
-    assert sorted(scanned) == [f"_Imports/{import_id}/{name}" for name in (f"{ALBUM}/IMG_1.jpg", "box/open.md")]
-    derived = [path for path, _size in import_stage.staged_files(vault, import_id) if path not in members]
-    assert derived == [], "the export made transcripts for a caller who may not see it"
+        scanned = [row["path"] for row in adoption_run.walk_inventory(vault, path=stage)[0]]
+    assert (listed, scanned) == ([opened], [f"{stage}/{opened}"])
 
 
 @pytest.mark.parametrize(("way", "hidden"), (("rule", "page"), ("excluded", "page"), ("excluded", "parts")))

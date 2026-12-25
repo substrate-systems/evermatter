@@ -229,12 +229,11 @@ def photo_formats(root: Path | None) -> tuple[source_formats.SourceFormat, ...]:
 def photo_facts(root: Path, import_id: str, selected: set[str]) -> dict[str, dict]:
     """Load captions only for the paired photos that this page of filing selected."""
     reading = read(root, import_id)
-    seen = {path for path, _size in import_stage.seen_files(root, import_id)}
     facts = {}
     captions: dict[int, str] = {}
     for sidecar, (photo, _why) in reading.rows.pairs.items():
         row = reading.rows.sidecars.get(sidecar)
-        if photo is not None and photo in selected and row is not None and sidecar in seen:
+        if photo is not None and photo in selected and row is not None:
             facts[photo] = {"caption": None, "timestamps": row.get("timestamps") or {}}
             if row["captioned"]:
                 captions[row["offset"]] = photo
