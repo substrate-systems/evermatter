@@ -1756,3 +1756,13 @@ def test_a_pull_request_builds_arm64_for_every_image_trigger_except_python_sourc
         sample = glob.replace("**", "example/file.py")
         is_python_source = glob == "src/**" or glob.endswith("/src/**")
         assert bool(arm64_paths.search(sample)) is not is_python_source, glob
+
+
+def test_every_checkout_step_has_its_own_limit():
+    # A runner that hangs inside the checkout otherwise uses up the whole job limit and fails the required gate.
+    workflow = _workflow()
+    unlimited = [
+        name for name, job in workflow["jobs"].items() for step in job.get("steps", ())
+        if str(step.get("uses", "")).startswith("actions/checkout@") and not step.get("timeout-minutes")
+    ]
+    assert unlimited == []
