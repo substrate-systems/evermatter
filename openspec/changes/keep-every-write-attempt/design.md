@@ -155,7 +155,7 @@ The intake wait and the 40 s capture wait govern no interactive save. The store 
 **Started means taken.** A request has started when the store took it: `request.taken`, set under the store's condition. Waiting in the line, holding a worker or sitting in the absorb is not started. A covered save that does not route to the store (`store_runtime.route` returns `None`, `writer_lease.py:9546-9550`, as for a file-backed collection) has started once it holds the boundary, and it runs to its end; W bounds only its wait for the boundary.
 
 - **Taken before W.** The call waits for the request to end, up to the ceiling C from entry (`EXOMEM_SAVE_ANSWER_CEILING_MS`, 3000 ms by default). An outcome inside C is the reply: applied, or refused with its kept reference. Past C the call writes the open receipt and replies "Not confirmed yet" (decision 5).
-- **Not taken by W.** The store drops the request. The call answers busy. It writes the kept row by the upsert of decision 3 and deletes its idempotency claim, then replies. It queues no intake row, so nothing can apply later.
+- **Not taken by W.** The store drops the request. The call answers busy. Its idempotency claim is deleted, it writes the kept row by the upsert of decision 3, then it replies. It queues no intake row, so nothing can apply later.
 
 **Busy is a refusal, never an acceptance.** The busy reply says "Not saved", never queued or accepted. Its kept row is a refused row: redeemable under decision 11, counted and capped under decision 14. The reply adds no field to the envelope:
 
@@ -165,7 +165,7 @@ The intake wait and the 40 s capture wait govern no interactive save. The store 
 
 The agent-facing shape is agreed with the owner of `make-agent-calls-hard-to-misuse`.
 
-**A busy answer releases the retry binding.** An MCP save carries an implicit idempotency key from its scope and argument digest, kept 600 s (`writer_lease.py:94`, `writer_lease.py:5029-5034`). A retained busy outcome would answer every identical resend with the same refusal for that window, and the resend is what the retry hint asks for. So the busy path deletes the claim after it writes the kept row, as the absorbed busy retry does (`writer_lease.py:7912-7934`), and holds no retained outcome. The identical resend runs as a new call. When it commits, it settles the kept row as applied, unless the vault lacks part of its input (decision 15). A crash between the upsert and the delete leaves a claim that the sweep turns into the same row by the same upsert key (decision 8). `unify-durable-write-receipts` says a retained failure answers a matching resend without running it; this change modifies that requirement for a busy refusal (Prerequisites).
+**A busy answer releases the retry binding.** An MCP save carries an implicit idempotency key from its scope and argument digest, kept 600 s (`writer_lease.py:94`, `writer_lease.py:5029-5034`). A retained busy outcome would answer every identical resend with the same refusal for that window, and the resend is what the retry hint asks for. So the busy path deletes the claim before it writes the kept row, as the absorbed busy retry does (`writer_lease.py:7912-7934`), and holds no retained outcome. The identical resend runs as a new call. When it commits, it settles the kept row as applied, unless the vault lacks part of its input (decision 15). A crash between the upsert and the delete leaves a claim that the sweep turns into the same row by the same upsert key (decision 8). `unify-durable-write-receipts` says a retained failure answers a matching resend without running it; this change modifies that requirement for a busy refusal (Prerequisites).
 
 **Refuse at once when waiting cannot help.** The call answers busy without waiting when its login already holds its share of parked-writer slots, when the process cap is full, or when the current hold of the boundary is already older than W. It keeps its input through the upsert of decision 3 and queues nothing.
 
@@ -208,7 +208,7 @@ The claim site writes a `kept` row only when the running store request is marked
 
 - an absorbed busy retry, which deletes the claim and runs the same call again;
 - a save that the drainer owns, which is a queued row of heavy work or early receipts mode;
-- a busy answer, whose seam writes the kept row and deletes the claim itself (decision 4);
+- a busy answer, whose claim is deleted and whose seam then writes the kept row (decision 4);
 - an authority refusal;
 - an intake replay;
 - a request with an open receipt, which the drainer replays (decision 5);
@@ -242,7 +242,7 @@ A keyed save already inserts its idempotency claim before it runs. The same tran
 
 The terminal update clears both.
 
-**When the sweep runs.** The serving process runs a sweep on its own 30 s timer, because the idle drainer waits up to 300 s. It also runs once at start. With no serving process, the next writer process runs one bounded sweep at start. The sweep reads before it writes and works in bounded batches. It reads only `executing` claims whose owner lock is provably free, and in a separate batch the `held` claims of decision 20. Liveness stays fail-closed, as in `_abandon_if_dead` (`writer_lease.py:4267-4420`).
+**When the sweep runs.** The serving process runs a sweep on its own 30 s timer, because the idle drainer waits up to 300 s. It also runs once at start. With no serving process, the next writer process runs one bounded sweep at start. The sweep reads before it writes and works in bounded batches. It reads only `executing` claims whose owner lock is provably free, and in a separate batch the `held` rows of decision 20. Liveness stays fail-closed, as in `_abandon_if_dead` (`writer_lease.py:4267-4420`).
 
 **What it skips:**
 
@@ -449,7 +449,7 @@ A crash row or an outcome-unknown row that meets a full cap is still written, be
 
 The cost on Cloud: until the switch is on, a stranded scope's rows never close. They hold their share of the cell total for good. Once such rows fill the cell total, the cell keeps nothing new for any scope, and every later refusal there loses its input, with a reply that says "input not kept" and names the cap. Turning the switch on lets the owner dismiss them.
 
-**Failing open.** The kept write fails open within a bound. Today the intake's store wait is up to `_STORE_TIMEOUT_SECONDS`, 5 s (`write_intake.py:138`). The kept write uses its own bound of 200 ms, which fits the write budget. A busy answer is one of the codes `MUTATION_BUSY`, `MUTATION_WARMING` and `COLLECTION_STORE_BUSY` (`save_answer.is_busy_code`). Any other refusal that a caller waits for has a bound of 5 s instead, because a late answer costs less than the input; a busy answer, an abandoned request and a sweep keep the 200 ms. The 5 s cover the wait and the work, and the work copies the refused save's files inside the intake's transaction. A slow copy can thus make another caller's busy answer miss its 200 ms; that caller sends the same save again. On a miss a `held` claim takes the input (decision 20). Only when that fails too does the reply say `kept: unavailable`, and the service counts that miss and alerts. A vault's first refused save first creates the intake store before that bound starts (`_create_store`): creating the store commits twice with a full flush, which on a slow disk takes the whole 200 ms. The creation's work may take up to the store timeout, but it waits for another process's lock no longer than the 200 ms, so a peer that holds the new store does not stretch the busy answer. This happens once per vault, once creation succeeds: a failed creation is tried again by the vault's next refused save. Where `keep()` runs on the store's own request thread, at the claim site and in the completion hook, the creation also delays that thread's next request. Every time bound below (W, the ceiling C and the tool-worker hold) excludes this one creation and the 5 s of a refusal, and the measurement gate starts from a vault whose intake store exists.
+**Failing open.** The kept write fails open within a bound. Today the intake's store wait is up to `_STORE_TIMEOUT_SECONDS`, 5 s (`write_intake.py:138`). The kept write uses its own bound of 200 ms, which fits the write budget. A busy answer is one of the codes `MUTATION_BUSY`, `MUTATION_WARMING` and `COLLECTION_STORE_BUSY` (`save_answer.is_busy_code`). Any other refusal that a caller waits for has a bound of 5 s instead, because a late answer costs less than the input; a busy answer, an abandoned request and a sweep keep the 200 ms. The 5 s cover the wait and the work, and the work copies the refused save's files inside the intake's transaction. A slow copy can thus make another caller's busy answer miss its 200 ms; that caller sends the same save again. On a miss a `held` row in the claim store takes the input (decision 20). Only when that fails too does the reply say `kept: unavailable`, and the service counts that miss and alerts. A vault's first refused save first creates the intake store before that bound starts (`_create_store`): creating the store commits twice with a full flush, which on a slow disk takes the whole 200 ms. The creation's work may take up to the store timeout, but it waits for another process's lock no longer than the 200 ms, so a peer that holds the new store does not stretch the busy answer. This happens once per vault, once creation succeeds: a failed creation is tried again by the vault's next refused save. Where `keep()` runs on the store's own request thread, at the claim site and in the completion hook, the creation also delays that thread's next request. Every time bound below (W, the ceiling C and the tool-worker hold) excludes this one creation and the 5 s of a refusal, and the measurement gate starts from a vault whose intake store exists.
 
 ### 15. Settle by resend, supersede by target
 
@@ -598,33 +598,30 @@ While the switch is off, no Cloud reply promises settlement in Cloud Home and no
 
 The cost: until the switch is on, only a redeem or a supersede closes a Cloud row. Outcome-unknown rows wait for the person. A scope that reaches its cap keeps nothing new until rows close, and stranded scopes can fill the cell total for good (decision 14).
 
-### 20. The first copy lasts until the kept row exists
+### 20. A missed kept write holds the input
 
-A keyed covered save has its input on disk before its command runs: the claim holds the arguments, up to 4 MiB (decision 8). Today a refusal deletes that claim, and only then does the seam write the `kept` row, in another database. A miss of that write, or a process death between the two, loses the input.
+A keyed covered save has its input on disk while its command runs: the claim holds the arguments, up to 4 MiB, and the sweep covers a death there (decision 8). A refusal ends the claim, and the seam then writes the `kept` row, in another database. Two exits of a living process still lose the input: that write misses its bound, and a fault without a public code keeps nothing.
 
-**The order.** The claim site no longer deletes the claim of a covered save on an uncommitted refusal that is not busy. It stores the refusal's code on the claim, which stays `executing` under its live owner. The seam (decision 2) then writes the `kept` row, and ends the claim after that commit with the transition that the claim site uses today. The seam ends it at every other exit too: an authority refusal, a held candidate, a delegated session. A busy refusal ends its claim at the claim site as today, because the absorb loop or the queue may still land the same call. A claim that replaced an outcome-unknown terminal gives that terminal back, as today.
+**A miss.** When the `kept` write misses its bound, the seam inserts one row with the state `held` in the claim store, a separate file with its own writer. It holds the arguments, the released refusal's code, the caller scope, the time of the refusal, the claim key of the call for `resend_claim`, and the id that the later `kept` row will have. Its key is its own, so it never meets a call. A save without a claim, such as a wire refusal or a call on stdio, is held in the same way. The insert has the 200 ms of a busy answer. The reply then says that the input is held, and names the id.
 
-**A death in between.** The dead-owner sweep finds the claim. A claim with a stored refusal code never wrote anything, so the sweep writes a `kept` row with that code and skips the checks of decision 9.
+**The sweep turns a `held` row into its `kept` row**, in a batch of its own. First it looks for the same call since the refusal: a claim under `resend_claim` that ended applied, or an intake row of the same scope, command and argument digest that is queued or applied. When it finds one, it deletes the `held` row. Else it writes the `kept` row under the promised id, dated at the refusal, and deletes the `held` row after that commit. The id makes a repeat after a crash the same row. The row never joins an identical open row, because its id is already in a reply. It is written with its arguments also at a full kept cap and counts there, because its reply said that the input is held. At most 64 rows are held; past that a miss is a miss. A read, a redeem or a dismissal of the id, from its own caller scope, moves the row first.
 
-**A miss.** When the `kept` write misses its bound, the seam makes one `held` claim: the arguments, the released refusal's code, the caller scope, the time of the refusal, the claim key of the call for `resend_claim`, and the id that the later row will have. It has a key of its own, so the caller's key is free at once. A save that has no claim, such as a wire refusal or a call on stdio, gets its `held` claim in the same way. The insert has the 200 ms of a busy answer. The reply then says that the input is held, and names the id.
+**A fault without a public code.** A bug or a disk error keeps nothing today, and the reply does not say so. No mark of a commit is no proof that nothing was committed: the store commits a moment before the mark. So the seam gives such a fault the exit of `MUTATION_OUTCOME_UNKNOWN` (decision 2): the target check of decision 9, else a `failed` row with its arguments and an unknown outcome. The reply says "Not confirmed" and offers no redeem that could write twice. A fault whose commit is proven keeps today's answer. `BATCH_ROLLBACK_INCOMPLETE` takes the same exit, because files of the batch may remain.
 
-**The sweep turns a `held` claim into its row**, in a batch of its own. First it looks at `resend_claim`: when the same call landed since, it deletes the claim. Else it writes the row under the promised id, dated at the refusal, and deletes the claim after that commit. The id makes a repeat after a crash the same row. The row never joins an identical open row, because its id is already in a reply. It is written also at a full kept cap and counts there, because its reply said that the input is held. The number of `held` claims is limited to 64; past that a miss is a miss. A read, a redeem or a dismissal of the id moves the claim first.
+**Files.** A `held` row has arguments only. The files that a call staged stay under their upload's own retention. When the call had files, the reply names them as not held.
 
-**A fault without a code.** A bug or a disk error before the commit reaches the claim site as an exception without a public code. Today the claim goes, nothing is kept, and the reply does not say so. The claim site knows that nothing was committed, so it says so on the exception. The seam then keeps the input as for a refusal, with the code `INTERNAL_ERROR`.
+**Cost.** A committed save and a kept refusal write nothing more. A miss waits at most 200 ms more and writes the arguments once more.
 
-**Files.** A `held` claim holds arguments only. The files that a call staged stay under their upload's own retention. When the call had files, the reply names them as not held.
+**What still loses the input.** In the first two cases the process died, so the caller gets no reply and still has its copy. The others are answered with "not kept":
 
-**Cost.** A committed save writes nothing more. A refused keyed save writes one small update more. A miss waits at most 200 ms more and writes the arguments once more.
-
-**What still loses the input.** Each of these is answered with "not kept", except the first, where the caller gets no reply and still has its copy:
-
-- the process dies before the claim is written. The claim comes after the warm-up and the wait for the capture line, so this can be seconds;
+- the process dies before the claim is written. The claim comes after the warm-up and the wait for the capture line, so this can be seconds. A busy save has no claim between its tries;
+- the process dies after the refusal ended the claim and before the `kept` or `held` row, at most the two bounds;
 - the arguments are over 4 MiB;
-- a kept cap is full;
+- a kept cap is full, or 64 rows are held already;
 - both stores miss their bounds, or the disk is full;
 - a tool with two routes gets arguments that select neither.
 
-The claim store is rebuildable state: an export or a move of the vault does not carry it. A `held` claim lives there until the next sweep, normally 30 s. An earlier release does not read `held` claims, so after a rollback their ids read as not found until a later release moves them.
+The claim store is rebuildable state: an export or a move of the vault does not carry it. A `held` row lives there until the next sweep, normally 30 s. An earlier release does not read `held` rows, so after a rollback their ids read as not found until a later release moves them.
 
 ### Vocabulary
 
@@ -671,8 +668,8 @@ The gate is a measurement. Every step runs on a generated vault of 20,000 pages 
 
 ## Known gaps
 
-- The exit-time write fails open only when the `held` claim of decision 20 fails too. That miss says `kept: unavailable` and is counted.
-- A corrected save that lands before the sweep moves a `held` claim does not supersede it: the row then lists the earlier attempt until the owner dismisses it.
+- The exit-time write fails open only when the `held` row of decision 20 fails too. That miss says `kept: unavailable` and is counted.
+- A corrected save that lands before the sweep moves a `held` row does not supersede it, and an identical save without a key that lands then leaves no trace to find. The `kept` row then lists the earlier attempt until the owner dismisses it.
 - A covered save between 4 MiB and the 64 MiB MCP request limit (`governance/authorization_transport.py:64`, `write_intake.py:102`) is refused with nothing kept. Its reply says the input was not kept because it is too large to keep.
 - An unkeyed save that crashes mid-call has no claim to carry its arguments.
 - An unkeyed save's refusal is written by the seam on exit. A process death in between loses it, but the caller's connection dies too, so the caller keeps its copy.
@@ -711,7 +708,7 @@ The gate is a measurement. Every step runs on a generated vault of 20,000 pages 
 - Held candidates for every command: one store per command family.
 - A separate journal: two owners for each attempt.
 - An intake row before every covered call, for decision 20: it adds a synced write to every committed save, and the claim already holds the same bytes.
-- Turn every refused claim into a `held` claim at the claim site: that site cannot tell a refusal from a busy try that lands a moment later, so a landed save would come back as failed.
+- Keep a refused claim until its `kept` row exists: it covers only a process death in that moment, when the caller has no reply and still has its copy. A rerun, a queued copy, a caller that left and an unknown terminal would each need a rule of their own for who ends the claim, and a missed one blocks or doubles a save.
 - Accept a busy save and answer later, with a queued receipt to poll: the caller learns of a failure on a later call, and an agent that sees saves fail late uses them less.
 - Queue an interactive save and wait on its row until W: it needs a waiter registry, a pending marker, a full-result handoff, a withdrawal and a wake on release, and a drainer replay that has claimed the row can still land after the call answered. The inline absorb under one deadline needs none of them, and no row exists to apply late.
 - The inline shape for early receipts mode: it would remove the mode's one purpose, an accepted reference before dispatch.

@@ -244,7 +244,7 @@ A save that cannot commit inside W SHALL answer with the existing MCP refusal en
 
 ### Requirement: A busy answer releases the save's retry binding
 
-A busy answer SHALL delete the save's idempotency claim after it writes the kept row, and SHALL hold no retained outcome, so an identical resend runs as a new call. The resend that commits SHALL settle the kept row as applied, unless "A kept save closes only with its whole input" keeps it.
+A busy answer SHALL delete the save's idempotency claim before it writes the kept row, and SHALL hold no retained outcome, so an identical resend runs as a new call. The resend that commits SHALL settle the kept row as applied, unless "A kept save closes only with its whole input" keeps it.
 
 #### Scenario: An identical resend after a busy answer runs
 
@@ -253,11 +253,10 @@ A busy answer SHALL delete the save's idempotency claim after it writes the kept
 - **THEN** the call runs and commits, and no retained busy refusal answers it
 - **AND** the kept row closes as applied
 
-#### Scenario: A crash between the kept row and the claim delete adds no second row
+#### Scenario: A busy answer leaves one row and no claim
 
-- **WHEN** the process dies after the kept row is written and before the claim is deleted
-- **THEN** the sweep's row for that claim is the same row, by the same upsert key
-- **AND** the intake holds one row for the attempt
+- **WHEN** a covered save answered busy and its input was kept
+- **THEN** the intake holds one row for the attempt and no claim holds its arguments
 
 ### Requirement: An identical resend settles its kept row
 
@@ -563,34 +562,19 @@ A keyed covered save SHALL store its arguments, up to 4 MiB, and its receipt vau
 - **THEN** its claim's terminal record holds no arguments and no receipt vault root
 - **AND** the intake holds no row for it
 
-### Requirement: A refusal removes the first copy only after the kept row exists
+### Requirement: A fault without a public code keeps its input
 
-When a refusal other than busy ends a keyed covered save whose input is kept, the service SHALL end the claim only after the `kept` row is committed. A claim whose process died in between SHALL become a `kept` row with its refusal. A fault without a public code before the commit SHALL keep the input as a refusal does. A refusal that keeps nothing SHALL end its claim at once.
-
-#### Scenario: The process dies between the refusal and the kept row
-
-- **WHEN** the serving process dies after a keyed save was refused for its content and before the `kept` row
-- **THEN** the next sweep writes one `kept` row with the full arguments and the refusal's code
-- **AND** the row does not say that the outcome is unknown
-
-#### Scenario: A busy try that lands leaves nothing
-
-- **WHEN** a save meets a busy store and lands on a later try of the same call, or is queued and applied
-- **THEN** no `kept` row and no claim with arguments remain
+When a covered save ends with an error that has no public code, or with a batch whose rollback is incomplete, and no commit is proven, the service SHALL treat it as an unknown outcome: it checks the target, and else keeps the input for the owner. The reply SHALL NOT say that the save was refused or saved, and SHALL offer no redeem.
 
 #### Scenario: An internal fault keeps the input
 
-- **WHEN** a covered save fails before its commit with an error that has no public code
-- **THEN** the reply says that the save failed and names the kept reference
-
-#### Scenario: A refused authorization leaves nothing
-
-- **WHEN** a save is refused for its authority
-- **THEN** no `kept` row and no claim with arguments remain
+- **WHEN** a covered save fails inside its command with an error that has no public code
+- **THEN** the reply leads with "Not confirmed" and names a reference
+- **AND** the intake holds the full arguments with an unknown outcome
 
 ### Requirement: An input whose kept write missed is held and then kept
 
-When a kept write misses its bound, the service SHALL hold the arguments in the claim store under a reference of their own, with or without an earlier claim, and leave the caller's key free. The sweep SHALL write them as the `kept` row of that reference, or drop them when the same call landed since. That row SHALL be written at a full cap too. At most 64 inputs SHALL be held at once.
+When a kept write misses its bound, the service SHALL hold the arguments in the claim store under a reference of their own, with or without an earlier claim, and leave the caller's key free. The sweep SHALL write them as the `kept` row of that reference, or drop them when the same call landed or was queued since. That row SHALL be written at a full cap too. At most 64 inputs SHALL be held at once.
 
 #### Scenario: The kept write misses its bound
 
@@ -600,7 +584,7 @@ When a kept write misses its bound, the service SHALL hold the arguments in the 
 
 #### Scenario: The same call lands before the sweep
 
-- **WHEN** a busy answer's input is held and the identical call lands before the sweep
+- **WHEN** a busy answer's input is held and the identical call lands before the sweep, directly or through the queue
 - **THEN** the sweep drops the held input
 - **AND** no failed save is listed
 
