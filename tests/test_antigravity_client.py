@@ -206,7 +206,7 @@ def asked(client: Client) -> int:
 
 
 def level_line(level: str) -> str:
-    return retrieve.LEVEL_LINE.format(level=level)
+    return retrieve.LEVEL_LINE.format(level=f"`{level}`")
 
 
 def stated(text: str) -> list[str]:

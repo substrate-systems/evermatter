@@ -106,7 +106,7 @@ def recap(client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _level(level: str) -> str:
-    return retrieve.LEVEL_LINE.format(level=level)
+    return retrieve.LEVEL_LINE.format(level=f"`{level}`")
 
 
 # --- Before a call of the model ---
