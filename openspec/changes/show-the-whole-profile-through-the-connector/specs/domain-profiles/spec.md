@@ -166,7 +166,7 @@ A compact connector recall of at least the default size SHALL bring every line o
 
 ### Requirement: A compact connector recall names few of the profiles without room
 
-A compact connector recall of any size SHALL name at most 3 profiles without room, the strongest first, and SHALL count the others in `omitted_more`. Both fields SHALL stand after `profiles`, last in the block. Every other reply SHALL name each such profile.
+A compact connector recall of any size SHALL name at most 3 profiles without room, the strongest first, and SHALL count the others in `omitted_more`. Both fields SHALL stand after `profiles`; only the definitions of categories and the note on the profiles' subject may follow them. Every other reply SHALL name each such profile.
 
 #### Scenario: Many products match one message
 - **WHEN** a compact connector recall, of the default size or one character less, matches 80 products and has room for two of their profiles

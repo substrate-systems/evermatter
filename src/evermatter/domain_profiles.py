@@ -16,14 +16,13 @@ import os
 import re
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 from . import (
-    access,
     activation,
     activation_conventions,
     connector_profiles,
@@ -196,7 +195,7 @@ def profile_pages(
         return []
     pending = set() if with_pending else set(catalogue.pending())
     pages = []
-    shown = session_pages(root, caller)
+    shown = skills_context.session_pages(root, caller)
     for entry in catalogue.entries_by_id(catalogue.profile_ids()):
         request_budget.checkpoint()
         if not entry.path or entry.path in pending or not shown(entry.path):
@@ -577,14 +576,6 @@ def compile_session_profile(
         catalogue.close()
 
 
-def session_pages(root: Path, caller: Any) -> Callable[[str], bool]:
-    """Whether a path is a page for this caller: what it may see, outside the `excluded` folders.
-
-    No caller, the owner too, has a page in such a folder, although the catalogue may still hold its entry.
-    """
-    return access.outside_excluded(root, caller.sees) or caller.sees
-
-
 def _session_profile(
     root: Path, caller: Any, catalogue: Any, subjects: Sequence[Any], unlisted: bool, today: date,
 ) -> SessionProfile:
@@ -675,7 +666,7 @@ def _unknown_pages(root: Path, caller: Any, catalogue: Any, pending: set[str], u
     behind = context_catalogue.unfolded(root, catalogue) if unlisted else pending
     if behind is None:
         return True  # the catalogue is behind by pages that nothing can name
-    return any(map(session_pages(root, caller), catalogue.paths_without_entry(behind)))
+    return any(map(skills_context.session_pages(root, caller), catalogue.paths_without_entry(behind)))
 
 
 def _define_once(meanings: Sequence[dict[str, Any]], room: int) -> list[dict[str, Any]]:
