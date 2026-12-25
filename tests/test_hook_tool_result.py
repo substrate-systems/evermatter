@@ -436,3 +436,50 @@ def test_the_servers_own_settings_replies_teach_the_coding_level(
     everywhere = change(change={"involvement": "maximal"})
     # The coding level saved just before still outranks a level saved for every context.
     assert everywhere == coding
+
+
+PLUGIN_HOOK = HOOKS.parents[2] / "plugins" / "claude-code" / "hooks" / "evermatter_tool_result.py"
+
+
+def _send_reply(home: Path, upload: object, send: dict, hook: Path = PLUGIN_HOOK) -> str | None:
+    """What the hook of the shipped plugin adds to a save that waits for its file."""
+    payload = {"hook_event_name": "PostToolUse", "session_id": SESSION, "tool_name": CLAUDE_TOOL.format("save_source"),
+               "tool_input": {"title": "Chat", "upload": upload}, "tool_response": _blocks({
+                   "outcome": "The file is not kept yet.", "send": send, "diagnostics": {
+                       "status": "upload-1", "handoff_status": "handoff_prepared"}})}
+    ran = subprocess.run([sys.executable, str(hook)], input=json.dumps(payload), capture_output=True, text=True,
+                         timeout=60, check=True, env={**os.environ, "HOME": str(home)})
+    return json.loads(ran.stdout)["hookSpecificOutput"]["additionalContext"] if ran.stdout else None
+
+
+def test_a_save_that_waits_for_its_file_gets_a_command_that_runs(state: Path, tmp_path: Path) -> None:
+    """Catches a command whose block is absent, differs or gets the values in the wrong place."""
+    picture = tmp_path / "Bryony's chat.png"
+    picture.write_bytes(b"picture")
+    send = {"url": "http://127.0.0.1:9/upload", "ticket": "exomem-upload:" + "a" * 64}
+
+    said = _send_reply(tmp_path, {"path": str(picture)}, send)
+
+    command = said.split("\n", 1)[1]
+    ran = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=60,
+                         env={**os.environ, "HOME": str(tmp_path)})
+    assert ran.returncode == 3, (ran.returncode, ran.stdout, ran.stderr)  # the block ran, and nothing listens there
+    assert send["ticket"] in command and send["url"] in command
+
+
+@pytest.mark.parametrize("change", ["quote in the ticket", "no such file", "relative path", "no reference"])
+def test_an_uncertain_send_gets_no_command(state: Path, tmp_path: Path, change: str) -> None:
+    picture = tmp_path / "chat.png"
+    picture.write_bytes(b"picture")
+    send = {"url": "http://127.0.0.1:9/upload", "ticket": "exomem-upload:" + "a" * 64}
+    path, hook = str(picture), PLUGIN_HOOK
+    if change == "quote in the ticket":
+        send["ticket"] += "'; touch owned; '"
+    elif change == "no such file":
+        path = str(tmp_path / "gone.png")
+    elif change == "relative path":
+        path = "chat.png"
+    else:
+        hook = HOOKS / "evermatter_tool_result.py"
+
+    assert _send_reply(tmp_path, {"path": path}, send, hook) is None
