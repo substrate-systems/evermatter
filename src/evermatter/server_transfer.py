@@ -1252,6 +1252,11 @@ class _HeldFileResponse(FileResponse):
         await send({"type": "http.response.body", "body": f"--{boundary}--".encode("latin-1"), "more_body": False})
 
 
+def _link_unavailable(reason: str) -> JSONResponse:
+    return JSONResponse({"code": artifact_recovery.LINK_UNAVAILABLE, "reason": reason}, status_code=403,
+                        headers=_RECOVERY_HEADERS)
+
+
 def _original_busy() -> JSONResponse:
     return JSONResponse({"code": "ORIGINAL_BUSY", "reason": "other downloads are in progress; retry shortly"},
                         status_code=503, headers={**_RECOVERY_HEADERS, "retry-after": "5"})
@@ -1615,6 +1620,8 @@ class _OriginalDownloadResponse(Response):
                 raise
             if isinstance(error, artifact_recovery.RecoveryDeferred):
                 refusal = await _issued_restore_notice(self.vault_root, self.capability, who, error)
+            elif isinstance(error, artifact_recovery.RecoveryLinked):
+                refusal = _link_unavailable(error.reason)
             else:
                 refusal = JSONResponse({"code": "ORIGINAL_UNAVAILABLE", "reason": "original recovery is unavailable"},
                     status_code=404, headers=_RECOVERY_HEADERS)
@@ -3647,6 +3654,10 @@ out.textContent=r.status+' '+await r.text();}}catch(err){{out.textContent='Error
             if not egress.release_allows_download(
                 vault_root, rel, principal=who, snapshot=snapshot.data
             ):
+                # The caller may see this file, so only its links are left to tell, and those one answer covers.
+                if (reason := egress.download_refusal(
+                        vault_root, rel, principal=who, snapshot=snapshot.data)) is not None:
+                    return _link_unavailable(reason)
                 raise VaultPathError("NOT_FOUND", f"path does not exist: {rel}")
         except VaultPathError as exc:
             if exc.code in ("NOT_FOUND", "NOT_A_FILE"):

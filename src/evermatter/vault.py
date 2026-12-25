@@ -33,6 +33,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path, PurePosixPath
 from typing import IO, TYPE_CHECKING, Any, BinaryIO, Literal
 
@@ -6444,6 +6445,10 @@ def name_twins(names: Iterable[str], name: str) -> list[str]:
     return sorted(other for other in names if other != name and free_name_key(other) == key)
 
 
+#: How many pages of one folder are judged before the advice about it is left out for a restricted caller.
+_SPLIT_PAGES_JUDGED = 100
+
+
 def folder_split_warnings(vault_root: Path, directory: Path) -> list[str]:
     """One warning per folder on the way to `directory` that already has a variant sibling.
 
@@ -6457,16 +6462,19 @@ def folder_split_warnings(vault_root: Path, directory: Path) -> list[str]:
     except ValueError:
         return []
     from .capabilities import active_call_text
-    from .vault_store import directory as store_directory
-    from .vault_store import mode
+    from .governance import egress
+    from .vault_store import mode, read
 
     stored = mode.store_mode_for_reads(vault_root)
+    # A folder is named to a restricted caller only when one of its first pages is released to it.
+    keep = egress.restricted_release_filter(vault_root) if stored and egress.caller_restricted(vault_root) else None
     warnings: list[str] = []
     current = Path(vault_root)
     for index, part in enumerate(relative.parts):
         if stored:
-            children = store_directory.stored_children(Path(vault_root), "/".join(relative.parts[:index]))
-            listed = {name: child.directory for name, child in children.items()}
+            above = "/".join(relative.parts[:index])
+            with read.snapshot(vault_root) as view:
+                listed = {child.name: child.is_dir for child in view.children(above)}
         else:
             try:
                 with os.scandir(current) as entries:
@@ -6478,6 +6486,14 @@ def folder_split_warnings(vault_root: Path, directory: Path) -> list[str]:
             set(held_fs.name_variants(listed, part))
             | {name for name in folder_variants(listed, part) if separated and listed[name]}
         )
+        if keep is not None and variants:
+            with read.snapshot(vault_root) as view:
+                variants = [
+                    name for name in variants
+                    if any(keep(page.path) for page in islice(
+                        view.pages("/".join(filter(None, (above, name))) + "/"), _SPLIT_PAGES_JUDGED,
+                    ))
+                ]
         # A folding volume may answer for a spelling it does not list.
         if variants and (listed[part] if part in listed else not stored and (current / part).is_dir()):
             preview_call = active_call_text("maintain_memory", {"mode": "path-variants"})
@@ -8706,6 +8722,16 @@ def _write_target_withheld(vault_root: Path, resolved: Path, vault_resolved: Pat
     return egress.write_target_withheld(vault_root, rel)
 
 
+def not_a_file(vault_root: Path, rel: str) -> VaultPathError:
+    """The refusal of a folder where a file is needed. A folder can exist only to hold pages withheld from a restricted
+    caller, so that caller is told that the path is absent."""
+    from .governance import egress
+
+    if egress.caller_restricted(vault_root):
+        return VaultPathError(code="NOT_FOUND", reason=missing_path_reason(rel))
+    return VaultPathError(code="NOT_A_FILE", reason=f"path is not a regular file: {rel}")
+
+
 def excluded_path(vault_root: Path, path: str) -> bool:
     """Whether `_access.yaml` excludes the place that `path` names, as spelled or as a link leads to it."""
     from . import access
@@ -8905,10 +8931,7 @@ def resolve_under_vault(
     if must_be_file and (exists if stored else _path_exists(candidate)) and not (
         is_file if stored else candidate.is_file()
     ):
-        raise VaultPathError(
-            code="NOT_A_FILE",
-            reason=f"path is not a regular file: {rel}",
-        )
+        raise not_a_file(vault_root, rel)
     if must_be_dir and (exists if stored else _path_exists(candidate)) and not (
         is_dir if stored else candidate.is_dir()
     ):

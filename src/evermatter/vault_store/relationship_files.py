@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import re
 import tempfile
 import uuid
 from collections import Counter
@@ -280,11 +281,13 @@ def rendered_revision(tx: Connection, page: str, source: bytes) -> int | None:
     if known is None:
         return None
     try:
-        header = json.loads(source.partition(b"\n")[0])
-        revision, canonical_sha256 = header["revision"], header.get("canonical_sha256")
-    except (ValueError, TypeError, KeyError, AttributeError):
-        return None
+        header = _object(source[: MAX_RECORD_BYTES + 1].partition(b"\n")[0])
+    except OpError:
+        return None  # A person's file can hold anything, and one that cannot be read is not ours.
+    revision, canonical_sha256 = header.get("revision"), header.get("canonical_sha256")
     if type(revision) is not int or not 0 <= revision <= known[0]:
+        return None
+    if canonical_sha256 is not None and not _digest(canonical_sha256):
         return None
     at = 0
     rendered = lines(
@@ -585,6 +588,10 @@ def restore(tx: Connection, decoded: PortableRelations, *, revision: int) -> Non
         )
     except IntegrityError as error:
         raise _invalid("the relations files reuse a relationship or unit ID") from error
+
+
+def _digest(value: object) -> bool:
+    return type(value) is str and re.fullmatch("[0-9a-f]{64}", value) is not None
 
 
 def _text(value: object) -> bool:

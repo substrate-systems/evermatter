@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
-from collections.abc import Container, Iterator
+from collections.abc import Container, Iterator, Mapping
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
+from typing import Any
 
 from ..governance import trusted_views
 from . import mode, ownership, read
@@ -43,6 +45,26 @@ def page_paths(root: Path, rel: str, *, below: bool = False) -> list[str]:
     return sorted(
         path for path in found if path.endswith(".md") and (below or "/" not in path[len(rel) + 1:])
     )
+
+
+def page_headers(root: Path, rel: str, *, below: bool = False) -> Iterator[tuple[str, Mapping[str, Any]]]:
+    """Each page of `page_paths` with its frontmatter. A store gives them all in one read; a file is read when
+    its turn comes, and one that cannot be read is left out."""
+    from .. import vault
+
+    if mode.store_mode_for_reads(root):
+        with read.snapshot(root) as view:
+            headers = {meta.path: meta.frontmatter_json for meta in view.pages(f"{rel}/")}
+        for path in sorted(headers):
+            if path.endswith(".md") and (below or "/" not in path[len(rel) + 1:]):
+                yield path, json.loads(headers[path]) if headers[path] else {}
+        return
+    for path in page_paths(root, rel, below=below):
+        try:
+            text = vault.read_bytes_without_pinning(root / path, root).decode("utf-8")
+        except OSError:
+            continue
+        yield path, vault.parse_frontmatter(text)[0]
 
 
 def folder_names(root: Path, rel: str) -> list[str]:

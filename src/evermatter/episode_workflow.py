@@ -62,6 +62,7 @@ from . import (
     memory_refs,
     note_types,
     origin_bindings,
+    relocate,
 )
 from . import episode_model as model
 from .episode_reconciliation import current_coverage, reconcile_curation_leaf
@@ -1013,6 +1014,13 @@ def _execute(session: _Session, candidate_id: str, leaf_id: str) -> tuple[str, d
             return "diverged", {"leaf_id": leaf_id, "code": code}
     else:
         blockers = _blockers(session.vault_root, binding["run_id"])
+        if not blockers and curation.names_refused(
+            session.vault_root,
+            [curation.CurationStore(session.vault_root).load_plan(binding["run_id"])["steps"][binding["ordinal"]]],
+            episode=True,
+        ):
+            # Another client of this audience may read the whole title: no attempt is marked, so it can go on.
+            blockers = [relocate.NO_DESTINATION]
         if refused or blockers:
             code = (blockers or ["CURATION_BINDING_STALE"])[0]
             return "stale", {"leaf_id": leaf_id, "code": code}

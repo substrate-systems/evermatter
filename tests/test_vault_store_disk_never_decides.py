@@ -19,9 +19,19 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import rows, stored, writer  # noqa: F401
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import add, commands, entity_registry, link, project_keys, vault_skills, working_set
+from evermatter import (
+    add,
+    commands,
+    entity_registry,
+    entity_types,
+    link,
+    project_keys,
+    vault_skills,
+    working_set,
+)
+from evermatter import vault as vault_module
 from evermatter.governance import egress
-from evermatter.vault_store import projector, write
+from evermatter.vault_store import directory, projector, read, write
 
 KB = "Knowledge Base"
 CLOCK = f"{KB}/Notes/Insights/Tide clock.md"
@@ -108,6 +118,15 @@ def test_the_name_of_a_saved_entity_is_taken(harbour):
 
 def test_a_saved_entity_is_known(harbour):
     assert [path for path in entity_registry._build_registry(harbour) if "/People/" in path] == [ADA]
+
+
+def test_the_headers_of_a_folder_take_one_read(harbour, monkeypatch):
+    """Defect: the entity types in use were found with one store read for each entity."""
+    monkeypatch.setattr(read.StoreSnapshot, "page", lambda *_: pytest.fail("a page was read on its own"))
+    monkeypatch.setattr(vault_module, "read_bytes_without_pinning", lambda *_: pytest.fail("a page was read on its own"))
+    [(path, header)] = directory.page_headers(harbour, f"{KB}/Entities/People")
+    assert (path, header["type"]) == (ADA, "entity")
+    assert entity_types.observed_extension_ids(harbour) == frozenset()
 
 
 def test_an_earlier_revision_that_is_saved_can_be_superseded(harbour):

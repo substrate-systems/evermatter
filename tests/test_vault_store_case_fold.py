@@ -43,6 +43,7 @@ from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection, schema
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.create_file import CreateFileError
+from evermatter.governance import egress
 from evermatter.vault_portability import PortabilityError, case_twins, check_path_collisions
 from evermatter.vault_store import (
     case_check,
@@ -736,6 +737,16 @@ def test_a_folder_that_only_the_disk_has_is_no_split(served, writer, left_over):
     assert vault_module.folder_split_warnings(served, asked) == []
     write.commit(writer, put("Knowledge Base/Notes/sea-trials/Second.md", b"# Second\n"))
     assert "'sea-trials'" in " ".join(vault_module.folder_split_warnings(served, asked))
+
+
+@pytest.mark.parametrize("shown", [True, False])
+def test_a_split_is_named_only_to_a_caller_that_may_see_a_page_in_it(served, writer, monkeypatch, shown):  # noqa: F811
+    for folder in ("Sea Trials", "sea-trials"):
+        write.commit(writer, put(f"Knowledge Base/Notes/{folder}/First.md", b"# First\n"))
+    monkeypatch.setattr(egress, "caller_restricted", lambda _root: True)
+    monkeypatch.setattr(egress, "restricted_release_filter", lambda _root: lambda path: shown or "sea-trials" not in path)
+    warnings = vault_module.folder_split_warnings(served, served / "Knowledge Base/Notes/Sea Trials")
+    assert bool(warnings) is shown
 
 
 def _twin_on_disk(root, twin):

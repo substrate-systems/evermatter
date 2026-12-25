@@ -1668,3 +1668,31 @@ def test_a_held_older_rendering_is_released_when_its_page_is_projected_again(ser
     assert projection.run_pass().held == 0
     assert rows(served, "SELECT path FROM store_held") == []
     assert (served / artifact).read_bytes() != old
+
+
+@pytest.mark.parametrize("header", [
+    b"[" * 200_000,
+    b'{"a":' * 60_000,
+    b'{"revision": 1, "canonical_sha256": "\\ud800"}',
+    b'{"revision": 1, "revision": 1}',
+    b'{"revision": true}',
+    b'{"revision": 1, "canonical_sha256": ["x"]}',
+    b"\xff\xfe",
+    b'["revision"]',
+    b"",
+], ids=["deep", "deep and long", "surrogate", "repeated", "boolean", "list digest", "not text", "no object", "empty"])
+def test_a_relations_file_that_cannot_be_read_is_held_and_stops_no_other_file(served, writer, header):  # noqa: F811
+    """Defect: one malformed relations file ended each pass, so no later page was imported or written."""
+    projection, watcher, artifact = _linked_pages(served, writer)
+    (served / artifact).write_bytes(header + b"\n")
+    person = "Knowledge Base/Notes/A person wrote this.md"
+    (served / person).write_bytes(b"# A person wrote this\n")
+    _save_alpha(writer, b"The tide turns.\n")
+    later = "Knowledge Base/Notes/Zenith.md"
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "later", puts=(write.PagePut(later, b"# Z\n"),)))
+    watcher.import_paths([artifact, person])
+    projection.run_pass()
+    assert rows(served, "SELECT path FROM store_pages WHERE path = ?", person) == [(person,)]
+    assert (served / later).read_bytes() == b"# Z\n"
+    assert (served / artifact).read_bytes() == header + b"\n"
+    assert [path for (path,) in rows(served, "SELECT path FROM store_held")] == [artifact]

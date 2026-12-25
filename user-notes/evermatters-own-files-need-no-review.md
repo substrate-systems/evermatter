@@ -1,4 +1,4 @@
 ---
 title: Fewer files wait for your review
 ---
-Evermatter no longer mistakes files it wrote itself for your edits, so the list of files waiting for your decision holds only changes that someone really made.
+Evermatter now recognises nearly all the files it wrote itself, so far fewer of them end up in the list of files waiting for your decision.

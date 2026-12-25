@@ -179,7 +179,11 @@ def _viewer_map(
         if item not in result["truncation"]:
             result["truncation"].append(item)
 
-    kept_back = _DELIVERY_SECONDS + seconds * _DRAWING_SHARE
+    kept_back = _DELIVERY_SECONDS
+    if not restricted_store_read:
+        # Time to draw what an inspection that is cut short has seen. A restricted store read is refused when it
+        # is cut, so it inspects for as long as it can.
+        kept_back += max(0.0, budget.remaining() - _DELIVERY_SECONDS) * _DRAWING_SHARE
 
     def in_time() -> bool:
         return budget.can_afford(kept_back)
