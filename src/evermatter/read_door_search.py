@@ -55,7 +55,10 @@ def frame_state(root: Path) -> tuple[dict[str, Any], list[str]]:
 def hits(answer: read_engine_client.EngineReply) -> list[str]:
     """The page or dataset of each hit, as the search's log row names them. That row names no page for a semantic unit, so
     the hit itself does. Passes a reply that shows a hit that no record names: nothing here could decide its release. A
-    search that finds nothing has none, and leaves."""
+    search that finds nothing has none, and leaves. A list of categories shows names and counts and no hit at all, so it
+    has nothing to release, whatever units its log row counts."""
+    if "hits" not in answer.reply:
+        return []
     logged = [row["path"] for intent in answer.intents if intent["kind"] == "query_log" for row in intent["top_k"]]
     found = answer.reply["hits"]
     if len(logged) != len(found):

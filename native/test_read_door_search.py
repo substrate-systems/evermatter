@@ -88,7 +88,7 @@ def searches(service) -> dict:
         "a list of units": ("served", search(service, "", options={"kinds": ["observation"]})),
         "the first unit of a list": ("served", search(service, "", limit=1, options={"kinds": ["observation"]})),
         "a list of units, deep": ("deep_paging", search(service, "", options={"kinds": ["observation"]}, deep=True)),
-        "a short list of a category": ("not_ported", search(service, "", options={"categories": ["operating constraint"]})),
+        "a short list of a category": ("served", search(service, "", options={"categories": ["operating constraint"]})),
         "deep, with its neighbourhood": (
             "graph_enrich_unported", search(service, "policy", deep=True, options={"graph_enrich": True})),
         "a rerank": ("reranker", search(service, "policy", options={"rerank": True})),
@@ -107,6 +107,11 @@ def test_a_unit_is_released_by_the_page_that_it_names():
     unit = {"result_type": "semantic_unit", "parent_path": "Notes/Tide.md"}
     assert read_door_search.hits(answer(unit, unit, logged=[None, None], recorded=["Notes/Tide.md"])) == ["Notes/Tide.md"] * 2
     assert read_door_search.hits(answer({"title": "Tide"}, logged=["Notes/Tide.md"], recorded=["Notes/Tide.md"])) == ["Notes/Tide.md"]
+    # A list of categories shows no hit, so nothing in it waits on a record.
+    counted = read_engine_client.EngineReply(
+        status="served", reason=None, reply={"categories": [{"category": "tide", "count": 2}]}, records=[],
+        intents=[{"kind": "query_log", "top_k": [{"path": None}, {"path": None}]}])
+    assert read_door_search.hits(counted) == []
     for unrecorded in (
         answer(unit, logged=[None], recorded=["Notes/Moon.md"]), answer(unit, logged=[None], recorded=[]),
         answer({"title": "Tide"}, logged=[None], recorded=["Notes/Tide.md"]), answer(unit, logged=[], recorded=["Notes/Tide.md"]),
