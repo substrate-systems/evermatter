@@ -14,9 +14,8 @@ _DNG_VERSION = 50706
 _DATE_TIME = 0x0132
 # The formats that libheif decodes, by file extension.
 _HEIF_EXTS = frozenset({".heic", ".heif"})
-#: The oldest libheif that a Cloud cell decodes with. A cell reads each saved photo unasked, so it takes
-#: only a release with the maker's current security fixes. When this fires wrongly, a cell keeps
-#: iPhone photos unread and unshown; the files stay downloadable, and a newer decoder ends the wait.
+#: The oldest libheif that a Cloud cell decodes with. When this fires wrongly, a cell keeps iPhone
+#: photos unread and unshown; the files stay downloadable, and a newer decoder ends the wait.
 _CLOUD_MIN_LIBHEIF = (1, 23, 7)
 
 
