@@ -72,12 +72,17 @@ A vault unit whose key the pack ships SHALL stay in force under that key, and th
 
 ### Requirement: A rate is no unit
 
-A text with a mark beyond the letters, digits, spaces and punctuation of a name SHALL NOT match a unit's name after folding. The refusal of a rate whose first part is a known unit SHALL name that unit, and the refusal of a sign that several currencies share SHALL ask for the three-letter code.
+A text with a mark beyond the letters, digits, spaces and punctuation of a name SHALL NOT match a unit's name after folding. The refusal of an amount of money for something SHALL name the currency alone, the refusal of any other rate SHALL be that of an unknown unit, and the refusal of a sign that several currencies share SHALL ask for the three-letter code.
 
 #### Scenario: A price for each month
 
 - **WHEN** a new field takes `{value: 12.99, unit: "€/month"}`
 - **THEN** the write is refused, stores nothing, and says to send the unit `EUR`
+
+#### Scenario: A speed
+
+- **WHEN** a new field takes `{value: 90, unit: "km/h"}` and no unit has that symbol
+- **THEN** the write is refused as an unknown unit, and the refusal does not offer `km`
 
 ### Requirement: A symbol that is also another unit's name is refused
 

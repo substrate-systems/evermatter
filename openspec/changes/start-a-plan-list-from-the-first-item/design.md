@@ -88,7 +88,7 @@ So the rows must be readable before any text asks for them.
 - **Release B** holds decisions 2 and 3 and the corrected refusals. It ships only when A has been live, never together with A.
 - **A together with `land-first-saves` is the rollback floor.** That change also saves completed rows with any commitment and horizon, which A alone cannot read. The floor reads, completes and cancels every such row. From its first day A also accepts these rows from any caller, before B asks for them. Once a plan holds one, no rollback goes below the floor. The remedy for a service below it is to upgrade it again. The stored rows are unharmed, and no release rewrites them.
 
-A cell or an installation can skip A and go straight to B. Its rollback would then return below the floor. Before B goes to a service that the project runs, that service has run A. `docs/release.md` names the floor for everyone else.
+A cell or an installation can skip A and go straight to B. Its rollback would then return below the floor. Before B goes to a service that the project runs, that service has run the floor. `docs/release.md` names the floor for everyone else.
 
 Alternatives:
 

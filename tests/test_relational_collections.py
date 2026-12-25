@@ -570,6 +570,13 @@ def test_a_rate_or_a_bare_sign_is_never_read_as_the_word_that_is_left(text, says
     assert says in refused.value.reason and "month (mo)" not in refused.value.reason
 
 
+def test_a_sign_names_its_currency_beside_a_vault_unit_of_the_same_quantity(tmp_path):
+    overlay(tmp_path, {"euro-cent": vault_unit("ct", quantity="currency-eur", factor="1/100")})
+
+    with pytest.raises(measurement_units.UnitError, match="send the unit EUR alone"):
+        measurement_units.resolve(tmp_path, "€/month")
+
+
 def test_a_deprecated_row_under_a_shipped_key_is_reported(tmp_path):
     # Defect: a vault that had once added and removed `year` lost the shipped year without a word.
     overlay(tmp_path, {"year": {**vault_unit("a", quantity="time"), "status": "deprecated"}})

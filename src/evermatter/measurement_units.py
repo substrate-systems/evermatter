@@ -376,7 +376,7 @@ def _amount(found: Mapping[str, Unit], text: str) -> str:
         symbols, answering = _answering(found, part)
         if len(symbols) == len(answering) == 1:
             only = found[answering[0]]
-            if sum(item.quantity == only.quantity for item in found.values()) == 1:
+            if part in signs or sum(item.quantity == only.quantity for item in found.values()) == 1:
                 return (f"unit {text!r} is more than a unit: send the unit {only.symbol} alone; what the amount is for "
                         "each goes into the field's name, such as price_per_month")
     if signs:
