@@ -97,7 +97,7 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] 5.13 Before reads of records are turned on in a vault that is its own root folder: measure them there. The engine lists no folder of such a vault, so the door lists the whole vault for each read (design D10).
 - [x] 5.14 Before any command is turned on: log a private folder before it is made, so that a list of the private files made meanwhile has it (design D10).
 - [x] 5.15 Before searches are turned on: rank the pages by their words on the text index alone, and read only the rows of the best pages. Reading one row for each hit takes seconds when the rows are not in memory.
-- [ ] 5.16 Before recalls are turned on: the same for the ranking of a recall in a vault without access rules, which still reads the row of every hit (`recall/reach.rs`).
+- [x] 5.16 Before recalls are turned on: the same for the ranking of a recall in a vault without access rules (`recall/reach.rs`). Both rankings share one loop (`search::lexical::best_first`).
 
 ## 6. Closure
 
