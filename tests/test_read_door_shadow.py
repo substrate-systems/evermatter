@@ -1037,16 +1037,18 @@ def test_a_difference_is_kept_with_its_class_and_never_with_its_text(halves, vau
 def test_a_kept_request_holds_nothing_that_was_said_and_no_key(halves, vault):
     """Catches a private file from which somebody reads a conversation or a session's key, or confirms a guess at one."""
     said = {"focus": "The heron left the harbour at dusk", "recent": ["Who fed the heron?"]}
-    turn, person, key, token = "Where is the heron?", "Ada Invented", "as1.invented-key-of-a-session", "gho_" + "4kT9" * 9
+    turn, person, speaker = "Kus on hõbehaigur?", "Ada Invented", "Bo Invented"
+    key, token = "as1.invented-key-of-a-session", "gho_" + "4kT9" * 9
     arguments = {"turn": turn, "conversation": said, "authorization_session_credential": key, "purpose": f"Bearer {token}",
-                 "options": {"people": [person]}, "workspace": {"path": "/harbour"}}
+                 "options": {"people": [person], "speakers": [speaker]}, "filters": {"speakers": {"eq": speaker}},
+                 "workspace": {"path": "/harbour"}}
     halves.answer = lambda attempt: mcp({**REPLY, "status": "draft"})
     asyncio.run(halves.read(arguments=arguments))
     (kept,), = halves.shadow._connection.execute("SELECT request FROM reads WHERE verdict = 'differs'").fetchall()
     assert "/harbour" in kept, "control: the row holds the request"
     lengths = json.loads(kept)[1]
-    assert lengths["turn"] == {"bytes": len(turn) + 2} and lengths["conversation"] == {"bytes": len(json.dumps(said))}
-    texts = [turn, person, key, token, *said["recent"], said["focus"]]
+    assert lengths["turn"] == {"bytes": len(turn.encode()) + 2} and lengths["conversation"] == {"bytes": len(json.dumps(said))}
+    texts = [turn, person, speaker, key, token, *said["recent"], said["focus"]]
     whole = [json.dumps(one, sort_keys=True, ensure_ascii=False) for one in (said, turn, ["read_memory", arguments], [
         "read_memory", {name: one for name, one in arguments.items() if name != "authorization_session_credential"}])]
     digests = [hashlib.sha256(text.encode()).hexdigest()[:16] for text in (*texts, *whole)]
@@ -1054,6 +1056,28 @@ def test_a_kept_request_holds_nothing_that_was_said_and_no_key(halves, vault):
     assert halves.shadow.path in files
     found = {text for file in files for text in (*texts, *digests) if text.encode() in file.read_bytes()}
     assert not found
+
+
+def test_a_store_of_an_earlier_release_forgets_its_requests(vault):
+    """Catches a request that an earlier release kept as it came, and that stays in the file or in the log beside it."""
+    said = "The heron left the harbour at dusk"
+    row = Read("read_memory", compared=Compared("differs", ("truth",)), request=f'["read_memory", {{"turn": "{said}"}}]',
+               input="0123456789abcdef")
+    with closing(Shadow(vault)) as store:
+        store.keep([row] * 200, [])
+        store._connection.execute("PRAGMA user_version = 0")
+        assert said.encode() in b"".join(file.read_bytes() for file in store.path.parent.glob(f"{store.path.name}*")), "control"
+    with closing(Shadow(vault)) as store:
+        rows = store._connection.execute("SELECT verdict, request, input FROM reads").fetchall()
+        assert rows == [("differs", None, None)] * 200, "the counts stay"
+        store.keep([row], [])
+    with closing(Shadow(vault)) as store:
+        (kept,), = store._connection.execute("SELECT count(request) FROM reads").fetchall()
+        assert kept == 1, "a store is cleaned once"
+        store._connection.execute("DELETE FROM reads")
+        store._connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        held = b"".join(file.read_bytes() for file in store.path.parent.glob(f"{store.path.name}*"))
+        assert said.encode() not in held and b"0123456789abcdef" not in held
 
 
 @pytest.mark.parametrize(("setting", "digest"), [("EVERMATTER_DISABLE_QUERY_LOG", True), ("EVERMATTER_CLOUD_CELL", False)])
