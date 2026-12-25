@@ -481,6 +481,50 @@ def test_titles_that_a_worker_did_not_have_yet_count_apart_and_hide_nothing_else
     assert compare(mcp(mine), mcp(its), (["heat:a"], ["heat:a"])).verdict == ("same" if mine == its else "differs")
 
 
+def units(*texts):
+    return [{"id": f"u{at}", "category": "fact", "text": text} for at, text in enumerate(texts)]
+
+
+HEAD = "---\nsources: ['[[Knowledge Base/Notes/Cap]]']\n---\n"
+
+
+def headed(text, *, title=None, frontmatter=None):
+    """A page that has its name from its heading, unless its frontmatter names it."""
+    return {"title": title or text, "id": "a", "frontmatter": frontmatter or {}, "body": f"# {text}\n\nShip on Friday."}
+
+
+@pytest.mark.parametrize(("worker", "door", "verdict", "classes"), [
+    ({"units": units("Plain.", STORED)}, {"units": units("Plain.", SHOWN)}, "python_cold_titles",
+     ("$.reply.body:value", "$.reply.units[].text:value")),
+    ({"units": units(STORED)}, {"units": units(SHOWN + " More.")}, "differs",
+     ("truth", "$.reply.units[].text:value", "python_cold_titles")),
+    ({"units": units(STORED)}, {"units": [{**units(SHOWN)[0], "category": "rule"}]}, "differs", None),
+    ({"units": units(STORED, STORED)}, {"units": units(SHOWN)}, "differs", None),
+    ({"units": units(STORED)}, {"units": units(SHOWN, SHOWN)}, "differs", None),
+    ({"content": HEAD + STORED}, {"content": HEAD + SHOWN}, "python_cold_titles", ("$.reply.body:value", "$.reply.content:value")),
+    ({"content": HEAD + STORED}, {"content": HEAD + STORED}, "differs", None),
+    ({"content": HEAD + STORED}, {"content": HEAD.replace("Knowledge Base/Notes/", "") + SHOWN}, "differs", None),
+    ({"units": units(STORED)}, {"units": units(SHOWN.replace("[[Cap]]", "[[Fog log]]"))}, "differs",
+     ("truth", "$.reply.units[].text:value", "python_cold_titles")),
+    ({"units": units(STORED)}, {"units": units(STORED)}, "differs", None),
+    ({"body": STORED + STORED}, {"body": SHOWN + SHOWN.replace("[[Cap]]", "[[Fog log]]")}, "differs", None),
+    (headed(STORED), headed(SHOWN), "python_cold_titles", ("$.reply.body:value", "$.reply.title:value")),
+    (headed(STORED), headed(SHOWN, title=STORED), "differs", None),
+    (headed(STORED), headed(SHOWN, title="Fog log"), "differs", None),
+    (headed(STORED, title=STORED, frontmatter={"title": STORED}), headed(SHOWN, frontmatter={"title": STORED}), "differs", None),
+], ids=["units", "a-unit-says-more", "a-unit-of-another-kind", "a-unit-less", "a-unit-more", "file", "file-without-titles", "titles-above",
+        "a-unit-with-another-title", "a-unit-without-titles", "two-titles-of-one-page", "name", "name-without-titles", "another-name",
+        "name-of-its-own"])
+def test_titles_count_apart_in_each_part_that_shows_them(worker, door, verdict, classes):
+    """Catches a switch that the worker's start forbids because a read asked for the units or the whole file, and an
+    excuse that hides another difference in them."""
+    mine, its = {**REPLY, "body": STORED, **worker}, {**REPLY, "body": SHOWN, **door}
+    found = compare(mcp(mine), mcp(its), ([read_door.mark({"kind": read_door.COLD_TITLES})], []))
+    assert found.verdict == verdict
+    assert classes is None or set(found.classes) == set(classes)
+    assert compare(mcp(mine), mcp(its), ([], [])).verdict == "differs"
+
+
 CITED = {"state": "ready", "items": [{"path": "Knowledge Base/Notes/Fog log.md", "title": "Fog log"}], "count": 1,
          "count_complete": True, "more": None}
 UNCITED = {"state": "ready", "items": [], "count": 0, "count_complete": True, "more": None}

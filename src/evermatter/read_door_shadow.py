@@ -262,22 +262,43 @@ def _same_or_text(text: str, structured: Any) -> Any:
 
 def _warm(mine: dict[str, Any], its: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """The reply ``mine`` of a worker without a resolver as one with a resolver may give it, and the classes of the
-    differences from ``its`` that this takes away. Whatever else differs still does."""
-    from . import picture_pointers
+    differences from ``its`` that this takes away. Whatever else differs still does.
 
-    warm = {name: _titled(value, its.get(name)) if name == "body" else value for name, value in mine.items()
-            if name != "pictures_unchecked" or name in its or value != picture_pointers.NOT_READY}
-    return warm, [f"$.reply.{name}:{'value' if name in warm else 'missing'}"
-                  for name in mine if name not in warm or warm[name] != mine[name]]
+    Titles stand where ``commands._show_links_by_title`` puts them: in the body, in the whole file that ends with it, and
+    in the text of each unit. And in the name of a page that takes it from a heading of the body."""
+    from . import page_names, picture_pointers
+
+    warm = dict(mine)
+    titles: dict[str, str] = {}
+    if "body" in mine:
+        body, content = mine["body"], mine.get("content")
+        warm["body"] = _titled(body, its.get("body"), titles)
+        if isinstance(body, str) and isinstance(content, str) and content.endswith(body):
+            warm["content"] = content[:len(content) - len(body)] + warm["body"]
+        if "title" in mine and page_names._name_read(mine)["title"] == mine["title"]:  # noqa: SLF001 - as the worker
+            warm["title"] = page_names._name_read(warm)["title"]  # noqa: SLF001 - as the worker
+    units, shown = mine.get("units"), its.get("units")
+    if isinstance(units, list) and isinstance(shown, list):
+        warm["units"] = [
+            {**unit, "text": _titled(unit["text"], other.get("text"), titles)}
+            if isinstance(unit, dict) and "text" in unit and isinstance(other, dict) else unit
+            for unit, other in zip(units, [*shown, *[None] * len(units)], strict=False)]
+    classes = [f"$.reply.{'units[].text' if name == 'units' else name}:value" for name in warm if warm[name] != mine[name]]
+    if "pictures_unchecked" not in its and mine.get("pictures_unchecked") == picture_pointers.NOT_READY:
+        del warm["pictures_unchecked"]
+        classes.append("$.reply.pictures_unchecked:missing")
+    return warm, classes
 
 
-def _titled(stored: Any, shown: Any) -> Any:
-    """``shown`` when it is the text ``stored`` with nothing but titles in place of the targets of its links; else
-    ``stored``. That a title is the right one is not decided here."""
+def _titled(stored: Any, shown: Any, titles: dict[str, str]) -> Any:
+    """The text ``stored`` with the titles that ``shown`` has in place of the targets of its links, when nothing else in
+    it differs; else ``stored``. ``titles`` holds what the reply shows for each target, and a target has that one title in
+    every part of it. That a title is the right one is not decided here."""
     from . import vault
 
-    if not isinstance(stored, str) or not isinstance(shown, str) or stored == shown:
+    if not isinstance(stored, str) or not isinstance(shown, str):
         return stored
+    pieces: list[str] = []
     done = at = 0
     for link in vault._rewritable_wikilinks(stored):  # noqa: SLF001 - the links that the worker would have titled
         before = stored[done:link.start()]
@@ -288,8 +309,10 @@ def _titled(stored: Any, shown: Any) -> Any:
         title, *named = shown[at + len(before) + 2:end].split("|", 1)
         if alias != named or target != title and vault.split_wikilink_target(target)[1] != vault.split_wikilink_target(title)[1]:
             return stored
+        first = titles.setdefault(target.strip(), title.strip())
+        pieces += [before, "[[", "|".join([title if title.strip() == first else first, *alias]), "]]"]
         done, at = link.end(), end + 2
-    return shown if shown[at:] == stored[done:] else stored
+    return "".join([*pieces, shown[at:]]) if shown[at:] == stored[done:] else stored
 
 
 def _uncounted(mine: Any, its: Any) -> bool:
