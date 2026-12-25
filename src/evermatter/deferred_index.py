@@ -1669,6 +1669,25 @@ def graph_full_rebuild_pending(vault_root: Path) -> int | None:
         return None
 
 
+def graph_full_rebuild_ever_raised(vault_root: Path) -> bool:
+    """Whether a whole-vault marker was ever raised here, standing now or retired since.
+
+    An unreadable store answers True: the caller then owes one whole build that it may not need, never the
+    other way round.
+    """
+    from .cli_ops import OpError
+
+    if not store_path(vault_root).exists():
+        return False
+    try:
+        with closing(_connect_readonly(vault_root)) as conn:
+            return conn.execute(
+                "SELECT 1 FROM maintenance_state WHERE key = ?", (_GRAPH_FULL_REBUILD_MARKS_KEY,)
+            ).fetchone() is not None
+    except (OSError, OpError, RuntimeError, sqlite3.Error):
+        return True
+
+
 def _graph_full_rebuild_generation_locked(conn: sqlite3.Connection) -> int | None:
     """The whole-vault rebuild marker's generation, on a connection the caller holds."""
     row = conn.execute(

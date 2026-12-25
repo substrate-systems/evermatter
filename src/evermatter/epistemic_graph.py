@@ -15195,9 +15195,6 @@ def _converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
         try:
             with _publishing_behind(allowed=not startup_source_proof_pending(root)):
                 if checkpoint is None:
-                    from . import graph_drain
-
-                    graph_drain.note_first_build(root)
                     behind = bool(index.rebuild_all().get("behind"))
                 else:
                     _rebuild_outcome(index, checkpoint)
@@ -15671,7 +15668,6 @@ def upsert_after_write(
     created = list(created_paths)
     try:
         replay: dict[str, bool] = {"replayed": True} if replayed else {}
-        from . import graph_drain
         from .writer_lease import active_manager
 
         mutation_coordinator = active_manager()._mutation_coordinator_for(vault_root)
@@ -15722,11 +15718,8 @@ def upsert_after_write(
                 return _startup_source_repair_result(required, queued=True)
             if startup_pending:
                 return GraphDispatchResult("failed", "graph_startup_source_unproved", required)
-        first_save = required is not None and graph_drain.take_unwatched_first_build(vault_root)
-        if required is not None and (first_save or not index.available()):
-            predecessor_state = (
-                "first_build_unwatched" if first_save else index._graph_sync_predecessor_state(required)
-            )
+        if required is not None and not index.available():
+            predecessor_state = index._graph_sync_predecessor_state(required)
             unreadable = predecessor_state == "graph_sync_predecessor_unreadable"
             covered_gap = predecessor_state == "graph_sync_gap_covered_by_receipts"
             # A sidecar that already acknowledges this checkpoint owes no

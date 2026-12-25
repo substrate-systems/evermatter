@@ -447,30 +447,6 @@ def _first_build_unpaid(vault_root: Path) -> bool:
     )
 
 
-#: Vaults whose graph this process built before any save, until a save finds them here.
-_FIRST_BUILDS: set[str] = set()
-
-
-def note_first_build(vault_root: Path) -> None:
-    """Record that a whole-vault build starts for a vault that no save has given a checkpoint."""
-    _FIRST_BUILDS.add(state_paths.resolved_vault_path(vault_root))
-
-
-def take_unwatched_first_build(vault_root: Path) -> bool:
-    """Whether this save is the first after a first build whose vault no file events cover; True once.
-
-    Pages that arrived since that build are in no receipt, and the graph still reads as available. The
-    first save rebuilds the whole graph then, as it does where no graph exists.
-    """
-    from . import find_corpus
-
-    key = state_paths.resolved_vault_path(vault_root)
-    if key not in _FIRST_BUILDS:
-        return False
-    _FIRST_BUILDS.discard(key)
-    return not find_corpus.file_events_serve(vault_root, "kb")
-
-
 #: Why the drain queued whole-vault debt, as its log line says it. Two branches
 #: reach `_request_full_rebuild`, and the 2026-09-27 cold fallback was diagnosed
 #: from a line that named the other one: it said "unreadable with no barrier"

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
@@ -22,6 +23,7 @@ from test_domain_profiles import _set_budgets
 from evermatter import (
     context_catalogue,
     deferred_index,
+    delete_file,
     epistemic_graph,
     graph_drain,
     graph_sync,
@@ -257,23 +259,121 @@ def _graph_pages(root: Path) -> set[str]:
         return {Path(path).stem for (path,) in conn.execute("SELECT path FROM graph_nodes WHERE kind = 'file'")}
 
 
-def test_notes_that_arrive_unwatched_after_an_empty_first_build_join_the_graph_at_the_first_save(
+def _settled(root: Path) -> bool:
+    """What a reader and the background worker go by: the graph answers and owes nothing."""
+    return _available(root) and not graph_drain.debt_pending(root)
+
+
+def _page_arrives_unwatched(root: Path) -> None:
+    _page(root, "glaze-firing-schedule", body=f"- [preference] {POSITION} ^cool\n")
+    assert _settled(root), "no event names the page, so nothing knows about it yet"
+
+
+def _save(root: Path, title: str = "Garden beans") -> None:
+    note.note(
+        root, title=title, note_type="insight",
+        content=f"{title}, see [[glaze-firing-schedule]].\n\n## Observations\n\n- [fact] {title} grow in the garden bed ^bed\n",
+    )
+
+
+@pytest.mark.parametrize("first_act", ["save", "deletion"])
+def test_a_page_that_arrives_unwatched_after_the_first_build_joins_the_graph_at_the_first_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_act: str
+) -> None:
+    """No event names it, and the graph reads as available, so only the save can bring it in."""
+    _fast(monkeypatch)
+    old_page = _page(tmp_path, "old-kiln-log")
+    graph_drain.start(tmp_path)
+    assert _wait(lambda: _settled(tmp_path))
+    _page_arrives_unwatched(tmp_path)
+
+    if first_act == "save":
+        _save(tmp_path)
+    else:
+        delete_file.delete_file(tmp_path, path=old_page, confirm=True)
+
+    assert _wait(lambda: _settled(tmp_path))
+    assert _graph_pages(tmp_path) == {
+        "glaze-firing-schedule", *(["old-kiln-log", "Garden beans"] if first_act == "save" else [])
+    }
+
+
+def test_the_graph_does_not_read_settled_while_the_first_save_still_owes_its_whole_build(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No event names them, and the empty graph reads as available, so only the save can bring them in."""
+    """The forced order: the drain is done with the saved page before the save's own whole build may start."""
     _fast(monkeypatch)
     (tmp_path / "Knowledge Base").mkdir()
     graph_drain.start(tmp_path)
-    assert _wait(lambda: _available(tmp_path) and not graph_drain.debt_pending(tmp_path))
+    assert _wait(lambda: _settled(tmp_path))
+    _page_arrives_unwatched(tmp_path)
+    when_settled: list[set[str]] = []
+    real = epistemic_graph.EpistemicGraphIndex._rebuild_all_off_boundary
 
-    _page(tmp_path, "glaze-firing-schedule", body=f"- [preference] {POSITION} ^cool\n")
-    note.note(
-        tmp_path, title="Garden beans", note_type="insight",
-        content="Beans, see [[glaze-firing-schedule]].\n\n## Observations\n\n- [fact] Beans grow in the garden bed ^beans\n",
-    )
+    def after_the_drain(self, **options):
+        if threading.current_thread() is not graph_drain._thread:
+            assert _wait(lambda: _settled(tmp_path))
+            when_settled.append(_graph_pages(tmp_path))
+        return real(self, **options)
 
-    assert _wait(lambda: _available(tmp_path) and not graph_drain.debt_pending(tmp_path))
-    assert {"glaze-firing-schedule", "Garden beans"} <= _graph_pages(tmp_path)
+    monkeypatch.setattr(epistemic_graph.EpistemicGraphIndex, "_rebuild_all_off_boundary", after_the_drain)
+    _save(tmp_path)
+
+    assert _wait(lambda: _settled(tmp_path))
+    for pages in [*when_settled, _graph_pages(tmp_path)]:
+        assert {"glaze-firing-schedule", "Garden beans"} <= pages
+
+
+def test_the_whole_build_a_first_save_owes_stays_owed_until_one_publishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fast(monkeypatch)
+    (tmp_path / "Knowledge Base").mkdir()
+    graph_drain.start(tmp_path)
+    assert _wait(lambda: _settled(tmp_path))
+    _page_arrives_unwatched(tmp_path)
+    failed: list[bool] = []
+
+    def full_disk(_self, **_options):
+        failed.append(threading.current_thread() is graph_drain._thread)
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(epistemic_graph.EpistemicGraphIndex, "_rebuild_all_off_boundary", full_disk)
+        _save(tmp_path)
+        _save(tmp_path, "Garden peas")
+        assert _wait(lambda: failed.count(True) >= 2 or _settled(tmp_path))
+        assert graph_drain.debt_pending(tmp_path) is True, "nothing would ever bring the arrived page in"
+        assert "glaze-firing-schedule" not in _graph_pages(tmp_path)
+
+    assert _wait(lambda: _settled(tmp_path))
+    assert {"glaze-firing-schedule", "Garden beans", "Garden peas"} <= _graph_pages(tmp_path)
+
+
+def test_the_whole_build_a_first_deletion_owes_survives_the_next_save_while_no_drain_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next save's record names only its own page, and repairing that page must not end the older debt."""
+    _fast(monkeypatch)
+    old_page = _page(tmp_path, "old-kiln-log")
+    graph_drain.start(tmp_path)
+    assert _wait(lambda: _settled(tmp_path))
+    _page_arrives_unwatched(tmp_path)
+    graph_drain.stop(timeout=30)
+
+    def full_disk(_self, **_options):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(epistemic_graph.EpistemicGraphIndex, "_rebuild_all_off_boundary", full_disk)
+        delete_file.delete_file(tmp_path, path=old_page, confirm=True)
+        _save(tmp_path)
+    assert graph_drain.debt_pending(tmp_path) is True
+
+    graph_drain.start(tmp_path)
+
+    assert _wait(lambda: _settled(tmp_path))
+    assert _graph_pages(tmp_path) == {"glaze-firing-schedule", "Garden beans"}
 
 
 def test_a_page_joins_its_topic_in_a_managed_server_when_the_recall_came_before_the_build(
