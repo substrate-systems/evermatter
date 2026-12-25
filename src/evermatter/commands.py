@@ -8327,7 +8327,8 @@ def op_activate_context(
                                 records_digest.SPAN
                             ):
                                 records_cut = records_digest.for_packet(
-                                    vault_root, packet, store_reads, linked=records_linked,
+                                    vault_root, packet, store_reads, linked=records_linked, turn=str(turn or ""),
+                                    focus=bounded.focus if bounded is not None else "",
                                 )
                             read_next_action.settle_records(
                                 packet, records_cut, next_action_held, trigger=trigger, turn=turn,
