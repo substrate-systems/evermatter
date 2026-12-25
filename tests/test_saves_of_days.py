@@ -1,0 +1,505 @@
+"""What the memory kept and changed on some days, read from the log and the row transactions of a made-up memory.
+
+Every case runs in a memory whose pages are files and in one whose pages stand in the store.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from pathlib import Path
+
+import pytest
+from _vault_backend import backend_writer, prepare_vault
+from _vault_backend import coordinator_url as coordinator_url
+from _vault_backend import vault_backend as vault_backend
+
+from evermatter import (
+    page_ids,
+    saves_of_days,
+    saves_of_days_reply,
+    semantic_index,
+    time_zone_setting,
+)
+from evermatter import vault as vault_module
+from evermatter.governance.principal import library_scope
+
+KB = "Knowledge Base"
+NOW = dt.datetime(2026, 12, 26, 12, 0, tzinfo=dt.UTC)
+FIRINGS = "00000000-0000-4000-8000-0000000000f1"
+FIRINGS_PATH = f"{KB}/Records/Firings/_collection.md"
+
+
+class Memory:
+    """A made-up memory: its pages and the entries of its log, written oldest first."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.pages = 0
+        self.log = "# Log\n\n---\n"
+
+    def page(self, key: str, body: str = "About it.\n", title: str | None = None, extra: str = "") -> None:
+        self.pages += 1
+        path = self.root / KB / f"{key}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"---\ntype: insight\nstatus: active\nexomem_id: 00000000-0000-4000-8000-{self.pages:012d}\n{extra}---\n\n"
+            f"# {title or path.stem}\n\n{body}", encoding="utf-8", newline="\n")
+
+    def heads(self, key: str) -> list[str]:
+        units = semantic_index.current_parent_index_state(self.root, f"{KB}/{key}.md").document.units
+        return [page_ids.part_head(unit.unit_ref) for unit in units]
+
+    def entry(self, date: str, op: str, key: str, body: str = "Saved.", *, archive: str | None = None,
+              machine: bool = False, provenance: dict | None = None) -> None:
+        text = self.log if archive is None else "# Log\n\n---\n"
+        text = vault_module.prepend_log_entry(
+            text, date_iso=date, op=op, rel_path_no_ext=key, body=body, machine_generated=machine, provenance=provenance)
+        if archive is None:
+            self.log = text
+        else:
+            path = self.root / KB / "_archive" / "logs" / archive
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8", newline="\n")
+
+    def fact(self, date: str, key: str, head: str | None, operation: str = "add") -> None:
+        body = f"Structured semantic-unit {operation} via observe_memory."
+        self.entry(date, "observe", key, body if head is None else f"{body} Unit {head}.")
+
+    def row(self, date: str, row_key: str, *, before: str | None = None, after: str | None = "a" * 64,
+            path: str = FIRINGS_PATH) -> None:
+        event = {"collection_id": FIRINGS, "item_key": row_key, "manifest_path": path,
+                 "before_item_hash": before, "after_item_hash": after}
+        self.entry(date, "record_memory", "Records/Firings/_collection", f"Records {json.dumps(event)}", machine=True)
+
+    def serve(self) -> None:
+        (self.root / KB / "log.md").write_text(self.log, encoding="utf-8", newline="\n")
+        prepare_vault(self.root)
+
+    def ask(self, first: str | None = "2026-12-24", last: str | None = None, now: dt.datetime = NOW) -> dict:
+        with library_scope():
+            return saves_of_days_reply.reply(self.root, first, last, now=now)
+
+
+@pytest.fixture
+def memory(vault: Path) -> Memory:
+    return Memory(vault)
+
+
+def _moved(verb: str, old: str, new: str, extra: str = "") -> str:
+    return f"{verb} {old!r} → {new!r} via the file tool.{extra}"
+
+
+def _shown(item: dict) -> tuple:
+    return item["did"], item["kind"], item.get("name"), item.get("page") or item.get("collection")
+
+
+def _read(memory: Memory, first: str = "2026-12-24", last: str | None = None, zone: dt.tzinfo = dt.UTC):
+    days = saves_of_days.Days(dt.date.fromisoformat(first), dt.date.fromisoformat(last or first), zone)
+    with library_scope():
+        return saves_of_days.read_log(memory.root, days)
+
+
+# The log
+
+
+def test_a_day_counts_each_thing_once_and_lists_it_newest_first(memory: Memory) -> None:
+    memory.page("Notes/Insights/Kiln", "- [rule] Fire the [[Glazes|glazes]] slowly. ^fire-slowly\n")
+    memory.page("Notes/Insights/Glazes")
+    memory.page("Notes/Insights/Clay")
+    memory.page("Evidence/Pottery/invoice", title="Clay invoice", extra="evidence_file: invoice.pdf\n")
+    memory.entry("2026-12-23T10:00:00Z", "note", "Notes/Insights/Glazes")
+    memory.entry("2026-12-24T08:00:00Z", "note", "Notes/Insights/Clay")
+    memory.entry("2026-12-24T08:30:00Z", "preserve", "Evidence/Pottery/invoice")
+    memory.fact("2026-12-24T09:00:00Z", "Notes/Insights/Kiln", memory.heads("Notes/Insights/Kiln")[0])
+    for minute in range(5):
+        memory.entry(f"2026-12-24T10:0{minute}:00Z", "edit", "Notes/Insights/Glazes")
+    memory.entry("2026-12-24T11:00:00Z", "edit", "Notes/Insights/Clay")
+    memory.entry("2026-12-25T00:00:00Z", "note", "Notes/Insights/Next day")
+    memory.serve()
+
+    said = memory.ask()
+
+    assert said["outcome"] == "On 24 December: 1 note, 1 fact and 1 file kept, 1 page changed."
+    assert [(item["time"], *_shown(item)) for item in said["items"]] == [
+        ("10:04", "changed", "page", "Glazes", None),
+        ("09:00", "kept", "fact", "Fire the glazes slowly.", "Kiln"),
+        ("08:30", "kept", "file", "Clay invoice", None),
+        ("08:00", "kept", "note", "Clay", None),
+    ]
+    assert (said["from"], said["to"], said["time_zone"]) == ("2026-12-24", "2026-12-24", "UTC")
+    assert "next_call" not in said and "not_listed" not in said
+
+
+def test_a_source_is_a_file_when_it_holds_one_and_its_revision_a_changed_page(memory: Memory) -> None:
+    memory.page("Sources/Sessions/talk", title="A talk")
+    memory.page("Sources/Documents/plan", title="The plan", extra="evidence_file: plan.pdf\n")
+    memory.page("Sources/Sessions/older", title="An older talk")
+    memory.entry("2026-12-20T08:00:00Z", "add", "Sources/Sessions/older")
+    for key in ("Sources/Sessions/talk", "Sources/Documents/plan", "Sources/Sessions/older"):
+        memory.entry("2026-12-24T08:00:00Z", "add", key)
+    memory.serve()
+
+    said = memory.ask()
+
+    assert said["outcome"] == "On 24 December: 1 note and 1 file kept, 1 page changed."
+    assert {_shown(item)[:3] for item in said["items"]} == {
+        ("kept", "note", "A talk"), ("kept", "file", "The plan"), ("changed", "page", "An older talk")}
+
+
+def test_a_moved_page_is_shown_under_its_present_title(memory: Memory) -> None:
+    memory.page("Notes/Insights/Stoneware", title="Stoneware clay")
+    memory.entry("2026-12-24T08:00:00Z", "note", "Notes/Insights/Clay")
+    memory.entry("2026-12-25T08:00:00Z", "move_file", "Notes/Insights/Stoneware", _moved(
+        "Moved", f"{KB}/Notes/Insights/Clay.md", f"{KB}/Notes/Insights/Stoneware.md"))
+    memory.serve()
+
+    assert [_shown(item) for item in memory.ask()["items"]] == [("kept", "note", "Stoneware clay", None)]
+    assert memory.ask("2026-12-25")["outcome"] == "No saves are recorded for that day."
+
+
+@pytest.mark.parametrize("folder", [False, True], ids=["page", "folder"])
+def test_a_deleted_page_is_counted_as_removed_and_never_named(memory: Memory, folder: bool) -> None:
+    trash = f"{KB}/_Trash/2026-12-25"
+    memory.page("Notes/Insights/Kept", title="Still here")
+    memory.entry("2026-12-24T08:00:00Z", "note", "Notes/Insights/Kiln/Clay")
+    memory.fact("2026-12-24T08:10:00Z", "Notes/Insights/Kiln/Clay", "abcdefg")
+    memory.entry("2026-12-24T08:20:00Z", "note", "Notes/Insights/Kept")
+    if folder:
+        memory.entry("2026-12-25T08:00:00Z", "delete_directory (trash)", "Notes/Insights/Kiln", _moved(
+            "Trashed directory", f"{KB}/Notes/Insights/Kiln", f"{trash}/Kiln"))
+    else:
+        memory.entry("2026-12-25T08:00:00Z", "delete_file (trash)", "Notes/Insights/Kiln/Clay", _moved(
+            "Trashed", f"{KB}/Notes/Insights/Kiln/Clay.md", f"{trash}/Clay.md"))
+    memory.serve()
+
+    said = memory.ask()
+
+    assert said["outcome"] == "On 24 December: 1 note kept, 2 things since removed."
+    assert [_shown(item) for item in said["items"]] == [
+        ("kept", "note", "Still here", None), ("since removed", "fact", None, None), ("since removed", "page", None, None)]
+    assert "Clay" not in json.dumps(said)
+
+
+def test_a_page_brought_back_from_the_trash_counts_as_kept(memory: Memory) -> None:
+    memory.page("Notes/Insights/Clay")
+    trashed = f"{KB}/_Trash/2026-12-25/Clay.md"
+    memory.entry("2026-12-24T08:00:00Z", "note", "Notes/Insights/Clay")
+    memory.entry("2026-12-25T08:00:00Z", "delete_file (trash)", "Notes/Insights/Clay",
+                 _moved("Trashed", f"{KB}/Notes/Insights/Clay.md", trashed))
+    memory.entry("2026-12-25T09:00:00Z", "recover_from_trash", "Notes/Insights/Clay",
+                 _moved("Restored", trashed, f"{KB}/Notes/Insights/Clay.md", " kind=file"))
+    memory.serve()
+
+    assert memory.ask()["outcome"] == "On 24 December: 1 note kept."
+
+
+def test_a_page_that_is_gone_without_an_entry_is_not_called_removed(memory: Memory) -> None:
+    memory.entry("2026-12-24T08:00:00Z", "note", "Notes/Insights/Clay")
+    memory.serve()
+
+    said = memory.ask()
+
+    assert said["outcome"] == "On 24 December: 1 note kept."
+    assert [_shown(item) for item in said["items"]] == [("kept", "page", "a page that can no longer be found", None)]
+    assert "Clay" not in json.dumps(said)
+
+
+def test_a_fact_shows_its_present_words_or_says_that_it_moved(memory: Memory) -> None:
+    memory.page("Notes/Insights/Kiln", "- [rule] Fire it overnight. ^fire\n- [rule] Open it cold. ^open\n")
+    reworded, last = memory.heads("Notes/Insights/Kiln")
+    memory.fact("2026-12-24T08:00:00Z", "Notes/Insights/Kiln", reworded)
+    memory.fact("2026-12-24T09:00:00Z", "Notes/Insights/Kiln", "abcdefg")
+    memory.fact("2026-12-24T10:00:00Z", "Notes/Insights/Kiln", None)
+    memory.fact("2026-12-24T11:00:00Z", "Notes/Insights/Kiln", last, "assess")
+    memory.fact("2026-12-25T08:00:00Z", "Notes/Insights/Kiln", reworded, "update")
+    memory.serve()
+
+    said = memory.ask()
+
+    assert said["outcome"] == "On 24 December: 3 facts kept."
+    assert [_shown(item) for item in said["items"]] == [
+        ("kept", "fact", "a fact", "Kiln"),
+        ("kept", "fact", "a fact, no longer found under Kiln", None),
+        ("kept", "fact", "Fire it overnight.", "Kiln"),
+    ]
+    assert memory.ask("2026-12-25")["outcome"] == "On 25 December: 1 fact changed."
+
+
+def test_a_fact_that_was_added_and_removed_shows_none_of_its_words(memory: Memory) -> None:
+    memory.page("Notes/Insights/Kiln", "- [rule] Open it cold. ^open\n")
+    (present,) = memory.heads("Notes/Insights/Kiln")
+    for head in ("abcdefg", present):
+        memory.fact("2026-12-24T08:00:00Z", "Notes/Insights/Kiln", head)
+        memory.fact("2026-12-24T09:00:00Z", "Notes/Insights/Kiln", head, "remove")
+    memory.serve()
+
+    said = memory.ask()
+
+    assert said["outcome"] == "On 24 December: 1 fact kept, 1 thing since removed."
+    assert sorted(_shown(item) for item in said["items"]) == [  # The fact that stands on the page again is kept.
+        ("kept", "fact", "Open it cold.", "Kiln"), ("since removed", "fact", None, None)]
+
+
+def test_an_import_is_one_item_with_the_sum_of_its_files(memory: Memory) -> None:
+    for chunk, files in (("one", 120), ("one", 120), ("two", 80)):
+        memory.entry("2026-12-24T08:00:00Z", "adopt-copy", "Imports/Old drive",
+                     f"Copied {files} selected file(s) into Imports/Old drive.",
+                     provenance={"import_chunk": chunk, "files": files})
+    memory.entry("2026-12-24T09:00:00Z", "adopt-copy", "Imports/Older", "Copied 4 selected file(s) into Imports/Older.")
+    memory.serve()
+
+    said = memory.ask()
+
+    assert said["outcome"] == "On 24 December: 204 files kept."
+    (item,) = said["items"]
+    assert (item["kind"], item["count"]) == ("import", 204)
+    assert "also those closed or deleted since" in item["note"]
+    assert "Old" not in json.dumps(said)
+
+
+def test_removals_moves_upkeep_and_unknown_operations_are_no_saves(memory: Memory) -> None:
+    for op in ("schema", "maintain_memory", "adopt", "create_directory"):
+        memory.entry("2026-12-24T08:00:00Z", op, "Notes/Insights/Clay")
+    memory.log = memory.log.replace("---\n", "---\n\n## [2026-12-24T09:00:00Z] polish | Notes/Insights/Clay\n\n> x\n", 1)
+    memory.serve()
+
+    said = memory.ask()
+
+    assert said["outcome"] == "On 24 December: 1 other change."
+    assert said["items"] == []
+
+
+def test_a_bare_date_counts_for_that_date_and_an_unreadable_one_for_none(memory: Memory) -> None:
+    memory.page("Notes/Insights/Clay")
+    memory.entry("2026-12-24", "note", "Notes/Insights/Clay")
+    memory.log = memory.log.replace("---\n", "---\n\n## [2026-13-99] note | Notes/Insights/Glazes\n\n> x\n", 1)
+    memory.serve()
+
+    said = memory.ask()
+
+    assert said["outcome"] == "On 24 December: 1 note kept."
+    assert said["items"][0]["time"] == "time not recorded"
+    assert any(limit.startswith("1 entry of the log has no date") for limit in said["limits"])
+
+
+def test_a_day_that_stands_in_an_archive_is_read_and_its_later_removal_in_the_live_log_too(memory: Memory) -> None:
+    memory.page("Notes/Insights/Clay")
+    memory.page("Notes/Insights/Glazes")
+    memory.entry("2026-12-24T08:00:00Z", "note", "Notes/Insights/Clay", archive="log-2.md")
+    memory.entry("2026-12-24T07:00:00Z", "add", "Notes/Insights/Glazes", archive="log-9.md")
+    memory.entry("2026-12-25T08:00:00Z", "delete_file (trash)", "Notes/Insights/Clay", _moved(
+        "Trashed", f"{KB}/Notes/Insights/Clay.md", f"{KB}/_Trash/2026-12-25/Clay.md"))
+    memory.serve()
+
+    assert _read(memory).whole
+    assert memory.ask()["outcome"] == "On 24 December: 1 note kept, 1 thing since removed."
+
+
+def test_the_days_are_those_of_the_owners_time_zone(memory: Memory, monkeypatch: pytest.MonkeyPatch) -> None:
+    memory.page("Notes/Insights/Clay")
+    memory.entry("2026-12-24T23:30:00Z", "note", "Notes/Insights/Clay")
+    memory.serve()
+    assert any("UTC" in limit for limit in memory.ask()["limits"])
+    monkeypatch.setattr(time_zone_setting, "current", lambda root: time_zone_setting.Zone("Asia/Tokyo", None))
+
+    assert memory.ask()["outcome"] == "No saves are recorded for that day."
+    said = memory.ask("2026-12-25")
+    assert said["outcome"] == "On 25 December: 1 note kept."
+    assert (said["items"][0]["day"], said["items"][0]["time"], said["time_zone"]) == ("2026-12-25", "08:30", "Asia/Tokyo")
+    assert not any("UTC" in limit for limit in said["limits"])
+
+
+def test_a_range_lists_the_newest_fifty_and_says_how_many_are_left_out(memory: Memory) -> None:
+    for number in range(53):
+        memory.page(f"Notes/Insights/Glaze {number:02d}")
+        memory.entry(f"2026-12-{24 + number // 30}T08:{number % 30:02d}:00Z", "note", f"Notes/Insights/Glaze {number:02d}")
+    memory.serve()
+
+    said = memory.ask("2026-12-24", "2026-12-25")
+
+    assert said["outcome"] == "From 24 to 25 December: 53 notes kept."
+    assert (len(said["items"]), said["not_listed"], said["items"][0]["name"]) == (50, 3, "Glaze 52")
+    assert any(limit.startswith("3 older items are not listed") for limit in said["limits"])
+
+
+# Access and records that cannot be read
+
+
+def test_a_closed_folder_is_neither_named_nor_counted(memory: Memory) -> None:
+    trashed = f"{KB}/_Trash/2026-12-25/Old.md"
+    memory.page("Notes/Private/Letter")
+    memory.page("Notes/Insights/Clay")
+    memory.entry("2026-12-24T08:00:00Z", "note", "Notes/Private/Letter")
+    memory.fact("2026-12-24T08:10:00Z", "Notes/Private/Letter", None)
+    memory.entry("2026-12-24T08:20:00Z", "note", "Notes/Private/Old")
+    memory.entry("2026-12-24T08:30:00Z", "note", "Notes/Private/Lost")
+    memory.entry("2026-12-24T09:00:00Z", "note", "Notes/Insights/Clay")
+    memory.entry("2026-12-25T08:20:00Z", "delete_file (trash)", "Notes/Private/Old",
+                 _moved("Trashed", f"{KB}/Notes/Private/Old.md", trashed))
+    memory.log = memory.log.replace("---\n", "---\n\n## [2026-12-24T09:30:00Z] polish | Notes/Private/Letter\n\n> x\n", 1)
+    (memory.root / KB / "_access.yaml").write_text(f"excluded:\n  - {KB}/Notes/Private\n", encoding="utf-8")
+    memory.serve()
+
+    said = memory.ask()
+
+    assert said["outcome"] == "On 24 December: 1 note kept."
+    assert [_shown(item) for item in said["items"]] == [("kept", "note", "Clay", None)]
+
+
+def test_a_file_of_the_log_that_cannot_be_read_gives_no_numbers(memory: Memory, monkeypatch: pytest.MonkeyPatch) -> None:
+    memory.page("Notes/Insights/Clay")
+    memory.entry("2026-12-24T08:00:00Z", "note", "Notes/Insights/Clay")
+    memory.serve()
+    read = vault_module.operation_log_files
+    monkeypatch.setattr(vault_module, "operation_log_files", lambda root: [*read(root), None])
+
+    said = memory.ask()
+
+    assert said["outcome"] == (
+        "On 24 December: the number of saves is not known, because a file of the log of saves could not be read.")
+    assert any("the list can lack items" in limit for limit in said["limits"])
+
+
+def test_a_day_without_a_record_says_that_none_is_recorded(memory: Memory) -> None:
+    memory.serve()
+    assert memory.ask()["outcome"] == "No saves are recorded for that day."
+    assert memory.ask("2026-12-24", "2026-12-25")["outcome"] == "No saves are recorded for those days."
+    assert memory.ask(None)["from"] == "2026-12-26"
+
+
+@pytest.mark.parametrize(("first", "last", "fix"), [
+    (None, "2026-12-24", "Give the first day in `from`"),
+    ("yesterday", None, "2026-12-24"),
+    ("2026-12-24", "2026-12-23", "`from`"),
+    ("2026-11-01", "2026-12-24", "shorter range"),
+])
+def test_days_that_cannot_be_asked_are_refused_with_the_fix(memory: Memory, first, last, fix) -> None:
+    from evermatter.cli_ops import OpError
+
+    with pytest.raises(OpError) as refused:
+        memory.ask(first, last)
+    assert refused.value.code == "INVALID_DAYS"
+    assert fix in refused.value.remediation
+
+
+# Rows
+
+
+@pytest.fixture
+def firings(memory: Memory) -> Memory:
+    """The memory with a collection in files that holds two rows."""
+    from evermatter import record_formats
+    from evermatter import structured_collections as collections
+
+    root = memory.root
+    path = root / FIRINGS_PATH
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        f"---\ntype: collection\nexomem_id: {FIRINGS}\ntitle: Firings\nsemantic_profile: records\ncollection_version: 1\n"
+        "schema_version: 1\nlifecycle: active\nstorage:\n  strategy: markdown-items\n  source: Items\n"
+        "  format_version: 1\nitem_schema:\n  natural_key: [title]\n  fields:\n"
+        "    title: {type: string, required: true}\n---\n", encoding="utf-8", newline="\n")
+    manifest = collections.load_manifest(root, path)
+    (path.parent / "Items").mkdir()
+    for number, title in enumerate(("Bisque firing", "Glaze firing"), 1):
+        (path.parent / "Items" / f"{number}.md").write_text(
+            record_formats.render_markdown_item(manifest, {"title": title}, _key(number), ""),
+            encoding="utf-8", newline="\n")
+    return memory
+
+
+def _key(number: int) -> str:
+    return f"{number:08d}-0000-4000-8000-000000000000"
+
+
+def test_the_rows_of_a_collection_in_files_come_from_the_log(firings: Memory) -> None:
+    firings.row("2026-12-24", _key(1))
+    firings.row("2026-12-24", _key(2), before="b" * 64)
+    firings.row("2026-12-24", _key(3))
+    firings.serve()
+
+    said = firings.ask()
+
+    assert said["outcome"] == "On 24 December: 1 row kept, 1 row changed, 1 thing since removed."
+    assert sorted((item["time"], *_shown(item)) for item in said["items"]) == [
+        ("time not recorded", "changed", "row", "Glaze firing", "Firings"),
+        ("time not recorded", "kept", "row", "Bisque firing", "Firings"),
+        ("time not recorded", "since removed", "row", None, None),
+    ]
+
+
+def test_a_collection_in_files_that_is_closed_moved_or_unreadable(firings: Memory) -> None:
+    firings.row("2026-12-24", _key(1), path=f"{KB}/Records/Earlier/_collection.md")
+    firings.serve()
+    assert firings.ask()["outcome"] == "On 24 December: 1 row kept."
+
+    (firings.root / FIRINGS_PATH).write_bytes(b"---\ntype: collection\n---\n")
+    said = firings.ask()
+    assert "row kept" not in said["outcome"]
+
+
+def test_the_rows_of_a_closed_collection_are_neither_named_nor_counted(firings: Memory) -> None:
+    firings.row("2026-12-24", _key(1))
+    (firings.root / KB / "_access.yaml").write_text(f"excluded:\n  - {KB}/Records/Firings\n", encoding="utf-8")
+    firings.serve()
+    assert firings.ask()["outcome"] == "No saves are recorded for that day."
+
+
+@pytest.fixture
+def stored(memory: Memory, monkeypatch: pytest.MonkeyPatch):
+    """The memory with a collection whose rows stand in the store, and the writer of it."""
+    from test_collection_store_writer import manifest_path, manifest_text
+
+    from evermatter.collection_store import connection, preview
+    from evermatter.collection_store.writer import CollectionWriter
+
+    text = manifest_text("records").replace("storage:\n", "view_mode: summary\nstorage:\n", 1)
+    memory.serve()
+    with library_scope(), backend_writer(memory.root):
+        writer = preview.bound_writer(memory.root)
+        if writer is not None:
+            writer.create_collection(manifest_path("records"), text, why="firings", scaffold=False)
+            yield memory, writer
+            return
+    with connection.open_writer(connection.store_path(memory.root), lease_check=lambda: True) as handle, library_scope():
+        writer = CollectionWriter(memory.root, handle)
+        writer.create_collection(manifest_path("records"), text, why="firings", scaffold=False)
+        yield memory, writer
+
+
+def _guards(writer, key: str) -> dict[str, str | None]:
+    from test_collection_store_writer import CID
+
+    container, version = writer.current_guards(CID, key)
+    return {"expected_container_hash": container, "expected_item_version": version}
+
+
+def test_the_rows_of_a_stored_collection_come_from_its_transactions(stored) -> None:
+    from test_collection_store_writer import CID
+
+    memory, writer = stored
+    today = dt.datetime.now(dt.UTC)
+    for number, title in enumerate(("Bisque firing", "Glaze firing", "Salt firing"), 1):
+        writer.append_record(CID, item={"title": title}, item_key=_key(number), why="log")
+    writer.retract_record(CID, item_key=_key(3), why="A test firing", **_guards(writer, _key(3)))
+    writer.update_record(CID, item_key=_key(1), changes={"count": 2}, why="count", **_guards(writer, _key(1)))
+
+    said = memory.ask(None, now=today)
+    assert said["outcome"].endswith(": 2 rows kept, 1 thing since removed.")
+    assert {_shown(item) for item in said["items"]} == {
+        ("kept", "row", "Bisque firing", "Work"), ("kept", "row", "Glaze firing", "Work"),
+        ("since removed", "row", None, None)}
+    assert memory.ask("2026-01-02")["outcome"] == "No saves are recorded for that day."
+
+
+def test_many_rows_of_one_collection_are_one_item(stored) -> None:
+    from test_collection_store_writer import CID
+
+    memory, writer = stored
+    for number in range(1, 14):
+        writer.append_record(CID, item={"title": f"Firing {number}"}, item_key=_key(number), why="log")
+
+    said = memory.ask(None, now=dt.datetime.now(dt.UTC))
+    (item,) = said["items"]
+    assert (item["kind"], item["count"], item["collection"]) == ("rows", 13, "Work")

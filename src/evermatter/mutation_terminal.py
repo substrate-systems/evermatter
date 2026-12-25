@@ -2782,6 +2782,11 @@ def _quoted_fact(leaf: Any) -> str | None:
     content = unit.get("content") if isinstance(unit, Mapping) else None
     if not isinstance(content, str) or not leaf.get("unit_ref"):
         return None
+    return fact_words(content) or None
+
+
+def fact_words(content: str) -> str:
+    """The words of an observation as a person reads them: links by their label, at most `QUOTED_FACT_CHARS`."""
     # The writer stores a link by its full path; without an alias, the person reads the page's name.
     text = re.sub(
         r"!?\[\[([^\[\]]+)\]\]", lambda link: link_label(link[1]).rpartition("/")[2] if "|" not in link[1]
@@ -2791,7 +2796,7 @@ def _quoted_fact(leaf: Any) -> str | None:
     if len(text) > QUOTED_FACT_CHARS:
         head = text[: QUOTED_FACT_CHARS - 1]
         text = (head.rpartition(" ")[0] or head).rstrip(" ,;:") + "…"
-    return text or None
+    return text
 
 
 def written_paths(result: Mapping[str, Any]) -> list[str]:

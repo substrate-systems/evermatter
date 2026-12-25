@@ -1,0 +1,369 @@
+"""`inspect_memory(operation="saves.on_day")`: what was kept and changed on some days, for the owner.
+
+The reply counts each thing once, lists the newest ones by their present names, and says what its records
+cannot show. It names nothing that is gone and nothing in a closed folder.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from . import (
+    access,
+    capabilities,
+    mutation_terminal,
+    originals,
+    page_ids,
+    saves_of_days_rows,
+    time_zone_setting,
+    vault,
+)
+from .cli_ops import OpError
+from .kbdir import managed_join
+from .saves_of_days import (
+    CHANGED,
+    KEPT,
+    REMOVED,
+    Days,
+    Fact,
+    Import,
+    LogReading,
+    Page,
+    Thing,
+    read_log,
+)
+from .saves_of_days_rows import Item, Rows
+
+#: The most days one call covers and the most items its reply lists. Bounds on the reading and on the reply.
+MOST_DAYS = 31
+MOST_ITEMS = 50
+
+_KEPT_KINDS = (("note", "notes"), ("fact", "facts"), ("file", "files"), ("row", "rows"))  # nosemgrep: ep-word-set -- the reply's own closed kinds, singular and plural.
+_CHANGED_KINDS = (("page", "pages"), ("fact", "facts"), ("row", "rows"))  # nosemgrep: ep-word-set -- the reply's own closed kinds, singular and plural.
+
+_LOST_PAGE = "a page that can no longer be found"
+_IMPORT_NOTE = "The number counts the files as they were filed in these days, also those closed or deleted since."
+
+
+def reply(vault_root: Path, first: str | None = None, last: str | None = None,
+          now: dt.datetime | None = None) -> dict[str, Any]:
+    """What was kept and changed from `first` to `last`, two dates in the owner's time zone; by default today."""
+    from . import write_intake
+    from .governance.principal import effective_principal
+
+    root = Path(vault_root)
+    review = capabilities.active_call_text("review_memory", {"mode": "queued-write"})
+    who = effective_principal()
+    _require_owner(root, who, review)
+    zone = time_zone_setting.current(root)
+    days, today = _asked_days(first, last, zone, now or dt.datetime.now(dt.UTC))
+    excluded = access.outside_excluded(root, None)
+    pages = _Pages(root, excluded or (lambda _path: True))
+
+    log = read_log(root, days)
+    rows = saves_of_days_rows.read_rows(root, days, log.rows, pages.open)
+    start, end = days.bounds()
+    queue = write_intake.accepted_saves(root, who, start.timestamp(), end.timestamp())
+    kept, changed, removed, items = _read_pages(pages, log.pages)
+    items += rows.items
+    if log.imports:
+        kept["file"] += sum(found.files or 0 for found in log.imports)
+        items.append(_import_item(log.imports))
+    others = rows.others + sum(pages.shows(title) for title in log.others)
+
+    items.sort(key=lambda item: item.stamp.order, reverse=True)
+    result: dict[str, Any] = {
+        "outcome": " ".join((
+            _lead(_when(days, today), days, log, rows, kept, changed, removed, others), *_queue_sentences(queue))),
+        "from": days.first.isoformat(),
+        "to": days.last.isoformat(),
+        "time_zone": zone.name or "UTC",
+        "items": [_shown(item) for item in items[:MOST_ITEMS]],
+    }
+    if len(items) > MOST_ITEMS:
+        result["not_listed"] = len(items) - MOST_ITEMS
+    result["limits"] = list(_limits(root, log, rows, zone, result.get("not_listed", 0)))
+    if any(count for name, count in queue.items() if name != "state"):
+        result["next_call"] = review
+    return result
+
+
+def _require_owner(root: Path, who: Any, review: str) -> None:
+    """Refuse a login that something could be withheld from: the counts and names here cover the whole memory.
+
+    `caller_restricted` decides it, never whether a release filter exists: inside a read of the store that filters
+    the owner too.
+    """
+    from .governance import egress
+    from .governance.principal import OWNER_AUDIENCE
+
+    if who.resolved and who.audience_id == OWNER_AUDIENCE and not egress.caller_restricted(root, principal=who):
+        return
+    raise OpError("SAVED_DAYS_OWNER_ONLY", "only a login of the owner without limits can list what was kept on a day",
+                  f"For the saves that this app sent itself, use {review}.")
+
+
+def _asked_days(first: str | None, last: str | None, zone: time_zone_setting.Zone,
+                now: dt.datetime) -> tuple[Days, dt.date]:
+    """The days that a call asks for, and today in the same zone."""
+    from .collection_store import import_time
+
+    tz = import_time.zone(zone.name) if zone.name else None
+    tz = tz or dt.UTC
+    if first is None and last is not None:
+        raise OpError("INVALID_DAYS", "`to` was given without `from`", "Give the first day in `from` too (`from_day` outside MCP).")
+    today = now.astimezone(tz).date()
+    start = today if first is None else _date("from", first)
+    end = start if last is None else _date("to", last)
+    if end < start:
+        raise OpError("INVALID_DAYS", "`to` is before `from`", "Give the first day in `from` and the last one in `to`.")
+    if (end - start).days >= MOST_DAYS:
+        raise OpError("INVALID_DAYS", f"one call covers at most {MOST_DAYS} days", "Ask for a shorter range, one call each.")
+    return Days(start, end, tz), today
+
+
+def _date(name: str, value: str) -> dt.date:
+    try:
+        return dt.date.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise OpError("INVALID_DAYS", f"`{name}` is not a date", f"Write `{name}` as year, month and day: 2026-12-24.") from None
+
+
+class _Pages:
+    """Where the pages of the log are now, what they are called, and which of them stand in a closed folder."""
+
+    def __init__(self, root: Path, visible: Callable[[str], bool]) -> None:
+        self._root = root
+        self._visible = visible
+        self._read: dict[str, tuple[Mapping[str, Any], str]] = {}
+        self._facts: dict[str, dict[str, str]] = {}
+
+    def open(self, path: str) -> bool:
+        from .governance import raw_protection
+
+        return self._visible(path) and not raw_protection.marked(path)
+
+    def shows(self, key: str) -> bool:
+        """Whether a title of the log may be counted, whichever path it stands for."""
+        return all(self.open(path) for path in _places(key))
+
+    def find(self, page: Page) -> str | None:
+        """The present path of a page, None when it is gone."""
+        from .vault_store import read as store_read
+
+        if page.removed:
+            return None
+        return next((path for path in _places(page.key) if store_read.holds_file(self._root, path)), None)
+
+    def is_file(self, page: Page, path: str | None) -> bool:
+        """Whether a saved thing is a file: its save was one, or the page of a saved Source keeps an original."""
+        if page.is_file or not page.is_source or path is None:
+            return page.is_file
+        return any(self._parsed(path)[0].get(name) for name in originals.SCALAR_POINTERS)
+
+    def title(self, path: str) -> str:
+        if not path.endswith(".md"):
+            return Path(path).name
+        frontmatter, body = self._parsed(path)
+        return vault.resolve_display_title(frontmatter, body, path)
+
+    def facts(self, path: str) -> dict[str, str]:
+        """The words of each fact of a page, by the head of its short id. Raises ValueError when they cannot be read."""
+        from . import semantic_index
+
+        if path not in self._facts:
+            units = semantic_index.selected_parent_index_state(self._root, path).document.units
+            self._facts[path] = {page_ids.part_head(unit.unit_ref): unit.content for unit in units if unit.unit_ref}
+        return self._facts[path]
+
+    def _parsed(self, path: str) -> tuple[Mapping[str, Any], str]:
+        if path not in self._read:
+            try:
+                text, _guard = vault.read_guarded_text(self._root, self._root / path)
+                self._read[path] = vault.parse_frontmatter(text)[:2]
+            except (OSError, ValueError):
+                self._read[path] = {}, ""
+        return self._read[path]
+
+
+def _places(key: str) -> tuple[str, ...]:
+    """The paths that a title of the log can stand for: a page or a file, below the managed root or outside it."""
+    below = managed_join(key)
+    return f"{below}.md", below, f"{key}.md", key
+
+
+def _read_pages(pages: _Pages, found: Iterable[Page]) -> tuple[Counter, Counter, int, list[Item]]:
+    """The kept and changed things of the log by kind, the number of removed ones, and an item for each."""
+    kept: Counter = Counter()
+    changed: Counter = Counter()
+    removed = 0
+    items: list[Item] = []
+    for page in found:
+        path = pages.find(page)
+        if not (pages.shows(page.home) if path is None else pages.open(path)):
+            continue
+        if page.stamp is not None:
+            if page.removed:
+                removed += 1
+            elif page.kept is not None:
+                kept["file" if pages.is_file(page, path) else "note"] += 1
+            else:
+                changed["page"] += 1
+            items.append(Item(page.stamp, lambda page=page, path=path: _page_fields(pages, page, path)))
+        for fact in page.facts.values():
+            gone = page.removed or fact.removed and not _still_there(pages, fact, path)
+            if gone:
+                removed += 1
+            else:
+                (changed if fact.kept is None else kept)["fact"] += 1
+            items.append(Item(fact.stamp, lambda fact=fact, path=path, gone=gone: _fact_fields(pages, fact, path, gone)))
+    return kept, changed, removed, items
+
+
+def _still_there(pages: _Pages, fact: Fact, path: str | None) -> bool:
+    try:
+        return path is not None and fact.head in pages.facts(path)
+    except ValueError:
+        return False
+
+
+def _did(thing: Thing) -> str:
+    return CHANGED if thing.kept is None else KEPT
+
+
+def _page_fields(pages: _Pages, page: Page, path: str | None) -> dict[str, Any]:
+    if page.removed:
+        return {"did": REMOVED, "kind": "file" if page.is_file else "page"}
+    if path is None:
+        return {"did": _did(page), "kind": "page", "name": _LOST_PAGE}
+    kind = "page" if page.kept is None else "file" if pages.is_file(page, path) else "note"
+    return {"did": _did(page), "kind": kind, "name": pages.title(path)}
+
+
+def _fact_fields(pages: _Pages, fact: Fact, path: str | None, gone: bool) -> dict[str, Any]:
+    if gone:
+        return {"did": REMOVED, "kind": "fact"}
+    said = {"did": _did(fact), "kind": "fact"}
+    if path is None:
+        return {**said, "name": f"a fact on {_LOST_PAGE}"}
+    title = pages.title(path)
+    if fact.head is None:
+        return {**said, "name": "a fact", "page": title}
+    try:
+        words = pages.facts(path).get(fact.head)
+    except ValueError:
+        return {**said, "name": "a fact whose words cannot be read now", "page": title}
+    if words is None:
+        return {**said, "name": f"a fact, no longer found under {title}"}
+    return {**said, "name": mutation_terminal.fact_words(words), "page": title}
+
+
+def _import_item(imports: Sequence[Import]) -> Item:
+    fields: dict[str, Any] = {"did": KEPT, "kind": "import", "name": "files that an import copied"}
+    if any(found.files is not None for found in imports):
+        fields["count"] = sum(found.files or 0 for found in imports)
+    fields["note"] = _IMPORT_NOTE
+    return Item(max((found.stamp for found in imports), key=lambda stamp: stamp.order), lambda: fields)
+
+
+def _shown(item: Item) -> dict[str, Any]:
+    fields = item.fields()
+    did = fields.pop("did")
+    return {"day": item.stamp.day.isoformat(), "time": item.stamp.time or "time not recorded",
+            "did": "since removed" if did == REMOVED else did, **fields}
+
+
+def _lead(when: str, days: Days, log: LogReading, rows: Rows, kept: Counter, changed: Counter, removed: int,
+          others: int) -> str:
+    """The sentence of counts. A record that could not be read gives no number, and the sentence says so."""
+    if not log.whole:
+        return f"{when}: the number of saves is not known, because a file of the log of saves could not be read."
+    unknown = "The number of rows is not known, because not every collection could be read." if rows.unread else ""
+    if not unknown:
+        kept["row"], changed["row"] = rows.counts[KEPT], rows.counts[CHANGED]
+        removed += rows.counts[REMOVED]
+    clauses = [f"{things} {how}" for counts, kinds, how in ((kept, _KEPT_KINDS, KEPT), (changed, _CHANGED_KINDS, CHANGED))
+               if (things := _and([_number(counts[one], one, many) for one, many in kinds if counts[one]]))]
+    if any(found.files is None for found in log.imports):
+        clauses.append("an import kept without a number of its files")
+    if removed:
+        clauses.append(f"{_number(removed, 'thing', 'things')} since removed")
+    if others:
+        clauses.append(_number(others, "other change", "other changes"))
+    if clauses:
+        return " ".join(filter(None, (f"{when}: {', '.join(clauses)}.", unknown)))
+    return unknown or f"No saves are recorded for {'that day' if days.first == days.last else 'those days'}."
+
+
+def _when(days: Days, today: dt.date) -> str:
+    first, last = days.first, days.last
+    year = f" {last.year}" if last.year != today.year or first.year != last.year else ""
+    end = f"{last.day} {last:%B}{year}"
+    if first == last:
+        return f"On {end}"
+    start = f"{first.day}"
+    if (first.year, first.month) != (last.year, last.month):
+        start += f" {first:%B}"
+    if first.year != last.year:
+        start += f" {first.year}"
+    return f"From {start} to {end}"
+
+
+def _queue_sentences(queue: Mapping[str, Any]) -> Iterable[str]:
+    """What became of the saves that this app sent and that did not land, by the day on which they were accepted."""
+    if queue["state"] != "ready":
+        yield "How many saves of this app failed is not known."
+        return
+    said = []
+    for name, one, many in (("failed", "failed", "failed"), ("waiting", "waits", "wait"),
+                            ("unconfirmed", "is not confirmed", "are not confirmed")):
+        if count := queue[name]:
+            subject = str(count) if said else f"{_number(count, 'save', 'saves')} of this app"
+            said.append(f"{subject} {one if count == 1 else many}")
+    if said:
+        yield f"{_and(said)}."
+    if count := queue["passed_over"]:
+        subject = f"{count} more" if said else f"{_number(count, 'save', 'saves')} of this app"
+        if count == 1:
+            yield f"{subject} was refused, and a later save changed the same place. The review shows whether it still matters."
+        else:
+            yield f"{subject} were refused, and later saves changed the same places. The review shows whether they still matter."
+
+
+def _limits(root: Path, log: LogReading, rows: Rows, zone: time_zone_setting.Zone, not_listed: int) -> Iterable[str]:
+    if not log.whole:
+        yield "A file of the log of saves could not be read, so the list can lack items."
+    if log.undated:
+        yield f"{_number(log.undated, 'entry of the log has', 'entries of the log have')} no date that can be read and no place here."
+    if rows.unread:
+        yield "A collection could not be read, so the list can lack rows."
+    if not_listed:
+        yield f"{_number(not_listed, 'older item is', 'older items are')} not listed. A shorter range lists more of them."
+    if zone.name is None:
+        yield f"The days are in UTC, because {zone.why}."
+    yield "Failed saves of other apps are not counted here."
+    yield "Files under raw protection are not listed."
+    if _some_leave_no_entry(root):
+        yield "A login with limited access may leave no entry in the log, and its saves are then not listed."
+
+
+def _some_leave_no_entry(root: Path) -> bool:
+    """Whether this memory has logins that may not write its log."""
+    from .governance import connector_boundary, policy
+
+    try:
+        return connector_boundary.snapshot(root) is not None or not policy.load(root).empty
+    except (OSError, ValueError, OpError):
+        return True
+
+
+def _number(count: int, one: str, many: str) -> str:
+    return f"{count} {one if count == 1 else many}"
+
+
+def _and(parts: Sequence[str]) -> str:
+    return " and ".join(filter(None, (", ".join(parts[:-1]), *parts[-1:])))
