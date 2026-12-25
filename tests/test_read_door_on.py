@@ -188,7 +188,7 @@ async def out_of_time(_attempt=None):
     (["budget", "engine_timeout", None, "deadline", "late"], None),
     (["deadline", "args_unported", "deadline", "late"], None),
     (["deadline", "slots", "deadline", "door_unreachable", "late"], "deadlines"),
-    (["deadline", "full_list", "late", "saves_unknown", "gate_closed", "no_lease", "late"], "deadlines"),
+    (["deadline", "full_list", "late", "saves_unknown", "gate_closed", "engine_off", "no_lease", "late"], "deadlines"),
     (["memory"], "memory"),
     (["deadline", "late", "deadline", None], "deadlines"),
 ], ids=["two", "three", "an answer between them", "a refusal between them", "no engine asked between them",
@@ -911,9 +911,11 @@ def test_a_confirmed_wrong_reply_gives_its_command_back_to_the_worker_until_the_
     that takes the other one with it, and a command that nobody can find out about or bring back."""
     async def scenario():
         async with on:
-            on.engine = lambda attempt: mcp(WRONG)
+            waits = []
+            on.engine = lambda attempt: (waits.append(attempt.confirms), mcp(WRONG))[1]
             assert await on.read(gets=WRONG) == "served"
             await on.compared()
+            assert waits == [False, True], "only the second look waits for its place"
             on.engine = lambda attempt: mcp(REPLY)  # right again, and nobody asks it
             assert [await on.read() for _ in range(5)] == ["withdrawn"] * 5 and on.in_door == ["read_page"] * 2
             assert await on.read("query_records") == "served", "the other command goes on"

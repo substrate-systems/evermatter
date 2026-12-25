@@ -134,6 +134,13 @@ def recall(ask, monkeypatch):  # noqa: F811
     episode_nudge.reset_state()
 
 
+def test_the_engine_gets_a_conversation_only_as_the_worker_reads_it(ask, recall):  # noqa: F811
+    """Catches a door that sends the caller's own text on beside the one within its bounds and without credentials."""
+    way, *_ = recall(arguments={"conversation": {"focus": "The heron left at dusk"}})
+    frame = ask.frames[-1]
+    assert way == "served" and frame["args"]["conversation"] is True and "heron" not in json.dumps(frame["args"])
+
+
 def test_a_recall_that_is_answered_leaves_the_worker_what_its_own_would(ask, recall, vault, tmp_path, monkeypatch):  # noqa: F811
     """Catches a recall that no log, no later check of its use and no count of the caller's recalls ever sees, and an
     engine that is not told of the files, the state or the questions that a recall needs."""

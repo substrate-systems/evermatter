@@ -201,6 +201,8 @@ class Attempt:
     shadow: bool = False
     #: The reply is compared with the worker's after it left, so the read also notes what a shadow notes.
     sampled: bool = False
+    #: The second look at a served reply that was wrong: a copy that waits for its place in the door.
+    confirms: bool = False
     #: True once the caller proved to be the owner and the request one of the reads that this door answers.
     owners: bool = False
     #: For a comparison, what the release check and the filter kept back of the engine's reply: the place of each part by

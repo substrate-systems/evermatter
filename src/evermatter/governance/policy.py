@@ -657,6 +657,8 @@ def mirror_authoring_workspace(
         publications = reserved_paths._reachable_owner_publications(
             root, "governance-tree"
         )
+        for relative, *_effect in effects:
+            reserved_paths._note_owner_folders(root, "governance-tree", Path(base, relative))
         with acquired.require() as filesystem:
             root_result = filesystem.parent(
                 base,

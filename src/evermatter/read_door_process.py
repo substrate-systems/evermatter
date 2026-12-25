@@ -562,7 +562,7 @@ class Gate:
 
         sampled = read_door_shadow.SAMPLED in more
         first = next((word for word in more if word != read_door_shadow.SAMPLED), None)
-        attempt = read_door.Attempt(shadow=True)
+        attempt = read_door.Attempt(shadow=True, confirms=sampled and first is not None)
         body, rest = await read_door_shadow.received(receive, int(length))
         routes = DOOR.routes if sampled else DOOR.shadowed
         command = None if routes is None else routes.command(scope, body)
