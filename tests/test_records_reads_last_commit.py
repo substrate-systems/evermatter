@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_collection_store_importer import ndjson, write_source
@@ -632,6 +633,40 @@ def test_the_read_door_leaves_no_receipt_that_the_workers_own_filter_would_not(s
 
     assert paths and recorded(reply, paths) == 0
     assert recorded(reply, []) == recorded({**reply, "quoted": {"path": paths[0]}}, paths) == 1
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["open", "closed-by-the-owner"])
+def test_the_read_door_decides_a_collection_that_a_recall_names_as_the_worker_does(service, monkeypatch, closed):
+    """Catches a door that keeps back every recall that names a collection, because no store server runs in its process,
+    and one that shows a collection that the owner closed."""
+    from test_collection_store_writer import manifest_path
+
+    from evermatter import read_door_recall, read_door_serve
+    from evermatter.governance import egress
+
+    root = service.root
+    if closed:
+        folder = manifest_path().removeprefix("Knowledge Base/").rpartition("/")[0]
+        rules = root / "Knowledge Base/_Governance"
+        for kind, text in (("scopes", f'id: 01ARZ3NDEKTSV4RRFFQ69G5FAW\nname: Closed\npaths: ["{folder}/**"]\n'),
+                           ("rules", 'id: 01ARZ3NDEKTSV4RRFFQ69G5FB1\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAW"]\n'
+                                     "audience: owner\nceiling: 0\n")):
+            (rules / kind).mkdir(parents=True, exist_ok=True)
+            (rules / kind / "closed.yaml").write_text(f"governance_version: 1\n{text}", encoding="utf-8")
+    packet = {"map": {"items": [{"title": "Work", "path": manifest_path()}]}}
+    answer = SimpleNamespace(records=[{"path": manifest_path()}])
+
+    def decided():
+        with request_scope(OWNER):
+            # The filter also gives each recall a number of its own.
+            shown = egress.postfilter("activate_context", packet, root)["map"]
+            return read_door_recall.withheld(root, answer), shown
+
+    worker = decided()
+    assert worker == (([manifest_path()], {"items": []}) if closed else ([], packet["map"]))
+    monkeypatch.setattr(runtime, "_server", lambda _root: None)
+    with read_door_serve._owned_pages(root):
+        assert decided() == worker
 
 
 @pytest.mark.parametrize("over", [

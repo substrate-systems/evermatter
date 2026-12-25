@@ -20,7 +20,14 @@ import time
 import unicodedata
 from collections import ChainMap, OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, nullcontext
+from contextlib import (
+    AbstractContextManager,
+    ExitStack,
+    closing,
+    contextmanager,
+    nullcontext,
+    suppress,
+)
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields
 from dataclasses import replace as dataclass_replace
@@ -28,7 +35,7 @@ from enum import StrEnum
 from itertools import islice
 from pathlib import Path
 from types import MappingProxyType
-from typing import IO, TYPE_CHECKING
+from typing import IO, TYPE_CHECKING, TypeVar
 
 from rpds import HashTrieMap, HashTrieSet
 
@@ -58,6 +65,7 @@ if TYPE_CHECKING:
     from .vault_store import read
 
 log = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 REGISTRY_VERSION = 1
 # The canonical original-storage format fixes this reserved directory name.
@@ -419,8 +427,10 @@ class _IdentityChanges:
     """The private names one advancing scope changed, which it logs under its token when it ends.
 
     The scope logs them however it ends, as this process keeps its own inventory after a scope that
-    raised. Only an owner that may have changed a name it could not register, which drops this
-    process's inventory too, leaves the advance unexplained.
+    raised. An owner whose scope can end between a new name and its registration may add that name
+    before the effect: a reader of the log rereads each name, so one that did not change does no harm.
+    Only an owner that may have changed a name it could not register, which drops this process's
+    inventory too, leaves the advance unexplained.
     """
 
     token: str
@@ -580,7 +590,8 @@ def _identity_coordination_scope(
 def _note_identity_changes(
     vault_root: Path, descriptor_id: str, names: Iterable[str], *, family: bool = False,
 ) -> None:
-    """Add published names to the advancing scope that holds their owner's domain."""
+    """Add names that are published, or may be new after the next effect, to the advancing scope that holds their
+    owner's domain."""
 
     key = _vault_identity_key(vault_root)
     for scope in reversed(_ACTIVE_IDENTITY_COORDINATION.get()):
@@ -641,6 +652,8 @@ def _owner_name_change(
     but did not register, unless ``unchanged`` shows under the held domain that every name the
     effect could change still holds what the owner registered. A refused effect thus keeps the
     inventory, and a lasting refusal does not send every retry through a whole-vault walk.
+    ``unchanged`` may be true only when no name was away meanwhile: a walk that this change crosses
+    does not see a name that is moved away and put back, and the change log then says nothing of it.
     """
     with _identity_coordination_scope(
         vault_root, descriptor_ids=(descriptor_id,), identity_may_change=identity_may_change,
@@ -667,6 +680,16 @@ class _FileEffect:
 
     def __init__(self) -> None:
         self.done = False
+
+    def attempt(self, call: Callable[[], held_fs.HeldResult[_T]], unchanged: Callable[[], bool]) -> held_fs.HeldResult[_T]:
+        """Run the native call that makes a name. It can also fail after the name is there, so a call that fails counts as
+        done, unless ``unchanged`` shows that it made none. A lasting refusal thus does not cost a walk for each try."""
+        before, self.done = self.done, True
+        result = call()
+        if not result.ok:
+            with suppress(Exception):  # a name that cannot be observed counts as changed
+                self.done = before or not unchanged()
+        return result
 
 
 @contextmanager
@@ -4805,7 +4828,8 @@ def identity_catalogue_refusal(vault_root: Path) -> str | None:
 def _replay_identity_changes(
     vault_root: Path, cached: IdentityCatalogue, current: str,
 ) -> IdentityCatalogue | None:
-    """Bring a carried inventory forward over the logged name changes since its stamp, or None.
+    """Bring an inventory forward over the logged name changes since its stamp, or None. It is a carried one, or one
+    whose walk began at its stamp and was crossed by those changes.
 
     Each advance links the token it replaced, and each advancing scope that ended normally logs the
     names it published. An advance without both, such as one by a previous release or by a scope
@@ -4850,7 +4874,7 @@ def _replay_identity_changes(
         if identities.setdefault(key, descriptor_id) != descriptor_id:
             return None  # Two owners claim one file; the walk decides.
         paths.setdefault(key, []).append((descriptor_id, logical_name))
-    log.info("carried identity inventory brought forward over %d private names", len(targets))
+    log.info("identity inventory brought forward over %d private names", len(targets))
     return IdentityCatalogue(
         MappingProxyType(identities),
         MappingProxyType({key: tuple(entries) for key, entries in paths.items()}),
@@ -5259,7 +5283,9 @@ def _walk_baseline_identity_catalogue(vault_root: Path, *, background: bool = Fa
     # every owner stopped for that duration. Exact owners advance the shared
     # token before their domain is released from the gate, so equal snapshots
     # prove that no cooperative private identity publication crossed the walk.
-    # A busy startup gets two optimistic attempts before a coordinated scan.
+    # A publication that did cross it is read again by its name in the change log.
+    # Only a walk that the log cannot explain is repeated, and after two of them
+    # a coordinated scan keeps every owner waiting.
     for _attempt in range(2):
         with _identity_coordination_scope(vault_root) as before:
             pass
@@ -5285,6 +5311,12 @@ def _walk_baseline_identity_catalogue(vault_root: Path, *, background: bool = Fa
                 return _install_baseline_identity_catalogue(
                     vault_key, _stamp_identity_generation(candidate, after), promotion=promotion,
                 )
+            if before is not None and after is not None:
+                # The walk saw every name that no owner changed since `before`. The log names the others, and this
+                # scope keeps them still while they are read again. A gap in the log leaves it to the next walk.
+                brought = _replay_identity_changes(vault_root, _stamp_identity_generation(candidate, before), after)
+                if brought is not None:
+                    return _install_baseline_identity_catalogue(vault_key, brought, promotion=promotion)
 
     if background:
         try:
@@ -5799,16 +5831,13 @@ def _publish_owner_bytes(
                 if not _owner_directory_is_current(filesystem, parent):
                     raise RuntimeError("private byte publication parent changed")
 
-                result = held_fs.publish_bytes(
-                    filesystem,
-                    parent,
-                    route.held_relative.name,
-                    data,
-                    expected_identity=expected,
+                leaf = route.held_relative.name
+                result = effect.attempt(
+                    functools.partial(held_fs.publish_bytes, filesystem, parent, leaf, data, expected_identity=expected),
+                    functools.partial(_name_holds, filesystem, parent, leaf, expected),
                 )
                 if not result.ok:
                     raise RuntimeError("private byte publication was refused")
-                effect.done = True
                 identity = result.require()
                 if not _owner_directory_is_current(filesystem, parent):
                     raise RuntimeError("private byte publication parent changed")
@@ -6141,7 +6170,9 @@ def _install_staged_owner(
     root, route, descriptor_id = staged.root, staged.route, staged.descriptor_id
     _owner_relative_path(root, route.target, descriptor_id, operation="binary publication")
     filesystem, parent = staged.filesystem, staged.parent
-    with _identity_coordination_scope(root, descriptor_ids=(descriptor_id,)):
+    with _identity_coordination_scope(root, descriptor_ids=(descriptor_id,)), _effect_registered_or_dropped(
+        root, applies=not route.external,
+    ) as effect:
         _require_owner_parent(filesystem, route, parent)
         with filesystem.file(parent, staged.temporary).require() as current:
             if current.version() != staged.version:
@@ -6153,12 +6184,17 @@ def _install_staged_owner(
                     raise held_fs.HeldFsError("IDENTITY_CHANGED", "private original changed")
                 identity = current.identity
         else:
-            identity = held_fs.install_temporary(filesystem, parent, staged.temporary,
-                route.held_relative.name, expected_identity=staged.version.identity).require()
+            stage = staged.version.identity
+            identity = effect.attempt(
+                functools.partial(held_fs.install_temporary, filesystem, parent, staged.temporary,
+                                  route.held_relative.name, expected_identity=stage),
+                functools.partial(_name_holds, filesystem, parent, staged.temporary, stage),
+            ).require()
         # Publish identity before flushing: uncertain durability still owns the physical file.
         if not route.external:
             _publish_owner_identity_delta(root, descriptor_id,
                 put={route.logical_relative.as_posix(): identity}, remove={})
+        effect.done = False  # The list has the name, so a flush that fails costs no walk.
         _flush_owner_chain(filesystem, route)
         _require_owner_parent(filesystem, route, parent)
         return identity
@@ -6390,9 +6426,11 @@ def _move_owner_file(
                             destination_parent,
                             destination_route.held_relative.name,
                         )
+                        replaced = None
                         if destination_result.ok:
                             with destination_result.require() as destination_file:
-                                if destination_file.identity.link_count != 1:
+                                replaced = destination_file.identity
+                                if replaced.link_count != 1:
                                     raise OSError(
                                         "private move destination is ambiguous"
                                     )
@@ -6411,15 +6449,13 @@ def _move_owner_file(
                         ):
                             raise OSError("private move parent changed")
 
-                        moved = filesystem.rename(
-                            source_file,
-                            destination_parent,
-                            destination_route.held_relative.name,
-                            replace=replace,
+                        leaf = destination_route.held_relative.name
+                        moved = effect.attempt(
+                            functools.partial(filesystem.rename, source_file, destination_parent, leaf, replace=replace),
+                            functools.partial(_name_holds, filesystem, destination_parent, leaf, replaced),
                         )
                         if not moved.ok:
                             raise OSError("private move was refused")
-                        effect.done = True
                         expected = source_file.identity
 
                     if not _owner_directory_is_current(

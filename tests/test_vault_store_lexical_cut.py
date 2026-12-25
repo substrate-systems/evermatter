@@ -513,7 +513,7 @@ def test_a_plan_anchor_whose_row_the_store_withholds_stays_withheld_behind_the_p
         {"Knowledge Base/Notes/Secret.md": note("Secret", "Secret note.", SECRET_TAG)},
     )
     # The store withholds the row that the anchor names, though its page is released.
-    monkeypatch.setattr(plan_row_release.PlanRowRelease, "released", lambda self, anchor_id: False)
+    monkeypatch.setattr(plan_row_release.PlanRowRelease, "released", lambda self, anchor_id, has_page: False)
     row = AnchorFacts(
         anchor_id="row-1", path=board, ref="exomem://plan/board/row-1", title="Row", kind="plan",
         lifecycle="active", aliases=(), terms=(), categories=(), neighbourhood=frozenset(),

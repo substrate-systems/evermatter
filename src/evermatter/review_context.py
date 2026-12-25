@@ -270,7 +270,9 @@ def _graph_section(
         # The caller's own release decision, before the caps: a page it may not
         # see is never a node, an edge endpoint or a hop (`graph_context`'s
         # `keep`), so the section and its counts read as if that page were
-        # absent.
+        # absent. The same decision opens the graph, so a lag of such pages
+        # does not take the section away.
+        visible = egress.visible_page_filter(vault_root)
         with governed_reads(vault_root) as governed:
             raw = epistemic_graph.graph_context(
                 vault_root,
@@ -278,7 +280,8 @@ def _graph_section(
                 depth=1,
                 max_nodes=max_nodes,
                 max_edges=max_edges,
-                keep=egress.visible_page_filter(vault_root),
+                keep=visible,
+                reader=visible,
                 governed=governed,
                 refuse_deadline=governed,
             )

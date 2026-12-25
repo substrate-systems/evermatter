@@ -49,6 +49,7 @@ from . import (
     entity_types,
     lifecycle_statuses,
     published_admission,
+    read_door,
     recap_folder,
     request_budget,
     semantic_units,
@@ -1455,13 +1456,15 @@ def _compiled_first(vault_root: Path, paths: list[str], *, visible: Callable[[st
     snapshot = find.borrow_query_resolver(
         vault_root, visible=visible, schedule_rebuild=vault.inbound_recovery_available(vault_root),
     )
-    if snapshot is None:
-        return paths
     candidates = set(paths)
 
     def lookup(path: str):
         return find._CACHE.get(vault_root / path, vault_root) if path in candidates else None  # noqa: SLF001
 
+    if snapshot is None:
+        if read_door.marking() and any(page.frontmatter.get("ingested_into") for page in map(lookup, paths) if page is not None):
+            read_door.left_to_record(read_door.COLD_LEADS)
+        return paths
     status_basis, type_basis = lifecycle_statuses.Basis(vault_root), note_types.Basis(vault_root)
     ordered: list[str] = []
     for path in paths:
@@ -2218,7 +2221,8 @@ def read_connections(
 
     # A request never stacks the O(corpus) cold proof of an inherited sidecar (#1454), as in the find graph lane.
     index = epistemic_graph.EpistemicGraphIndex(vault_root, prove_cold_snapshots=epistemic_graph.SINGLE_FLIGHT)
-    if not index.available():
+    # `visible` also opens the graph: a lag of pages this caller may not see must not cost it a connection.
+    if not index.available(reader=visible):
         return None
     registry = relation_registry.load_registry(vault_root)
     plans = planning_values.PlanningValues(Path(vault_root))
@@ -2247,7 +2251,7 @@ def read_connections(
             neighbors = index.neighbors_for(
                 list(seeds), keep=visible, refuse_unavailable=True, unread=unread,
                 derived_per_seed=per_seed * epistemic_graph.EDGE_INSPECTION_MULTIPLIER, truncated=marks,
-                admits=by_path.__contains__, governed=governed,
+                admits=by_path.__contains__, governed=governed, reader=visible,
             )
     except epistemic_graph.GraphSnapshotUnavailable:
         # The availability check passed, then the snapshot refused: the graph cannot answer, as when it is unavailable.
@@ -2291,6 +2295,9 @@ def read_connections(
     if quote_prose is None:
         quote_prose = egress.unrestricted_source_access(vault_root, purpose=purpose)
     resolver = find.borrow_query_resolver(Path(vault_root), visible) if quote_prose else None
+    if quote_prose and resolver is None:
+        # No line of a page is quoted then, which a read door's engine does.
+        read_door.left_to_record(read_door.COLD_TITLES)
     seed_paths = set(seeds)
 
     def _seen(rel: str) -> bool:
@@ -2632,6 +2639,7 @@ def _graph_neighbours(
             max_edges=GRAPH_MAX_EDGES,
             traversal_profile=GRAPH_TRAVERSAL_PROFILE,
             keep=keep,
+            reader=keep,
             # Activation consumes nodes, never unavailable-graph diagnostics.
             include_lag=False,
             governed=governed,

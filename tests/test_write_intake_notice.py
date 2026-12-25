@@ -1701,9 +1701,9 @@ def _window_started(vault: Path, ref: str, seconds: float) -> None:
         conn.close()
 
 
-def _named_save(outcome: str) -> write_intake_notice.Named:
+def _named_save(outcome: str, ref: str = "one") -> write_intake_notice.Named:
     return write_intake_notice.Named(
-        ref="evermatter://queued-write/one", seq=1, outcome=outcome, command="remember", label="Fresh notes",
+        ref=f"evermatter://queued-write/{ref}", seq=1, outcome=outcome, command="remember", label="Fresh notes",
         code="SCHEMA_ENUM", message="status is refused", remediation="Use a declared status.", held=None, told_at=None)
 
 
@@ -1728,7 +1728,7 @@ def test_only_the_conversation_that_sent_a_named_save_is_told_to_report_it(
 
 def test_a_failed_save_beside_an_unconfirmed_one_is_still_only_its_senders_to_report() -> None:
     """Defect: one unconfirmed save beside it told every conversation to report the failed one too."""
-    named = (_named_save(write_intake_notice.NOT_SAVED), _named_save(write_intake_notice.NOT_CONFIRMED))
+    named = (_named_save(write_intake_notice.NOT_SAVED), _named_save(write_intake_notice.NOT_CONFIRMED, "two"))
     counts = write_intake_notice.Counts(failed=1, unconfirmed=1, named=named)
     told = (
         "Tell the person which save is not confirmed. If you sent the one that was not saved, tell the person what "
@@ -1737,6 +1737,11 @@ def test_a_failed_save_beside_an_unconfirmed_one_is_still_only_its_senders_to_re
     recalled = write_intake_notice.recall_lines(counts, refusals=True, steps=True, names=True, listed=frozenset())
 
     assert write_intake_notice.lines(counts)[-2] == told and recalled[-1] == told
+    # The comparison of two recalls reads the notice back, so it must know this closing line, and only for these saves.
+    read = write_intake_notice.read_recall_lines("\n".join(recalled))
+    assert read is not None and {save["outcome"] for save in read.saves.values()} == {
+        write_intake_notice.NOT_SAVED, write_intake_notice.NOT_CONFIRMED}
+    assert write_intake_notice.read_recall_lines("\n".join([*recalled[:-1], "Tell the person what failed and why."])) is None
 
 
 def _named_refs(notice: str | None) -> list[str]:

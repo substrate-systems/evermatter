@@ -101,5 +101,10 @@ def test_a_page_is_found_by_its_name_exactly_when_python_finds_that_one_page(vau
                         await refused("Moon table", "AMBIGUOUS_REFERENCE")
                     else:
                         await same("Moon table")
+            # Python reads no header that holds a character which YAML refuses, so this page is called by its heading.
+            loose.write_text(page("Something\x7felse").replace("# Heading", "# Moon table"), encoding="utf-8")
+            await asyncio.to_thread(save, vault_root, f"{INSIGHTS}/moon.md", page("Tide"))
+            await derived(vault_root, f"{INSIGHTS}/moon.md")
+            await refused("Moon table", "AMBIGUOUS_REFERENCE")
 
     asyncio.run(scenario())
