@@ -1326,18 +1326,31 @@ class LinkText:
 
 
 def marked_by_view(
-    project: Callable[[Mapping[str, Any]], dict[str, Any]] | None, by_view: Callable[[list[Any]], list[Any]],
+    project: Callable[[Mapping[str, Any]], dict[str, Any]] | None, by_view: egress.StoredValuesByView,
 ) -> Callable[[Mapping[str, Any]], dict[str, Any]]:
     """`project`, then each value of the row as a restricted caller reads it (`egress.stored_values_by_view`).
 
     Whatever the caller asks of the row is then a function of the marked text, never of the stored one.
     """
-    def marked(values: Mapping[str, Any]) -> dict[str, Any]:
-        return by_view([values if project is None else project(values)])[0]
+    return _MarkedRows(project, by_view)
 
-    if project is not None:
-        marked.__wrapped__ = project  # `query_data.prime_rows` finds the projector's `prime` behind it.
-    return marked
+
+class _MarkedRows:
+    """The projector that `marked_by_view` gives, over one row or over many together."""
+
+    def __init__(
+        self, project: Callable[[Mapping[str, Any]], dict[str, Any]] | None, by_view: egress.StoredValuesByView,
+    ) -> None:
+        self._project, self._by_view = project, by_view
+        if project is not None:
+            self.__wrapped__ = project  # `query_data.prime_rows` finds the projector's `prime` behind it.
+
+    def __call__(self, values: Mapping[str, Any]) -> dict[str, Any]:
+        return self._by_view([values if self._project is None else self._project(values)])[0]
+
+    def every(self, rows: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        """This projector over each of `rows`, as `query_data.project_rows` asks it."""
+        return self._by_view.each(rows if self._project is None else [self._project(row) for row in rows])
 
 
 @dataclass(slots=True)
@@ -1398,6 +1411,8 @@ class _LinkProjector:
     # The fields that hold a reference to another item (`types.reference_fields`), which a row shows in the current
     # scheme as it shows a link's refs; `create` sets them from the manifest.
     references: frozenset[str] = frozenset()
+    # What `_fields` worked out: a projector keeps its manifest for life.
+    shapes: tuple[tuple[str, collections.FieldSpec, bool], ...] | None = None
 
     @classmethod
     def create(
@@ -1658,10 +1673,12 @@ class _LinkProjector:
         # A row that no page primed still resolves its own row refs together.
         self.prime((values,))
         projected = dict(values)
-        for name, spec in self.manifest.schema.fields.items():
+        for name, spec, links in self._fields():
             if name not in projected:
                 continue
-            value = self._project_value(projected[name], spec, name)
+            value = projected[name]
+            if links:
+                value = self._project_value(value, spec, name)
             if name in self.references:
                 value = context_refs.emitted_values(value)
             if value is None or (spec.type == "array" and not value):
@@ -1669,6 +1686,14 @@ class _LinkProjector:
             else:
                 projected[name] = value
         return projected
+
+    def _fields(self) -> tuple[tuple[str, collections.FieldSpec, bool], ...]:
+        """Each field of the manifest and whether it can hold a link, worked out once for all the rows of a query."""
+        if self.shapes is None:
+            assert self.manifest is not None
+            self.shapes = tuple(
+                (name, spec, self.carries_links(spec)) for name, spec in self.manifest.schema.fields.items())
+        return self.shapes
 
     def project_presentation_value(
         self, value: Any, column: collections.RecordPresentationColumn
@@ -1687,9 +1712,12 @@ class _LinkProjector:
         prime = getattr(self.row_label, "prime", None)
         if self.manifest is None or (prime is None and self.authorize_paths is None):
             return
+        fields = [(name, spec) for name, spec, links in self._fields() if links]
+        if not fields and not self.manifest.child_tables:
+            return
         values: dict[str, None] = {}
         for row in rows:
-            for name, spec in self.manifest.schema.fields.items():
+            for name, spec in fields:
                 if name in row:
                     self._link_values(row[name], spec, values)
             for table in self.manifest.child_tables:

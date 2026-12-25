@@ -72,8 +72,8 @@ _PROJECTION_RELEASE_ERRORS = (
 )
 
 
-def _json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+#: `json.dumps` with these options builds an encoder for each call, and a whole read encodes every row.
+_json = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode
 
 
 def _project_keys(frontmatter: Mapping[str, Any]) -> tuple[str, ...]:
@@ -2120,6 +2120,7 @@ class OperationAuthorization:
                   if typed_storage.collection_encoding(self.conn, cid) != typed_storage.JSON_V1 else None)
         typed = {} if layout is None else typed_storage.selected_current_rows(
             self.conn, layout, [row["row_id"] for row in rows], plan.fields, max_bytes=256 * 1024, check=check)
+        head = _json(cid)
         for index, row in enumerate(rows):
             if index % 256 == 0:
                 check()  # a clock read per row would cost more than the decode it bounds
@@ -2128,9 +2129,11 @@ class OperationAuthorization:
                                             max_bytes=256 * 1024, check=lambda: None)
             else:
                 values = typed.pop(row["row_id"])
-            row["values_json"] = _json(values)
+            encoded = row["values_json"] = _json(values)
             row["body"] = ""
-            row["public_version"] = hashlib.sha256(_json([cid, row["item_key"], values]).encode()).hexdigest()
+            # The bytes of `_json([cid, item_key, values])`, without encoding the values a second time.
+            row["public_version"] = hashlib.sha256(
+                f"[{head},{_json(row['item_key'])},{encoded}]".encode()).hexdigest()
         visible = hashlib.sha256(_json(sorted((row["item_key"], row["public_version"]) for row in rows)).encode()).hexdigest()
         return rows, visible
 
@@ -2685,8 +2688,7 @@ class OperationAuthorization:
             admitted = self.released_versions(cid, visit=self._bounded_visits(check))
             released = len(admitted)
             row_ids = frozenset(row_id for row_id, _version in admitted)
-            for row_id, version in admitted:
-                visible.update(f"{row_id}:{version}\n".encode())
+            visible.update("".join(f"{row_id}:{version}\n" for row_id, version in admitted).encode())
         if released == rows:
             visible.update(selection.container.encode())
         release = SummaryRelease(selection.manifest, selection.decision, selection.row_prefix,
@@ -2861,18 +2863,22 @@ class OperationAuthorization:
         if row_ids is not None:
             chosen, args = " AND row_id IN (SELECT value FROM json_each(?))", (cid, json.dumps(sorted(set(row_ids))))
         decided: dict[tuple, bool] = {}
+        shared = shared_row_path(contract)
+        named: tuple[int, ...] = ()
         with closing(self.conn.execute(
                 f"SELECT {columns} FROM items WHERE collection_id=?{chosen}", args)) as cursor:
             for row in cursor:
                 visit()
                 ref = prefix + row[1]
-                path = _row_policy_path(contract, row[4])
+                path = row[4] if shared is None else shared
                 place = tuple(test(path) for test in tests) if folder is not None and _below(folder, path) else path
+                if lists:
+                    spelled = context_refs.stored(ref)
+                    named = tuple(index for index, refs in enumerate(lists) if spelled in refs)
                 # The row's proven classes (`row[6]`) are an input too: rows equal in metadata may inherit apart.
                 # The overlay can withhold one row while its peers still hold the same stored classes.
                 pending = bool(withheld) and row_key(row[0]) in withheld
-                inputs = (place, row[5], row[6], pending,
-                          tuple(index for index, refs in enumerate(lists) if context_refs.stored(ref) in refs),
+                inputs = (place, row[5], row[6], pending, named,
                           marked and lifecycle.is_tombstoned_in(self.tombstones, ref),
                           row[0] if ref in self.grants else None)
                 if inputs not in decided:
@@ -4290,12 +4296,11 @@ class OperationAuthorization:
                 charge_queued_record_visits(release.rows)
             with closing(self.conn.execute("SELECT * FROM items WHERE collection_id=? ORDER BY row_id", (cid,))) as cursor:
                 names = [column[0] for column in cursor.description]
+                row_id = names.index("row_id")
                 while batch := cursor.fetchmany(512):
                     check()
-                    batch = [dict(zip(names, row, strict=True)) for row in batch]
-                    if release.row_ids is not None:
-                        batch = [row for row in batch if row["row_id"] in release.row_ids]
-                    rows.extend(batch)
+                    rows.extend(dict(zip(names, row, strict=True)) for row in batch
+                                if release.row_ids is None or row[row_id] in release.row_ids)
         rows.sort(key=_key_order)
         held = {subject.row_id for subject, decision in release.held if decision.level >= 6}
         if records is not None and not paid:
