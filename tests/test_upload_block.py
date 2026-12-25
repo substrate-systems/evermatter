@@ -1200,6 +1200,8 @@ def test_every_kind_of_picture_gets_the_step_on_its_meaning(name, picture):
 
     assert (upload_handoff._NO_SEND_STEP in asked["next"]) == picture
     assert ("next" in answered) == picture
+    # The server cannot see whether the agent saved the meaning before it sent the picture.
+    assert not picture or "Unless you saved what it says" in answered["next"][0]["text"]
 
 
 @needs_shell
