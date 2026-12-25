@@ -1901,10 +1901,11 @@ def _collection_of(root: Path, source_root: str, label: str | None, stage: impor
 
 
 def _shows(root: Path, entry: Path, sees: Callable[[str], bool]) -> bool:
-    """Whether the view shows this entry of a stage: a file that it shows, or a folder that holds one."""
+    """Whether the view shows this entry of a stage: a file that it shows, or a folder that holds one that is no link."""
     if entry.is_symlink() or not entry.is_dir():
         return sees(_rel(root, entry))
-    return any(sees(_rel(root, Path(folder) / name)) for folder, _dirs, names in os.walk(entry) for name in names)
+    below = (Path(folder) / name for folder, _dirs, names in os.walk(entry) for name in names)
+    return any(sees(_rel(root, path)) and not path.is_symlink() for path in below)
 
 
 def _stage_at(root: Path, source_root: str) -> import_stage.Stage | None:

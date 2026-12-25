@@ -86,6 +86,9 @@ def test_a_link_to_a_hidden_place_reads_like_a_link_to_nothing(way: str, include
     (vault / "Old" / "open.md").write_text("# Open\n\nPlain words.\n", encoding="utf-8")
     for name, place in {"folder": "Closed", "below": "Closed/deep", "file.md": "Closed/shut.md", ".dot": "Closed"}.items():
         (vault / "Old" / name).symlink_to(f"../{place}")
+    only = vault / "_Imports" / str(uuid.uuid4()) / "only"
+    only.mkdir(parents=True)
+    (only / "link").symlink_to("../../../Closed")
     if way == "excluded":
         (vault / KB / "_access.yaml").write_text("excluded:\n  - Closed\n", encoding="utf-8")
     _reset()
@@ -98,6 +101,8 @@ def test_a_link_to_a_hidden_place_reads_like_a_link_to_nothing(way: str, include
             with library_scope() if reads is None else request_scope(reads):
                 run = adoption_run.status(vault, run_id=run_id)
             answers.append({part: run.get(part) for part in parts})
+        with request_scope(guest):
+            assert adoption_run._collection_of(vault, f"_Imports/{only.parent.name}", None, None)["root"] == f"_Imports/{only.parent.name}"
         # A rule hides nothing from the owner, who is told what is there.
         return answers if way == "excluded" else answers[:2]
 
