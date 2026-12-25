@@ -145,12 +145,12 @@ Write `tests/test_write_no_loss.py` on the drainer fixtures of `tests/test_write
 
 ## 8b. The first copy lasts (decision 20)
 
-- [ ] 8b.1 Hold a covered save's claim on an uncommitted refusal, under a key of its own; free the caller's key. Tests: a corrected call with the same key, an identical resend, an authority refusal, an intake replay and a held candidate.
-- [ ] 8b.2 Delete the held claim after the `kept` row commits; on a miss, answer with the held reference. Tests: the intake held past the bound, for a content refusal and for a busy answer.
-- [ ] 8b.3 Insert a held claim when a refusal without a claim misses its kept write. Tests: a wire refusal, a snapshot refusal and an unkeyed save.
-- [ ] 8b.4 Sweep held claims into `kept` rows. Tests: a kill after the hold, a kill after the `kept` row, an identical open row, full kept caps, and a rollback to the release before.
-- [ ] 8b.5 Resolve a held reference in the read, the redeem, the notice and `evermatter intake list`.
-- [ ] 8b.6 Prove it through a real MCP client on a generated vault: refuse saves for schema, vocabulary and destination while another process holds the intake, kill the service, start it, and compare every kept input with what was sent.
+- [ ] 8b.1 Keep the claim of a non-busy refusal, with its code, until the seam has written the `kept` row. Tests: a kill before and after that row, an absorbed busy try that lands, a queued save that applies, a drainer replay, an authority refusal, a held candidate, a delegated session, a replaced outcome-unknown terminal, and a sweep that runs while a slow `kept` write waits.
+- [ ] 8b.2 Keep the input of a fault without a public code. Tests: a fault before the commit, and a fault after it, which keeps nothing and reports the commit.
+- [ ] 8b.3 Hold the input when the `kept` write misses. Tests: a content refusal, a wire refusal, a snapshot refusal, an unkeyed save, a busy answer, a save with files, the limit of 64, and both stores held. Amend 8.16 to the case where both stores miss.
+- [ ] 8b.4 Sweep held inputs in a batch of their own. Tests: a kill after the row, the identical call landed before, full caps, a corrected call with the same key, two held inputs of the same call, and a rollback to the release before.
+- [ ] 8b.5 Resolve a held reference in the read, the redeem, the dismissal and `evermatter intake list`, for its own caller scope only.
+- [ ] 8b.6 Prove it through a real MCP client on a generated vault: send saves that land and saves refused for schema, vocabulary and destination while another process holds the intake; kill the service and start it. Every refused input is kept byte for byte, every landed save exists once, and no landed save is listed as failed.
 
 ## 9. Measurement gate
 
