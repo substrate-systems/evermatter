@@ -456,6 +456,30 @@ def test_a_restricted_reader_does_not_hear_of_a_plan_it_may_not_see(kept, monkey
 
 
 @pytest.mark.parametrize("layout", ["nested"], indirect=True)
+@pytest.mark.parametrize("may_see", [False, True])
+def test_a_map_behind_the_index_by_a_plan_is_told_to_those_who_may_see_the_plan(kept, monkeypatch, may_see):
+    """The rows of the map mirror the plans from the index, so they trail an index that followed a plan already."""
+    if not may_see:
+        _withhold(kept.root, _path(kept, "sqlite"), ceiling=0)
+        _reset_caches()
+    kept.warm()
+    before = _recall(kept.root, "", _external())
+    assert bool(_listed(before, kept, "sqlite")) is may_see, "control"
+    _freeze(monkeypatch)
+
+    _change_all(kept, "sqlite")
+    kept.write_files()
+    with closing(working_set_index.WorkingSetIndex(kept.root)) as index:
+        index.update(freshness_stamp=working_set_runtime._live_stamp(kept.root))
+        assert not index.plans_behind(), "control: the index has the plan as it is now"
+    after = _recall(kept.root, "", _external())
+    if may_see:
+        assert after["abstention"]["reason"] == "index_warming"
+    else:
+        assert after["map"] == before["map"] and after.get("limits") == before.get("limits")
+
+
+@pytest.mark.parametrize("layout", ["nested"], indirect=True)
 def test_an_item_that_the_store_has_no_more_is_absent(kept):
     """The one answer that tells a missing item from one that stands as the index read it."""
     path = _path(kept, "sqlite")

@@ -235,6 +235,20 @@ def test_a_caller_who_cannot_see_a_skill_is_told_nothing_of_it(skills_vault):
     assert restricted["generation"] == two_skill_vault["generation"]
 
 
+def test_a_skill_that_waits_for_the_catalogue_is_told_only_to_a_caller_who_can_see_it(skills_vault, monkeypatch):
+    _withhold(skills_vault, MID, ceiling=0)
+    _refresh(skills_vault)
+    settled = _activate(skills_vault, caller=_external())["skills"]
+    assert settled["state"] == "ready", "control"
+
+    monkeypatch.setattr(
+        context_catalogue.ContextCatalogue, "pending", lambda self: {MID: context_catalogue.PENDING_CHANGED}
+    )
+
+    assert _activate(skills_vault)["skills"]["state"] == "behind"
+    assert _activate(skills_vault, caller=_external())["skills"] == settled
+
+
 @pytest.mark.parametrize(("description", "listed"), [
     ("Plan evening capacity.", True),
     ("Plan evening capacity. Nights stay out.", True),
