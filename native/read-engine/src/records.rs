@@ -921,15 +921,23 @@ impl Query<'_> {
         }
     }
 
-    /// `query_engine.sqlite.scan`: show `visit` the id and the place of each current row, and the value of `column` in
-    /// a row that the filters select.
+    /// `query_engine.sqlite.scan`: show `visit` each current row's position and the value of `column` when selected.
+    /// Check every child table in this scan unless the scan only infers the date column.
     fn scan(
-        &self, collection: &Collection, filters: &[Filter], column: Option<&str>,
+        &self, collection: &Collection, filters: &[Filter], column: Option<&str>, check_tables: bool,
         mut visit: impl FnMut(i64, Place<&str>, Option<J>) -> Result<(), Reason>,
     ) -> Result<(), Reason> {
         let mut roots: Vec<&str> =
             filters.iter().map(|filter| filter.column.as_str()).filter(|name| *name != RECORD_ID).collect();
         roots.extend(column);
+        let tables = if check_tables { collection.tables.as_slice() } else { &[] };
+        // Python projects every link and child table before selection. Read them together with the filter and sort keys.
+        let mut linked = Vec::new();
+        if !tables.is_empty() {
+            linked.extend(collection.linked());
+            roots.extend(linked.iter().copied());
+            roots.extend(tables.iter().map(|table| table.field.as_str()));
+        }
         roots.sort_unstable();
         roots.dedup();
         let stored = &collection.stored;
@@ -960,6 +968,14 @@ impl Query<'_> {
                 let at = roots.binary_search(&name).expect("a selected root");
                 cells.value(self.conn, &self.memo, row, at, name).map_err(|fault| self.fault(fault))
             };
+            for name in &linked {
+                visible(value(name)?, collection.field(name), &self.links);
+            }
+            for table in tables {
+                let cells = visible(value(&table.field)?, collection.field(&table.field), &self.links);
+                // Only links in rows on the page earn a note for a child column.
+                table.rows(cells, &Links::default()).ok_or(Reason::PageUnported)?;
+            }
             let mut selected = true;
             for filter in filters {
                 selected = filter.matches(&value(&filter.column)?).map_err(|_| Reason::ArgsUnported)?;
@@ -980,7 +996,7 @@ impl Query<'_> {
     ) -> Result<Selection, Reason> {
         let (mut page, mut leading) = (Smallest::new(window.end), Smallest::new(lead));
         let mut matched = 0;
-        self.scan(collection, filters, sort_by, |row_id, place, value| {
+        self.scan(collection, filters, sort_by, !window.is_empty(), |row_id, place, value| {
             leading.push((None, place, row_id));
             let Some(value) = value else { return Ok(()) };
             matched += 1;
@@ -1056,39 +1072,19 @@ impl Query<'_> {
         Ok(held)
     }
 
-    /// Python projects every row of a collection with child tables before it selects any. One row that it cannot show
-    /// refuses each reply, and its note knows the links in the fields of them all.
-    fn every_row(&self, collection: &Collection) -> Result<(), Reason> {
-        if collection.tables.is_empty() {
-            return Ok(());
-        }
-        for name in collection.linked() {
-            self.scan(collection, &[], Some(name), |_, _, value| {
-                visible(value.unwrap_or(J::Null), collection.field(name), &self.links);
-                Ok(())
-            })?;
-        }
-        for table in &collection.tables {
-            self.scan(collection, &[], Some(&table.field), |_, _, value| {
-                let value = visible(value.unwrap_or(J::Null), collection.field(&table.field), &self.links);
-                // A link in a column earns no note, so the ones of a row that no page shows are not kept.
-                table.rows(value, &Links::default()).map(drop).ok_or(Reason::PageUnported)
-            })?;
-        }
-        Ok(())
-    }
-
     /// What a row shows of a declared field, or none where the projection leaves the field out.
     fn shown(&self, collection: &Collection, name: &str, stored: &J) -> Result<Option<J>, Reason> {
         let spec = collection.field(name).ok_or(Reason::PageUnported)?;
         let value = stored.get(name).and_then(|value| visible(value.clone(), Some(spec), &self.links));
-        if !value.iter().all(|value| spec.admits(value)) {
+        // Python checks the schema after the table drops cells without a column (`_valid_row`).
+        let shown = match collection.tables.iter().find(|table| table.field == name) {
+            Some(table) => Some(table.rows(value, &self.links).ok_or(Reason::PageUnported)?),
+            None => value,
+        };
+        if !shown.iter().all(|value| spec.admits(value)) {
             return Err(Reason::PageUnported);
         }
-        match collection.tables.iter().find(|table| table.field == name) {
-            Some(table) => table.rows(value, &self.links).map(Some).ok_or(Reason::PageUnported),
-            None => Ok(value),
-        }
+        Ok(shown)
     }
 
     /// Refuse a page that shows a text of a link which names nothing for sure: Python can add a note on it.
@@ -1264,10 +1260,15 @@ fn token(parts: &[&str]) -> String {
 
 /// `record_governance._json_value` for a stored row. Its strings are within the row bound already.
 fn bounded_json(value: &J) -> bool {
+    // Reserve room for the members that a query adds to a stored row.
+    bounded_json_with_reserve(value, SYSTEM.len())
+}
+
+fn bounded_json_with_reserve(value: &J, mut reserved: usize) -> bool {
     fn walk(value: &J, depth: usize, nodes: &mut usize) -> bool {
         *nodes += 1;
-        // `_MAX_QUERY_NODES` and `_MAX_QUERY_DEPTH`, less the members that a query adds to a stored row.
-        if *nodes > 4_096 - SYSTEM.len() || depth > 8 {
+        // `record_governance._MAX_QUERY_NODES` and `_MAX_QUERY_DEPTH`.
+        if *nodes > 4_096 || depth > 8 {
             return false;
         }
         match value {
@@ -1279,7 +1280,7 @@ fn bounded_json(value: &J) -> bool {
             _ => true,
         }
     }
-    walk(value, 0, &mut 0)
+    walk(value, 0, &mut reserved)
 }
 
 /// A sort key with its direction. Ties fall to the input order that follows it.
@@ -1577,7 +1578,6 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
         let bound = Filter::new(column.to_owned(), op, &J::str(bound.as_str()), as_string);
         filters.push(bound.map_err(|_| Reason::ArgsUnported)?);
     }
-    query.every_row(&collection)?;
 
     let descending = args.descending.unwrap_or(false);
     let dated = [&args.date_from, &args.date_to, &args.date_column].iter().any(|given| given.is_some());
@@ -1689,7 +1689,12 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
         // Rows that share a source name it once.
         let fresh = parts.iter().all(|part: &Shown| part.source.0 != *path);
         let source = if fresh { page::copy_cost(&source(path, version)) + 2 } else { 0 };
-        let more = fill.take(J::Obj(shown.row.clone()), source);
+        let row = J::Obj(shown.row.clone());
+        // Each absent cell now counts as a null. Python may end the page before this row.
+        if !collection.tables.is_empty() && !bounded_json_with_reserve(&row, 0) {
+            return Err(Reason::PageUnported);
+        }
+        let more = fill.take(row, source);
         parts.push(shown);
         if !more {
             break;
