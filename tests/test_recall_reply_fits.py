@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
-import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -20,9 +19,11 @@ from fastmcp.tools.base import default_serializer
 from test_context_catalogue import _built, _page
 
 from evermatter import (
+    capabilities,
     capture_carrier,
     command_surface,
     commands,
+    connector_profiles,
     disk_report,
     lexstore,
     prominence,
@@ -150,22 +151,30 @@ def reply_text(vault: Path, monkeypatch: pytest.MonkeyPatch):
 
 def _line(vault: Path) -> int:
     """What the transport's reporting line adds after the tool returned."""
-    probe = {"user_summary": "."}
-    line = reporting_detail.with_guidance(probe, reporting_detail.CHOICES[reporting_detail.DEFAULT])
-    return len(default_serializer(line)) - len(default_serializer(probe))
+    wording = reporting_detail.CHOICES[reporting_detail.DEFAULT]
+    return recall_fit.added_chars(lambda reply: reporting_detail.with_guidance(reply, wording))
+
+
+def _counted(reply: dict[str, Any]) -> int:
+    """The characters of `reply` that count in the caller's size, as the product's fit counts them."""
+    fitted = recall_fit.Fitted({}, reply, tuple(reply.get(recall_fit.OMITTED, ())))
+    # The sentence that opens a skill by its name is spelled for the surface that sent the reply.
+    public = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product", tier2_enabled=True, product_commands=(), tool_shape="public")
+    plain = recall_fit._size(fitted, True)  # noqa: SLF001
+    with capabilities.active_surface(public):
+        return min(plain, recall_fit._size(fitted, True))  # noqa: SLF001
+
+
+def _sent_chars(text: str) -> int:
+    """The characters of a sent `text`, or of the same reply as the product counts it when that is longer."""
+    return max(len(text), recall_fit.text_chars(json.loads(text)))
 
 
 def _beside_names(reply: dict[str, Any]) -> int:
-    """The characters that the skills' names add beside the size, from the default size up: the names, the sentence
-    that opens one, and the whole block where it holds nothing else."""
-    skills = reply.get("skills") or {}
-    if "turn_items" not in skills and "items" in skills or "names" not in skills:
-        return 0
-    counted = {key: value for key, value in reply.items() if key != "skills"}
-    if "turn_items" in skills:
-        note = re.sub(r"(?:^| )read_\w+\([^)]*\) opens a skill by its name\.$", "", skills["note"])
-        counted["skills"] = {key: value for key, value in (skills | {"note": note}).items() if key != "names" and value}
-    return len(default_serializer(reply)) - len(default_serializer(counted))
+    """The characters that the skills' names add beside the size, by the product's own count."""
+    held = {key: value for key, value in reply.items() if key != connector_profiles.BLOCK}
+    return recall_fit.text_chars(held) - _counted(held)
 
 
 def _names(reply: dict[str, Any]) -> set[str]:
@@ -177,7 +186,7 @@ def test_a_reply_never_exceeds_the_size_that_the_caller_asked_for(vault: Path, r
     """The skills list alone was longer than the size asked for, so a short reply did not exist."""
     text = reply_text(_packet(), max_chars=size)
 
-    assert len(text) - _beside_names(json.loads(text)) + _line(vault) <= size
+    assert _sent_chars(text) - _beside_names(json.loads(text)) + _line(vault) <= size
     reply = json.loads(text)
     assert "error" not in reply
     assert reply["user_summary"].endswith(SUFFIX)
@@ -198,7 +207,7 @@ def test_escaped_and_non_latin_text_is_measured_as_it_is_sent(vault: Path, reply
 
     text = reply_text(packet, max_chars=size)
 
-    assert len(text) - _beside_names(json.loads(text)) + _line(vault) <= size
+    assert _sent_chars(text) - _beside_names(json.loads(text)) + _line(vault) <= size
     assert "error" not in json.loads(text)
 
 
@@ -214,7 +223,7 @@ def test_a_number_is_measured_as_the_transport_writes_it(vault: Path, reply_text
 
     assert reply["records"]["entries"]
     sent = json.dumps(reporting_detail.with_guidance(reply, line), ensure_ascii=False, separators=(",", ":"))
-    assert len(sent) - _beside_names(json.loads(sent)) <= size
+    assert _sent_chars(sent) - _beside_names(json.loads(sent)) <= size
 
 
 @pytest.mark.parametrize("size", (6000, 8000))
@@ -352,7 +361,7 @@ def test_a_rule_in_force_is_shown_or_the_reply_says_that_one_may_exist(vault: Pa
         reply = json.loads(text)
         if "error" in reply:
             continue
-        assert max(len(text), recall_fit.text_chars(reply)) - _beside_names(reply) + _line(vault) <= size
+        assert _sent_chars(text) - _beside_names(reply) + _line(vault) <= size
         replies[size] = reply
     needs = _first_lead_needs(vault, replies)
     shown, held = set(), False
@@ -968,7 +977,7 @@ def test_a_connector_recall_of_a_real_memory_fits_with_its_reporting_line(
             "recall_context", {"turn": 'when was the kiln "glaze" fired', "max_chars": size}, run_middleware=True))
         text = sent.content[0].text
         reply = json.loads(text)
-        assert len(text) - _beside_names(reply) <= size, (size, {key: len(json.dumps(value)) for key, value in reply.items()})
+        assert _sent_chars(text) - _beside_names(reply) <= size, (size, {key: len(json.dumps(value)) for key, value in reply.items()})
         assert reply["user_summary"] and reply["reporting_detail"] and "error" not in reply
 
 
@@ -983,6 +992,17 @@ def test_an_approach_of_the_owner_stays_when_the_leads_shorten(vault: Path, repl
     assert 0 < len(reply["task_context"]["candidates"]) < 6
     assert reply["task_context"]["methods"]["items"][0]["title"] == "Pricing approach"
     assert reply["next_action"]["say"].startswith("Discard the skills")
+
+
+def test_the_room_for_the_reporting_line_covers_its_line_end() -> None:
+    """Defect: the room was measured on a reply too short for lines, so a real reply was one character too long."""
+    wording = reporting_detail.CHOICES[reporting_detail.DEFAULT]
+    reply = {"user_summary": f"Memory found 3 leads {SUFFIX}", "limits": ["Part of it was not searched."] * 9}
+
+    room = recall_fit.added_chars(lambda held: reporting_detail.with_guidance(held, wording))
+
+    sent = recall_summary.in_lines(reporting_detail.with_guidance(reply, wording))
+    assert len(sent) - len(recall_summary.in_lines(reply)) == room
 
 
 @pytest.mark.parametrize("ending", (" (studio)", "."))

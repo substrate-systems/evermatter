@@ -22,7 +22,7 @@ from test_capture_scopes import HEALTH_ADVISORY, write_domains
 from test_context_catalogue import _built, _page
 from test_method_fit_activation import SKILL_BODY, _judge
 from test_method_fit_activation import _seed as _seed_skill
-from test_recall_reply_fits import _beside_names
+from test_recall_reply_fits import _beside_names, _sent_chars
 from test_records_digest import depot
 from test_standing_rules import SCHEDULE, _schedule
 from test_standing_rules import TURN as SCHEDULE_TURN
@@ -70,7 +70,7 @@ def _recall(root: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., dict[s
         with principal.request_scope(principal.owner_principal(surface="mcp")):
             text = default_serializer(bound(turn=turn, max_chars=size, **arguments))
         reply = json.loads(text)
-        assert "error" in reply or arguments.get("response_detail") == "full" or len(text) - _beside_names(reply) <= size
+        assert "error" in reply or arguments.get("response_detail") == "full" or _sent_chars(text) - _beside_names(reply) <= size
         return reply
 
     return call

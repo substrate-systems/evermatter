@@ -164,8 +164,9 @@ def text_chars(reply: Any) -> int:
 
 def added_chars(add: Callable[[dict[str, Any]], Any]) -> int:
     """Characters that `add` puts on a recall reply after the fit."""
-    # A fitted summary ends with the vault in brackets, so a line that is added to it brings its own full stop.
-    probe = {"user_summary": "(a)"}
+    # A fitted summary ends with the vault in brackets, so a line that is added to it brings its own full stop. The
+    # probe is as long as a reply that is written in lines, so each part that `add` puts in counts its line end too.
+    probe = {"user_summary": "." * recall_summary._LINE_CHARS + "(a)"}  # noqa: SLF001
     return text_chars(add(probe)) - text_chars(probe)
 
 

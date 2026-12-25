@@ -328,8 +328,7 @@ def _skill_page(vault: Path, name: str) -> None:
 
 def _beside(reply: dict[str, Any]) -> int:
     """Characters of a reply without the two parts that stand beside the size: the profiles and the skills' names."""
-    rest = {key: value for key, value in reply.items() if key != "domain_profiles"}
-    return recall_fit.text_chars(rest) - fits._beside_names(rest)  # noqa: SLF001
+    return fits._counted(reply)  # noqa: SLF001
 
 
 @pytest.mark.parametrize("own", (0, 700), ids=("no_own_skill", "own_skills"))
