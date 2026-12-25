@@ -186,7 +186,7 @@ A compact recall SHALL say, in place of the gather offer, that the review tells 
 #### Scenario: A reply with room
 
 - **WHEN** a login has one new failure and the reply has room for it
-- **THEN** `user_summary` names the save, `save_notice` says that it was not saved and why, with its reference, and the block gives the redeem call for that reference without the title
+- **THEN** `user_summary` says nothing of a save whose input is kept, `save_notice` says that it was not saved and why, with its reference, and the block gives the redeem call for that reference without the title
 
 #### Scenario: Three kept saves whose refusals yielded
 

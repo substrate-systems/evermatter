@@ -4685,7 +4685,10 @@ class ReceiptDelivery:
     def pending_unsettled(self) -> dict[str, Any] | None:
         if self.unsettled is None:
             return None
-        return self.recall_block if self.recall_settled else _pending_unsettled(*self.unsettled)
+        if self.recall_settled:
+            return self.recall_block
+        block = _pending_unsettled(*self.unsettled)
+        return block if self.committed_save or block is None else for_recall(block)
 
     def check_release(self, principal: RequestPrincipal, *, has_unsettled: bool) -> bool:
         """Check transport release after the reply and any `unsettled_writes` block have been prepared."""
@@ -4910,6 +4913,10 @@ def _unsettled_sentence(names: Sequence[str], own: int, can_gather: bool = False
         led = f"Not saved earlier: {listed}." if kept_names else (
             f"{kept} earlier {_plural(kept, 'save is', 'saves are')} not saved.")
         sentences.append(f"{led} The input is kept{step}")
+        if not for_person:
+            it = _plural(kept, "it", "them")
+            sentences.append(f"If you sent {it}, tell the person. Otherwise leave {it} out of an answer about "
+                             "something else.")
     if unnamed:
         sentences.append(f"This reply does not name {unnamed} of these.")
     if past:
@@ -5318,6 +5325,8 @@ def with_unsettled_writes(
     block = _pending_unsettled(Path(vault_root), scopes)
     if block is None:
         return result
+    if recall:
+        block = for_recall(block)
     if who is not None and block["state"] != "unknown":
         try:
             _check_login(who)
@@ -5328,6 +5337,21 @@ def with_unsettled_writes(
     if delivery is not None:
         delivery.unsettled_read = block
     return render_unsettled_writes(block, result)
+
+
+def recall_spoken(wording: Mapping[str, Any]) -> str:
+    """What a recall's `user_summary` says of earlier saves: nothing of a refused save whose input is kept.
+
+    An agent repeats that field as it stands, and any conversation of the registration recalls. Its sender was told
+    of the refusal, so the block tells the agent, and the block says who tells the person.
+    """
+    return _unsettled_sentence(**{**wording, "kept": 0, "kept_names": ()}, for_person=True)
+
+
+def for_recall(block: dict[str, Any]) -> dict[str, Any]:
+    """`block` as a recall reply carries it (`recall_spoken`); an unknown one stays as it is."""
+    facts = block.get(_FACTS)
+    return block if facts is None else {**block, _SPOKEN: recall_spoken(facts.wording)}
 
 
 def render_unsettled_writes(block: dict[str, Any] | None, result: Any) -> Any:

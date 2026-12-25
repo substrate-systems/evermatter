@@ -1254,6 +1254,23 @@ An add refused before its collection existed SHALL take as its target the title 
 - **THEN** the kept row stays in `unsettled_writes`
 - **AND** an add with the same natural-key values that sets all its fields supersedes it
 
+### Requirement: A value or label corrected in another form makes the kept change
+
+A measured field of the kept row SHALL also count as set when the later save sets a field that the kept row does not have, whose name continues the measured field's name, to the same number. A `supersede` of the same statement with the same text SHALL make the kept change with another `kind` or `category`, or with none.
+
+#### Scenario: A measured value lands under a longer name
+
+- **WHEN** a first row with `price: {value: 900, unit: GBP}` was refused for its unit and kept
+- **AND** the same row lands with `price_gbp: 900`
+- **THEN** the kept row is superseded, and no reply names it
+- **AND** a row that lands without the number, or with it in a field of another name, leaves the kept row listed
+
+#### Scenario: A statement lands without its refused kind
+
+- **WHEN** a `supersede` was refused for its `kind`, and the same text supersedes the same statement without one
+- **THEN** the kept row is superseded
+- **AND** a `supersede` with another text leaves the kept row listed
+
 ### Requirement: A kept save keeps its staged files
 
 When a covered save fails after it staged a fetched or held file, the service SHALL keep the file as a pinned hold in its own private store, outside the session's hold quota, binding and sweep. The stored arguments SHALL name it by a `pinned:<id>` handle, which a redeem resolves under the row's scope check without the session binding. The hold SHALL count against the scope's byte cap until a redeem or a dismissal releases it.
@@ -1633,6 +1650,8 @@ In the serving process, a covered save that meets `MUTATION_ACKNOWLEDGEMENT_PEND
 
 Every recall reply, and every reply to a save the intake admits, to an owner caller with unsettled saves SHALL carry an `unsettled_writes` block, read within 100 ms. It SHALL list the caller's open receipts, queued saves, failed saves and `kept` rows past their grace, each with its reference and title or tool, led by one sentence the agent can repeat to the user. A save SHALL leave it only when applied, superseded, settled or dismissed. The service SHALL record no delivery.
 
+A recall's `user_summary` SHALL say nothing of a `kept` row, because an agent repeats that field as it stands and any conversation of the registration recalls. The block's own summary names the row.
+
 #### Scenario: A failed save stays on every reply until it is dismissed
 
 - **WHEN** a queued edit fails because its page changed
@@ -1657,6 +1676,12 @@ Every recall reply, and every reply to a save the intake admits, to an owner cal
 - **WHEN** a login's kept row is past its grace
 - **THEN** that login's replies name it with "Not saved earlier: <title>" and its reference
 - **AND** once a redeem applies it, the replies no longer name it
+
+#### Scenario: Another conversation recalls beside a refused save
+
+- **WHEN** a login's kept row is past its grace, and a conversation that did not send it recalls
+- **THEN** the reply's `user_summary` says nothing of that row
+- **AND** `unsettled_writes` names it, and says that the conversation that sent it tells the person and another one leaves it out of an answer about something else
 
 #### Scenario: Many unsettled saves stay bounded
 

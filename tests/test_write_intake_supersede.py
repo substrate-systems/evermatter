@@ -337,6 +337,54 @@ def test_a_landed_first_row_replaces_the_refused_add_that_would_have_started_its
     assert _open_kept(vault) == still_open
 
 
+@pytest.mark.parametrize(("landed", "still_open"), [
+    ({"price_gbp": 900}, 0),
+    ({"price_gbp": {"value": 900, "unit": "kg"}}, 0),
+    ({"price_gbp": 90}, 1),
+    ({"rent": 900}, 1),
+    ({}, 1),
+], ids=["number-in-the-name", "measured-again", "another-number", "another-field", "left-out"])
+def test_a_measured_value_that_lands_under_a_longer_name_replaces_the_refused_row(
+    vault: Path, monkeypatch, landed: dict, still_open: int,
+) -> None:
+    """Defect: a row refused for its unit stayed "not saved" after the same row landed with the unit in the field's
+    name, and other conversations told the person that a stored fact was missing."""
+    mcp = _mcp(monkeypatch)
+    add = {"collection": "Workshop tools", "why": "it was bought", "new_collection": {"natural_key": ["tool", "bought"]}}
+    row = {"tool": "Lathe", "bought": "2026-03-01", "seller": "Tamlin"}
+    _refused(mcp, "add_record", {**add, "item": {**row, "price": {"value": 900, "unit": "no such unit"}}})
+    assert _open_kept(vault) == 1
+
+    saved = _mcp_call(mcp, "add_record", {**add, "item": {**row, **landed}})
+
+    assert "error" not in saved, saved
+    assert _open_kept(vault) == still_open
+
+
+@pytest.mark.parametrize(("landed", "still_open"), [
+    ({}, 0),
+    ({"text": "The ladder is green."}, 1),
+], ids=["label-left-out", "another-text"])
+def test_a_statement_superseded_without_its_refused_label_replaces_the_refused_call(
+    vault: Path, monkeypatch, landed: dict, still_open: int,
+) -> None:
+    """Defect: a supersede refused for its kind stayed "not saved" after the same text landed without the kind."""
+    mcp = _mcp(monkeypatch)
+    created = _mcp_call(mcp, "create_note", {
+        "title": "Ladder", "content": "# Ladder\n\n## Observations\n\n- [fact] The ladder is red.\n",
+        "unlinked_reason": "a page of its own"})
+    assert "error" not in created, created
+    edit = {"note": "Ladder", "action": "supersede_observation", "span": "The ladder is red.",
+            "text": "The ladder is blue.", "why": "it was painted"}
+    _refused(mcp, "edit_note", {**edit, "kind": "no such kind"})
+    assert _open_kept(vault) == 1
+
+    saved = _mcp_call(mcp, "edit_note", {**edit, **landed})
+
+    assert "error" not in saved, saved
+    assert _open_kept(vault) == still_open
+
+
 def test_an_exact_resend_also_supersedes_other_kept_input_for_its_target(vault: Path) -> None:
     """An exact resend applied its own row and left a different input for that record open."""
     _prepare_record_intake(vault)

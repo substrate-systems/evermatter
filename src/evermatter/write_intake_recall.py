@@ -114,6 +114,7 @@ def read(vault_root: Path, released: dict[str, Any], *, notice: bool) -> tuple[R
         elif block is None and (scopes := write_intake._unsettled_scopes(who)):  # noqa: SLF001
             # Another process released this packet, so its counts are read here once more.
             block = write_intake._pending_unsettled(Path(vault_root), scopes)  # noqa: SLF001
+            block = None if block is None else write_intake.for_recall(block)
     counts = write_intake_notice.caller_counts(vault_root, who) if notice else None
     return RecallNotices(block, counts, checked), _without(released, block)
 
@@ -164,7 +165,8 @@ def _worded(block: dict[str, Any], level: int, *, named: frozenset[str], alone: 
     return {
         **{key: value for key, value in block.items() if key != "summary"},
         **({"summary": summary.strip()} if summary else {}),
-        write_intake._SPOKEN: (say if level < NO_NAMES else counted)(for_person=True),  # noqa: SLF001
+        write_intake._SPOKEN: write_intake.recall_spoken(  # noqa: SLF001
+            facts.wording if level < NO_NAMES else {**facts.wording, "names": (), "later_names": ()}),
         **({"redeem_call": write_intake_kept.redeem_call("<ref>")} if once else {}),
         "saves": saves,
         "truncated": block["truncated"] or len(saves) < len(block["saves"]),

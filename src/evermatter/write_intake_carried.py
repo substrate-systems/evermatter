@@ -9,11 +9,14 @@ listed whenever that is in doubt.
 This reads the two calls and no page:
 
 - A row save makes another one's change when it sets every field that the other sets and removes every field that the
-  other removes. The value may differ, because a corrected value is the usual reason of a second save.
+  other removes. The value may differ, because a corrected value is the usual reason of a second save. A measured
+  value also counts as set when the landed save holds its number in a new field that adds to the old name, as
+  `price: {value: 900, unit: GBP}` becomes `price_gbp: 900`.
 - A page edit makes another one's change when it is the same edit of the same place, alone or as the last of its
   parts: a later part could take the text out again. An edit whose old text or heading was corrected is another edit
   here, because only the page can tell a correction from an edit of another place. A named field holds one value, so
-  it counts as a field of a row does.
+  it counts as a field of a row does. A statement that supersedes the same statement with the same text makes the
+  same change with another label or none, because a refused label is corrected or left out.
 """
 
 from __future__ import annotations
@@ -32,6 +35,9 @@ _ACCOUNT = frozenset({  # nosemgrep: ep-word-set -- closed argument names shared
     "transition_token",
 })
 
+#: What labels a statement beside its text.
+_LABELS = frozenset({"category", "kind"})  # nosemgrep: ep-word-set -- closed argument names of observe_memory.
+
 
 def carries(landed_custody: Custody, landed: Mapping[str, Any], kept_custody: Custody, kept: Mapping[str, Any]) -> bool:
     """Whether the `landed` call made the whole change of the `kept` call to the same target."""
@@ -39,8 +45,10 @@ def carries(landed_custody: Custody, landed: Mapping[str, Any], kept_custody: Cu
     landed, kept = to_jsonable_python(landed, fallback=str), to_jsonable_python(kept, fallback=str)
     if kept_custody.profile is not None:
         lost, saved = _fields(kept_custody, kept), _fields(landed_custody, landed)
-        return lost is not None and saved is not None and any(lost) and all(
-            wanted <= done for wanted, done in zip(lost, saved, strict=True))
+        if lost is None or saved is None or not any(lost):
+            return False
+        return lost[1] <= saved[1] and all(
+            _measured_again(name, kept_custody, kept, landed_custody, landed) for name in lost[0] - saved[0])
     (parts, options), (saved_parts, saved_options) = _change(kept_custody, kept), _change(landed_custody, landed)
     return saved_parts[-len(parts):] == parts and options.items() <= saved_options.items()
 
@@ -63,12 +71,37 @@ def _fields(custody: Custody, leaf: Mapping[str, Any]) -> tuple[set[str], set[st
     values = leaf.get(custody.values) if custody.values else None
     if values is not None and not isinstance(values, Mapping):
         return None
-    sent = [(str(field), value) for name, bag in leaf.items() if isinstance(bag, Mapping) and name != "new_collection"
-            for field, value in bag.items()]
+    sent = _sent(leaf)
     named = leaf.get(custody.deletes) if custody.deletes else None
     removed = {field for field, value in sent if value is None} | {str(field) for field in named or ()}
     text = {"body"} if leaf.get("body") is not None else set()
     return {field for field, value in sent if value is not None} | text, removed
+
+
+def _sent(leaf: Mapping[str, Any]) -> list[tuple[str, Any]]:
+    return [(str(field), value) for name, bag in leaf.items() if isinstance(bag, Mapping) and name != "new_collection"
+            for field, value in bag.items()]
+
+
+def _measured_again(name: str, kept_custody: Custody, kept: Mapping[str, Any], landed_custody: Custody,
+                    landed: Mapping[str, Any]) -> bool:
+    """Whether the landed row holds the number of the kept row's measured field `name` in a field of its own.
+
+    The new field's name must continue the old one, and the kept row must not have it: a number that merely occurs
+    elsewhere in the row proves nothing.
+    """
+    measured = (kept.get(kept_custody.values) or {}).get(name) if kept_custody.values else None
+    if not isinstance(measured, Mapping) or measured.keys() != {"value", "unit"}:
+        return False
+    number = measured["value"]
+    if isinstance(number, bool) or not isinstance(number, int | float):
+        return False
+    had = {field for field, _value in _sent(kept)}
+    values = (landed.get(landed_custody.values) or {}) if landed_custody.values else {}
+    return any(
+        str(field).startswith(f"{name}_") and field not in had and not isinstance(value, bool)
+        and (value.get("value") if isinstance(value, Mapping) else value) == number
+        for field, value in values.items())
 
 
 def _change(custody: Custody, leaf: Mapping[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -79,6 +112,8 @@ def _change(custody: Custody, leaf: Mapping[str, Any]) -> tuple[list[dict[str, A
              if name not in outside and value is not None and value is not False and value != []}
     operation = given.pop("operation", None)
     if not isinstance(operation, Mapping):
+        if operation == "supersede":
+            given = {name: value for name, value in given.items() if name not in _LABELS}
         return [{**given, "operation": operation}], {}
     model = OPERATION_MODELS.get(operation.get("kind"))
     part = {name: value for name, value in _set(operation, model).items() if name not in outside}
