@@ -97,7 +97,7 @@ def start() -> Callable[[], None]:
 
     def stop() -> None:
         stopped.set()
-        thread.join()
+        thread.join(timeout=5.0)
         gc.callbacks.remove(collections.seen)
 
     return stop

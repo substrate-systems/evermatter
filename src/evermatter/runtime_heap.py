@@ -32,6 +32,8 @@ WORTH_A_THAW = 500_000
 QUIET_SECONDS = 5.0
 #: After so long without one the thaw comes anyway: a server that is never quiet must not grow for good.
 PATIENCE_SECONDS = 3600.0
+#: How long a server that ends waits for a thaw that runs.
+STOP_SECONDS = 10.0
 
 
 def collect_all() -> int:
@@ -65,7 +67,8 @@ class _Heap:
     def thaw(self) -> None:
         before, began = gc.get_freeze_count(), time.perf_counter()
         freed = collect_all()
-        self.settled = gc.get_freeze_count() or self.settled  # none is frozen when another thread was just collecting
+        # None is frozen when another thread was just collecting, and then the next thaw is measured as this one was.
+        self.settled = gc.get_freeze_count() or self.settled or before
         log.info("the heap was thawed and collected in %.2f s: %d objects before, %d after, %d freed in cycles",
                  time.perf_counter() - began, before, self.settled, freed)
 
@@ -90,7 +93,7 @@ def start() -> Callable[[], None]:
 
     def stop() -> None:
         stopped.set()
-        thread.join()
+        thread.join(timeout=STOP_SECONDS)
         gc.callbacks.remove(_keep)
 
     return stop

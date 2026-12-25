@@ -66,6 +66,16 @@ def test_a_dead_cycle_goes_when_the_heap_has_doubled(monkeypatch: pytest.MonkeyP
     assert gc.get_freeze_count() > 0, "what is left is frozen again"
 
 
+def test_a_thaw_beside_another_collection_does_not_end_the_thread(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Catches a heap that is never tended again: a collection beside another one returns at once and freezes nothing."""
+    monkeypatch.setattr(gc, "get_freeze_count", lambda: 0)
+    with caplog.at_level("INFO", logger=runtime_heap.log.name):
+        runtime_heap._Heap().thaw()
+    assert "0 after" in caplog.text
+
+
 def test_a_heap_is_not_thawed_while_a_request_runs(monkeypatch: pytest.MonkeyPatch) -> None:
     """Catches a request that waits for the one long pause."""
     monkeypatch.setattr(runtime_heap._Heap, "due", lambda _heap: True)
