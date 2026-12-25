@@ -364,7 +364,7 @@ cellctl drives backups; there is no CronJob.
 
 For each node, cellctl publishes `exomem_cloud_capacity`:
 
-- `cell_slots = attachments_limit − headroom − non_cell_attachments`;
+- `cell_slots = attachments_limit − headroom − non_cell_attachments`, limited by memory and CPU (see the amendment);
 - `attachments_used`;
 - `observed_at`.
 
@@ -375,6 +375,15 @@ The numbers come from Kubernetes, keyed by the Kubernetes node name:
 - `non_cell_attachments` counts the ones whose PersistentVolume is not bound to a claim in an `exo-cell-*` namespace.
 
 The driver name is chart value `capacity.csiDriver` (default `csi.hetzner.cloud`). If a node's `CSINode` has no allocatable count for it, cellctl uses `capacity.attachmentsLimitFallback` when that is set, which is how the local rehearsal runs without Hetzner CSI. Otherwise it publishes `cell_slots = 0` for that node and logs why. Nothing is admitted to a node whose limit is unknown.
+
+**Amendment (2026-12-25): memory and CPU also limit the places.** A free volume attachment admitted a person to a node whose scheduler had no room for the new cell, which then stayed Pending. `cell_slots` is now the lowest of the attachment count and two more:
+
+- the cells whose memory requests fit the node, `(allocatable − taken − reserve) ÷ request`;
+- the same for CPU.
+
+`request` is `cellctl.cellResources`, what an ordinary new cell asks for. `taken` is what all pods outside committed cells request, plus what a committed cell requests above `request`. An unplaced pod is charged to every general node that could take it. `reserve` is held back at all times for maintenance beside serving cells: one cell Job, or every hourly backup that local storage runs at once, and one catalogue build when prewarm is on. A Job within the reserve therefore does not move the count, so an invitation already sent stays redeemable while a backup runs. A committed cell without a pod still keeps its place, because admission counts its row.
+
+The count uses requests, as the scheduler does, and not measured use. `capacity.headroom` stays the operator's setting for keeping real memory free. When the count is too low, a new person waits in the queue; an existing cell is never touched. A shared worker keeps its own clamp. The same limit applies once local pools publish the slots.
 
 A node that is no longer in the cluster has its capacity row's `cell_slots` set to 0. cellctl holds only insert and update on C1c, and admission sums `cell_slots`, so a zero row offers nothing and needs no delete privilege. A node that rejoins under the same name is republished with its real count on the next pass.
 

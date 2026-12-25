@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from dataclasses import replace as dataclass_replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,8 @@ from .capacity import (
     compute_local_capacity,
     compute_node_capacity,
     compute_shared_capacity,
+    limit_to_schedulable,
+    quantity,
 )
 from .catalogue_build import UNFINISHED_OUTCOMES, BuildConfig
 from .decide import (
@@ -101,7 +104,9 @@ from .manifests import (
     CLONE_CLAIM_NAME,
     GATEWAY_NAMESPACE,
     IMAGE_VIEW_RAISE_MIB,
+    JOB_CPU_REQUEST,
     JOB_EGRESS_POLICY,
+    JOB_MEMORY_REQUEST,
     RENDER_VERSION,
     RESTORE_POINT_RETENTION,
     SNAPSHOT_ID_RE,
@@ -2917,10 +2922,27 @@ async def reconcile_once(
                                 if node in observation.reserved_nodes else value)
             if not value.limit_known:
                 logger.warning("cellctl: node %s has no known attachments limit; publishing 0 cell_slots", node)
+    if not cluster_config.shared_worker:
+        # A free disk place is no place while the scheduler has no room for the cell that would take it.
+        capacities = limit_to_schedulable(capacities, observation, committed=committed,
+                                          resources=cluster_config.resources, reserve=_maintenance_reserve(cluster_config))
     # D9: capacity is published on every pass, so admission's five-minute
     # freshness bound holds at the idle cadence too.
     await db.write_capacity_snapshot(connection, capacities=capacities, observed_at=now)
     return fast
+
+
+def _maintenance_reserve(cluster_config: ClusterConfig) -> tuple[Decimal, Decimal]:
+    """The CPU and memory that maintenance pods beside serving cells may request at once on one node:
+    a cell Job, or every hourly backup that local storage runs at once, and one catalogue build."""
+
+    storage = cluster_config.storage
+    jobs = storage.local.backup_concurrency_per_node if storage.domain_is_local else 1
+    cpu, memory = quantity(JOB_CPU_REQUEST) * jobs, quantity(JOB_MEMORY_REQUEST) * jobs
+    if cluster_config.catalogue_prewarm is not None:
+        cpu += quantity(cluster_config.catalogue_prewarm.resources.cpu_request)
+        memory += quantity(cluster_config.catalogue_prewarm.resources.memory_request)
+    return cpu, memory
 
 
 def _storage_room(

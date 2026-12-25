@@ -13,6 +13,7 @@ import logging
 import time
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import asyncpg
 import pytest
@@ -20,7 +21,7 @@ import urllib3.exceptions
 
 from cellctl import alerts, db, reconcile
 from cellctl import decide as decide_module
-from cellctl.capacity import CapacityObservation, LocalCapacityObservation
+from cellctl.capacity import CapacityObservation, LocalCapacityObservation, NodeObservation
 from cellctl.decide import _identity_conflict
 from cellctl.exports import ExportJob
 from cellctl.imports import StagedObjects
@@ -65,6 +66,11 @@ def _served(cell_id: str = "aaaaaaaaaaaaaaaa", **overrides: object) -> ClusterOb
     )
     defaults.update(overrides)
     return ClusterObservation(**defaults)
+
+
+def roomy_nodes(*names: str) -> dict[str, NodeObservation]:
+    """Nodes whose CPU and memory never limit the places a test counts."""
+    return {name: NodeObservation(name=name, cpu=Decimal(64), memory=Decimal(512 * 1024**3)) for name in names}
 
 
 class FakeClusterGateway:
@@ -1011,7 +1017,7 @@ class _RaisingObserveGateway(FakeClusterGateway):
 
     def capacity_inputs(self, *, csi_driver: str):
         self.capacity_written = True
-        return CapacityObservation(allocatable={"node-1": 10}, attachments_used={"node-1": 2}, non_cell_attachments={"node-1": 0})
+        return CapacityObservation(nodes=roomy_nodes("node-1"), allocatable={"node-1": 10}, attachments_used={"node-1": 2}, non_cell_attachments={"node-1": 0})
 
 
 async def test_one_rows_observe_failure_does_not_abort_the_other_rows_or_capacity(
@@ -2975,7 +2981,7 @@ class _NodesGateway(FakeClusterGateway):
         self.reserved_nodes: set[str] = set()
 
     def capacity_inputs(self, *, csi_driver: str):
-        return CapacityObservation(allocatable=dict(self.allocatable), attachments_used={node: 1 for node in self.allocatable}, reserved_nodes=frozenset(self.reserved_nodes))
+        return CapacityObservation(nodes=roomy_nodes(*self.allocatable), allocatable=dict(self.allocatable), attachments_used={node: 1 for node in self.allocatable}, reserved_nodes=frozenset(self.reserved_nodes))
 
 
 async def test_a_vanished_node_gets_zero_slots_and_a_rejoining_node_its_count_back(cell_db: CellDatabase) -> None:

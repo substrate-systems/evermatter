@@ -31,7 +31,7 @@ from cellctl.storage.fake_hetzner import FakeHetznerVolumeProvider
 from cellctl.storage_config import LocalStorage, StorageConfig
 
 from .conftest import CellDatabase, tenant_uuid
-from .test_reconcile import FakeClusterGateway, _secrets_config, _seed_cell
+from .test_reconcile import FakeClusterGateway, _secrets_config, _seed_cell, roomy_nodes
 
 NOW = datetime(2026, 1, 1, 12, tzinfo=UTC)
 IMAGE_A = "registry.example/cell@sha256:" + "a" * 64
@@ -263,7 +263,8 @@ async def test_once_local_is_the_domain_only_nodes_with_a_pool_publish_slots(cel
     from cellctl.capacity import CapacityObservation, LocalCapacityObservation
 
     cluster = FakeClusterGateway()
-    cluster.capacity_inputs = lambda **kwargs: CapacityObservation(allocatable={"server": 16}, attachments_used={"server": 3})
+    cluster.capacity_inputs = lambda **kwargs: CapacityObservation(
+        nodes=roomy_nodes("server", "agent-1"), allocatable={"server": 16}, attachments_used={"server": 3})
     cluster.local_capacity_inputs = lambda local: LocalCapacityObservation(
         free_bytes={"server": None, "agent-1": 100 * GIB})
     connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))

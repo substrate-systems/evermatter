@@ -193,5 +193,9 @@ infra/scripts/verify_ansible_convergence.py --inventory infra/ansible/inventory.
 ```
 
 A new agent is Ready, labelled `exomem.io/node-pool=agent`, and publishes a
-CSI limit, and cellctl's next pass shows its `cell_slots`. A removed agent is
+CSI limit, and cellctl's next pass shows its `cell_slots`. That number is the
+lowest of the free volume attachments and the cells whose memory and CPU requests
+the node can hold. When it is lower than the attachment limit suggests, compare
+the "Allocated resources" of `kubectl describe node <node>` with
+`cellctl.cellResources`. A removed agent is
 absent from `kubectl get nodes`, and its `cell_slots` is 0.
