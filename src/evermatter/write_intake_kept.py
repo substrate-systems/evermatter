@@ -1712,6 +1712,7 @@ def settle_landed(vault_root: Path, idempotency: Any) -> int:
     the content. It lasts for the claim's retry window; the sweep runs many times in that window
     (`write_intake_sweep`). A landing before the row's last refusal is another save, and a call that takes no claim
     leaves its row open. So does a landing whose lost answer could have named a text of a file as left out.
+    A call that landed through the queue is proven by its own row in the intake (`_landed_in_queue`).
     """
     from . import write_intake
 
@@ -1721,12 +1722,16 @@ def settle_landed(vault_root: Path, idempotency: Any) -> int:
         with write_intake._store(vault_root, mode="read", deadline=deadline) as conn:  # noqa: SLF001
             if not _names_resend_claims(conn):
                 return 0
-            claims = {row["id"]: row["resend_claim"] for row in conn.execute(
-                f"SELECT id, resend_claim FROM intake INDEXED BY intake_kept_grace WHERE {where}")}
+            rows = conn.execute(f"SELECT {_LANDING_COLUMNS} FROM intake INDEXED BY intake_kept_grace "
+                                f"WHERE {where}").fetchall()
+            queued = {row["id"]: found for row in rows
+                      if (found := _landed_in_queue(vault_root, conn, row, idempotency)) is not None}
     except FileNotFoundError:
         return 0  # no store: nothing was ever kept here
-    landed = idempotency.landed(list(claims.values())) if claims else {}
-    closing = [(intake_id, *landed[claim]) for intake_id, claim in claims.items() if claim in landed]
+    landed = idempotency.landed([row["resend_claim"] for row in rows]) if rows else {}
+    closing = [(row["id"], *landed[row["resend_claim"]]) for row in rows if row["resend_claim"] in landed]
+    closing += [(intake_id, landed_at, answered) for intake_id, (stands, landed_at, answered) in queued.items()
+                if stands == "applied"]
     if not closing:
         return 0
     deadline = time.monotonic() + write_intake._STORE_TIMEOUT_SECONDS  # noqa: SLF001
@@ -1736,7 +1741,57 @@ def settle_landed(vault_root: Path, idempotency: Any) -> int:
                    for intake_id, landed_at, answered in closing)
 
 
-def resent(conn: sqlite3.Connection, intake_id: str, idempotency: Any) -> str | None:
+#: What a landing of a kept row's own call is looked up by.
+_LANDING_COLUMNS = "id, resend_claim, command, scope, updated_at"
+
+
+def _landed_in_queue(vault_root: Path, conn: sqlite3.Connection, row: Mapping[str, Any],
+                     idempotency: Any) -> tuple[str, float, bool] | None:
+    """How the call of the kept `row` landed through the queue since the row's last refusal, as a claim's standing.
+
+    A queued save runs under a key of its own, so the claim of its call never proves it. Its applied row does: the
+    queue files it under the identity of the call. An edit is filed under the JSON that came, which that identity does
+    not cover, so its payload is compared through the claim of its replay. A row that a later check settled proves
+    only that its save landed at some time after it was accepted, and one settled by its target alone proves no save.
+    """
+    from . import write_intake, write_intake_access, write_intake_unknown, writer_lease
+    from .mutation_terminal import answers_for_its_files, input_not_recorded
+
+    payload, _, _key = row["resend_claim"].partition(":")
+    applied = f"state = '{write_intake.APPLIED}' AND id != ? AND finished_at > ?"
+    columns = "id, outcome, accepted_at, finished_at, principal, generation"
+    since = (row["id"], row["updated_at"])
+    found = [(each, each["finished_at"]) for each in conn.execute(
+        f"SELECT {columns} FROM intake WHERE origin = ? AND {applied}",
+        (writer_lease.intake_key_of(row["resend_claim"]), *since))]
+    if not found and row["command"] == "edit_memory":
+        claims = {}
+        for each in conn.execute(f"SELECT {columns} FROM intake WHERE command = ? AND origin IS NOT NULL AND {applied}",
+                                 (row["command"], *since)):
+            try:
+                principal = json.loads(each["principal"])
+                if write_intake_access.recorded_scope(principal) != row["scope"]:
+                    continue
+                own = write_intake_unknown.claim_keys(vault_root, each["id"], each["generation"], principal, None)
+            except (ValueError, TypeError, AttributeError, KeyError):
+                continue  # a damaged row proves nothing
+            claims.update({f"{payload}:{key}": each for key in own})
+        found = [(claims[claim], landed_at) for claim, (stands, landed_at, _) in
+                 (idempotency.standings(list(claims)).items() if claims else ()) if stands == "applied"]
+    for each, landed_at in sorted(found, key=lambda one: one[1], reverse=True):
+        outcome = json.loads(each["outcome"]) if each["outcome"] else {}
+        outcome = outcome if isinstance(outcome, Mapping) else {}
+        by_target = bool(outcome.get("inferred"))
+        settled = by_target or outcome.get("settled_by_claim") or outcome.get("settled_by_resend") or outcome.get("swept")
+        if landed_at <= row["updated_at"] or (settled and each["accepted_at"] <= row["updated_at"]):
+            continue
+        if input_not_recorded(outcome):
+            return "partial", landed_at, True
+        return "unknown" if by_target else "applied", landed_at, answers_for_its_files(outcome)
+    return None
+
+
+def resent(conn: sqlite3.Connection, intake_id: str, idempotency: Any, vault_root: Path) -> str | None:
     """How the row's own call stands where it was sent again, in the write transaction of a redeem that would send it.
 
     "applied" once it landed whole since the row's last refusal, and then this closes the row, as `settle_landed`
@@ -1748,14 +1803,16 @@ def resent(conn: sqlite3.Connection, intake_id: str, idempotency: Any) -> str | 
     """
     if _waits_in_queue(conn, intake_id):
         return "open"
-    row = conn.execute(f"SELECT resend_claim, updated_at FROM intake WHERE id = ? AND {_LANDABLE}",
+    row = conn.execute(f"SELECT {_LANDING_COLUMNS} FROM intake WHERE id = ? AND {_LANDABLE}",
                        (intake_id,)).fetchone() if _names_resend_claims(conn) else None
-    standing = None if row is None else idempotency.standings([row["resend_claim"]]).get(row["resend_claim"])
+    if row is None:
+        return None
+    standing = idempotency.standings([row["resend_claim"]]).get(row["resend_claim"])
+    if standing is None or standing[0] == "uncommitted" or (standing[0] != "open" and standing[1] < row["updated_at"]):
+        standing = _landed_in_queue(vault_root, conn, row, idempotency)
     if standing is None:
         return None
-    stands, since, answered = standing
-    if stands == "uncommitted" or (stands != "open" and since < row["updated_at"]):
-        return None
+    stands, _since, answered = standing
     if stands == "applied":
         if not answered and files_sent(conn, intake_id)[1]:
             return None
@@ -2029,11 +2086,10 @@ def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any,
     `replay` is the row of a queued call that asks in its turn: it holds nothing itself, and it waits while another
     claim may still commit.
     """
-    from . import write_intake, write_intake_access, write_intake_pins, write_intake_unknown
+    from . import write_intake, write_intake_access, write_intake_unknown
 
     root = Path(vault_root)
-    declared = write_intake_pins.parameters(captured.command, captured.form, captured.tool)
-    call_digest = digest(write_intake_pins.identity(captured.arguments, declared) or captured.arguments)
+    call_digest = _call_digest(captured)
     unresolved = write_intake_access.unresolved_effect_sql()
     now = time.time()
     deadline = time.monotonic() + _HOLD_READ_SECONDS
@@ -2051,8 +2107,7 @@ def claim_hold(vault_root: Any, captured: Capture, claim_key: str, command: Any,
             else:
                 named = [{**dict(row), "replay_key": None} for row in named]
             named = sorted(named, key=lambda row: -row["seq"])[:1]
-            registration = write_intake_access.registration_range(captured.scope)
-            low, high = registration if registration is not None else (captured.scope, captured.scope + "\0")
+            low, high = _same_sender(captured)
             kept = conn.execute(
                 f"SELECT {columns} FROM intake INDEXED BY intake_kept_attempt WHERE scope >= ? AND scope < ? "
                 "AND command = ? AND argument_digest = ? AND superseded_at IS NULL AND kept_custody = 1 "
@@ -2171,10 +2226,86 @@ def held_read_first_refusal(title: str, *, ref: str | None = None) -> Exception:
     return error
 
 
-def _hold_unreadable() -> Exception:
+def _call_digest(captured: Capture) -> str:
+    """The digest under which a kept row files this call."""
+    from . import write_intake_pins
+
+    declared = write_intake_pins.parameters(captured.command, captured.form, captured.tool)
+    return digest(write_intake_pins.identity(captured.arguments, declared) or captured.arguments)
+
+
+def _same_sender(captured: Capture) -> tuple[str, str]:
+    """The scopes whose kept rows can hold this call: its client registration's, or its own where it has none."""
+    from . import write_intake_access
+
+    registration = write_intake_access.registration_range(captured.scope)
+    return registration if registration is not None else (captured.scope, captured.scope + "\0")
+
+
+BEING_REDEEMED = "this kept save is being sent already"
+
+
+def redeemed_beside(conn: sqlite3.Connection, captured: Capture, since: float) -> bool:
+    """Whether a kept row of this call is being redeemed, or its redeem landed after `since`, when the call came.
+
+    The call that came before the redeem ended has not looked for the landed save yet, so it would save it again.
+    A row that a later save replaced counts too: it stays redeemable.
+    """
+    from . import write_intake
+
+    if not ready(conn):
+        return False
+    same = "scope >= ? AND scope < ? AND command = ? AND argument_digest = ? AND kept_custody = 1"
+    values = (*_same_sender(captured), captured.command, _call_digest(captured))
+    # A redeem of its own is rare, so the index of the redeem keys holds few rows.
+    return conn.execute(f"SELECT 1 FROM intake WHERE state = '{REDEEMING}' AND {same} LIMIT 1",
+                        values).fetchone() is not None or conn.execute(
+        "SELECT 1 FROM intake INDEXED BY intake_redeem_key WHERE redeem_key IS NOT NULL "
+        f"AND state = '{write_intake.APPLIED}' AND finished_at >= ? AND {same} LIMIT 1",
+        (since, *values)).fetchone() is not None
+
+
+def refuse_beside_redeem(vault_root: Any, captured: Capture | None, command: Any, leaf: Mapping[str, Any],
+                         since: float) -> None:
+    """Refuse a call that would write beside the redeem of its own kept row, once the call holds its claim.
+
+    The redeem marks its row and then reads that claim (`write_intake_redeem._sent_beside`), so one of the two always
+    sees the other. A store that is only busy answers busy too; one that cannot be read at all lets no redeem run, so
+    the call runs.
+    """
+    from . import write_intake
+
+    if vault_root is None or not write_intake.store_path(Path(vault_root)).exists():
+        return
+    captured = captured or capture(vault_root, command, leaf)
+    if captured is None:
+        return
+    try:
+        deadline = time.monotonic() + _HOLD_READ_SECONDS
+        with write_intake._store(Path(vault_root), mode="read", deadline=deadline) as conn:  # noqa: SLF001
+            beside = redeemed_beside(conn, captured, since)
+    except FileNotFoundError:
+        return
+    except Exception as error:  # noqa: BLE001 - told apart below
+        if write_intake._store_contention(error):  # noqa: SLF001
+            raise answers_now("the earlier attempt of this save could not be checked") from error
+        log.warning("write intake could not look for a redeem beside a %s save", captured.command, exc_info=True)
+        return
+    if beside:
+        raise answers_now(BEING_REDEEMED)
+
+
+def answers_now(message: str) -> Exception:
+    """The busy answer of a call that met another attempt of its own save: no wait, no queue and no receipt."""
+    error = _hold_unreadable(message)
+    error.answers_now = True  # type: ignore[attr-defined]
+    return error
+
+
+def _hold_unreadable(message: str = "the earlier attempt of this save could not be checked") -> Exception:
     from .cli_ops import OpError
 
-    error = OpError("MUTATION_BUSY", "the earlier attempt of this save could not be checked",
+    error = OpError("MUTATION_BUSY", message,
                     "Retry shortly with the same call.", details={"status": "retryable", "committed": False})
     error.nothing_to_keep = True  # type: ignore[attr-defined]
     return error

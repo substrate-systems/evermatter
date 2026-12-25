@@ -741,6 +741,22 @@ def lookup(root: Path, reference: str) -> relationships.UnitIdentity | None:
         return lookup_many(view.connection, (reference,)).get(reference)
 
 
+def former_refs(root: Path, path: str) -> tuple[tuple[str, str], ...]:
+    """Each reference that a unit of the page `path` had before it got its anchor, with that anchor."""
+    if not mode.store_mode_for_reads(root):
+        return ()
+    from . import read
+
+    with read.snapshot(root) as view:
+        if not view.connection.execute("SELECT 1 FROM sqlite_schema WHERE name = 'store_unit_aliases'").fetchone():
+            return ()  # as `lookup_many`: the owner migration has not run yet
+        units = trusted_views.source(view.connection, "store_unit_ids")
+        return tuple(view.connection.execute(f"""
+            SELECT alias.old_ref, unit.anchor FROM {units} AS unit
+            CROSS JOIN store_unit_aliases AS alias ON alias.unit_id = unit.id WHERE unit.parent_path = ?
+        """, (path,)))
+
+
 def resolve(
     document: semantic_units.SemanticUnitDocument, reference: str, identity: relationships.UnitIdentity,
     *, expected_fingerprint: str | None = None,

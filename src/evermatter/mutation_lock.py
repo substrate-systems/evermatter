@@ -3575,9 +3575,13 @@ def preparation_spent_busy() -> OpError:
 
 
 def waits_out(error: OpError) -> bool:
-    """Whether a wait for the boundary can turn this refusal into a commit: busy, nothing saved."""
+    """Whether a wait for the boundary can turn this refusal into a commit: busy, nothing saved.
+
+    A busy answer that names another attempt of the same save ends the call at once (`write_intake_kept.answers_now`).
+    """
     return (
         error.code == "MUTATION_BUSY"
+        and getattr(error, "answers_now", False) is not True
         and error.details.get("committed") is False
         and error.details.get("cause") != PREPARATION_SPENT
     )

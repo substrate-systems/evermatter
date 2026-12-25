@@ -311,4 +311,5 @@ def busy_answer(error: BaseException) -> OpError | None:
     answer.busy_answer = True  # type: ignore[attr-defined]
     # The intake reads it from the answer it keeps for (`write_intake_kept._keep_exit`).
     answer.nothing_to_keep = getattr(error, "nothing_to_keep", False)  # type: ignore[attr-defined]
+    answer.answers_now = getattr(error, "answers_now", False)  # type: ignore[attr-defined]
     return answer

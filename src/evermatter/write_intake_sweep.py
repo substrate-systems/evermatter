@@ -21,7 +21,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from . import write_intake_target
+from . import write_intake_standing, write_intake_target
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +40,7 @@ def run(vault_root: Path, stop: threading.Event) -> None:
     write_intake_kept.upgrade_at_start(Path(vault_root))
     while True:
         sweep(vault_root)
+        write_intake_standing.settle_when_due(vault_root, stop)
         if stop.wait(SWEEP_INTERVAL_SECONDS):
             return
 

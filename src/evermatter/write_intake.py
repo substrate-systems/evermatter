@@ -3124,6 +3124,8 @@ class Admission:
     source_mode: SourceIntakeMode = "off"
     #: The identity whose claim a queued row of this call runs through, once that claim stayed unread or unknown.
     through_claim: ReplayOrigin | None = field(default=None, init=False)
+    #: When the call came, on the clock of the intake's rows.
+    entered_at: float = field(default_factory=time.time, init=False)
     _released: bool = field(default=False, init=False, repr=False)
 
     @property
@@ -3204,8 +3206,11 @@ class Admission:
                 elif claim is not ClaimState.FREE:
                     note_resend()
                     try:
-                        if claim is ClaimState.OPEN and self.drainer.running and self._queue_waits():
-                            _refuse_open_claim()
+                        if self.drainer.running and self._queue_waits():
+                            if claim is ClaimState.SWEPT:
+                                raise _claim_swept()
+                            if claim is ClaimState.OPEN:
+                                _refuse_open_claim()
                         return self._answer_from_claim(claim, call, deadline)
                     except OpError as error:
                         if error.code != "MUTATION_ACKNOWLEDGEMENT_PENDING" or not self.drainer.running:
@@ -3339,7 +3344,7 @@ class Admission:
         try:
             return receipted()
         except OpError as error:
-            if not _refused_unrun(error):
+            if not _refused_unrun(error) or _answers_now(error):
                 raise
             claim = self._own_claim(deadline)
             # The refusal's cause when it names one (a spent call budget, a moved auxiliary), so
@@ -3403,6 +3408,8 @@ class Admission:
             except Exception as error:  # noqa: BLE001 - run now, it could pass the saves that wait
                 log.warning("write intake could not queue a %s save through its claim", self.command.name, exc_info=True)
                 raise _claim_unread() from error
+        if claim is ClaimState.SWEPT and self._queue_waits():
+            raise _claim_swept()
         if claim is ClaimState.OPEN and self._queue_waits():
             # Its own route may run the call again. A receipt settles it through that claim, in its turn.
             note_resend()
@@ -3427,7 +3434,7 @@ class Admission:
         from .writer_lease import ClaimState
 
         note_resend()
-        if claim is ClaimState.OPEN or claim is ClaimState.UNKNOWN:
+        if claim is ClaimState.OPEN or claim is ClaimState.SWEPT or claim is ClaimState.UNKNOWN:
             return self._run_checked(call, until, claimed=True)
         now = time.monotonic()
         token = _WAIT_CAP.set((now, now + _CLAIM_ANSWER_SECONDS))
@@ -3455,6 +3462,8 @@ class Admission:
             claim = self._own_claim(until)
             if claim is ClaimState.SAVED:
                 return already_landed_answer()
+            if _answers_now(error):
+                raise  # it names the other attempt of this save, so it already says why nothing ran
             if not _refused_unrun(error) or (claim is ClaimState.FREE and not claimed):
                 raise  # it read the claim itself, or nothing was saved
             if claim is ClaimState.OTHER_INPUT:
@@ -4006,6 +4015,7 @@ class Admission:
                     assert winner is not None
                     self._require_source_binding(conn, winner)
                 else:
+                    self._refuse_beside_redeem(conn)
                     claimed = self._insert_row(conn, intake_id, now, "before_dispatch", encoded=_json(arguments),
                                                title=_stored_title(arguments, self.command), passed_claim=passed_claim)
                     if claimed is not None:
@@ -4111,6 +4121,8 @@ class Admission:
                     raise _receipt_unavailable()
                 return _receipt(row, position=_position(conn, row["seq"], self.receipt_scopes),
                                 title=self._given_title()), None
+            if settles_through is None:
+                self._refuse_beside_redeem(conn)
             claimed = self._insert_row(conn, intake_id, now, reason, encoded=self._stored_arguments(settles_through),
                                        title=_stored_title(self.arguments, self.command), passed_claim=passed_claim)
             if claimed is not None:
@@ -4140,6 +4152,15 @@ class Admission:
             counted = verified and self.early_origin is None
             position = _position(conn, row["seq"], self.receipt_scopes) if counted else None
             return _receipt(row, position=position, unverified=not verified, title=self._given_title()), intake_id
+
+    def _refuse_beside_redeem(self, conn: sqlite3.Connection) -> None:
+        """Queue no call whose own kept row is being redeemed: both would write. The redeem takes that row in a write
+        transaction too, and it sees the queued row (`write_intake_kept.resent`)."""
+        from . import write_intake_kept
+
+        captured = write_intake_kept.capture(self.drainer.vault_root, self.command, self.arguments)
+        if captured is not None and write_intake_kept.redeemed_beside(conn, captured, self.entered_at):
+            raise _HeldDuringAdmission(write_intake_kept.answers_now(write_intake_kept.BEING_REDEEMED))
 
     def _stored_arguments(self, settles_through: ReplayOrigin | None) -> str:
         """The arguments the receipt keeps; a fetched Source that settles through its identical claim drops its links.
@@ -6055,6 +6076,19 @@ def _undenied(full: _IntakeCapacityRefusal) -> _IntakeCapacityRefusal:
 def _refused_unrun(error: OpError) -> bool:
     """Whether the boundary or the store was busy and this send committed nothing."""
     return error.code in ACCEPTED_REFUSALS and error.details.get("committed") is False
+
+
+def _answers_now(error: OpError) -> bool:
+    """Whether the busy answer names another attempt of the same save: it is never queued and gets no receipt."""
+    return getattr(error, "answers_now", False) is True
+
+
+def _claim_swept() -> Exception:
+    """The busy answer while a sweep files the save of the call's claim: a receipt would list that save twice."""
+    from .write_intake_kept import answers_now
+
+    note_resend()
+    return answers_now("the earlier attempt of this save is still being checked")
 
 
 def _refuse_open_claim() -> Any:

@@ -179,6 +179,10 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     if not isinstance(taken, _Taken):
         return taken
     key, claim = taken.key, taken.claim
+    if (beside := _sent_beside(taken)) is not None:
+        # The row keeps its time, so a landing of that call still counts as later than the row's refusal.
+        _finish(vault_root, intake_id, claim, restore=taken.state, restore_time=taken.updated_at, committed=False)
+        raise _busy(beside)
     held = None
     kept = None
     try:
@@ -380,6 +384,7 @@ def _resend_origin(command: Any, injected: tuple[Any, ...], leaf: Mapping[str, A
     from pydantic_core import to_jsonable_python
 
     from . import command_surface, writer_lease
+    from .edit_operations import OPERATION_MODELS
 
     try:
         # The redeem's own call takes no implicit claim, so its leaf reads the scope that the MCP binding derives.
@@ -387,6 +392,10 @@ def _resend_origin(command: Any, injected: tuple[Any, ...], leaf: Mapping[str, A
         if scope is None:
             return None
         call = command_surface.mcp_call_arguments(command, len(injected), leaf)
+        operation = call.get("operation")
+        if isinstance(operation, Mapping) and (model := OPERATION_MODELS.get(operation.get("kind"))) is not None:
+            # The binding hands over a page edit as its typed model, which names every default.
+            call["operation"] = model.model_validate(operation)
         return writer_lease.replay_origin(
             command, injected, {**to_jsonable_python(call), "implicit_idempotency_scope": scope},
         )
@@ -395,11 +404,17 @@ def _resend_origin(command: Any, injected: tuple[Any, ...], leaf: Mapping[str, A
         return None
 
 
+_SENT_AGAIN = "Not sent: the same save is being sent again already."
+
+
 class _Taken:
     """A kept row that this redeem moved to `redeeming`, with what its merged call needs."""
 
-    def __init__(self, row: Mapping[str, Any], key: str, claim: str | None) -> None:
+    def __init__(self, row: Mapping[str, Any], key: str, claim: str | None, taken_at: float) -> None:
         self.key, self.claim = key, claim
+        #: When `_take` was about to read the claim of the row's own call, and that claim.
+        self.taken_at, self.resend_claim = taken_at, row["resend_claim"]
+        self.updated_at = row["updated_at"]
         self.state = str(row["state"])
         self.command = str(row["command"])
         self.form = row["argument_form"] or "leaf"
@@ -501,7 +516,8 @@ def _take(
                 row = conn.execute(
                     "SELECT state, command, arguments, argument_form, surface, attempt_count, "
                     "redeem_key, redeem_fill, outcome, kept_custody, owner_attempt, target_collection, generation, "
-                    "target_item, resolved_target, superseded_at, "
+                    "target_item, resolved_target, superseded_at, updated_at, "
+                    f"{'resend_claim' if write_intake_kept._names_resend_claims(conn) else 'NULL'} AS resend_claim, "
                     f"scope, file_states, resolved_guard, {title} AS title, {write_intake_kept.unknown_columns(conn)}"
                     # A superseded unknown save keeps its unknown code in the `kept` state: no redeem runs it either.
                     f"({unresolved} OR error_code IS '{write_intake_kept.OUTCOME_UNKNOWN}') AS unresolved "
@@ -556,13 +572,15 @@ def _take(
                     "Send the save again once with its full arguments.",
                     details={"committed": False, "ref": ref},
                 )
+            taken_at = time.time()
             try:
                 # The same call may have been sent again since, and its landing could not close the row.
-                resent = write_intake_kept.resent(conn, intake_id, writer_lease.get_manager().idempotency)
+                resent = write_intake_kept.resent(conn, intake_id, writer_lease.get_manager().idempotency,
+                                                   vault_root)
             except (OSError, sqlite3.Error, TimeoutError, RuntimeError) as error:
                 raise _busy("Not sent: Evermatter could not check whether this save landed already.") from error
             if resent == "open":
-                raise _busy("Not sent: the same save is being sent again already.")
+                raise _busy(_SENT_AGAIN)
             if resent is not None and resent != "applied":
                 raise OpError(
                     "KEPT_SAVE_NEEDS_OWNER",
@@ -584,10 +602,30 @@ def _take(
                         row["state"],
                     ),
                 )
-                return _Taken(row, key, claim)
+                return _Taken(row, key, claim, taken_at)
     except FileNotFoundError:
         raise write_intake.reference_unavailable(started_at, lookup=False) from None
     return _applied(ref, row, claim, overrides)
+
+
+def _sent_beside(taken: _Taken) -> str | None:
+    """Why this redeem sends nothing, where the row's own call took its claim while this redeem took the row.
+
+    `_take` reads the claims before its mark is visible. A call that came between the two saw no redeem, so this second
+    read sees that call's claim (`write_intake_kept.refuse_beside_redeem`). A read that fails sends nothing.
+    """
+    from . import writer_lease
+
+    if taken.resend_claim is None:
+        return None
+    try:
+        found = writer_lease.get_manager().idempotency.standings([taken.resend_claim]).get(taken.resend_claim)
+    except (OSError, sqlite3.Error, TimeoutError, RuntimeError):
+        return "Not sent: Evermatter could not check whether this save landed already."
+    if found is None or found[0] == "uncommitted":
+        return None
+    # The call may also have run and ended between the two reads.
+    return _SENT_AGAIN if found[0] == "open" or found[1] >= taken.taken_at else None
 
 
 def _applied(ref: str, row: Mapping[str, Any] | None, claim: str | None,
@@ -898,6 +936,7 @@ def _finish(
     ending: _Ending | None = None,
     *,
     restore: str | None = None,
+    restore_time: float | None = None,
     committed: bool | None = None,
     request_claim: str | None = None,
     origin: ReplayOrigin | None = None,
@@ -907,7 +946,7 @@ def _finish(
 
     try:
         if ending is None:
-            _release(vault_root, intake_id, claim, restore)
+            _release(vault_root, intake_id, claim, restore, restore_time)
         else:
             _end(vault_root, intake_id, claim, ending, origin=origin)
     except (OSError, sqlite3.Error, OpError) as error:
@@ -1323,8 +1362,9 @@ def _swept_unknown() -> _Ending:
     return state, code, error, {"swept": True, "outcome_unknown": True}
 
 
-def _release(vault_root: Path, intake_id: str, claim: str | None, state: str | None = None) -> None:
-    """Give up the redeem's claim on the row, preserving its previous state where known."""
+def _release(vault_root: Path, intake_id: str, claim: str | None, state: str | None = None,
+             updated_at: float | None = None) -> None:
+    """Give up the redeem's claim on the row, preserving its previous state where known, and its time where given."""
     from . import write_intake, write_intake_kept
 
     returned = state or write_intake_kept.KEPT
@@ -1332,7 +1372,7 @@ def _release(vault_root: Path, intake_id: str, claim: str | None, state: str | N
         conn.execute(
             "UPDATE intake SET state = ?, redeem_key = NULL, owner_attempt = NULL, "
             "owner_phase = NULL, updated_at = ? WHERE id = ? AND state = ? AND redeem_key IS ?",
-            (returned, time.time(), intake_id, write_intake_kept.REDEEMING, claim),
+            (returned, time.time() if updated_at is None else updated_at, intake_id, write_intake_kept.REDEEMING, claim),
         )
 
 

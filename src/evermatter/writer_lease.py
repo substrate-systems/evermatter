@@ -302,6 +302,11 @@ def lease_lock_waits(holding: Callable[[Any], Any]) -> Iterator[None]:
         _LEASE_LOCK_HOLDING.reset(reset)
 
 
+def _held_by_sweep(owner: Any, attempt_id: Any) -> bool:
+    """Whether a sweep holds an open claim: it owns the claim under its own id, and the dead attempt's id stays."""
+    return owner is not None and owner != attempt_id
+
+
 class ClaimState(Enum):
     """What the claim of a save's key says about that save (`IdempotencyStore.claim_state`)."""
 
@@ -309,6 +314,8 @@ class ClaimState(Enum):
     FREE = auto()
     #: It runs, or it committed and owes the report of that: the save may still land through it.
     OPEN = auto()
+    #: Its process died, and a sweep is recording how it ended: the sweep files the save, so nothing else does.
+    SWEPT = auto()
     #: Its outcome is unknown and nothing runs it any more: its own route may run the call again.
     UNKNOWN = auto()
     #: It ended without a complete saved result, and proves no commit: its own route answers without running anything.
@@ -361,6 +368,8 @@ class _ResendCommit:
     #: The title of a save whose earlier attempt may have added this call's content already ("" names its target):
     #: the committed reply tells the agent once (OpenSpec settle-unknown-save-outcomes, decision 6).
     second_copy: str | None = None
+    #: When the call came, on the clock of the intake's rows.
+    entered_at: float = field(default_factory=time.time)
 
 
 _RESEND_COMMIT: ContextVar[_ResendCommit | None] = ContextVar("exomem_resend_commit", default=None)
@@ -4372,6 +4381,8 @@ class IdempotencyStore:
             return ClaimState.SETTLED
         if state in ("pending", "reserved", "executing") and self._owner_dead(row, now):  # nosemgrep: ep-word-membership -- the table's own closed state set
             return ClaimState.UNKNOWN
+        if state == "executing" and _held_by_sweep(row[4], row[5]):
+            return ClaimState.SWEPT
         # Any other state of the table counts as open: nothing runs the call again while its claim may still settle it.
         return ClaimState.OPEN
 
@@ -5725,8 +5736,7 @@ class IdempotencyStore:
                 None, self._read_exact_evidence(commit_evidence, row[0], attempt)
             )
         if state in {"pending", "reserved", "executing"}:
-            # A sweep that ends a dead claim owns it under its own id; the attempt's id stays.
-            return "pending", row[5] if row[4] is not None and row[4] != row[5] else None
+            return "pending", row[5] if _held_by_sweep(row[4], row[5]) else None
         if state in {"abandoned", "outcome_unknown"}:
             # An older release reads the state alone; this one also reads a `_HeadUnreported` commit's record.
             owed = _HeadReportOwed.from_json(row[2]) if state == "outcome_unknown" else None
@@ -5802,6 +5812,11 @@ class IdempotencyStore:
                 from . import write_intake
 
                 write_intake.note_resend()
+                if stored is not None:
+                    # The sweep's hold: the claim keeps the input until the sweep files it, so this call files nothing.
+                    from .write_intake_kept import answers_now
+
+                    raise answers_now("the earlier attempt of this save is still being checked")
                 raise OpError(
                     "MUTATION_ACKNOWLEDGEMENT_PENDING",
                     "an identical mutation is still executing; its commit outcome is not yet known",
@@ -8369,6 +8384,8 @@ class LeaseManager:
             )
         if store_attempt is not None:
             store_attempt.received = True
+        call_proof = _RESEND_COMMIT.get()
+        entered_at = time.time() if call_proof is None else call_proof.entered_at
         kept_capture = None
         if intake_replay is None and not bypass_generic_replay and (key is not None or store_attempt is not None):
             from . import write_intake_kept
@@ -9407,7 +9424,14 @@ class LeaseManager:
                     _ACTIVE_FAST_ACK_SESSION.reset(token)
 
             def invoke_protocol_leaf() -> Any:
-                if key is not None and write_intake._REDEEM.get() is not None:  # noqa: SLF001
+                if write_intake._REDEEM.get() is None:  # noqa: SLF001
+                    if intake_replay is None and not bypass_generic_replay:
+                        from . import write_intake_kept
+
+                        # The claim exists now, so a redeem of this call's kept row sees it, or this sees the redeem.
+                        write_intake_kept.refuse_beside_redeem(
+                            receipt_vault_root, kept_capture, command, received_kwargs, entered_at)
+                elif key is not None:
                     from . import write_intake_redeem
 
                     # Its claim exists now: a redeem that dies from here is known to have run.
