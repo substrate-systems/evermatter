@@ -11935,7 +11935,7 @@ def _download_outcome(handoffs: list[dict]) -> str:
         found = h.get("artifact") or {}
         name = found.get("file_name") or h["page"]
         if h.get("link"):
-            # The link carries no command: the skill's own text writes the one that fetches it.
+            # The person may read this line: it holds no command, and no value of `fetch`.
             line = (f"Open this link while signed in to Evermatter to download {name} ({found.get('size')} bytes): "
                     f"{h['link']} {_CLOUD_LINK_STEPS}")
             if _passes_egress(line):
@@ -12134,12 +12134,14 @@ def op_transfer_artifact(
             except (ValueError, OpError) as error:
                 # One refused page leaves the others deliverable; the reply names which one failed.
                 handoffs.append({"page": named, "error": {"message": str(error)}})
-        from . import artifact_recovery
+        from . import artifact_recovery, cloud_origin
         from . import upload_handoff as _upload_handoff
 
         for handoff in handoffs:
             if "deliveries" in handoff:
                 artifact_recovery.set_remaining_lifetimes(handoff["deliveries"])
+            if "fetch" in handoff:
+                cloud_origin.set_fetch_lifetime(handoff)
         return {
             "outcome": _download_outcome(handoffs),
             "if_transfer_fails": _upload_handoff.TRANSFER_FAILURE,
@@ -12168,9 +12170,9 @@ def op_transfer_artifact(
 
         from . import artifact_recovery, cloud_origin, command_surface
 
-        # The signed-in route's link grants nothing without the person's own session. The reply names no
-        # command: the skill's own text writes the one that fetches the link under that sign-in, and no bearer
-        # link or native resource ever leaves the cell.
+        # The signed-in route's link grants nothing without the person's own session. `fetch` holds a ticket for
+        # this one file beside an address that opens nothing alone. No address with a ticket in it and no native
+        # resource leaves the cell, and the reply names no command: the skill's own block fetches the file.
         found = artifact_recovery.describe(vault_root, artifact, expected_sha256=expected_sha256)
         reply = {
             "handoff_status": "handoff_prepared",
@@ -12190,6 +12192,11 @@ def op_transfer_artifact(
         else:
             reply["outcome"] = (f"The original {found['path']} is kept. It has no download link here. "
                                 f"{_CLOUD_WITHOUT_LINK}")
+        fetch = cloud_origin.fetch_values(found["path"])
+        # A value that the output scrubber blanks opens nothing, so the reply offers none.
+        if fetch is not None and all(_passes_egress(value) for value in fetch.values()):
+            reply["fetch"] = fetch
+            cloud_origin.set_fetch_lifetime(reply)
         return reply
     if hold:
         if operation != "upload" or artifact is not None or expected_sha256 is None:

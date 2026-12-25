@@ -1716,7 +1716,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           writes_pages=True,
           new_content=True),
     _tool("download_files", "Download files",
-          "Get the original files of pages back out of memory. The reply gives a link for each, for the person or the skill's download step.",
+          "Get the original files of pages back out of memory. The reply gives a link for each, for the person. When present, `fetch` holds an address and a short-lived ticket for one file: one GET with the ticket as its bearer returns the file.",
           DownloadFiles, "write", _download_files,
           [Route("transfer_artifact", when={"operation": "download"}, reverse=_spell_download)],
           claims=(("transfer_artifact", "download"),)),
