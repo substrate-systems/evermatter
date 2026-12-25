@@ -633,14 +633,21 @@ def _note_lookup(root: Path, packet: dict[str, Any], found: record_word_recall.F
     _machinery(packet)["record_words"] = state
 
 
-def _list_titles(session, found: record_word_recall.Found) -> dict[str, str]:
+def _list_titles(session, found: record_word_recall.Found, reads: Iterable[Read | None]) -> dict[str, str]:
     """The titles of lists whose rows hold words of the turn, by id: enough of them for each word that may be named.
+
+    ``reads`` holds what was read of the lists: one whose rows may all be shown is not named (`_lists_of`), so a
+    further list is looked up in its place, at most one for each list with rows.
 
     Each list passes the admission that also decides whether its rows are read, so a list that this caller may not see
     gets no title.
     """
     titles: dict[str, str] = {}
     refused: set[str] = set()
+    read = Counter()
+    for each in reads:
+        if each is not None and each.rows:
+            read[each.title] += len(each.rows)
 
     def admitted(collection_id: str) -> bool:
         if collection_id not in titles and collection_id not in refused:
@@ -657,8 +664,10 @@ def _list_titles(session, found: record_word_recall.Found) -> dict[str, str]:
         for collection_id in list(found.matches)[:MAX_LISTED]:
             admitted(collection_id)
         for word in _nameable(found.left_out):
-            for _each in islice(filter(admitted, found.left_in.get(word, ())), NAMED_LISTS):
-                pass
+            rows_in = found.left_in.get(word, {})
+            for _each in islice(filter(admitted, rows_in), NAMED_LISTS + len(read)):
+                if len(_lists_of(rows_in, read, titles)) == NAMED_LISTS:
+                    break
     except Exception:  # noqa: BLE001 - the time is spent or a list cannot be read; the words stand without further lists
         log.debug("records digest: not every list of a word could be named", exc_info=True)
     return titles
@@ -766,7 +775,7 @@ def _read_all(root: Path, jobs: Sequence[Reach], reads: runtime.SharedSnapshot |
                         except QueryError as error:
                             out[job] = _refused(error, job)
                 # After the rows, which need the time more.
-                titles |= _list_titles(session, found)
+                titles |= _list_titles(session, found, out.values())
         except QueryError as error:
             log.debug("records digest: the store could not be read: %s", error)
             for job in jobs:

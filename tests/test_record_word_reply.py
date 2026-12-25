@@ -790,6 +790,35 @@ def test_a_text_field_that_refers_to_another_row_is_not_indexed():
     assert record_word_index.indexable_fields(manifest) == [("item", True)]
 
 
+def test_a_further_list_is_named_when_the_reply_may_show_the_rows_of_the_first_two(store, monkeypatch):  # noqa: F811
+    """The first two lists hold the word in as many rows as the reply shows of them, so neither can be named."""
+    def of(title: str, *items: str) -> dict:
+        return {"title": title, "key": ["item"], "fields": {"item": "string"}, "rows": [{"item": item} for item in items]}
+
+    shown = ("Zorblex one", "Zorblex two", "Zorblex three")
+    lists = {
+        "first": of("First shelf", *shown, "Bracket red", "Bracket blue"),
+        "second": of("Second shelf", *shown, "Bracket green", "Bracket grey"),
+        **{f"further{n}": of(f"Further shelf {n}", f"Bracket {n}") for n in range(5)},
+    }
+    root = filled(store, monkeypatch, lists)
+    whole, asked = runtime.ReadSession.admit_lookup, []
+
+    def counted(session, collection_id, **kwargs):
+        asked.append(collection_id)
+        return whole(session, collection_id, **kwargs)
+
+    monkeypatch.setattr(runtime.ReadSession, "admit_lookup", counted)
+    packet, _cuts = recalled(root, "zorblex or a bracket?")
+    entries = {entry["collection"]["title"]: len(entry["rows"]) for entry in packet["records"]["entries"]}
+    assert entries == {"First shelf": 3, "Second shelf": 3} and names_unshown(packet, ("bracket",)), packet
+    further = sorted(identity(name) for name in lists if name.startswith("further"))
+    titles = {identity(name): spec["title"] for name, spec in lists.items()}
+    assert packet["generation"].get("record_words_unshown_in") == {"bracket": [titles[each] for each in further[:2]]}, packet
+    # Of the five further lists only the two that are named were looked up.
+    assert {*asked} == {identity("first"), identity("second"), *further[:2]}
+
+
 def test_a_value_that_the_index_does_not_cover_is_not_found(store, monkeypatch):  # noqa: F811
     """The design lists these under "Not found". When one of them is found, that text and the requirement must change."""
     lists = {"odd": {"title": "Odd things", "key": ["item"],
