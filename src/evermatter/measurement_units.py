@@ -99,10 +99,6 @@ def _exact(entry: registry.Entry) -> tuple[str, ...]:
     return (entry.attributes.get("symbol"), *(spellings if isinstance(spellings, list) else ()))
 
 
-def _folded(names) -> set[str]:
-    return {token for token in map(registry.token, names) if token}
-
-
 def _named(text: str) -> str:
     """`text` folded as a name is, or "" when folding would drop more than case, spaces and the marks of a name.
 
@@ -112,9 +108,8 @@ def _named(text: str) -> str:
     return registry.token(text) if kept else ""
 
 
-def _variant(symbol: str) -> str:
-    """`symbol` folded as a name is, or "" when folding would drop a sign: °C is no case variant of a name c."""
-    return registry.token(symbol) if symbol.isascii() else ""
+def _folded(names) -> set[str]:
+    return {token for token in map(_named, names) if token}
 
 
 def _check(entry: registry.Entry, entries: Mapping[str, registry.Entry]) -> None:
@@ -130,7 +125,7 @@ def _check(entry: registry.Entry, entries: Mapping[str, registry.Entry]) -> None
     if _rational(attributes.get("factor"), "factor") <= 0:
         raise registry.RegistryError("INVALID_MEASUREMENT_UNIT: factor is greater than zero")
     _rational(attributes.get("offset"), "offset")
-    if _folded(entry.aliases) & set(map(_variant, _exact(entry))):
+    if _folded(entry.aliases) & set(map(_named, _exact(entry))):
         raise registry.RegistryError(
             f"INVALID_MEASUREMENT_UNIT: an alias of {entry.key} folds onto its own symbol or spelling, so every case "
             "variant of that symbol would match it; write the variant in spellings")
@@ -156,7 +151,7 @@ class _Answers:
         exact, names = self._of(entry)
         for symbol in exact:
             self._exact[symbol] = entry.key
-            self._variants.setdefault(_variant(symbol), set()).add(entry.key)
+            self._variants.setdefault(_named(symbol), set()).add(entry.key)
         for name in names:
             self._names.setdefault(name, set()).add(entry.key)
 
@@ -168,7 +163,7 @@ class _Answers:
         """Each `(text, other unit)` where a name of one is a case variant of a symbol or spelling of the other."""
         exact, names = self._of(entry)
         return {(name, key) for name in names for key in self._variants.get(name, ())} | {
-            (name, key) for name in map(_variant, exact) if name for key in self._names.get(name, ())}
+            (name, key) for name in map(_named, exact) if name for key in self._names.get(name, ())}
 
     def names(self, entry: registry.Entry) -> set[tuple[str, str]]:
         """Each `(text, other unit)` where both have the same folded name."""
@@ -354,7 +349,7 @@ def _answering(found: Mapping[str, Unit], text: str) -> tuple[tuple[str, ...], t
 
     The first holds a second key only for a shipped symbol that is also a name of another shipped unit.
     """
-    folded = _variant(text) if any(text in item.exact for item in found.values()) else _named(text)
+    folded = _named(text)
     written = text.casefold()
     answering = [item for item in found.values()
                  if text in item.exact or folded and folded in item.names or written in item.written]
@@ -371,10 +366,10 @@ def _amount(found: Mapping[str, Unit], text: str) -> str:
     Money is what no other unit converts to. A speed is a quantity of its own, so `km/h` never becomes `km`.
     """
     signs = [mark for mark in text if unicodedata.category(mark) == "Sc"]
-    head, slash, _ = text.partition("/")
+    head, slash, _ = text.replace(" per ", "/").partition("/")
     for part in (*signs, *([head.strip()] if slash else ())):
         symbols, answering = _answering(found, part)
-        if len(symbols) == len(answering) == 1:
+        if len(symbols) < 2 and len(answering) == 1:
             only = found[answering[0]]
             if part in signs or sum(item.quantity == only.quantity for item in found.values()) == 1:
                 return (f"unit {text!r} is more than a unit: send the unit {only.symbol} alone; what the amount is for "

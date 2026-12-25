@@ -558,6 +558,7 @@ def test_the_refusal_of_an_unknown_unit_names_the_row_that_lands():
 
 @pytest.mark.parametrize(("text", "says"), [
     ("€/month", "send the unit EUR"), ("EUR/month", "send the unit EUR"), ("€ per month", "send the unit EUR"),
+    ("euros/month", "send the unit EUR"), ("EUR per month", "send the unit EUR"), ("km per day", "send the number alone"),
     ("12€", "send the unit EUR"), ("km/day", "send the number alone"), ("mg/dL", "send the number alone"),
     ("CUP/month", "send the number alone"), ("metres²", "not a known unit"), ("½ hour", "not a known unit"),
     ("$/year", "three-letter code"), ("$", "three-letter code"), ("£/week", "three-letter code"), ("%month", "not a known unit"),
@@ -575,6 +576,25 @@ def test_a_sign_names_its_currency_beside_a_vault_unit_of_the_same_quantity(tmp_
 
     with pytest.raises(measurement_units.UnitError, match="send the unit EUR alone"):
         measurement_units.resolve(tmp_path, "€/month")
+
+
+def test_a_unit_whose_symbol_or_label_has_a_sign_overlaps_no_word_in_it(tmp_path):
+    # Defect: the names of a new unit still folded without their sign, so `€/month` was refused as the month.
+    fee = {**vault_unit("$/month", quantity="fee"), "label": "€/month"}
+    overlay(tmp_path, {"monthly-fee": fee})
+
+    assert not registry.load(measurement_units.SPEC, tmp_path).findings
+    assert {measurement_units.resolve(tmp_path, text).key for text in ("$/month", "€/month")} == {"monthly-fee"}
+    assert measurement_units.resolve(tmp_path, "month").shipped
+
+
+def test_a_vault_row_under_a_shipped_key_is_not_called_shipped(tmp_path):
+    overlay(tmp_path, {"week": vault_unit("wk", quantity="time", factor="144000")})
+    document = {"entries": {"week": {}}}
+
+    with pytest.raises(registry.RegistryError, match="this vault's own row week .* remove week"):
+        measurement_units.SPEC.adapter.put(document, "week", registry.load(measurement_units.SPEC, tmp_path).entries["week"],
+                                           existing=True)
 
 
 def test_a_deprecated_row_under_a_shipped_key_is_reported(tmp_path):

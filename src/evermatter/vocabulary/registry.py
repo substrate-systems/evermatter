@@ -376,6 +376,9 @@ class FixedPackAdapter:
         return typed.findings
 
     def put(self, document: dict[str, Any], key: str, entry: Entry, *, existing: bool) -> None:
+        if self.shadows(document, key):
+            raise RegistryError(f"PACK_ENTRY_FIXED: this vault's own row {key} keeps the key of a shipped entry and stays "
+                                f"as it is; remove {key} to use the shipped entry, or save the change under another key")
         if key in self._shipped():
             raise RegistryError("PACK_ENTRY_FIXED: shipped entries cannot be changed")
         row = entry.as_dict()
