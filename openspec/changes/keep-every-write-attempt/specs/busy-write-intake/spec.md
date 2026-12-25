@@ -616,11 +616,11 @@ When a kept write misses its bound, the service SHALL hold the arguments in the 
 
 ### Requirement: A kept save whose content stands leaves the notice
 
-After each start and once a day, the service SHALL supersede an open kept row with a definite refusal when the vault holds exactly what the row would save, read as the login that sent it. For a row save, every field has its value or its removal. For a fact, a current statement of its page has the same text and everything that the save put beside it, and a replaced statement is no longer current. Any other row SHALL stay open. The pass SHALL write nothing to the vault.
+After each start and once a day, the service SHALL supersede an open kept row with a definite refusal when the vault holds exactly what the row would save, read as the login that sent it. For a row save, every field has its value or its removal. For a fact, a current statement of its page (the named one, for a rewrite in place) has the text and every part that the save sent, and a replaced one is no longer current. Any other row SHALL stay open. The pass SHALL write nothing to the vault.
 
 #### Scenario: The correction landed under an earlier release
 
-- **WHEN** a row save was refused for its unit, the same row landed with the number under a longer field name that names the unit, and the kept row stayed open
+- **WHEN** an add with `new_collection` was refused for its unit, the same row landed with the number under a longer field name that names the unit, and the kept row stayed open
 - **AND** the service starts with this release
 - **THEN** the kept row leaves `unsettled_writes` and the notice, and keeps its input
 
