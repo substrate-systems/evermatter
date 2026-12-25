@@ -353,14 +353,38 @@ class _Publisher:
                 self.retry = None
 
 
+#: The readers of the read that runs now, in a process that serves no runtime (``one_reads_pool``).
+_ONE_READS_POOL: ContextVar[connection.ReaderPool | None] = ContextVar("collection_store_one_reads_pool", default=None)
+
+
+@contextmanager
+def one_reads_pool(root) -> Iterator[None]:
+    """Lend the steps of one read each other's readers of the store, in a process that has no writer to lend them.
+
+    They close as the block ends. A reader that outlived it would keep the last commits in the WAL, and would stop the
+    writer from replacing the file (``connection.ReaderPool``).
+    """
+    pool = connection.ReaderPool(connection.store_path(root))
+    token = _ONE_READS_POOL.set(pool)
+    try:
+        yield
+    finally:
+        _ONE_READS_POOL.reset(token)
+        pool.close()
+
+
 def reader_pool(root, path):
-    """The reader pool of the serving runtime's cached writer for the store at ``path``, else None.
+    """The reader pool of the serving runtime's cached writer for the store at ``path``, else the one of the read that
+    runs now (``one_reads_pool``), else None.
 
     None means open a fresh reader, as every read did before the pool: no runtime serves ``root``
     here, it holds no live writer, or that writer is not on this store file (R2).
     """
     runtime = _SERVING.get(root) or _SERVING.get(Path(root).resolve())
-    return None if runtime is None else runtime.reader_pool(path)
+    if runtime is not None:
+        return runtime.reader_pool(path)
+    pool = _ONE_READS_POOL.get()
+    return pool if pool is not None and Path(path) == pool.path else None
 
 
 def admitted(root) -> bool:

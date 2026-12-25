@@ -2031,8 +2031,14 @@ def reserve_decision_memo(entries: int) -> None:
     membership_module.reserve_memo(_DECISION_MEMO_MAX)
 
 
-def clear_decision_memo() -> None:
+def forget_decisions() -> None:
+    """Drop every kept decision. The names of the vault's files stay: a request without a published census checks the
+    stamp of each folder, and reads again those that changed."""
     _DECISION_MEMO.clear()
+
+
+def clear_decision_memo() -> None:
+    forget_decisions()
     artifact_census.clear()
 
 

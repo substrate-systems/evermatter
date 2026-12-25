@@ -448,7 +448,7 @@ def test_a_records_query_gets_the_workers_reply(service, query):
         "sum": ("served", query(options={"aggregate": "sum:word_count"})),
         "title": ("served", titled("quarterly-note")),
         "title miss": ("served", titled("gannet")),
-        "list": ("served", listed),
+        "list": ("full_list", listed),
         "an unknown column": ("args_unported", query(columns=["gannet"])),
         "REST": ("", lambda: service.post_rest("record_memory", {"action": "query", **ledger})),
         "a page beside a collection": ("served", lambda: service.post_mcp(

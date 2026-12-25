@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import threading
 import time
 from contextlib import closing
@@ -34,6 +35,7 @@ from evermatter import (
     read_gate,
     recall_canary,
     request_budget,
+    reserved_paths,
     runtime_state,
     server,
     source_corrections,
@@ -44,6 +46,7 @@ from evermatter import (
 )
 from evermatter import vault as vault_module
 from evermatter.collection_store import connection
+from evermatter.collection_store import runtime as collection_runtime
 from evermatter.governance import egress, principal, raw_protection, receipts
 from evermatter.governance import store as governance_store
 from evermatter.read_door_process import DOOR
@@ -366,6 +369,62 @@ def test_a_page_with_links_is_decided_over_one_opened_store(ask, vault, monkeypa
     pages = [path.relative_to(vault).as_posix() for path in (vault / "Knowledge Base/Notes").rglob("*.md")]
     assert len(pages) > 3 and way([]) == way(pages) == ("served", 1)
     assert way([PAGE], lambda: _deny_unrelated_folder_to_owner(vault))[0] == "withheld"
+
+
+def test_the_steps_of_one_read_share_a_reader_that_closes_with_the_read(ask, door, vault, monkeypatch):
+    """Catches a door that opens the store again for each step of a read, which costs more than the read itself, and a
+    reader that outlives the read and keeps the store's writer from closing its log."""
+    for name in LEASE_ENV:
+        monkeypatch.delenv(name, raising=False)
+    _enter_store_mode(vault)
+    path, lent = connection.store_path(vault), []
+
+    def step():
+        with connection.store_reader(path, collection_runtime.reader_pool(vault, path)) as reader:
+            lent.append(reader)
+            return reader.execute("SELECT count(*) FROM store_meta").fetchone()[0]
+
+    with connection.open_writer(path, lease_check=lambda: True) as handle:
+        def commit():
+            before = step()
+            with handle.transaction() as tx:
+                tx.execute("INSERT INTO store_meta(key, value) VALUES ('a_later_commit', '1')")
+            assert step() == before + 1, "a later step sees the store as an earlier one did"
+
+        assert door(OTHER, meanwhile=commit)[0] == "served"
+    assert len(lent) == 2 and lent[0] is lent[1]
+    with pytest.raises(sqlite3.ProgrammingError):
+        lent[0].execute("SELECT 1")
+    assert collection_runtime.reader_pool(vault, path) is None
+
+
+def test_a_file_that_comes_moves_or_goes_between_two_reads_is_known_to_the_later_one(door, vault):
+    """Catches a door that masks the names of withheld files by the folders as an earlier read listed them."""
+    _deny_unrelated_folder_to_owner(vault)
+    (vault / OTHER).write_text(TEXT + "\nSee late-arrival.md and moved-arrival.md.\n", encoding="utf-8")
+    late, moved = ((vault / PAGE).with_name(name) for name in ("late-arrival.md", "moved-arrival.md"))
+
+    def shown():
+        way, reply, _ = door(OTHER)
+        assert way == "served"
+        return ["late-arrival" in str(reply), "moved-arrival" in str(reply)]
+
+    reads = [shown()]
+    for change in (lambda: late.write_text(TEXT, encoding="utf-8"), lambda: late.rename(moved), moved.unlink):
+        change()
+        reads.append(shown())
+    assert reads == [[True, True], [False, True], [True, False], [True, True]]
+
+
+def test_a_door_that_warms_up_knows_the_private_files(ask, door, vault, monkeypatch):
+    """Catches a first read that walks the whole vault for them, which takes longer than its caller waits."""
+    assert door()[0] == "served"
+    reserved_paths.invalidate_identity_catalogue(vault)
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_RECORD_MEMORY", "off")
+    monkeypatch.setattr(vault_module, "resolve_vault", lambda: vault)
+    monkeypatch.setattr(read_door, "BUDGET_MS", 60_000)
+    read_door_serve.prime()
+    assert reserved_paths.identity_catalogue_ready(vault)
 
 
 def test_a_door_that_warms_up_records_no_release(ask, door, vault, monkeypatch):

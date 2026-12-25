@@ -162,6 +162,7 @@ def _owners_read(attempt: read_door.Attempt, command: Any, arguments: dict[str, 
 def _slot(command: str, root: Path) -> Iterator[tuple[read_gate.Window, read_gate.Lease]]:
     """One of the door's reader slots, with the read gate held shared until the block ends."""
     from . import foreground_signal
+    from .collection_store import runtime
     from .read_door_process import DOOR
 
     lease = None if DOOR.link is None else DOOR.link.lease
@@ -180,7 +181,9 @@ def _slot(command: str, root: Path) -> Iterator[tuple[read_gate.Window, read_gat
                   read_gate.window(root, runtime_dir, lease) as window):
                 if window is None:
                     raise Pass("gate_closed")
-                yield window, lease
+                # Inside the gate: whoever closes it to replace the store finds no reader of this read.
+                with runtime.one_reads_pool(root):
+                    yield window, lease
         finally:
             DOOR.window_closed(opened)
 
@@ -496,35 +499,25 @@ def _records_frame(root: Path, given: dict[str, Any], waits_until: float) -> tup
     from .collection_store import runtime
     from .command_surface import serves_no_rendered
 
+    if given == {"action": "inspect"}:
+        # The worker counts the notes that wait for a row from what it keeps in memory, and says null when that missed a
+        # save. The door sees only the last state on disk, which looks whole.
+        raise Pass("full_list")
     while saves := runtime.owed_to_request(root, given.get("collection")):
         if time.monotonic() >= waits_until:
             raise Pass("saves_pending")
         time.sleep(SAVES_LOOK_SECONDS)
     if saves is None:
         raise Pass("saves_unknown")
-    listed = given == {"action": "inspect"}
-    with _store_view(root) if listed else nullcontext():
-        return given, {"records": read_engine_client.records_frame_state(
-            root, given, flat=serves_no_rendered(), pending_saves=saves,
-            unreflected=_unreflected(root, waits_until) if listed else None)}
-
-
-def _unreflected(root: Path, until: float) -> dict[str, int | None]:
-    """How many notes each collection of a list waits for."""
-    budget = request_budget.RequestBudget(seconds=until - time.monotonic())
-    try:
-        with request_budget.checking(request_budget.ReadCheckpoint(budget)):
-            return read_engine_client.unreflected_counts(root)
-    except request_budget.ReadBudgetExhausted:
-        raise Pass("deadline") from None
+    return given, {"records": read_engine_client.records_frame_state(
+        root, given, flat=serves_no_rendered(), pending_saves=saves)}
 
 
 @contextmanager
 def _store_view(root: Path) -> Iterator[None]:
     """Bind the store's last commit for this process's own reads, as the worker binds it beside its store thread.
 
-    Python reads the store for a list of collections (which files the store owns, and which notes wait for a row), and
-    to decide the release of a collection that the store owns."""
+    Python reads the store to decide the release of a collection that the store owns."""
     with _store_reader(root) as bound, bound():
         yield
 
@@ -619,7 +612,7 @@ def _forget(root: Path) -> None:
     membership.clear_memo()
     page_admission.forget_scopes(root)
     admission_memo.forget(root)
-    egress.clear_decision_memo()
+    egress.forget_decisions()
     connector_boundary.forget()
 
 
@@ -630,7 +623,7 @@ def prime() -> str | None:
     """Rehearse the flow for each command, on a name nothing holds. Raises ``Pass`` while something that
     every request needs is not there: the lease, the gate or the engine. Gives what became of the engine's folder
     listing (``_list_folders``), or None without a command that needs one."""
-    from . import commands, vault
+    from . import commands, reserved_paths, vault
     from .governance import principal
 
     root = vault.resolve_vault()
@@ -654,13 +647,9 @@ def prime() -> str | None:
         # Any other answer of the engine's stands until the vault or the release changes, so it is no reason to wait.
         if "engine" not in attempt.timings or passed.reason == "store_closed":
             raise passed
-    if "record_memory" in warmed:
-        # A list also decides the release of a stored collection, which is slow the first time. Its own end is no
-        # reason to wait: a vault may hold more collections than one request can list.
-        try:
-            rehearse("record_memory", {"action": "inspect"})
-        except Exception:  # noqa: BLE001 - only a warm-up; a request that fails so goes to the worker
-            log.warning("the read door could not rehearse a list of collections", exc_info=True)
+    if warmed:
+        # The first release walks the vault for its private files, which takes longer than a caller waits.
+        reserved_paths.warm_identity_catalogue_before_boundary(root)
     if "read_memory" not in warmed:
         return None
     return _list_folders(lambda: rehearse("read_memory", _NO_PAGE)[1].reason)
