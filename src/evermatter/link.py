@@ -57,7 +57,6 @@ from .vault import (
     PlannedWrite,
     WikilinkResolver,
     canonical_vault_rel,
-    escape_wikilinks_for_log,
     filename_adjusted_warning,
     kb_root,
     normalize_body_wikilinks,
@@ -770,21 +769,6 @@ def _log_entry_body(
     if origin is not None:
         parts.append(promotions.origin_clause(origin))
     return " ".join(parts)
-
-
-def _prepend_log_entry(
-    text: str, *, date_iso: str, rel_path: str, body: str
-) -> str:
-    """Insert `## [<date>] link | <kb-relative-path>` after the `---` separator."""
-    title = managed_relative(rel_path)
-    new_entry = f"## [{date_iso}] link | {title}\n\n{escape_wikilinks_for_log(body)}\n"
-    if new_entry in text:
-        return text
-    sep_idx = text.find(indexes.LOG_SEPARATOR)
-    if sep_idx == -1:
-        return text.rstrip() + "\n\n" + new_entry + "\n"
-    insertion_point = sep_idx + len(indexes.LOG_SEPARATOR)
-    return text[:insertion_point] + "\n" + new_entry + "\n" + text[insertion_point:]
 
 
 def _authored_entity(project: str | None, tags: list[str] | None) -> dict[str, object]:

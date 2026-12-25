@@ -30,6 +30,7 @@ from . import (
     provenance,
     relation_registry,
     request_budget,
+    saves_of_days,
     semantic_blocks,
     semantic_contract,
     semantic_index,
@@ -1258,7 +1259,8 @@ def observe_memory(
                 date_iso=temporal.stamp(today or temporal.now()),
                 op="observe",
                 rel_path_no_ext=editable.rel_path.removesuffix(".md"),
-                body=f"Structured semantic-unit {op} via observe_memory.",
+                body=saves_of_days.fact_entry_body(
+                    op, getattr(removed_unit if op == "remove" else proposed_unit, "unit_ref", None)),
                 operation_token=(
                     "observe:"
                     + hashlib.sha256(

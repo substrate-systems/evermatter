@@ -1210,11 +1210,8 @@ def preserve(
         log_held = store_read.holds_file(vault_root, relative_posix(log_file, vault_root))
         if log_held and not raw_protection and effect_admitted(log_file):
             current_log, live_guard = read_guarded_text(vault_root, log_file)
-            new_log = _prepend_log_entry(
-                current_log,
-                date_iso=stamp_iso,
-                rel_path=rel_artifact,
-                body=log_body,
+            new_log = prepend_log_entry(
+                current_log, date_iso=stamp_iso, op="preserve", rel_path_no_ext=rel_artifact, body=log_body,
             )
             # The log write carries its rotation, as every other log writer's does.
             writes.extend(plan_log_content(vault_root, log_text=new_log, live_guard=live_guard).writes)
@@ -3142,15 +3139,6 @@ def _set_extracted_text(content: str, text: str, low_confidence: str = "") -> st
     if kind == _END_LEGACY_NOTES:
         boundary = f"{SIDECAR_PRESERVED_NOTES_SENTINEL}\n{boundary}"
     return content[:idx] + block + "\n" + boundary
-
-
-def _prepend_log_entry(
-    text: str, *, date_iso: str, rel_path: str, body: str
-) -> str:
-    """Insert `## [<date>] preserve | <kb-relative-path>` after the `---` separator."""
-    return prepend_log_entry(
-        text, date_iso=date_iso, op="preserve", rel_path_no_ext=rel_path, body=body
-    )
 
 
 def _raise(code: str, missing: list[str], reason: str):

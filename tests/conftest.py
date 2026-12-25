@@ -576,6 +576,30 @@ def _intake_bounds_off_the_runner_clock():
         yield shipped
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _log_operations_have_a_count():
+    """Refuse a log entry whose operation `saves_of_days.LOG_OPERATIONS` does not hold.
+
+    The saves of a day count an unknown operation as "other changes", so a writer that adds a name must also say
+    there whether it keeps or changes something. Production writes any name: a missing line must not lose an entry.
+    """
+    from evermatter import saves_of_days, vault
+
+    write = vault.prepend_log_entry
+
+    def checked(log_text, **entry):
+        assert entry["op"] in saves_of_days.LOG_OPERATIONS, (
+            f"add the log operation {entry['op']!r} to saves_of_days.LOG_OPERATIONS")
+        return write(log_text, **entry)
+
+    with pytest.MonkeyPatch.context() as patch:
+        # A module that imported the writer by name holds its own binding; one loaded later takes the patched one.
+        for name, module in list(sys.modules.items()):
+            if name.partition(".")[0] == "evermatter" and getattr(module, "prepend_log_entry", None) is write:
+                patch.setattr(module, "prepend_log_entry", checked)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _fresh_settings_conflict_record(monkeypatch):
     """`env_compat` keeps the conflicts it saw at promotion for the whole process; a test's must not outlive it."""

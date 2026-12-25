@@ -13186,6 +13186,9 @@ def prepend_log_entry(
     the managed root is stripped from the title for compactness (matches
     the existing add/edit/preserve log style); paths outside KB keep the
     full vault-relative form so curated-tree writes stay traceable.
+
+    Every command that writes the log builds its entry here. The test suite refuses an `op` that
+    `saves_of_days.LOG_OPERATIONS` does not hold.
     """
     title = managed_relative(rel_path_no_ext)
     newline = document_newline(log_text)
@@ -13467,9 +13470,19 @@ def _operation_log_paths(vault_root: Path) -> list[Path]:
     return [live, *sorted(archives)]
 
 
+def _unquoted_log_body(lines: list[str]) -> str:
+    """An entry's body as its writer passed it: `prepend_log_entry` quotes each line of a caller's prose."""
+    text = "\n".join(lines).strip("\n")
+    lines = text.split("\n")
+    if text and all(line.startswith(">") for line in lines):
+        return "\n".join(line.removeprefix(">").removeprefix(" ") for line in lines)
+    return text
+
+
 def _operation_log_entries(text: str, parser: MarkdownIt) -> list[dict[str, Any]]:
-    """The activity sections of one log file, with the provenance fence each carries."""
+    """The activity sections of one log file, each with its body and the provenance fence it carries."""
     tokens = parser.parse(text)
+    lines = markdown_lf(text).split("\n")
     sections = [i for i, token in enumerate(tokens)
                 if token.type == "heading_open" and token.tag == "h2" and token.level == 0]
     entries: list[dict[str, Any]] = []
@@ -13480,11 +13493,13 @@ def _operation_log_entries(text: str, parser: MarkdownIt) -> list[dict[str, Any]
         if not header.startswith("[") or not separator or not bar:
             continue
         stop = sections[index + 1] if index + 1 < len(sections) else len(tokens)
+        end = tokens[stop].map[0] if stop < len(tokens) else len(lines)
         entry: dict[str, Any] = {"date": stamp, "op": op, "path": title}
         for token in tokens[at:stop]:
             # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
             if token.type != "fence" or token.info != "exomem-operation-v1" or token.level != 0:
                 continue
+            end = min(end, token.map[0])
             try:
                 value = json.loads(token.content)
             except (ValueError, TypeError):
@@ -13494,12 +13509,16 @@ def _operation_log_entries(text: str, parser: MarkdownIt) -> list[dict[str, Any]
                 entry["provenance"] = value
             else:
                 entry["provenance_invalid"] = True
+        entry["body"] = _unquoted_log_body(lines[tokens[at].map[1]:end])
         entries.append(entry)
     return entries
 
 
-def read_operation_log(vault_root: Path) -> dict[str, Any]:
-    """Read activity sections and structured provenance from live and rotated logs."""
+def operation_log_files(vault_root: Path) -> Iterator[list[dict[str, Any]] | None]:
+    """The entries of each file of the operation log, newest first in each; None for a file that cannot be read.
+
+    The live log comes first. An archive holds entries older than the live log's, but its name tells no order.
+    """
     from .vault_store import read as store_read
 
     paths = _operation_log_paths(vault_root)
@@ -13508,9 +13527,6 @@ def read_operation_log(vault_root: Path) -> dict[str, Any]:
             return view.bodies(relative_posix(path, vault_root) for path in paths)
 
     bodies = store_read.from_store(vault_root, relative_posix(paths[0], vault_root), stored_bodies)
-    entries: list[dict[str, Any]] = []
-    failed = 0
-    read = 0
     parser = MarkdownIt("commonmark")
     for path in paths:
         try:
@@ -13523,15 +13539,21 @@ def read_operation_log(vault_root: Path) -> dict[str, Any]:
             else:
                 text, _guard = read_guarded_text(vault_root, path)
         except (OSError, UnicodeError, ValueError):
-            failed += 1
+            yield None
             continue
-        read += 1
-        entries.extend(_operation_log_entries(text, parser))
+        yield _operation_log_entries(text, parser)
+
+
+def read_operation_log(vault_root: Path) -> dict[str, Any]:
+    """Read activity sections, their bodies and structured provenance from live and rotated logs."""
+    from .vault_store import read as store_read
+
+    files = list(operation_log_files(vault_root))
     return {
-        "entries": entries,
-        "live_log_present": store_read.holds_file(vault_root, relative_posix(paths[0], vault_root)),
-        "files_read": read,
-        "files_unreadable": failed,
+        "entries": [entry for entries in files if entries is not None for entry in entries],
+        "live_log_present": store_read.holds_file(vault_root, managed_join("log.md")),
+        "files_read": sum(entries is not None for entries in files),
+        "files_unreadable": sum(entries is None for entries in files),
     }
 
 

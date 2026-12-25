@@ -37,10 +37,10 @@ from .vault import (
     PathGuard,
     PlannedWrite,
     document_newline,
-    escape_wikilinks_for_log,
     is_scan_skipped_runtime_name,
     kb_root,
     obsidian_uses_kb_root,
+    prepend_log_entry,
     read_guarded_text,
     render_wikilink_target,
     render_wikilinks_for_vault,
@@ -184,12 +184,13 @@ def compute_updates(
         activity_summary=activity_summary,
     )
 
-    log_new = _update_log(
+    log_new = prepend_log_entry(
         log_text,
         date_iso=stamp_iso or date_iso,
-        rel_source_path=rel_source_path,
-        log_entry_body=log_entry_body
-        + (f"\n\n{trim_note}" if trim_note else ""),
+        op="add",
+        rel_path_no_ext=rel_source_path,
+        # Quoted, because the title of a Source is the caller's text and may hold a line in the form of an entry.
+        body=log_entry_body + (f"\n\n{trim_note}" if trim_note else ""),
     )
 
     resolver = _landing_resolver(vault_root, rel_source_path)
@@ -1669,26 +1670,6 @@ def _render_listing(
     )
 
 
-def _update_log(
-    text: str,
-    *,
-    date_iso: str,
-    rel_source_path: str,
-    log_entry_body: str,
-) -> str:
-    """Prepend `## [<date>] add | <path>` entry right after the `---` separator."""
-    title = managed_relative(rel_source_path)
-    new_entry = f"## [{date_iso}] add | {title}\n\n{escape_wikilinks_for_log(log_entry_body)}\n"
-
-    sep_idx = text.find(LOG_SEPARATOR)
-    if sep_idx == -1:
-        # No separator — append at end.
-        return text.rstrip() + "\n\n" + new_entry + "\n"
-
-    insertion_point = sep_idx + len(LOG_SEPARATOR)
-    return text[:insertion_point] + "\n" + new_entry + "\n" + text[insertion_point:]
-
-
 def _replace_section(
     text: str, header: str, new_block: str, *, next_h2_or_end: bool
 ) -> str:
@@ -2122,10 +2103,9 @@ def _spellings(name: str) -> tuple[str, ...]:
     return (name,) if name == rooted or name.startswith(managed_join("")) else (name, rooted)
 
 
-# The heading that the log writers produce, `## [<stamp>] <op> | <title>` (`vault.prepend_log_entry`, and the
-# `_prepend_log_entry` of `edit`, `link`, `note` and `preserve`, `_prepend_replace_log_entry` of `replace`, and
-# `_update_log` here): a check of that closed format's shape, not of meaning. Any other line that starts a section is
-# the owner's text. A stamp outside the date shape thins a restricted reader's log, never widens it.
+# The heading that the log writers produce, `## [<stamp>] <op> | <title>` (`vault.prepend_log_entry`): a check of that
+# closed format's shape, not of meaning. Any other line that starts a section is the owner's text. A stamp outside the
+# date shape thins a restricted reader's log, never widens it.
 _LOG_ENTRY_HEADING = re.compile(r"## \[(?P<stamp>[^\]\n]+)\] (?P<op>[a-z_\-]+) \| (?P<title>[^\n]+)")
 _LOG_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?")
 

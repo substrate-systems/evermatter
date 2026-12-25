@@ -63,7 +63,6 @@ from .kbdir import (
     holds_managed_path,
     kb_page_target,
     managed_join,
-    managed_relative,
     managed_root_label,
     managed_split,
     resolve_stored_page_target,
@@ -78,7 +77,6 @@ from .vault import (
     WikilinkResolver,
     admit_write_target,
     content_hash,
-    escape_wikilinks_for_log,
     excluded_path,
     in_append_only_tree,
     is_casing_only_rewrite,
@@ -1591,15 +1589,3 @@ def _clean_tags(tags: list[str]) -> list[str]:
             seen.add(norm)
             out.append(norm)
     return out
-
-
-def _prepend_log_entry(
-    text: str, *, date_iso: str, rel_no_ext: str, body: str, op: str = "edit"
-) -> str:
-    title = managed_relative(rel_no_ext)
-    new_entry = f"## [{date_iso}] {op} | {title}\n\n{escape_wikilinks_for_log(body)}\n"
-    sep_idx = text.find(indexes.LOG_SEPARATOR)
-    if sep_idx == -1:
-        return text.rstrip() + "\n\n" + new_entry + "\n"
-    insertion_point = sep_idx + len(indexes.LOG_SEPARATOR)
-    return text[:insertion_point] + "\n" + new_entry + "\n" + text[insertion_point:]
