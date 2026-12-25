@@ -482,9 +482,10 @@ A command that takes a path from a restricted caller SHALL answer a path that a 
 #### Scenario: An import of a folder
 
 - **WHEN** a restricted caller imports a folder that holds a file that a rule or the access file hides from them, or names such a file for an import
-- **THEN** no scan, count, plan or copy holds that file, also when the file is hidden after the plan was made
+- **THEN** no scan, plan or copy of the files in that folder holds that file, and no count of them, also when the file is hidden after the plan was made
 - **AND** a recording brings no hidden transcript for that caller
 - **AND** a run that another caller began MAY show the counts that it was scanned with
+- **AND** this scenario does not decide what an import derives from a file
 - **AND** the import of the other files goes on, except that a run whose planned file is no longer there asks for a new scan
 
 #### Scenario: What an import leaves behind
