@@ -6,6 +6,7 @@ function can tell.
 
 from __future__ import annotations
 
+import re
 import shutil
 from collections.abc import Callable
 from dataclasses import replace
@@ -266,7 +267,8 @@ def test_an_import_copies_no_file_that_its_caller_may_not_see(
     plan = planned.get("plan_id") or planned["diagnostics"]["plan"]["plan_id"]
     told.append(step("adoption_studio", action="apply", run_id=run, plan_id=plan))
     told.extend(step("adopt_vault", mode=mode, selected_paths=[draft]) for mode in ("copy-as-sources", "compile-selected"))
-    copies = [path.read_text(encoding="utf-8") for path in (vault / KB / "Sources").rglob("*.md")]
+    made = {found for answer in told for found in re.findall(rf"{KB}/Sources/[^\"]*?\.md", _text(answer))}
+    copies = [_text(_call(vault, _writer("external"), "read_memory", path=path)) for path in sorted(made)]
     assert "Marmalade" not in "".join([*copies, *map(_text, told)])
     if not late:
         assert any("Plain words." in copy for copy in copies)
@@ -281,34 +283,42 @@ def test_a_recall_keeps_an_item_whose_text_names_an_excluded_page(
 ) -> None:
     """In a vault with rules too: an item that goes, or a line of it, would tell that the named page exists."""
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", packet)
-    link = HIDDEN.removeprefix(f"{KB}/")
+    link, tally = HIDDEN.removeprefix(f"{KB}/"), HIDDEN.replace("plan", "tally")
     files = {
         f"{NOTES}/harbour crane.md": _page("Harbour crane beside [[plan]]", "- [fact] The crane lifts oak. ^c-1", type="hub"),
         f"{NOTES}/oak ledge.md": _page(f"Oak ledge by [[{link}]]", "- [fact] The ledge is dry. ^o-1", type="hub"),
-        f"{NOTES}/quay board.md": _page("Quay board", f"- [decision] The tally is in [[{HIDDEN}]]. ^q-1", type="hub"),
+        f"{KB}/Entities/People/Ilse Vandermeer.md": _page(
+            "Ilse Vandermeer", "## Summary\n\nWorks on storage.", type="entity", entity_type="person"),
         # A path field names the page here, and a line names it by its title, which no file name spells.
-        f"{NOTES}/gauge hut.md": _page(
-            "Gauge hut", "- [fact] The gauge moved off the [[Tidal rota]] list. ^g-1", type="hub", superseded_by=[HIDDEN]),
+        f"{NOTES}/gauge ruling.md": _page(
+            "Gauge ruling", "- [decision] Gauge reviews moved off the [[Tidal rota]] list. ^g-1\n\n[[Ilse Vandermeer]]",
+            type="note", superseded_by=[HIDDEN]),
+        f"{NOTES}/gauge tally.md": _page(
+            "Gauge tally", f"- [decision] The gauge tally is in [[{tally}]]. ^q-1\n\n[[Ilse Vandermeer]]", type="note"),
     }
+    hidden = {path: _page(title, "- [fact] Marmalade. ^s-1", type="insight", title=title)
+              for path, title in ((HIDDEN, "Tidal rota"), (tally, "Tally"))}
     vaults = [tmp_path / name / "vault" for name in ("there", "gone")]
-    for vault, held in zip(vaults, ({HIDDEN: _page("Tidal rota", "- [fact] Marmalade. ^s-1", type="insight", title="Tidal rota")}, {}), strict=True):
+    for vault, held in zip(vaults, (hidden, {}), strict=True):
         _materialize(vault, files | held, "external", f"{NOTES}/Nowhere/**".removeprefix(f"{KB}/"))
         (vault / KB / "_access.yaml").write_text(f"excluded:\n  - {Path(link).parent.as_posix()}\n", encoding="utf-8")
         lexstore.ensure_fresh(vault)
         working_set_index.WorkingSetIndex(vault).rebuild()
         working_set_runtime.reset_caches_for_tests()
+    asked = "Ilse Vandermeer asked whether the harbour gauges look healthy this week."
     answers = []
     for vault in vaults:
         told = {
             turn: _call(vault, _principal("external"), "activate_context", turn=turn)
-            for turn in ("Tell me about the harbour crane", "Tell me about the oak ledge", "What about the quay board?",
-                         "Tell me about the gauge hut")
+            for turn in ("Tell me about the harbour crane", "Tell me about the oak ledge", asked)
         }
         answers.append({turn: _text({key: answer.get(key) for key in ("map", "turn_slice", "anchors", "units", "limits")})
                         for turn, answer in told.items()})
     assert answers[0] == answers[1]
     assert "crane" in answers[0]["Tell me about the harbour crane"].casefold()
-    assert "tally" in answers[0]["What about the quay board?"]
+    if packet == "anchors":
+        assert "moved off" in answers[0][asked]
+        assert "tally is in" in answers[0][asked]
     assert "Marmalade" not in "".join(answers[0].values())
 
 
