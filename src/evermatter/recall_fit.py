@@ -11,7 +11,6 @@ policy shortens and never goes. A reply that already fits is returned as it is.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -155,13 +154,12 @@ def uncut(one: Mapping[str, Any], other: Mapping[str, Any], also: tuple[str, ...
 def text_chars(reply: Any) -> int:
     """Characters of the JSON text that the connector sends for `reply`: keys and escapes included.
 
-    The tool writes it, and the transport writes it again when it adds a line (`authorization_transport`). The two spell
-    some numbers differently, so the longer text counts.
+    The tool writes it, and the transport writes it again in lines (`recall_summary.in_lines`). The two spell some
+    numbers differently, so the longer text counts.
     """
     from fastmcp.tools.base import default_serializer
 
-    rewritten = json.dumps(reply, ensure_ascii=False, separators=(",", ":"), default=str)
-    return max(len(default_serializer(reply)), len(rewritten))
+    return max(len(default_serializer(reply)), len(recall_summary.in_lines(reply)))
 
 
 def added_chars(add: Callable[[dict[str, Any]], Any]) -> int:

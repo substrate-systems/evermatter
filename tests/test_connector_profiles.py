@@ -406,6 +406,28 @@ def test_a_reply_begins_with_its_outcome(profiles_vault: Path, connector) -> Non
         assert lead[0] == "user_summary" and reply[:len(lead)] == lead
 
 
+def test_a_cut_at_a_line_end_loses_only_the_goals_after_it(profiles_vault: Path, connector) -> None:
+    """Catches a profile in one single line: an app that cuts at a line end then drops every goal with the last one."""
+    _long_games(profiles_vault)
+    reply = connector(GAMES_TURN)
+    sent = recall_summary.in_lines(reply)
+    texts = _texts(reply)
+
+    kept = sent[: sent.rfind("\n", 0, sent.index(json.dumps(texts[-1], ensure_ascii=False)))]
+
+    assert json.loads(sent) == reply
+    assert all(json.dumps(text, ensure_ascii=False) in kept for text in texts[:-1])
+    assert '"lines_shown":' in kept
+
+
+def test_the_line_ends_count_against_the_size(profiles_vault: Path, connector) -> None:
+    """Catches a reply that fits in one line and is longer than the caller allowed once it is written in lines."""
+    _long_games(profiles_vault)
+
+    for size in range(1600, 4000, 60):
+        assert len(recall_summary.in_lines(connector(GAMES_TURN, max_chars=size))) <= size, size
+
+
 def test_every_part_that_the_transport_adds_stands_before_the_profiles(profiles_vault: Path, connector) -> None:
     _long_games(profiles_vault)
     reply = connector(GAMES_TURN)

@@ -60,7 +60,7 @@ A client with hooks has the profile from its session start and gets it once more
 
 `user_summary`, `limits` and `next_action` stood late in the reply, in the order in which the packet is built. A client that cuts a long reply then loses them. They now stand first in every connector reply, in that order, in full detail too. Only the order changes. The packets of REST, the CLI and the hooks keep theirs, because a program reads them by key.
 
-The text of the reply also has a line end after each field, and after each item of a list inside a field. A chat app that cuts a long reply at a line end would lose a reply in one single line whole. The values stay the same, and the structured form does not change.
+The text of the reply is also written in lines: every part of more than 200 characters gets a line end after each of its entries, at each depth. So each goal of a profile stands in a line of its own, and the count of the lines stands before them. One report says that a chat app cut a long reply at a line end. Nobody measured it, and the app may read the structured form instead, where this changes nothing. If the report is right, a cut loses the goals after it and no more. The values stay the same, and the line ends count against `max_chars`.
 
 ### 8. Proof
 
@@ -75,19 +75,21 @@ Free tests, on both engines where recall has two:
 - The other parts of the packet are equal with the larger and the ordinary budgets, with three exceptions: the registers follow the profiles that are served, `continuity` holds their generations, and `budget.serialized_chars` counts their text.
 - In the text that the server sends, the profiles stand last, also beside a save notice, unsettled saves and the reporting detail.
 - A line whose category sends the recall back to Python gives the same reply.
-- REST and hook packets are unchanged, byte for byte. A reply in full detail holds the same fields and values.
+- REST and hook packets are unchanged, byte for byte, except for a vault with an excluded folder: there decision 5 applies to them too. A reply in full detail holds the same fields and values.
 - A short reply, a default one and one in full detail begin with the summary, the limits and the next step.
 - A reply that drops the names of lists for room keeps its profiles whole.
 - More skills than fit: every name up to the bound, and a count.
+- A cut at a line end before the last goal keeps every goal before it and the count.
+- Over a range of sizes, the text with its line ends stays within `max_chars`.
 
 A real assistant with the connector alone, on a made-up product whose deciding goal stands last: three runs. The answer must weigh that goal in each. No run without the change is needed: the old reply cannot hold the line, which a free test shows.
 
-Before the merge, one recall in full detail in a chat app shows whether a reply longer than this one arrives whole. Full detail is not cut, so this needs no build. When the app cuts it, the shipped default goes so low that the longest whole reply stays below the cut. The whole reply is `max_chars`, the profiles in JSON and what decision 5 puts beside the size together: the names, the sentence that opens a skill by its name, and the block around them.
+No run in a chat app is part of the proof: its own memory and its changing limits would decide the result. One vendor publishes a limit far above the longest reply. Another publishes none, so the order of decision 7 and its line ends decide what a cut would lose there. The whole reply is `max_chars`, the profiles in JSON and what decision 5 puts beside the size together: the names, the sentence that opens a skill by its name, and the block around them.
 
 The length of the block is measured on real profiles before the merge. The time of a recall with a whole profile is compared with the shorter one on a large store. It must stay within the noise of repeated runs, because no read is added. The exception is a recall that the read engine hands back to Python for the meaning of a category.
 
 ## Risks / Trade-offs
 
 - **Longer replies.** Bounded by the setting, and an owner can lower it.
-- **A chat app may cut a long reply on its side.** The profiles stand last, the check before the merge sets the default, and one recall is read back after the release.
+- **A chat app may cut a long reply on its side.** This is not measured. The outcome stands first, the profiles stand last, each goal stands in a line of its own, and an owner can lower the setting. After the release, one recall is read back whole in a client without hooks, which shows what the server sends and not what a chat app keeps.
 - **A weakly related product may also arrive whole.** The strongest comes first, and the budget ends the list.

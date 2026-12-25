@@ -164,25 +164,22 @@ TOP_LEVEL_KEEP = frozenset(
 #: The fields that lead a reply, in this order.
 _FIRST = ("user_summary", "limits", "next_action")
 
-def in_lines(reply: Mapping[str, Any]) -> str:
-    """`reply` as JSON text with a line end after each field, and after each item of a list inside a field.
+#: A part of a reply longer than this is written over several lines, so no line holds much more than one entry.
+_LINE_CHARS = 200
 
-    A chat app can cut a long reply at a line end. JSON in one line would then be lost whole.
+
+def in_lines(value: Any) -> str:
+    """`value` as JSON text with a line end after each entry of every part that is long.
+
+    A chat app can cut a long reply at a line end. Each goal of a profile then stands in a line of its own, so a cut
+    loses the lines after it and no more.
     """
-
-    def compact(value: Any) -> str:
-        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
-    def rows(value: Any) -> str:
-        if isinstance(value, list) and value:
-            return "[" + ",\n".join(map(compact, value)) + "]"
-        if isinstance(value, dict) and value:
-            return "{" + ",\n".join(
-                f"{compact(key)}:{rows(item) if isinstance(item, list) else compact(item)}" for key, item in value.items()
-            ) + "}"
-        return compact(value)
-
-    return "{" + ",\n".join(f"{compact(key)}:{rows(item)}" for key, item in reply.items()) + "}"
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+    if len(text) <= _LINE_CHARS or not isinstance(value, (dict, list, tuple)):
+        return text
+    if isinstance(value, dict):
+        return "{" + ",\n".join(f"{json.dumps(str(key), ensure_ascii=False)}:{in_lines(item)}" for key, item in value.items()) + "}"
+    return "[" + ",\n".join(map(in_lines, value)) + "]"
 
 
 #: Block-level keys kept per block; every other field a full reply carries
