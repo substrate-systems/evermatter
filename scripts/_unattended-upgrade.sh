@@ -44,6 +44,7 @@ UNATT_COPY_NOTE=""         # a launcher copy retired without a matching digest, 
 UNATT_RESTORE_CHANGED=0    # 1 after resume stopped a replacement whose launcher matches no recorded digest (D4c)
 UNATT_SUPERSEDE_FAILURE=""  # why a resume could not supersede a verified replacement, when it is not the replacement itself
 UNATT_STEP=""              # the step the run is in
+UNATT_STOP_HOLD=""         # the background work that outlasted the stop's wait, in the tool's words (unattended_drain_stop)
 UNATT_UNIT_STATE="unchanged"   # unchanged, serving, serving_new_release, stopped or unknown
 UNATT_NEXT=""              # the operator's next step; empty takes the default of unattended_report
 UNATT_DEFERRED=0           # 1 when the run waited for a busy service and changed nothing (unattended_defer)
@@ -938,10 +939,14 @@ unattended_lock_stop() {
 # Take the stop lock for a serving worker. A plain flock never wins while background work keeps taking new
 # shared claims, so the tool holds new work back and waits, within its bound, for the running units to end.
 # Returns 2 when the bound passed with work still running, 1 on any other failure. $1 is the worker PID.
+# UNATT_STOP_HOLD then holds what the tool said about that work, which names it where the worker could.
 unattended_drain_stop() {
     local status=0
+    UNATT_STOP_HOLD=""
     unattended_open_stop_lock || return 1
-    unattended_stop_tool drain-unit "$RUNTIME_DIR" "$UNATT_STOP_FD" "$1" || status=$?
+    UNATT_STOP_HOLD="$(unattended_stop_tool drain-unit "$RUNTIME_DIR" "$UNATT_STOP_FD" "$1" 2>&1)" || status=$?
+    [[ -z "$UNATT_STOP_HOLD" ]] || printf '%s\n' "$UNATT_STOP_HOLD" >&2
+    UNATT_STOP_HOLD="${UNATT_STOP_HOLD##*managed stop: }"
     case "$status" in
         0) return 0 ;;
         3) return 2 ;;
@@ -1592,7 +1597,8 @@ sys.exit(0 if ready and same else 1)' "$ACTIVE_PYTHON" "$SERVING_VERSION" \
         # The preconditions proved that the serving worker supports stop reservation.
         unattended_step precondition:stop_reservation
         unattended_prepare_protected_stop "$group" "$UNATT_MAIN_PID" "$STATUS" || preparation=$?
-        [[ "$preparation" != 2 ]] || unattended_defer "the serving worker's background work did not pause within the wait"
+        [[ "$preparation" != 2 ]] || unattended_defer \
+            "the serving worker's background work did not end within the wait: ${UNATT_STOP_HOLD:-no work was named}"
         [[ "$preparation" == 0 ]] || unattended_die unchanged "check the loaded stop helper and serving worker, then run again" \
             "could not verify stop reservation for the serving unit"
     fi

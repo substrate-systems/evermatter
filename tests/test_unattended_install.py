@@ -340,7 +340,7 @@ def launcher_or_active(which, args):
         if action == "drain-unit":
             os.fstat(int(values[1]))
             if CONFIG.get("background_work_busy"):
-                print("managed stop: the serving worker has background work in progress", file=sys.stderr)
+                print("managed stop: the serving worker has background work in progress (example-job)", file=sys.stderr)
                 return 3
             return 0
         if action == "prepare-unit":
@@ -1242,6 +1242,7 @@ def test_background_work_that_does_not_pause_defers_the_run(
         assert report["unit_state"] == "serving" and "example-warm" in report["detail"]
     else:
         assert report["unit_state"] == "unchanged" and world.receipt() is None
+        assert "example-job" in report["detail"]
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     assert doctor_module._check_unattended_upgrade().status == "pass"
 

@@ -25,8 +25,10 @@ LOCK_NAME = "stop-reservation.lock"
 INTENT_NAME = "stop-intent.json"
 STOP_WANTED_NAME = "stop-wanted.json"
 STOP_HOLDERS_NAME = "stop-holders.json"
-#: How long a stop waits for background work to reach the end of the units it is running.
-STOP_DRAIN_SECONDS = 60.0
+#: How long a stop waits for background work to reach the end of the units it is running. One unit can be a whole media
+#: job, and an upgrade has prepared for much longer than this when it gets here, so giving up early wastes all of that.
+#: Requests are served during the wait; only new background work is held back. The wait ends as soon as the units do.
+STOP_DRAIN_SECONDS = 900.0
 # A stop that dies mid-wait leaves its marker. Its process identity frees the work at once; the expiry is the backstop.
 _STOP_WANTED_SLACK_SECONDS = 30.0
 STOP_DRAIN_POLL_SECONDS = 0.05

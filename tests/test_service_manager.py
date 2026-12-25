@@ -4343,6 +4343,12 @@ def test_the_operator_polling_deadline_covers_the_warm_patience_and_cold_start_b
     assert service_upgrade._transition_budget() >= budget + 600
     monkeypatch.setenv(module.STANDBY_WARM_ENV, "900")
     assert service_upgrade._transition_budget() >= budget + 600 + 2 * 600
+    # The wait before the stop outlasts one whole media job, and the client waits with it.
+    from evermatter import managed_stop, media_brakes
+
+    assert managed_stop.STOP_DRAIN_SECONDS >= media_brakes.settings({}).job_timeout_seconds
+    waits = 2 * module.standby_warm_budget() + module.cold_start_window() + managed_stop.STOP_DRAIN_SECONDS
+    assert service_upgrade._transition_budget() >= waits
 
 
 def test_a_successful_handoff_reports_how_long_the_replacement_took(tmp_path):
