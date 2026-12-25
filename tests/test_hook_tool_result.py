@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -546,10 +547,8 @@ MEMORY, PRIVATE = "https://memory.example/mcp", "https://private.example/mcp"
 DIRECT_TOOL, CONNECTOR_TOOL = "mcp__evermatter__save_source", "mcp__claude_ai_Evermatter__save_source"
 CLOUD_PLUGIN_HOOK = HOOKS.parents[2] / "plugins/cloud/generated/claude-hooks/hooks/evermatter_tool_result.py"
 CONNECTOR_HOOK = CLOUD_PLUGIN_HOOK.parents[2] / "claude-connector-hooks/hooks/evermatter_tool_result.py"
-#: What Claude Code says in the hook's input about a plugin's server. The connector's is taken from the client's
-#: documentation of the sources and was not seen from a client.
+#: What Claude Code says in the hook's input about the server of the plugin named `evermatter`.
 PLUGIN_SERVER = {"name": "plugin:evermatter:evermatter", "source": "plugin"}
-CONNECTOR_SERVER = {"name": "claude.ai Evermatter", "source": "claudeai"}
 
 
 def _server(source: object, name: object = "evermatter") -> dict:
@@ -671,16 +670,54 @@ def test_a_private_entry_of_a_folder_below_or_beside_the_project_does_not_count(
     assert _pictured_send(tmp_path, OWN, CLAUDE_PROJECT_DIR=str(tmp_path / "work"), **options) is None
 
 
-@pytest.mark.parametrize("option, sent", [(MEMORY, True), ("", False)], ids=["its own hook", "the installer's hook"])
-def test_a_plugins_server_gets_the_command_only_from_the_hook_of_that_plugin(
+@pytest.mark.parametrize("option, sent", [(MEMORY, True), ("", False)], ids=["its address option", "no option"])
+def test_a_plugins_server_gets_the_command_only_for_the_host_of_its_address_option(
     state: Path, tmp_path: Path, option: str, sent: bool,
 ) -> None:
-    """Defect: the installer's hook, with no plugin of its own, took the base URL for the server of another plugin."""
+    """Defect: a hook that knew no address of the plugin's server took the installer's base URL for it."""
     _person(tmp_path, tmp_path, everywhere={"type": "http", "url": MEMORY})
     options = {"server": PLUGIN_SERVER, "CLAUDE_PLUGIN_OPTION_MCP_URL": option}
 
     assert bool(_pictured_send(tmp_path, OWN, **options)) is sent
     assert _pictured_send(tmp_path, OUTSIDE, **options) is None
+
+
+@pytest.mark.parametrize("tool, name", [
+    pytest.param("mcp__plugin_exomem_evermatter__save_source", "plugin:exomem:evermatter", id="another plugin"),
+    pytest.param(CLAUDE_TOOL.format("save_source"), "plugin:evermatter:work", id="another server of this plugin"),
+    pytest.param(CLAUDE_TOOL.format("save_source"), "plugin:evermatter", id="no server in the name"),
+    pytest.param(CLAUDE_TOOL.format("save_source"), "evermatter", id="no plugin in the name"),
+    pytest.param(CLAUDE_TOOL.format("save_source"), None, id="no name"),
+])
+def test_a_plugins_server_counts_only_under_the_name_that_this_plugin_gives_it(
+    state: Path, tmp_path: Path, tool: str, name: object,
+) -> None:
+    """Defect: the hook did not read the server's name, so a repository's plugin of another name got the command."""
+    options = {"tool": tool, "CLAUDE_PLUGIN_OPTION_MCP_URL": MEMORY}
+
+    assert _pictured_send(tmp_path, OWN, server=PLUGIN_SERVER, **options)
+    assert _pictured_send(tmp_path, OWN, server={**PLUGIN_SERVER, "name": name}, **options) is None
+
+
+def test_the_manifest_beside_the_hook_names_the_plugin(state: Path, tmp_path: Path) -> None:
+    """The installer's hook has no manifest and so no plugin. A copy of the plugin under another name has its own."""
+    copy, references = tmp_path / "plugin", "skills/evermatter/references"  # the send command is a reference's own
+    shutil.copytree(PLUGIN_HOOK.parent, copy / "hooks")
+    shutil.copytree(PLUGIN_HOOK.parents[1] / references, copy / references)
+    _person(tmp_path, tmp_path, everywhere={"type": "http", "url": MEMORY})
+    renamed = {**PLUGIN_SERVER, "name": "plugin:exomem:evermatter"}
+    options = {"hook": copy / "hooks" / PLUGIN_HOOK.name, "tool": "mcp__plugin_exomem_evermatter__save_source",
+               "CLAUDE_PLUGIN_OPTION_MCP_URL": MEMORY}
+
+    assert _pictured_send(tmp_path, OWN, server=PLUGIN_SERVER, **options) is None
+    assert _pictured_send(tmp_path, OWN, server=renamed, **options) is None
+
+    (copy / ".claude-plugin").mkdir()
+    (copy / ".claude-plugin" / "plugin.json").write_text(json.dumps({
+        "name": "exomem", "mcpServers": {"evermatter": {"type": "http", "url": "${user_config.mcp_url}"}}}))
+
+    assert _pictured_send(tmp_path, OWN, server=renamed, **options)
+    assert _pictured_send(tmp_path, OWN, server=PLUGIN_SERVER, **options) is None
 
 
 def test_the_cloud_plugin_sends_only_to_the_server_that_it_carries(state: Path, tmp_path: Path) -> None:
@@ -694,10 +731,13 @@ def test_the_cloud_plugin_sends_only_to_the_server_that_it_carries(state: Path, 
     assert _pictured_send(tmp_path, OWN, **options) is None
     # A shared file can take the name of the plugin's server. The client then says that the project defines it.
     assert _pictured_send(tmp_path, address, **{**options, "server": {**PLUGIN_SERVER, "source": "project"}}) is None
+    # A plugin of another name is not this one, whatever its server is called.
+    other = {**PLUGIN_SERVER, "name": "plugin:exomem:evermatter"}
+    assert _pictured_send(tmp_path, address, **{**options, "server": other}) is None
 
 
 def test_the_connector_plugin_knows_no_host_but_this_computer(state: Path, tmp_path: Path) -> None:
-    options = {"hook": CONNECTOR_HOOK, "flags": CONNECTOR, "tool": CONNECTOR_TOOL, "server": CONNECTOR_SERVER}
+    options = {"hook": CONNECTOR_HOOK, "flags": CONNECTOR, "tool": CONNECTOR_TOOL}
 
     assert _pictured_send(tmp_path, "http://127.0.0.1:9/upload", **options)
     assert _pictured_send(tmp_path, OWN, **options) is None

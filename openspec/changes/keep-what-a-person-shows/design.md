@@ -18,21 +18,22 @@ Claude Code and Codex mark a pasted picture in the prompt text as `[Image #N]`. 
 
    Only Claude Code knows which definition it used for a call, and it says so in the hook's input. There `mcp_server` holds the name that the server is registered under and, in `source`, the place that defines it. The hook takes the client's word and searches no file. The client ranks the definitions in an order of its own: the server of an agent file, for one, outranks the person's private entry.
 
-   Four sources are the person's own, and each has one place for the address:
+   Three sources are the person's own, and each has one place for the address:
 
    - `user`: the person's entry for all projects, under the registered name.
    - `local`: the person's private entry under that name, for the project's folder or a folder above it, the nearest first. The client keys this entry by the repository's main folder.
-   - `plugin`: the server file that the hook's own plugin carries, or else the address option of that plugin.
-   - `claudeai`: no place, because the client does not store the address of a connector.
+   - `plugin`: the server that the hook's own plugin defines under the registered name. The plugin's address option fills the placeholder in that definition.
 
-   For a `claudeai` server, and for an entry without an address or with one on this computer, the base URL that the installer of the service wrote down names the host. Only an install for a local service can read that base URL. The upload address must be on the named host, over HTTPS, or on this computer. An address on this computer gets the command whatever the source is.
+   The client registers a plugin's server as `plugin:<plugin>:<server>`. The hook builds that name from the manifest and the server definitions that lie beside it in its plugin, not from a fixed name. The hook of a copy of the plugin under another name therefore checks against that copy's name.
+
+   For an entry without an address or with one on this computer, the base URL that the installer of the service wrote down names the host. Only an install for a local service can read that base URL. The upload address must be on the named host, over HTTPS, or on this computer. An address on this computer gets the command whatever the source is.
 
    In each of these cases the hook gives no command for an address on another computer:
 
-   - The source is another one: a shared `.mcp.json`, an agent file, a server given for one session, an organisation's settings, or a value that the hook does not know.
+   - The source is another one: a shared `.mcp.json`, an agent file, a server given for one session, a connector of the person's account, an organisation's settings, or a value that the hook does not know. The client stores no address for a connector, so the hook has no host to compare with.
    - The input holds no `mcp_server`, as from a client that does not send it yet, or no text in `source`.
    - The source is `user` or `local`, and the hook finds no entry there.
-   - The source is `plugin`, and the hook has no plugin of its own: no carried server file and no option.
+   - The source is `plugin`, and the registered name is not one that the hook's own plugin gives a server. That holds for a plugin of another name. It holds for every plugin when the hook is the installer's, which has no manifest.
    - The address has no host that the hook can read, such as one with a variable, or the file that holds it cannot be read.
 
    The assistant then follows the skill, as it did before the hook gave a command.

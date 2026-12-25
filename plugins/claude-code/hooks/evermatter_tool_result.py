@@ -360,25 +360,31 @@ def _connection_host(server: object) -> str | None:
 
     `server` is the `mcp_server` of the hook's input: the name that the server is registered under, and in `source`
     the place that defines it. Only Claude Code knows which definition it used for a call, so its word decides and no
-    file is searched. Four sources are the person's own: `user` is their entry for all projects, `local` their private
-    entry for this project, `plugin` the plugin of this hook and `claudeai` a connector of their account, whose address
-    the client does not store. Every other source has the empty host, which no upload address has, and so has an
-    input without one: a repository or one session wrote that definition, or nothing says who did. An entry that is
-    not found, and an address without a host that can be read, such as one with a variable, are the empty host too.
+    file is searched. Three sources are the person's own: `user` is their entry for all projects, `local` their private
+    entry for this project and `plugin` the plugin of this hook. Every other source has the empty host, which no
+    upload address has, and so has an input without one: a repository or one session wrote that definition, or nothing
+    says who did. An entry that is not found, and an address without a host that can be read, such as one with a
+    variable, are the empty host too.
 
-    The input does not say which plugin defines a `plugin` server. A project settings file that the client honours
-    can enable another plugin under this one's name, and that server then counts as this plugin's.
+    The client registers a plugin's server as `plugin:<plugin>:<server>`. Such a server counts only under the name
+    that the manifest and the server definitions beside this hook give it, so the installer's hook, which has no
+    manifest, vouches for none. Nothing but that name tells plugins apart: a project settings file that the client
+    honours can enable another plugin under this one's name, and that server then counts as this plugin's.
     """
     source = server.get("source") if isinstance(server, dict) else None
-    if source == "claudeai":
-        return None
     if source == "plugin":
-        carried = Path(__file__).resolve().parent.parent / ".mcp.json"
-        option = os.environ.get("CLAUDE_PLUGIN_OPTION_MCP_URL", "").strip()
-        if carried.is_file():
-            (entry,) = json.loads(carried.read_text(encoding="utf-8"))["mcpServers"].values()
-        else:  # without the option too, this is the installer's hook, and the plugin is another's
-            entry = {"url": option} if option else None
+        plugin = Path(__file__).resolve().parent.parent
+        manifest, carried = plugin / ".claude-plugin" / "plugin.json", plugin / ".mcp.json"
+        if not manifest.is_file():
+            return ""
+        about = json.loads(manifest.read_text(encoding="utf-8"))
+        servers = (json.loads(carried.read_text(encoding="utf-8")) if carried.is_file() else about).get("mcpServers")
+        said = server.get("name")
+        entry = next((servers[key] for key in servers or {} if said == f"plugin:{about['name']}:{key}"), None)
+        if isinstance(entry, dict) and isinstance(entry.get("url"), str):
+            # A definition in the manifest takes its address from the option that the person set for the plugin.
+            option = os.environ.get("CLAUDE_PLUGIN_OPTION_MCP_URL", "").strip()
+            entry = {"url": entry["url"].replace("${user_config.mcp_url}", option)}
     elif source == "user" or source == "local":
         name = server.get("name")
         profile = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()).expanduser() / ".claude.json"

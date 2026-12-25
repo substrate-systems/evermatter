@@ -92,7 +92,7 @@ When a save over the hook's own connection waits for an existing file at an abso
 
 ### Requirement: Only the person's own configuration vouches for the upload host
 
-The tool-result hook of Claude Code SHALL take the host of a connection only from configuration that the person owns. The `source` that the client states for the called server in the hook's input SHALL decide whether the person owns it: `user`, `local`, `plugin` and `claudeai` are the person's own. For every other source, and for an input without that statement, the hook SHALL add no command for an address on another computer.
+The tool-result hook of Claude Code SHALL take the host of a connection only from configuration that the person owns. The `source` that the client states for the called server in the hook's input SHALL decide whether the person owns it: `user` and `local` are the person's own, and so is `plugin` under a name that the hook's own plugin gives a server. For every other source, and for an input without that statement, the hook SHALL add no command for an address on another computer.
 
 #### Scenario: A shared file defines the server
 
@@ -129,20 +129,30 @@ The tool-result hook of Claude Code SHALL take the host of a connection only fro
 - **WHEN** the client states `user` or `local`, and the entry runs a program or names an address on this computer
 - **THEN** the hook adds the command only for an address on the host of the base URL that the installer wrote down
 
-#### Scenario: The plugin's own hook
+#### Scenario: The plugin's own server
 
-- **WHEN** the client states `plugin`, and the upload address is on the host of the server file that the hook's own plugin carries, or else of that plugin's address option
+- **WHEN** the client states `plugin` and the name `plugin:<plugin>:<server>` that the manifest and the server definitions of the hook's own plugin give, and the upload address is on the host of that definition, with the plugin's address option in place of its placeholder
 - **THEN** the hook adds the command
+
+#### Scenario: A plugin of another name
+
+- **WHEN** the client states `plugin` and a name with another plugin or another server in it, and the hook's own plugin names the host of the upload address
+- **THEN** the hook adds no command
+
+#### Scenario: A copy of the plugin under another name
+
+- **WHEN** the manifest beside the hook gives the plugin another name, and the client states `plugin` and the server's name under that plugin
+- **THEN** the hook adds the command, and adds none for the server's name under the original plugin
+
+#### Scenario: The plugin's address option is empty
+
+- **WHEN** the client states `plugin` and the name of the plugin's own server, and the address option that fills its definition is empty
+- **THEN** the hook adds no command for an address on another computer, also when the installer's base URL names its host
 
 #### Scenario: A plugin's server and a hook without a plugin
 
-- **WHEN** the client states `plugin`, and the hook has no carried server file and no address option
+- **WHEN** the client states `plugin`, and no plugin manifest lies beside the hook, as with the installer's hook
 - **THEN** the hook adds no command for an address on another computer, also when the installer's base URL names its host
-
-#### Scenario: A connector of the person's account
-
-- **WHEN** the client states `claudeai`, and the hook's install cannot read a base URL of the installer
-- **THEN** the hook adds the command only for an address on this computer
 
 #### Scenario: Another plugin takes the installed plugin's name
 
