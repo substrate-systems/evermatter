@@ -2560,6 +2560,8 @@ async def reconcile_once(
     _log_orphan_namespaces(cluster, rows, now, memory)
     # D4 API budget: only cleanup observed at the current generation retires a row.
     rows = [row for row in rows if row.cell_id in committed]
+    # The node each cell last ran on; a local volume's own node, once observed, replaces it.
+    home_nodes = {row.cell_id: row.node for row in rows if row.node}
     # D6: the media edge's set comes from every committed live cell, observed or not. A cell this
     # pass could not observe must not drop out of the set and lose its credential.
     media_active: ActiveSet | None = None
@@ -2929,9 +2931,10 @@ async def reconcile_once(
         # A free disk place is no place while the scheduler has no room for the cell that would take it.
         # A new cell has no entry of its own yet, so it takes what the fleet defaults select.
         new_cell, _placement = cluster_config.workload_for_cell("")
+        home_nodes |= {cell_id: seen.pv_node for cell_id, seen in observations.items() if seen.pv_node}
         limited = limit_to_schedulable(
             capacities, dataclass_replace(observation, pods=(
-                *observation.pods, *_cells_without_a_pod(cluster_config, observation, observations, committed))),
+                *observation.pods, *_cells_without_a_pod(cluster_config, observation, home_nodes, committed))),
             committed=committed, resources=new_cell, reserve=_maintenance_reserve(cluster_config))
         short = {node: value.cell_slots for node, value in limited.items()
                  if value.cell_slots < capacities[node].cell_slots}
@@ -2962,7 +2965,7 @@ def _maintenance_reserve(cluster_config: ClusterConfig) -> tuple[Decimal, Decima
 
 
 def _cells_without_a_pod(
-    cluster_config: ClusterConfig, observation: CapacityObservation, observations: Mapping[str, ClusterObservation],
+    cluster_config: ClusterConfig, observation: CapacityObservation, home_nodes: Mapping[str, str],
     committed: frozenset[str],
 ) -> list[PodReservation]:
     """What each committed cell without a serving pod asks for when it starts again.
@@ -2975,9 +2978,8 @@ def _cells_without_a_pod(
     waiting = []
     for cell_id in sorted(committed - serving - frozenset(cluster_config.dedicated_cell_ids)):
         resources, _placement = cluster_config.workload_for_cell(cell_id)
-        observed = observations.get(cell_id)
         waiting.append(PodReservation(
-            node=observed.pv_node if observed else None, cell_id=cell_id,
+            node=home_nodes.get(cell_id), cell_id=cell_id,
             cpu=quantity(resources.cpu_request), memory=quantity(resources.memory_request)))
     return waiting
 

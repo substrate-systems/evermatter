@@ -3031,17 +3031,36 @@ def test_a_stopped_cell_keeps_the_room_that_it_asks_for_again() -> None:
                               memory=quantity(resources.memory_request))
 
     def places(*pods: PodReservation) -> int:
-        observation = CapacityObservation(nodes={"node-1": NodeObservation(
-            name="node-1", cpu=Decimal(8), memory=Decimal(8 * gib))}, pods=pods)
-        waiting = reconcile._cells_without_a_pod(
-            config, observation, {viewer: ClusterObservation(pv_node="node-1")}, committed)
-        return limit_to_schedulable(
-            {"node-1": NodeCapacity(cell_slots=30, attachments_used=2, limit_known=True)},
-            dataclasses.replace(observation, pods=(*pods, *waiting)), committed=committed,
-            resources=config.workload_for_cell("")[0], reserve=reconcile._maintenance_reserve(config))["node-1"].cell_slots
+        observation = CapacityObservation(nodes={name: NodeObservation(
+            name=name, cpu=Decimal(8), memory=Decimal(8 * gib)) for name in ("node-1", "node-2")}, pods=pods)
+        waiting = reconcile._cells_without_a_pod(config, observation, {viewer: "node-1"}, committed)
+        slots = {name: NodeCapacity(cell_slots=30, attachments_used=1, limit_known=True) for name in observation.nodes}
+        limited = limit_to_schedulable(
+            slots, dataclasses.replace(observation, pods=(*pods, *waiting)), committed=committed,
+            resources=config.workload_for_cell("")[0], reserve=reconcile._maintenance_reserve(config))
+        return sum(value.cell_slots for value in limited.values())
 
     backup = PodReservation(node="node-1", cell_id=viewer, cpu=Decimal("0.1"), memory=Decimal(gib // 4), job=True)
     assert places(pod(viewer), pod(other)) == places(pod(other)) == places(pod(other), backup)
+
+
+async def test_a_pass_finds_the_node_of_a_stopped_cell_in_its_row(cell_db: CellDatabase, monkeypatch) -> None:
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = _NodesGateway()
+    cluster.allocatable = {"node-1": 16, "node-2": 16}
+    homes = []
+    original = reconcile._cells_without_a_pod
+    monkeypatch.setattr(reconcile, "_cells_without_a_pod",
+                        lambda config, seen, home_nodes, committed: homes.append(dict(home_nodes))
+                        or original(config, seen, home_nodes, committed))
+    try:
+        await connection.execute("UPDATE exomem_cloud_cells SET node = 'node-2' WHERE cell_id = $1", cell_id)
+        await _pass(connection, cluster, datetime(2026, 1, 1, 12, tzinfo=UTC))
+        assert homes == [{cell_id: "node-2"}]
+    finally:
+        await connection.close()
 
 
 # --- D4 content-private logging -------------------------------------------------
