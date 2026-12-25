@@ -62,7 +62,8 @@ _DISPATCH_KEYWORDS = ("idempotency_key", "public_idempotency_key", "idempotency_
                       "implicit_idempotency_scope", "mutation_request_id", "absorb_unkeyed")
 
 _slots = threading.BoundedSemaphore(read_door.SLOTS)
-#: A search or a recall holds a slot far longer than a page read does, so one slot is always left to the other reads.
+#: A search or a recall holds a slot far longer than a page read does, and so may what nobody waits for: a copy or a
+#: rehearsal. One slot is always left to the other reads.
 _long = threading.BoundedSemaphore(read_door.SLOTS - 1)
 
 
@@ -100,7 +101,8 @@ def dispatch(command: Any, *injected: Any, **kwargs: Any) -> dict[str, Any]:
     try:
         with principal.invocation_scope():
             _owners_read(attempt, command, arguments)
-            with _slot(command.name, Path(injected[0])) as (window, lease):
+            long = attempt.shadow or attempt.rehearsal or _asks(command.name) is not None
+            with _slot(Path(injected[0]), long=long) as (window, lease):
                 result = _serve(attempt, window, lease, command, Path(injected[0]), arguments)
     except Pass as passed:
         attempt.reason = passed.reason
@@ -159,7 +161,7 @@ def _owners_read(attempt: read_door.Attempt, command: Any, arguments: dict[str, 
 
 
 @contextmanager
-def _slot(command: str, root: Path) -> Iterator[tuple[read_gate.Window, read_gate.Lease]]:
+def _slot(root: Path, *, long: bool) -> Iterator[tuple[read_gate.Window, read_gate.Lease]]:
     """One of the door's reader slots, with the read gate held shared until the block ends."""
     from . import foreground_signal
     from .collection_store import runtime
@@ -169,7 +171,7 @@ def _slot(command: str, root: Path) -> Iterator[tuple[read_gate.Window, read_gat
     if lease is None:
         raise Pass("no_lease")
     with ExitStack() as held:
-        for slots in (_slots,) if _asks(command) is None else (_long, _slots):
+        for slots in (_long, _slots) if long else (_slots,):
             if not slots.acquire(blocking=False):
                 raise Pass("slots")
             held.callback(slots.release)
@@ -623,36 +625,45 @@ def prime() -> str | None:
     """Rehearse the flow for each command, on a name nothing holds. Raises ``Pass`` while something that
     every request needs is not there: the lease, the gate or the engine. Gives what became of the engine's folder
     listing (``_list_folders``), or None without a command that needs one."""
-    from . import commands, reserved_paths, vault
-    from .governance import principal
-
-    root = vault.resolve_vault()
-    ready = {command.name: command for command in commands.product_commands_for("mcp")}
-
-    def rehearse(name: str, arguments: dict[str, Any]) -> tuple[read_door.Attempt, Pass]:
-        attempt = read_door.Attempt(rehearsal=True)
-        token = read_door.ATTEMPT.set(attempt)
-        try:
-            with principal.request_scope(principal.owner_principal(surface="mcp")):
-                dispatch(ready[name], root, **arguments)
-        except Pass as passed:
-            return attempt, passed
-        finally:
-            read_door.ATTEMPT.reset(token)
-        raise AssertionError("a rehearsal ends as a pass")
+    from . import reserved_paths, vault
 
     warmed = read_door.commands_in("on", "shadow")
     for name in warmed:
-        attempt, passed = rehearse(name, _OPERATIONS[name][1])
+        attempt, passed = _rehearse(name, _OPERATIONS[name][1])
         # Any other answer of the engine's stands until the vault or the release changes, so it is no reason to wait.
         if "engine" not in attempt.timings or passed.reason == "store_closed":
             raise passed
     if warmed:
         # The first release walks the vault for its private files, which takes longer than a caller waits.
-        reserved_paths.warm_identity_catalogue_before_boundary(root)
+        reserved_paths.warm_identity_catalogue_before_boundary(vault.resolve_vault())
     if "read_memory" not in warmed:
         return None
-    return _list_folders(lambda: rehearse("read_memory", _NO_PAGE)[1].reason)
+    return _list_folders(lambda: _rehearse("read_memory", _NO_PAGE)[1].reason)
+
+
+def rehearse_again() -> None:
+    """Rehearse each command once more. A machine that is short of memory puts away what a door that nobody asks holds,
+    and the next read would then wait for it."""
+    for name in read_door.commands_in("on", "shadow"):
+        _rehearse(name, _OPERATIONS[name][1])
+
+
+def _rehearse(name: str, arguments: dict[str, Any]) -> tuple[read_door.Attempt, Pass]:
+    """Run one read that names nothing through the engine, for nobody."""
+    from . import commands, vault
+    from .governance import principal
+
+    command = next(command for command in commands.product_commands_for("mcp") if command.name == name)
+    attempt = read_door.Attempt(rehearsal=True)
+    token = read_door.ATTEMPT.set(attempt)
+    try:
+        with principal.request_scope(principal.owner_principal(surface="mcp")):
+            dispatch(command, vault.resolve_vault(), **arguments)
+    except Pass as passed:
+        return attempt, passed
+    finally:
+        read_door.ATTEMPT.reset(token)
+    raise AssertionError("a rehearsal ends as a pass")
 
 
 def _list_folders(read: Callable[[], str]) -> str | None:

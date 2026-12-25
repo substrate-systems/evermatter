@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from evermatter import __version__, read_door, read_door_control, read_door_process
+from evermatter import __version__, read_door, read_door_control, read_door_process, read_door_serve
 from evermatter.governance import receipts, store
 from evermatter.read_door_process import FINISH_SECONDS, LEAVE_SECONDS, LOCK_SECONDS, Door
 from evermatter.read_door_supervisor import ReadDoorSupervisor
@@ -332,6 +332,34 @@ def test_a_door_tells_a_busy_worker_from_one_that_is_gone(tmp_path, monkeypatch,
         link.start(lambda found: (ended.append(found), done.set()))
         assert done.wait(30)
     assert ended[0] == status and link.lease is None
+
+
+def test_a_door_that_nobody_asks_stays_warm(monkeypatch) -> None:
+    """Catches a door whose memory the machine put away while nobody asked, so that the next read comes too late, and one
+    that rehearses beside its callers or stops after a rehearsal that failed."""
+    monkeypatch.setattr(read_door_process, "IDLE_SECONDS", 2.0)
+    monkeypatch.setattr(read_door_process, "WAIT_SECONDS", 0.01)
+    door, rehearsed = Door(), []
+
+    def again() -> None:
+        rehearsed.append(time.monotonic())
+        raise RuntimeError("no engine")
+
+    monkeypatch.setattr(read_door_serve, "rehearse_again", again)
+    warm = threading.Thread(target=door.stay_warm, daemon=True)
+    warm.start()
+    until = time.monotonic() + 3
+    while time.monotonic() < until:
+        door.window_opened(1.0)
+        door.window_closed(1.0)
+        time.sleep(0.05)
+    assert rehearsed == []
+    until = time.monotonic() + 60
+    while len(rehearsed) < 2 and time.monotonic() < until:
+        time.sleep(0.05)
+    door.close()
+    warm.join(60)
+    assert len(rehearsed) >= 2 and not warm.is_alive()
 
 
 def test_a_late_renewal_ends_what_a_recall_is_served_from_and_not_the_door(tmp_path, monkeypatch) -> None:

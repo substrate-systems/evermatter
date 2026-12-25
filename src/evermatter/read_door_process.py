@@ -42,6 +42,8 @@ log = logging.getLogger(__name__)
 
 #: How long the door waits between two tries while the worker, the engine or the first lease is not there yet.
 WAIT_SECONDS = 0.25
+#: A door that no read reached for this long rehearses once more (``read_door_serve.rehearse_again``).
+IDLE_SECONDS = 60.0
 _SAMPLES = 256
 #: The pass of a read whose command this door leaves to the worker.
 WITHDRAWN = "withdrawn"
@@ -112,7 +114,8 @@ class Door:
         self.vault: Path | None = None
         self._ending = False
         self._running = 0
-        self._started = time.monotonic()
+        #: When the last read or rehearsal in this door ended.
+        self._used = self._started = time.monotonic()
         self._ready_after: float | None = None
         #: What became of the engine's listing of the vault's folders at the start (``read_door_serve.prime``).
         self.listing: str | None = None
@@ -170,6 +173,20 @@ class Door:
         if unproven:
             log.warning("event=read_door_on_unproven commands=%s", json.dumps(unproven))
         log.info("event=read_door_ready seconds=%.2f", self._ready_after)
+
+    def stay_warm(self) -> None:
+        """Rehearse whenever no read came for a while, until this door ends."""
+        from . import read_door_serve
+
+        while not self._ending:
+            time.sleep(max(WAIT_SECONDS, self._used + IDLE_SECONDS - time.monotonic()))
+            if self._ending or time.monotonic() - self._used < IDLE_SECONDS:
+                continue
+            try:
+                read_door_serve.rehearse_again()
+            except Exception:  # noqa: BLE001 - only a warm-up; the next one comes in a minute
+                log.warning("the read door could not rehearse", exc_info=True)
+            self._used = time.monotonic()
 
     # -- the reads that run -----------------------------------------------------------------------------------------
 
@@ -297,6 +314,7 @@ class Door:
     def window_closed(self, at: float) -> None:
         with self._lock:
             self._windows.remove(at)
+            self._used = time.monotonic()
 
     def hold(self, copy: str, served: Served) -> None:
         """Keep a reply for its comparison. One that nobody asks for makes room for the later ones."""
@@ -816,7 +834,7 @@ def main(argv: list[str] | None = None) -> int:
 
     runtime_state.join(args.runtime_dir)
     DOOR.vault = vault.resolve_vault()
-    threading.Thread(target=DOOR.warm, name="read-door-warm", daemon=True).start()
+    threading.Thread(target=lambda: (DOOR.warm(), DOOR.stay_warm()), name="read-door-warm", daemon=True).start()
     try:
         server.run(
             transport="streamable-http", host=args.host, port=args.port, worker_socket=args.socket, standby=True,

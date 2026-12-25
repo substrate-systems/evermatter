@@ -371,6 +371,19 @@ def test_a_page_with_links_is_decided_over_one_opened_store(ask, vault, monkeypa
     assert way([PAGE], lambda: _deny_unrelated_folder_to_owner(vault))[0] == "withheld"
 
 
+def test_copies_leave_a_slot_to_a_caller(door):
+    """Catches two slow copies, for which nobody waits, that send a caller to the worker."""
+    seen = []
+
+    def meanwhile():
+        if not seen:
+            seen.append(None)
+            seen.extend((door(shadow=True)[0], door()[0]))
+
+    assert door(shadow=True, meanwhile=meanwhile)[0] == "served"
+    assert seen[1:] == ["slots", "served"]
+
+
 def test_the_steps_of_one_read_share_a_reader_that_closes_with_the_read(ask, door, vault, monkeypatch):
     """Catches a door that opens the store again for each step of a read, which costs more than the read itself, and a
     reader that outlives the read and keeps the store's writer from closing its log."""
@@ -439,6 +452,8 @@ def test_a_door_that_warms_up_records_no_release(ask, door, vault, monkeypatch):
     read_door_serve.prime()
     assert receipts == []
     assert [sorted(frame["state"]) for frame in ask.frames] == [["read"]]
+    read_door_serve.rehearse_again()
+    assert receipts == [] and len(ask.frames) == 2
 
 
 @pytest.mark.parametrize(("reasons", "engine_says", "told"), [
