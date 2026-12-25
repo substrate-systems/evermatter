@@ -815,15 +815,17 @@ def test_files_that_a_person_adds_to_a_fuller_folder_on_disk_get_no_advice_to_le
 def test_a_domain_folder_that_holds_only_stored_binaries_takes_the_next_note(served, writer):  # noqa: F811
     experiments = f"{NOTES}/Experiments"
     write.commit(writer, write.StoreChange(
-        write.Origin.GOVERNED, "test", binaries=(write.BinaryRecord(f"{experiments}/garden/plan.png", sha(b"x"), 1),)
+        write.Origin.GOVERNED, "test",
+        binaries=tuple(write.BinaryRecord(f"{experiments}/{name}/plan.png", sha(b"x"), 1) for name in ("garden", "equipment")),
     ))
 
     assert vocabulary_resolution.resolve_notes_domain(served, "garden").destination == "garden"
     assert vault_module.respell_new_path(served, f"{experiments}/Garden/next.md") == f"{experiments}/garden/next.md"
-    # The state from which the engine saves says the same, and the folder is one of its marks.
-    assert save_state_typed.domains(served)["places"]["garden"] == "garden"
+    # The state from which the engine saves says the same of a domain that a registry has, and marks the folder.
+    assert vocabulary_resolution.resolve_notes_domain(served, "equipment").destination == "equipment"
+    assert save_state_typed.domains(served)["places"]["equipment"] == "equipment"
     with read.snapshot(served) as view:
-        assert "garden" in save_state_notes.names_in(served, view, experiments)
+        assert "equipment" in save_state_notes.names_in(served, view, experiments)
 
 
 def test_a_domain_that_the_store_does_not_know_reuses_the_folder_on_disk(served):  # noqa: F811
