@@ -139,6 +139,7 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 
 - **WHEN** a file or folder that a restricted caller may see stands beside a withheld page whose name is that name with `.md`
 - **THEN** each answer names the file or folder as in a vault without that page
+- **AND** the media status of a file whose page is withheld or absent gives neither a name nor a state of that page
 
 #### Scenario: What may differ
 
@@ -152,6 +153,8 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 - **AND** in a vault of files, a list MAY name a folder that is empty since the deletion of its last page, when a rule or an entry of `_access.yaml` withheld that page by itself and not the folder
 - **AND** in a vault of files, the downloaded record of a deletion MAY hold the number of links that led to the page
 - **AND** under load, the names in `coverage_not_measured` MAY differ
+- **AND** a data file that a visible page and a withheld page both declare MAY be withheld
+- **AND** a file of an archive whose own page is excluded MAY be shown where the same file with no page is withheld
 - **AND** a link to a visible page MAY be missing when its path also fits a withheld page outside the managed root or, in a context, a withheld page whose path differs only in upper and lower case
 - **AND** an entry MAY be missing when it repeats a writer's own row or mapping in a place that the gate does not know, and a field in it that has a name the product uses for paths holds the path of a withheld file; the answer without that file MAY print that path as written
 - **AND** the preview of a stored plan that folds duplicates or episodes, or that is about an entity, and the refusal to run it MAY tell a page of the plan that is withheld from one that is gone, by the health and the code, but not by a name or by text of the page

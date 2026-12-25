@@ -216,6 +216,7 @@ def test_a_file_or_folder_shows_beside_a_hidden_page_of_its_name(tmp_path: Path)
         ("overview", {}),
         ("query_data", {"path": f"{shelf}/data.csv"}),
         ("read_media", {"path": f"{shelf}/photo.jpg"}),
+        ("process_media", {"operation": "status", "path": f"{shelf}/photo.jpg"}),
     ]
 
     def answers(vault: Path) -> dict[str, str]:
@@ -223,5 +224,6 @@ def test_a_file_or_folder_shows_beside_a_hidden_page_of_its_name(tmp_path: Path)
 
     one, two = answers(with_pages), answers(without)
     assert {asked: (one[asked][:600], two[asked][:600]) for asked in one if one[asked] != two[asked]} == {}
+    assert '"results": []' not in one[next(asked for asked in one if asked.startswith("process_media"))]
     listed = next(iter(one.values()))
     assert all(name in listed for name in ("photo.jpg", "data.csv", "box")), listed
