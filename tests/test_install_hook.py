@@ -3122,7 +3122,7 @@ def test_a_profile_without_the_plugin_is_wired_as_before(tmp_path: Path) -> None
 
 
 @pytest.mark.skipif(os.name == "nt", reason="posix permissions only")
-def test_upgrade_refresh_unwires_only_the_profile_that_enables_the_plugin(tmp_path: Path) -> None:
+def test_upgrade_refresh_unwires_only_the_profile_that_enables_the_plugin(tmp_path: Path, monkeypatch) -> None:
     """An upgrade refresh that re-runs install-hook on a plugin profile wires the doubled hooks back.
 
     The refresh finds the profile because its settings still hold our retrieve hook, so it
@@ -3140,7 +3140,10 @@ def test_upgrade_refresh_unwires_only_the_profile_that_enables_the_plugin(tmp_pa
         _wire_then_set(settings[name], profile / "hooks", _plugin_profile_settings(enabled))
         settings[name].chmod(0o600)
 
+    started, run = [], subprocess.run
+    monkeypatch.setattr(hook_module.subprocess, "run", lambda argv, **kept: (started.append(argv), run(argv, **kept))[1])
     report = hook_module.refresh_wired_profiles(sys.executable, home=home)
+    assert [argv[1] for argv in started if argv[0] == sys.executable] == ["-P"], started
 
     by_path = {entry["settings_path"]: entry for entry in report["profiles"]}
     carried = by_path[str(settings[".claude"])]
