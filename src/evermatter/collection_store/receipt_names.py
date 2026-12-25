@@ -58,4 +58,6 @@ def receipt_names(writer, collection_id: str, item_key: str, after_item_hash: st
         row = None if after_item_hash is None else whole_row_at(writer, collection_id, item_key, after_item_hash)
         if row is None:
             return title, None
-        return title, row_label(manifest, json.loads(row["values_json"]))
+        values = json.loads(row["values_json"])
+        by_view = egress.stored_values_by_view(writer.root, policy=operation.policy, rows=True)
+        return title, row_label(manifest, values if by_view is None else by_view([values])[0])

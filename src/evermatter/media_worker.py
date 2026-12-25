@@ -1340,7 +1340,11 @@ class MediaWorker:
                 expected_binary=expected_binary,
                 state=BLOCKED,
                 error=error,
-                next_action=media_engines.unavailable_next_action(module),
+                next_action=(
+                    media_engines.model_name_next_action()
+                    if isinstance(e, extract.ModelNameRefused)
+                    else media_engines.unavailable_next_action(module)
+                ),
                 blocked_reason=media_jobs.ENGINE_UNAVAILABLE,
                 blocked_context=module,
             )
@@ -2910,6 +2914,7 @@ class MediaWorker:
     def _launch_child(self) -> subprocess.Popen:
         args = [
             sys.executable,
+            "-P",
             "-m",
             "evermatter.media_worker_child",
             "--vault",

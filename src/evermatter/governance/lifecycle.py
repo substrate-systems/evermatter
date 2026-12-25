@@ -497,7 +497,9 @@ def _is_governed(vault_root: Path, manifest: tuple[ManifestItem, ...]) -> bool:
     )
     for item in manifest:
         try:
-            scope_ids = _scope_ids(vault_root, item, policy, stored)
+            # The answer decides for every later reader of the trash, where no path leads back to the parent.
+            with membership.excluded_parents_absent(vault_root):
+                scope_ids = _scope_ids(vault_root, item, policy, stored)
         except membership.MembershipUnresolved:
             return True
         if scope_ids is None or restricting_scope_ids.intersection(scope_ids):
@@ -1775,9 +1777,10 @@ def _is_governed_for_restore(vault_root: Path, manifest: tuple[ManifestItem, ...
     for item in manifest:
         if not item.source_path.lower().endswith(".md"):
             try:
-                scope_ids = membership.evaluate_path_only(
-                    vault_root, item.source_path, policy
-                ).require_classified()
+                with membership.excluded_parents_absent(vault_root):
+                    scope_ids = membership.evaluate_path_only(
+                        vault_root, item.source_path, policy
+                    ).require_classified()
             except membership.MembershipUnresolved:
                 return True
             if restricting.intersection(scope_ids):
@@ -1803,9 +1806,10 @@ def _is_governed_for_restore(vault_root: Path, manifest: tuple[ManifestItem, ...
         if page is None:
             return True
         try:
-            scope_ids = membership.evaluate_snapshot(
-                page, policy, content_hash=item.content_hash
-            )
+            with membership.excluded_parents_absent(vault_root):
+                scope_ids = membership.evaluate_snapshot(
+                    page, policy, content_hash=item.content_hash
+                )
         except membership.MembershipUnresolved:
             # A part or a frame is governed through its parent page, which is still in the trash
             # here; as on deletion, an item whose membership cannot be decided is governed.

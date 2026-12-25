@@ -25,6 +25,9 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+if os.name == "nt":  # program lookup leaves out the working directory
+    os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
+
 
 @cache
 def optional_sibling_module(filename: str):
@@ -52,6 +55,8 @@ ACTIVATION_VOCABULARY_DELTA_SUFFIX = ".vocabulary-delta"
 ACTIVATION_VOCABULARY_SHOWN_SUFFIX = ".vocabulary-shown"
 # The retrieve hook's run of timed-out session-context fetches, which holds the fetch back after two in a row.
 ACTIVATION_SESSION_TIMEOUTS_SUFFIX = ".session-timeouts"
+#: The domains that the profile entry of a session start printed. The start itself writes it, so only the end clears it.
+ACTIVATION_PRINTED_PROFILES_SUFFIX = ".printed-profiles"
 
 SCHEMA_VERSION = 1
 EVENT_CONTRACT_VERSION = 1
@@ -478,7 +483,7 @@ def _rearm_nudges(home: Path, session_id: str) -> None:
             pass
 
 
-def _clear_activation_token(home: Path, client: str, session_id: str) -> None:
+def _clear_activation_token(home: Path, client: str, session_id: str, *, ended: bool = False) -> None:
     """Drop this session's continuity token and map state on EVERY lifecycle event the
     client delivers, because every one of them ends the run of turns the token
     described: a compaction rewrites the context it was minted against, and a
@@ -490,6 +495,7 @@ def _clear_activation_token(home: Path, client: str, session_id: str) -> None:
     """
     token = activation_token_path(home, client, session_id)
     for path in (
+        *((token.with_suffix(ACTIVATION_PRINTED_PROFILES_SUFFIX),) if ended else ()),
         token,
         token.with_suffix(ACTIVATION_MAP_GENERATION_SUFFIX),
         token.with_suffix(ACTIVATION_STANCE_GENERATION_SUFFIX),
@@ -4808,7 +4814,7 @@ def _dispatch_core(
     started = time.monotonic_ns()
     # Before anything else, and for every event: the retrieve hook's continuity
     # token describes a run of turns this event ends.
-    _clear_activation_token(home, client, str(event["session_id"]))
+    _clear_activation_token(home, client, str(event["session_id"]), ended=event["event"] == "SessionEnd")
     _rearm_nudges(home, str(event["session_id"]))
     if event["event"] in {"PreCompact", "SessionEnd"}:
         # Prune before the write: a home whose writes fail must still shed state.

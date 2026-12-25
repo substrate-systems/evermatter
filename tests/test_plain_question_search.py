@@ -347,6 +347,6 @@ def test_a_deep_search_names_only_the_provenance_that_the_caller_may_see(post, m
     owner, external = parent(OWNER), parent(EXTERNAL)
     assert owner["superseded_by"] == [PRIVATE_BADGE_LINK, SITE_RULES_LINK]
     assert owner["sources"] == [PRIVATE_BADGE_LINK, SITE_RULES_LINK]
-    assert external["superseded_by"] == [SITE_RULES_LINK]
-    assert external["sources"] == [SITE_RULES_LINK]
+    assert external["superseded_by"] == ["[unavailable]", SITE_RULES_LINK]
+    assert external["sources"] == ["[unavailable]", SITE_RULES_LINK]
     assert external["title"] == owner["title"]

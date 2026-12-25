@@ -1769,6 +1769,7 @@ def _managed_upgrade_with_recall_canary(
         "active": {"python": str(active), "version": "0.80.0"},
     }
     env, unit = _managed_install(tmp_path, f"printf '%s\\n' {shlex.quote(json.dumps(served))}; exit 0")
+    env["EXOMEM_UV"] = "/own folder/uv"
     if canary_installed:
         (unit.parent / "exomem-recall-canary.service").touch()
     arguments = []
@@ -1800,6 +1801,7 @@ def test_a_recall_canary_that_cannot_move_warns_and_never_fails_the_managed_upgr
     assert result.returncode == 0, result.stderr
     assert "active python -I -m exomem.canary_systemd upgrade" in trace
     assert "upgrade: the recall canary was not moved to 0.80.0; retry with: cd " in result.stderr
+    assert "&& EVERMATTER_UV=/own\\ folder/uv " in result.stderr
     assert "-I -m exomem.canary_systemd upgrade" in result.stderr
     assert "Managed serving version: 0.80.0" in result.stdout
 

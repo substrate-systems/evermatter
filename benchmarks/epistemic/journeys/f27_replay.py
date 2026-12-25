@@ -379,6 +379,7 @@ def arm_environment(
     )
     if arm.uses_plugin:
         env["EVERMATTER_HOOK_HOME"] = str(workdir / "hook-home")
+        env["EVERMATTER_CAPTURE_NUDGE_HEADLESS"] = "1"  # the runs stand for a person's session
     return env
 
 

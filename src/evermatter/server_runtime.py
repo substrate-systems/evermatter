@@ -22,6 +22,8 @@ import anyio
 
 from . import (
     env_compat,
+    fastmcp_env,
+    folder_settings,
     foreground_priority,
     media_engines,
     media_jobs,
@@ -145,6 +147,8 @@ def initialize_runtime(
     from . import cloud_cell, managed_runtime, managed_stop, read_door
 
     env_compat.refuse_process_conflicts()
+    # For the processes this one starts: the file's settings reach them through the environment.
+    fastmcp_env.ignore_working_folder()
     cloud_cell.resource_policy()
     launch_placement = None
     if managed_socket is not None:
@@ -173,7 +177,10 @@ def initialize_runtime(
         # directory. The documented repo-root .env is explicitly cwd-relative
         # for both checkout and wheel installs. It is never read from inside a
         # vault, whose files remote writers can plant.
-        dotenv_path = working_directory_dotenv()
+        dotenv_path = working_directory_dotenv(takes=folder_settings.SERVER_TAKES)
+        for left_out in folder_settings.reported():
+            # stderr reaches only the app that started a stdio server; the person looks in this log.
+            log.warning("%s", left_out)
         if dotenv_path is not None:
             if managed_socket is None:
                 load_dotenv_func(dotenv_path=dotenv_path, override=True)
