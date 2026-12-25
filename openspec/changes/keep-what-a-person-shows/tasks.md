@@ -5,7 +5,7 @@
 ## 2. Reminder
 
 - [x] 2.1 The prompt hook adds the picture text to a prompt with a pasted picture at `balanced` and `maximal`, once, also when the picture is the whole prompt.
-- [ ] 2.2 The generated plugin copies carry the new texts.
+- [x] 2.2 The generated plugin copies carry the new texts.
 
 ## 3. Proof
 
