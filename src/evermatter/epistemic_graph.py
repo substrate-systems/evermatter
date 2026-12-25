@@ -11372,7 +11372,10 @@ class EpistemicGraphIndex:
             keys = list(seed_rel_by_key)
             if isinstance(conn, store_read._Lend):
                 stored_edges = f"WHERE NOT {derived_edge_sql('e')}"
-                read_ahead.start(self.vault_root, keys, *(f"{sql} {stored_edges}" for sql in read_ahead.GRAPH_EDGES))
+                read_ahead.start(
+                    self.vault_root, keys,
+                    *(f"{sql} {stored_edges}" for sql in read_ahead.GRAPH_EDGES),
+                )
             key_placeholders = ",".join("?" for _ in keys)
             # `reads_placeholders=False` is safe only because every caller
             # drops a neighbour outside the reader's view before using it:
@@ -13843,12 +13846,12 @@ def _anchor_candidates(
 
     A derived mention is not a relation (find reads only written edges), and a hub Entity's
     mention fan-in grows with the vault, so the read leaves those rows out. With `released` the
-    anchor's nodes and the edges are the ones its caller is released.
+    anchor's nodes and the edges are the ones its caller is released. A hub's edges take that cut
+    from the request's page cut when it has one.
     """
     edges = trusted_source(conn, "graph_edges")
     nodes = trusted_source(conn, "graph_nodes")
     anchor_cut = "" if released is None else f" AND {released.node('n.node_key')}"
-    edge_cut = "" if released is None else f" AND {released.edge('e')}"
     anchor_node_keys = [
         row[0]
         for row in conn.execute(
@@ -13858,10 +13861,15 @@ def _anchor_candidates(
     if not anchor_node_keys:
         return []
     marks = ",".join("?" for _ in anchor_node_keys)
+    by_page = None if released is None else released.edges_by_page(conn, "e", "s", "d")
+    edge_cut = "" if released is None or by_page is not None else f" AND {released.edge('e')}"
+    columns, cut_joins = _RELATION_MATCH_COLUMNS, ""
+    if by_page is not None:
+        columns, cut_joins = f"{columns}, {by_page.columns}", by_page.joins
     select = (
-        f"SELECT s.path, d.path, e.rowid, {_RELATION_MATCH_COLUMNS} FROM {edges} e "
+        f"SELECT s.path, d.path, e.rowid, {columns} FROM {edges} e "
         f"JOIN {nodes} s ON s.node_key = e.src_key "
-        f"JOIN {nodes} d ON d.node_key = e.dst_key "
+        f"JOIN {nodes} d ON d.node_key = e.dst_key {cut_joins}"
         "WHERE (e.relation_type IS NOT NULL OR e.registry_status = ?) "
         f"AND NOT {derived_edge_sql('e')}{edge_cut} "
     )
@@ -13869,6 +13877,8 @@ def _anchor_candidates(
         f"{select}AND e.src_key IN ({marks}) UNION {select}AND e.dst_key IN ({marks})",
         (CANDIDATE_STATUS, *anchor_node_keys, CANDIDATE_STATUS, *anchor_node_keys),
     ).fetchall()
+    if by_page is not None:
+        raw_rows = by_page.released(raw_rows)
     return _stored_candidates(raw_rows, conn=conn, released=released)
 
 
