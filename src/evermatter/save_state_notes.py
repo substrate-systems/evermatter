@@ -401,19 +401,6 @@ def siblings(vault_root: Path) -> list[str]:
     return sorted(named - {"."}) + [""]
 
 
-def _lone(names: frozenset[str], paths: Mapping[str, str]) -> dict[str, str]:
-    """The folders of ``paths`` that no other name of ``names`` is a variant of: a writer steers to a variant."""
-    keys: dict[str, set[str]] = {}
-    for name in names:
-        for key in {vault.vault_name_key(name), vault.folder_lookalike_key(name)}:
-            keys.setdefault(key, set()).add(name)
-    alike = {
-        path: {*keys.get(vault.vault_name_key(name), ()), *keys.get(vault.folder_lookalike_key(name), ())} - {name}
-        for path in paths.values() for name in [PurePosixPath(path).name]
-    }
-    return {part: path for part, path in paths.items() if not alike[path]}
-
-
 def _new_types(vault_root: Path, owners: tuple[indexes._NotesOwner, ...]) -> dict[str, dict[str, object]]:
     """Each type that a new page may have, with its folder and its values.
 
@@ -437,7 +424,7 @@ def _new_types(vault_root: Path, owners: tuple[indexes._NotesOwner, ...]) -> dic
         by_part = _by_part(vault_root, made, folder, (domains or {}).get("places", {}))
         if by_part is not None:
             with snapshot(vault_root) as view:
-                by_part = _lone(names_in(vault_root, view, folder), {
+                by_part = save_state_typed.lone(names_in(vault_root, view, folder), {
                     part: path for part, path in by_part.items()
                     if indexes._owner_of(owners, (*below, PurePosixPath(path).name)) is owner
                 })

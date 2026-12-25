@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import contextlib
 import inspect
-from collections.abc import Callable
-from pathlib import Path
+from collections.abc import Callable, Collection, Mapping
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import (
@@ -20,6 +20,7 @@ from . import (
     vault,
     vocabulary_resolution,
 )
+from .vault_store import mode, ownership, read
 from .vocabulary import registry
 
 
@@ -37,23 +38,58 @@ def domains(vault_root: Path) -> dict[str, Any] | None:
     """The folder of each domain that a call names by its key, and what the registry held then.
 
     None where Python words why it files no page by a domain. A folder that is there decides the spelling. A domain that
-    two folders would do for is left out: Python chooses by what they hold (`vocabulary_resolution.resolve_notes_domain`),
-    and the marks of this state only know their names (`save_state._new`).
+    two folders would do for, or whose folder has a look-alike, is left out: Python chooses by what they hold
+    (`vocabulary_resolution.resolve_notes_domain`), and the marks of this state only know their names (`save_state._new`).
     """
     try:
         taxonomy, _guard, snapshot = vocabulary_resolution._strict_taxonomy(vault_root)
-        parent = vocabulary_resolution._experiments_parent(vault_root)
-        below = parent.relative_to(vault_root).as_posix()
+        below = vocabulary_resolution._experiments_parent(vault_root).relative_to(vault_root).as_posix()
         vault.DirectoryCensusGuard.capture(vault_root, below, max_entries=vocabulary_resolution.MAX_PARENT_ENTRIES)
     except (vocabulary_resolution.VocabularyResolutionError, registry.RegistryError, vault.PathGuardError):
         return None
-    there = {*vocabulary_resolution._stored_folders(vault_root, below, list), *vocabulary_resolution._disk_folders(parent)}
+    if vault.respell_new_path(vault_root, below, leaf_is_folder=True) != below:
+        return None  # each folder below takes its spelling from the other one of the two
+    names, folders = _there(vault_root, below)
+    marked: dict[tuple[str, str], set[str]] = {}
+    for folder in folders:
+        for mark in vocabulary_resolution.folder_marks(folder):
+            marked.setdefault(mark, set()).add(folder)
     places = {}
     for key, known in taxonomy.domains.items():
-        if sum(vocabulary_resolution._names_domain(name, key, known.path_label, known.aliases) for name in there) < 2:
-            with contextlib.suppress(vocabulary_resolution.VocabularyResolutionError):
-                places[key] = vocabulary_resolution._projection_folder(vault_root, taxonomy, key, parent)
-    return {"snapshot": snapshot, "places": places}
+        marks = vocabulary_resolution.domain_marks(key, known.path_label, known.aliases)
+        found = {folder for mark in marks for folder in marked.get(mark, ())}
+        with contextlib.suppress(vocabulary_resolution.VocabularyResolutionError):
+            vocabulary_resolution._require_bounded_destination(known.path_label)
+            if len(found) < 2:
+                places[key] = min(found, default=known.path_label)
+    return {"snapshot": snapshot, "places": lone(names, places)}
+
+
+def _there(vault_root: Path, folder: str) -> tuple[set[str], set[str]]:
+    """The names in a folder, in the store and on the disk, and those among them that are folders. It reads both once,
+    however many folders there are."""
+    on_disk = set(vocabulary_resolution._disk_folders(vault_root / folder))
+    if not (ownership.owns_folder(folder) and mode.store_mode_for_reads(vault_root)):
+        return on_disk, on_disk
+    with read.snapshot(vault_root) as view:
+        files = {child.name for child in view.children(folder) if not child.is_dir}
+        stored = vault.stored_names(view, folder)
+        binaries = view.binary_records(f"{folder}/{name}" for name in stored - files)
+    files |= {PurePosixPath(path).name for path in binaries}
+    return stored | on_disk, stored - files | on_disk
+
+
+def lone(names: Collection[str], paths: Mapping[str, str]) -> dict[str, str]:
+    """The folders of ``paths`` that no other name of ``names`` is a variant of: a writer steers to a variant."""
+    keys: dict[str, set[str]] = {}
+    for name in names:
+        for key in {vault.vault_name_key(name), vault.folder_lookalike_key(name)}:
+            keys.setdefault(key, set()).add(name)
+    alike = {
+        path: {*keys.get(vault.vault_name_key(name), ()), *keys.get(vault.folder_lookalike_key(name), ())} - {name}
+        for path in paths.values() for name in [PurePosixPath(path).name]
+    }
+    return {part: path for part, path in paths.items() if not alike[path]}
 
 
 def _spelling(line: Callable[[Any], str | None], name: str) -> str:

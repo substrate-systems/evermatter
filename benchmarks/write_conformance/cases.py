@@ -896,8 +896,9 @@ from .cases_spellings import CASES as _SPELLINGS  # noqa: E402
 from .cases_supersede import CASES as _SUPERSEDE  # noqa: E402
 from .cases_totals import CASES as _TOTALS  # noqa: E402
 from .cases_typed_notes import CASES as _TYPED_NOTES  # noqa: E402
+from .cases_typed_notes import OF_OWN_TYPES as _OWN_TYPES  # noqa: E402
 
 CASES = (_FIRST, _FIRST_APPENDED, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_LINKED, *_TOTALS, *_SUPERSEDE, *_NOTE_FIELDS, *_SMALL_EDITS,
          *_TYPED_NOTES, *_ENTITY_LINKS, *_SENSITIVITY, *_REVERT, *_NAMED_PAGES, *_SPELLINGS, *_LEFTOVERS,
-         *_APPENDED, *_SCHEMA, *_OWN_CATEGORIES, *_OWN_RELATIONS, *_CLASSED_RELATIONS)
+         *_APPENDED, *_SCHEMA, *_OWN_CATEGORIES, *_OWN_RELATIONS, *_CLASSED_RELATIONS, *_OWN_TYPES)
 BY_ID = {case.id: case for case in CASES}

@@ -26,9 +26,9 @@ pub fn line(name: &str, value: &str, spelling: Spelling) -> Option<String> {
     }
 }
 
-/// Whether a header may hold the text as it stands.
+/// Whether a header may hold the text as it stands. One that ends a line would end the field.
 pub fn is_bare(text: &str) -> bool {
-    scalar(text).as_deref() == Some(text)
+    !text.contains(is_line_end) && scalar(text).as_deref() == Some(text)
 }
 
 /// The lines below the title.

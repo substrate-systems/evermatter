@@ -189,19 +189,40 @@ CORE = {
 }
 
 
+#: Those of the types that a vault adds. In the nested layout a page of such a type that has a part goes to Python.
+OF_OWN_TYPES = {"root": {2, 3, 4, 5, 6}, "nested": {2, 3}}
+
+
+def _saves(case: str, layout: str, out: Path, capsys: pytest.CaptureFixture[str]) -> tuple[dict[int, str | None], int]:
+    """Who made each note of a case that both services save alike, None for the engine or else why Python did, and how
+    many commits are the engine's."""
+    told = cli.main(["--candidate", "served", "--case", f"create_note/{case}", "--layout", layout, "--out", str(out)])
+    said = "\n".join(capsys.readouterr())
+    assert told == 0, said
+    board = json.loads((out / "conformance.json").read_text(encoding="utf-8"))
+    assert (board["different"], board["broken"]) == (0, [])
+    steps = pickle.loads(next(out.rglob("candidate.pickle")).read_bytes())["steps"]
+    made = {step["at"][1]: step["python_made"] for step in steps if (step["tool"], step["says"]) == ("create_note", "saved")}
+    return made, board["layouts"][layout]["commits"]["core"]
+
+
 @pytest.mark.timeout(1500)
 @pytest.mark.skipif(served.BINARY not in os.environ, reason=f"{served.BINARY} names no engine")
 @pytest.mark.parametrize("layout", ["root", "nested"])
 @pytest.mark.parametrize("case", CORE)
 def test_typed_notes_are_saved_as_python_saves_them(case, layout, tmp_path, capsys):
     """Catches a row, a byte or a word of the answer that differs, and a save that changes hands."""
-    told = cli.main(["--candidate", "served", "--case", f"create_note/{case}", "--layout", layout, "--out", str(tmp_path)])
-    said = "\n".join(capsys.readouterr())
-    assert told == 0, said
-    board = json.loads((tmp_path / "conformance.json").read_text(encoding="utf-8"))
-    assert (board["different"], board["broken"]) == (0, [])
-    assert board["layouts"][layout]["commits"]["core"] == len(CORE[case]) > 0
-    steps = pickle.loads(next(tmp_path.rglob("candidate.pickle")).read_bytes())["steps"]
-    made = {step["at"][1]: step["python_made"] for step in steps if (step["tool"], step["says"]) == ("create_note", "saved")}
+    made, commits = _saves(case, layout, tmp_path, capsys)
+    assert commits == len(CORE[case]) > 0
     assert {step for step, by in made.items() if by is None} == CORE[case], made
     assert {by for by in made.values() if by} <= {BACK}, made
+
+
+@pytest.mark.timeout(1500)
+@pytest.mark.skipif(served.BINARY not in os.environ, reason=f"{served.BINARY} names no engine")
+@pytest.mark.parametrize("layout", OF_OWN_TYPES)
+def test_a_note_of_a_type_that_the_vault_adds_is_saved_as_python_saves_it(layout, tmp_path, capsys):
+    """Catches a new page of such a type that differs in its folder, its header, its row or its place in the index."""
+    made, commits = _saves("own_type", layout, tmp_path, capsys)
+    assert commits >= len(OF_OWN_TYPES[layout])
+    assert {step for step, by in made.items() if by is None} == OF_OWN_TYPES[layout], made

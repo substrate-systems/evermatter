@@ -442,6 +442,7 @@ domains:
     (("equipment", "Pier food"), {"equipment": "equipment"}),
     (("mesh",), {"nets": "mesh"}),
     (("Nets", "Net shed"), {"nets": None}),
+    (("Netshed",), {"nets": None}),
 ])
 def test_the_engine_files_a_note_by_its_domain_where_python_does(tmp_path, there, moved):
     """Catches a second folder beside the one that a domain has, and a note in one of two that would both do.

@@ -110,3 +110,38 @@ CASES = (
             "evidence_fingerprint": "0" * 64, "outcome": "create", "canonical": "nets"}),
     )),
 )
+
+#: Types that a vault adds: one of its own, one that a domain files, and one that a project files.
+OWN: dict[str, dict[str, Any]] = {
+    "pier-round": {"label": "Pier round", "description": "What one round of the pier showed.",
+                   "attributes": {"role": "compiled", "folder": "Notes/Pier rounds"}},
+    "hull-trial": {"label": "Hull trial", "description": "One trial of a coat for the hull.", "parent": "experiment",
+                   "attributes": {"folder": "Notes/Hull trials"}},
+    "tar-study": {"label": "Tar study", "description": "What the books say of tar.", "parent": "research-note",
+                  "attributes": {"folder": "Notes/Tar studies"}},
+}
+
+
+def _added() -> list[Step]:
+    asked = {"operation": "schema.inspect", "arguments": {"subject": "note-types"}}
+    return [Step("inspect_memory", asked, READ), Step("manage_memory", lambda replies: {
+        "operation": "schema.save", "arguments": {
+            "subject": "note-types", "proposal": {"upsert": OWN}, "why": "Invented types of the piers.",
+            "expected_hash": replies[0]["content_hash"]}}, READ)]
+
+
+def _coated(title: str, domain: str) -> Step:
+    return _typed(title, type="hull-trial", fields={"started": "2026-02-03", "duration": "nine days", "domain": domain})
+
+
+#: `cases` puts this one last, since the vault keeps its types.
+OF_OWN_TYPES = (
+    Case("create_note/own_type", (
+        *_added(),
+        _typed("First round", type="pier-round"),
+        _typed("Second round", type="pier-round", domain="travel", tags=["harbor"], fields={"summary": "All lamps burn."}),
+        _coated("Red coat", "equipment"), _coated("Blue coat", "food"),
+        _typed("Pine tar", type="tar-study", project="harbor"),
+        _read("Second round"), _read("Red coat"), _read("Pine tar"), _search("which coat held on the hull"),
+    )),
+)
