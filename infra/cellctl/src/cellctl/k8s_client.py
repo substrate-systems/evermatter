@@ -1520,6 +1520,7 @@ class ClusterClient:
                 name=node.metadata.name,
                 attachment_limit=allocatable.get(node.metadata.name) if topology_matches else None,
                 cpu=quantity(resources.get("cpu", "0")), memory=quantity(resources.get("memory", "0")),
+                pods=quantity(resources["pods"]) if "pods" in resources else None,
                 labels=node.metadata.labels or {}, ready=conditions.get("Ready") == "True",
                 schedulable=not node.spec.unschedulable,
                 pressure=any(conditions.get(name) != "False" for name in ("MemoryPressure", "DiskPressure", "PIDPressure")),
@@ -1539,13 +1540,15 @@ class ClusterClient:
             claims = {(pv.spec.claim_ref.namespace, pv.spec.claim_ref.name): pv
                       for pv in pvs if pv.spec and pv.spec.claim_ref}
         for pod in self._live_pods():
-            if (not pod.spec.node_name and workers
-                    and not any(_pod_matches_node(pod, worker) for worker in workers)):
-                continue
+            candidates = None
+            if not pod.spec.node_name and workers:
+                candidates = frozenset(worker.metadata.name for worker in workers if _pod_matches_node(pod, worker))
+                if not candidates:
+                    continue
             cell_id = cell_id_from_namespace(pod.metadata.namespace)
             cpu, memory = effective_pod_requests(pod)
             pods.append(PodReservation(node=pod.spec.node_name or None, cell_id=cell_id, cpu=cpu, memory=memory,
-                                       job=JOB_KIND_LABEL in (pod.metadata.labels or {})))
+                                       job=JOB_KIND_LABEL in (pod.metadata.labels or {}), candidates=candidates))
             target = pod.spec.node_name or (workers[0].metadata.name if len(workers) == 1 else None)
             if not shared_policy or not target:
                 continue

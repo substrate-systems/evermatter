@@ -288,9 +288,9 @@ For each node, cellctl SHALL publish `cell_slots`, equal to the provider's per-s
 - **WHEN** non-deleted cell rows equal the published `cell_slots`
 - **THEN** no further cell is admitted until a node is added or a cell is deleted
 
-### Requirement: Memory and CPU limit the published places
+### Requirement: Memory, CPU and the pod limit bound the published places
 
-A node's `cell_slots` SHALL be at most the cells whose memory requests, and the cells whose CPU requests, fit what the node can allocate. Both counts SHALL first subtract what every other pod requests, what a cell requests above the ordinary cell, and a fixed reserve for maintenance pods. A node whose memory and CPU are not observed SHALL publish zero.
+A node's `cell_slots` SHALL be at most the cells whose memory requests, whose CPU requests and whose pods fit what the node can allocate. Each count SHALL first subtract what other pods take, what a committed cell asks for above a new cell, whether or not that cell runs at the moment, and a fixed reserve for maintenance. A node whose resources are not observed SHALL publish zero.
 
 #### Scenario: Disks are free but memory is not
 
@@ -299,8 +299,13 @@ A node's `cell_slots` SHALL be at most the cells whose memory requests, and the 
 
 #### Scenario: A backup does not change the count
 
-- **WHEN** one cell's backup Job starts and ends while nothing else changes
+- **WHEN** a cell with a raised memory request stops for its backup and starts again while nothing else changes
 - **THEN** the published `cell_slots` stays the same throughout
+
+#### Scenario: A stuck pod fits nowhere
+
+- **WHEN** a pod waits that asks for more than a node can allocate
+- **THEN** that node's `cell_slots` does not change
 
 ### Requirement: The Cloud lifecycle sweep remains scheduled
 

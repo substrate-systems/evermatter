@@ -3016,6 +3016,34 @@ async def test_a_vanished_node_gets_zero_slots_and_a_rejoining_node_its_count_ba
         await connection.close()
 
 
+def test_a_stopped_cell_keeps_the_room_that_it_asks_for_again() -> None:
+    """A nightly backup stops its cell. Its raised memory must not be sold meanwhile."""
+    from cellctl.capacity import NodeCapacity, PodReservation, limit_to_schedulable, quantity
+
+    gib = 1024**3
+    viewer, other = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
+    config = dataclasses.replace(_cluster_config(), media_engine_cell_ids={"images": (viewer,)})
+    committed = frozenset({viewer, other})
+
+    def pod(cell_id: str) -> PodReservation:
+        resources, _placement = config.workload_for_cell(cell_id)
+        return PodReservation(node="node-1", cell_id=cell_id, cpu=quantity(resources.cpu_request),
+                              memory=quantity(resources.memory_request))
+
+    def places(*pods: PodReservation) -> int:
+        observation = CapacityObservation(nodes={"node-1": NodeObservation(
+            name="node-1", cpu=Decimal(8), memory=Decimal(8 * gib))}, pods=pods)
+        waiting = reconcile._cells_without_a_pod(
+            config, observation, {viewer: ClusterObservation(pv_node="node-1")}, committed)
+        return limit_to_schedulable(
+            {"node-1": NodeCapacity(cell_slots=30, attachments_used=2, limit_known=True)},
+            dataclasses.replace(observation, pods=(*pods, *waiting)), committed=committed,
+            resources=config.workload_for_cell("")[0], reserve=reconcile._maintenance_reserve(config))["node-1"].cell_slots
+
+    backup = PodReservation(node="node-1", cell_id=viewer, cpu=Decimal("0.1"), memory=Decimal(gib // 4), job=True)
+    assert places(pod(viewer), pod(other)) == places(pod(other)) == places(pod(other), backup)
+
+
 # --- D4 content-private logging -------------------------------------------------
 
 _LEAK_SENTINEL = "cell-bearer-SENTINEL-5f1c"

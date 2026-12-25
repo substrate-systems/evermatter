@@ -40,6 +40,7 @@ from .capacity import (
     CapacityObservation,
     LocalCapacityObservation,
     NodeCapacity,
+    PodReservation,
     SharedWorkerPolicy,
     compute_local_capacity,
     compute_node_capacity,
@@ -482,6 +483,8 @@ class LoopMemory:
     catalogue_cancellation_invalid: set[str] = field(default_factory=set)
     orphan_scan_at: datetime | None = None
     volume_checked_at: dict[str, datetime] = field(default_factory=dict)
+    # The nodes whose places memory, CPU or the pod limit last held below their disks; logged on change.
+    short_nodes: dict[str, int] = field(default_factory=dict)
     # A volume confirmed absent stays absent: its id is never reused.
     volumes_absent: set[str] = field(default_factory=set)
     refusals: dict[str, RefusalPark] = field(default_factory=dict)
@@ -2924,25 +2927,59 @@ async def reconcile_once(
                 logger.warning("cellctl: node %s has no known attachments limit; publishing 0 cell_slots", node)
     if not cluster_config.shared_worker:
         # A free disk place is no place while the scheduler has no room for the cell that would take it.
-        capacities = limit_to_schedulable(capacities, observation, committed=committed,
-                                          resources=cluster_config.resources, reserve=_maintenance_reserve(cluster_config))
+        # A new cell has no entry of its own yet, so it takes what the fleet defaults select.
+        new_cell, _placement = cluster_config.workload_for_cell("")
+        limited = limit_to_schedulable(
+            capacities, dataclass_replace(observation, pods=(
+                *observation.pods, *_cells_without_a_pod(cluster_config, observation, observations, committed))),
+            committed=committed, resources=new_cell, reserve=_maintenance_reserve(cluster_config))
+        short = {node: value.cell_slots for node, value in limited.items()
+                 if value.cell_slots < capacities[node].cell_slots}
+        if short != memory.short_nodes:
+            memory.short_nodes = short
+            logger.info("cellctl: memory, CPU or the pod limit holds fewer cells than the disks on: %s",
+                        ", ".join(f"{node} ({slots} of {capacities[node].cell_slots})"
+                                  for node, slots in sorted(short.items())) or "no node")
+        capacities = limited
     # D9: capacity is published on every pass, so admission's five-minute
     # freshness bound holds at the idle cadence too.
     await db.write_capacity_snapshot(connection, capacities=capacities, observed_at=now)
     return fast
 
 
-def _maintenance_reserve(cluster_config: ClusterConfig) -> tuple[Decimal, Decimal]:
-    """The CPU and memory that maintenance pods beside serving cells may request at once on one node:
+def _maintenance_reserve(cluster_config: ClusterConfig) -> tuple[Decimal, Decimal, Decimal]:
+    """The CPU, memory and pods that maintenance beside serving cells may request at once on one node:
     a cell Job, or every hourly backup that local storage runs at once, and one catalogue build."""
 
     storage = cluster_config.storage
     jobs = storage.local.backup_concurrency_per_node if storage.domain_is_local else 1
-    cpu, memory = quantity(JOB_CPU_REQUEST) * jobs, quantity(JOB_MEMORY_REQUEST) * jobs
+    cpu, memory, pods = quantity(JOB_CPU_REQUEST) * jobs, quantity(JOB_MEMORY_REQUEST) * jobs, Decimal(jobs)
     if cluster_config.catalogue_prewarm is not None:
         cpu += quantity(cluster_config.catalogue_prewarm.resources.cpu_request)
         memory += quantity(cluster_config.catalogue_prewarm.resources.memory_request)
-    return cpu, memory
+        pods += 1
+    return cpu, memory, pods
+
+
+def _cells_without_a_pod(
+    cluster_config: ClusterConfig, observation: CapacityObservation, observations: Mapping[str, ClusterObservation],
+    committed: frozenset[str],
+) -> list[PodReservation]:
+    """What each committed cell without a serving pod asks for when it starts again.
+
+    A backup or an upgrade stops a cell for a while. Its room, above all what it asks
+    beyond an ordinary cell, must not be offered to somebody else meanwhile.
+    """
+
+    serving = {pod.cell_id for pod in observation.pods if not pod.job}
+    waiting = []
+    for cell_id in sorted(committed - serving - frozenset(cluster_config.dedicated_cell_ids)):
+        resources, _placement = cluster_config.workload_for_cell(cell_id)
+        observed = observations.get(cell_id)
+        waiting.append(PodReservation(
+            node=observed.pv_node if observed else None, cell_id=cell_id,
+            cpu=quantity(resources.cpu_request), memory=quantity(resources.memory_request)))
+    return waiting
 
 
 def _storage_room(

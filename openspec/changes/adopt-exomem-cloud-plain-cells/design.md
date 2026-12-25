@@ -364,7 +364,7 @@ cellctl drives backups; there is no CronJob.
 
 For each node, cellctl publishes `exomem_cloud_capacity`:
 
-- `cell_slots = attachments_limit − headroom − non_cell_attachments`, limited by memory and CPU (see the amendment);
+- `cell_slots = attachments_limit − headroom − non_cell_attachments`, limited by memory, CPU and pods (see the amendment);
 - `attachments_used`;
 - `observed_at`.
 
@@ -376,18 +376,25 @@ The numbers come from Kubernetes, keyed by the Kubernetes node name:
 
 The driver name is chart value `capacity.csiDriver` (default `csi.hetzner.cloud`). If a node's `CSINode` has no allocatable count for it, cellctl uses `capacity.attachmentsLimitFallback` when that is set, which is how the local rehearsal runs without Hetzner CSI. Otherwise it publishes `cell_slots = 0` for that node and logs why. Nothing is admitted to a node whose limit is unknown.
 
-**Amendment (2026-12-25): memory and CPU also limit the places.** A free volume attachment admitted a person to a node whose scheduler had no room for the new cell, which then stayed Pending. `cell_slots` is now the lowest of the attachment count and two more:
+**Amendment (2026-12-25): memory, CPU and the pod limit also limit the places.** A free volume attachment admitted a person to a node whose scheduler had no room for the new cell, which then stayed Pending. For each of the three, cellctl now also counts the cells that the node can hold, `(allocatable − taken − reserve) ÷ request`. `cell_slots` is the lowest count.
 
-- the cells whose memory requests fit the node, `(allocatable − taken − reserve) ÷ request`;
-- the same for CPU.
+- `request` is what a new cell asks for: `cellctl.cellResources`, raised by any media engine that the fleet default selects.
+- `taken` is what the pods outside committed cells request, plus what a committed cell asks for above `request`. A committed cell that has no pod for a while, such as during its nightly backup, counts with what it will ask for again. An unplaced pod is charged to each general node that could take it, and to no node that is too small for it.
+- `reserve` is always held back for maintenance beside serving cells: one cell Job, or every hourly backup that local storage runs at once, and one catalogue build when prewarm is on. A cell's own Jobs therefore do not move the count while they stay within it.
 
-`request` is `cellctl.cellResources`, what an ordinary new cell asks for. `taken` is what all pods outside committed cells request, plus what a committed cell requests above `request`. An unplaced pod is charged to every general node that could take it. `reserve` is held back at all times for maintenance beside serving cells: one cell Job, or every hourly backup that local storage runs at once, and one catalogue build when prewarm is on. A Job within the reserve therefore does not move the count, so an invitation already sent stays redeemable while a backup runs. A committed cell without a pod still keeps its place, because admission counts its row.
+A node never publishes fewer places than the committed cells that it already runs, unless its disk count is lower, so a full node hides no free place of another node. cellctl logs, on each change, the nodes where the three limits hold fewer cells than the disks.
 
-The count uses requests, as the scheduler does, and not measured use. `capacity.headroom` stays the operator's setting for keeping real memory free. When the count is too low, a new person waits in the queue; an existing cell is never touched. A shared worker keeps its own clamp. The same limit applies once local pools publish the slots.
+What this does not do:
+
+- It counts requests, as the scheduler does, and not measured use. Where `cellResources` asks for less than a warm cell uses, the count does not protect real memory. `capacity.headroom` lowers only the attachment count. Because the lowest count wins, the operator can use it to cap the places of an attachment-based node at a number that real memory allows. The rule of `add-cloud-service-resource-policy` (charge the larger of request and warm peak, keep 20% of the memory free) still decides when a larger occupancy is qualified.
+- The count can still fall when the platform itself asks for more, such as during a gateway rollout. A new person then waits in the queue. A person who already holds an invitation is refused with `HOSTED_ADMISSION_CLOSED` and can redeem it later, until it expires. No running cell is touched. Before the first release with this limit, and before raising any platform request, compare the places with the live cells plus the open invitations.
+- A dedicated cell still uses one general place, because admission counts its row and its own node publishes none.
+
+A shared worker keeps its own clamp. The limits also apply once local pools publish the slots.
 
 A node that is no longer in the cluster has its capacity row's `cell_slots` set to 0. cellctl holds only insert and update on C1c, and admission sums `cell_slots`, so a zero row offers nothing and needs no delete privilege. A node that rejoins under the same name is republished with its real count on the next pass.
 
-Substrate admits a new cell only while non-deleted cell rows are below the sum of `cell_slots`. Rows are counted rather than attachments, because stopped cells still own their volumes. There is no reservation ledger to leak.
+Substrate admits a new cell only while non-deleted cell rows, plus the unused invitations of other people, are below the sum of `cell_slots`. Rows are counted rather than attachments, because stopped cells still own their volumes. There is no reservation ledger to leak.
 
 Adding a node needs a K3s agent role and join configuration, which the current single `cluster-init` server lacks. It is a bounded IaC task, not a protocol change, and it is out of scope here.
 
