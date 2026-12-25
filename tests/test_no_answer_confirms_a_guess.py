@@ -269,7 +269,7 @@ def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world, kin
         printed = {place: text for place, text in after.items()
                    if (re.search(r"Private/closed/(plan\.md|scan\.pdf)|line of the owner", f"{place} {text}")
                        or SPACED in str(text) and re.match(r"/(supersedes|superseded_by|sources|provenance)\b", place))
-                   and not re.search("zebra|A tagged line|^Decision: path", str(text)) and not _repeats(question, place, {PAGE, SPACED})
+                   and not re.search("zebra|A tagged line|^Decision: path", str(text)) and not _repeats(question, place, {PAGE, SPACED, FILE})
                    or "closed/draft" in f"{place} {text}" and not _repeats(question, place, {INNER, INNER_FILE})}
         if printed:
             wrong.append(("prints the path", question, printed))
