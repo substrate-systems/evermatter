@@ -309,11 +309,12 @@ impl Sources {
         if offset.is_some() && body.lines().filter(timed).count() > 1 {
             return Err(Reason::PageUnported);
         }
-        let Some((_, rest)) = body.split_once(self.extracted.as_str()) else {
+        let Some(heading) = fold::heading_at(body, &self.extracted) else {
             return Ok(None);
         };
         if rest.chars().count() <= self.window {
             return Ok(None);
+        let rest = &body[heading + self.extracted.len()..];
         }
         let last = |text: &str, mark: &str| text.rfind(&format!("\n{mark}\n"));
         let end = self.ends.iter().filter_map(|mark| last(rest, mark)).max();
@@ -365,7 +366,7 @@ impl Sources {
         if !(counted || held("ocr_confidence") || held("media_type")) {
             return Ok(None);
         }
-        let head = page.body.split_once(self.extracted.as_str()).map_or(page.body.as_str(), |(head, _)| head);
+        let head = &page.body[..fold::heading_at(&page.body, &self.extracted).unwrap_or(page.body.len())];
         let Readings { open, close, note } = &self.readings;
         let start = if head.starts_with(open) { Some(0) } else { head.find(&format!("\n{open}")).map(|at| at + 1) };
         let Some(start) = start else {
@@ -2454,6 +2455,7 @@ mod tests {
         assert_eq!(at("[0:01] a, [2]\n", 0), Ok(None));
         for rest in ["\n\nabcdef\n## Preserved notes\nmore", "\n\nabcdef <!-- exomem-origin:v1 x -->"] {
             assert_eq!(window(rest), Err(Reason::PageUnported), "{rest:?}");
+        assert_eq!(sources.window_at("A title with ## Extracted text in it\n", None), Ok(None));
         }
     }
 

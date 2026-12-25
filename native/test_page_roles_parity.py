@@ -127,7 +127,7 @@ TEXTS = {
 }
 WINDOWED = {
     f"{SOURCES}/{name}.md":
-        f"---\ntype: source\nexomem_id: 00000000-0000-4000-8000-0000000000c{at}\n---\n\n# Harbour log\n\nSee [[Odd scalars]].\n\n"
+        f"---\ntype: source\nexomem_id: 00000000-0000-4000-8000-0000000000c{at}\n---\n\n# Harbour log\n\nSee [[Odd scalars]], not ## Extracted text.\n\n"
         f"## Extracted text\n\n{text}"
     for at, (name, text) in enumerate(TEXTS.items())
 }
