@@ -11,6 +11,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+import dreamer_fixture as fx
 import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA, vault  # noqa: F401
@@ -24,6 +25,7 @@ from evermatter import (
     dreamer_store,
     freshness,
     graph_drain,
+    relation_queue,
     review_pass,
     sensed_model,
     upkeep,
@@ -320,6 +322,44 @@ def test_a_stale_review_pass_drops_a_deleted_page_and_names_an_edited_one(
     view = review_pass._view(stored, key, held, None, review_pass._generation(stored))
     assert [finding.path for finding in view.findings] == [ALPHA]
     assert view.changed == {ALPHA}
+
+
+def test_a_page_with_an_id_gets_its_link_proposal(stored, writer):  # noqa: F811
+    """No reference identity snapshot exists in store mode, so such a page was held for ever."""
+    pages = {
+        fx.SOURCE_ONE: fx.source("Field report one"),
+        fx.ENTITY: fx.with_id(fx.entity(), fx.ENTITY),
+        **{
+            rel: fx.with_id(
+                fx.insight(
+                    title,
+                    sources=["field-report-one"],
+                    updated="2026-05-01",
+                    links="See [[Notes/Entities/orbit-pump]].",
+                ),
+                rel,
+            )
+            for rel, title in (
+                (fx.CAVITATION, "Pump cavitation"),
+                (fx.INLET, "Pump inlet pressure"),
+            )
+        },
+    }
+    for rel, text in pages.items():
+        commit(writer, puts=(write.PagePut(rel, text.encode()),))
+    derivation.drain(stored, writer)
+
+    assert run(stored)[-1].stop_reason in {"drained", "idle"}
+
+    store = dreamer_store.DreamerStore(stored)
+    with closing(store.connect()) as conn:
+        links = [row for row in store.open_candidates(conn) if row["kind"] == dreamer_families.LINK_KIND]
+    assert {row["subject_path"] for row in links} == {fx.CAVITATION, fx.INLET}
+    # The review of the item finds the same proposal, so the agent can act on it.
+    resolved = relation_queue.resolve_candidate(
+        stored, links[0]["ref"], source_path=links[0]["subject_path"]
+    )
+    assert resolved.fingerprint == links[0]["fingerprint"]
 
 
 def test_one_page_is_processed_at_one_revision(stored, writer, monkeypatch):  # noqa: F811
