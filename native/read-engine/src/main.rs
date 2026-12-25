@@ -20,6 +20,8 @@ mod frame;
 mod held;
 mod journal;
 mod json;
+#[cfg(test)]
+mod letters;
 mod links;
 mod list;
 mod listing;

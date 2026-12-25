@@ -155,9 +155,22 @@ pub fn cells(conn: &Connection, layout: &Layout, row: &[(String, J)]) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::letters::{answered, end_no_reader};
 
     fn added() -> Vec<Added> {
         vec![("draught".to_owned(), "number"), ("last seen".to_owned(), "date")]
+    }
+
+    #[test]
+    fn a_letter_of_several_bytes_ends_no_reader_of_a_manifest() {
+        const DECLARED: &str = "item_schema:\n  fields:\n    vessel: {type: string}\n  natural_key: [vessel]\n";
+        end_no_reader(&[
+            ("is_plain", &|text| answered(is_plain(text))),
+            ("header", &|text| answered(header(&format!("---\n{DECLARED}{text}\n---\n")))),
+            ("declared", &|text| answered(declared(&format!("---\n{DECLARED}{text}\n---\n"), &added()))),
+            ("declared after", &|text| answered(declared(&format!("---\ntitle: {text}\n{DECLARED}---\n"), &added()))),
+            ("declared alone", &|text| answered(declared(text, &added()))),
+        ]);
     }
 
     /// `automatic_collection.with_added_fields` made each text. Another one gives the manifest another hash.

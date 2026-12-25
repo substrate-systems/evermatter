@@ -151,7 +151,9 @@ fn is_section(level: usize, title: &str) -> bool {
 
 /// The byte, the level and the title of each heading that a reader of the page sees.
 fn seen(body: &str) -> Vec<(usize, usize, String)> {
-    let starts: Vec<usize> = std::iter::once(0).chain(body.match_indices('\n').map(|(at, _)| at + 1)).collect();
+    // The reader of the headings also counts a carriage return without a line feed as the end of a line.
+    let ends = body.match_indices(['\r', '\n']).filter(|(at, _)| !body[*at..].starts_with("\r\n"));
+    let starts: Vec<usize> = std::iter::once(0).chain(ends.map(|(at, _)| at + 1)).collect();
     outline(body).into_iter().map(|heading| (starts[heading.line], heading.level, heading.title)).collect()
 }
 

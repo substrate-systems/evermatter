@@ -203,6 +203,27 @@ def a_picture(chance: random.Random) -> bytes:
     return page.encode()
 
 
+#: Characters of two, three and four bytes, one that joins the character before it, a digit and a minus sign outside ASCII, and
+#: spaces and ends of lines that only some readers count.
+LETTERS = ("é", "–", "🛶", "\u0301", "\uff12", "\u2212", "\u00a0", "\u2028", "\r")
+TIMES = ("updated: 2026-10-24 09:30:05, approx - later", "updated: '2026-10-24T09:30:05,1234567-02:00'", "captured: 2026-W43-6",
+         "updated: 2026-10-24 09:30:05.1234567+02:00", "captured: '20261024T093005Z'")
+
+
+def lettered(text: str, chance: random.Random) -> str:
+    """The text with one of `LETTERS` before, behind or in place of one of its marks."""
+    mark = chance.choice([at for at, letter in enumerate(text) if not letter.isalnum()] or [len(text)])
+    before, after = chance.choice(((mark, mark), (mark + 1, mark + 1), (mark, mark + 1)))
+    return text[:before] + chance.choice(LETTERS) + text[after:]
+
+
+def a_lettered_page(chance: random.Random) -> str:
+    fields = [chance.choice(TIMES), chance.choice([field for field in FIELDS if "{id}" not in field])]
+    header, body = (sep.join(lettered(part, chance) for part in parts)
+                    for sep, parts in (("\n", fields), ("\n\n", chance.sample(BLOCKS, 4))))
+    return f"---\n{header}\n---\n\n{body}\n"
+
+
 def a_vault(root: Path, pages: int, seed: int, named: dict[str, str | None] = NAMED, managed: str = "Knowledge Base") -> None:
     """`managed` is the folder that holds the pages; without one the vault's root holds them."""
     chance, base = random.Random(seed), root / managed
@@ -237,7 +258,7 @@ def engine(tmp_path_factory) -> Path:
 
 
 #: How many pages the engine may leave to Python, in the large generated vault and in the smaller ones.
-REFUSED, REFUSED_OF_FEW = 75, 25
+REFUSED, REFUSED_OF_FEW, REFUSED_OF_LETTERED = 75, 25, 100
 
 
 @pytest.fixture(scope="module")
@@ -268,6 +289,15 @@ def test_every_row_equals_pythons(engine, derived):
     print(result.stdout)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "\npage rows with another time than the stored page 0\n" in result.stdout
+
+
+def test_every_row_equals_pythons_where_a_letter_of_several_bytes_stands_at_a_mark(engine, tmp_path):
+    """A reader that cuts a text by a number of bytes ends the engine there, and with it each save and read that it holds."""
+    chance = random.Random(4)
+    pages = {f"Notes/Lettered {number}.md": a_lettered_page(chance) for number in range(300)}
+    result = compared(engine, *pythons_rows(tmp_path, 0, 1, {**NAMED, **pages}), REFUSED_OF_LETTERED)
+    print(result.stdout)
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_a_run_that_leaves_more_pages_out_than_stated_is_no_proof(engine, tmp_path):

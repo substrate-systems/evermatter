@@ -416,6 +416,7 @@ pub fn keeps_links(store: &Connection, inputs: &Inputs, is_inside: bool, page: &
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::letters::{answered, end_no_reader};
 
     /// A name that the engine reads otherwise than Python hides an episode's page, and the next recap makes a second one.
     #[test]
@@ -432,6 +433,18 @@ mod tests {
         ] {
             assert!(!of(other), "{other}");
         }
+    }
+
+    #[test]
+    fn a_letter_of_several_bytes_ends_no_reader_of_a_source() {
+        end_no_reader(&[
+            ("slug", &|text| answered(slug::of(text, 9))),
+            ("order_in", &|text| answered(order_in(&format!("a-ep01-{text}.md"), "01"))),
+            ("decided_in", &|text| answered(recap::decided_in(text))),
+            ("title", &|text| answered(evidence_page::title(None, Some(text)))),
+            ("logged", &|text| answered(evidence_page::logged(&text.repeat(9)))),
+            ("ending", &|text| answered(evidence::ending(text))),
+        ]);
     }
 
     #[test]

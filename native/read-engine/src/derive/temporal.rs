@@ -226,7 +226,7 @@ fn hours(text: &str) -> Derived<Option<(u32, u32)>> {
     }
     let micros = match fraction {
         None => 0,
-        Some(fraction) if digits(&fraction[..fraction.len().min(9)]).is_some() && fraction.bytes().all(|b| b.is_ascii_digit()) => {
+        Some(fraction) if !fraction.is_empty() && fraction.bytes().all(|b| b.is_ascii_digit()) => {
             format!("{fraction:0<6}")[..6].parse().map_err(|_| Refusal("iso fraction"))?
         }
         Some(_) => return Ok(None),
@@ -259,6 +259,8 @@ mod tests {
             "2026-10-24 noon",
             "2026-10-24x",
             "20261024é09",
+            "2026-10-24 09:30:05, approx – later",
+            "2026-10-24T09:30:05,1234567–02:00",
         ] {
             assert!(read_iso(unread).is_err(), "{unread}");
         }

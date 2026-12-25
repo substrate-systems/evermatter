@@ -387,6 +387,11 @@ def captured(
         with suppress(shutil.Error):  # A temporary file of the projector is gone before its turn.
             shutil.copytree(vault_root, held / f"{name}.files", dirs_exist_ok=True)
 
+    def is_drained() -> bool:
+        with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as conn:
+            waiting = "SELECT EXISTS(SELECT 1 FROM store_projection_queue) OR EXISTS(SELECT 1 FROM store_derivation_queue)"
+            return conn.execute(waiting).fetchone() == (0,)
+
     def is_published(kept_id: str) -> bool:
         with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as conn:
             page = "SELECT p.state FROM held_candidates h JOIN projection_state p ON p.path=h.view_path WHERE h.held_id=?"
@@ -429,10 +434,11 @@ def captured(
     async def run() -> None:
         async with Client(server_module.build_server(require_auth=False)) as server:
             await prepare(server)
-            # The projector writes the pages of the collections, and on a busy machine it comes after the first case.
+            # The projectors write the pages of the collections and the saved ones, and on a busy machine they come after the
+            # first cases. The engine gives a save back that links to a page without its file.
             with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as conn:
                 written = [vault_root / path for (path,) in conn.execute("SELECT manifest_path FROM collections")]
-            await asyncio.to_thread(until, lambda: all(page.is_file() for page in written), 60)
+            await asyncio.to_thread(until, lambda: is_drained() and all(page.is_file() for page in written), 60)
             seen: dict[str, list[str]] = {}
             made: dict[str, dict[str, Any]] = {}
             refused: dict[str, str] = {}
