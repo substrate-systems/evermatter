@@ -1558,7 +1558,7 @@ def load_in_view(root: Path, store: AdoptionRunStore, run_id: str | None, *, res
 def shown_run(root: Path, store: AdoptionRunStore, run_id: str | None, *, residual: bool = True) -> dict:
     """The run for an answer: a restricted caller's view of it, else the run without what `_access.yaml` closed since."""
     if _restricted_view(root) is None:
-        return store.shown(run_id)
+        return in_view(root, store.shown(run_id), residual=residual)
     return load_in_view(root, store, run_id, residual=residual)
 
 

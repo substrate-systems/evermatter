@@ -501,7 +501,8 @@ def _released(vault_root: Path) -> Callable[[str], bool] | None:
     """The files that this caller may see, or None for all.
 
     A link is judged where it is and by the rules alone. An import takes no link, and a judgement of the place that it
-    leads to would tell whether a hidden place is there.
+    leads to would tell whether a hidden place is there. A folder holds no text that says who may read it, so the rules
+    alone judge it too.
     """
     from .governance import egress
 
@@ -510,7 +511,7 @@ def _released(vault_root: Path) -> Callable[[str], bool] | None:
     if sees is None:
         return None
     ruled_out = _ruled_out(vault_root)
-    return lambda path: not ruled_out(path) if os.path.islink(vault_root / path) else sees(path)
+    return lambda path: not ruled_out(path) if os.path.islink(vault_root / path) or os.path.isdir(vault_root / path) else sees(path)
 
 
 def _ruled_out(vault_root: Path) -> Callable[[str], bool]:
@@ -519,7 +520,13 @@ def _ruled_out(vault_root: Path) -> Callable[[str], bool]:
 
     indexable = access.outside_excluded(vault_root, None)
     conceals = egress.browse_path_concealment(vault_root) if egress.caller_restricted(vault_root) else None
-    return lambda path: (indexable is not None and not indexable(path)) or (conceals is not None and conceals(path, False))
+
+    def ruled_out(path: str) -> bool:
+        if indexable is not None and not indexable(path):
+            return True
+        return conceals is not None and conceals(path, os.path.isdir(vault_root / path) and not os.path.islink(vault_root / path))
+
+    return ruled_out
 
 
 def _hides(vault_root: Path, sees: Callable[[str], bool]) -> Callable[[str], bool]:
