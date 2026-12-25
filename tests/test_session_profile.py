@@ -338,6 +338,19 @@ def test_a_hidden_page_gives_the_reply_of_a_vault_without_it(bound, monkeypatch,
     assert hidden not in json.dumps(withheld["profiles"])
 
 
+@pytest.mark.parametrize("refreshed", [False, True])
+def test_a_page_in_an_excluded_folder_is_no_profile_for_its_owner(bound, refreshed) -> None:
+    """The rule holds at once: the index may still hold the page when the owner closes its folder."""
+    assert _texts(_entry(_ask(bound, ATLAS), "cooking")) == GOALS
+    _write(bound, f"{KB}/_access.yaml", f"excluded:\n  - {PROFILES.removeprefix(KB + '/')}\n")
+    if refreshed:
+        _refresh(bound)
+
+    reply = _ask(bound, ATLAS)
+
+    assert (reply["state"], reply.get("profiles", [])) == ("none", [])
+
+
 def test_a_hidden_line_gives_the_reply_of_a_vault_without_it(bound) -> None:
     hidden = _page(bound, "hidden")
     _withhold(bound, hidden, ceiling=0)
