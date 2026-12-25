@@ -645,9 +645,9 @@ limit is under one second and not above that of `worker`.
 3. *On again.* Post the name alone: `-d 'read_memory'`.
 4. *Off for good.* Set the command to `shadow` or `off`, or remove `EVERMATTER_READ_ENGINE`, and restart the service.
 5. *Delete what the comparison kept.* `.read-door-shadow.sqlite` in the vault's state folder holds the requests whose
-   replies differed, without what looks like a credential. Of a turn, a conversation and the people of a search it holds
-   only the length. Once every command is `off` and the service has restarted, delete it with its `-wal` and `-shm` files.
-   That also clears every withdrawn command and every count.
+   replies differed, without what looks like a credential. Of a turn, a conversation and the people and speakers of a
+   search it holds only the length. Once every command is `off` and the service has restarted, delete it with its `-wal`
+   and `-shm` files. That also clears every withdrawn command and every count.
 
 The `python-qualification-RUN-ATTEMPT` artifact and job summary identify the tag,
 source, exact producer artifact, wheel and sdist hashes, and qualification time.

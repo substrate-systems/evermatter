@@ -125,6 +125,7 @@ class Service:
             "FASTMCP_HOME": str(self.home),
             "XDG_CONFIG_HOME": str(root / "config"),
             "EVERMATTER_LOG_DIR": str(root / "logs"),
+            "EVERMATTER_DISABLE_QUERY_LOG": "",
             "EVERMATTER_CALL_LEDGER_DIR": str(root / "ledger"),
             "EVERMATTER_BASE_URL": ISSUER,
             "GITHUB_CLIENT_ID": "fixture-client",

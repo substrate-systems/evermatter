@@ -790,29 +790,38 @@ class Read:
     timings: dict[str, float] | None = None
 
 
-#: What somebody said and whom they asked about. The call ledger keeps only the length of such an argument, because even a
-#: digest of a short text lets a reader of the file try guesses. Here the turn counts as well.
+#: What somebody said and whom they asked about. The call ledger keeps only the length of a conversation and of people,
+#: because even a digest of a short text lets a reader of the file try guesses. Here the turn and speakers count as well.
 # nosemgrep: ep-word-set -- argument names that the tool schemas fix, not vocabulary.
-_ONLY_LENGTH = call_ledger._LENGTH_ONLY_ARG_NAMES | {"turn"}  # noqa: SLF001
+_ONLY_LENGTH = call_ledger._LENGTH_ONLY_ARG_NAMES | {"turn", "speakers"}  # noqa: SLF001
+#: The number of the store since which no row holds more of a request than ``named`` lets through.
+_CLEAN = 1
+
+
+def _length(value: Any) -> dict[str, int]:
+    return {"bytes": len(json.dumps(value, ensure_ascii=False, default=str).encode("utf-8", "surrogatepass"))}
 
 
 def _without_what_was_said(value: Any) -> Any:
     if isinstance(value, dict):
-        return {name: {"bytes": len(json.dumps(one, default=str))} if name in _ONLY_LENGTH else _without_what_was_said(one)
-                for name, one in value.items()}
+        return {name: _length(one) if name in _ONLY_LENGTH else _without_what_was_said(one) for name, one in value.items()}
     return [_without_what_was_said(one) for one in value] if isinstance(value, list) else value
 
 
-def named(command: str, arguments: dict[str, Any]) -> tuple[str | None, str]:
-    """What a request asked for, unless this service keeps no such content, and a digest that tells equal requests.
+def named(command: str, arguments: dict[str, Any]) -> tuple[str | None, str | None]:
+    """What a request asked for, and a digest that tells equal requests. Neither holds what was said in a conversation or
+    anything that looks like a credential.
 
-    Neither holds what was said in a conversation or anything that looks like a credential."""
+    A service whose owner turned the query log off keeps only the digest, and one that logs no private content neither."""
+    from . import query_log
     from .governance import scrubber
     from .privacy_log import content_private_logging_enabled
 
+    if content_private_logging_enabled():
+        return None, None
     kept, _ = scrubber.scrub_value(_without_what_was_said(arguments))
     text = json.dumps([command, kept], sort_keys=True, ensure_ascii=False, default=str)
-    return None if content_private_logging_enabled() else text, hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    return None if query_log._disabled() else text, hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
 class Shadow:
@@ -830,9 +839,23 @@ class Shadow:
         self._connection.execute("PRAGMA journal_mode=WAL")
         # A power cut may cost the last rows; a read's comparison never waits for the disk.
         self._connection.execute("PRAGMA synchronous=NORMAL")
+        # A row that goes leaves nothing in the file.
+        self._connection.execute("PRAGMA secure_delete=ON")
         with self._connection:
             for statement in _SCHEMA:
                 self._connection.execute(statement)
+        self._forget_old_requests()
+
+    def _forget_old_requests(self) -> None:
+        """Take the requests out of the rows of a release that kept them as they came."""
+        if self._connection.execute("PRAGMA user_version").fetchone()[0] >= _CLEAN:
+            return
+        with self._connection:
+            self._connection.execute("UPDATE reads SET request = NULL, input = NULL WHERE coalesce(request, input) IS NOT NULL")
+        # The old pages also stand in the log beside the file.
+        if self._connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+            return  # somebody reads the store: the next start tries again
+        self._connection.execute(f"PRAGMA user_version = {_CLEAN}")
 
     def close(self) -> None:
         self._connection.close()

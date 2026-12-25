@@ -88,7 +88,7 @@ def ask(vault, tmp_path, monkeypatch):
     emit = egress.emit_boundary_receipt
 
     def asked(name, arguments, reply, records=(), meanwhile=lambda: None, before_append=lambda: None, spare=60,
-              shadow=False, sampled=False, intents=()):
+              shadow=False, sampled=False, confirms=False, intents=()):
         with principal.request_scope(principal.owner_principal(surface="mcp")):
             answer = reply(ready[name]) if callable(reply) else reply
 
@@ -105,7 +105,8 @@ def ask(vault, tmp_path, monkeypatch):
             monkeypatch.setattr(egress, "emit_boundary_receipt", emitted)
             monkeypatch.setattr(
                 read_engine_client, "client", lambda: SimpleNamespace(hard_bound_ms=100, request=request))
-            attempt = read_door.Attempt(started=time.monotonic() + spare, shadow=shadow, sampled=sampled)
+            attempt = read_door.Attempt(
+                started=time.monotonic() + spare, shadow=shadow, sampled=sampled, confirms=confirms)
             attempts.append(attempt)
             token = read_door.ATTEMPT.set(attempt)
             receipts.clear()
@@ -386,6 +387,27 @@ def test_copies_leave_a_slot_to_a_caller(door):
     assert seen[1:] == ["slots", "served"]
 
 
+def test_the_second_look_at_a_wrong_reply_waits_for_a_place_that_no_copy_takes(door):
+    """Catches a busy door that gives the second look no place, so that a command that gave a wrong reply stays on."""
+    seen, ways = [], []
+    # The time that it waited is no time of its read.
+    looking = threading.Thread(target=lambda: ways.append(door(shadow=True, confirms=True, spare=-60)[0]))
+
+    def meanwhile():
+        if not seen:
+            seen.append(None)
+            looking.start()
+            until = time.monotonic() + 10
+            while not read_door_serve._places._waiting and time.monotonic() < until:
+                time.sleep(0.01)
+            seen.extend((door(shadow=True)[0], door()[0], list(ways)))
+
+    assert door(shadow=True, meanwhile=meanwhile)[0] == "served"
+    looking.join(30)
+    assert (seen[1:], ways) == (["slots", "served", []], ["served"])
+    assert door(shadow=True, meanwhile=lambda: seen.append(door()[0]))[0] == seen[-1] == "served", "both are free again"
+
+
 def test_the_steps_of_one_read_share_a_reader_that_closes_with_the_read(ask, door, vault, monkeypatch):
     """Catches a door that opens the store again for each step of a read, which costs more than the read itself, and a
     reader that outlives the read and keeps the store's writer from closing its log."""
@@ -492,19 +514,24 @@ def test_a_rehearsal_is_no_person_at_work(door, vault, monkeypatch):
     assert foreground_signal._path(vault, runtime, create=False).stat().st_mtime_ns == ended
 
 
-@pytest.mark.parametrize(("before", "says", "after"), [
-    ("unfinished", "kept", "warmed"), ("none", "unfinished", "unfinished"), (None, "kept", "warmed"),
-    ("warmed", "none", "warmed"), ("walks", "kept", "walks")])
-def test_a_rehearsal_goes_on_with_a_listing_that_was_not_finished_at_the_start(door, vault, monkeypatch, before, says, after):
-    """Catches a door that lists the whole vault for each read until it ends, because its engine was late at the start."""
+@pytest.mark.parametrize(("before", "says", "reads", "after"), [
+    ("unfinished", "kept", 1, "warmed"), ("none", "unfinished", 1, "unfinished"), (None, "kept", 1, "warmed"),
+    ("warmed", "none", 0, "warmed"), ("walks", "walks", 0, "walks"), ("walks", "none", 1, "none")])
+def test_a_rehearsal_goes_on_with_a_listing_that_was_not_finished_at_the_start(
+    door, vault, monkeypatch, before, says, reads, after,
+):
+    """Catches a door that lists the whole vault for each read until it ends, because its engine was late at the start or
+    the system refused it once. Also catches one that keeps callers waiting for read after read of its own."""
     assert door()[0] == "served"
     monkeypatch.setattr(DOOR, "listing", before)
     monkeypatch.setattr(vault_module, "resolve_vault", lambda: vault)
-    monkeypatch.setattr(read_engine_client, "client", lambda: SimpleNamespace(
-        hard_bound_ms=100, listing=lambda: says,
-        request=lambda *_asked, **_frame: read_engine_client.EngineReply("not_served", "refused")))
+    monkeypatch.setattr(read_engine_client, "client", lambda: SimpleNamespace(listing=lambda: says))
+    asked = []
+    monkeypatch.setattr(read_door_serve, "_rehearse", lambda _name, arguments: (
+        asked.append(arguments), read_door_serve.Pass("deadline")))
     read_door_serve.rehearse_again()
     assert DOOR.listing == after
+    assert sum(arguments is read_door_serve._NO_PAGE for arguments in asked) == reads
 
 
 def test_a_door_that_warms_up_records_no_release(ask, door, vault, monkeypatch):
