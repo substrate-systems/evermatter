@@ -1883,6 +1883,21 @@ class BatchWriteError(ValueError):
         return type(self), (self.code, self.summary, self.committed)
 
 
+def log_failed_write(log: logging.Logger, operation: str, error: BaseException) -> None:
+    """Log why a write failed, for the caller that raises `error` again.
+
+    A failed batch puts back what it replaced, so only an incomplete rollback leaves some files updated.
+    An error with a code tells the caller what happened, so its line needs no traceback.
+    """
+    code = getattr(error, "code", None)
+    if code == "BATCH_ROLLBACK_INCOMPLETE":
+        log.error("partial write during %s; some files may be updated", operation, exc_info=error)
+    elif isinstance(code, str):
+        log.warning("%s stopped code=%s", operation, code)
+    else:
+        log.error("%s failed", operation, exc_info=error)
+
+
 #: The codes a `PathGuardError` carries, a closed set this module raises. A
 #: caller that branches on a code compares against these names. The raise
 #: sites below still spell the same strings out.
