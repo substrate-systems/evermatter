@@ -22,7 +22,7 @@ For each file that it finds, a Cloud `download_files` reply SHALL carry `fetch` 
 
 ### Requirement: A reply without a usable key or address carries no fetch
 
-A cell SHALL omit `fetch` when the ticket key is absent, malformed, expired or for another login or cell, when uploads are off, or when the path has no UTF-8 form. It SHALL also omit `fetch` when the output scrubber would change the address or the ticket. It SHALL still answer the call.
+A cell SHALL omit `fetch` when the ticket key is absent, malformed, expired or for another login or cell, or when uploads are off. It SHALL also omit `fetch` when the output scrubber would change the address or the ticket. It SHALL still answer the call.
 
 #### Scenario: An older gateway
 
@@ -70,12 +70,17 @@ The packaged block SHALL fetch one file when its ticket is an agent ticket. It S
 
 ### Requirement: The block names a kept file by its digest
 
-The block SHALL write only in `$HOME/.evermatter/downloads`, with mode 700. The kept name SHALL be the file's SHA-256, plus the address's extension when that is one to eight ASCII letters or digits. No other word from the server or the vault SHALL reach a file name.
+A download SHALL write only in `$HOME/.evermatter/originals`, a folder of the block's own with mode 700. The kept name SHALL be the file's SHA-256, plus the address's extension when that is one to eight ASCII letters or digits. No other word from the server or the vault SHALL reach a file name.
 
 #### Scenario: A hostile file name
 
 - **WHEN** the vault path holds a quote, `../`, a newline or a leading dash
-- **THEN** the file stands in the download folder under its digest, and nothing in the path runs
+- **THEN** the file stands in that folder under its digest, and nothing in the path runs
+
+#### Scenario: The command-line client made its own folder
+
+- **WHEN** `$HOME/.evermatter/downloads` already exists with mode 755
+- **THEN** the block keeps the file in its own folder and leaves the other folder unchanged
 
 #### Scenario: Two originals with one name
 
@@ -83,6 +88,54 @@ The block SHALL write only in `$HOME/.evermatter/downloads`, with mode 700. The 
 - **THEN** both are kept, each under its own digest
 
 ## MODIFIED Requirements
+
+### Requirement: Server values reach the shell as one checked word
+
+The skill text SHALL write each full command and put each server value in single quotes. The block SHALL check each value's shape before it uses the value: `url` is `https`, or `http` to a loopback host, and `ticket` matches the ticket's closed format. A value that fails SHALL end the run before any byte moves. No server value SHALL reach a shell except as one single-quoted, shape-checked word.
+
+#### Scenario: A value with shell syntax
+
+- **WHEN** an upload's `url` or `ticket` holds a quote, a space, a semicolon or a command substitution
+- **THEN** the block sends nothing and prints "Not kept this time: the upload address was not valid."
+
+#### Scenario: A download value with another shape
+
+- **WHEN** the ticket has the agent ticket's prefix, and the address, the ticket or the digest fails its check
+- **THEN** the block sends nothing and prints "Not kept this time: the download address was not valid."
+
+#### Scenario: A plain http address
+
+- **WHEN** `url` is `http` to a host that is not loopback
+- **THEN** the block sends nothing and exits non-zero
+
+### Requirement: The block prints the server's answer as it is
+
+For an upload, the block SHALL print the server's final JSON body as it is. The agent reads `outcome`, and the `file` handle or `receipt` that the next call needs, from that body. For a download, the block SHALL print its own plain lines and SHALL NOT print the body. The block SHALL parse no JSON in `sh`. An upload's exit status follows "The block's exit status follows its branch". A refused part follows `local-client-ingress`.
+
+#### Scenario: A held lane commits
+
+- **WHEN** a held Evidence or import send in parts ends with the state `held` or `committed`
+- **THEN** the block prints the body, which carries the `file` handle or `receipt`, and exits 0
+
+#### Scenario: A plain ticket needs a file name
+
+- **WHEN** the agent sends with a plain ticket
+- **THEN** the block takes the file name as an argument and sends it as the ticket's lane needs
+
+#### Scenario: A save that did not commit
+
+- **WHEN** a parts send's final state reads kept or unknown for a save-bound ticket
+- **THEN** the block prints the body and exits non-zero, and the agent repeats the body's `outcome`
+
+#### Scenario: A one-request send answers 202
+
+- **WHEN** a one-request send answers 202 because the save was held or its outcome is unknown
+- **THEN** the block prints the body and exits 0, and the agent repeats the body's `outcome` and not the exit status
+
+#### Scenario: A download is refused
+
+- **WHEN** the gateway answers a download with a JSON error
+- **THEN** the block prints one plain sentence for the status, and neither the body nor a byte of it is kept
 
 ### Requirement: The run command takes only the address and the ticket from a reply
 

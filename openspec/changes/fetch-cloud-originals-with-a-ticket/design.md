@@ -53,7 +53,7 @@ For each file that the reply finds, the cell returns:
 
 `MAC` is HMAC-SHA256 with the 64 bytes of K as the key and the UTF-8 bytes of the vault path as the message. The path is `artifact.path` of the same reply, before percent-encoding.
 
-The cell omits the whole `fetch` object when it has no key, its uploads are off, no time is left, the path has no UTF-8 form, or the output scrubber would change the address or the ticket. The `link` and the `outcome` stay as they are without this change. The ticket stands in no text for the person.
+The cell omits the whole `fetch` object when it has no key, its uploads are off, no time is left, or the output scrubber would change the address or the ticket. The `link` and the `outcome` stay as they are without this change. The ticket stands in no text for the person.
 
 ### The gateway's check
 
@@ -61,15 +61,21 @@ The ticket travels only in `Authorization: Bearer` on `GET /download`. The gatew
 
 | Step | Check | Failure |
 |---|---|---|
-| 1 | The caller sent no internal header | 400 `HOSTED_SELECTOR_REJECTED` |
-| 2 | The request has no `?ticket=` beside it | 400 `AMBIGUOUS_CREDENTIAL` |
-| 3 | There is exactly one non-empty `path` | 400 `PATH_REQUIRED` |
-| 4 | The ticket has the prefix and shape above, at most 2048 characters, and a payload with exactly the five fields | 401 `DOWNLOAD_TICKET_INVALID` |
-| 5 | `exp` is in the future, and the MAC over the decoded `path` matches in constant time | 401 `DOWNLOAD_TICKET_INVALID` |
-| 6 | The login of `family_id` and `grant_id` is current, and its tenant and cell equal the payload's | 401 `DOWNLOAD_TICKET_INVALID` |
-| 7 | The rate limit, media pool and cell state admit the request | as for the browser ticket |
+| 1 | The gateway has a signing key and uploads are configured | 404 with no body |
+| 2 | The caller sent no internal header | 400 `HOSTED_SELECTOR_REJECTED` |
+| 3 | The request has no `?ticket=` beside it | 400 `AMBIGUOUS_CREDENTIAL` |
+| 4 | There is exactly one non-empty `path` | 400 `PATH_REQUIRED` |
+| 5 | The ticket has the prefix and shape above, at most 2048 characters, and a payload with exactly the five fields | 401 `DOWNLOAD_TICKET_INVALID` |
+| 6 | `exp` is in the future, and the MAC over the decoded `path` matches in constant time | 401 `DOWNLOAD_TICKET_INVALID` |
+| 7 | The payload's cell has uploads on | 404 `NOT_FOUND` |
+| 8 | The login's rate limit admits the request | 429 `RATE_LIMITED` |
+| 9 | The media pool has a free slot | 429 `RATE_LIMITED` with `Retry-After` |
+| 10 | The login of `family_id` and `grant_id` is current, and its tenant and cell equal the payload's | 401 `DOWNLOAD_TICKET_INVALID` |
+| 11 | The cell's state admits a read | 503 `CELL_NOT_READY`, or the gateway's existing answer for a cell that it cannot address |
 
-Steps 1 to 5 make no database lookup and no cell call. The gateway recomputes K from the payload, so it stores nothing. An answer to step 4, 5 or 6 does not say which check failed. After step 7 the gateway signs the same path-bound proof as today, so the cell's `/download` does not change.
+Steps 7 to 11 are the existing order of the code that serves the browser ticket. Step 10 admits the login of any client: an agent's login is a third-party login, and only the browser ticket needs the owner's first-party login.
+
+A request that fails in steps 1 to 6 reaches no rate limit, login lookup or cell. The gateway recomputes K from the payload, so it stores nothing. An answer to step 5, 6 or 10 does not say which check failed. After step 11 the gateway signs the same path-bound proof as today, so the cell's `/download` does not change.
 
 The ticket is not single use: a rerun of the block works, and a read changes nothing.
 
@@ -95,7 +101,7 @@ T='TICKET' sh -c "$s" evermatter 'URL' 'SHA256'
 `SHA256` is the reply's `artifact.sha256`. The branch does this:
 
 1. It checks each value. The address is `https` (or `http` to a loopback host), its path is `/download`, and its query is one `path` of `A-Z a-z 0-9 % . _ ~ -`. The digest is 64 lowercase hexadecimal characters. The ticket has the shape above.
-2. It makes `$HOME/.evermatter/downloads` with mode 700, and applies the block's folder check to it.
+2. It makes `$HOME/.evermatter/originals` with mode 700, and applies the block's folder check to it. The folder is the block's own. `cloud download` makes `$HOME/.evermatter/downloads` with the default mode, which that check refuses.
 3. It makes one `GET` through the block's own `curl` helper, with the ticket in a mode-600 header file, into a private part file.
 4. It hashes the part file and compares the digest with `SHA256`.
 5. It renames the part file to the digest, plus the extension after the address's last dot when that is one to eight ASCII letters or digits. It prints the path, the size and the digest.
@@ -120,13 +126,15 @@ On 401 the block says to call `download_files` again. On 429 and 503 it says to 
 - **Not from the control-plane key.** The web app holds that key too. A compromised web app could then make agent tickets with no trace. Substrate's `lock-cloud-identity-rows-and-record-issuance` exists to stop that for the browser ticket.
 - **The artifact signing key is on the gateway only.** An Ed25519 signature is deterministic, so the gateway can recompute K. Without the private key nobody can compute K, also not from the payload and the public key.
 - **The label separates uses.** The key also signs JWTs, whose signing input begins with a base64url header. No such input begins with this label.
-- K is secret in this use. The gateway and the cell never log it, and it never leaves the cell.
+- K is secret in this use. The gateway and the cell never log it, it never leaves the cell, and the cell's object that holds it leaves it out of its printed form.
 
 The alternative is a key derived with HKDF from the private key's seed. It gives the same protection, but must export the private key in code. The credentials review checks this decision.
 
 ### D2. The cell binds the ticket to the path
 
 A ticket that the gateway signs once per request and the cell passes on would need no cryptography in the cell. It would open every original whose path the thief knows. Asking the gateway for one ticket per path would add a route and a round trip. One HMAC in the cell avoids both.
+
+The upload capsule with a path check in the cell needs no key header. It fails because an older cell ignores a check that it does not know, and would serve any path.
 
 ### D3. The agent ticket needs no stored row
 
@@ -161,6 +169,7 @@ A personal server never returns `fetch`.
 - **A rotation of the artifact signing key ends open tickets.** The agent asks again.
 - **A cut download starts again.** Resuming needs a kept part file, a record and a second code path. A large file on a bad connection still has the `link`.
 - **A path that looks like a credential** gets no `fetch`, because the scrubber would blank the address. The agent then follows the skill's rule for the `link`.
+- **A sandbox with no browser is unproven until task 5.2 has run.** This is the case that the change is for. A sandbox may also block the gateway's address, and the agent then gives the `link`.
 
 ## Undo
 

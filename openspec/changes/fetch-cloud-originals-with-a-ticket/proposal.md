@@ -22,12 +22,12 @@ None.
 ### Modified Capabilities
 
 - `cloud-media-store`: "Owners retrieve originals only with their own authority" admits the agent ticket. It forbade "another bearer link" in a tool result.
-- `client-artifact-preservation`: the reply carries `fetch`; the block downloads; the skill's download text uses the block; four requirements that spoke of uploads or of a missing link are brought into line.
+- `client-artifact-preservation`: the reply carries `fetch`; the block downloads; the skill's download text uses the block; six requirements that spoke of uploads or of a missing link are brought into line.
 - `cloud-plugin-distribution`: the listed Claude edition ignores `fetch`.
 
 ## Impact
 
-- **Evermatter:** `cloud_origin.py`, the Cloud branch of `transfer_artifact` in `commands.py`, `upload_block.py`, the `upload-block.md` and `tools.md` references, `directory_edition.py`, `infra/contracts/`.
+- **Evermatter:** `cloud_origin.py`, the Cloud branch of `transfer_artifact` in `commands.py`, the description of `download_files` in `public_tools.py`, `upload_block.py`, the `upload-block.md` and `tools.md` references, `directory_edition.py`, `infra/contracts/`.
 - **Substrate:** the change of the same name specifies the gateway. It points to this change's `design.md` for the wire contract.
 - **Order.** The gateway ships first, then the cells, then the plugin. Each half-deployed state falls back to the `link` (design, "Half-deployed states").
 - **Archive order.** This change archives after `route-attachments-on-upload`, `add-cloud-media-store` and `return-upload-values-not-commands`, because it modifies requirements that those changes add.
