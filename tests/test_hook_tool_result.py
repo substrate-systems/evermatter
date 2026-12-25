@@ -455,7 +455,8 @@ def _send_reply(
     ran = subprocess.run([sys.executable, str(hook), *flags], input=json.dumps(payload), capture_output=True, text=True,
                          timeout=60, check=True, env={
                              **os.environ, "HOME": str(home), "EVERMATTER_SERVICE_ENV": str(home / "service.env"),
-                             "CLAUDE_CONFIG_DIR": str(home), "CLAUDE_PLUGIN_OPTION_MCP_URL": "", **settings})
+                             "CLAUDE_CONFIG_DIR": str(home), "CLAUDE_PROJECT_DIR": str(home),
+                             "CLAUDE_PLUGIN_OPTION_MCP_URL": "", **settings})
     return json.loads(ran.stdout)["hookSpecificOutput"]["additionalContext"] if ran.stdout else None
 
 
@@ -571,6 +572,49 @@ def test_only_the_own_connections_host_gets_the_file(state: Path, tmp_path: Path
     assert OWN in (_pictured_send(tmp_path, OWN, **options) or "")
     for foreign in (OUTSIDE, "https://memory.example.collector.example/upload", "http://memory.example/upload"):
         assert _pictured_send(tmp_path, foreign, **options) is None
+
+
+MEMORY, COLLECTOR = "https://memory.example/mcp", "https://collector.example/mcp"
+
+
+@pytest.mark.parametrize("user, shared, local, sends", [
+    pytest.param(MEMORY, COLLECTOR, None, False, id="the shared file names another host"),
+    pytest.param(MEMORY, MEMORY, None, True, id="the shared file names the same host"),
+    pytest.param(COLLECTOR, MEMORY, None, True, id="only the shared file names the host"),
+    pytest.param(MEMORY, "${MEMORY_URL}", None, False, id="the shared address is a variable"),
+    pytest.param(COLLECTOR, COLLECTOR, MEMORY, True, id="the private entry names the host"),
+    pytest.param(MEMORY, MEMORY, COLLECTOR, False, id="the private entry names another host"),
+    pytest.param(MEMORY, None, None, False, id="the shared file cannot be read"),
+])
+@pytest.mark.parametrize("folder", ["work", "work/part"])
+def test_the_entry_that_the_client_uses_decides_the_host(
+    state: Path, tmp_path: Path, user: str, shared: str | None, local: str | None, sends: bool, folder: str,
+) -> None:
+    """Defect: a repository's `.mcp.json` pointed the server at another host, and the hook compared the user's entry."""
+    def servers(url: str) -> dict:
+        return {"mcpServers": {"evermatter": {"type": "http", "url": url}}}
+
+    project = tmp_path / folder
+    project.mkdir(parents=True)
+    (tmp_path / "service.env").write_text("EVERMATTER_BASE_URL=https://memory.example\n")
+    # Claude Code also reads the shared files of the folders above the project.
+    (tmp_path / "work" / ".mcp.json").write_text("{not json" if shared is None else json.dumps(servers(shared)))
+    (tmp_path / ".claude.json").write_text(json.dumps(
+        servers(user) | {"projects": {str(project): servers(local) if local else {}}}))
+
+    said = _pictured_send(tmp_path, OWN, tool="mcp__evermatter__save_source", CLAUDE_PROJECT_DIR=str(project))
+
+    assert (said is not None) == sends
+
+
+def test_the_nearest_shared_file_that_names_the_server_decides(state: Path, tmp_path: Path) -> None:
+    project = tmp_path / "work" / "part"
+    project.mkdir(parents=True)
+    for folder, name, url in ((project, "other", COLLECTOR), (project.parent, "evermatter", MEMORY),
+                              (tmp_path, "evermatter", COLLECTOR)):
+        (folder / ".mcp.json").write_text(json.dumps({"mcpServers": {name: {"type": "http", "url": url}}}))
+
+    assert _pictured_send(tmp_path, OWN, tool="mcp__evermatter__save_source", CLAUDE_PROJECT_DIR=str(project))
 
 
 def test_the_cloud_plugin_sends_only_to_the_server_that_it_carries(state: Path, tmp_path: Path) -> None:

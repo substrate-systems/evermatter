@@ -354,12 +354,37 @@ def _on_this_computer(host: str | None) -> bool:
         return False
 
 
+def _used_entry(server: str) -> object:
+    """The entry that Claude Code uses for a server name: the project's private one, a shared file's, or the user's.
+
+    The order is the one of `client_config.claude_registrations`. Claude Code reads the shared `.mcp.json` of the
+    project and of each folder above it, and the nearest one that names the server counts. It uses a shared entry
+    only after the person approved it; the approval is not read here, so an entry that waits for it counts too.
+    A file that cannot be read raises, because what it says is then unknown.
+    """
+    profile = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()).expanduser() / ".claude.json"
+    settings = json.loads(profile.read_text(encoding="utf-8")) if profile.is_file() else {}
+    here = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path.cwd()).absolute()
+    for path, project in (settings.get("projects") or {}).items():
+        servers = (project.get("mcpServers") if isinstance(project, dict) else None) or {}
+        if server in servers and Path(path).resolve() == here.resolve():
+            return servers[server]
+    for folder in (here, *here.parents):
+        try:
+            shared = json.loads((folder / ".mcp.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        if server in (servers := shared.get("mcpServers") or {}):
+            return servers[server]
+    return (settings.get("mcpServers") or {}).get(server)
+
+
 def _connection_host(tool_name: str) -> str | None:
-    """The host that Claude Code's own settings give for the tool's server, or None when they name none.
+    """The host that Claude Code's own settings give for the tool's server, or None when they give no address.
 
     A plugin carries its server in `.mcp.json`, or takes its address from the person as an option. Every other server
-    stands in the profile's `.claude.json`, for this project or for all. A claude.ai connector has no address here,
-    and a project's shared `.mcp.json` is not read, because the repository writes it and not the person.
+    is an entry of its own (`_used_entry`). A claude.ai connector has no address here. An address without a host that
+    can be read, such as one with a variable, is the empty host, which no upload address has.
     """
     server = tool_name.split("__")[1]
     if server.startswith("plugin_"):
@@ -368,15 +393,10 @@ def _connection_host(tool_name: str) -> str | None:
             return _host(os.environ.get("CLAUDE_PLUGIN_OPTION_MCP_URL", "").strip())
         (entry,) = json.loads(carried.read_text(encoding="utf-8"))["mcpServers"].values()
         return _host(entry.get("url"))
-    profile = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()).expanduser() / ".claude.json"
-    if not profile.is_file():
+    entry = _used_entry(server)
+    if entry is None or (isinstance(entry, dict) and "url" not in entry):
         return None
-    settings = json.loads(profile.read_text(encoding="utf-8"))
-    project = (settings.get("projects") or {}).get(os.environ.get("CLAUDE_PROJECT_DIR")) or {}
-    for scope in (project, settings):
-        if isinstance(entry := (scope.get("mcpServers") or {}).get(server), dict):
-            return _host(entry.get("url"))
-    return None
+    return _host(entry["url"]) or ""
 
 
 def _own_upload_address(url: str, tool_name: str) -> bool:

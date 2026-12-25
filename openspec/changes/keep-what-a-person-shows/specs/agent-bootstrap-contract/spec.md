@@ -59,7 +59,7 @@ At `balanced` and `maximal`, the prompt hook SHALL add one text to a prompt that
 
 ### Requirement: The answer to a sent picture names its meaning as the next step
 
-The answer to a completed upload that saved a picture as a page SHALL hold a next step. The step SHALL ask for the picture's meaning on the pages of the people and work it concerns, as capture allows, and SHALL give the link to the kept picture. An answer about another file, or one that names no page, SHALL hold no such step.
+The answer to a completed upload that saved a picture as a page SHALL hold a next step. The step SHALL ask for the picture's meaning on the pages of the people and work it concerns, unless it is saved already, as capture allows, and SHALL give the link to the kept picture. An answer about another file, or one that names no page, SHALL hold no such step.
 
 #### Scenario: The task was long
 
@@ -88,4 +88,14 @@ When a save over the hook's own connection waits for an existing file at an abso
 #### Scenario: The address is on another host
 
 - **WHEN** a save over the own connection answers with an upload address on a host that is not the connection's
+- **THEN** the hook adds no command
+
+#### Scenario: The project's shared file points the server elsewhere
+
+- **WHEN** the project's `.mcp.json` names the server with another host, the user's own entry names the host of the upload address, and the project has no private entry
+- **THEN** the hook adds no command, because Claude Code uses the shared entry
+
+#### Scenario: The project's shared file cannot be read
+
+- **WHEN** the project has no private entry for the server, its `.mcp.json` cannot be read, and the upload address is not on this computer
 - **THEN** the hook adds no command
