@@ -1,50 +1,99 @@
 ## ADDED Requirements
 
-### Requirement: The owner can ask what was saved on a day
+### Requirement: The owner can ask what was kept in a range of days
 
-`inspect_memory` operation `saves.on_day` SHALL give the owner the saves of one day, by default today in the owner's time zone. It SHALL read the operation log with its archives, the transactions of rows, and the saves that failed, wait or are not confirmed. The reply SHALL lead with one sentence that counts each kind, then list at most 50 items, newest first, each with its time and a name that the person can recognise.
+`inspect_memory` operation `saves.on_day` SHALL give what was kept and changed from one date to another, at most 31 days, in the owner's time zone, by default today. It SHALL read the operation log with its archives, and the transactions of rows. The reply SHALL lead with one sentence that counts notes, facts, files, rows and changed pages, each thing once, and the failed and waiting saves of the calling app. It SHALL then list at most 50 kept or changed items, newest first.
 
 #### Scenario: A day with every kind of save
 
-- **WHEN** a page, a fact and a row were saved on a day and one save failed
-- **THEN** the sentence counts three kept and one failed
-- **AND** the items name the page, the page of the fact, the row with its collection, and the failed save with its reason
+- **WHEN** a note, a fact, a file and a row were kept on a day and one save failed
+- **THEN** the sentence counts each of them once
+- **AND** the items name the note, the fact by its present words and its page, the file, and the row with its collection
+- **AND** the failed save stands in the count, and the next call names the queued-write review
 
-#### Scenario: A page changed later
+#### Scenario: A page changed five times
 
-- **WHEN** a page saved on one day is changed on a later day
-- **THEN** both days list it
+- **WHEN** one page is edited five times on a day
+- **THEN** the sentence counts one changed page
 
-#### Scenario: A day before the release
+#### Scenario: A day in an archive
 
-- **WHEN** the owner asks for a day whose log entries moved to an archive
+- **WHEN** the entries of the asked day moved to an archive of the log
 - **THEN** the reply lists them
+
+#### Scenario: A row of a collection kept in files
+
+- **WHEN** a row was logged with a date and no time
+- **THEN** its item says that the time was not recorded
+
+#### Scenario: Many things at once
+
+- **WHEN** an import brings 200 files, or a call adds 500 rows to one collection
+- **THEN** one item stands for them with their count
+
+#### Scenario: A new person
+
+- **WHEN** a page of a person is created
+- **THEN** the reply counts it as kept, not as changed
 
 ### Requirement: The saves of a day never claim more than their records
 
-The reply SHALL say which record it could not read, and SHALL give no count for it. Upkeep, moves and deletions SHALL NOT count as saves. An entry of a fact SHALL say that the log does not hold its words. With words to look for and no item that holds them, the reply SHALL say that nothing like it reached this memory that day. It SHALL NOT say that something was never saved or that nobody tried.
+The reply SHALL name a record that it could not read and give no count for it. It SHALL say that failed saves of other apps are not counted, that some logins leave no entry when such a login exists, and when the days are in UTC because no time zone is set. "Removed" SHALL be said only of what the log shows removed. The reply SHALL NOT say that something was never saved or did not reach the memory.
 
-#### Scenario: The words are not there
+#### Scenario: A fact added and removed
 
-- **WHEN** the owner asks for a day with words that no item holds, and a fact was added to a page that day
-- **THEN** the reply says that nothing like it reached this memory that day
-- **AND** it says to which page a fact was added and that its words are not in the log
+- **WHEN** a fact was added and removed on the same day
+- **THEN** the reply counts it as removed since and shows none of its words
+
+#### Scenario: A fact that moved to another page
+
+- **WHEN** a fact was moved to another page after the day on which it was saved
+- **THEN** its item says that it is no longer found under the first page, and not that it was removed
+
+#### Scenario: Nothing recorded
+
+- **WHEN** no record holds a save of that day
+- **THEN** the sentence reads "No saves are recorded for that day."
 
 #### Scenario: The log cannot be read
 
-- **WHEN** the operation log cannot be read
-- **THEN** the sentence says so and gives no number of saved pages
+- **WHEN** a file of the log cannot be read
+- **THEN** the sentence says so and gives no number of pages and facts
+
+### Requirement: Each logged operation counts as kept, changed or neither
+
+One table beside the reader SHALL say whether an operation of the log counts as kept, as changed or as neither. An operation outside the table SHALL be counted as another change. Removals, moves and upkeep SHALL NOT count as saves. An item SHALL show the present title of a page that moved and the present words of a fact that was reworded.
+
+#### Scenario: An operation that the table does not name
+
+- **WHEN** the log holds an entry with an unknown operation
+- **THEN** the reply counts one other change and does not list it as a save
+
+#### Scenario: A fact changed later
+
+- **WHEN** a saved fact was reworded on a later day
+- **THEN** its item shows the present words
+
+#### Scenario: A page that moved
+
+- **WHEN** a page was moved after the day on which it was saved
+- **THEN** the item shows the page under its present title
 
 ### Requirement: The saves of a day respect access and removal
 
-Only the owner SHALL receive the reply; another caller SHALL get the refusal that the activity section gives. A page or collection that the caller's view does not show SHALL be neither named nor counted. A page that no longer exists SHALL be counted as removed and never named.
+Only an unrestricted owner login SHALL receive the reply; every other login SHALL be refused, and the refusal SHALL name the queued-write review. A page or collection in an excluded folder SHALL be neither named nor counted. A page or row that is gone SHALL never be named. A failed save SHALL be counted without its title or reason. The log SHALL hold the head of a saved fact's short id and none of its words.
 
 #### Scenario: A page in a closed folder
 
 - **WHEN** a page in an excluded folder was saved that day
-- **THEN** the reply neither names nor counts it
+- **THEN** the reply neither names nor counts it, for the owner too
 
 #### Scenario: A deleted page
 
 - **WHEN** a page saved that day was deleted since
-- **THEN** the reply counts one save as removed and does not hold the page's title
+- **THEN** the reply counts it as removed and does not hold its title
+
+#### Scenario: A restricted login
+
+- **WHEN** a login with limited access asks for a day
+- **THEN** it is refused, and the refusal names the review of its own saves
