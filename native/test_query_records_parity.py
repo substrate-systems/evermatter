@@ -390,6 +390,43 @@ def test_a_filtered_page_of_one_collection_is_pythons_page(ask):
     ask(scenario)
 
 
+def test_a_row_is_found_by_its_id_and_shows_what_stands_beside_every_row_where_it_is_named(ask):
+    """An agent that saved a row reads it again by its id, and names the id or the version among the columns."""
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, VESSELS)
+        rows = (await python_query(client, {"collection": CID}))["rows"]
+        ids = [row["record_id"] for row in rows]
+        for op, value, count in (
+            ("eq", ids[0], 1), ("ne", ids[0], 6), ("in", ids[2:5], 3), ("nin", ids[2:5], 4), ("in", ids[1], 1),
+            ("startswith", ids[1].upper(), 1), ("contains", ids[1][9:], 1), ("contains", "-", 7), ("eq", ids[0].upper(), None),
+            ("gte", ids[3], None), ("gt", 12, 0), ("eq", 12, 0), ("eq", None, 0), ("exists", None, 7), ("missing", None, 0),
+        ):
+            found = await asker.compare({"collection": CID, "filters": [{"column": "record_id", "op": op, "value": value}]}, op)
+            assert count is None or found["total_matched"] == count, (op, value)
+        known = {"column": "record_id", "value": ids[0]}
+        await asker.compare({"collection": CID, "filters": [known, {"column": "vessel", "value": "Gannet"}]}, "and another")
+        others = {"filters": [{**known, "op": "ne"}]}
+        for args in ({"sort_by": "tons", "limit": 2}, {"columns": ["note", "record_id"], "limit": 4}):
+            await walk(asker, {"collection": CID, **others, **args}, 6)
+        for aggregate in ("count", "sum:tons", "group:rig"):
+            await asker.compare({"collection": CID, **others, "options": {"aggregate": aggregate}}, aggregate)
+
+        for columns in (
+            ["record_id", "vessel"], ["vessel", "ambiguous"], ["item_version"], ["vessel", "record_id", "vessel", "record_id"],
+            ["item_version", "ambiguous", "note", "inferred", "record_id", "collection_id"],
+        ):
+            shown = await asker.compare({"collection": CID, "columns": columns, "sort_by": "vessel"}, str(columns))
+            assert list(shown["rows"][0])[:len(set(columns))] == list(dict.fromkeys(columns)), "control"
+        for args in (
+            {"columns": ["vessel", "parent_record_id"]}, {"columns": ["child_index"]}, {"columns": ["berth"]},
+            {"sort_by": "record_id"}, {"filters": [{"column": "item_version", "value": rows[0]["item_version"]}]},
+            {"filters": [{"column": "berth", "value": "north"}]},
+        ):
+            assert await asker.agree({"collection": CID, **args}) == "args_unported", args
+
+    ask(scenario)
+
+
 def test_rows_with_files_keep_their_order_their_sources_and_the_note_on_what_a_browse_left_out(ask, vault_root, monkeypatch):  # noqa: F811
     """Rows in the store's order, a row without the file that it came from, or a browse that hides its cut."""
     async def scenario(client, asker):
@@ -415,6 +452,9 @@ def test_rows_with_files_keep_their_order_their_sources_and_the_note_on_what_a_b
 
         listed = await asker.compare({"collection": LOGGED}, "log")
         assert [row["day"] for row in listed["rows"]] == ["2026-01-09"] * 2 + ["2026-01-02"] * 2 + ["2026-01-05"] * 2
+        every = {"column": "record_id", "op": "exists"}
+        await walk(asker, {"collection": LOGGED, "filters": [every], "limit": 4}, 6)
+        await walk(asker, {"collection": CID, "filters": [every], "columns": ["record_id", "note"]}, len(rows))
         for args in ({"limit": 4}, {"sort_by": "berth"}, {"filters": [{"column": "day", "op": "gte", "value": "2026-01-05"}]}):
             await walk(asker, {"collection": LOGGED, **args}, 4 if "filters" in args else 6)
         await asker.compare({"collection": LOGGED, "filters": [{"column": "berth", "value": "west"}]}, "no entry")
@@ -480,6 +520,10 @@ def test_links_show_as_python_shows_them_or_leave_the_reply_to_python(ask, vault
         assert await asker.agree({**picked("[[Lost quay]]"), "columns": ["pilot"]}) is None
         # Python read the dead link in another row, and its note names the same text here.
         oracle, served = await asker.both(picked("[[Lost quay]]"))
+        assert oracle["links_without_page"]["values"] == ["[[Lost quay]]"] and served.reason == "projected_links"
+        # To find a row by its id Python reads the links of other rows, whatever columns the caller names.
+        lost = {"column": "record_id", "value": oracle["rows"][0]["record_id"]}
+        oracle, served = await asker.both({"collection": LINKED, "filters": [lost], "columns": ["pilot"]})
         assert oracle["links_without_page"]["values"] == ["[[Lost quay]]"] and served.reason == "projected_links"
 
     ask(scenario)

@@ -371,6 +371,9 @@ const ITEM_VERSION: &str = "item_version";
 pub(crate) const SYSTEM: [&str; 8] = [
     COLLECTION_ID, RECORD_ID, INFERRED, AMBIGUOUS, ITEM_VERSION, "parent_record_id", "child_field", "child_index",
 ];
+/// Those that every row holds, so a caller can name them among the columns. The others belong to the rows of a child
+/// table, and Python shows no row that names one here.
+const BESIDE: [&str; 5] = [COLLECTION_ID, RECORD_ID, INFERRED, AMBIGUOUS, ITEM_VERSION];
 
 #[derive(Deserialize)]
 struct Schema {
@@ -863,7 +866,8 @@ impl Query<'_> {
         &self, collection: &Collection, filters: &[Filter], column: Option<&str>,
         mut visit: impl FnMut(i64, Place<&str>, Option<J>) -> Result<(), Reason>,
     ) -> Result<(), Reason> {
-        let mut roots: Vec<&str> = filters.iter().map(|filter| filter.column.as_str()).collect();
+        let mut roots: Vec<&str> =
+            filters.iter().map(|filter| filter.column.as_str()).filter(|name| *name != RECORD_ID).collect();
         roots.extend(column);
         roots.sort_unstable();
         roots.dedup();
@@ -889,6 +893,9 @@ impl Query<'_> {
                 .cells(row, 5, &roots, self.state.limits.max_row_bytes)
                 .map_err(|fault| self.fault(fault))?;
             let value = |name: &str| {
+                if name == RECORD_ID {
+                    return Ok(J::str(key));
+                }
                 let at = roots.binary_search(&name).expect("a selected root");
                 cells.value(self.conn, &self.memo, row, at, name).map_err(|fault| self.fault(fault))
             };
@@ -1052,15 +1059,24 @@ impl Query<'_> {
         let version = token(&[
             "exomem-collection-row:v1", &collection.id, &key, &row_version.to_string(), &payload_hash,
         ]);
+        let system =
+            [J::str(collection.id.as_str()), J::Str(key), J::Bool(false), J::Bool(false), J::Str(version.clone())];
+        let mut beside: Vec<(String, J)> = BESIDE.map(str::to_owned).into_iter().zip(system).collect();
         // A named column shows null where the projection leaves the value out.
         let value = |name: &str| visible(stored.get(name)?.clone(), collection.field(name), &self.links);
         let mut shown: Vec<(String, J)> = Vec::new();
         match columns {
             Some(columns) => {
                 for name in columns {
-                    if shown.iter().all(|(known, _)| known != name) {
-                        shown.push((name.clone(), value(name).unwrap_or(J::Null)));
+                    if shown.iter().any(|(known, _)| known == name) {
+                        continue;
                     }
+                    // One that stands beside every row stands where the caller names it.
+                    let entry = match beside.iter().position(|(known, _)| known == name) {
+                        Some(at) => beside.remove(at),
+                        None => (name.clone(), value(name).unwrap_or(J::Null)),
+                    };
+                    shown.push(entry);
                 }
             }
             None => {
@@ -1068,8 +1084,9 @@ impl Query<'_> {
                 shown.extend(held);
             }
         }
-        let admitted = |(name, value): &(String, J)| {
-            collection.field(name).is_some_and(|spec| spec.admits(value))
+        let admitted = |(name, value): &(String, J)| match collection.field(name) {
+            Some(spec) => spec.admits(value),
+            None => BESIDE.contains(&name.as_str()),
         };
         if !shown.iter().all(admitted) {
             return Err(Reason::PageUnported);
@@ -1079,17 +1096,8 @@ impl Query<'_> {
             Kept::Files => file.ok_or(Reason::PageUnported)?,
             Kept::Log { .. } => collection.source.clone(),
         };
-        let source = (source, version.clone());
-        for (name, value) in [
-            (COLLECTION_ID, J::str(collection.id.as_str())),
-            (RECORD_ID, J::Str(key)),
-            (INFERRED, J::Bool(false)),
-            (AMBIGUOUS, J::Bool(false)),
-            (ITEM_VERSION, J::Str(version)),
-        ] {
-            shown.push((name.to_owned(), value));
-        }
-        Ok(Shown { row_version, row: shown, source, changed, bounded })
+        shown.append(&mut beside);
+        Ok(Shown { row_version, row: shown, source: (source, version), changed, bounded })
     }
 
     /// `record_currency.mark`: the row's last change, its basis, and a note for each date since then that passed.
@@ -1273,8 +1281,12 @@ fn filters_of(collection: &Collection, raw: &[Value], max_bytes: usize) -> Optio
         .iter()
         .map(|raw| {
             let raw: RawFilter = serde_json::from_value(raw.clone()).ok()?;
-            let spec = collection.field(&raw.column).filter(|spec| spec.selects())?;
-            Filter::new(raw.column, raw.op, &from_value(&raw.value)?, spec.kind == Kind::String).ok()
+            let as_string = match collection.field(&raw.column) {
+                Some(spec) => spec.selects().then_some(spec.kind == Kind::String)?,
+                // Python compares a row's key as it compares a field that is not declared a string.
+                None => (raw.column == RECORD_ID).then_some(false)?,
+            };
+            Filter::new(raw.column, raw.op, &from_value(&raw.value)?, as_string).ok()
         })
         .collect::<Option<_>>()?;
     Some((filters, written))
@@ -1451,7 +1463,8 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
     let sort_by = args.sort_by.as_deref();
     let selectable = |name: &str| collection.field(name).is_some_and(Spec::selects);
     let known = |columns: &[String]| {
-        columns.len() <= collection.fields.len() && columns.iter().all(|name| collection.field(name).is_some())
+        columns.len() <= collection.fields.len() + BESIDE.len()
+            && columns.iter().all(|name| collection.field(name).is_some() || BESIDE.contains(&name.as_str()))
     };
     let date_column = args.date_column.as_deref();
     if !sort_by.is_none_or(selectable) || !date_column.is_none_or(selectable) || !columns.is_none_or(known) {
@@ -1528,11 +1541,13 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
         _ => limits.default_rows,
     };
 
-    // Python projects the first rows to infer the columns of a whole row.
+    // Python projects the first rows to infer the columns of a whole row. To find a row by its key it reads the whole
+    // collection, and infers them also when the caller names the columns: its note then knows the links in those rows.
+    let by_key = filters.iter().any(|filter| filter.column == RECORD_ID);
     let left_out: Vec<&str> = left_out.iter().map(String::as_str).collect();
     let inferred: Vec<&str> =
         left_out.iter().copied().chain(collection.measured()).chain(collection.linked()).collect();
-    let infers = columns.is_none() && !inferred.is_empty();
+    let infers = (columns.is_none() || by_key) && !inferred.is_empty();
     let lead = if infers { limits.inference_rows } else { 0 };
     let found = query.select(&collection, &filters, sort_by, descending, offset..offset + limit, lead)?;
     let total = found.matched;
@@ -1543,7 +1558,7 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
     let named =
         |omitted: &[bool]| left_out.iter().zip(omitted).filter(|(_, held)| **held).map(|(name, _)| *name).collect();
     envelope.omitted = named(&omitted);
-    if infers {
+    if infers && columns.is_none() {
         let place = |(name, place): (_, &Option<usize>)| Some(((*place)?, name));
         let mut first: Vec<_> = collection.measured().zip(held).filter_map(place).collect();
         // The sort keeps the order that a row has its fields in.
