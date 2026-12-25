@@ -6399,7 +6399,7 @@ def _fetch_session_profile(data: dict, deadline: float, held: dict) -> tuple[int
     touched = _touched_repository_keys(cwd, _transcript_directories(transcript_path)) if transcript_path else ()
     named = attribution("", cwd, touched)
     # Only what names the session's work: the route refuses the client and the session.
-    body = {name: named[name] for name in ("repositories", "repository", "workspace") if name in named}  # nosemgrep: ep-word-set -- the route's closed request fields.
+    body = {name: named[name] for name in ("repositories", "repository", "workspace") if name in named}  # nosemgrep: ep-word-set, ep-word-search -- the route's closed request fields.
     origin = lane.origin
     if not origin:
         port = _rest_port()
