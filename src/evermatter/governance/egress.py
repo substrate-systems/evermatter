@@ -13060,6 +13060,10 @@ def release_basis(vault_root: Path, *, purpose: str | None = None) -> ReleaseBas
     )
 
 
+#: Stands for any file of a folder, in a question to the rules alone.
+_NO_FILE_HAS_THIS_NAME = "6f1d0c5e-any-file"
+
+
 def browse_path_concealment(vault_root: Path) -> Callable[[str, bool], bool]:
     """Whether path evidence alone proves a folder or an unaddressable file is withheld."""
     basis: ReleaseBasis | None = None
@@ -13076,9 +13080,11 @@ def browse_path_concealment(vault_root: Path) -> Callable[[str, bool], bool]:
             return False
         try:
             if directory:
-                scopes = membership_module.evaluate_path_selectors(
-                    vault_root, path, basis.policy, known_directory=True,
-                )
+                # A rule for all that lies in the folder hides the folder too, when it is empty.
+                scopes = frozenset().union(*(
+                    membership_module.evaluate_path_selectors(vault_root, at, basis.policy, known_directory=True)
+                    for at in (path, f"{path}/{_NO_FILE_HAS_THIS_NAME}")
+                ))
             else:
                 # Only a proven scope can conceal a folder through an unreadable child.
                 scopes = membership_module.evaluate_path_only(
