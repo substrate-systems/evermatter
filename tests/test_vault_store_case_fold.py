@@ -740,8 +740,8 @@ def test_a_folder_that_only_the_disk_has_is_no_split(served, writer, left_over):
 
 
 @pytest.mark.parametrize("kind", ["store", "files"])
-def test_a_split_is_named_to_the_owner_alone_and_costs_a_restricted_caller_no_read(  # noqa: F811
-    served, writer, tmp_path, monkeypatch, kind,
+def test_a_split_is_named_to_the_owner_alone_and_costs_a_restricted_caller_no_read(
+    served, writer, tmp_path, monkeypatch, kind,  # noqa: F811
 ):
     """Defect: the advice named a withheld folder, and then its time told of one."""
     root = served if kind == "store" else tmp_path / "files"

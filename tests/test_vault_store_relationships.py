@@ -1688,7 +1688,8 @@ def test_a_relations_file_that_cannot_be_read_is_held_and_stops_no_other_file(se
     projection, watcher, artifact = _linked_pages(served, writer)
     if header is None:
         own = (served / artifact).read_bytes().rstrip(b"\n")
-        header = re.sub(rb'("id": ?")[^"]+(")', rb'\1\\ud800\2', own)
+        half = json.dumps("\ud800").encode()
+        header = re.sub(rb'("id": ?)"[^"]+"', lambda found: found[1] + half, own)
         assert header != own
     (served / artifact).write_bytes(header + b"\n")
     person = "Knowledge Base/Notes/A person wrote this.md"
