@@ -22,6 +22,7 @@ import shutil
 import tempfile
 import threading
 import time
+import unicodedata
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -59,6 +60,8 @@ CALL_SECONDS = 40.0
 WITHHELD_RUN = 3
 #: For this long after such an end, a call asks for one video first, and for the others only when the site gives that one.
 REFUSED_FOR_SECONDS = 600
+#: How long a failed read puts its video behind the others.
+FAILED_FOR_SECONDS = 600
 PASSAGE_SECONDS = 45
 MAX_PASSAGES = 12
 MAX_PER_VIDEO = 3
@@ -71,6 +74,8 @@ MAX_AROUND_CHARS = 8000
 MAX_KEPT_CHARS = 512 * 1024
 #: How long the search for passages may take after the reads, whatever the captions hold.
 RANK_SECONDS = 5.0
+#: The longest word that is stemmed. The stemmer's time grows with the square of the length, and a caption can hold any word.
+MAX_STEMMED_CHARS = 64
 CAPTIONS_KEPT_SECONDS = 7 * 24 * 3600
 #: How long the state keeps that a video was withheld or gave no captions, so the next call asks the others first.
 UNREAD_KEPT_SECONDS = 3600
@@ -133,6 +138,8 @@ class _Lanes:
     calls: threading.BoundedSemaphore = field(default_factory=lambda: threading.BoundedSemaphore(CALLS_READING))
     #: When the site last ended the asking of a call, on the monotonic clock.
     refused_at: float | None = None
+    #: The videos whose read failed in the last minutes, with the time and the failure. They are asked last.
+    failed: dict[str, tuple[float, media_text.ReadFailed]] = field(default_factory=dict)
 
 
 _LANES: dict[Path, _Lanes] = {}  # nosemgrep: ep-word-dict -- one set of lanes per vault, keyed by the vault path.
@@ -158,7 +165,7 @@ class Video:
     views: int | None = None
     watching: int | None = None
     live: bool = False
-    listed_on: dt.date | None = None
+    listed_at: dt.datetime | None = None
 
     def shown(self, row: link_providers.ProviderRow) -> dict[str, Any]:
         unknown = "unknown"
@@ -166,8 +173,8 @@ class Video:
             "link": _link(row, self.id), "title": self.title or unknown, "channel": self.channel or unknown,
             "length": unknown if self.seconds is None else media_text.clock(self.seconds),
             "views": unknown if self.views is None else self.views,
-            "date": unknown if self.listed_on is None else {
-                "age": _age(self.listed_on), "basis": "approximate, from the site's relative age"},
+            "date": unknown if self.listed_at is None else {
+                "age": _age(self.listed_at), "basis": "approximate, from the site's relative age"},
             "live": self.live, **({"watching_now": self.watching} if self.watching is not None else {}),
         }
 
@@ -188,18 +195,26 @@ def _count(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 10**12 else None
 
 
-def _listed_date(value: object) -> dt.date | None:
+def _listed_time(value: object) -> dt.datetime | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
     try:
-        return dt.datetime.fromtimestamp(value, dt.UTC).date()
+        return dt.datetime.fromtimestamp(value, dt.UTC)
     except (OverflowError, OSError, ValueError):
         return None
 
 
-def _age(day: dt.date, now: dt.datetime | None = None) -> str:
-    """The age that the site stated, from the day that the resolver made of it: it counts back from the nearest midnight."""
-    today = ((now or dt.datetime.now(dt.UTC)) + dt.timedelta(hours=12)).date()
+def _age(listed: dt.datetime, now: dt.datetime | None = None) -> str:
+    """The age that the site stated, from the time that the resolver made of it. It counts days and longer back from the
+    nearest midnight, hours from the nearest hour and minutes from the nearest minute."""
+    now, day = now or dt.datetime.now(dt.UTC), listed.date()
+    if listed.time() != dt.time() and now - listed < dt.timedelta(days=2):
+        hour = dt.timedelta(hours=1)
+        on_the_hour = not (listed.minute or listed.second)
+        hours = (now.replace(minute=0, second=0, microsecond=0) + (hour if now.minute >= 30 else 0 * hour) - listed) // hour
+        count, unit = (hours, "hour") if on_the_hour and hours > 0 else (round((now - listed).total_seconds() / 60), "minute")
+        return f"about {count} {unit}{'s' if count > 1 else ''} ago" if count > 0 else "about now"
+    today = (now + dt.timedelta(hours=12)).date()
     days, months = max((today - day).days, 0), (today.year - day.year) * 12 + today.month - day.month
     # A month back keeps the day of the month, or takes the last one of a shorter month.
     whole = months > 0 and day.day == min(today.day, calendar.monthrange(day.year, day.month)[1])
@@ -228,7 +243,7 @@ def videos_in(row: link_providers.ProviderRow, entries: Iterable[Mapping[str, An
             id=item, title=link_values.line(entry.get("title")), channel=link_values.line(entry.get("channel")) or channel,
             seconds=link_values.seconds(entry.get("duration")), views=None if live else _count(entry.get("view_count")),
             watching=_count(entry.get("concurrent_view_count")) if live else None, live=live,
-            listed_on=_listed_date(entry.get("timestamp")))
+            listed_at=_listed_time(entry.get("timestamp")))
     return list(found.values())
 
 
@@ -276,7 +291,7 @@ class Kept:
 def _spoken(text: str) -> tuple[str, bool]:
     """The timed lines within the bound and without hidden characters, and whether some were left out."""
     clean = "".join(c if c.isprintable() or c in "\n\u200c\u200d" else " " for c in text[:MAX_KEPT_CHARS])
-    return (clean, False) if len(text) <= MAX_KEPT_CHARS else (clean.rpartition("\n")[0], True)
+    return (clean, False) if len(text) <= MAX_KEPT_CHARS else (clean.rpartition("\n")[0] or clean, True)
 
 
 def _state_file(vault_root: Path, row: link_providers.ProviderRow, item: str) -> Path:
@@ -295,16 +310,21 @@ def kept(vault_root: Path, row: link_providers.ProviderRow, item: str) -> Kept |
     return value if age < (CAPTIONS_KEPT_SECONDS if value.state == READ else UNREAD_KEPT_SECONDS) else None
 
 
+_KEEPING = threading.Lock()
+
+
 def _keep(vault_root: Path, row: link_providers.ProviderRow, item: str, value: Kept) -> Kept:
     """Keep the read, and return what is kept. Words that another call kept meanwhile stay when this read has none."""
-    if value.state != READ and (words := kept(vault_root, row, item)) is not None and words.state == READ:
-        return words
     path = _state_file(vault_root, row, item)
     descriptor, partial = tempfile.mkstemp(dir=path.parent, suffix=".partial")
     with os.fdopen(descriptor, "wb") as handle:
         handle.write(json.dumps(
             {name: getattr(value, name) for name in Kept.__slots__}, ensure_ascii=False).encode("utf-8", "replace"))
-    os.replace(partial, path)
+    with _KEEPING:  # no other call can store words between the look and the replacement
+        if value.state != READ and (words := kept(vault_root, row, item)) is not None and words.state == READ:
+            os.unlink(partial)
+            return words
+        os.replace(partial, path)
     return value
 
 
@@ -337,13 +357,24 @@ def sweep(vault_root: Path) -> None:
 
 @functools.lru_cache(maxsize=1)
 def _word_shape() -> re.Pattern[str]:
-    """A run of word characters, cut where a script without spaces meets another one ("我觉得iPhone的")."""
+    """A run of word characters, cut where a script without spaces meets another one ("我觉得iPhone的"). The marks
+    that some scripts write their vowels with belong to the word."""
     unspaced, marks = text_scripts.continua_character_class(), text_scripts.character_tables()[0]
-    return re.compile(rf"(?:(?=[\w{marks}])[{unspaced}])+|[^\W{unspaced}]+")  # their punctuation ends a word as well
+    return re.compile(rf"(?:(?=[\w{marks}])[{unspaced}])+|(?:(?=[\w{marks}])[^{unspaced}])+")
+
+
+@functools.lru_cache(maxsize=1)
+def _endless_marks() -> re.Pattern[str]:
+    marks = text_scripts.character_tables()[0]
+    return re.compile(rf"([{marks}]{{30}})[{marks}]+")
 
 
 def words(text: str) -> list[str]:
-    return _word_shape().findall(text.casefold())
+    """The words in one form of Unicode. Some versions of Python take quadratic time to order a run of marks, and a
+    caption can hold any run, so in a long text each keeps its first 30: no script writes more on one letter."""
+    if len(text) > 1000:
+        text = _endless_marks().sub(r"\1", text)
+    return _word_shape().findall(unicodedata.normalize("NFC", text).casefold())
 
 
 def _same_word(asked: str, said: str) -> bool:
@@ -357,7 +388,9 @@ def _same_word(asked: str, said: str) -> bool:
         return False
     if said + "s" == asked or asked + "s" == said:
         return True
-    return min(len(asked), len(said)) > 2 and not any(c.isdigit() for c in asked + said) and bm25.stem_word(asked) == bm25.stem_word(said)
+    if min(len(asked), len(said)) < 3 or max(len(asked), len(said)) > MAX_STEMMED_CHARS:
+        return False
+    return not any(c.isdigit() for c in asked + said) and bm25.stem_word(asked) == bm25.stem_word(said)
 
 
 @dataclass(frozen=True, slots=True)
@@ -417,8 +450,8 @@ def _excerpt(passage: Passage) -> str:
     text = passage.text
     if len(text) <= MAX_PASSAGE_CHARS:
         return text
-    first = next((found.start() for found in _word_shape().finditer(text)
-                  if any(_same_word(ask, found.group().casefold()) for ask in passage.held)), 0)
+    first = next((found.start() + max(said.find(ask), 0) for found in _word_shape().finditer(text)
+                  for said in words(found.group()) for ask in passage.held if _same_word(ask, said)), 0)
     start = 0 if first < MAX_PASSAGE_CHARS - 100 else first - 200
     return ("… " if start else "") + text[start:start + MAX_PASSAGE_CHARS] + (" …" if start + MAX_PASSAGE_CHARS < len(text) else "")
 
@@ -474,6 +507,8 @@ class _Reading:
     waiting: deque[Video]
     kept: dict[str, Kept] = field(default_factory=dict)
     failed: dict[str, media_text.ReadFailed] = field(default_factory=dict)
+    #: The failures of an earlier call, for the videos that this one did not get to.
+    earlier: dict[str, media_text.ReadFailed] = field(default_factory=dict)
     run: int = 0
     #: How many withheld videos in a row end the asking.
     enough: int = WITHHELD_RUN
@@ -651,6 +686,7 @@ class _Call:
                         else:
                             assert failure is not None
                             reading.failed[video.id] = failure
+                            self.lanes.failed[video.id] = time.monotonic(), failure
                         limited = failure is not None and failure.cause == "rate_limited"
                         if limited or reading.run >= reading.enough:
                             reading.ended = reading.refused = True
@@ -674,10 +710,15 @@ class _Call:
         """
         known = {video.id: found for video in videos if (found := kept(self.vault_root, self.row, video.id)) is not None}
         done = {item: value for item, value in known.items() if value.state != WITHHELD}
-        new = [video for video in videos if video.id not in known]
+        for item, (when, _) in list(self.lanes.failed.items()):
+            if time.monotonic() - when >= FAILED_FOR_SECONDS or item in done:
+                self.lanes.failed.pop(item, None)
+        earlier = {video.id: found[1] for video in videos if (found := self.lanes.failed.get(video.id)) is not None}
+        new = [video for video in videos if video.id not in known and video.id not in earlier]
+        broken = [video for video in videos if video.id not in known and video.id in earlier]
         again = [video for video in videos if video.id in known and video.id not in done]
         refused = self.lanes.refused_at is not None and time.monotonic() - self.lanes.refused_at < REFUSED_FOR_SECONDS
-        reading = _Reading(waiting=deque(new + again), kept=dict(done), enough=1 if refused else WITHHELD_RUN,
+        reading = _Reading(waiting=deque(new + broken + again), kept=dict(done), earlier=earlier, enough=1 if refused else WITHHELD_RUN,
                            before=frozenset(video.id for video in again))
         workers = [threading.Thread(target=self._worker, args=(reading,), name="exomem-video-reader", daemon=True)
                    for _ in range(min(READS_AT_ONCE, len(reading.waiting)))]
@@ -693,7 +734,7 @@ class _Call:
                     for worker in workers[1:]:
                         worker.start()
                 reading.changed.wait(min(left, 0.5))
-            return _Reading(deque(reading.waiting), dict(reading.kept), dict(reading.failed), ended=reading.ended, refused=reading.refused)
+            return _Reading(deque(reading.waiting), dict(reading.kept), dict(reading.failed), earlier, ended=reading.ended, refused=reading.refused)
 
 
 def _bare(name: str) -> str:
@@ -803,7 +844,7 @@ def _around(call: _Call, given: str, at: int) -> dict[str, Any]:
         if value is None:
             raise _failed(media_text.ReadFailed("timeout"))
     if value.state != READ:
-        raise _NoAnswer(_UNREAD_REASONS[value.state], "try again later, or read another video")
+        raise _NoAnswer(_UNREAD_REASONS[value.state], "try again later, or read another video" if value.state == WITHHELD else "read another video")
     around = "\n".join(f"[{media_text.clock(int(line.ts))}] {line.text}" for line in semantic_segments.parse_timed_lines(value.lines)
                        if at - AROUND_BEFORE_SECONDS <= line.ts <= at + AROUND_AFTER_SECONDS)
     note = ("the captions hold more around that minute than one reply gives" if len(around) > MAX_AROUND_CHARS else
@@ -870,8 +911,8 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
             reason = "its words were not looked through, because the captions of the others took too long"
         elif value is not None:
             reason = _UNREAD_REASONS[value.state]
-        elif video.id in reading.failed:
-            reason = media_text.reason_for(reading.failed[video.id])
+        elif (failure := reading.failed.get(video.id) or reading.earlier.get(video.id)) is not None:
+            reason = media_text.reason_for(failure)
         elif video.id in waiting and reading.ended:
             reason = "not asked, because the site gave too few of the others"
         else:
@@ -880,10 +921,11 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
     days = sorted(value.published for item in texts if (value := reading.kept[item]).published)
     count = len(texts)
     plural = "" if count == 1 else "s"
+    more = "" if len(ranking.passages) == 1 else "s"
     if not count:
         summary = f"None of the {len(videos)} videos found could be read now, so this says nothing about what they hold."
     elif ranking.passages:
-        summary = f"Read {count} video{plural} and found {len(ranking.passages)} passages. Nothing was saved, and it cost nothing."
+        summary = f"Read {count} video{plural} and found {len(ranking.passages)} passage{more}. Nothing was saved, and it cost nothing."
     elif ranking.too_common:
         said = ", ".join(f'"{word}"' for word in ranking.too_common)
         summary = (f"Most passages of the {count} videos read hold {said}, and none matches another word of the topic as "
@@ -907,14 +949,16 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
         reply["words_not_matched_as_written"] = ranking.not_matched
     if ranking.too_common:
         reply["words_too_common"] = ranking.too_common
-    causes = Counter(failure.cause for failure in reading.failed.values())
+    timed_out = any("time of this call" in entry["reason"] for entry in unread)
+    # An earlier failure gives the advice only when nothing else explains this call.
+    causes = Counter(failure.cause for failure in (reading.failed or ({} if timed_out else reading.earlier)).values())
     if reading.ended and not reading.refused:
         reply["next_step"] = ("answer from what was read; for the others, " if count else "") + _NEXT[causes.most_common(1)[0][0]]
     elif reading.refused:
         reply["next_step"] = (
             "answer from what was read; the site does not give the others now, so try those in ten minutes at the earliest"
             if count else "the site gives this server no captions now: try again in ten minutes at the earliest")
-    elif any("time of this call" in entry["reason"] for entry in unread):
+    elif timed_out and (count or not causes):
         reply["next_step"] = "call again with the same arguments to read the rest"
     elif not count:
         withheld = any(value.state == WITHHELD for value in reading.kept.values())

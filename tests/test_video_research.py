@@ -86,7 +86,8 @@ def _find(vault, **arguments) -> dict:
 
 def test_candidates_state_only_what_is_known_and_link_by_id(vault, site):
     """A missing view count shown as 0, a guessed date shown as exact, or a channel kept among the videos."""
-    two_years = dt.datetime.now(dt.UTC) - dt.timedelta(days=731)
+    midnight = (dt.datetime.now(dt.UTC) + dt.timedelta(hours=12)).replace(hour=0, minute=0, second=0, microsecond=0)
+    two_years = midnight - dt.timedelta(days=740)
     site.listings["videos"] = ({}, [
         {"id": _id(1), "title": "A talk\non tides", "channel": "A Channel", "duration": 754, "view_count": 12, "timestamp": two_years.timestamp()},
         {"id": _id(2)},
@@ -162,11 +163,22 @@ def _maker_site(site: Site, *channels: dict) -> None:
     ("2026-12-05", "about 3 weeks ago"), ("2026-12-25", "about 1 day ago"), ("2026-12-26", "about today")])
 def test_an_age_reads_as_the_site_stated_it_in_the_afternoon_too(listed, age):
     """The resolver counts back from the nearest midnight, so after noon each age came out one unit too small."""
-    assert video_research._age(dt.date.fromisoformat(listed), dt.datetime(2026, 12, 25, 15, tzinfo=dt.UTC)) == age
+    assert video_research._age(dt.datetime.fromisoformat(listed).replace(tzinfo=dt.UTC), dt.datetime(2026, 12, 25, 15, tzinfo=dt.UTC)) == age
+
+
+@pytest.mark.parametrize(("now", "listed", "age"), [
+    ("15:40", "2026-12-25T15:00", "about 1 hour ago"), ("15:20", "2026-12-25T14:00", "about 1 hour ago"),
+    ("15:40", "2026-12-24T17:00", "about 23 hours ago"), ("15:40", "2026-12-25T15:20", "about 20 minutes ago"),
+    ("15:20", "2026-12-25T15:00", "about 20 minutes ago"), ("15:40", "2026-12-25T15:39:50", "about now")])
+def test_hours_and_minutes_stay_hours_and_minutes(now, listed, age):
+    """After noon, a video of one hour ago read as "about 1 day ago"."""
+    clock = dt.datetime.fromisoformat(f"2026-12-25T{now}").replace(tzinfo=dt.UTC)
+
+    assert video_research._age(dt.datetime.fromisoformat(listed).replace(tzinfo=dt.UTC), clock) == age
 
 
 def test_a_month_back_from_the_end_of_a_month_is_a_month():
-    assert video_research._age(dt.date(2026, 2, 28), dt.datetime(2026, 4, 30, 9, tzinfo=dt.UTC)) == "about 2 months ago"
+    assert video_research._age(dt.datetime(2026, 2, 28, tzinfo=dt.UTC), dt.datetime(2026, 4, 30, 9, tzinfo=dt.UTC)) == "about 2 months ago"
 
 
 @pytest.mark.parametrize("name", ["AC/DC", "24/7 Repairs"])
@@ -320,6 +332,53 @@ def test_reads_that_all_fail_never_advise_another_word(vault, site, cause):
 
     assert "another word" not in step
     assert ("ten minutes" in step) if cause == "rate_limited" else step == video_research._NEXT[cause]
+
+
+@pytest.mark.parametrize("cause", ["timeout", "server_error", "extractor", "no_network", "malformed"])
+def test_slow_failures_keep_their_advice_and_let_the_next_call_reach_the_others(vault, site, monkeypatch, cause):
+    """Six reads that failed slowly stood first in every call, so the ten good videos after them were never asked."""
+    monkeypatch.setattr(video_research, "CALL_SECONDS", 1.0)
+    monkeypatch.setattr(video_research, "RANK_SECONDS", 1.0)
+    site.delay = 0.45
+    site.lists(*range(1, 17))
+    site.videos = {_id(n): media_text.ReadFailed(cause) if n < 7 else _speech((0, "The pegs held.")) for n in range(1, 17)}
+
+    first = _find(vault, topic="pegs", read=True)
+    site.delay = 0.0
+    second = _find(vault, topic="pegs", read=True)
+
+    assert first["videos_read"] == 0 and first["next_step"] == video_research._NEXT[cause]
+    assert second["videos_read"] == 10
+
+
+def test_slow_videos_after_old_failures_are_worth_the_same_call(vault, site, monkeypatch):
+    """The failure of an earlier call gave its advice, although this call only ran out of time."""
+    site.lists(1)
+    site.videos = {_id(1): media_text.ReadFailed("extractor"), _id(2): _speech((0, "The pegs held."))}
+    _find(vault, topic="pegs", read=True)
+    monkeypatch.setattr(video_research, "CALL_SECONDS", 0.3)
+    monkeypatch.setattr(video_research, "READS_AT_ONCE", 1)
+    site.lists(1, 2)
+    site.delay = 0.8
+
+    reply = _find(vault, topic="pegs", read=True)
+
+    assert reply["videos_read"] == 0 and "same arguments" in reply["next_step"]
+
+
+def test_a_video_that_keeps_failing_does_not_call_for_the_same_call_again(vault, site, monkeypatch):
+    monkeypatch.setattr(video_research, "READS_AT_ONCE", 1)
+    monkeypatch.setattr(video_research, "CALL_SECONDS", 1.0)
+    monkeypatch.setattr(video_research, "RANK_SECONDS", 1.0)
+    site.lists(1, 2, 3, 4)
+    site.videos = {_id(1): _speech((0, "The pegs held.")), **{_id(n): media_text.ReadFailed("timeout") for n in (2, 3, 4)}}
+    _find(vault, topic="pegs", read=True)
+    site.delay = 0.7
+
+    again = _find(vault, topic="pegs", read=True)
+
+    assert again["videos_read"] == 1 and "same arguments" not in again["next_step"]
+    assert len(again["not_read"]) == 3 and "time of this call" not in str(again["not_read"])
 
 
 def test_an_agent_that_follows_the_advice_leaves_a_refusing_site_alone(vault, site):
@@ -555,15 +614,39 @@ def test_words_that_did_not_match_are_named_and_words_without_spaces_are_found()
     assert set(unspaced.passages[0].held) == {"显卡", "价格"} and unspaced.not_matched == ["内存"]
 
 
+@pytest.mark.parametrize(("topic", "said", "other"), [
+    ("कीमत", "फ़ोन की कीमत बढ़ गई", "कल मत आना दोस्तों"), ("पानी", "पानी गरम है", "फल पेन नाम"),
+    ("দাম", "ফোনের দাম বেশি", "দূর আম"), ("விலை", "விலை குறைந்தது", "வலை இல்லை")])
+def test_a_word_with_vowel_marks_stays_whole(topic, said, other):
+    """The topic fell into its consonants, and a caption about something else came back as a passage."""
+    ranking = video_research.rank({_id(1): _speech((0, said)), _id(2): _speech((0, other))}, topic)
+
+    assert [passage.video for passage in ranking.passages] == [_id(1)]
+    assert video_research.rank({_id(2): _speech((0, other))}, topic).not_matched == [topic]
+
+
+def test_an_endless_run_of_accents_of_a_stranger_costs_no_time():
+    """Some versions of Python order such a run in quadratic time, which no deadline can interrupt."""
+    began = time.monotonic()
+    ranking = video_research.rank({_id(1): _speech((0, "pegs a" + "\u0301\u0316" * 200_000))}, "pegs")
+
+    assert time.monotonic() - began < 5 and len(ranking.passages) == 1
+
+
+def test_an_accent_written_apart_is_the_same_letter():
+    assert video_research.words("cafe\u0301") == video_research.words("caf\u00e9")
+
+
 def test_punctuation_of_a_script_without_spaces_ends_a_word():
     assert video_research.words("iPhone・電池、価格。") == ["iphone", "電池", "価格"]
 
 
 def test_a_long_passage_without_spaces_keeps_the_name_that_it_was_chosen_for(vault, site):
     site.lists(1)
-    site.videos = {_id(1): _speech((0, "今年价格会下降" * 200 + "我觉得iPhone的价格"))}
+    site.videos = {_id(1): _speech((0, "今年价格会下降" * 200 + "我觉得iPhone的价格，" + "显卡" + "很贵" * 200))}
 
     assert "iPhone" in _find(vault, topic="iphone", read=True)["passages"][0]["text"]
+    assert "显卡" in _find(vault, topic="显卡", read=True)["passages"][0]["text"]
 
 
 def test_a_product_name_inside_a_script_without_spaces_is_found():
@@ -597,6 +680,18 @@ def test_a_topic_without_spaces_that_was_not_matched_is_no_word_that_nobody_said
     assert whole["passages"] == [] and whole["words_not_matched_as_written"] == topic.split()
     assert "does not show that nobody" in whole["user_summary"] and "space between whole words" in whole["next_step"]
     assert spaced["passages"]
+
+
+def test_one_endless_word_of_a_stranger_costs_no_time(monkeypatch):
+    """The stemmer's time grows with the square of a word's length, and no clock is checked inside one video."""
+    stemmed: list[int] = []
+    stem = video_research.bm25.stem_word
+    monkeypatch.setattr(video_research.bm25, "stem_word", lambda word: stemmed.append(len(word)) or stem(word))
+    endless = "pr" + "ay" * 260_000
+
+    ranking = video_research.rank({_id(1): _speech((0, endless), (60, "the pricing"))}, "price")
+
+    assert [passage.start for passage in ranking.passages] == [60] and max(stemmed) <= video_research.MAX_STEMMED_CHARS
 
 
 def test_a_long_passage_keeps_the_word_that_it_was_chosen_for(vault, site):

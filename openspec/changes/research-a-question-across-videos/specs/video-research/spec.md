@@ -238,6 +238,11 @@ When the site ended the asking, the reply SHALL advise to try again later and SH
 - **WHEN** the site withholds the candidates until the asking ends
 - **THEN** the reply advises to try again later, and names no other word to try
 
+#### Scenario: Reads that fail slowly
+
+- **WHEN** the first videos fail one after another until the time of the call ends, and the agent calls again
+- **THEN** the first reply gives the advice of that failure, and the second call asks for the other videos first
+
 ### Requirement: A Search Failure Names What To Do
 
 A failed or empty search SHALL answer at once with a reason that names what to do, and SHALL claim only a cause that the child reported. A vault SHALL run a bounded number of searches at once. A search above the bound SHALL be refused as busy at once and SHALL NOT queue.

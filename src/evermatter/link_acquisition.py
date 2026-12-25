@@ -1005,7 +1005,7 @@ def _sweep_records(vault_root: Path) -> None:
     from . import link_comments, video_research
 
     link_comments.sweep(vault_root)  # the reduced comments that no open or retained record asks for any more
-    video_research.sweep(vault_root)  # the captions of a research call, also when nobody calls again
+    video_research.sweep(vault_root)  # the captions of a research call, at the start of the service too
 
 
 def read_reply(vault_root: Path, ref: str, principal: Any) -> dict[str, Any]:
