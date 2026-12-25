@@ -133,7 +133,9 @@ def agree(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool | None:
     notices, blocks = ([reply.get(key) for reply in replies] for key in (write_intake_notice.NOTICE_KEY, "unsettled_writes"))
     if notices[0] == notices[1] and blocks[0] == blocks[1]:
         return True
-    unread = [block == write_intake._UNKNOWN_UNSETTLED for block in blocks]  # noqa: SLF001
+    # As a reply carries it: `render_unsettled_writes` takes the sentence for the person out of the block.
+    unknown = {key: value for key, value in write_intake._UNKNOWN_UNSETTLED.items() if key != write_intake._SPOKEN}  # noqa: SLF001
+    unread = [block == unknown for block in blocks]
     if any(map(write_intake_notice.in_full, notices)):
         alike = write_intake_notice.agree(*notices), blocks[0] == blocks[1] or (None if any(unread) else False)
         return False if False in alike else None
