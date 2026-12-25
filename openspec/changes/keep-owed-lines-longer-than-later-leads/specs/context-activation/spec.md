@@ -32,13 +32,13 @@ A stance line SHALL be owed when the released packet's `stance` block holds it a
 
 ### Requirement: Owed lines arrive before the later leads
 
-A default reply SHALL hold the owed stance and the owed profile entries whole when they fit beside the reply's status, the agenda's rows for `today` and `overdue`, the rules block with every rule in force, or the block that says that no rule is, the first three leads with the owner's approaches, `anchors`, `ambiguity` and `turn_slice`. An owed line SHALL NOT count as something that the turn reached.
+A default reply SHALL hold the owed stance and the owed profile entries whole when they fit beside the reply's status, the agenda's rows for `today` and `overdue`, the rules block with every rule in force, or the block that says that no rule is, the first two leads with the owner's approaches, `anchors`, `ambiguity` and `turn_slice`. For the stance lines beyond the first half the third lead SHALL be one of these too. An owed line SHALL NOT count as something that the turn reached.
 
 #### Scenario: A stance beside many leads
 
 - **WHEN** the packet holds a stance of three lines and ten leads, the caller returned no token, and the reply of the default size is too long
-- **THEN** the reply holds all three lines and at least the first three leads
-- **AND** leads after the third are cut before any of the three lines
+- **THEN** the reply holds all three lines and at least the first two leads
+- **AND** the leads after the third go before any of the three lines, and the third goes before any line of the stance's first half
 
 #### Scenario: A stance is no find
 
@@ -47,19 +47,19 @@ A default reply SHALL hold the owed stance and the owed profile entries whole wh
 
 ### Requirement: The first half of the stance outlives the profiles
 
-Where owed lines do not all fit, the stance lines beyond the first half SHALL go first, then the owed profile entries, then the first half. The first half SHALL be the lines, from the first, that together stay within half of `budgets.stance_max_chars`, each counted as that bound counts it, and always the first line.
+Where owed lines do not all fit, the stance lines beyond the first half SHALL go first, then the third lead, then the owed profile entries, then the first half. The first half SHALL be the lines, from the first, that together stay within half of `budgets.stance_max_chars`, each counted as that bound counts it, and always the first line.
 
 #### Scenario: A full stance and a small profile
 
 - **WHEN** the stance is at its shipped bound, the message touches the Cooking profile, and both do not fit whole
-- **THEN** the reply holds the first half of the stance and the whole profile, and gives up stance lines from the end
+- **THEN** the reply holds the first half of the stance and the whole profile, and gives up stance lines from the end, and the third lead where the profile needs its room
 - **AND** `limits` counts those lines
 
 #### Scenario: The rest of the stance comes on the next call
 
 - **WHEN** a reply held the first half of the stance and the whole Cooking profile, and the caller returns its token with the next message about cooking
 - **THEN** the token names the profile and not the stance, so the packet holds the profile `unchanged` and the stance with all its lines
-- **AND** the reply holds the whole stance where it fits as "Owed lines arrive before the later leads" says, because no owed profile stands before its later lines
+- **AND** the reply holds the whole stance where it fits as "Owed lines arrive before the later leads" says, because no owed profile takes the room of its later lines
 
 #### Scenario: Profiles that do not fit
 
@@ -96,6 +96,76 @@ When a reply does not fit as released, the fit SHALL word the owed blocks shortl
 - **WHEN** a reply held the whole stance in its short form and the caller returns the token
 - **THEN** the next packet marks the stance `unchanged`
 
+### Requirement: A cut reply names each lead once
+
+In a default reply that does not fit as released, a lead of `task_context` SHALL lose `read_ref` and keep `ref` when `read_page` opens that `ref` for this caller as the lead's own page. Otherwise it SHALL keep both. This SHALL be the first step, before any block goes. It SHALL NOT count as a cut, and the lead's title SHALL stay. The served-context row SHALL still hold the page's path, and `next_action` SHALL name the reference that the leads hold.
+
+#### Scenario: A page with an id
+
+- **WHEN** a lead's `ref` is the page's id reference and its `read_ref` is the page's path, and the reply is too long
+- **THEN** the lead holds `ref` alone, and `read_page` with it returns the page and its path
+
+#### Scenario: A page without an id
+
+- **WHEN** a lead's `ref` and `read_ref` are the same path, and the reply is too long
+- **THEN** the lead holds `ref` alone
+
+#### Scenario: Two pages hold one id
+
+- **WHEN** two pages that the caller may see hold the same id, one of them is a lead, and the reply is too long
+- **THEN** that lead keeps both references, because a read of the id is refused as ambiguous and a read of the path is not
+- **AND** a `next_action` that says to open a lead names the read ref of a lead that has one, and the ref of every other
+
+#### Scenario: The twin is hidden
+
+- **WHEN** a restricted caller is served a lead whose id a page that it may not see holds too
+- **THEN** the lead holds `ref` alone, exactly as without the other page
+
+#### Scenario: One reference is enough
+
+- **WHEN** the reply fits once its leads hold one reference each
+- **THEN** `omitted` is absent, and `user_summary` and `limits` stay as they were
+
+#### Scenario: The path does not come back
+
+- **WHEN** a cut reply has put back every block that fits and still has room for a lead's path
+- **THEN** the lead holds `ref` alone, as every other lead whose `ref` opens
+
+#### Scenario: The next step names the reference that is there
+
+- **WHEN** `next_action` says to open a read ref from the task context, and every lead of the reply holds `ref` alone
+- **THEN** it says to open a ref from the task context
+
+#### Scenario: The served-context row still lists the page
+
+- **WHEN** a cut reply holds a lead with `ref` alone
+- **THEN** the list of pages that is read from the served-context row names that lead's page, as it does for a reply that was not cut
+
+#### Scenario: An approach keeps its read reference
+
+- **WHEN** a cut reply holds one of the owner's approaches in `task_context.methods`
+- **THEN** the approach has the `read_ref` that it was released with
+
+### Requirement: The meanings of the categories go before an owed line
+
+In a default reply that is too long, the profiles block SHALL give up `category_definitions` after the leads after the third and the agenda's other rows, and before any owed line. Each line SHALL still name its categories before its text. `definitions_omitted` SHALL count them. As no line is lost, `omitted` SHALL NOT name the block for it, `limits` SHALL count nothing for it, and the continuity token SHALL keep the block's field.
+
+#### Scenario: The meaning goes and the lines stay
+
+- **WHEN** a reply holds an owed stance and the owed Cooking profile with one definition, holds no lead after the third, and is too long by less than that definition
+- **THEN** the reply holds every owed line, "[preference] Cooks for two." among them, and no definition
+- **AND** `omitted` does not name `domain_profiles`, and `limits` counts no missing line
+
+#### Scenario: The next call after a definition went
+
+- **WHEN** the caller returns the token of a reply that held every line of the Cooking profile without the definition
+- **THEN** the next packet marks the profile `unchanged`
+
+#### Scenario: A reply that fits keeps the meanings
+
+- **WHEN** the released reply fits its size
+- **THEN** the profiles block holds its definitions as released
+
 ### Requirement: An owed block says what it lacks
 
 A default reply that holds an owed stance SHALL carry `stance.omitted` when it is above zero, also a reply that fits: the number of stance lines that the reply lacks, those that the stance's own bound left out and those that the cut gave up. While a cut reply holds a part of the profiles block, `domain_profiles.omitted` SHALL name each entry that it gave up.
@@ -118,7 +188,7 @@ In a cut reply that lacks owed lines, or that owes a stance whose own bound left
 
 - **WHEN** the reply holds the stance and one of two owed entries, gave up the entry Cooking with four lines, and the stance's bound left nothing out
 - **THEN** `omitted` names `domain_profiles`, and the block's `omitted` names Cooking with its page
-- **AND** `limits` says that 4 standing lines are missing, for Cooking, and names the recall that has more room
+- **AND** `limits` says that 4 standing lines are missing, for Cooking, and names the recall that has more room, and says nothing of a full list
 
 #### Scenario: Both causes in one sentence
 
@@ -167,54 +237,57 @@ The fit SHALL take the steps in their order and SHALL stop at the first one afte
 
 ### Requirement: What the turn reached outlives what rides on every call
 
-A reply that is too long SHALL give up its parts in the order of the scenario "The complete order", each only when the reply is still too long without all parts before it. A list SHALL shorten from its end, never inside an item, and rows by whole collections. A stance line and a profile entry SHALL go whole. Freed room SHALL go back in the reverse order, a block's items from the front, so owed lines SHALL come back before a lead after the third.
+A reply that is too long SHALL give up its parts in the order of the scenario "The complete order", each only when the reply is still too long without all parts before it. A list SHALL shorten from its end, never inside an item, and rows by whole collections. A stance line and a profile entry SHALL go whole. Freed room SHALL go back in the reverse order, a block's items from the front, a lead's second reference never, so owed lines SHALL come back before a lead after the third.
 
 #### Scenario: The complete order
 
 - **WHEN** a packet holds every block, and the reply must be shorter and shorter
 - **THEN** its parts go in this order:
-  1. a block that this list does not name;
-  2. the text that explains a rules block that was checked and holds no rule;
-  3. `owner_page`;
-  4. `related`;
-  5. `domain_registers`;
-  6. the general list of `skills`, down to the turn's own items and a count;
-  7. `map`;
-  8. `learning`;
-  9. `vocabulary_delta`;
-  10. `episode_due`;
-  11. the longer text of `capture_policy`, never its shortest form;
-  12. the `unchanged` entries of `domain_profiles`, and the block when no entry in it is owed;
-  13. `relevant_due_refs`;
-  14. the turn's own `skills`;
-  15. the text that explains every other rules block, which beside a rule becomes one sentence;
-  16. `records`;
-  17. `subject_records`;
-  18. `positions`;
-  19. the leads after the third;
-  20. the rows of `agenda` other than those for `today` and `overdue`, down to their counts;
-  21. the owed stance lines beyond the first half;
-  22. the owed profile entries;
-  23. the first half of the owed stance;
-  24. the third lead, then the second;
-  25. a rules block that holds no rule;
-  26. the owner's approaches for the task, then the first lead;
-  27. the rules in force;
-  28. `anchors`;
-  29. `ambiguity`;
-  30. `turn_slice`;
-  31. in the shortest status, the first lead, which then does not go at 26
+  1. the second reference of each lead, as "A cut reply names each lead once" says;
+  2. a block that this list does not name;
+  3. the text that explains a rules block that was checked and holds no rule;
+  4. `owner_page`;
+  5. `related`;
+  6. `domain_registers`;
+  7. the general list of `skills`, down to the turn's own items and a count;
+  8. `map`;
+  9. `learning`;
+  10. `vocabulary_delta`;
+  11. `episode_due`;
+  12. the longer text of `capture_policy`, never its shortest form;
+  13. the `unchanged` entries of `domain_profiles`, and the block when no entry in it is owed;
+  14. `relevant_due_refs`;
+  15. the turn's own `skills`;
+  16. the text that explains every other rules block, which beside a rule becomes one sentence;
+  17. `records`;
+  18. `subject_records`;
+  19. `positions`;
+  20. the leads after the third;
+  21. the rows of `agenda` other than those for `today` and `overdue`, down to their counts;
+  22. the definitions of the categories in `domain_profiles`;
+  23. the owed stance lines beyond the first half;
+  24. the third lead;
+  25. the owed profile entries;
+  26. the first half of the owed stance;
+  27. the second lead;
+  28. a rules block that holds no rule;
+  29. the owner's approaches for the task, then the first lead;
+  30. the rules in force;
+  31. `anchors`;
+  32. `ambiguity`;
+  33. `turn_slice`;
+  34. in the shortest status, the first lead, which then does not go at 29
 
 #### Scenario: A short reply holds the turn's material
 
 - **WHEN** a reply of 2,500 characters cannot hold everything
 - **THEN** the skills list and the map are cut and the policy is shortened, and the named pages and the rules in force stay
-- **AND** a line of the stance's first half is missing only when it does not fit in the room of the positions, the rows, the leads after the third and the owed profile entries
+- **AND** a line of the stance's first half is missing only when it does not fit in the room of the positions, the rows, the leads after the second and the owed profile entries
 
 #### Scenario: A large block leaves room
 
 - **WHEN** the reply gives up a long profile entry and a stance line that was given up now fits
-- **THEN** the reply holds the stance line, before any lead after the third comes back
+- **THEN** the third lead comes back first where it fits, then the stance line, and only then a lead after the third
 
 #### Scenario: Later leads yield to an owed line
 
@@ -223,8 +296,9 @@ A reply that is too long SHALL give up its parts in the order of the scenario "T
 
 #### Scenario: The owed lines give way in three parts
 
-- **WHEN** no lead after the third is left, the agenda holds only its rows for the day, and the reply is still too long
-- **THEN** the stance lines beyond the first half go from the end, then the owed profile entries from the end, and only then the lines of the first half
+- **WHEN** no lead after the third is left, the agenda holds only its rows for the day, the profiles hold no definition, and the reply is still too long
+- **THEN** the stance lines beyond the first half go from the end, then the third lead, then the owed profile entries from the end, and only then the lines of the first half
+- **AND** the second lead goes after all of them
 
 #### Scenario: No rule is in force
 
@@ -249,7 +323,7 @@ A reply that is too long SHALL give up its parts in the order of the scenario "T
 
 ### Requirement: A reply with leads holds the first one before the owner's approaches
 
-A cut reply SHALL place the first lead before the owner's approaches for the task, and those before the other leads. An approach SHALL NOT count as a lead. The first three leads and the approaches SHALL outlive the owed lines, and the leads after the third SHALL NOT. Whenever the packet holds leads and the first one fits beside the shortest status, the reply SHALL hold it. For one packet, a larger reply SHALL NOT lose the first lead that a smaller one holds.
+A cut reply SHALL place the first lead before the owner's approaches for the task, and those before the other leads. An approach SHALL NOT count as a lead. The first two leads and the approaches SHALL outlive the owed lines, the third lead only the stance lines beyond the first half, a later lead none. Whenever the packet holds leads and the first one fits beside the shortest status, the reply SHALL hold it. For one packet, a larger reply SHALL NOT lose the first lead that a smaller one holds.
 
 #### Scenario: A selected approach with a long contract
 
@@ -263,8 +337,8 @@ A cut reply SHALL place the first lead before the owner's approaches for the tas
 
 #### Scenario: A long approach leaves no room for the stance
 
-- **WHEN** the approach's contract and the first three leads leave no room for an owed stance
-- **THEN** the approach and the three leads stay, and `limits` counts the stance lines that the reply lacks
+- **WHEN** the approach's contract and the first two leads leave no room for an owed stance
+- **THEN** the approach and the two leads stay, and `limits` counts the stance lines that the reply lacks
 
 ### Requirement: A fitted reply keeps its status
 
@@ -308,7 +382,7 @@ A fitted reply SHALL keep `user_summary` with the vault's name, `limits`, `next_
 
 ### Requirement: A cut reply says what it left out
 
-`omitted` SHALL name each block that the reply holds in part or not at all, except a profiles block that lacks only `unchanged` ones. When memory was cut, `user_summary` SHALL say so, and `limits` SHALL say that it may still be in memory and how to get it. For cut rows, `limits` SHALL name `query_records` and say that a page search finds none. No sentence SHALL claim content that was cut. `next_action` SHALL NOT point at a block that the reply lacks, nor call skills listed when only a part is.
+`omitted` SHALL name each block that the reply lacks in part or whole, except a profiles block that lacks only `unchanged` entries or definitions. When memory was cut, `user_summary` SHALL say so, and `limits` that it may still be in memory and how to get it. For cut rows, `limits` SHALL name `query_records` and say that page search finds none. No sentence SHALL claim content that was cut. `next_action` SHALL NOT point at a block that the reply lacks, nor call skills listed when only a part is.
 
 #### Scenario: The rows were cut
 
@@ -337,7 +411,7 @@ A fitted reply SHALL keep `user_summary` with the vault's name, `limits`, `next_
 
 ### Requirement: Only what a reply holds counts as delivered
 
-The continuity token SHALL NOT attest a block that the reply cut, and the served-context row SHALL NOT name what the fit cut. For the token, a block that lacks one owed line or entry is cut. An owed block that the reply holds whole in its short form is not cut, nor is a profiles block that lacks only `unchanged` entries. A notice that comes once and that the fit leaves out SHALL still be owed. A refusal delivers nothing and SHALL leave no served-context row.
+The continuity token SHALL NOT attest a block that the reply cut, and the served-context row SHALL NOT name what the fit cut. For the token, a block that lacks one owed line or entry is cut. An owed block that the reply holds whole in its short form is not cut, nor is a profiles block that lacks only `unchanged` entries or definitions. A notice that comes once and that the fit leaves out SHALL still be owed. A refusal delivers nothing and SHALL leave no served-context row.
 
 #### Scenario: The next call sends the cut block
 
