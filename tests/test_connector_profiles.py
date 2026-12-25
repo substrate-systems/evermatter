@@ -36,6 +36,7 @@ from evermatter import (
     activation_conventions,
     command_surface,
     commands,
+    connector_profiles,
     context_catalogue,
     disk_report,
     recall_fit,
@@ -275,6 +276,24 @@ def test_a_skill_in_a_closed_folder_is_neither_named_nor_counted(
     assert connector(GAMES_TURN, who=who)["skills"] == before["skills"]
 
 
+@pytest.mark.parametrize("bound", (0, 120))
+def test_the_vault_bound_on_skill_names_holds_in_a_connector_recall(profiles_vault: Path, connector, bound: int) -> None:
+    """Catches a reply that names skills although the vault turned the names off, or allows fewer than the fixed bound."""
+    names = [f"shelf-check-{n:02}" for n in range(30)]
+    for name in names:
+        _skill_page(profiles_vault, name)
+    _set_budgets(profiles_vault, skills_names_max_chars=bound)
+    _refresh(profiles_vault)
+
+    skills = connector(GAMES_TURN)["skills"]
+
+    listed = (skills.get("names") or {}).get("skill", [])
+    assert len(json.dumps(skills.get("names", ""), ensure_ascii=False)) <= max(bound, 2)
+    assert bool(listed) == bool(bound) and "generation" not in skills
+    assert f"{30 - len(listed) - len(skills.get('turn_items', ()))} more" in skills["note"]
+    assert ("opens a skill by its name" in skills["note"]) == bool(bound)
+
+
 def _waits_on(monkeypatch: pytest.MonkeyPatch, source: str, path: str) -> None:
     """The write of `path` waits: in the catalogue's own list, on a fold of this process, or in the store's queue."""
     if source == "pending":
@@ -439,7 +458,8 @@ def test_the_names_of_skills_cost_no_find(own: int) -> None:
     packet = fits._packet()  # noqa: SLF001
     named = 0
     for limit in range(1500, 9000, 50):
-        plain, whole = (recall_fit.fit(packet, {}, limit, turn=fits.TURN, own_chars=own, whole=names)
+        plain, whole = (recall_fit.fit(packet, {}, limit, turn=fits.TURN, own_chars=own, whole=names,
+                                        names_chars=connector_profiles.SKILL_NAMES_CHARS)
                         for names in (False, True))
         assert command_surface._finds(whole) >= command_surface._finds(plain), limit  # noqa: SLF001
         named += bool(whole and "names" in (whole.reply.get("skills") or {}) and "skills" in whole.cut)

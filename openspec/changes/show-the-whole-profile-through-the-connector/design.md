@@ -50,7 +50,7 @@ The connector's short form drops the count of lines that a profile left out. It 
 
 ### 5. Skills by name
 
-When the reply describes only some skills, it names the others, up to 600 characters, beside the size as well, and counts what is left. A skill, a list or a profile in an `excluded` folder is neither named nor counted, for the owner too. All that the names add stands beside the size: the sentence that opens a skill by its name, and the whole block where it holds nothing else. Otherwise a tight reply gives up a page that it found, or the reason of a failed save, for names that nobody asked for. Below the default size it keeps the count alone, as today. The names come from the packet. A name works in place of a ref in `read_page`. Collections stay a count.
+When the reply describes only some skills, it names the others, up to 600 characters, beside the size as well, and counts what is left. A vault that sets `skills_names_max_chars` lower keeps its own bound, and 0 turns the names off here too. A skill, a list or a profile in an `excluded` folder is neither named nor counted, for the owner too. All that the names add stands beside the size: the sentence that opens a skill by its name, and the whole block where it holds nothing else. Otherwise a tight reply gives up a page that it found, or the reason of a failed save, for names that nobody asked for. Below the default size it keeps the count alone, as today. The names come from the packet. A name works in place of a ref in `read_page`. Collections stay a count.
 
 The note that the list may be behind counts only skill pages that the caller may see. It counted every waiting page before, so a restricted caller learned that a hidden skill was just written. A page that the release rules cannot decide, such as a deleted one, does not count for that caller. The note is then absent although a skill that the caller could see may have been deleted: a missing note costs one failed read, and a false one tells of a hidden page.
 
@@ -83,7 +83,7 @@ Free tests, on both engines where recall has two:
 - REST and hook packets are unchanged, byte for byte, except for a vault with an excluded folder: there decision 5 applies to them too. A reply in full detail holds the same fields and values.
 - A short reply, a default one and one in full detail begin with the summary, the limits and the next step.
 - A reply that drops the names of lists for room keeps its profiles whole.
-- More skills than fit: every name up to the bound, and a count.
+- More skills than fit: every name up to the bound, and a count. A lower bound of the vault holds, and 0 names none.
 - A waiting page of a withheld skill, written or deleted, leaves a restricted caller's reply unchanged, and the owner gets the note. One in a closed folder gives nobody the note.
 - A cut at a line end before the last goal keeps every goal before it and the count.
 - Over a range of sizes, the text with its line ends stays within `max_chars`.

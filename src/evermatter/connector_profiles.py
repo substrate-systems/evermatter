@@ -102,8 +102,9 @@ def last(reply: Mapping[str, Any], packet: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in reply.items() if key != BLOCK} | {BLOCK: ordered}
 
 
-def skill_names(block: Mapping[str, Any], shown: Iterable[Mapping[str, Any]]) -> list[str]:
-    """The skills that the packet's `block` lists or names and that are not among the `shown` items, while they fit."""
+def skill_names(block: Mapping[str, Any], shown: Iterable[Mapping[str, Any]], most: int) -> list[str]:
+    """The skills that the packet's `block` lists or names and that are not among the `shown` items, within `most`
+    characters."""
     from .vault_skills import KIND_SKILL
 
     listed = [item["name"] for item in block.get("items") or () if item.get("kind") == KIND_SKILL]
@@ -113,7 +114,7 @@ def skill_names(block: Mapping[str, Any], shown: Iterable[Mapping[str, Any]]) ->
     used = len(json.dumps({KIND_SKILL: []}))
     for name in dict.fromkeys(listed):
         cost = len(json.dumps(name, ensure_ascii=False)) + len(", ")
-        if name not in taken and used + cost <= SKILL_NAMES_CHARS:
+        if name not in taken and used + cost <= most:
             names.append(name)
             used += cost
     return names

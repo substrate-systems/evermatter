@@ -179,14 +179,14 @@ def _size(fitted: Fitted, whole: bool) -> int:
 def fit(
     packet: dict[str, Any], appended: Mapping[str, Any], limit: int, *,
     turn: str = "", own_chars: int = 0, grows: bool = True, policy_in_full: bool = True,
-    whole: bool = False,
+    whole: bool = False, names_chars: int = 0,
 ) -> Fitted | None:
     """The compact reply of the released `packet` with the seam's `appended` fields, within `limit` characters.
 
     `own_chars` bounds the skills that the fit itself finds for the `turn`, `grows` says whether the caller could ask
     for more characters, and `policy_in_full` whether this call in full detail returns the saving policy. `whole` keeps
-    the profiles whole and last, and names the skills that lose their description, both beside `limit`. None means that
-    the reply needs more room: its status alone does not fit, or it would hold nothing that the turn reached although
+    the profiles whole and last, and names the skills that lose their description within `names_chars`, both beside
+    `limit`. None means that the reply needs more room: its status alone does not fit, or it would hold nothing that the turn reached although
     something was found.
     """
     if grows and _found_no_room(packet):
@@ -199,13 +199,13 @@ def fit(
     if (bare := recall_summary.without_lists(packet)) is not packet:
         # The names of lists are the first to go, before a limit, a row or a lead. They return where the room is left.
         fitted = fit(bare, appended, limit, turn=turn, own_chars=own_chars, grows=grows, policy_in_full=policy_in_full,
-                     whole=whole)
+                     whole=whole, names_chars=names_chars)
         for sentence in (recall_summary._LIMIT_WORDS_UNSHOWN, recall_summary._SUMMARY_WORDS_UNSHOWN) if fitted else ():  # noqa: SLF001
             named = fitted._replace(reply=recall_summary.reworded(fitted.reply, sentence, bare, packet))
             fitted = named if _size(named, whole) <= limit else fitted
         return fitted
     work = _Cutting(packet, reply, dict(appended), limit, turn=turn, own_chars=own_chars, grows=grows,
-                    policy_in_full=policy_in_full, whole=whole)
+                    policy_in_full=policy_in_full, whole=whole, names_chars=names_chars)
     best: Fitted | None = None
     held = (0 if work.reached else -1, False, False)
     for form in _FORMS:
@@ -225,10 +225,11 @@ class _Cutting:
 
     def __init__(
         self, packet: dict[str, Any], uncut: Mapping[str, Any], appended: dict[str, Any], limit: int, *,
-        turn: str, own_chars: int, grows: bool, policy_in_full: bool, whole: bool,
+        turn: str, own_chars: int, grows: bool, policy_in_full: bool, whole: bool, names_chars: int,
     ) -> None:
         self.packet, self.appended, self.limit, self.grows = packet, appended, limit, grows
         self.whole = whole
+        self.names_chars = names_chars if whole else 0
         self.own = _own_skills(packet, turn, own_chars) if "skills" in uncut else []
         # Only blocks that the reply carries: one that the projection already left out is not a cut.
         named = [name for name in uncut if name in packet and name not in _STATUS
@@ -351,8 +352,8 @@ class _Cutting:
                 trimmed[name] = value
             elif levels[name]:
                 trimmed[name] = value if levels[name] == self.full[name] else self._at(name, value, levels[name])
-            elif name == "skills" and self.whole and connector_profiles.skill_names(value, ()):
-                trimmed[name] = _own_block(value, [], whole=True)
+            elif name == "skills" and connector_profiles.skill_names(value, (), self.names_chars):
+                trimmed[name] = _own_block(value, [], whole=True, names_chars=self.names_chars)
         if form >= _COUNTS and (counts := _agenda_counts(trimmed.get("agenda"))) is not None:
             trimmed["agenda"] = counts
             cut.append("agenda")
@@ -373,7 +374,7 @@ class _Cutting:
         if name in self.forms:
             return self.forms[name][level - 1]
         if name == "skills":
-            return _own_block(block, self.own[:level], whole=self.whole)
+            return _own_block(block, self.own[:level], whole=self.whole, names_chars=self.names_chars)
         items = _items(block, name)
         kept = items[:level]
         if isinstance(block, list):
@@ -622,12 +623,15 @@ def _known_skills(block: Mapping[str, Any]) -> int:
     return len(block.get("items") or ()) + sum(len(group or ()) for group in names.values()) + int(block.get("omitted") or 0)
 
 
-def _own_block(block: Mapping[str, Any], own: list[dict[str, Any]], *, whole: bool = False) -> dict[str, Any]:
+def _own_block(
+    block: Mapping[str, Any], own: list[dict[str, Any]], *, whole: bool = False, names_chars: int = 0,
+) -> dict[str, Any]:
     """The skills block with the turn's own items, and the rest as a count with the calls that list or find them.
 
-    With `whole` it names other skills too, within their own bound, and counts what it neither shows nor names.
+    It names other skills too, within `names_chars`, and counts what it neither shows nor names. `whole` says that
+    the reply holds the profiles whole.
     """
-    names = connector_profiles.skill_names(block, own) if whole else []
+    names = connector_profiles.skill_names(block, own, names_chars)
     rest = _known_skills(block) - len(own) - len(names)
     note = [str(block["note"])] if block.get("note") else []
     if rest > 0:
@@ -655,6 +659,15 @@ def _own_block(block: Mapping[str, Any], own: list[dict[str, Any]], *, whole: bo
 
 def own_skills_chars(vault_root: Path) -> int:
     """The vault's own bound on the items that a catalogue names for a turn."""
+    return _vault_budget(vault_root, "skills_turn_max_chars")
+
+
+def skill_names_chars(vault_root: Path) -> int:
+    """The bound on the skills that a cut reply names: the vault's own for such names where it is smaller, so 0 is off."""
+    return min(connector_profiles.SKILL_NAMES_CHARS, _vault_budget(vault_root, "skills_names_max_chars"))
+
+
+def _vault_budget(vault_root: Path, name: str) -> int:
     from . import activation_conventions
 
-    return int(activation_conventions.load_conventions(vault_root).conventions.budget("skills_turn_max_chars") or 0)
+    return int(activation_conventions.load_conventions(vault_root).conventions.budget(name) or 0)

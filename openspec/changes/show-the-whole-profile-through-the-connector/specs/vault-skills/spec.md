@@ -2,7 +2,7 @@
 
 ### Requirement: A short reply keeps the turn's own skills while they fit after the leads
 
-Without room for the catalogue, a compact connector reply SHALL keep in `turn_items`, while they fit, the items for the turn: those that the engine named, then, within `skills_turn_max_chars`, those whose page it reached or that share its words. From the default size up, it SHALL also name other skills, up to 600 characters. `note` SHALL count the rest with the calls that find them. `turn_items` SHALL yield before anything that the turn reached and before `user_summary` or `limits` shorten.
+Without room for the catalogue, a compact connector reply SHALL keep in `turn_items`, while they fit, the turn's items: those the engine named, then, within `skills_turn_max_chars`, those whose page it reached or that share its words. From the default size up, it SHALL name others within 600 characters or a smaller `skills_names_max_chars`. `note` SHALL count the rest and how to find them. `turn_items` SHALL yield before anything the turn reached and before `user_summary` or `limits` shorten.
 
 #### Scenario: Names cost no find
 
@@ -37,6 +37,10 @@ Without room for the catalogue, a compact connector reply SHALL keep in `turn_it
 
 - **WHEN** a skill lies in a folder that the owner set to `excluded`, and any caller, the owner too, sends a default recall
 - **THEN** the reply neither names nor counts it
+
+#### Scenario: The vault turned the names of skills off
+- **WHEN** the vault sets `skills_names_max_chars` to 0 and a compact connector recall of the default size has no room for the list
+- **THEN** the reply names no skill outside `turn_items`, and the note counts them
 
 ## ADDED Requirements
 

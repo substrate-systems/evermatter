@@ -2146,6 +2146,7 @@ def fitted_recall(
         recall_fit.fit, released, added, turn=str(arguments.get("turn") or ""),
         own_chars=recall_fit.own_skills_chars(vault_root), grows=size < working_set.MAX_BUDGET_CHARS,
         policy_in_full=policy_in_full, whole=connector_profiles.whole(),
+        names_chars=recall_fit.skill_names_chars(vault_root),
     )
     size_left = size - reporting_detail.room(vault_root)
     form = write_intake_recall.WHOLE
