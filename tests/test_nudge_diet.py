@@ -250,7 +250,7 @@ def test_every_capture_fire_is_the_short_check(tmp_path):
     }
     replies = [json.loads(_run("evermatter_capture_nudge.py", event, tmp_path, **env)) for _ in range(3)]
 
-    assert [r["reason"] for r in replies] == [capture.REMINDER_SHORT] * 3
+    assert [r["reason"] for r in replies] == [f"{capture.REMINDER_SHORT}\n{capture.HELD_TURN}"] * 3
 
 
 def test_the_retrieval_reminder_is_once_per_session_at_balanced(tmp_path):
