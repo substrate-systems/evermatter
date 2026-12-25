@@ -557,7 +557,8 @@ async def settled(root: Path, paths, files: bool = True) -> None:
     """Wait for the rows and the files of these pages, for the pass that a new category starts over every page, and for
     the names of the links."""
     for _ in range(1200):
-        if (not any(underived(root, path) for path in paths) and not (files and unprojected(root))
+        if (not any(underived(root, path) or files and not (root / path).is_file() for path in paths)
+                and not (files and unprojected(root))
                 and mode.status(root)["registry"] == rederive.CURRENT and await link_names(root)):
             return
         await asyncio.sleep(0.1)
@@ -745,7 +746,7 @@ def test_searches_over_files_links_and_collections_match_python(vault_root, engi
             for label in ("crate", "barrel", "spar", "oar"):
                 await call(client, "add_record", {"collection": SIGHTINGS, "why": "An invented sighting.",
                                                   "item": {"label": label, "page": survey["hits"][0]["ref"]}})
-            await settled(vault_root, list(pages))
+            await settled(vault_root, [*pages, SIGHTINGS])
             monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)  # the citations read what it holds
             await linked(vault_root)
             await python_search(client, {"query": "supplier"})  # brings the index of dataset values up to date
