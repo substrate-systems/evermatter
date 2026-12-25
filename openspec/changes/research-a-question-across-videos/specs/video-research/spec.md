@@ -142,7 +142,7 @@ With `read=true`, `find_videos` SHALL read the captions of a bounded number of c
 
 ### Requirement: Passages Are Matched By The Topic's Words
 
-A passage that holds any word of the topic SHALL count, and rarer words SHALL weigh more. A word that most of the passages read hold SHALL NOT make a passage count, unless every word of the topic is that common. The reply SHALL say that the order is a word match, and SHALL name the words that no video held and the words that were too common. No list of common words SHALL live in code.
+A passage that holds any word of the topic SHALL count, and rarer words SHALL weigh more. Once four videos are read, a word that most of their passages hold SHALL NOT make a passage count, unless every word of the topic is that common. The reply SHALL say that the order is a word match, and SHALL name the words that no video held and the words that were too common. No list of common words SHALL live in code.
 
 #### Scenario: The maker uses another word
 
@@ -153,6 +153,7 @@ A passage that holds any word of the topic SHALL count, and rarer words SHALL we
 
 - **WHEN** the topic holds "of", and nearly every passage of the videos read holds it too
 - **THEN** a passage that holds only "of" does not count
+- **AND** that also holds when nobody said the other word of the topic
 
 ### Requirement: The Owner's Override Turns The Search Off
 
@@ -174,7 +175,7 @@ The server SHALL bound the captions that it keeps of one video, the words of one
 
 ### Requirement: An Unread Video Is Never Silence
 
-A reply that read captions SHALL state how many videos were read, the dates they span, and each unread video with its reason. It SHALL NOT say that nothing was said. A withheld video SHALL NOT read as missing captions. A video without captions SHALL be read a second time in the call. A read without words SHALL NOT replace kept words. It SHALL NOT use a login or cookie.
+A reply that read captions SHALL state how many videos were read, the dates they span, and each unread video with its reason. It SHALL NOT say that nothing was said. A withheld video SHALL NOT read as missing captions. The server SHALL read a video twice before it reads as one without captions. A read without words SHALL NOT replace kept words. It SHALL NOT use a login or cookie.
 
 #### Scenario: The site gives only some videos
 
@@ -188,22 +189,35 @@ A reply that read captions SHALL state how many videos were read, the dates they
 
 ### Requirement: A Refusing Site Is Left Alone
 
-After a bounded run of withheld videos, the server SHALL stop asking, SHALL name the rest as not asked, and SHALL ask those first in the next call. For a bounded time after that stop, a call SHALL ask for one video before the others. A video that the site gives only to some people, by its own mark, SHALL count neither for nor against that run.
+After a bounded run of withheld videos, or at the first rate limit, the server SHALL stop asking, SHALL name the rest as not asked, and SHALL ask those first in the next call. Only a video that gives captions SHALL start the run again. A video that the site gives only to some people, by its own mark, SHALL count neither for nor against it.
 
 #### Scenario: The next call after a stop
 
 - **WHEN** a call stopped after a run of withheld videos and the agent calls again
 - **THEN** the videos that were not asked come before the withheld ones
-- **AND** only one video is asked until the site gives one
 
 #### Scenario: Videos for members only
 
 - **WHEN** the site marks the first candidates as given to members only
 - **THEN** the reply names each with that reason, and the asking goes on with the others
 
+### Requirement: One Video Is Tried After A Refusal
+
+For a bounded time after a stop, a call SHALL ask for one video, and for the others only when the site gives captions for it. A stop at a run that holds only videos which were already withheld within the hour SHALL NOT start that time, because removed videos are withheld as well.
+
+#### Scenario: The site still refuses
+
+- **WHEN** a call in that time asks for one video and gets no captions, or a failure
+- **THEN** the other videos are not asked in that call
+
+#### Scenario: The same removed videos again
+
+- **WHEN** each call for the same candidates meets the same withheld videos and reads the others
+- **THEN** a call with other candidates asks for them as usual
+
 ### Requirement: Advice After A Refusal
 
-When the site ended the asking, the reply SHALL advise to try again later and SHALL NOT advise the same call at once. When no video could be read, the reply SHALL NOT advise another word.
+When the site ended the asking, the reply SHALL advise to try again later and SHALL NOT advise the same call at once. When no video could be read, the reply SHALL follow the cause, and SHALL NOT suggest that the maker used another word.
 
 #### Scenario: The site refuses every video
 

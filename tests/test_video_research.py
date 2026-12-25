@@ -393,6 +393,49 @@ def test_after_a_refused_run_the_next_call_tries_one_video_before_it_asks_for_mo
     assert _find(vault, topic="pegs", read=True)["videos_read"] == 6
 
 
+@pytest.mark.parametrize(("first", "advice"), [
+    (media_text.ReadFailed("server_error"), "try again later"), (media_text.ReadFailed("timeout"), "try again in a moment"),
+    ("none", "ten minutes"), ("withheld", "ten minutes")])
+def test_after_a_refusal_the_others_wait_until_the_site_gives_captions(vault, site, first, advice):
+    """A first video that failed, or had no captions, opened the way for all the others of the call."""
+    site.lists(1, 2, 3)
+    _find(vault, topic="pegs", read=True)
+    site.read.clear()
+    site.lists(*range(11, 21))
+    site.videos = {_id(11): first, **{_id(n): _speech((0, "The pegs held.")) for n in range(12, 21)}}
+
+    reply = _find(vault, topic="pegs", read=True)
+
+    assert set(site.read) == {_id(11)} and reply["videos_read"] == 0 and advice in reply["next_step"]
+
+
+def test_a_members_video_in_the_ten_minutes_lets_the_next_one_be_asked(vault, site):
+    site.lists(1, 2, 3)
+    _find(vault, topic="pegs", read=True)
+    site.lists(11, 12, 13)
+    site.videos = {_id(11): "members", **{_id(n): _speech((0, "The pegs held.")) for n in (12, 13)}}
+
+    assert _find(vault, topic="pegs", read=True)["videos_read"] == 2
+
+
+def test_videos_that_read_as_captionless_do_not_hide_a_refusal(vault, site, monkeypatch):
+    """Some refusals carry no mark. One such answer after every two marked ones kept the asking going through all sixteen."""
+    monkeypatch.setattr(video_research, "READS_AT_ONCE", 1)
+    site.lists(*range(1, 17))
+    site.videos = {_id(n): "none" for n in range(3, 17, 3)}
+
+    reply = _find(vault, topic="pegs", read=True)
+
+    assert set(site.read) == {_id(n) for n in range(1, 5)} and "ten minutes" in reply["next_step"]
+
+
+def test_videos_without_captions_lead_to_other_videos_and_not_to_other_words(vault, site):
+    site.lists(1, 2)
+    site.videos = {_id(1): "none", _id(2): "none"}
+
+    assert _find(vault, topic="pegs", read=True)["next_step"] == "look for other videos"
+
+
 def test_videos_for_members_do_not_read_as_a_refusal_of_the_server(vault, site, monkeypatch):
     """Three members' videos in a row ended the asking, and the readable one after them was never read."""
     monkeypatch.setattr(video_research, "READS_AT_ONCE", 1)
@@ -470,7 +513,7 @@ def test_common_words_count_when_the_topic_holds_no_other_or_few_videos_were_rea
 
 @pytest.mark.parametrize(("asked", "said", "same"), [
     ("price", "pricing", True), ("ram", "rams", True), ("boards", "board", True), ("ram", "ramp", False),
-    ("memory", "memorable", False), ("of", "ofs", False),
+    ("memory", "memorable", False), ("ev", "evs", True), ("pcs", "pc", True), ("a", "as", False), ("it", "item", False),
     ("camera", "came", False), ("screen", "scream", False), ("charger", "chart", False), ("1000xm5", "1000xm4", False),
     ("rtx4090", "rtx4080", False), ("5090", "5090s", True), ("10000", "1000", False)])
 def test_forms_of_one_word_match(asked, said, same):
@@ -493,6 +536,17 @@ def test_a_long_passage_keeps_the_word_that_it_was_chosen_for(vault, site):
     text = _find(vault, topic="pegs", read=True)["passages"][0]["text"]
 
     assert "pegs" in text and text.startswith("…") and len(text) < video_research.MAX_PASSAGE_CHARS + 5
+
+
+def test_filler_words_alone_make_no_passage_when_the_real_word_was_not_said(vault, site):
+    """Five videos that never said "price" gave twelve passages of "one of them"."""
+    site.lists(*range(1, 6))
+    site.videos = {_id(n): text for n, text in enumerate(_texts(5, "one of them").values(), 1)}
+
+    reply = _find(vault, topic="price of", read=True)
+
+    assert reply["passages"] == [] and (reply["words_not_said"], reply["words_too_common"]) == (["price"], ["of"])
+    assert "No passage" in reply["user_summary"] and "another word" in reply["next_step"]
 
 
 def test_one_video_gives_at_most_three_passages_that_do_not_overlap():

@@ -69,7 +69,7 @@ MAX_AROUND_CHARS = 8000
 #: The text kept of one video: more than seven hours of speech. A stranger chooses its length.
 MAX_KEPT_CHARS = 512 * 1024
 #: How long the search for passages may take after the reads, whatever the captions hold.
-RANK_SECONDS = 10.0
+RANK_SECONDS = 5.0
 CAPTIONS_KEPT_SECONDS = 7 * 24 * 3600
 #: How long the state keeps that a video was withheld or gave no captions, so the next call asks the others first.
 UNREAD_KEPT_SECONDS = 3600
@@ -343,11 +343,11 @@ def _same_word(asked: str, said: str) -> bool:
         return True
     if text_scripts.contains_scriptio_continua(asked):
         return asked in said
-    if min(len(asked), len(said)) < 3:
+    if min(len(asked), len(said)) < 2:
         return False
     if said + "s" == asked or asked + "s" == said:
         return True
-    return not any(c.isdigit() for c in asked + said) and bm25.stem_word(asked) == bm25.stem_word(said)
+    return min(len(asked), len(said)) > 2 and not any(c.isdigit() for c in asked + said) and bm25.stem_word(asked) == bm25.stem_word(said)
 
 
 @dataclass(frozen=True, slots=True)
@@ -434,8 +434,8 @@ def rank(texts: Mapping[str, str], topic: str, until: float = math.inf) -> Ranki
     holding = {word: sum(word in passage.held for passage in pool) for word in asked}
     common = [word for word in asked if len(texts) >= COMMON_FROM_VIDEOS and holding[word] > COMMON_SHARE * len(pool)]
     counting = [word for word in asked if holding[word] and word not in common]
-    if not counting:  # every word that was said is common, so all of them count
-        counting, common = [word for word in asked if holding[word]], []
+    if len(common) == len(asked):  # the topic holds no other word, so all of them count
+        counting, common = asked, []
 
     def score(passage: Passage) -> float:
         return sum(math.log(1 + len(pool) / holding[word]) * (1 + 0.3 * min(passage.held[word] - 1, 3))
@@ -472,6 +472,8 @@ class _Reading:
     before: frozenset[str] = frozenset()
     fresh: int = 0
     ended: bool = False
+    #: Whether the asking ended because the site refuses this server, and not for a failure of another kind.
+    refused: bool = False
     working: int = 0
     changed: threading.Condition = field(default_factory=threading.Condition)
 
@@ -635,18 +637,21 @@ class _Call:
                             if value.state == WITHHELD:
                                 reading.run += 1
                                 reading.fresh += video.id not in reading.before
-                            elif value.state != CLOSED:  # that one says nothing about how the site treats this server
+                            elif value.state == READ:  # no other answer shows that the site gives this server captions
                                 reading.run, reading.fresh, reading.enough, self.lanes.refused_at = 0, 0, WITHHELD_RUN, None
                         else:
                             assert failure is not None
                             reading.failed[video.id] = failure
                         limited = failure is not None and failure.cause == "rate_limited"
                         if limited or reading.run >= reading.enough:
-                            reading.ended = True
+                            reading.ended = reading.refused = True
                             # A private or removed video is withheld as well. Neither the same ones again nor one alone show
                             # that the site refuses this server.
                             if limited or (reading.fresh and reading.enough == WITHHELD_RUN):
                                 self.lanes.refused_at = time.monotonic()
+                        elif reading.enough == 1 and (value is None or value.state != CLOSED):
+                            # The one video that is asked after a refusal gave no captions, so the others are left alone.
+                            reading.ended, reading.refused = True, value is not None
                         reading.changed.notify_all()
         finally:
             with reading.changed:
@@ -679,7 +684,7 @@ class _Call:
                     for worker in workers[1:]:
                         worker.start()
                 reading.changed.wait(min(left, 0.5))
-            return _Reading(deque(reading.waiting), dict(reading.kept), dict(reading.failed), ended=reading.ended)
+            return _Reading(deque(reading.waiting), dict(reading.kept), dict(reading.failed), ended=reading.ended, refused=reading.refused)
 
 
 def _bare(name: str) -> str:
@@ -888,7 +893,7 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
         reply["words_not_said"] = ranking.not_said
     if ranking.too_common:
         reply["words_too_common"] = ranking.too_common
-    if reading.ended:
+    if reading.refused or (reading.ended and count):
         reply["next_step"] = (
             "answer from what was read; the site does not give the others now, so try those in ten minutes at the earliest"
             if count else "the site gives this server no captions now: try again in ten minutes at the earliest")
@@ -899,8 +904,7 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
         withheld = any(value.state == WITHHELD for value in reading.kept.values())
         reply["next_step"] = (
             _NEXT[causes.most_common(1)[0][0]] if causes else
-            "try again later, or search with other words for other videos" if withheld else
-            "search with other words for other videos")
+            "try again later, or look for other videos" if withheld else "look for other videos")
     elif not ranking.passages:
         reply["next_step"] = "try another word that the maker would say for it"
     if ranking.passages:
