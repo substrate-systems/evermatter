@@ -2,7 +2,7 @@ One build lane does sections 1 to 4. The gateway's tasks are in Substrate's chan
 
 ## 1. Shared contract
 
-- [ ] 1.1 Add `infra/contracts/cloud-download-ticket-v1.json` with the content that the design names. Verify: a new `tests/test_cloud_download_ticket.py` recomputes the key, the address, the MAC and the ticket from the fixture's inputs. Substrate copies the file byte for byte.
+- [x] 1.1 Add `infra/contracts/cloud-download-ticket-v1.json` with the content that the design names. Verify: a new `tests/test_cloud_download_ticket.py` recomputes the key, the address, the MAC and the ticket from the fixture's inputs. Substrate copies the file byte for byte.
 
 ## 2. Cell
 
