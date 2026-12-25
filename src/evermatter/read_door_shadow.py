@@ -5,8 +5,9 @@ request, and the worker's reply once that is whole. It runs the whole served flo
 receipt and nothing leaves, and it compares the two replies here with the judge of the conformance scoreboard.
 
 One row per read of the owner's says what became of it, in a private store beside the vault's other state. For two
-replies that differ the row names the classes, which are JSON paths, and holds the request, so that the read can be
-repeated. No row holds a value from a reply, nor a name that its owner gave a field. Every other request leaves no row,
+replies that differ the row names the classes, which are JSON paths, and holds the request, so that somebody can look into
+it. Of a turn, a conversation and the people of a search it holds only the length (``named``). No row holds a value from a
+reply, nor a name that its owner gave a field. Every other request leaves no row,
 only a count (``Tally``), so no other caller can push a row out. ``Shadow.summary`` adds both up for the service status,
 and names every reason that still forbids a switch.
 
@@ -50,7 +51,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import __version__, read_door, reply_judge, sidecar_store, state_paths
+from . import __version__, call_ledger, read_door, reply_judge, sidecar_store, state_paths
 from .write_intake_notice import NOTICE_KEY
 
 log = logging.getLogger(__name__)
@@ -753,13 +754,18 @@ async def received(
 
 
 def asked(scope: dict[str, Any], body: bytes) -> dict[str, Any]:
-    """The arguments of one shadowed request."""
+    """The arguments of one shadowed request, without the key of its session: the body still has that, because the
+    application takes it out of its own copy."""
+    from .governance.authorization_transport import MCP_CREDENTIAL_PARAMETER
+
     try:
         call = json.loads(body)
         found = call["params"].get("arguments") if scope["path"] == "/mcp" else call
     except (ValueError, KeyError, AttributeError, TypeError):
         return {}
-    return found if isinstance(found, dict) else {}
+    if not isinstance(found, dict):
+        return {}
+    return {name: value for name, value in found.items() if name != MCP_CREDENTIAL_PARAMETER}
 
 
 def moment(root: Path) -> tuple[Any, ...]:
@@ -841,11 +847,28 @@ class Read:
     timings: dict[str, float] | None = None
 
 
+#: What somebody said and whom they asked about. The call ledger keeps only the length of such an argument, because even a
+#: digest of a short text lets a reader of the file try guesses. Here the turn counts as well.
+# nosemgrep: ep-word-set -- argument names that the tool schemas fix, not vocabulary.
+_ONLY_LENGTH = call_ledger._LENGTH_ONLY_ARG_NAMES | {"turn"}  # noqa: SLF001
+
+
+def _without_what_was_said(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {name: {"bytes": len(json.dumps(one, default=str))} if name in _ONLY_LENGTH else _without_what_was_said(one)
+                for name, one in value.items()}
+    return [_without_what_was_said(one) for one in value] if isinstance(value, list) else value
+
+
 def named(command: str, arguments: dict[str, Any]) -> tuple[str | None, str]:
-    """What a request asked for, unless this service keeps no such content, and a digest that tells equal requests."""
+    """What a request asked for, unless this service keeps no such content, and a digest that tells equal requests.
+
+    Neither holds what was said in a conversation or anything that looks like a credential."""
+    from .governance import scrubber
     from .privacy_log import content_private_logging_enabled
 
-    text = json.dumps([command, arguments], sort_keys=True, ensure_ascii=False, default=str)
+    kept, _ = scrubber.scrub_value(_without_what_was_said(arguments))
+    text = json.dumps([command, kept], sort_keys=True, ensure_ascii=False, default=str)
     return None if content_private_logging_enabled() else text, hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
@@ -971,12 +994,21 @@ class Shadow:
 
     def against(self, command: str) -> list[str]:
         """What forbids, by the reads of the running release, that the engine answers ``command``."""
+        return self._this_release(command)["blocks_a_switch"]
+
+    def against_return(self, command: str) -> list[str]:
+        """What forbids that a withdrawn command is served again with nobody looking: also a read that may have shown a
+        page too many and that no second read decided."""
+        found = self._this_release(command)
+        undecided = f"{reply_judge.GOVERNANCE} differences that no second read decided: {found['undecided']}"
+        return [*found["blocks_a_switch"], *([undecided] if found["undecided"] else [])]
+
+    def _this_release(self, command: str) -> dict[str, Any]:
         found = self.summary().get(command)
         if found is not None:
-            return found["this_release"]["blocks_a_switch"]
+            return found["this_release"]
         with self._lock:
-            found = self._of("the owner", "command = ? AND NOT canary AND release = ?", command, __version__)
-        return found["blocks_a_switch"]
+            return self._of("the owner", "command = ? AND NOT canary AND release = ?", command, __version__)
 
     def handed_back(self) -> list[dict[str, Any]]:
         """The owner's reads that the running release handed back in shadow, by command and reason, the most costly
@@ -1052,9 +1084,11 @@ class Shadow:
         if sampled:
             read.append(f"the worker also answered {sampled} of the reads that the door had served")
         # A sample holds only replies that the door served, so its reads would show the waits too short.
+        # Copies share one place in the door. The caller of a page read or a records query never waits for that one.
         timed = rows("reason IS NULL, worker_ms, door_ms, timings",
                      f"AND worker_ms IS NOT NULL AND door_ms IS NOT NULL AND reason IS NOT '{SAMPLED}'"
-                     f" ORDER BY id DESC LIMIT {_TIMED_ROWS}")
+                     + ("" if values[0] in read_door.BUDGETS_MS else " AND reason IS NOT 'slots'")
+                     + f" ORDER BY id DESC LIMIT {_TIMED_ROWS}")
         return {
             "summary": (
                 f"{'; '.join(read)}; "
@@ -1086,6 +1120,8 @@ class Shadow:
             # share of equal replies, too few comparisons or different requests to say, and too many reads that could not
             # be compared.
             "blocks_a_switch": [*kinds, *others, *more],
+            # The reads with a ``governance`` difference that no second read decided: a person looks at them.
+            "undecided": undecided,
             # From here on only the rows that are still kept: a dropped row can only lower the number of requests.
             "distinct_inputs": inputs,
             "ms": self._times(rows(

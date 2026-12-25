@@ -1439,6 +1439,47 @@ def test_owner_refresh_rebuilds_canonical_catalog_without_changing_authority(
     )
 
 
+def test_a_governed_search_labels_a_text_that_a_stopped_reading_left_incomplete(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from evermatter import commands, server_runtime
+    from evermatter.governance import principal, projection_runtime
+
+    for name in ("EMBEDDINGS", "CLIP", "RANKING"):  # governed search serves with query models off
+        monkeypatch.setenv(f"EVERMATTER_DISABLE_{name}", "1")
+    now = int(time.time())
+    vault = tmp_path / "vault"
+    _write_workspace(vault, _documents(ceiling=2))
+    pages = []
+    for name, engine in (("cut", "pdfium+tesseract+incomplete"), ("whole", "pdfium+tesseract")):
+        path = f"Knowledge Base/Evidence/{name}.pdf.md"
+        source = f"---\ntype: source\nmedia_type: pdf\nextracted_by: {engine}\ntitle: {name}\n---\nharbour lantern\n"
+        (vault / path).parent.mkdir(parents=True, exist_ok=True)
+        (vault / path).write_text(source)
+        pages.append((path, source))
+    migration = _migrate_with_projection_items(vault, items=tuple(pages), projector_version=1, now=now)
+    _configure_custody(
+        monkeypatch,
+        tmp_path / "custody",
+        activation_epoch=1,
+        activation_state_digest=migration.activation_state_digest,
+        now=now,
+    )
+    assert server_runtime.refresh_obsolete_projector(vault) == "refreshed"
+
+    projection_runtime.preactivate_projection_runtime(vault)
+
+    def search(query: str) -> dict[str, str | None]:
+        with principal.request_scope(principal.owner_principal(surface="library")):
+            found = commands.op_find(vault, query=query, scope="vault", mode="keyword", graph=False, rerank=False)
+        assert found["timings_suppressed"] == {"status": "governed_projection"}
+        return {hit["title"]: hit.get("label") for hit in found["hits"]}
+
+    assert search("lantern") == {"cut": "text incomplete, reading was stopped", "whole": None}
+    assert search("incomplete") == {}
+
+
 def test_owner_runtime_refreshes_an_obsolete_projector_with_no_manual_step(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

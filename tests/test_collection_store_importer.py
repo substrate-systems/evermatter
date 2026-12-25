@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 import tracemalloc
+import uuid
 from pathlib import Path
 
 import pytest
@@ -691,6 +692,23 @@ def test_grant_expiry_pauses_as_time_cap_and_is_never_extended(store, tmp_path, 
     assert count(store.connection) == len(valid(iter_exercises()))
     receipts = " ".join(row[0] for row in store.connection.execute("SELECT receipt_json FROM txns"))
     assert who.verified_authorization_session.session_id not in receipts
+
+
+def test_an_import_tells_nothing_about_a_collection_in_a_closed_folder(store):
+    """Defect: the refusal of a wrong request told that a collection of an excluded folder exists."""
+    setup(store)
+    job = start(store)
+    asked = (
+        ({"mode": "status"}, "IMPORT_REQUEST_INVALID"),
+        ({"mode": "status", "continuation": job["continuation"]}, "IMPORT_JOB_NOT_FOUND"),
+        ({"mode": "cancel", "continuation": job["continuation"]}, "IMPORT_JOB_NOT_FOUND"),
+    )
+    for request, code in asked:
+        assert refused(call, store, OTHER, **request).code == code
+    absent = refused(call, store, OTHER, cid=str(uuid.uuid4()), mode="status").code
+    (store.root / "Knowledge Base/_access.yaml").write_text("excluded: [Records]\n")
+    for request, _code in asked:
+        assert refused(call, store, OTHER, **request).code == absent == "COLLECTION_NOT_FOUND"
 
 
 def test_explicit_continuation_resumes_only_for_the_same_principal(store, monkeypatch):
@@ -2155,8 +2173,9 @@ def test_only_the_principal_that_started_a_job_continues_it_from_a_current_login
     committed = count(store.connection)
     asyncio.run(login.authority.revoke_bearer(login.bearer, reason="test logout"))
     run(store)
-    for other in (OTHER, owner_principal(surface="mcp")):
-        assert refused(call, store, other, mode="start", continuation=job["continuation"]).code == "IMPORT_JOB_NOT_FOUND"
+    # A collection that the caller may not see answers as an absent one, whatever job the call names.
+    for other, code in ((OTHER, "COLLECTION_NOT_FOUND"), (owner_principal(surface="mcp"), "IMPORT_JOB_NOT_FOUND")):
+        assert refused(call, store, other, mode="start", continuation=job["continuation"]).code == code
     assert status(store, job, login.who)["state"] == "partial" and count(store.connection) == committed
     resumed = call(store, login.sign_in(), mode="start", continuation=job["continuation"])
     assert resumed["state"] == "running"

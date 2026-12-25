@@ -42,6 +42,8 @@ log = logging.getLogger(__name__)
 
 #: How long the door waits between two tries while the worker, the engine or the first lease is not there yet.
 WAIT_SECONDS = 0.25
+#: A door that no read reached for this long rehearses once more (``read_door_serve.rehearse_again``).
+IDLE_SECONDS = 60.0
 _SAMPLES = 256
 #: The pass of a read whose command this door leaves to the worker.
 WITHDRAWN = "withdrawn"
@@ -112,9 +114,11 @@ class Door:
         self.vault: Path | None = None
         self._ending = False
         self._running = 0
-        self._started = time.monotonic()
+        #: When the last read or rehearsal in this door ended.
+        self._used = self._started = time.monotonic()
         self._ready_after: float | None = None
-        #: What became of the engine's listing of the vault's folders at the start (``read_door_serve.prime``).
+        #: What became of the engine's listing of the vault's folders at the start (``read_door_serve.prime``), or since
+        #: then (``rehearse_again``).
         self.listing: str | None = None
         self._lock = threading.Lock()
         self._windows: list[float] = []
@@ -171,6 +175,20 @@ class Door:
             log.warning("event=read_door_on_unproven commands=%s", json.dumps(unproven))
         log.info("event=read_door_ready seconds=%.2f", self._ready_after)
 
+    def stay_warm(self) -> None:
+        """Rehearse whenever no read came for a while, until this door ends."""
+        from . import read_door_serve
+
+        while not self._ending:
+            time.sleep(max(WAIT_SECONDS, self._used + IDLE_SECONDS - time.monotonic()))
+            if self._ending or time.monotonic() - self._used < IDLE_SECONDS:
+                continue
+            try:
+                read_door_serve.rehearse_again()
+            except Exception:  # noqa: BLE001 - only a warm-up; the next one comes in a minute
+                log.warning("the read door could not rehearse", exc_info=True)
+            self._used = time.monotonic()
+
     # -- the reads that run -----------------------------------------------------------------------------------------
 
     def takes(self, attempt: read_door.Attempt, scope: Any, body: bytes | None, *, compares: bool) -> bool:
@@ -217,12 +235,12 @@ class Door:
             self.routes, self.shadowed = read_door_serve.routes(held_over), read_door_serve.shadowed(held_over)
 
     def _prove(self) -> None:
-        """Serve a command that an earlier release gave back, once nothing in this release's own comparisons forbids that:
-        the same bar as for a switch, and its reads run in the shadow until then."""
+        """Serve a command that an earlier release gave back, once this release's own comparisons let it return. Its reads
+        run in the shadow until then."""
         with self._lock:
             held_over = _held_over(self.withdrawn)
         for command in held_over:
-            if not self.shadow.against(command):
+            if not self.shadow.against_return(command):
                 self.serve_again(command, because="its_own_comparisons")
 
     def _keep_withdrawn(self) -> None:
@@ -297,6 +315,7 @@ class Door:
     def window_closed(self, at: float) -> None:
         with self._lock:
             self._windows.remove(at)
+            self._used = time.monotonic()
 
     def hold(self, copy: str, served: Served) -> None:
         """Keep a reply for its comparison. One that nobody asks for makes room for the later ones."""
@@ -329,10 +348,13 @@ class Door:
         counted = {} if self.shadow is None else self.shadow.summary()
         handed_back = [] if self.shadow is None else self.shadow.handed_back()
         unproven = {} if self.shadow is None else _unproven(self.shadow)
+        returning = {} if self.shadow is None else {
+            command: self.shadow.against_return(command) for command in read_door.commands_in("on")}
         with self._lock:
             # The reasons of a command that runs in the shadow until they are gone stand beside what gave it back.
-            withdrawn = {command: {**gone, "blocks_a_switch": unproven.pop(command, [])} if "release" in gone else gone
+            withdrawn = {command: {**gone, "blocks_a_switch": returning.get(command, [])} if "release" in gone else gone
                          for command, gone in self.withdrawn.items()}
+            unproven = {command: why for command, why in unproven.items() if "release" not in self.withdrawn.get(command, ())}
             if not self._compares:
                 # Under the one name that an older launcher prints in the service's status, too.
                 unproven = {command: [REFRESH, *unproven.get(command, ())] for command in read_door.commands_in("on")}
@@ -839,7 +861,7 @@ def main(argv: list[str] | None = None) -> int:
 
     runtime_state.join(args.runtime_dir)
     DOOR.vault = vault.resolve_vault()
-    threading.Thread(target=DOOR.warm, name="read-door-warm", daemon=True).start()
+    threading.Thread(target=lambda: (DOOR.warm(), DOOR.stay_warm()), name="read-door-warm", daemon=True).start()
     try:
         server.run(
             transport="streamable-http", host=args.host, port=args.port, worker_socket=args.socket, standby=True,

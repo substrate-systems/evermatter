@@ -388,7 +388,8 @@ def recurring() -> dict[str, Any] | None:
 
 def current(link: Any) -> bool:
     """Whether this door holds everything that the worker's last lease answer named."""
-    return COPY is not None and link is not None and link.state is not None and COPY.number >= link.state
+    named = None if link is None else link.state  # read once: it can expire between two looks
+    return COPY is not None and named is not None and COPY.number >= named
 
 
 def follow(sock: socket.socket) -> None:

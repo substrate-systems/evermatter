@@ -125,7 +125,9 @@ def _asked(vault: Path, op: str, leaf: dict[str, Any]) -> read_engine_client.Eng
 
 
 @contextmanager
-def _slot(_command: str, vault: Path) -> Iterator[tuple[read_gate.Window, read_gate.Lease]]:
+def _slot(
+    vault: Path, _attempt: read_door.Attempt, *, long: bool,
+) -> Iterator[tuple[read_gate.Window, read_gate.Lease]]:
     """What the door reads under, as ``read_door_serve._slot`` gives it to the door's process."""
     with _opened(vault) as (window, lease), mock.patch.object(DOOR, "link", SimpleNamespace(lease=lease)):
         yield window, lease

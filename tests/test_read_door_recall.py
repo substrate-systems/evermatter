@@ -772,7 +772,7 @@ def over_rest(recall, built, monkeypatch):  # noqa: F811
     monkeypatch.setenv(OVER_REST, "on")
     monkeypatch.delenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT")
     # The first call loads what every later one uses, and these tests are not about time.
-    monkeypatch.setattr(read_door, "BUDGETS_MS", {read_door.RECALL_REST: (60_000, 60_000)})
+    monkeypatch.setattr(read_door, "BUDGETS_MS", {read_door.RECALL_REST: 60_000})
 
     def dispatched(*call, **arguments):
         run = writer_lease.invoke_command if read_door.ATTEMPT.get() is None else read_door_serve.dispatch
@@ -799,7 +799,7 @@ def test_a_hooks_fetch_is_served_under_a_name_of_its_own(over_rest, recall, monk
 
     assert recall()[0] == read_door.NOT_A_READ, "the switch of the REST name opens no MCP recall"
     monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT", "on")
-    monkeypatch.setattr(read_door, "BUDGETS_MS", {read_door.RECALL: (60_000, 60_000)})
+    monkeypatch.setattr(read_door, "BUDGETS_MS", {read_door.RECALL: 60_000})
     monkeypatch.delenv(OVER_REST)
     assert recall()[0] == "served" and over_rest(**HOOK)[0] == read_door.NOT_A_READ
 
