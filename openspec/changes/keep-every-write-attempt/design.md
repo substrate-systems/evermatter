@@ -639,16 +639,19 @@ The claim store is rebuildable state: an export or a move of the vault does not 
 
 Decision 15 compares a refused save with a later one at the moment when the later one lands. A row whose correction landed before that rule existed stays open for good, and so does one whose settlement was missed. Each answer about saves then names it as failed, although the vault holds every word of it.
 
-After each start, once the service is warm, one background pass reads the open `kept` rows that hold their input and a definite refusal, and asks the vault instead of the later call. A row is superseded only when the vault holds exactly what the row would save:
+A background pass reads the open `kept` rows that hold their input and a definite refusal, and asks the vault instead of the later call. It runs once after each start, when the service is warm, and then once a day. A row is superseded only when the vault holds exactly what the row would save:
 
-- **A row save.** The row of its key exists. Every field that the kept save sets has the same value there, as the collection's schema reads both, or the same number under a longer name as in decision 15. Every field that it removes is absent.
-- **A fact, or the replacement of one.** A current statement of that page has the same text, and everything that stood beside it, such as tags and dates, has the same value. The category and the kind do not count. For a replacement, the replaced statement is no longer current either.
+- **A row save** (`add_record`, `edit_record`). The row of its key exists. Every field that the kept save sets has the same value there, as the collection's schema reads both. A measured value also stands under a longer name when the added part of that name, or the value's own unit, names the unit, as in decision 15. A field that the save removes counts as removed only when the login may read that field and the row lacks it.
+- **A new fact** (`add_observation`). A current statement of that page has the same text and the same category, kind, tags, dates, context, verdict, anchor and links. A label counts as the same when it is what was refused, because then the vault never took it.
+- **A replaced fact** (`edit_observation`, and the same action of `edit_note`). As a new fact, and the replaced statement is no longer current.
 
-Another value proves nothing here, because it can be older than the refused save. This is stricter than decision 15, where the later call shows that somebody corrected the value. A text of the row's body, an edit of a page's text, a save of a file, a save with an unknown outcome and a row whose target cannot be read stay open.
+**Everything else stays open:** a text of the row's body, a save with any other content argument, such as `effective_at`, `corrects` or `references`, an edit of a page's text, a save of a file, a save with an unknown outcome, and a row whose target cannot be read or names no key. An add without an explicit key is such a row unless its kept target names the row.
+
+Another value proves nothing here, because it can be older than the refused save. This is stricter than decision 15, where the later call shows that somebody corrected the value.
 
 If the same content stood there before the refused save, the save would have changed nothing, so closing the row loses nothing.
 
-The pass reads as the login that sent the save, so it finds only what that login may read. It writes nothing to the vault. The row ends as any superseded row: it keeps its input, stays redeemable, and leaves `unsettled_writes` and the notice. The kept caps bound the number of rows, each read has the bound of a kept write's settlement, and a row that could not be read is asked again at the next start. No new column and no mark is needed.
+The pass reads as the login that sent the save, so it finds only what that login may read. It writes nothing to the vault. The update that closes a row requires that the row is still open and unchanged since it was read. The row ends as any superseded row: it keeps its input, stays redeemable, and leaves `unsettled_writes` and the notice. The kept caps bound the number of rows. No request waits for the pass, so a read may take 5 s; a row that could not be read in that time is asked again by the next pass. No new column and no mark is needed.
 
 ## Load target, latency budgets and measurement gate
 

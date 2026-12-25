@@ -616,17 +616,27 @@ When a kept write misses its bound, the service SHALL hold the arguments in the 
 
 ### Requirement: A kept save whose content stands leaves the notice
 
-After a start the service SHALL supersede an open kept row with a definite refusal when the vault holds exactly what the row would save: the same value in every field of its row, or a current statement of its page with the same text and the same tags and dates. It SHALL read as the login that sent the save and write nothing to the vault. Any other row SHALL stay open.
+After each start and once a day, the service SHALL supersede an open kept row with a definite refusal when the vault holds exactly what the row would save, read as the login that sent it. For a row save, every field has its value or its removal. For a fact, a current statement of its page has the same text and everything that the save put beside it, and a replaced statement is no longer current. Any other row SHALL stay open. The pass SHALL write nothing to the vault.
 
 #### Scenario: The correction landed under an earlier release
 
-- **WHEN** a row save was refused for its unit, the same row landed with the number under a longer field name, and the kept row stayed open
+- **WHEN** a row save was refused for its unit, the same row landed with the number under a longer field name that names the unit, and the kept row stayed open
 - **AND** the service starts with this release
 - **THEN** the kept row leaves `unsettled_writes` and the notice, and keeps its input
 
 #### Scenario: Another value stands there
 
 - **WHEN** a kept row save sets a field to one value and the stored row holds another value in that field
+- **THEN** the kept row stays open
+
+#### Scenario: A part beside the text did not land
+
+- **WHEN** a fact was refused for its link and the same text landed without the link, or stands under another category that was not refused
+- **THEN** the kept row stays open
+
+#### Scenario: The login may not read a field
+
+- **WHEN** a kept row save removes a field that its login may not read
 - **THEN** the kept row stays open
 
 ### Requirement: An unknown outcome is checked, then kept for the owner

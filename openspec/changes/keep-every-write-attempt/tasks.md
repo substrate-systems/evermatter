@@ -153,8 +153,8 @@ Write `tests/test_write_no_loss.py` on the drainer fixtures of `tests/test_write
 
 ## 8c. A kept row leaves the notice when its content stands (decision 21)
 
-- [ ] 8c.1 Read the open kept rows once after a start and supersede each whose content stands. Tests: a field with the same value, a measured number under a longer name, another value, a removed field that is still there, a row with a body text, a fact with the same text and another label, with another tag, on another page, a replaced statement that is still current, a page edit, a row with a file, an unknown outcome, a login that may not read the page, a store without the late columns, and no vault write in any of them.
-- [ ] 8c.2 Prove it on a copy of a memory that an earlier release wrote with refused and then corrected saves: the four kinds of rows close, a second start changes nothing, and a question about earlier saves no longer names them.
+- [ ] 8c.1 Read the open kept rows after a start and once a day, and supersede each whose content stands. Tests: a field with the same value; a measured number under a longer name that names the unit, and one that does not; another value; a removed field that is still there, and one that the login may not read; a row with a body text, with `effective_at`, `corrects` or `references`; an add without a key; a fact with the same text and a refused label, another label, another tag, a missing link, on another page; a replaced statement that is still current; a page edit; a save with files; an unknown outcome; a login that may not read the page; a row that is redeemed while the pass reads it; a store without the late columns; and no vault write in any of them.
+- [ ] 8c.2 Prove it on a copy of a memory that an earlier release wrote with refused and then corrected saves: the two row saves close, and the changed statement closes for `edit_observation` and for the same action of `edit_note` when its text and parts stand. A page-text edit stays open. A second pass changes nothing, and a question about earlier saves names no closed row.
 
 ## 9. Measurement gate
 
