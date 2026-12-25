@@ -16,6 +16,19 @@ When the service refuses a covered save after authorization, on any cell, Cloud 
 - **THEN** the reply carries the refusal and a kept reference
 - **AND** the intake holds a `kept` row with the full arguments
 
+#### Scenario: An edit that its action refuses is kept whole
+
+- **WHEN** an `edit_note` names an action and is refused because that action lacks a field, takes another form of it or does not take a field of the call
+- **THEN** the intake holds a `kept` row with every argument of the call, for every action
+- **AND** the same holds for a `save_evidence` with a text and no name, and for an `edit_plan_item` of a named item
+- **AND** a refused preview is not kept
+
+#### Scenario: A new body for a page named by its title waits for the page's id
+
+- **WHEN** an `edit_note` with `replace_body` names its page by the title and is refused
+- **THEN** its redeem holds a slot for the page's current id in `note`
+- **AND** the redeem with that id writes the kept body, where the page did not change after the refusal
+
 #### Scenario: A stored row carries no session credential
 
 - **WHEN** a refused covered save arrived with an authorization session credential
@@ -1075,6 +1088,14 @@ A later save SHALL supersede a kept row only when it is the same command on the 
 - **AND** one with the same title and another text commits
 - **THEN** the kept row stays in `unsettled_writes`
 - **AND** one with the same title and the same text supersedes it
+
+#### Scenario: A value that the command has no argument for keeps the row listed
+
+- **WHEN** an `edit_note` was refused for a field that its action does not take, or a save for a text under a name that its tool does not have, and was kept
+- **AND** the same save without that value commits
+- **THEN** the kept row stays in `unsettled_writes`
+- **AND** a later save that holds the value too supersedes it
+- **AND** a single word under a name that no tool and no command has keeps no row listed
 
 #### Scenario: A retraction closes only on a retraction
 

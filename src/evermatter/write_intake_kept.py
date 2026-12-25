@@ -88,7 +88,7 @@ _COLUMNS = (
     ("kept_custody", "INTEGER NOT NULL DEFAULT 0"),
     ("resolved_target", "TEXT"),
     ("resolved_guard", "TEXT"),
-    # The override a redeem leaves to fill with the row's current id (`Capture.fill`), so a
+    # The override a redeem leaves to fill with the current id (`Capture.fill`), so a
     # reply names it without reading the stored arguments.
     ("redeem_fill", "TEXT"),
     # The decision an agent prepared for the person to confirm (`write_intake_settle`).
@@ -522,7 +522,7 @@ class Attempt:
     write_attempt: str | None = None
     #: What an `applied` or `failed` row records of how it ended (`outcome`): inferred applied, or outcome unknown.
     outcome: Mapping[str, Any] | None = None
-    #: The override its redeem leaves to fill with the row's current id (`Capture.fill`).
+    #: The override its redeem leaves to fill with the current id of its page or row (`Capture.fill`).
     fill: str | None = None
     #: False for a row that records how a save ended and keeps no input: commit evidence proved it
     #: landed.
@@ -978,6 +978,10 @@ def wire_call(tool: str, command: str, arguments: Mapping[str, Any]) -> Iterator
 
 #: Stands where the agent writes the row's current id: an edit kept by a key alone stated no version to redeem on.
 ROW_ID_SLOT = "<the row's current id>"
+#: The argument of edit_note that names its page. A new body for a page that the call named by its title leaves it to
+#: fill, because only the page's id says which version the agent read.
+PAGE_FILL = "note"
+PAGE_ID_SLOT = "<the page's current id>"
 #: Stands where the agent writes the place that a refused edit should have named (`place_slots`).
 PLACE_SLOT = "<the corrected place>"
 
@@ -987,7 +991,7 @@ def redeem_call(ref: str, fill: str | None = None, overrides: Mapping[str, Any] 
     arguments: dict[str, Any] = {"ref": ref}
     sent = dict(overrides or {})
     if fill is not None:
-        sent.setdefault(fill, ROW_ID_SLOT)
+        sent.setdefault(fill, PAGE_ID_SLOT if fill == PAGE_FILL else ROW_ID_SLOT)
     if sent:
         arguments["overrides"] = sent
     return {"tool": REDEEM_TOOL, "arguments": {"operation": REDEEM_OPERATION, "arguments": arguments}}
@@ -1026,7 +1030,9 @@ def overrides_not_kept(marked: Any) -> dict[str, Any]:
 
 
 def fill_sentence(fill: str) -> str:
-    """Where the agent finds the row's current id for the override that a redeem leaves to fill."""
+    """Where the agent finds the current id for the override that a redeem leaves to fill."""
+    if fill == PAGE_FILL:
+        return f"Before you redeem it, read the page and set `{fill}` to the id that the read gives."
     return (f"Before you redeem it, set `{fill}` to the row's current id: the add or edit "
             "reply gives it, and so does a query of the collection.")
 
@@ -1166,7 +1172,7 @@ class Capture:
     title: str | None
     #: The call's own id: every write of one call carries it, so a second write changes nothing.
     attempt: str
-    #: The argument a redeem leaves for the agent to fill with the row's current id, when an edit named its row by a
+    #: The argument a redeem leaves for the agent to fill with the current id, when an edit named its page or row by a
     #: key alone. The row keeps it, so every later reply that names the row names the slot too.
     fill: str | None = None
     #: The claim of the same call sent again (`Attempt.resend_claim`). A stored claim does not repeat it: `encode`.
@@ -1230,6 +1236,9 @@ def _leaf_of(
     surface = TOOLS.get(tool or "")
     if surface is None:
         return None
+    if surface.reads is not None:
+        reached, leaf = surface.refused_call(arguments) or (None, None)
+        return leaf if reached == command else None
     route = surface.selected_route(arguments)
     if route is None:
         # The implied wire values fit more than one route, so the tool's own translation decides.
@@ -1375,19 +1384,21 @@ def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any], *, settling:
 
 
 def _fill_field(command: Any, leaf: Mapping[str, Any], custody: Any, form: ArgumentForm, tool: str | None) -> str | None:
-    """The redeem override that names the row, left to fill when an edit stated no version of it.
+    """The redeem override that names the row or the page, left to fill when an edit stated no version of it.
 
     A row's stored call spells it in the tool's own words (`WireTool` routes carry the leaf-to-wire names).
     """
-    if not custody.names_row_by_key_alone(leaf):
-        return None
-    if form == "wire":
-        from .public_tools import TOOLS
+    from .edit_operations import OPERATION_MODELS
+    from .public_tools import TOOLS
 
-        wire_tool = TOOLS.get(tool or "")
-        if wire_tool is not None:
-            return wire_tool.wire_field("item_id")
-    return "item_id"
+    wire_tool = TOOLS.get(tool or "") if form == "wire" else None
+    if custody.names_row_by_key_alone(leaf):
+        return "item_id" if wire_tool is None else wire_tool.wire_field("item_id")
+    operation = leaf.get("operation")
+    if wire_tool is None or not isinstance(operation, Mapping) or operation.get("expected_hash") is not None:
+        return None
+    version = getattr(OPERATION_MODELS.get(operation.get("kind")), "model_fields", {}).get("expected_hash")
+    return PAGE_FILL if version is not None and version.is_required() else None
 
 
 def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: BaseException,
@@ -1740,10 +1751,12 @@ def _stands_for(conn: sqlite3.Connection, vault_root: Path, row: sqlite3.Row, cu
     kept_custody = None if command is None or kept_leaf is None else commands.save_custody(command, kept_leaf)
     if kept_custody is None:
         return False
+    beside: list[tuple[str, Any]] = []
     if tool in TOOLS:
         # The landed call holds the tool's own translation, which spells the links and the reviewed decision another way.
         reached, translated = _translated(TOOLS[tool], arguments)
         kept_leaf = translated if translated is not None and reached == row["command"] else kept_leaf
+        beside = _left_out(TOOLS[tool], arguments, kept_leaf)
     if files:
         landed = write_intake_pins.stored_contents()
         if not write_intake_pins.all_bytes(files) <= write_intake_pins.all_bytes(landed):
@@ -1752,11 +1765,37 @@ def _stands_for(conn: sqlite3.Connection, vault_root: Path, row: sqlite3.Row, cu
         kept_leaf = write_intake_pins.by_contents(kept_leaf, files, declared)
         leaf = write_intake_pins.with_no_more_files(
             write_intake_pins.by_contents(leaf, landed, declared), kept_leaf, declared)
-    # A value under a name that the command does not take is in no save.
-    kept_leaf = {param.name: kept_leaf[param.name] for param in command.params if param.name in kept_leaf}
+    params = {param.name for param in command.params}
+    beside.extend((name, value) for name, value in kept_leaf.items() if name not in params)
+    kept_leaf = {name: value for name, value in kept_leaf.items() if name in params}
     refused = (write_intake_refused.of_code(row["error_code"]) if row["refused_arguments"] is None
                else frozenset(json.loads(row["refused_arguments"])))
-    return write_intake_carried.carries(custody, leaf, kept_custody, kept_leaf, refused)
+    return (write_intake_carried.carries(custody, leaf, kept_custody, kept_leaf, refused)
+            and write_intake_carried.holds_beside(leaf, beside, kept_custody, refused, _field_names()))
+
+
+def _left_out(surface: Any, arguments: Mapping[str, Any], leaf: Mapping[str, Any]) -> list[tuple[str, Any]]:
+    """The values of a kept typed call that its grouped call `leaf` lost: fields that its action does not take, names
+    that the tool does not have, and names in its bag that a field of the tool or the server sets."""
+    left = {name: value for name, value in arguments.items() if name not in surface.model.model_fields}
+    if surface.reads is not None:
+        reading = surface.reads(arguments)
+        return list({**left, **(reading[2] if reading is not None else {})}.items())
+    route = surface.selected_route(arguments)
+    bag = arguments.get(route.bag) if route is not None and route.bag else None
+    unread = (*left.items(), *(bag.items() if isinstance(bag, Mapping) else ()))
+    return [(name, value) for name, value in unread if name not in leaf or leaf[name] != value]
+
+
+def _field_names() -> frozenset[str]:
+    """Every name that a typed tool, a grouped command or an edit of a page has for a value."""
+    from . import commands
+    from .edit_operations import OPERATION_MODELS
+    from .public_tools import TOOLS
+
+    models = (*(tool.model for tool in TOOLS.values()), *OPERATION_MODELS.values())
+    return frozenset(name for model in models for name in model.model_fields).union(
+        param.name for command in commands.product_commands_for("mcp") for param in command.params)
 
 
 #: A kept row whose call takes a claim when it is sent again, also one that a later save replaced. A row that holds
@@ -2323,7 +2362,7 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
     gives the step that `read_first` picks (`write_intake_settle.unknown_step`), and gives no redeem: the save may
     already have landed. Its remediation is that step, so the reply never says that every identical retry fails. A
     save that no row holds gets the step without its settlement. `fill` names the redeem override
-    that the agent fills with the row's current id (`Capture.fill`). `partly` counts the stored
+    that the agent fills with the current id (`Capture.fill`). `partly` counts the stored
     files of a partly saved capture, of all its files: its reply leads "Partly saved:". `queued` marks a save that is
     accepted and has not run: its reply says it is queued and not saved yet, with the queued state. `overrides` are those
     of the refused redeem that this reply offers again (`redeem_call`). `places` are the slots of a save that was refused

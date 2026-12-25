@@ -8,6 +8,7 @@ here go through the typed tools, because each tool spells its arguments, its ref
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 from dataclasses import replace
@@ -82,6 +83,12 @@ class _Client:
         assert (str(error.get("code")).upper(), "kept" in error) == (code, True), error
         assert _open(self.vault, error["kept"]["ref"])
         return error
+
+    def sent(self, ref: str) -> dict:
+        """The call that a kept save holds, as its client sent it."""
+        with sqlite3.connect(write_intake.store_path(self.vault)) as conn:
+            return json.loads(conn.execute("SELECT arguments FROM intake WHERE id = ?",
+                                           (ref.removeprefix(write_intake.REF_PREFIX),)).fetchone()[0])
 
     def lists(self, code: str, tool: str, refused: dict, landed: dict) -> bool:
         """Whether the save that `code` refused is still listed after `landed` was saved."""
@@ -272,6 +279,117 @@ def test_a_refused_batch_that_is_sent_as_separate_edits_stays_listed(client: _Cl
         client.land("edit_note", {**edit, **part})
 
     assert _open(client.vault, ref)
+
+
+_WET = {"action": "replace_text", "old_text": "dry", "new_text": "damp"}
+_LOCKED = {"old_text": "Nothing yet.", "new_text": "The shed is locked."}
+_BIRCH = {"action": "supersede_observation", "text": "The ladder is birch.", "category": "claim", "kind": "claim"}
+_SURE = {"action": "assess_observation", "verdict": "confirmed", "kind": "claim"}
+_BACKED = {"action": "link_observation", "kind": "claim", "links": [{"relation": "supports", "page": _OTHER}]}
+
+
+@pytest.mark.parametrize(("code", "refused", "leaves_open", "closes"), [
+    # The refusal named what the call lacked, and the later call adds it.
+    ("MISSING_ARGUMENT", {"action": "replace_text", "new_text": "damp"}, {**_WET, "new_text": "wet"}, _WET),
+    ("INVALID_ARGUMENT", _BIRCH, {**_BIRCH, "text": "The ladder is ash.", "span": "The ladder is oak."}, {**_BIRCH, "unit": "oak"}),
+    ("INVALID_ARGUMENT", _SURE, {**_SURE, "verdict": "refuted", "unit": "oak"}, {**_SURE, "span": "The ladder is oak."}),
+    ("INVALID_ARGUMENT", _BACKED, {**_BACKED, "links": [{"relation": "contradicts", "page": _OTHER}], "unit": "oak"}, {**_BACKED, "unit": "oak"}),
+    ("MISSING_ARGUMENT", {"action": "fill_row", "take": "Good."}, {"action": "fill_row", "row": "Storm", "take": "Bad."},
+     {"action": "fill_row", "row": "Tide", "take": "Good."}),
+    # A pair beside a list is one more edit.
+    ("INVALID_ARGUMENT", {**_WET, **_LOCKED, "edits": [{"old_text": "dry", "new_text": "damp"}]}, _WET,
+     {"action": "replace_text", "edits": [{"old_text": "dry", "new_text": "damp"}, _LOCKED]}),
+    # A value that no single edit takes beside the others leaves its save listed.
+    ("INVALID_ARGUMENT", {**_WET, "tags": ["done"]}, _WET, None),
+    ("INVALID_ARGUMENT", {"action": "set_tags", "tags": ["done"], "heading": "March"}, {"action": "set_tags", "tags": ["done"]}, None),
+    ("INVALID_ARGUMENT", {"action": "set_fields", "fields": {"tags": ["done"], "sources": []}}, {"action": "set_fields", "fields": {"tags": ["done"]}}, None),
+    ("INVALID_ARGUMENT", {**_SURE, "unit": "oak", "span": "The gate is pine."}, {**_SURE, "unit": "oak"}, None),
+], ids=["half-a-pair", "supersede", "assess", "link", "row", "list-and-pair", "tags-beside-text", "heading-beside-tags",
+        "two-fields", "two-claims"])
+def test_an_edit_that_its_action_refuses_is_kept_whole(
+    client: _Client, code: str, refused: dict, leaves_open: dict, closes: dict | None,
+) -> None:
+    """Defect: an edit that the tool refused for its action's own fields was not kept at all."""
+    # One page for each later edit, because both write the same place.
+    for title, later, listed in (("Ladder", leaves_open, True), ("Steps", closes, False)):
+        if later is None:
+            continue
+        client.land("create_note", {"title": title, "content": _PLACES, **_ALONE})
+        edit = {"note": title, "why": "checked today", **_ALONE}
+
+        ref = client.refuse(code, "edit_note", {**edit, **refused})["kept"]["ref"]
+
+        assert client.sent(ref) == {**edit, **refused}
+        client.land("edit_note", {**edit, **later})
+        assert _open(client.vault, ref) is listed, title
+
+
+def test_a_new_body_for_a_page_named_by_its_title_is_kept_and_lands_by_its_redeem(client: _Client) -> None:
+    """Defect: `replace_body` takes the page's id, and a call with the title lost the whole new body."""
+    client.land("create_note", {"title": "Ladder", "content": _PLACES, **_ALONE})
+    body = _PLACES.replace("dry", "damp")
+    call = {"note": "Ladder", "why": "checked today", "action": "replace_body", "body": body, "tags": ["done"], **_ALONE}
+
+    error = client.refuse("MISSING_ARGUMENT", "edit_note", call)
+
+    ref, redeem = error["kept"]["ref"], error["kept"]["redeem"]
+    assert client.sent(ref) == call
+    assert redeem["arguments"]["arguments"]["overrides"] == {"note": "<the page's current id>"}
+    assert "read the page and set `note` to the id that the read gives" in error["message"]
+    page = client.land("read_page", {"page": "Ladder"})["id"]
+    saved = client.land("manage_memory", _redeem(ref, {"note": page}))
+    assert saved["redeemed"] == {"ref": ref, "state": "applied"}
+    assert not _open(client.vault, ref)
+    assert "The shed is damp." in client.land("read_page", {"page": "Ladder"})["content"]
+
+
+def test_only_the_same_new_body_under_the_page_id_closes_the_refused_one(client: _Client) -> None:
+    client.land("create_note", {"title": "Ladder", "content": _PLACES, **_ALONE})
+    call = {"note": "Ladder", "why": "checked today", "action": "replace_body", "body": _PLACES.replace("dry", "damp"), **_ALONE}
+    ref = client.refuse("MISSING_ARGUMENT", "edit_note", call)["kept"]["ref"]
+    page = client.land("read_page", {"page": "Ladder"})["id"]
+
+    other = client.land("edit_note", {**call, "note": page, "body": _PLACES.replace("dry", "wet")})["id"]
+    assert _open(client.vault, ref)
+    # The page changed after the call was kept, so its redeem writes nothing over that change.
+    for stated in (page, other):
+        assert client._reply("manage_memory", _redeem(ref, {"note": stated}))["error"]["code"] == "KEPT_SAVE_TARGET_CHANGED"
+    assert _open(client.vault, ref)
+    client.land("edit_note", {**call, "note": other})
+    assert not _open(client.vault, ref)
+
+
+def test_links_that_a_corrected_edit_leaves_out_keep_the_refused_one_listed(client: _Client) -> None:
+    """Defect: the reading of the refused call had no place for its links and dropped them, so an edit without them closed it."""
+    client.land("create_note", {"title": "Ladder", "content": _PLACES, **_ALONE})
+    statement = client.land("add_observation", {"note": "Ladder", "text": "The roof is new.", "category": "fact", **_ALONE})["unit_id"]
+    edit = {"note": "Ladder", "why": "checked today", "action": "edit_observation", "observation": statement, "text": "The roof is old.", **_ALONE}
+    linked = {**edit, "links": [{"relation": "supports", "page": _OTHER}]}
+
+    assert client.lists("INVALID_ARGUMENT", "edit_note", {**linked, **_UNKNOWN}, edit)
+
+
+@pytest.mark.parametrize(("lost", "still_open"), [
+    ({"heading_text": "The rent is 640."}, True), ({"colour": "green"}, False), ({"tags": ["done"]}, True),
+], ids=["text", "word", "field-of-another-tool"])
+def test_a_value_under_a_name_that_the_tool_does_not_have(client: _Client, lost: dict, still_open: bool) -> None:
+    """Defect: the later save closed the row, although a text that its call held under a wrong name stood nowhere."""
+    recap = {"subject": "The house", "summary": "The house is old.", "decided": ["Paint it in spring."]}
+
+    assert client.lists("INVALID_ARGUMENT", "save_episode", {**recap, **lost}, recap) is still_open
+
+
+def test_evidence_without_a_name_is_kept_and_lands_by_its_redeem(client: _Client) -> None:
+    """Defect: `save_evidence` refused a text without a name and lost it, because two commands fitted the call."""
+    call = {"scope": "House", "category": "log", "text": "The pier fee is 12."}
+
+    ref = client.refuse("INVALID_ARGUMENT", "save_evidence", call)["kept"]["ref"]
+
+    assert client.sent(ref) == call
+    client.land("save_evidence", {**call, "name": "other.txt", "text": "The pier fee is 40."})
+    assert _open(client.vault, ref)
+    client.land("manage_memory", _redeem(ref, {"name": "fee.txt"}))
+    assert not _open(client.vault, ref)
 
 
 def test_a_refused_create_whose_target_takes_one_save_keeps_what_it_said(client: _Client, source_schema) -> None:

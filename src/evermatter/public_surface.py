@@ -556,7 +556,7 @@ def _selected_call(
     """The grouped command and leaf fields that a refused typed call selects, or None when its route is unclear.
 
     A call the wire model refused is first read by the tool's own translation, which is pure: it names the route
-    the call selects or raises, and a raise falls back to the route the call's implied wire values select.
+    the call selects or raises, and a raise falls back to the tool's reading of a refused call.
     """
     from .command_surface import resolve_command
 
@@ -568,24 +568,26 @@ def _selected_call(
         else:
             command = resolve_command(command_name, commands)
             return None if command is None else (command, leaf)
-    route = tool.selected_route(call)
-    command = None if route is None else resolve_command(route.command, commands)
-    return None if command is None else (command, tool.leaf_spelling(route, call))
+    selected = tool.refused_call(call)
+    command = None if selected is None else resolve_command(selected[0], commands)
+    return None if command is None else (command, selected[1])
 
 
 def _carry_save(error: Exception, command: Any, leaf: dict[str, Any], carried: Mapping[str, Any]) -> None:
     """Carry a refused covered save's grouped command, so its refusal is authorized and then kept.
 
     `RenderedRefusalMiddleware` answers it after authorization and hands it to the write-intake seam's exit
-    writer (`write_intake_kept.keep_exit`). A call that is no covered save keeps today's early refusal.
+    writer (`write_intake_kept.keep_exit`). A call that is no covered save keeps today's early refusal, and so does
+    a preview, which saves nothing.
     """
-    from .commands import save_custody
+    from .commands import invocation_previews_write, save_custody
 
     try:
-        custody = save_custody(command, leaf)
+        previews = leaf.get("validate_only") is True or invocation_previews_write(command, leaf)
+        saves = not previews and save_custody(command, leaf) is not None
     except Exception:  # noqa: BLE001 - an unreadable refused call keeps today's early refusal
-        custody = None
-    if custody is None:
+        saves = False
+    if not saves:
         return
     operations = operation_entries.register_operations(command.name)
     selector = operations.selector if operations is not None else None

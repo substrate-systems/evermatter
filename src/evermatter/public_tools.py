@@ -43,6 +43,8 @@ class Wire(BaseModel):
 Detail = Literal["compact", "full"]
 Filters = public_filter_annotation()
 Translated = tuple[str, dict[str, Any]]
+#: A reading of a call that nothing validated: the grouped command, its fields, and the wire values that fit in none.
+Reading = tuple[str, dict[str, Any], dict[str, Any]]
 
 
 class Refusal(Exception):
@@ -102,6 +104,9 @@ class WireTool:
     claims: tuple[tuple[str, str], ...] = ()
     #: A call of this write tool can land the durable knowledge that a capture hook looks for.
     captures: bool = False
+    #: Reads a call that `translate` refuses, for a tool whose routes do not say which command a call selects. It takes
+    #: any value and loses none; None for a call that selects no command.
+    reads: Callable[[Mapping[str, Any]], Reading | None] | None = None
 
     def selected_route(self, call: Mapping[str, Any]) -> Route | None:
         """The route whose implied wire values `call` carries, the most specific one; None on a tie."""
@@ -134,7 +139,9 @@ class WireTool:
         """The leaf names of a call's fields under `route`, unvalidated, for reading a refused call's custody."""
         leaf_names = {wire: leaf for leaf, wire in route.inverse.items()}
         leaf: dict[str, Any] = {}
-        for key, value in call.items():
+        # The tool's own fields come last, so no unknown name and no name in the bag replaces one.
+        own = self.model.model_fields.keys() - {route.bag}
+        for key, value in sorted(call.items(), key=lambda each: each[0] in own):
             if key in route.add:
                 continue
             if key == route.bag and isinstance(value, Mapping):
@@ -142,6 +149,14 @@ class WireTool:
             else:
                 leaf[leaf_names.get(key, key)] = value
         return {**leaf, **route.when}
+
+    def refused_call(self, call: Mapping[str, Any]) -> Translated | None:
+        """The grouped command and leaf fields that a refused call selects, unvalidated; None where that is unclear."""
+        if self.reads is not None:
+            reading = self.reads(call)
+            return None if reading is None else reading[:2]
+        route = self.selected_route(call)
+        return None if route is None else (route.command, self.leaf_spelling(route, call))
 
     def spell(self, command: str, arguments: Mapping[str, Any]) -> dict[str, Any] | None:
         """The wire arguments of a grouped call this tool stands for, or None when it is not one."""
@@ -231,10 +246,21 @@ def _unlinked(wire: Mapping[str, Any]) -> dict[str, Any]:
             "relation_review_reason": reason, "relation_review_hash": None}
 
 
-def _links(links: list[dict[str, Any]] | None) -> list[dict[str, str]] | None:
-    return None if links is None else [
-        {"kind": link["relation"], "target": link["page"]} for link in links
-    ]
+def _links(links: Any) -> Any:
+    return _entries(links, {"relation": "kind", "page": "target"})
+
+
+def _entries(entries: Any, names: Mapping[str, str]) -> Any:
+    """The objects of a wire list under their leaf `names`. Anything else, as a refused call can hold, stays as it is."""
+    if not isinstance(entries, list):
+        return entries
+    return [_renamed(entry, names) if isinstance(entry, Mapping) else entry for entry in map(_decoded_object, entries)]
+
+
+def _renamed(values: Mapping[str, Any], names: Mapping[str, str]) -> dict[str, Any]:
+    """The given `values` under their leaf `names`. One that is there under its leaf name too keeps its own name."""
+    values = _given(values)
+    return {key if names.get(key) in values else names.get(key, key): value for key, value in values.items()}
 
 
 # --- Shared field types ---------------------------------------------------------------------
@@ -335,8 +361,8 @@ def _edit_review(wire: Mapping[str, Any]) -> dict[str, Any]:
     review = wire.get("review")
     if review is None:
         return {}
-    bound = {"relation_review_hash": transition_hash(review)} if wire.get("unlinked_reason") is not None else {}
-    return {"transition_token": review, **bound}
+    decides = wire.get("unlinked_reason") is not None and isinstance(review, str)
+    return {"transition_token": review, **({"relation_review_hash": transition_hash(review)} if decides else {})}
 
 
 def _creation_review(wire: Mapping[str, Any]) -> dict[str, Any]:
@@ -577,7 +603,7 @@ def _add_observation(wire: dict[str, Any], ctx: Context) -> Translated:
         "operation": "validate" if wire.get("preview") else "add",
         "path": wire["note"], "category": wire["category"], "content": wire["text"],
         "tags": wire.get("tags"), "context": wire.get("context"),
-        "relations": _links([link for link in links]) if links else None,
+        "relations": _links(links) if links else None,
         "kind": wire.get("kind"), "verdict": wire.get("verdict"), "id": wire.get("anchor"),
         "as_of": wire.get("as_of"), "until": wire.get("until"), "check_by": wire.get("check_by"),
         "response_detail": wire.get("detail"), **_unlinked(wire), **_edit_review(wire),
@@ -680,38 +706,15 @@ def _one_field_per_call(wire: Mapping[str, Any]) -> str:
 
 def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
     action = wire["action"]
-    sent = {key for key, value in wire.items() if value is not None} - _EDIT_SHARED
-    taken, required = _EDIT_ACTION_FIELDS[action]
-    stray = sorted(sent - taken)
+    command, leaf, stray = _read_edit(wire)
     if stray:
-        raise Refusal("INVALID_ARGUMENT", f"{', '.join(stray)} does not apply to {action}.")
-    missing = [key for key in required if wire.get(key) is None]
+        raise Refusal("INVALID_ARGUMENT", f"{', '.join(sorted(stray))} does not apply to {action}.")
+    missing = [key for key in _EDIT_ACTION_FIELDS[action][1] if wire.get(key) is None]
     if missing:
         raise Refusal("MISSING_ARGUMENT", f"{action} needs {', '.join(missing)}.")
-    detail = _given({"response_detail": wire.get("detail")})
-    # A page id names the version the agent read; the leaf compares it after the write is admitted.
-    guard = {"expected_hash": wire["note"]} if _is_id(wire["note"]) else {}
-    if action in {"edit_observation", "remove_observation"}:
-        if action == "remove_observation" and wire.get("preview"):
-            raise Refusal("INVALID_ARGUMENT", "remove_observation has no preview.")
-        # The leaf previews an edit of one unit as `validate` with that unit.
-        operation = "remove" if action == "remove_observation" else "validate" if wire.get("preview") else "update"
-        observation = wire["observation"]
-        # Unit references carry a reference scheme. Other inputs keep the versioned-id guard.
-        locator = "unit_ref" if parse_ref(observation) is not None else "unit"
-        leaf = {
-            "operation": operation,
-            "path": wire["note"], locator: observation, "reason": wire["why"],
-            **_given({
-                "category": wire.get("category"), "content": wire.get("text"), "tags": wire.get("tags"),
-                "context": wire.get("context"), "relations": _links(wire.get("links")),
-                "kind": wire.get("kind"), "as_of": wire.get("as_of"), "verdict": wire.get("verdict"),
-                "expected_revision": wire.get("expected_revision"),
-            }),
-            **_given(_unlinked(wire)), **_edit_review(wire), **guard, **detail,
-        }
-        return "observe_memory", leaf
-    if action in {"supersede_observation", "assess_observation", "link_observation"}:
+    if action == "remove_observation" and wire.get("preview"):
+        raise Refusal("INVALID_ARGUMENT", "remove_observation has no preview.")
+    if action in _CLAIM_ACTIONS:
         if (wire.get("unit") is None) == (wire.get("span") is None):
             given = "both" if wire.get("unit") is not None else "neither"
             raise Refusal(
@@ -725,62 +728,75 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
                 "MISSING_ARGUMENT",
                 "assess_observation needs a verdict, a check_by, or links.",
             )
-        leaf = {
-            "operation": "supersede" if action == "supersede_observation" else "assess",
-            "path": wire["note"], "reason": wire["why"],
-            **_given({
-                "unit": wire.get("unit"), "span": wire.get("span"),
-                "content": wire.get("text"), "category": wire.get("category"),
-                "kind": wire.get("kind"), "as_of": wire.get("as_of"),
-                "tags": wire.get("tags"), "context": wire.get("context"),
-                "verdict": wire.get("verdict"), "check_by": wire.get("check_by"),
-                "relations": _links(wire.get("links")),
-            }),
-            **_given(_unlinked(wire)), **_edit_review(wire), **guard, **detail,
-        }
-        if wire.get("preview"):
-            leaf["validate_only"] = True
-        return "observe_memory", leaf
-    operation: dict[str, Any]
     if action == "replace_text":
-        if wire.get("edits") is not None:
-            if wire.get("old_text") is not None or wire.get("new_text") is not None:
-                raise Refusal("INVALID_ARGUMENT", "replace_text takes old_text and new_text, or edits, not both.")
-            operation = {"kind": "batch_replace", "edits": [
-                _given({"old_string": e["old_text"], "new_string": e["new_text"], "replace_all": e.get("replace_all")})
-                for e in wire["edits"]
-            ]}
-        elif wire.get("old_text") is None or wire.get("new_text") is None:
+        paired = [wire.get(key) is not None for key in ("old_text", "new_text")]
+        if wire.get("edits") is not None and any(paired):
+            raise Refusal("INVALID_ARGUMENT", "replace_text takes old_text and new_text, or edits, not both.")
+        if wire.get("edits") is None and not all(paired):
             raise Refusal("MISSING_ARGUMENT", "replace_text needs old_text and new_text, or edits.")
-        else:
-            operation = {"kind": "replace_string", "old_string": wire["old_text"],
-                         **_given({"new_string": wire["new_text"], "replace_all": wire.get("replace_all")})}
-    elif action == "replace_section":
-        operation = {"kind": "edit_section", "heading": wire["heading"], "new_string": wire["new_text"],
-                     **_given({"section_position": wire.get("position"), "create_missing": wire.get("create_missing")})}
-    elif action == "replace_body":
-        if not guard:
-            raise Refusal("MISSING_ARGUMENT", "replace_body needs the page id that read_page returned in `note`.")
-        operation = {"kind": "replace_body", "new_body": wire["body"], **_given({"tags": wire.get("tags")})}
-    elif action == "set_tags":
-        operation = {"kind": "replace_tags", "tags": wire["tags"]}
-    elif action == "set_fields":
-        if len(wire["fields"]) != 1:
-            raise Refusal("INVALID_ARGUMENT", _one_field_per_call(wire))
-        ((name, value),) = wire["fields"].items()
-        operation = {"kind": "patch_frontmatter", "field": name, "value": value}
-    elif action == "revert":
-        operation = {"kind": "revert", "revision": wire["revision"]}
-    else:
-        operation = {"kind": "fill_row", "row_key": wire["row"], "take": wire["take"],
-                     **_given({"overwrite": wire.get("overwrite")})}
-    operation.update(guard)
-    operation.update(_given(_unlinked(wire)))
-    operation.update(_edit_review(wire))
-    if wire.get("preview"):
-        operation["validate_only"] = True
-    retirement = _given({"retire_units": wire.get("retire_units")})
-    return "edit_memory", {"path": wire["note"], "why": wire["why"], "operation": operation, **detail, **retirement}
+    if action == "replace_body" and not _is_id(wire["note"]):
+        raise Refusal("MISSING_ARGUMENT", "replace_body needs the page id that read_page returned in `note`.")
+    if action == "set_fields" and len(wire["fields"]) != 1:
+        raise Refusal("INVALID_ARGUMENT", _one_field_per_call(wire))
+    return command, leaf
+
+
+#: The edit_note actions on one claim, each with the observe_memory operation that it is.
+_CLAIM_ACTIONS = {  # nosemgrep: ep-word-dict -- the closed claim actions of edit_note mapped to observe_memory's own operations.
+    "supersede_observation": "supersede", "assess_observation": "assess", "link_observation": "assess",
+}
+
+
+def _read_edit(wire: Mapping[str, Any]) -> Reading | None:
+    """The grouped call of an edit_note call, also of one that `_edit_note` refuses.
+
+    The action alone selects the command. A field that the action does not take fits in no leaf field.
+    """
+    action = wire.get("action")
+    if not isinstance(action, str) or action not in _EDIT_ACTION_FIELDS:
+        return None
+    own = _EDIT_ACTION_FIELDS[action][0]
+    stray = {key: value for key, value in wire.items() if value is not None and key not in own | _EDIT_SHARED}
+    said = {key: wire.get(key) for key in own}
+    # A page id names the version the agent read; the leaf compares it after the write is admitted.
+    guard = {"expected_hash": wire["note"]} if _is_id(wire.get("note")) else {}
+    checked = {**_given(_unlinked(wire)), **_edit_review(wire), **guard}
+    page = _given({"path": wire.get("note"), "response_detail": wire.get("detail")})
+    preview = {"validate_only": True} if wire.get("preview") else {}
+    if action in _CLAIM_ACTIONS or action in {"edit_observation", "remove_observation"}:
+        operation = _CLAIM_ACTIONS.get(action, "update")
+        if action == "remove_observation":
+            operation = "remove"
+        elif action == "edit_observation" and preview:
+            # The leaf previews an edit of one unit as `validate` with that unit.
+            operation, preview = "validate", {}
+        observation = said.pop("observation", None)
+        # Unit references carry a reference scheme. Other inputs keep the versioned-id guard.
+        by_ref = isinstance(observation, str) and parse_ref(observation) is not None
+        fields = _renamed({**said, "links": _links(said.get("links"))}, {"text": "content", "links": "relations"})
+        return "observe_memory", {
+            "operation": operation, **page,
+            **_given({"unit_ref" if by_ref else "unit": observation, "reason": wire.get("why")}),
+            **fields, **checked, **preview,
+        }, stray
+    names = {name: leaf for leaf, name in _EDIT_SPELLING.items()}
+    change = _renamed(said, names)
+    kind = next(kind for kind, each in _EDIT_ACTIONS.items() if each == action)
+    retired, edits, fields = (change.pop(key, None) for key in ("retire_units", "edits", "fields"))
+    if edits is not None:
+        kind, edits = "batch_replace", _entries(edits, names)
+        # The tool takes a list or a pair. A pair beside the list is one more edit.
+        beside = change if {"old_string", "new_string"} & change.keys() else {}
+        change = {"edits": [*edits, *([beside] if beside else ())]} if isinstance(edits, list) else {**beside, "edits": edits}
+    elif isinstance(fields, Mapping) and len(fields) == 1:
+        ((name, value),) = fields.items()
+        change = {"field": name, "value": value}
+    elif fields:
+        change = {"fields": fields}
+    return "edit_memory", {
+        **page, **_given({"why": wire.get("why"), "retire_units": retired}),
+        "operation": {"kind": kind, **change, **checked, **preview},
+    }, stray
 
 
 #: edit_memory's own operation kinds mapped to the edit_note action that sends each one.
@@ -1019,22 +1035,44 @@ def _save_evidence(wire: dict[str, Any], ctx: Context) -> Translated:
         for field in UPLOAD_EXCLUDED_FIELDS:
             if (wire.get("options") or {}).get(field) is not None:
                 raise Refusal("INVALID_ARGUMENT", f"save_evidence `upload` takes no `{field}` in `options`.")
-        leaf = {"scope": wire["scope"], "category": wire["category"], "upload": wire["upload"],
-                "description": wire.get("description"), "title": wire.get("title"), "domain": wire.get("domain"),
-                "sensitivity": wire.get("sensitivity"), "response_detail": wire.get("detail")}
-        return "preserve_artifacts", _leaf_call(wire, "options", ctx, "preserve_artifacts", "save_evidence", leaf)
-    text, files = wire.get("text") is not None, wire.get("files") is not None
-    if text == files or (text and wire.get("name") is None):
-        raise Refusal("INVALID_ARGUMENT", "save_evidence takes `text` with `name`, or `files`, and not both.")
-    if files:
-        leaf = {"scope": wire["scope"], "category": wire["category"], "files": wire["files"],
-                "description": wire.get("description"), "title": wire.get("title"), "domain": wire.get("domain"),
-                "sensitivity": wire.get("sensitivity"), "response_detail": wire.get("detail")}
-        return "preserve_artifacts", _leaf_call(wire, "options", ctx, "preserve_artifacts", "save_evidence", leaf)
-    leaf = {"scope": wire["scope"], "category": wire["category"], "filename": wire["name"],
-            "content": wire["text"], "description": wire.get("description"), "title": wire.get("title"),
-            "domain": wire.get("domain"), "sensitivity": wire.get("sensitivity"), "response_detail": wire.get("detail")}
-    return "preserve_evidence", _leaf_call(wire, "options", ctx, "preserve_evidence", "save_evidence", leaf)
+    else:
+        text, files = wire.get("text") is not None, wire.get("files") is not None
+        if text == files or (text and wire.get("name") is None):
+            raise Refusal("INVALID_ARGUMENT", "save_evidence takes `text` with `name`, or `files`, and not both.")
+    command, leaf = _evidence(wire)
+    return command, _leaf_call(wire, "options", ctx, command, "save_evidence", leaf)
+
+
+def _evidence(wire: Mapping[str, Any]) -> Translated:
+    """The grouped command of a save_evidence call and every field that the tool sets, None where the call leaves it out."""
+    if wire.get("upload") is not None:
+        command, kept = "preserve_artifacts", {"upload": wire["upload"]}
+    elif wire.get("files") is not None:
+        command, kept = "preserve_artifacts", {"files": wire["files"]}
+    else:
+        command, kept = "preserve_evidence", {"filename": wire.get("name"), "content": wire.get("text")}
+    return command, {
+        "scope": wire.get("scope"), "category": wire.get("category"), **kept,
+        "description": wire.get("description"), "title": wire.get("title"), "domain": wire.get("domain"),
+        "sensitivity": wire.get("sensitivity"), "response_detail": wire.get("detail"),
+    }
+
+
+def _read_evidence(wire: Mapping[str, Any]) -> Reading | None:
+    """The grouped call of a save_evidence call that `_save_evidence` refuses, where it holds anything to save."""
+    if all(wire.get(key) is None for key in ("upload", "files", "text")):
+        return None
+    command, owned = _evidence(wire)
+    leaf = _given(owned)
+    taken = ("text", "name") if command == "preserve_evidence" else ("upload",) if "upload" in leaf else ("files",)
+    left = _given({key: wire.get(key) for key in ("files", "text", "name") if key not in taken})
+    bag = wire.get("options")
+    if isinstance(bag, Mapping):
+        left.update({key: value for key, value in bag.items() if key in leaf and leaf[key] != value})
+        leaf = {**bag, **leaf}
+    elif bag is not None:
+        left["options"] = bag
+    return command, leaf, left
 
 
 #: A recap section: one line per item. Text that plainly holds its items is taken as them.
@@ -1408,19 +1446,31 @@ class EditPlanItem(Wire):
 
 
 def _edit_plan_item(wire: dict[str, Any], ctx: Context) -> Translated:
-    status, changes, body = wire.get("status"), wire.get("changes"), wire.get("body")
-    if status is None and changes is None and body is None:
+    if all(wire.get(key) is None for key in ("status", "changes", "body")):
         raise Refusal("INVALID_ARGUMENT", "edit_plan_item needs `status`, `changes` or `body`.")
-    common = _given({"collection": wire["collection"], "item_id": wire["plan_item"], "why": wire["why"],
+    command, leaf, left = _read_plan_edit(wire)
+    if left:
+        raise Refusal("INVALID_ARGUMENT", "`status` and `changes.status` name two statuses; give one.")
+    return command, leaf
+
+
+def _read_plan_edit(wire: Mapping[str, Any]) -> Reading:
+    """The plan_memory call of an edit_plan_item call, also of one that `_edit_plan_item` refuses."""
+    status, changes, body = wire.get("status"), wire.get("changes"), wire.get("body")
+    common = _given({"collection": wire.get("collection"), "item_id": wire.get("plan_item"), "why": wire.get("why"),
                      "response_detail": wire.get("detail")})
     if status is not None and changes is None and body is None:
-        return "plan_memory", {"action": "triage", **common, "transition": {"status": status}}
+        return "plan_memory", {"action": "triage", **common, "transition": {"status": status}}, {}
+    left = {}
     if status is not None:
         # A status beside other changes is one of them: a move that needs a commitment and a horizon names all three.
-        if changes is not None and changes.get("status", status) != status:
-            raise Refusal("INVALID_ARGUMENT", "`status` and `changes.status` name two statuses; give one.")
-        changes = {**(changes or {}), "status": status}
-    return "plan_memory", {"action": "update", **common, **_given({"changes": changes, "body": body})}
+        sent = changes if isinstance(changes, Mapping) else {}
+        if sent.get("status", status) != status:
+            left = {"status": sent["status"]}
+        elif changes is not None and not isinstance(changes, Mapping):
+            left = {"changes": changes}
+        changes = {**sent, "status": status}
+    return "plan_memory", {"action": "update", **common, **_given({"changes": changes, "body": body})}, left
 
 
 #: The leaf fields of one status move; the server derives the rest.
@@ -1652,6 +1702,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
                  derived=frozenset({"expected_hash"})),
            Route("observe_memory", when={"operation": "supersede"}, reverse=_spell_claim_edit),
            Route("observe_memory", when={"operation": "assess"}, reverse=_spell_claim_edit)],
+          reads=_read_edit,
           destructive=True,
           example={"note": "Retry policy", "why": "Cap changed after the outage review", "action": "replace_text", "old_text": "cap at 30 s", "new_text": "cap at 10 s"},
           claims=(("observe_memory", "update"), ("observe_memory", "remove"),
@@ -1686,6 +1737,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           SaveEvidence, "write", _save_evidence,
           [Route("preserve_evidence", inverse={"filename": "name", "content": "text", "response_detail": "detail"}),
            Route("preserve_artifacts", inverse={"response_detail": "detail"}, bag="options")],
+          reads=_read_evidence,
           meta=_FILES_META,
           captures=True,
           writes_pages=True,
@@ -1768,6 +1820,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("plan_memory", when={"action": "update"}, inverse={"item_id": "plan_item", "response_detail": "detail"},
                  derived=frozenset({"plan_id", "expected_item_version", "expected_container_hash"})),
            Route("plan_memory", when={"action": "triage"}, reverse=_spell_status_move)],
+          reads=_read_plan_edit,
           destructive=True,
           example={"collection": "Launch plan", "plan_item": "p3x7t2k.7mna",
                    "why": "Name the report", "changes": {"title": "Draft the launch report"}},

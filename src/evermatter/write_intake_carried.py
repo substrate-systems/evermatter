@@ -72,6 +72,43 @@ def carries(landed_custody: Custody, landed: Mapping[str, Any], kept_custody: Cu
     return all(_holds(lost, saved, refused) for lost, saved in zip(asked, made[-len(asked):], strict=True))
 
 
+def holds_beside(landed: Mapping[str, Any], beside: Iterable[tuple[str, Any]], custody: Custody,
+                 refused: frozenset[str], known: frozenset[str]) -> bool:
+    """Whether the `landed` call holds the values `beside` a kept call: the ones that its command has no argument for.
+
+    Such a value was sent, so it is in the later save too, under its own name; a text can stand in any text there.
+    Only a word or a number under a name outside `known`, the names that Evermatter has, says nothing.
+    """
+    given = list(_named("", to_jsonable_python(landed, fallback=str)))
+    texts = [value for _name, value in given if isinstance(value, str)]
+    # A version that the call checked is no value that it saves.
+    versions = {path[-1] for path in (*custody.pins, *(guard.path for guard in custody.guard)) if path not in custody.target}
+
+    def stands(name: str, value: Any) -> bool:
+        if value is None or value is False or value in ("", [], {}) or name in _ACCOUNT | versions:
+            return True
+        # An unsupported kind is in no save (`_corrected`).
+        if (name, value) in given or name == "kind" and name in refused:
+            return True
+        if isinstance(value, Mapping):
+            return all(stands(str(part), each) for part, each in value.items())
+        if isinstance(value, list):
+            return all(stands(name, each) for each in value)
+        if isinstance(value, str) and len(value.split()) > 1:
+            return any(_repaired(value, text, False) for text in texts)
+        return name not in known
+
+    return all(stands(name, value) for name, value in beside)
+
+
+def _named(name: str, value: Any) -> Iterable[tuple[str, Any]]:
+    """Every value inside `value`, each with the name that it stands under."""
+    yield name, value
+    parts = value.items() if isinstance(value, Mapping) else ((name, each) for each in value) if isinstance(value, list) else ()
+    for part, each in parts:
+        yield from _named(str(part), each)
+
+
 def finds_its_place(call: Mapping[str, Any]) -> bool:
     """Whether `call` edits the page that it names at a place that it also names (`PLACES`)."""
     operation = to_jsonable_python(call.get("operation"), fallback=str)
