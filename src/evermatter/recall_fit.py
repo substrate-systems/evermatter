@@ -17,6 +17,7 @@ import itertools
 import json
 import logging
 import math
+from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -123,6 +124,8 @@ _RULES_USE = "Rules in force on the pages this turn reached: apply only one that
 _RULES_UNCHECKED = " Say that a later change to a rule may not be shown."
 _LIMIT_AGENDA_COUNTS = "The agenda shows only counts for <names>."
 _LIMIT_AGENDA_DAY = "The agenda shows only items of <names> for today or overdue, and counts for the rest."
+#: The same where some of the later rows came back.
+_LIMIT_AGENDA_SOME = "The agenda shows only some items of <names>, and counts for the rest."
 _SHORT_LEADS = "Memory found <n>."
 _SHORT_LIMIT = "More may still be in memory."
 #: The same after a recall that was incomplete, where the fit itself cut no rows.
@@ -312,7 +315,7 @@ class _Cutting:
         if part == _MEANINGS:
             return int(bool(self.owed and block.get("category_definitions")))
         if part == _LATER:
-            return int(_agenda_less(block, _AGENDA_DAY) is not block)
+            return len(_later_rows(block))
         if part == _COUNTED:
             return _SHORT if self.owed or _STANCE in self.named else 0
         items = max(len(_items(block, part)), 1)
@@ -446,7 +449,7 @@ class _Cutting:
         if name == "agenda":
             if form >= _COUNTS:
                 return _agenda_less(block, _AGENDA_COUNTS)
-            return block if levels.get(_LATER, 1) else _agenda_less(block, _AGENDA_DAY)
+            return _agenda_less(block, _AGENDA_DAY, _later_rows(block)[:levels.get(_LATER, 0)])
         if name == _PROFILES and name in self.named:
             return self._profiles(block, levels)
         if name not in self.full or levels[name] == self.full[name]:
@@ -537,7 +540,10 @@ class _Cutting:
             limits = [_LIMIT_CUT + (_LIMIT_CUT_GROW if self.grows else _LIMIT_CUT_FULL), *missing, *rows]
             # The first sentence says that not all fitted, and the second covers the rows of an incomplete recall.
             said = (recall_summary._LIMIT_DID_NOT_FIT, *(_INCOMPLETE_ROWS if rows else ()))  # noqa: SLF001
-            shows = _LIMIT_AGENDA_COUNTS if form == _COUNTS else _LIMIT_AGENDA_DAY if "agenda" in cut else None
+            shows = None
+            if "agenda" in cut:
+                shows = (_LIMIT_AGENDA_COUNTS if form == _COUNTS else _LIMIT_AGENDA_SOME if _later_rows(trimmed["agenda"])
+                         else _LIMIT_AGENDA_DAY)
             limits += [_agenda_said(sentence, shows) if shows else sentence
                        for sentence in trimmed.get("limits") or () if not sentence.startswith(said)]
         trimmed["user_summary"] = f"{summary} {suffix}"
@@ -654,17 +660,50 @@ def _points_nowhere(action: Mapping[str, Any], trimmed: Mapping[str, Any]) -> bo
     return bool(blocks) and not any(holds(name) for name in blocks)
 
 
-def _agenda_less(block: Any, kept: Collection[str]) -> Any:
-    """The agenda with only the fields in `kept`, or as it is when it has no other. The rows that leave join its count of
-    cut rows, and the agreed follow-ups' count leaves with the rule that it may only travel with."""
-    if not isinstance(block, Mapping) or set(block) <= set(kept):
+def _later_rows(block: Any) -> list[tuple[str, int]]:
+    """The places of the agenda's rows beyond the day, in the order in which they come back: that of the block's own parts.
+    A part without rows is one place, and the first follow-up brings the rule on when to raise them."""
+    places: list[tuple[str, int]] = []
+    for name, part in block.items() if isinstance(block, Mapping) else ():
+        if name not in _AGENDA_DAY:
+            rows = part.get("rows") if isinstance(part, Mapping) else part
+            places += [(name, index) for index in range(len(rows) if isinstance(rows, list) and rows else 1)]
+    return places
+
+
+def _agenda_less(block: Any, kept: Collection[str], later: Sequence[tuple[str, int]] = ()) -> Any:
+    """The agenda with only the fields in `kept` and the rows in `later`, or as it is when it has no other. The rows that
+    leave join its count of cut rows, and the agreed follow-ups' count leaves with the rule that it may only travel with."""
+    if not isinstance(block, Mapping) or set(block) <= set(kept) or (later and len(later) == len(_later_rows(block))):
         return block
-    rows = sum(len(block[part]) for part in agenda.PARTS if part not in kept and isinstance(block.get(part), list))
-    short = {key: value for key, value in block.items() if key in kept}
-    if isinstance(short.get("counts"), Mapping):
+    short, rows, stay = {}, 0, Counter(name for name, _ in later)
+    for name, part in block.items():
+        count = stay[name]
+        if name in kept:
+            short[name] = part
+        elif count:
+            short[name] = part[:count] if isinstance(part, list) else _fewer_follow_ups(part, count)
+        if name in agenda.PARTS and isinstance(part, list):
+            rows += len(part) - len(short.get(name, ()))
+    if isinstance(short.get("counts"), Mapping) and agenda.AGREED_UNDATED not in short:
         short["counts"] = {name: count for name, count in short["counts"].items() if name != agenda.AGREED_UNDATED}
     if rows:
         short["cut"] = {"rows": int((block.get("cut") or {}).get("rows") or 0) + rows}
+    return short
+
+
+def _fewer_follow_ups(part: Any, count: int) -> Any:
+    """The agreed follow-ups with their first `count` rows, and the others in the part's own counts of what it lacks."""
+    rows = part.get("rows") if isinstance(part, Mapping) else None
+    if not isinstance(rows, list) or len(rows) <= count:
+        return part
+    short = {**part, "rows": rows[:count], "more": int(part.get("more") or 0) + len(rows) - count}
+    # The part names each plan of the rows that it lacks. A ready call for one plan stays, and so does a part that has
+    # rows left out and names no plan.
+    read = part.get("read") or ({} if part.get("more") else {"plans": {}})
+    lost = Counter(row["in"] for row in rows[count:] if row.get("in"))
+    if lost and isinstance(read.get("plans"), Mapping):
+        short["read"] = {**read, "plans": dict(Counter(read["plans"]) + lost)}
     return short
 
 

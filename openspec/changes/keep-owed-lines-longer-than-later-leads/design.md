@@ -80,7 +80,7 @@ So an owed line goes after everything except (a) the status, (b) the rules in fo
 
 The approaches keep their place between the first and the second lead, and they do not count as leads. "The first two leads" are therefore the first lead, the approaches and the second.
 
-**Putting back.** The freed room goes back in the reverse order. A block's items come back from the front, and a block stops at its first item that does not fit. So after the second lead come the first half of the stance, the owed profile entries, the third lead, the rest of the stance, the definitions, the agenda's other rows, the leads after the third, the positions, the rows, and so on up the list. A part can come back where the one before it is too long for the room: a reply without room for a whole profile entry may hold the third lead, or more of the stance. Two things do not come back: the second reference of a lead, and the whole form of the sentence on missing lines once it took its short form (decision 6). The room of that form goes to the lines that it is about.
+**Putting back.** The freed room goes back in the reverse order. A block's items come back from the front, and a block stops at its first item that does not fit. So after the second lead come the first half of the stance, the owed profile entries, the third lead, the rest of the stance, the definitions, the agenda's other rows, the leads after the third, the positions, the rows, and so on up the list. The agenda's other rows leave together and come back one by one: the awaited items, the next days, what ended, then the agreed follow-ups, the first of them with their rule. So a lead after the third never takes the room of a row that would fit. A part can come back where the one before it is too long for the room: a reply without room for a whole profile entry may hold the third lead, or more of the stance. Two things do not come back: the second reference of a lead, and the whole form of the sentence on missing lines once it took its short form (decision 6). The room of that form goes to the lines that it is about.
 
 **In the shortest status two things come back earlier.** A reply takes that status to make room for a find, a lead or a rule. The plain reverse order gave this room to the owed lines first: in the comparison of proof 7 some small sizes then became a refusal, or lost a rule that the old version held. So in that status only:
 
@@ -114,7 +114,7 @@ If the first reply gave up a profile entry too, the room of that entry can bring
 
 ### 4. The agenda and the forms of the status
 
-The person may ask nothing but "What do I have on today?". Then the leads are noise and the day's rows are the answer. So the rows for `today` and `overdue` are part of the status: they outlive the owed lines and the second and third lead. The other rows, for awaited items, the next days and the agreed follow-ups, are step 21. So "What is on this week?" can get a number where it gets rows today, in a reply that must be cut. The scenario "An untopical question gets the agenda" says so from now on.
+The person may ask nothing but "What do I have on today?". Then the leads are noise and the day's rows are the answer. So the rows for `today` and `overdue` are part of the status: they outlive the owed lines and the second and third lead. The other rows, for awaited items, the next days and the agreed follow-ups, are step 21. They come back row by row while the room lasts (decision 2), and the counts cover the rest. So "What is on this week?" can get a number where it gets rows today, in a reply that must be cut. The scenario "An untopical question gets the agenda" says so from now on.
 
 The status has three forms, as today:
 
@@ -124,7 +124,7 @@ The status has three forms, as today:
 
 The fit takes the longest form with which the reply holds the most of three things: something that the turn reached, the first lead, a rule in force. No owed line joins that comparison, because step 21 already gives owed lines the room of the other rows. One thing leaves it: today one of the turn's own skills can also cost the agenda its rows. That would let a skill, which goes at step 15, take the day's items, so it no longer counts here.
 
-The sentence that says which of a plan's items the agenda shows gets a third wording for an agenda that holds only the day's rows: "The agenda shows only items of <names> for today or overdue, and counts for the rest."
+The sentence that says which of a plan's items the agenda shows gets a third wording for an agenda that holds only the day's rows: "The agenda shows only items of <names> for today or overdue, and counts for the rest." With some of the other rows back it says: "The agenda shows only some items of <names>, and counts for the rest."
 
 An owed line is not something that the turn reached. A reply that holds the stance and nothing of what the recall found stays the refusal `RECALL_NEEDS_ROOM`.
 

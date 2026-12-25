@@ -84,10 +84,18 @@ def _rows(part: str, count: int) -> list[dict[str, Any]]:
 def _agenda(**counts: int) -> dict[str, Any]:
     """An agenda with so many rows in each part, all served."""
     return {"available": True, "day": "Monday 2 March",
-            "counts": {**counts, agenda.ENDED: 1, agenda.AGREED_UNDATED: 2}, "plans": ["Kitchen plan"],
+            "counts": {**counts, agenda.ENDED: 1, agenda.AGREED_UNDATED: 3}, "plans": ["Kitchen plan"],
             **{part: _rows(part, count) for part, count in counts.items()}, agenda.ENDED: ["Sharpen the knives"],
-            agenda.AGREED_UNDATED: {"items": [{"title": "Sort the spice shelf", "id": "agreed-0"}], "more": 1,
-                                    "move": "Raise these once."}}
+            agenda.AGREED_UNDATED: {"rows": [
+                {"title": "Sort the spice shelf", "in": "Kitchen plan", "state": "open", "id": "agreed-0"},
+                {"title": "Oil the boards", "in": "Kitchen plan", "state": "open", "id": "agreed-1"}],
+                "more": 1, "read": {"plans": {"Garden plan": 1}}, "move": "Raise these once."}}
+
+
+def _later_rows(block: dict[str, Any]) -> list[str]:
+    """The agenda's rows beyond the day, in the order in which they come back."""
+    return [*(row["id"] for part in ("waiting", "next_days") for row in block.get(part, ())), *block.get(agenda.ENDED, ()),
+            *(row["id"] for row in block.get(agenda.AGREED_UNDATED, {}).get("rows", ()))]
 
 
 def _token(**fields: Any) -> str:
@@ -555,8 +563,8 @@ def test_the_rows_for_the_day_outlive_the_leads_and_the_owed_lines() -> None:
     packet = _packet(agenda=_agenda(**counts), stance=_stance(*(f"Wish number {n} for every single chat." for n in range(20))))
     plans = recall_summary._LIMIT_PLANNING_AGENDA.replace("<names>", "Kitchen plan")
     packet["limits"] = [plans]
-    others = ("waiting", "next_days", agenda.ENDED, agenda.AGREED_UNDATED)
-    seen = set()
+    others = _later_rows(packet["agenda"])
+    seen, came = set(), set()
     for size, reply in _cuts(packet):
         block, lines, leads = reply["agenda"], len(_stance_of(reply)), _leads_of(reply)
         day = "today" in block
@@ -565,21 +573,54 @@ def test_the_rows_for_the_day_outlive_the_leads_and_the_owed_lines() -> None:
         if day:
             assert [(row["state"], row["id"]) for row in (*block["today"], *block["overdue"])] == [
                 ("open", "today-0"), ("open", "today-1"), ("open", "overdue-0")], size
-        rest = [name for name in others if name in block]
-        assert rest in ([], list(others)), size
+        rest = _later_rows(block)
+        assert rest == others[:len(rest)], size
+        came.add(len(rest))
         if rest:
             assert lines == 20 and leads >= 3, size
+        if rest == others:
+            assert block == packet["agenda"] and "agenda" not in _omitted(reply), size
             continue
-        # The other rows are gone, and nothing that is said of the agenda still counts them as shown.
-        assert "agenda" in _omitted(reply) and agenda.AGREED_UNDATED not in block["counts"], size
-        assert "follow-up" not in reply["user_summary"], size
-        assert block["cut"] == {"rows": 7 if day else 10}, size
+        # Some of the other rows are gone, and nothing that is said of the agenda still counts them as shown.
+        lost = (7 if day else 10) - sum(name.startswith(("waiting", "next")) for name in rest)
+        assert "agenda" in _omitted(reply) and block.get("cut") == ({"rows": lost} if lost else None), size
         assert plans not in reply["limits"], size
+        follow_ups = block.get(agenda.AGREED_UNDATED)
+        assert bool(follow_ups) == (agenda.AGREED_UNDATED in block["counts"]) == ("follow-up" in reply["user_summary"]), size
+        if follow_ups:
+            assert len(follow_ups["rows"]) + follow_ups["more"] == block["counts"][agenda.AGREED_UNDATED] == 3, size
+            assert follow_ups["read"] == {"plans": {"Garden plan": 1, "Kitchen plan": 1}} and "move" in follow_ups, size
         if day:
-            assert "The agenda shows only items of Kitchen plan for today or overdue, and counts for the rest." in reply["limits"], size
+            said = "some items of Kitchen plan" if rest else "items of Kitchen plan for today or overdue"
+            assert f"The agenda shows only {said}, and counts for the rest." in reply["limits"], size
             assert block["plans"] == ["Kitchen plan"]
         seen.add((day, bool(lines)))
     assert {(True, True), (False, False)} <= seen, seen
+    assert came == set(range(len(others) + 1)), came
+
+
+@pytest.mark.parametrize("wishes", (WISHES, ()), ids=("a line is owed", "nothing is owed"))
+@pytest.mark.parametrize("words", (1, 40), ids=("ordinary rows", "long rows"))
+def test_no_later_lead_takes_the_room_of_a_row_that_fits(words: int, wishes: tuple[str, ...]) -> None:
+    """The rows left as one group, so a long group stayed away whole while leads after the third came back in its place."""
+    block = _agenda(today=3, waiting=3, overdue=3, next_days=4)
+    for part in agenda.PARTS:
+        for row in block[part]:
+            row["title"] += " and say the size" * words
+    packet = _packet(agenda=block, stance=_stance(*wishes) if wishes else None)
+    others, places, seen = _later_rows(block), recall_fit._later_rows(block), 0
+    for size, reply in _cuts(packet):
+        there = _later_rows(reply["agenda"])
+        assert there == others[:len(there)], size
+        if there == others or _leads_of(reply) <= 3:
+            continue
+        # The same reply with three leads and one row more is too long.
+        one_more = recall_fit._agenda_less(block, recall_fit._AGENDA_DAY, places[:len(there) + 1])
+        assert len(_later_rows(one_more)) == len(there) + 1
+        three = {**reply["task_context"], "candidates": reply["task_context"]["candidates"][:3]}
+        assert recall_fit.text_chars({**reply, "agenda": one_more, "task_context": three}) > size, size
+        seen += 1
+    assert seen or words == 1
 
 
 @pytest.mark.parametrize("names", ("Kitchen plan", "Kitchen plan and Garden plan", "Kitchen plan, Garden plan and Lamp plan"))
@@ -621,8 +662,12 @@ def test_the_meanings_of_the_categories_go_before_a_line_and_no_line_is_said_to_
         entries_held = _entries_of(reply)
         assert block["definitions_omitted"] == 1 + 2 - len(shown), size
         assert all(text.startswith("[") for texts in entries_held.values() for text in texts), size
-        if _leads_of(reply) > 3 or "next_days" in reply["agenda"]:
-            assert len(shown) == 2, size
+        if len(shown) < 2 and (_leads_of(reply) > 3 or _later_rows(reply["agenda"])):
+            # They come back before a row and a later lead, so there they are too long for the room.
+            before = {**reply, "domain_profiles": {**block, "category_definitions": meanings},
+                      "agenda": recall_fit._agenda_less(reply["agenda"], recall_fit._AGENDA_DAY),
+                      "task_context": {**reply["task_context"], "candidates": reply["task_context"]["candidates"][:3]}}
+            assert recall_fit.text_chars(before) > size, size
         if shown:
             # A part comes back alone where the owed one before it was too long for the room.
             assert (lines == 3 and len(entries_held) == 2) or "Garden" not in entries_held, size
