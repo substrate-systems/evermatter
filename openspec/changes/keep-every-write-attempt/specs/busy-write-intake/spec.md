@@ -278,7 +278,7 @@ A covered save that commits SHALL close a `kept` row of its own caller scope wit
 
 ### Requirement: A landing that could not close its kept row closes it later
 
-A `kept` row SHALL record the claim that the same call takes when it is sent again. Where a landing could not close the row, the sweep SHALL close it as applied when that claim proves a whole landing after the row's last refusal. No other evidence SHALL close the row this way: a call that takes no claim, another caller's identical call and an earlier landing leave it open. A row that holds files SHALL stay open, because the claim does not name their bytes.
+A `kept` row SHALL record the claim that the same call takes when it is sent again. Where a landing could not close the row, the sweep SHALL close it as applied when that claim, or an applied queued save of the same call, proves a whole landing after the row's last refusal. No other evidence SHALL close the row this way: another caller's identical call and an earlier landing leave it open. A row that holds files SHALL stay open, because the claim does not name their bytes.
 
 #### Scenario: The sweep closes the row of a save that landed
 
@@ -314,7 +314,7 @@ A row that holds no file, and whose save sends files, SHALL close by the claim o
 
 ### Requirement: A redeem writes nothing when its save landed or may have landed
 
-A redeem of a `kept` row that holds no file, also a superseded one, SHALL read the claim that the row records before it sends. It SHALL write nothing when the claim proves a landing after the row's last refusal, or cannot rule one out. A save of files that can answer from an earlier copy, whose claim holds no reply for them, is sent, as "A landed save of files closes its kept row later only by its reply" says.
+A redeem of a `kept` row that holds no file, also a superseded one, SHALL read the claim that the row records, and the queued saves of the same call, before it sends. It SHALL write nothing when they prove a landing after the row's last refusal, or cannot rule one out. A save of files that can answer from an earlier copy, whose claim holds no reply for them, is sent, as "A landed save of files closes its kept row later only by its reply" says.
 
 #### Scenario: A superseded row counts from the save that superseded it
 - **WHEN** a kept row that holds no file is superseded, and a redeem reads its claim
@@ -345,12 +345,18 @@ A redeem of a `kept` row that holds no file, also a superseded one, SHALL read t
 
 ### Requirement: A redeem waits while the row's own call runs
 
-A redeem that reads the claim of its row SHALL answer a retryable busy refusal while that call still runs, and when it cannot read the claim. With no recorded claim, or one that is gone, it SHALL send, and a save that landed unseen may be written again.
+A redeem that reads the claim of its row SHALL answer a retryable busy refusal while that call still runs, and when it cannot read the claim. A call that is sent again while a redeem of its own row runs SHALL get the same refusal, write nothing and queue nothing. With no recorded claim, or one that is gone, the redeem SHALL send, and a save that landed unseen may be written again.
 
 #### Scenario: The call was sent again and still runs
 
 - **WHEN** a kept save is sent again, and the agent redeems its row while that call runs
 - **THEN** the redeem gets a retryable busy refusal, writes nothing, and the row stays kept
+
+#### Scenario: The call is sent again beside its redeem
+
+- **WHEN** an agent redeems a kept save, and sends the same call again before the redeem has ended
+- **THEN** the call gets a retryable busy refusal that names no new failed save
+- **AND** the change is written once
 
 ### Requirement: A redeem of a kept file sends it without a landing check
 
