@@ -137,11 +137,9 @@ def beside_change(
     standing = Counter(map(_key, before.document.units))
     added = kept - standing
     categories = _categories(added)
-    others = kept.keys() & standing.keys()
-    gains = about is None and kept.total() > standing.total() and bool(others)
-    if not added or not (
-        gains or after.document.errors or any(not categories.isdisjoint(names) for names, _text in others)
-    ):
+    gains = about is None and kept.total() > standing.total()
+    # Nothing else may end this here: a caller who may not read every line would see from the silence that one is hidden.
+    if not added:
         return None
     # More lines of a category than before: a line that the change only rewords is no new one.
     grown = _by_categories(added) - _by_categories(standing - kept)
@@ -150,7 +148,7 @@ def beside_change(
         found = _listed(root, [before.path], categories, after.document, about)
         if gains and found.live and any(found.categories.isdisjoint(names) for names in grown):
             every = _listed(root, [before.path], None, after.document)
-            if every.total > found.total:
+            if every.total > found.total or every.unchecked > found.unchecked:
                 lead = MIXED_CATEGORIES if found.total else OTHER_CATEGORIES
                 found = every
     except _READ_FAILED:
