@@ -11,7 +11,7 @@
 
 ## 3. The saves of a day
 
-- [ ] 3.1 Write the head of the unit's short id into each `observe` entry of the log, bring every writer of the log to `prepend_log_entry` with unchanged bytes, and let `vault.read_operation_log` return each entry's body.
+- [ ] 3.1 Write the head of the unit's short id into each `observe` entry of the log, bring every writer of the log to `prepend_log_entry` so that it quotes the body, with a test on a title that holds a line break, and let `vault.read_operation_log` return each entry's body.
 - [ ] 3.2 Read the log, the row transactions and the counts of the queued-write review for a range of days, with the table of operations and its check in the test suite.
 - [ ] 3.3 Add the operation with its reply, limits and refusals, in memories kept in files and in the store.
 - [ ] 3.4 Test closed folders, removed and moved facts and pages, rows that are gone, imports, other logins, the owner inside a read of the store, archives, bare dates, the time zone and a record that cannot be read.
