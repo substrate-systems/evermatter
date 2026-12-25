@@ -127,8 +127,9 @@ def attach(manager: Any, directory: Path, *, host: str, port: int) -> None:
         directory,
         python=lambda: manager.serving_python() if manager.read_engine.installed() else None,
         absence=lambda: "no_read_engine",
-        command=lambda python: [
-            *runtime._child_entrypoint({"python": python}, MODULE), "--host", host, "--port", str(port)],  # noqa: SLF001
+        # Not `_child_entrypoint`: during a release change that starts a release without a stop protocol by the worker's
+        # own bootstrap, and no such release has a door.
+        command=lambda python: [python, "-I", "-m", MODULE, "--host", host, "--port", str(port)],
         environment=lambda: runtime._owned_child_environment(None),  # noqa: SLF001 - the worker's own environment
         advertise=upstream.advertise,
         memory_bytes=memory,
