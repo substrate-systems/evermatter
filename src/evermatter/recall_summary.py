@@ -193,9 +193,11 @@ BLOCK_KEEP: Mapping[str, frozenset[str]] = {
     "map": frozenset({"description", "items"}),
     "skills": frozenset({"advice", "names_advice", "names", "items", "turn_items", "note"}),
     # A served line's `categories` stay on it, inside the kept `lines`; their meanings and the count left out stay too.
-    # `omitted` names each profile a cap or the budget cut, so a cut is never silent in the compact reply.
+    # `omitted` names the first profiles that a cap or the budget cut and `omitted_more` counts the others, so a cut is
+    # never silent in the compact reply.
     "domain_profiles": frozenset({
         "about", "profiles", "items", "category_definitions", "definitions_omitted", "omitted",
+        "omitted_more",
     }),
     "domain_registers": frozenset({"registers", "omitted"}),
 }

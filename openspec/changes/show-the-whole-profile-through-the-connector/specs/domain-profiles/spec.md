@@ -12,7 +12,7 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 - **AND** The semantic reading SHALL cost in proportion to the number of profile pages, not the size of the vault.
 - **AND** A lexical reading SHALL run one bounded keyword query over the same pages. It SHALL read the catalogue at the lexical checkpoint the activation request already holds, and SHALL NOT take a new freshness snapshot or walk the vault. A catalogue that is not ready at that checkpoint leaves the reading unrun.
 - **AND** A page that the semantic reading scored SHALL be selected only when its semantic score reaches `budgets.profile_semantic_floor`; its keyword score SHALL neither select nor rank it. A page that the semantic reading did not score SHALL be selected when its keyword score reaches `budgets.profile_lexical_floor`. The keyword query SHALL run only when at least one candidate page has no semantic score.
-- **AND** Pages selected by their semantic score SHALL rank before pages selected by their keyword score, and within each group by the selecting score divided by its floor, and the response SHALL keep at most `budgets.profile_domains_max` selected domains. A selected domain that this cap cuts SHALL be listed in `omitted` with its `domain`, `label`, `ref` and `basis`, after the same admission as a served one, unless it is already served as an ancestor of a kept domain. Subject domains have their own cap, and ancestors follow after both caps, so they count against neither.
+- **AND** Pages selected by their semantic score SHALL rank before pages selected by their keyword score, and within each group by the selecting score divided by its floor, and the response SHALL keep at most `budgets.profile_domains_max` selected domains. A selected domain that this cap cuts SHALL be listed in `omitted` with its `domain`, `label`, `ref` and `basis`, within the bound that a compact connector recall has for that list, after the same admission as a served one, unless it is already served as an ancestor of a kept domain. Subject domains have their own cap, and ancestors follow after both caps, so they count against neither.
 - **AND** The three limits are vault-owned activation conventions with shipped defaults of 0.50, 8.5 and 2. The floors accept a number in 0..1 and 0..100, and the cap accepts a whole number in 1..8.
 - **AND** `selection` SHALL be `semantic` when the vector reading ran, `lexical` when it could not run and only the keyword reading did, and `none` when neither reading could run.
 - **AND** For a caller who sees only part of the vault, each reading SHALL score only the profile pages that caller can see, and the keyword reading SHALL take its statistics over those pages, so that no hidden page moves a score.
@@ -34,7 +34,7 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 - **AND** For other callers, the fitter SHALL consider each directly touched domain immediately followed by its ancestors, nearest first, the turn's selected domains before the working subject's.
 - **AND** The block SHALL keep the fitter's order and include each domain once.
 - **AND** When unrestricted source access changes the fitting order of a nonempty block, the packet guard and command release SHALL recheck access. If access has narrowed, the fitted reply, its continuation and its compiled generation SHALL be withheld. The dispatcher SHALL recheck collection ownership and full-source access before recording served context or one-time notices.
-- **AND** A profile that does not fit SHALL be listed in `omitted` with its `domain`, `label`, `ref` and `basis`, so the agent can read it on demand.
+- **AND** A profile that does not fit SHALL be listed in `omitted` with its `domain`, `label`, `ref` and `basis`, so the agent can read it on demand. A compact connector recall bounds that list, under the requirement "A compact connector recall names few of the profiles without room".
 - **AND** Lines SHALL follow page path and unit order.
 - **AND** When several profile pages exist for one domain, their lines SHALL be joined in page path order.
 
@@ -146,7 +146,7 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 
 ### Requirement: A connector recall brings the whole profile of the product
 
-A compact connector recall of at least the default size SHALL bring every line of a touched profile that the caller may see, while the budget for connector recalls holds it. A profile without room SHALL be named and SHALL NOT count as delivered. Each profile with lines SHALL state before them how many it shows, and a cut one how many are missing. `profiles` SHALL be the last key of that block.
+A compact connector recall of at least the default size SHALL bring every line of a touched profile that the caller may see, while the budget for connector recalls holds it. A profile without room SHALL NOT count as delivered. Each profile with lines SHALL state before them how many it shows, and a cut one how many are missing.
 
 #### Scenario: A goal past the ordinary budget
 - **WHEN** an assistant without hooks recalls for the first time about a product whose profile is longer than the ordinary budget
@@ -163,3 +163,11 @@ A compact connector recall of at least the default size SHALL bring every line o
 #### Scenario: A small recall came first
 - **WHEN** a caller asked for less than the default size and then recalls at the default size about the same product
 - **THEN** the second reply holds every line of the profile
+
+### Requirement: A compact connector recall names few of the profiles without room
+
+A compact connector recall of any size SHALL name at most 3 profiles without room, the strongest first, and SHALL count the others in `omitted_more`. Both fields SHALL stand after `profiles`, last in the block. Every other reply SHALL name each such profile.
+
+#### Scenario: Many products match one message
+- **WHEN** a compact connector recall, of the default size or one character less, matches 80 products and has room for two of their profiles
+- **THEN** the reply holds the goals of those two, then the names of 3 others, then the count of the remaining 75

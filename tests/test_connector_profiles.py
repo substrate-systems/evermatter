@@ -20,6 +20,7 @@ from test_domain_profiles import (
     BOTH_TURN,
     GAMES_TURN,
     KB,
+    TAXONOMY,
     _activate,
     _profile,
     _refresh,
@@ -32,6 +33,7 @@ from test_governance_egress import _external
 from test_working_set_withheld_twins import _withhold
 
 from evermatter import (
+    activation_conventions,
     command_surface,
     commands,
     disk_report,
@@ -105,7 +107,7 @@ def test_a_first_default_recall_holds_every_goal_of_the_product(profiles_vault: 
     entry = _entry(reply)
     assert len(entry["lines"]) == 14 and entry["lines"][-1]["text"].endswith(DECIDES)
     assert entry["lines_shown"] == 14 and "omitted" not in entry
-    assert [*reply][-1] == "domain_profiles" and [*reply["domain_profiles"]][-1] == "profiles"
+    assert [*reply][-1] == "domain_profiles" and [*reply["domain_profiles"]][-2:] == ["profiles", "omitted"]
     assert all([*each][-1] == "lines" for each in reply["domain_profiles"]["profiles"])
 
 
@@ -119,6 +121,48 @@ def test_each_recall_without_a_token_holds_the_profile_and_one_with_it_is_not_to
 
     assert _texts(first) == _texts(again) and DECIDES in _texts(first)[-1]
     assert not any(entry.get("lines") for entry in held.get("domain_profiles", {}).get("profiles", ()))
+
+
+def _many_shelves(vault: Path, count: int) -> None:
+    """`count` products whose profiles all match one message."""
+    shelves = [f"shelf-{n:02}" for n in range(count)]
+    _write(vault, f"{KB}/_Schema/source-taxonomy.yaml",
+           TAXONOMY + "".join(f"  {name}: {{label: {name.title()}}}\n" for name in shelves))
+    for n, name in enumerate(shelves):
+        _profile(vault, name, [name], f"- [goal] Every porcelain vase dries slowly {'and evenly ' * (n % 7)}first. ^{name}\n")
+    _set_budgets(vault, profile_lexical_floor=0)
+    _refresh(vault)
+
+
+@pytest.mark.parametrize("size", (working_set.DEFAULT_BUDGET_CHARS - 1, working_set.DEFAULT_BUDGET_CHARS))
+@pytest.mark.parametrize("count", (20, 80))
+def test_the_names_of_profiles_without_room_are_few_and_stand_after_the_goals(
+    profiles_vault: Path, connector, count: int, size: int,
+) -> None:
+    """Catches one name for each product that matched: the list then grew with the memory, and stood before the goals."""
+    _many_shelves(profiles_vault, count)
+
+    reply = connector("How does a porcelain vase dry", max_chars=size)
+
+    block, text = reply["domain_profiles"], recall_summary.in_lines(reply)
+    goals = [line["text"] for entry in block["profiles"] for line in entry["lines"]]
+    assert len(goals) == 2 and len(block["omitted"]) == 3 and block["omitted_more"] == count - 5
+    named = text.index('"omitted":[', text.index('"domain_profiles"'))
+    assert max(text.index(json.dumps(goal)) for goal in goals) < named < text.index('"omitted_more"')
+    whole = size == working_set.DEFAULT_BUDGET_CHARS
+    setting = activation_conventions.load_conventions(profiles_vault).conventions.budget(SETTING)
+    assert _beside(reply) <= size if whole else len(text) <= size
+    assert len(text) <= size + setting * whole
+    if whole:
+        assert [*reply][-1] == "domain_profiles" and [*block][-3:] == ["profiles", "omitted", "omitted_more"]
+
+
+def test_a_full_recall_and_the_other_surfaces_name_every_profile_without_room(profiles_vault: Path, connector) -> None:
+    _many_shelves(profiles_vault, 20)
+    turn = "How does a porcelain vase dry"
+
+    for packet in (connector(turn, response_detail="full"), _activate(profiles_vault, turn)):
+        assert len(packet["domain_profiles"]["omitted"]) == 18 and "omitted_more" not in packet["domain_profiles"]
 
 
 def test_two_products_then_the_second_alone(profiles_vault: Path, connector) -> None:

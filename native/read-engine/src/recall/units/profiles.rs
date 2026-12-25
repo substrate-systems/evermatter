@@ -40,6 +40,8 @@ struct Profiles {
     /// The characters of one profile and of all of them.
     each: i64,
     total: i64,
+    /// How many profiles without room the block names. None names each.
+    named: Option<usize>,
     domains: HashMap<String, Domain>,
     subjects: Vec<Subject>,
     /// What each category of the vocabulary means.
@@ -216,12 +218,17 @@ impl Part for Profiles {
             }
         }
         let state = if profiles.is_empty() && omitted.is_empty() { "empty" } else { "ready" };
+        // The records of all of them stay: the count of those without a name rests on their pages too.
+        let more = self.named.map_or(0, |most| omitted.split_off(most.min(omitted.len())).len());
         let mut block = vec![
             ("state", J::str(state)),
             ("profiles", J::Arr(profiles)),
             ("omitted", J::Arr(omitted)),
             ("selection", J::str(evidence)),
         ];
+        if more > 0 {
+            block.push(("omitted_more", J::Int(i64::try_from(more).map_err(|_| Reason::StoreError)?)));
+        }
         if let Some((definitions, left_out)) = self.define(&shown, self.total - used)? {
             block.extend([("category_definitions", J::Arr(definitions)), ("definitions_omitted", J::Int(left_out))]);
         }

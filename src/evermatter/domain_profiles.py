@@ -395,7 +395,8 @@ def compile_block(
     bound outside the request's `max_chars`. A profile the caller holds at its current generation is
     `unchanged`: it spends none of the total. A profile that does not fit, or that a domain cap cut, is listed in
     `omitted` by domain, label, page ref and basis, so the agent can read it on demand; the vault holds no limit on
-    how many profiles or levels exist.
+    how many profiles or levels exist. A compact connector recall names the first `connector_profiles.NAMED_MOST` of
+    them, and `omitted_more` counts the others.
 
     Each served or omitted entry carries `basis`, the route that put its domain there. It stays out of the entry's
     generation, so a changed score alone never resends a profile the caller holds.
@@ -480,6 +481,11 @@ def compile_block(
                 "basis": reading.basis_of(domain, scored=sees_all),
             })
             pinned.extend(units)
+    # Every one of them stays pinned: the count of those without a name rests on their pages too.
+    most = connector_profiles.named_most()
+    if most is not None and (more := len(block["omitted"]) - most) > 0:
+        del block["omitted"][most:]
+        block["omitted_more"] = more
     _define(block, total - used, meanings)
     # A turn that touched a profile the budget could not hold is not an empty one: `omitted` names it.
     block["state"] = "ready" if block["profiles"] or block["omitted"] else "empty"

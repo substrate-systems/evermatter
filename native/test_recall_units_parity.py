@@ -36,7 +36,13 @@ from test_recall_work_parity import install_knowing  # noqa: E402
 from test_search_parity import underived  # noqa: E402
 from test_working_set_withheld_twins import _withhold  # noqa: E402
 
-from evermatter import init, kbdir, prominence_preferences, read_door_recall, unit_corrections  # noqa: E402
+from evermatter import (  # noqa: E402
+    init,
+    kbdir,
+    prominence_preferences,
+    read_door_recall,
+    unit_corrections,
+)
 from evermatter.governance.principal import request_scope  # noqa: E402
 
 pytestmark = pytest.mark.timeout(550)
@@ -410,6 +416,30 @@ def test_a_goal_whose_category_the_engine_leaves_to_python_is_in_the_reply(
     served = same_parts(vault_root, engine, tmp_path, packets, files, (small, whole),
                         carried=dict.fromkeys((small["turn"], whole["turn"]), "page_unported"))
     assert "never four" not in str(served[0]) and "never four" in str(served[1]["domain_profiles"]), served[1]["domain_profiles"]
+
+
+#: More domains than a reply names, whose profiles all share the words of one message.
+SHELVES = {
+    f"{SCHEMA}/source-taxonomy.yaml":
+        "schema_version: 1\ndomains:\n" + "".join(f"  shelf-{number}: {{label: Shelf {number}}}\n" for number in range(9)),
+    f"{SCHEMA}/activation-conventions.yaml": "schema_version: 1\nbudgets:\n  profile_lexical_floor: 0\n",
+    **{path: text for number in range(9) for path, text in profile(
+        f"shelf-{number}", f"shelf-{number}", f"[goal] Each porcelain vase dries slowly {'and evenly ' * number}first.").items()},
+    # The turn reaches a page beside the profiles, or the comparison calls it empty.
+    **page("Porcelain vase kiln", "type: insight\nstatus: active\n", "The kiln shelf holds each porcelain vase.\n"),
+}
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_connector_recall_names_as_few_profiles_without_room_as_python_does(
+    vault_root, engine, tmp_path, packets,  # noqa: F811
+):
+    """Catches an engine that names each product that matched, and one that also cuts the list of a reply in full detail."""
+    asked = {"turn": "What does the porcelain vase kiln dry first"}
+    turns = (asked, asked | {"max_chars": 2000}, asked | {"response_detail": "full"})
+    blocks = [packet["domain_profiles"] for packet in same_parts(vault_root, engine, tmp_path, packets, SHELVES, turns)]
+
+    assert [(len(block["omitted"]), block.get("omitted_more")) for block in blocks] == [(3, 4), (3, 4), (7, None)], blocks
 
 
 class _Session(list):

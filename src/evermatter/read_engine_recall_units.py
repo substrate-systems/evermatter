@@ -198,7 +198,13 @@ def _domains(root: Path) -> dict[str, Any]:
 
 
 def _domain_profiles(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
-    from . import activation_conventions, connector_profiles, context_views, domain_profiles, source_taxonomy
+    from . import (
+        activation_conventions,
+        connector_profiles,
+        context_views,
+        domain_profiles,
+        source_taxonomy,
+    )
 
     # By the request, so never among the kept settings: a connector recall has a larger budget than any other.
     each, total = connector_profiles.budgets(activation_conventions.load_conventions(root).conventions.budget)
@@ -206,6 +212,7 @@ def _domain_profiles(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
         **_domains(root),
         "each": each,
         "total": total,
+        "named": connector_profiles.named_most(),
         "about": domain_profiles._about(root, context_views.CallerView.current(root)),  # noqa: SLF001
         "subjects": _subjects(root, source_taxonomy.load_taxonomy(root), args),
     }

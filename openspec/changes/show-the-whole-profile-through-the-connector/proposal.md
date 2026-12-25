@@ -9,6 +9,7 @@ The same reply also cuts the list of the person's own skills down to a count. Th
 - A connector recall of the default size or more asks the engine for whole profiles, through a budget of its own.
 - The profiles stand beside the size that the caller asked for, last in the reply, and the fit no longer takes them away.
 - A profile that is still cut says how many lines are missing.
+- A reply names at most three profiles that had no room, after the goals, and counts the others.
 - When the skills' descriptions do not fit, the reply names the skills.
 - Every connector reply begins with its summary, its limits and the next step, so that a client that cuts a long reply keeps them.
 
@@ -23,6 +24,6 @@ The same reply also cuts the list of the person's own skills down to a count. Th
 ## Impact
 
 - `activation_conventions.py` and its shipped file, `domain_profiles.py`, `command_surface.py`, `recall_fit.py`, `recall_summary.py`, the step that adds the notices to a reply (`write_intake.py`, `write_intake_notice.py`, `reporting_detail.py` and their caller), and the settings that Python sends to the read engine (`read_engine_recall_units.py`).
-- The engine's code does not change: its profile budgets already come with each request.
+- The engine's profile budgets already come with each request. Its code changes in one place, `profiles.rs`: the bound on the names of the profiles without room.
 - `read_engine_recall_units.py` comes with the change that serves recall from the read engine, so this change is built on top of that one.
 - Task 6.4 of `print-the-whole-profile-at-session-start` ends with this change.

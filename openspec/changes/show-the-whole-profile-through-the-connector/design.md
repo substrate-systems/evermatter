@@ -10,7 +10,7 @@ A connector recall has three steps. The engine compiles a packet. The release ru
 
 **Goals:** every goal of the product that a message is about reaches an assistant that has only the connector, at its first default recall about that product. The assistant knows the names of the person's skills.
 
-**Non-goals:** the profile before the first recall, because no client without hooks offers a moment for it. Which products a message is about. A change in the engine's code.
+**Non-goals:** the profile before the first recall, because no client without hooks offers a moment for it. Which products a message is about.
 
 ## Decisions
 
@@ -20,7 +20,7 @@ A connector recall of at least the default size sends a larger number for both b
 
 So one place decides which lines are served, released, counted and recorded:
 
-- A second product that no longer fits is named, not recorded, and comes whole when a later message is about it.
+- A second product that no longer fits is named within the bound of decision 3, not recorded, and comes whole when a later message is about it.
 - An edit of any line within the budget changes the generation, so the profile is sent again. An edit past the budget does not. The count of missing lines tells the assistant to read the page.
 - The release rules judge each line as before, and the read process has the record of each line that its last check needs.
 
@@ -40,7 +40,9 @@ The fit no longer counts or cuts the profiles of such a recall. Their own budget
 
 The key `domain_profiles` stands last in the text that the server sends, after every other key. The transport adds the save notice, the unsettled saves and the reporting detail after the tool has returned. For such a recall it puts them before the profiles, because nothing else tells the person that a save failed.
 
-Inside the block, `profiles` is the last key, after `omitted`, the definitions and `about`. A profile with lines states how many lines it shows before them. A client that cuts a long reply then loses the end of the profiles and nothing else, and the assistant can see that lines are missing and read the page. Every other reply changes its order only as decision 7 says.
+Inside the block, `profiles` stands after the definitions and `about`. A profile with lines states how many lines it shows before them. Only the names of the profiles without room follow. A client that cuts a long reply then loses those names first, then the end of the profiles and nothing else, and the assistant can see that lines are missing and read the page.
+
+A compact connector recall of any size names at most 3 profiles without room, the strongest first, and `omitted_more` counts the others. Without that bound the list holds one name for each product that matched. It then grows with the memory: at the default size nothing counts it, and below that size it takes the room of the goals. The engine gets the bound with each request, as it gets the two budgets, and cuts the list itself, so both engines give one reply. The bound is a constant and not a vault setting, because a name past the third helps no answer and a search finds the page. Full detail, REST, the CLI and the hooks name every such profile, as before. Every other reply changes its order only as decision 7 says.
 
 ### 4. The missing count travels
 
@@ -73,6 +75,7 @@ Free tests, on both engines where recall has two:
 - No token: each recall holds the profile.
 - A restricted caller sees no trace of a withheld line, also when its page holds one of the lines past the ordinary budget.
 - The other parts of the packet are equal with the larger and the ordinary budgets, with three exceptions: the registers follow the profiles that are served, `continuity` holds their generations, and `budget.serialized_chars` counts their text.
+- 20 and 80 matching products, at the default size and one character below: three names and a count, after the goals, within the size and, from the default size up, the profiles' budget.
 - In the text that the server sends, the profiles stand last, also beside a save notice, unsettled saves and the reporting detail.
 - A line whose category sends the recall back to Python gives the same reply.
 - REST and hook packets are unchanged, byte for byte, except for a vault with an excluded folder: there decision 5 applies to them too. A reply in full detail holds the same fields and values.

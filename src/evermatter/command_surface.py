@@ -1194,7 +1194,8 @@ def bind_vault(
         fits = command is not None and command.name == "activate_context" and (
             str(kwargs.get("response_detail") or "compact") == "compact")
         with (context, principal_module.request_scope(principal), principal_module.invocation_scope(),
-              vocabulary_delta.held(fits) as owed, connector_profiles.scope(fits and connector_profiles.asked(kwargs))):
+              vocabulary_delta.held(fits) as owed,
+              connector_profiles.scope(compact=fits, whole=fits and connector_profiles.asked(kwargs))):
             if command is None:
                 return leaf(*injected, **kwargs)
             if view_refusal is not None:
