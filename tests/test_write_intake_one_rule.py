@@ -379,6 +379,11 @@ def _cases(call: Mapping[str, Any]) -> Iterator[Case]:
         yield Case(argument, "left out", _with(call, argument, without=True), frozenset(refused))
 
 
+def _requires(operation: Any, name: str) -> bool:
+    """Whether a page edit of this kind is refused without the value of `name`."""
+    return isinstance(operation, Mapping) and OPERATION_MODELS[operation["kind"]].model_fields[name].is_required()
+
+
 def _closes(custody: operation_entries.Custody, case: Case, call: Mapping[str, Any], *, refused: bool) -> bool:
     """What the rule says about the kept save when `case` lands."""
     name = case.argument.rpartition(".")[2]
@@ -388,6 +393,8 @@ def _closes(custody: operation_entries.Custody, case: Case, call: Mapping[str, A
     if path in custody.target:
         # The id of a relation suggestion stands for its reference, which the committed save names.
         return False
+    if case.change == "left out" and path[0] == "operation" and _requires(call["operation"], name):
+        return False  # an edit without it is refused, so it is no later save
     if path in {*(guard.path for guard in custody.guard), *custody.pins}:
         return True  # a version that the call checked is no value that it saves
     if custody.binding == "relation_review" and name == "item_id":
@@ -413,7 +420,7 @@ class _Kept:
             target=write_intake_target.key(vault, self.custody, call, found, for_resend=True),
             resolved_target=(call["path"], "") if self.custody.names_a_page else None)
         assert attempt.target is not None
-        self.id = write_intake_kept.keep(vault, attempt).ref.removeprefix(write_intake.REF_PREFIX)
+        self.id = write_intake_kept.keep(vault, attempt).intake_id
         with self._write() as conn:
             # The row's own call closes it by its digest. Without one, only the rule can close it.
             conn.execute("UPDATE intake SET argument_digest = 'none', resend_digest = NULL WHERE id = ?", (self.id,))
@@ -464,8 +471,8 @@ def test_a_kept_save_is_closed_only_by_a_save_that_holds_each_of_its_values(
                 said.append("closes" if closed else "stays")
                 if closed != _closes(kept.custody, case, call, refused=refused):
                     wrong.append((case.argument, case.change, "refused" if refused else "not refused", said[-1]))
-            table.append(f"{case.argument:32}{case.change:13}{said[0]:13}{said[1]}")
-    print(f"{command} {operation}\n{'argument':32}{'later save':13}{'not refused':13}refused", *table, sep="\n")
+            table.append(f"{case.argument:34}{case.change:13}{said[0]:13}{said[1]}")
+    print(f"{command} {operation}\n{'argument':34}{'later save':13}{'not refused':13}refused", *table, sep="\n")
     assert not wrong
 
 

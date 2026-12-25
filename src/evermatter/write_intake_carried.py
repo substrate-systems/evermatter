@@ -49,6 +49,10 @@ PLACES = frozenset({  # nosemgrep: ep-word-set -- closed argument names of the e
 #: The arguments that pick the kind of save, which no correction changes.
 _KINDS_OF_SAVE = frozenset({"operation", "action"})  # nosemgrep: ep-word-set -- closed selector names.
 
+#: The longest text whose lines are compared, in characters. The reply of the save that landed waits for this, so a kept
+#: text or a later one that is longer closes a row only as an equal text.
+LONGEST_COMPARED = 100_000
+
 #: A value of a call, under its argument's name, or under its bag and its name there for a field of a row or a page.
 Key = str | tuple[str, str]
 
@@ -125,6 +129,8 @@ def _repaired(kept: str, landed: str, about_a_relation: bool) -> bool:
     The name of a relation may be another one only where the refusal was about a relation: then the lines that no whole
     line matches are compared without it.
     """
+    if max(len(kept), len(landed)) > LONGEST_COMPARED:
+        return False
     asked, made = _lines(kept), _lines(landed)
     lost = _unmatched(asked, made)
     if lost and about_a_relation:
@@ -149,7 +155,7 @@ def _unmatched(lines: list[str], others: list[str]) -> list[str]:
 #: a name, so `1.`, `[12]`, `[x]` and `[Oda]` are words of the line.
 _BULLET = re.compile(r"[-*+][ \t]+(?=\S)")
 _LABEL = re.compile(r"\[[a-z][^\]\n]+\](?!\()[ \t]*(?=\S)")
-_RELATION = re.compile(r"([a-z][a-z_-]*)[ \t]*:?[ \t]+(?=\[\[[^\[\]\n]+\]\]$)")
+_RELATION = re.compile(r"([a-z][a-z_-]*)(?:[ \t]*:)?[ \t]+(?=\[\[[^\[\]\n]+\]\]$)")
 _STARS = re.compile(r"(?<![\w*])(\*{1,3})(?=[^\s*])([^*]+)(?<=\S)\1(?![\w*])")
 _UNDERSCORES = re.compile(r"(?<!\w)(_{1,3})(?=[^\s_])([^_]+)(?<=\S)\1(?!\w)")
 
@@ -171,8 +177,8 @@ def _whole(line: str) -> str:
 
 
 def _unnamed(line: str) -> str:
-    """The words of a line without the name of its relation."""
-    return _words(_RELATION.sub("", line, count=1))
+    """The words of a line without the name of its relation, which starts the line."""
+    return _words(line if (named := _RELATION.match(line)) is None else line[named.end():])
 
 
 def _words(line: str) -> str:
@@ -183,6 +189,8 @@ def _dates_its_text(kept: Mapping[Key, Any], landed: Mapping[Key, Any]) -> bool:
     """Whether the statement left out its refused date and says it in its text, as the refusal advises."""
     date, text, dated = kept.get("as_of"), kept.get("content"), landed.get("content")
     if landed.get("as_of") is not None or not (isinstance(date, str) and isinstance(text, str) and isinstance(dated, str)):
+        return False
+    if len(dated) > LONGEST_COMPARED:
         return False
     said = re.escape(text.strip().rstrip(".").casefold())
     return bool(date.strip() and said and re.search(rf"(?<!\w){said}(?!\w)", dated.casefold())

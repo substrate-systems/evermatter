@@ -162,6 +162,36 @@ def test_a_text_with_its_refused_markup_corrected_closes_and_a_reworded_line_doe
         barn = note("Barn", *corrected)
         renamed = {**barn, "content": barn["content"].replace("- supports", "- refines")}
         assert client.lists(code, "create_note", note("Barn", *refused), renamed)
+    else:
+        # The refusal was about the name of a relation, and a word inside a sentence is none.
+        said = note("Barn", *refused), note("Barn", *corrected)
+        likes, hates = ({**call, "content": f"{call['content']}\n\nOda {word} [[{_OTHER}]]"}
+                        for call, word in zip(said, ("likes", "hates"), strict=True))
+        assert client.lists(code, "create_note", likes, hates)
+
+
+def test_a_text_too_long_to_compare_closes_only_with_an_equal_one(client: _Client, monkeypatch) -> None:
+    """The save that lands waits for the comparison, so its size is bounded. In doubt the row stays."""
+    def note(title: str, label: str, **more) -> dict:
+        return {"title": title, "content": f"# {title}\n\n## Observations\n\n- [{label}] The {title} is oak.\n",
+                **_ALONE, **more}
+
+    code = "MISSING_SEMANTIC_UNIT"
+    assert not client.lists(code, "create_note", note("Gate", "config/rule"), note("Gate", "fact"))
+    monkeypatch.setattr(write_intake_carried, "LONGEST_COMPARED", 20)
+    assert client.lists(code, "create_note", note("Shed", "config/rule"), note("Shed", "fact"))
+    assert not client.lists("INVALID_ARGUMENT", "create_note", note("Barn", "fact", kind="no such kind"), note("Barn", "fact"))
+
+
+@pytest.mark.parametrize("line", ["a" * 50_000, f"a{' ' * 50_000}b", "- *a " * 10_000, "[[a" * 16_000, "a_" * 25_000],
+                         ids=["word", "spaces", "stars", "links", "underscores"])
+def test_a_long_line_is_compared_in_one_pass(line: str) -> None:
+    """Defect: the name of a relation was looked for from every letter of a line, so a long word held the save's reply."""
+    kept, landed = ({"title": "Gate", "content": text} for text in (line, f"{line}x"))
+    custody = commands.save_custody(_command("remember"), kept)
+    started = time.process_time()
+    assert not write_intake_carried.carries(custody, landed, custody, kept, frozenset({"content", "relations"}))
+    assert time.process_time() - started < 2
 
 
 def test_the_same_change_in_another_place_leaves_the_refused_one_listed(client: _Client) -> None:
@@ -188,7 +218,7 @@ def test_the_same_change_in_another_place_leaves_the_refused_one_listed(client: 
     assert client.lists("ROW_NOT_FOUND", "edit_note", seen("Tyde"), seen("Storm"))
     for text, value in (("The roof is new.", {"tags": ["done"]}), ("The path is wet.", {"as_of": "2026-03-02"})):
         unit = client.land("add_observation", {"note": "Ladder", "text": text, "category": "fact", **_ALONE})["unit_id"]
-        change = {**edit, "action": "edit_observation", **value}
+        change = {**edit, "action": "edit_observation", "text": text, **value}
         assert client.lists("UNIT_NOT_FOUND", "edit_note",
                             {**change, "observation": _NO_UNIT}, {**change, "observation": unit})
 
@@ -202,7 +232,7 @@ def test_the_same_change_in_another_place_leaves_the_refused_one_listed(client: 
     ("ROW_NOT_FOUND", "row", "Tyde", "Tide", {"action": "fill_row", "take": "Good."}),
     ("SUPERSEDE_TARGET_NOT_FOUND", "span", "The ladder is oka.", "The ladder is oak.",
      {"action": "assess_observation", "verdict": "confirmed", "kind": "claim"}),
-    ("UNIT_NOT_FOUND", "observation", _NO_UNIT, None, {"action": "edit_observation", "tags": ["done"]}),
+    ("UNIT_NOT_FOUND", "observation", _NO_UNIT, None, {"action": "edit_observation", "text": "The roof is new.", "tags": ["done"]}),
 ], ids=["text", "batch", "heading", "row", "span", "unit"])
 def test_a_corrected_place_closes_its_row_by_the_redeem_that_the_refusal_names(
     client: _Client, code: str, place: str, wrong, right, edit: dict,
@@ -256,21 +286,24 @@ def test_a_refused_create_whose_target_takes_one_save_keeps_what_it_said(client:
                         entity(summary="A neighbour."))
 
     def ledger(**more) -> dict:
-        return {"operation": "records.create", "arguments": {"scaffold": True, **more}}
+        return {"operation": "records.create", "arguments": {
+            "scaffold": True, "manifest_path": LEDGER_COLLECTION_PATH, "why": "it lists them", **more}}
 
-    first = {"manifest_path": LEDGER_COLLECTION_PATH, "manifest_text": LEDGER_MANIFEST_TEXT}
+    # The later manifest corrects the version and leaves out a field.
+    unknown = LEDGER_MANIFEST_TEXT.replace("collection_version: 1", "collection_version: one")
     another = LEDGER_MANIFEST_TEXT.replace("    word_count:\n      type: integer\n", "")
-    assert another != LEDGER_MANIFEST_TEXT
-    assert client.lists("MISSING_ARGUMENT", "manage_memory", ledger(**first),
-                        ledger(**{**first, "manifest_text": another}, why="it lists them"))
+    assert LEDGER_MANIFEST_TEXT not in (unknown, another)
+    assert client.lists("UNSUPPORTED_COLLECTION_VERSION", "manage_memory",
+                        ledger(manifest_text=unknown), ledger(manifest_text=another))
 
-    recap = {"subject": "The gate", "decided": ["Oil it in spring."]}
+    # The page of an episode keeps the classes that its first recap gave it.
+    recap = {"subject": "The gate", "decided": ["Oil it in spring."], "sensitivity": ["health"]}
     episode = client.land("save_episode", {**recap, "summary": "We looked at the gate."})["episode"]
     fixed = {**recap, "episode": episode, "summary": "We fixed the gate."}
     refused = {**fixed, "sensitivity": ["no such class"]}
     assert client.lists("SENSITIVITY_CLASS_UNKNOWN", "save_episode", refused,
-                        {**fixed, "summary": "We painted the gate.", "sensitivity": ["health"]})
-    assert not client.lists("SENSITIVITY_CLASS_UNKNOWN", "save_episode", refused, {**fixed, "sensitivity": ["health"]})
+                        {**fixed, "summary": "We painted the gate."})
+    assert not client.lists("SENSITIVITY_CLASS_UNKNOWN", "save_episode", refused, fixed)
 
     talk = add.add(client.vault, source_schema, source_type="session", title="Harbour talk",
                    content="The talk began at five.")

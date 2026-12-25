@@ -1143,6 +1143,14 @@ A kept row SHALL record the arguments that its refusals name, not read from the 
 - **THEN** the kept row is superseded
 - **AND** the same correction with another word, name or number in one line leaves the kept row listed
 - **AND** another relation name leaves a row listed whose refusal was about a label
+- **AND** another word in front of the last link of a sentence leaves the kept row listed
+
+#### Scenario: A text is too long to compare by line
+
+- **WHEN** a `create_note` was refused for a part of its text, and the kept or the later text has more than 100,000 characters
+- **AND** the same text with that part corrected lands under the same title
+- **THEN** the kept row stays in `unsettled_writes`
+- **AND** a later save with an equal text and every other value of the row supersedes it
 
 #### Scenario: A date moves into the text
 
