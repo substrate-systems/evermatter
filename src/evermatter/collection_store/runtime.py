@@ -5452,10 +5452,11 @@ class StoreServer:
                     # Committed pages derive first; the pass derives rows that are current.
                     outcome = rederive.WAITING
             if outcome == rederive.READY:
-                # Derived rows only, so the batch holds no vault boundary, as a drain does.
+                # Derived rows only, so the batch holds no vault boundary, as a drain does. It reads the host's
+                # configuration live, once: each page of the batch asks for it once for each registry.
                 with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
                       state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot(),
-                      derivation.scope(self.root)):
+                      derivation.scope(self.root), state_paths.resolution_scope()):
                     outcome = scope_pass.settle(self.root, writer, self._scope_retry)
         except Exception:  # noqa: BLE001 - a refused batch leaves the rows behind the store, and a later tick retries
             logger.warning(
