@@ -588,6 +588,7 @@ def test_a_look_alike_server_or_another_tool_gets_no_command(state: Path, tmp_pa
     pytest.param(_server("sdk"), id="a program that runs the client"),
     pytest.param(_server("managed"), id="managed settings"),
     pytest.param(_server("enterprise"), id="an organisation"),
+    pytest.param(_server("claudeai"), id="a connector of the account"),
     pytest.param(_server("a-later-scope"), id="a value that the hook does not know"),
     pytest.param({"name": "evermatter"}, id="no source"),
     pytest.param(_server(None), id="null as the source"),

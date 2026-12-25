@@ -31,7 +31,7 @@ Claude Code and Codex mark a pasted picture in the prompt text as `[Image #N]`. 
    In each of these cases the hook gives no command for an address on another computer:
 
    - The source is another one: a shared `.mcp.json`, an agent file, a server given for one session, a connector of the person's account, an organisation's settings, or a value that the hook does not know. The client stores no address for a connector, so the hook has no host to compare with.
-   - The input holds no `mcp_server`, as from a client that does not send it yet, or no text in `source`.
+   - The input holds no `mcp_server`, or no text in `source`. Claude Code documents the field from version 2.1.274. An older client sends none, so it gets no command for a server on another computer and follows the skill there, and nothing tells the person.
    - The source is `user` or `local`, and the hook finds no entry there.
    - The source is `plugin`, and the registered name is not one that the hook's own plugin gives a server. That holds for a plugin of another name. It holds for every plugin when the hook is the installer's, which has no manifest.
    - The address has no host that the hook can read, such as one with a variable, or the file that holds it cannot be read.

@@ -13,7 +13,8 @@
 
 ## 3. Proof
 
-- [x] 3.1 Real assistants ran the positive cases with the hooks, several runs for each case. Every run kept the file and saved the meaning; the old texts mostly did neither. These runs prove that the finished command sends the picture. The unit test does not: nothing listens at its address, so it shows only that the block is set up and starts. The runs were made before 2.5. Unit tests show that the own connection still gets the command after it.
+- [x] 3.1 Real assistants ran the positive cases with the hooks, several runs for each case. Every run kept the file and saved the meaning; the old texts mostly did neither. These runs prove that the finished command sends the picture. The unit test does not: nothing listens at its address, so it shows only that the block is set up and starts. The runs were made before 2.5. Unit tests show that the own connection still gets the command after it. After the hook began to take the client's statement of a server's source, runs with the real client showed that the person's own entry and the plugin's own server still get the command, and that an agent file's server and a plugin under another name get none. No run with a real assistant was repeated after that change; 3.3 repeats one.
 - [ ] 3.2 A picture pasted into an interactive client is kept by its exact bytes, and its meaning is saved.
+- [ ] 3.3 One positive case is repeated with a real assistant and the hooks after the hook began to take the client's statement of a server's source: the file is kept and its meaning saved.
 
 Not delivered yet: through the connector alone, without hooks, the file is not kept. The next change covers that route.
