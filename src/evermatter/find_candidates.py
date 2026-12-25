@@ -529,6 +529,7 @@ def collect_candidates(
     query_vector_provider: Callable[[], Any] | None = None,
     prepared_queries: PreparedQueryInputs | None = None,
     shadow: Callable[[list[str]], list[str]] | None = None,
+    waiting: AbstractSet[str] = frozenset(),
     status_basis: Any = None,
     type_basis: Any = None,
     ranking_metadata: Callable[[set[str]], Mapping[str, RankingInputs | None]] | None = None,
@@ -542,6 +543,11 @@ def collect_candidates(
     frame collapsing, eligibility, graph seeding, fusion and every lane cap
     consume it. The keyword lane is excluded because it arrives from the
     caller's own provider already shadowed. Default None is a strict no-op.
+
+    `waiting` holds every page under pending custody, also one that `shadow` keeps
+    because the word index holds its current text. Its vectors, image rows and graph
+    edges can still hold an older text, so those lanes leave it out before they take
+    their best rows, and it neither seeds the graph nor receives an edge.
 
     `filtered` says `eligible_paths` holds the caller's own filters, so the pool
     reaches their whole eligible set. Admission alone never deepens it: every
@@ -581,6 +587,8 @@ def collect_candidates(
     semantic_paths = (
         recall_paths if eligible_paths is None else (recall_paths & eligible_paths)
     )
+    if waiting:
+        semantic_paths = semantic_paths - waiting
 
     def _eligible(ranking: list[str]) -> list[str]:
         return [
@@ -737,8 +745,6 @@ def collect_candidates(
                     if level is None:
                         return None
                     allowed = set(paths) & semantic_paths
-                    if shadow is not None:
-                        allowed &= set(shadow(sorted(allowed)))
                     best = idx.best_chunks(query_vec, allowed, floor="named_pages") if allowed else {}
                     return None if best is None else ListedScores(level, best)
 
@@ -1050,8 +1056,6 @@ def collect_candidates(
         # own `keyword_match_paths` provider, which has already suppressed the
         # identities the caller shadows AND merged back the generations only it
         # can attest. Shadowing it again here would delete that attestation.
-        vector_ranking = shadow(vector_ranking)
-        clip_ranking = shadow(clip_ranking)
         bm25_ranking = shadow(bm25_ranking)
     raw_rankings = (vector_ranking, clip_ranking, bm25_ranking, keyword_ranking)
     admitted_raw_paths = set().union(*raw_rankings) & recall_paths
@@ -1272,6 +1276,11 @@ def collect_candidates(
         # vault without the others; `recall_paths` is already that view. The
         # owner keeps the whole-vault resolution and its cost.
         link_view = recall_paths.__contains__ if admitted_paths is not None else None
+        graph_paths = recall_paths - waiting if waiting else recall_paths
+        # After its filter, a lane gets a waiting page back when a frame or a part of that page matches.
+        seed_lanes = tuple(
+            [path for path in lane if path not in waiting] for lane in (vector_ranking, bm25_ranking)
+        )
         with _span(timings, "graph"):
             primary_set: set[str] = set(vector_ranking) | set(bm25_ranking)
             vector_set: set[str] = set(vector_ranking)
@@ -1280,9 +1289,9 @@ def collect_candidates(
             with _span(timings, "graph.seeds"):
                 if rows is not None:
                     rows.ensure(
-                        p for r in (vector_ranking, bm25_ranking) for p in r[:config.graph_seed_cap]
+                        p for r in seed_lanes for p in r[:config.graph_seed_cap]
                     )
-                for r in (vector_ranking, bm25_ranking):
+                for r in seed_lanes:
                     for p in r[:config.graph_seed_cap]:
                         if p in seen_seed:
                             continue
@@ -1357,7 +1366,7 @@ def collect_candidates(
                     first_pos_for_target: dict[str, int] = {}
                     for pos, neighbor in enumerate(neighbors):
                         target_rel = neighbor.other_rel
-                        if target_rel not in recall_paths:
+                        if target_rel not in graph_paths:
                             continue
                         # An ended relation is no current connection: it adds no in-degree.
                         if not neighbor.history:
@@ -1413,10 +1422,10 @@ def collect_candidates(
                                 page,
                                 vault_root,
                                 resolver=resolver,
-                                allowed_paths=recall_paths,
+                                allowed_paths=graph_paths,
                                 visible=link_view,
                             ):
-                                if target_rel not in recall_paths:
+                                if target_rel not in graph_paths:
                                     continue
                                 graph_in_degree_by_path[target_rel] = (
                                     graph_in_degree_by_path.get(target_rel, 0) + 1
@@ -1464,10 +1473,10 @@ def collect_candidates(
                             page,
                             vault_root,
                             resolver=resolver,
-                            allowed_paths=recall_paths,
+                            allowed_paths=graph_paths,
                             visible=link_view,
                         ):
-                            if target_rel not in recall_paths:
+                            if target_rel not in graph_paths:
                                 continue
                             graph_in_degree_by_path[target_rel] = (
                                 graph_in_degree_by_path.get(target_rel, 0) + 1
@@ -1533,7 +1542,6 @@ def collect_candidates(
                 for lane, weight in zip(LANE_ORDER, weights, strict=True)
             )
         if shadow is not None:
-            graph_ranking = shadow(graph_ranking)
             temporal_ranking = shadow(temporal_ranking)
         lane_rankings = [
             vector_ranking,
