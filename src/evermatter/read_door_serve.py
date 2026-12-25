@@ -102,7 +102,7 @@ def dispatch(command: Any, *injected: Any, **kwargs: Any) -> dict[str, Any]:
         with principal.invocation_scope():
             _owners_read(attempt, command, arguments)
             long = attempt.shadow or attempt.rehearsal or _asks(command.name) is not None
-            with _slot(Path(injected[0]), long=long) as (window, lease):
+            with _slot(Path(injected[0]), attempt, long=long) as (window, lease):
                 result = _serve(attempt, window, lease, command, Path(injected[0]), arguments)
     except Pass as passed:
         attempt.reason = passed.reason
@@ -161,7 +161,7 @@ def _owners_read(attempt: read_door.Attempt, command: Any, arguments: dict[str, 
 
 
 @contextmanager
-def _slot(root: Path, *, long: bool) -> Iterator[tuple[read_gate.Window, read_gate.Lease]]:
+def _slot(root: Path, attempt: read_door.Attempt, *, long: bool) -> Iterator[tuple[read_gate.Window, read_gate.Lease]]:
     """One of the door's reader slots, with the read gate held shared until the block ends."""
     from . import foreground_signal
     from .collection_store import runtime
@@ -179,7 +179,8 @@ def _slot(root: Path, *, long: bool) -> Iterator[tuple[read_gate.Window, read_ga
         opened = time.monotonic()
         DOOR.window_opened(opened)
         try:
-            with (foreground_signal.flight(root, runtime_dir),
+            # Nobody asked for a rehearsal, so the work that waits for a quiet service goes on.
+            with (nullcontext() if attempt.rehearsal else foreground_signal.flight(root, runtime_dir),
                   read_gate.window(root, runtime_dir, lease) as window):
                 if window is None:
                     raise Pass("gate_closed")

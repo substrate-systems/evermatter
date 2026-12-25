@@ -27,6 +27,7 @@ from evermatter import (
     commands,
     connected_sources,
     foreground_priority,
+    foreground_signal,
     listing_cache,
     memory_refs,
     read_door,
@@ -430,6 +431,16 @@ def test_a_door_trusts_the_times_of_folders_only_where_the_engine_does(door, vau
     assert known == [False, sees]
 
 
+@pytest.mark.parametrize("listing", ["warmed", "walks"])
+def test_a_door_keeps_no_decision_for_the_next_read(door, monkeypatch, listing):
+    """Catches a page that leaves by what the door decided for an earlier read. A save clears those in the worker alone."""
+    monkeypatch.setattr(DOOR, "listing", listing)
+    monkeypatch.setitem(egress._DECISION_MEMO, "of an earlier read", None)
+    kept = []
+    assert door(meanwhile=lambda: kept.append("of an earlier read" in egress._DECISION_MEMO))[0] == "served"
+    assert kept == [False]
+
+
 def test_a_file_that_comes_moves_or_goes_between_two_reads_is_known_to_the_later_one(door, vault, monkeypatch):
     """Catches a door that decides a read by the vault's file names as an earlier read listed them."""
     monkeypatch.setattr(DOOR, "listing", "warmed")
@@ -455,9 +466,29 @@ def test_a_door_that_warms_up_knows_the_private_files(ask, door, vault, monkeypa
     reserved_paths.invalidate_identity_catalogue(vault)
     monkeypatch.setenv("EVERMATTER_READ_DOOR_RECORD_MEMORY", "off")
     monkeypatch.setattr(vault_module, "resolve_vault", lambda: vault)
-    monkeypatch.setattr(read_door, "BUDGET_MS", 60_000)
+    monkeypatch.setattr(read_engine_client, "client", lambda: SimpleNamespace(
+        hard_bound_ms=100, listing=lambda: "kept",
+        request=lambda *_asked, **_frame: read_engine_client.EngineReply("not_served", "refused")))
     read_door_serve.prime()
-    assert reserved_paths.identity_catalogue_ready(vault)
+    assert reserved_paths.identity_catalogue_ready(vault), "no rehearsal reaches the release, which would list them too"
+
+
+def test_a_rehearsal_is_no_person_at_work(door, vault, monkeypatch):
+    """Catches a door that nobody asks and that tells the service of a request each minute, so that the work that waits for
+    a quiet minute never starts."""
+    runtime, working = runtime_state.worker_directory(), []
+
+    def look(*_asked, **_frame):
+        working.append(foreground_signal.active(vault, runtime))
+        return read_engine_client.EngineReply("not_served", "refused")
+
+    assert door(meanwhile=look)[0] == "served" and working == [True]
+    ended = foreground_signal._path(vault, runtime, create=False).stat().st_mtime_ns
+    monkeypatch.setattr(vault_module, "resolve_vault", lambda: vault)
+    monkeypatch.setattr(read_engine_client, "client", lambda: SimpleNamespace(hard_bound_ms=100, request=look))
+    read_door_serve.rehearse_again()
+    assert working == [True, False, False], "one rehearsal for each command"
+    assert foreground_signal._path(vault, runtime, create=False).stat().st_mtime_ns == ended
 
 
 def test_a_door_that_warms_up_records_no_release(ask, door, vault, monkeypatch):
