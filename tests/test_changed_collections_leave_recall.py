@@ -234,10 +234,28 @@ def test_a_collection_that_a_reader_may_not_see_leaves_its_map_as_it_was(kept, m
     _freeze(monkeypatch)
 
     kept.revise(ROPE, kept.manifest(ROPE_TITLE, HOISTS))
-    kept.write_files()
 
-    after = _recall(kept.root, "", _external())
-    assert after.get("map") == before["map"], after.get("abstention")
+    for files in kept.states_of_files():
+        after = _recall(kept.root, "", _external())
+        assert after.get("map") == before["map"], (files, after.get("abstention"))
+
+
+def test_a_reader_is_told_at_once_of_a_collection_that_it_may_see(kept, monkeypatch):
+    """Catches a manifest whose file waits that passes for a hidden one, because the release check gives nobody that file."""
+    _withhold(kept.root, ROPE, ceiling=0)
+    _reset_caches()
+    if not kept.live:
+        pages._watched(kept.root)
+    kept.warm()
+    before = _recall(kept.root, "", _external())
+    assert "map" in before and CRANE in _listed(before)["map"], "control"
+    _freeze(monkeypatch)
+
+    kept.revise(CRANE, kept.manifest(HOIST_TITLE, HOISTS))
+
+    for files in kept.states_of_files():
+        after = _recall(kept.root, "", _external())
+        assert "map" not in after and after["abstention"]["reason"] == "index_warming", files
 
 
 @pytest.mark.parametrize("caller", [OWNER, _external()], ids=["owner", "restricted"])

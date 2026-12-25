@@ -2929,7 +2929,7 @@ def manifests_that_wait(vault_root: Path, paths: Collection[str]) -> frozenset[s
     """Those of these manifests of the store whose file is not written yet.
 
     The release check gives no caller such a file, so its refusal does not say that the caller may not see the
-    collection.
+    collection (`preview.waiting_manifest_is_released`).
     """
     from .vault_store import read
 

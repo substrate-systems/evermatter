@@ -9,11 +9,13 @@ the reader whose own pages changed, still hear that the reply is behind. Invente
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 
 import pytest
 from test_connections_leave_no_trace import (  # noqa: F401 - fixtures
     MOVED,
     NEW,
+    NEW_PAGE,
     QUARRY,
     WAYS,
     WITHHELD_WORDS,
@@ -47,6 +49,7 @@ from evermatter import (
     freshness,
     recall_summary,
     vault_skills,
+    view_lag,
     working_set_index,
     working_set_runtime,
 )
@@ -189,6 +192,41 @@ def test_a_page_that_the_reader_saw_and_that_is_gone_is_in_no_reply(served, monk
     assert WHEEL not in str(after) and WHEEL_TALK not in str(after)
 
 
+@STORE
+def test_a_burst_of_changes_that_its_reader_may_not_see_is_not_told(served, monkeypatch):  # noqa: F811
+    """Catches a store that stops at the number of pages that a vault of files decides one by one; and a bound that is
+    gone, or a visible page that is lost among the hidden ones."""
+    pits = [f"{KB}/Notes/gravel-pit-{number}.md" for number in range(view_lag.MAX_DECIDED_PATHS + 1)]
+    _settled(served, monkeypatch, *pits)
+    caller = _external()
+    before = _replies(served, caller, monkeypatch)
+    assert "map" in before["maps"] and not _is_behind(before), "control: this reader is served, and nothing is behind"
+
+    fields, body = NEW_PAGE
+    for number, pit in enumerate(pits):
+        served.run("manage_memory_file", operation="create", path=pit, content=body,
+                   frontmatter={**fields, "title": f"{fields['title']} {number}",
+                                "exomem_id": f"00000000-0000-4000-8000-{900 + number:012d}"})
+
+    after = _replies(served, caller, monkeypatch)
+    assert not (apart := _apart(before, after)), apart
+    assert not [word for word in WITHHELD_WORDS if word in str(after)]
+
+    with monkeypatch.context() as shorter:
+        shorter.setattr(view_lag, "MAX_DECIDED_STORE_PAGES", len(pits) - 1)
+        told = _replies(served, caller, monkeypatch)["maps"]
+        assert told.get("abstention", {}).get("reason") == "index_warming", "a burst past the bound is told, as the contract says"
+    _set(served, MILL, "summary", "Grinds nothing now")
+    told = _replies(served, caller, monkeypatch)["maps"]
+    assert told.get("abstention", {}).get("reason") == "index_warming", "one page of the burst is the reader's own"
+
+
+def test_a_store_decides_as_many_changed_pages_as_the_read_engine_follows():
+    """Catches one of the two bounds that moves alone, after which the engine and Python answer one burst differently."""
+    trail = Path(__file__).parents[1] / "native/read-engine/src/recall/trail.rs"
+    assert f"const CHANGES: usize = {view_lag.MAX_DECIDED_STORE_PAGES};" in trail.read_text(encoding="utf-8")
+
+
 def _index_state(root) -> tuple[str, str]:
     index = working_set_index.WorkingSetIndex(root)
     try:
@@ -218,7 +256,7 @@ def test_the_log_answers_only_for_the_state_that_was_recorded(served, monkeypatc
     assert not withheld(key, ""), "a build that recorded no entry"
     assert not withheld(key.replace(":parser:", ":parser:0"), entry), "the parser moved, so any row can have moved"
     assert not withheld(f"{key}0", entry), "the access policy moved"
-    monkeypatch.setattr(working_set_runtime.view_lag, "MAX_DECIDED_PATHS", 0)
+    monkeypatch.setattr(view_lag, "MAX_DECIDED_STORE_PAGES", 0)
     assert not withheld(key, entry), "more pages than one request decides"
 
 

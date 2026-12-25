@@ -33,6 +33,10 @@ _Lag = Callable[..., frozenset[str] | None]
 #: stale for a caller who may see any of it; re-measure, don't hand-tune.
 MAX_DECIDED_PATHS = 16
 
+#: The same for the changed pages of a store, where one read says which of them stand and one read gives their scopes.
+#: The read engine follows as many entries of the change log (`CHANGES` in `native/read-engine/src/recall/trail.rs`).
+MAX_DECIDED_STORE_PAGES = 256
+
 #: The faults already reported, by decision and exception class. A persistent fault
 #: fails every request, so only the first of each class is logged. A duplicate from
 #: two racing threads is harmless, so there is no lock.
@@ -344,6 +348,16 @@ def _shows_a_row(visible: Callable[[str], bool]) -> Callable[[str], bool]:
     return lambda path: not working_set_index.is_navigation_page(path) and visible(path)
 
 
+def _shows_any(visible: Callable[[str], bool], paths: list[str]) -> bool:
+    """Whether the caller may see one of these pages. A filter that can decide a set decides them all at once."""
+    from .published_admission import admission_of
+
+    admission = admission_of(visible)
+    if admission is None:
+        return any(map(visible, paths))
+    return any(allowed for allowed, _page_local in admission.decide_many(paths).values())
+
+
 def store_lag_only_withheld(vault_root: Path, key: str, entry: str | None, visible: Callable[[str], bool]) -> bool:
     """`recall_lag_only_withheld` in a store, whose change log names the pages that changed since a recorded state.
 
@@ -351,11 +365,16 @@ def store_lag_only_withheld(vault_root: Path, key: str, entry: str | None, visib
     (`read.pages_changed_after`). The lag counts as visible when the parser or the access policy moved, or when the log
     names no pages, because each leaves what changed unknown.
 
+    It also counts as visible when more than `MAX_DECIDED_STORE_PAGES` pages changed, navigation pages aside. So a burst
+    of that many hidden changes is still told, until the background pass has folded it. Below that a request costs at
+    most the read of the log, one keyed read of the pages that still stand, one of their scopes, and one read of each
+    page that has no stored facts to decide it by.
+
     A page that the store has no more does not count. The reader is served no row of it: the anchors are compared with
     the store (`follow_the_vault`), and a caller's own release refuses a path that is no page. `visible` keeps such a
     path, so it cannot tell whether this caller ever saw the page.
     """
-    from . import working_set_runtime
+    from . import working_set_index, working_set_runtime
     from .vault_store import read as store_read
 
     try:
@@ -363,9 +382,16 @@ def store_lag_only_withheld(vault_root: Path, key: str, entry: str | None, visib
         if key.partition(":parser:")[2] != live.partition(":parser:")[2]:
             return False
         changed = store_read.pages_changed_after(vault_root, key, entry)
-        shows = _shows_a_row(visible)
-        return changed is not None and len(changed) <= MAX_DECIDED_PATHS and not any(
-            store_read.holds_file(vault_root, path) and shows(path) for path in changed)
+        if changed is None:
+            return False
+        pages = sorted(path for path in changed if not working_set_index.is_navigation_page(path))
+        if len(pages) > MAX_DECIDED_STORE_PAGES:
+            return False
+        stands = store_read.held_lookup(vault_root, pages)
+        # None is for a path that the store does not serve, so only the disk knows it.
+        return not _shows_any(visible, [
+            path for path in pages
+            if (store_read.holds_file(vault_root, path) if (held := stands(path)) is None else held)])
     except Exception as error:  # noqa: BLE001 - a lag that cannot be decided is reported, as in `withheld_lag`
         _report_fault("store_lag_only_withheld", error)
         return False
@@ -380,6 +406,9 @@ def catalogue_only_withheld(
     It can be behind by pages, by the collections of a store, whose commits move no freshness key, and by the project
     and plan anchors that it mirrors from `index`. Those are compared one by one, for a token moves with any of them.
     `registry_visible` says whether the caller is served the project anchors.
+
+    The release check gives nobody a manifest whose file is not written yet, so there its refusal says nothing about the
+    caller. The store decides such a manifest from the text that it will write.
     """
     from . import (
         context_catalogue,
@@ -389,6 +418,7 @@ def catalogue_only_withheld(
         working_set_resolve,
         working_set_runtime,
     )
+    from .collection_store import preview
 
     try:
         key, entry = catalogue.built_at()
@@ -399,7 +429,10 @@ def catalogue_only_withheld(
                 return False
             behind = context_catalogue.pages_behind(vault_root, catalogue.collection_signatures())
             changed = [path for path, there in behind.items() if there]
-            if any(map(visible, changed)) or record_governance.manifests_that_wait(vault_root, changed):
+            if any(map(visible, changed)) or any(
+                preview.waiting_manifest_is_released(vault_root, path) is not False
+                for path in sorted(record_governance.manifests_that_wait(vault_root, changed))
+            ):
                 return False
         if registry_visible and catalogue.project_registry_hash() != index.project_registry_hash():
             return False
