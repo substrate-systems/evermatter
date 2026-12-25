@@ -55,7 +55,8 @@ Name no step.
 
 The block prints the server's answer as it stands, and nothing else when the server answered. The answer is JSON
 that leads with `outcome`. Repeat the `outcome` sentence to the person in your own words. Take the `file` handle or
-the `receipt` that the next call needs from the same answer. When the block prints a single sentence of its own,
+the `receipt` that the next call needs from the same answer. When the answer holds `next`, do that step
+before you answer the person. When the block prints a single sentence of its own,
 repeat that sentence.
 
 | Exit | Meaning |
