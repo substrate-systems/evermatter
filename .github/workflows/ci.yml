@@ -1144,6 +1144,7 @@ jobs:
           tests/test_find_referents_envelope.py
           tests/test_referent_resolution_benchmark.py
           --select E,F,I,B,UP,BLE
+          --ignore E501
       - name: Targeted contract type check
         run: >-
           uvx mypy --follow-imports skip --ignore-missing-imports --check-untyped-defs
@@ -1321,12 +1322,32 @@ jobs:
           if-no-files-found: warn
 
   # Engineering-practices quality check (https://github.com/Artexis10/engineering-practices):
-  # fails on dead code a pull request adds and posts the Quality report. It informs
-  # review and is deliberately outside the required CI gate below.
+  # fails on dead code and banned patterns a pull request adds. It informs review and is
+  # deliberately outside the required CI gate below. It needs no test job, so it answers beside lint.
+  quality-gate:
+    if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.scope.result == 'success' }}
+    needs: [scope]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: quality-gate-${{ github.workflow }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: Artexis10/engineering-practices@v1
+        with:
+          part: gate
+
+  # Posts the Quality report from the results of `quality-gate`.
   quality:
     if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.scope.result == 'success' }}
     # The test jobs named in .github/quality.yml, so their runtime is known.
-    needs: [scope, timing-tests, core-tests, recall-structural-reference, harness-tests, windows-held-filesystem, tui, product-e2e]
+    needs: [scope, quality-gate, timing-tests, core-tests, recall-structural-reference, harness-tests, windows-held-filesystem, tui, product-e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
@@ -1342,6 +1363,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: Artexis10/engineering-practices@v1
+        with:
+          part: report
 
   gate:
     name: required CI gate

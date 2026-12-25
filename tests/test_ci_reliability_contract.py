@@ -1244,8 +1244,8 @@ def test_superseded_feedback_runs_cancel_and_one_stable_gate_covers_both_tiers()
     assert gate["name"] == "required CI gate"
     assert gate["if"] == "${{ !cancelled() }}"
     # release-evidence-landed runs after the gate and depends on it.
-    # quality is the shared engineering-practices check, kept out of the required gate so the
-    # required checks stay unchanged; the merge guard reads it. The push-run
+    # quality-gate and quality are the shared engineering-practices check and its report, kept out
+    # of the required gate so the required checks stay unchanged; the merge guard reads both. The push-run
     # cancel is a best-effort saving that must not decide evidence, and the tracking
     # issue and the merge queue verdict only report the gate's result. Without new test times, the
     # last published ones stay in use.
@@ -1257,7 +1257,13 @@ def test_superseded_feedback_runs_cancel_and_one_stable_gate_covers_both_tiers()
         "merge-queue-verdict",
         "test-times",
         "quality",
+        "quality-gate",
     }
+    # The gate part answers without waiting for a test job; the report part reads their run times.
+    assert workflow["jobs"]["quality-gate"]["needs"] == ["scope"]
+    assert workflow["jobs"]["quality-gate"]["steps"][-1]["with"] == {"part": "gate"}
+    assert "quality-gate" in workflow["jobs"]["quality"]["needs"]
+    assert workflow["jobs"]["quality"]["steps"][-1]["with"] == {"part": "report"}
     assert {"core-tests", "harness-tests"} <= set(gate["needs"])
     assert "test" not in gate["needs"]
     assert gate["steps"][0]["env"]["RESULTS"] == "${{ toJSON(needs) }}"
