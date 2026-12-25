@@ -7,6 +7,7 @@ one reads it by the caller's view first.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -165,8 +166,49 @@ def _questions(world) -> list[tuple[str, dict[str, Any]]]:
     return asked
 
 
-@pytest.mark.parametrize("beside", [False, True], ids=["the-question", "a-guess-beside"])
-def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world, beside):  # noqa: F811
+def _other_questions(_world) -> list[tuple[str, dict[str, Any]]]:
+    """The reading commands that `_questions` leaves out, and the reading operations of commands that also write."""
+    asked: list[tuple[str, dict[str, Any]]] = [
+        ("attention", {}), ("audit", {}), ("audit", {"detail": "full"}), ("bootstrap", {}), ("list_trash", {}), ("inspect_name_drift", {}),
+        ("maintain_memory", {"mode": "audit", "detail": "full"}), ("maintain_memory", {"mode": "fix", "dry_run": True}),
+        ("adopt", {"mode": "scan-only"}), ("adopt_vault", {"mode": "scan-only", "response_detail": "full"}), ("manage_faces", {"action": "status"}),
+        ("manage_memory_file", {"operation": "list", "path": NOTES, "recursive": True}), ("manage_memory_file", {"operation": "trash-list"}),
+        ("process_media", {"operation": "status"}), ("govern_memory", {"operation": "list"}), ("suggest_relations", {"draft_title": "zebra", "draft_body": "zebra words"}),
+        *(("schema_memory", {"operation": operation}) for operation in ("infer", "inventory", "census")),
+    ]
+    for guess in (*(f"{NOTES}/guess-{name}.md" for name in PROPERTIES), PAGE, FILE, TABLE, SPACED, INNER, INNER_FILE):
+        asked += [("list_inbound_links", {"target": guess}), ("suggest_relations", {"path": guess}), ("get_video_frames", {"path": guess}),
+                  ("query_data", {"path": guess}), ("query_dataset", {"path": guess}), ("process_media", {"operation": "status", "path": guess}),
+                  ("compile_source", {"sources": [guess]}), ("propose_compilation", {"sources": [guess]}), ("observe_memory", {"operation": "validate", "path": guess}),
+                  ("manage_memory_file", {"operation": "list", "path": guess.rpartition("/")[0]}), ("manage_memory_file", {"operation": "classify", "path": guess}),
+                  ("govern_memory", {"operation": "explain", "path": guess}), ("episode_memory", {"action": "material", "about": [guess]})]
+    return asked
+
+
+#: Reading commands that no question asks, each with the reason.
+NOT_ASKED = {
+    "coordination_status": "it reads the state of the machine, no page",
+    "inspect_capture_erasure_policy": "it reads the settings of one capture system, no page",
+    "inspect_captured_sources": "it reads the ledger of one capture system, by its own record ids",
+    "inspect_source_url": "it takes a web address, no path",
+    "observe_transfer": "it reads the state of an import by its id",
+    "served_context": "it repeats a packet that this caller was served",
+}
+
+
+def test_every_reading_command_is_asked_or_says_why_not():
+    readers = {command.name for command in (*commands.COMMANDS, *commands.PRODUCT_COMMANDS) if command.read_only}
+    named = set(re.findall(r'\("([a-z_]+)", \{', inspect.getsource(_questions) + inspect.getsource(_other_questions)))
+    asked = named | {command for command in ("record_memory", "plan_memory") if command in readers}
+    assert readers - asked - set(NOT_ASKED) == set(), "ask the new command here, or say why not"
+    assert not set(NOT_ASKED) - readers
+
+
+ASKED = {"the-question": _questions, "a-guess-beside": lambda world: _with_a_guess_beside(_questions(world)), "the-other-commands": _other_questions}
+
+
+@pytest.mark.parametrize("kind", list(ASKED))
+def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world, kind):  # noqa: F811
     for name, properties in PROPERTIES.items():
         rows._page(world.root, f"{NOTES}/guess-{name}.md", f"## {PAGE}\n\n- [decision] zebra words #{STEM}\n\nMore zebra words.\n\n{KEYED}", title=f"Guess {name}", **properties)
     whole = {"whole": PAGE, "source": PAGE, "beside": FILE, "note": PAGE, "files": [PAGE, FILE, *TEXTS], "sources": [PAGE, *TEXTS]}
@@ -191,7 +233,7 @@ def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world, bes
     _built(world.root).close()
     lexstore.ensure_fresh(world.root)
     ledgers.publish(world.root)
-    asked = _with_a_guess_beside(_questions(world)) if beside else _questions(world)
+    asked = ASKED[kind](world)
 
     def answers() -> list[dict[str, Any]]:
         return [dict(_flat(_call(world, _external(), name, arguments))) for name, arguments in asked]
