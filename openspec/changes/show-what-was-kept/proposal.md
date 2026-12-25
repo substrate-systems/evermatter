@@ -27,4 +27,4 @@ Not in this change: the app that made a save, the words of a fact in the log, a 
 
 ## Impact
 
-`mutation_terminal.py`, `command_surface.py`, the log reader in `vault.py`, the closing of refused saves in `write_intake_kept.py`, the log entry of `observe_memory.py`, a new module for the saves of a day and its operation under `inspect_memory`. No new store, no new tool and no change to a stored receipt.
+`mutation_terminal.py`, `command_surface.py`, the log reader in `vault.py`, the log entry of `observe_memory.py`, a new module for the saves of a day and its operation under `inspect_memory`. No new store, no new tool and no change to a stored receipt.
