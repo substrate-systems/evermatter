@@ -64,10 +64,12 @@ def in_project(label: str) -> Step:
     return tool, {**arguments, "project": "harbor"}, back
 
 
-#: A page that states its own relations in each way that a page can.
-EACH = related(f"harbor.leans_on [[{TIDE}]]", f"rests_upon [[{TIDE}|again]]", f"Rests Upon [[{FOG}]]",
-               f"supports [[{FOG}]]", "harbor.drawn_after [[No such page]]", "harbor.leans_on [[Leaning pier]]")
-KNOWN = ("harbor.leans_on", "rests_upon", "harbor.drawn_after", "harbor.lies_near", "harbor.speaks_of", "harbor.seen_beside")
+#: A page that states its own relations in each way that its section for relations can.
+EACH = related(f"harbor.leans_on [[{TIDE}]]", f"rests_upon [[{TIDE}|again]]", f"supports [[{FOG}]]",
+               "harbor.drawn_after [[No such page]]", "harbor.leans_on [[Leaning pier]]")
+KNOWN = ("harbor.leans_on", "rests_upon", "harbor.drawn_after", "harbor.lies_near", "harbor.seen_beside")
+#: It takes an Entity at its other end, and no note.
+OF_ENTITY = "harbor.speaks_of"
 
 #: What the engine makes of each call, by the tool: an equal plan, or the reason that it gives.
 CALLS: dict[str, dict[str, list[Step]]] = {
@@ -96,13 +98,16 @@ CALLS: dict[str, dict[str, list[Step]]] = {
         "known": [
             *own(), page("Leaning pier", units=EACH), page("Told pier", units=EACH, detail="full"),
             *(page(pier(word), units=one(word), detail="full") for word in KNOWN),
-            *(page(f"{pier(word)} the coop", units=related(f"{word} [[{COOP}]]")) for word in KNOWN),
+            *(page(f"{pier(word)} the coop", units=related(f"{word} [[{COOP}]]")) for word in (*KNOWN, OF_ENTITY)),
             page("In its prose", f"Seen.\n\n- rests upon: [[{TIDE}]], and [[Leaning pier]]\n- harbor.leans_on [[{FOG}]]"),
             page("In a unit", units=f"\n\n## Decision\n- category: decision\n- relations: rests_upon: [[{TIDE}]], "
                                     "harbor.leans_on: [[Leaning pier#bell|the bell]]\n\nKeep the quay lit"),
             page("Without a reason", units=one("rests_upon"), why=None),
         ],
-        "given_back": [page(pier(word), units=one(word), back="page_unported") for word in OTHERS],
+        "given_back": [
+            *(page(pier(word), units=one(word), back="page_unported") for word in OTHERS),
+            page(pier(OF_ENTITY), units=one(OF_ENTITY), back="args_unported"),
+        ],
     },
     EDIT: {
         "known": [
