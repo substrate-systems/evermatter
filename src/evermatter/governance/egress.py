@@ -5310,8 +5310,8 @@ def _packet_release(
     nothing to decide: no governance, no gate and nothing withheld."""
     named_paths, prose_names, interpretations, unresolvable = _working_set_paths(packet)
 
-    # An excluded page that only a text names counts as an absent one. The terminal guard marks both in the text, and
-    # an item that went for it would tell that the page exists. A page that a path field names still decides.
+    # An excluded page that only a text names counts as an absent one. The terminal guard shows both alike in the text,
+    # and an item that went for it would tell that the page exists. A page that a path field names still decides.
     excludes = access.request_indexable_filter(vault_root)[1] is not None
     in_fields = _working_set_paths(_without_prose(packet))[0] if excludes else set()
 

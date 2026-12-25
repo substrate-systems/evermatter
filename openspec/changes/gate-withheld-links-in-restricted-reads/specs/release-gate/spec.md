@@ -97,7 +97,7 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 #### Scenario: A recall item whose text names an excluded page
 
 - **WHEN** a restricted caller's recall reaches a visible item whose title or line links an excluded page, in a vault with or without rules
-- **THEN** the packet keeps the item, with the marker in place of the link, as it does when no page has that name
+- **THEN** the packet keeps the item and shows the link as it does when no page has that name
 
 #### Scenario: An excluded file is downloaded
 
