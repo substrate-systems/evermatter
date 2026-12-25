@@ -13,7 +13,14 @@ from pathlib import Path
 
 import pytest
 
-from evermatter import commands, profile_lines, semantic_contract, semantic_writes, server
+from evermatter import (
+    commands,
+    context_catalogue,
+    profile_lines,
+    semantic_contract,
+    semantic_writes,
+    server,
+)
 from evermatter import vault as vault_module
 
 KB = "Knowledge Base"
@@ -340,18 +347,43 @@ def test_a_new_profile_line_is_previewed_beside_the_lines_of_its_category(pages:
 
 
 @pytest.mark.parametrize("status", ["active", "draft"])
-def test_a_preview_says_nothing_of_the_lines_of_other_categories(pages: Path, status: str) -> None:
-    other = "".join(f"- [comfort] Comfort number {number}.\n" for number in range(23))
+def test_the_lines_of_other_categories_are_listed_only_while_the_category_has_none(pages: Path, status: str) -> None:
+    comfort = [f"Comfort number {number}." for number in range(23)]
+    other = "".join(f"- [comfort] {text}\n" for text in comfort)
     _live(pages, PROFILE, other, status=status)
+
+    preview = _add(pages, "One game at a time.")
+
+    if status == "draft":
+        assert "existing_lines" not in preview and "not active" in preview["next_action"]
+    else:
+        assert _listed(preview) == comfort[:20]
+        assert preview["next_action"].startswith(
+            "No line of this category was found on this page, but it has lines of other categories, in `existing_lines`. "
+            "If one of them already says this, change that line instead of adding another. Left out of this list: 3."
+        )
+    # Beside a line of the category, the other ones are neither listed nor counted as left out.
+    _live(pages, PROFILE, f"{other}- [rule] {FINISH}\n")
+    beside = _add(pages, "One game at a time.")
+    assert _listed(beside) == [FINISH] and "Left out" not in beside["next_action"]
+
+
+def test_an_edit_of_the_only_line_of_a_category_does_not_list_the_others(pages: Path) -> None:
+    _live(pages, PROFILE, f"- [comfort] Large text.\n- [rule] {FINISH}\n")
+
+    preview = _edit(pages, PROFILE, validate_only=True, old_string="Finish one game", new_string="End each game")
+
+    assert "existing_lines" not in preview["semantic"]
+    assert preview["semantic"]["next_action"] == semantic_writes.PROFILE_PREVIEW_NEXT_ACTION
+
+
+def test_a_first_line_of_a_profile_has_nothing_beside_it(pages: Path) -> None:
+    _live(pages, PROFILE, "")
 
     preview = _add(pages, "One game at a time.")
 
     assert "existing_lines" not in preview
     assert preview["next_action"] == semantic_writes.PROFILE_PREVIEW_NEXT_ACTION
-    # Beside a line of the category, the other ones are not counted as left out either.
-    _live(pages, PROFILE, f"{other}- [rule] {FINISH}\n")
-    beside = _add(pages, "One game at a time.")
-    assert _listed(beside) == [FINISH] and "Left out" not in beside["next_action"]
 
 
 def test_the_line_an_edit_rewords_is_not_listed_as_an_existing_one(pages: Path) -> None:
@@ -446,7 +478,10 @@ def test_a_line_that_could_not_be_checked_is_not_shown_as_a_checked_one(pages: P
     assert "Lines not checked: 1 (" in preview["next_action"]
     # Such a line may have the category of the new line, so it is said also when no other line has that category.
     _live(pages, PROFILE, f"- [comfort] {SUBTITLES}\n- [no/category] Local play first.\n")
-    assert _add(pages, "One game at a time.")["next_action"].startswith("Lines not checked: 1 (")
+    _built(pages).close()
+    alone = _add(pages, "One game at a time.")
+    assert _listed(alone) == [SUBTITLES] and "was found" in alone["next_action"]
+    assert "Lines not checked: 1 (" in alone["next_action"]
 
 
 @pytest.mark.parametrize("recall", ["has no time left", "does not ask a bound store"])
@@ -585,25 +620,69 @@ def test_a_second_profile_says_so_when_no_catalogue_can_name_the_first(vault: Pa
     assert found is not None and "could not check whether this domain already has a profile page" in found.say
 
 
-def test_a_second_profile_says_so_when_a_page_is_still_pending(vault: Path, owner_scope: None, monkeypatch) -> None:
+def _moved(monkeypatch, *paths: str, named: bool = True) -> None:
+    """A running service has not read these pages into the catalogue yet; `named` says whether its change log names them."""
+    monkeypatch.setattr(context_catalogue, "ensure_unlisted", lambda root, **_how: (
+        context_catalogue.READY, context_catalogue.ContextCatalogue(root), True,
+    ))
+    monkeypatch.setattr(context_catalogue, "_moved_since_fold", lambda _root: frozenset(paths) if named else None)
+
+
+def test_a_second_profile_names_one_that_was_saved_a_moment_ago(vault: Path, owner_scope: None, monkeypatch) -> None:
     from test_context_catalogue import _built
 
-    from evermatter import context_catalogue
-
-    _live(vault, TRAVEL, "- [preference] Trains over planes.\n", topic="travel")
     _built(vault).close()
-    pending = {TRAVEL: context_catalogue.PENDING_CHANGED}
-    monkeypatch.setattr(context_catalogue.ContextCatalogue, "pending", lambda _self: pending)
+    note = f"{KB}/Notes/Insights/train-times.md"
+    _live(vault, TRAVEL, "- [preference] Trains over planes.\n", topic="travel")
+    _live(vault, note, "- [preference] A note is no profile.\n", kind="insight", topic="travel")
+    _moved(monkeypatch, TRAVEL, note, f"{KB}/Notes/Profiles/deleted.md")
 
     found = _second_profile(vault)
 
-    assert found is not None and "could not check whether this domain already has a profile page" in found.say
-    # A page that the domain has and that is not pending is still named.
-    first = f"{KB}/Notes/Profiles/journeys.md"
-    _live(vault, first, "- [preference] Trains over planes.\n", topic="travel")
+    assert found is not None and 'profile page: "travel".' in found.say and "could not check" not in found.say
+    assert [line["text"] for line in found.lines] == ["Trains over planes."]
+
+
+def test_a_second_profile_says_so_when_the_unread_pages_are_unknown_or_too_many(
+    vault: Path, owner_scope: None, monkeypatch,
+) -> None:
+    from test_context_catalogue import _built
+
     _built(vault).close()
-    named = _second_profile(vault)
-    assert named is not None and '"journeys"' in named.say and "could not check whether" not in named.say
+    many = [f"{KB}/Notes/Insights/moved-{number:02}.md" for number in range(profile_lines.MAX_UNFOLDED_PAGES + 1)]
+    _moved(monkeypatch, *many)
+    crowded = _second_profile(vault)
+    _moved(monkeypatch, *many[1:])
+    assert _second_profile(vault) is None
+    _moved(monkeypatch, named=False)
+    unnamed = _second_profile(vault)
+
+    for found in (crowded, unnamed):
+        assert found is not None and "could not check whether this domain already has a profile page" in found.say
+
+
+@pytest.mark.parametrize("caller", ["owner", "external"])
+def test_a_page_in_an_excluded_folder_changes_nothing_in_the_preview_of_a_second_profile(
+    vault: Path, owner_scope: None, monkeypatch, caller: str,
+) -> None:
+    from contextlib import nullcontext
+
+    from test_context_catalogue import _built
+    from test_governance_egress import _external
+
+    from evermatter.governance.principal import request_scope
+
+    closed = [f"{KB}/Notes/Closed/trip-{number:02}.md" for number in range(profile_lines.MAX_UNFOLDED_PAGES + 1)]
+    _live(vault, closed[0], "- [preference] Trains over planes.\n", topic="travel")
+    _built(vault).close()
+    with request_scope(_external()) if caller == "external" else nullcontext():
+        opened = _second_profile(vault)
+        assert opened is not None and '"trip-00"' in opened.say, "the page is a profile while its folder is open"
+        (vault / KB / "_access.yaml").write_text("excluded:\n  - Notes/Closed\n", encoding="utf-8")
+
+        assert _second_profile(vault) is None
+        _moved(monkeypatch, *closed)
+        assert _second_profile(vault) is None
 
 
 def test_a_restricted_caller_is_told_only_of_the_domain_profile_it_may_read(vault: Path, owner_scope: None) -> None:

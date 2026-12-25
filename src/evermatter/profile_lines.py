@@ -5,7 +5,8 @@ second one in other words. The agent judges the meaning: this module scores noth
 refuses nothing.
 
 Every further line or sentence makes the agent less likely to act on the first one. So the preview is silent about the
-lines of other categories, although one of them may say the same.
+lines of other categories while the page has one of the same category. When it has none, one of the others may still say
+the same, and the preview lists those.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from __future__ import annotations
 import logging
 import time
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -25,6 +26,7 @@ from . import (
     context_views,
     domain_profiles,
     epistemic_graph,
+    note_types,
     observe_memory,
     request_budget,
     semantic_contract,
@@ -49,6 +51,9 @@ _READ_FAILED = (Exception, request_budget.ReadBudgetExhausted)
 MAX_LINES = 20
 MAX_CHARS = 2400
 
+#: How many pages that the catalogue has not read yet one preview reads itself, such as a profile saved a moment ago.
+MAX_UNFOLDED_PAGES = 32
+
 #: How long one preview may look for the lines that another page replaced. A person reads the preview before the save, so
 #: it may take longer than a recall's own lookup (`unit_corrections.REPLACEMENT_SECONDS`).
 REPLACEMENT_SECONDS = 1.0
@@ -56,6 +61,8 @@ REPLACEMENT_SECONDS = 1.0
 NOT_LISTED = "Evermatter could not list the lines of this page. Read it first."
 NOT_ACTIVE = "This page is not active, so its lines are not listed. Read it first."
 NOT_LOOKED_UP = "Evermatter could not check whether this domain already has a profile page. Look for one first."
+SAME_CATEGORY = "This page already has lines of the same category"
+OTHER_CATEGORIES = "No line of this category was found on this page, but it has lines of other categories"
 CHANGE_INSTEAD = "If one of them already says this, change that line instead of adding another."
 
 _Key = tuple[tuple[str, ...], str]
@@ -78,11 +85,15 @@ class _Found:
     #: The listed lines that another page may have replaced, and the lines with a parse error, which are not listed.
     unchecked: int
 
-    def told(self, page: str, ask: str = "") -> list[str]:
-        """The sentences that say what `page` has, what the agent does about it, and what the list does not show."""
+    @property
+    def any(self) -> bool:
+        return bool(self.lines or self.omitted)
+
+    def told(self, lead: str, ask: str = "") -> list[str]:
+        """The sentences that say which lines stand there, what the agent does about it, and what the list does not show."""
         say = []
-        if self.lines or self.omitted:
-            say.append(f"{page} lines of the same category{', in `existing_lines`' if self.lines else ''}.")
+        if self.any:
+            say.append(f"{lead}{', in `existing_lines`' if self.lines else ''}.")
             say += [ask] if ask else []
         if self.omitted:
             say.append(f"Left out of this list: {self.omitted}.")
@@ -107,6 +118,8 @@ def beside_change(
 ) -> Existing | None:
     """The lines that a change to one profile page keeps, in the categories of the lines that are new on it.
 
+    When the page gains a line and has none for the caller in these categories, the lines of the other categories are
+    listed instead.
     A line that the change rewords or deletes is not kept, so an update never lists the line it updates. A
     correction leaves the line it replaces on the page, so it names that line in `about`, and it is not listed either.
     """
@@ -114,17 +127,24 @@ def beside_change(
     standing = Counter(map(_key, before.document.units))
     added = kept - standing
     categories = _categories(added)
-    beside = any(not categories.isdisjoint(names) for names, _text in kept.keys() & standing.keys())
-    if not added or not (beside or after.document.errors):
+    others = kept.keys() & standing.keys()
+    gains = about is None and kept.total() > standing.total() and bool(others)
+    if not added or not (
+        gains or after.document.errors or any(not categories.isdisjoint(names) for names, _text in others)
+    ):
         return None
+    lead = SAME_CATEGORY
     try:
         found = _listed(root, [before.path], categories, after.document, about)
+        if gains and found.live and not found.any:
+            found = _listed(root, [before.path], None, after.document)
+            lead = OTHER_CATEGORIES
     except _READ_FAILED:
         log.warning("could not list the profile lines beside a change", exc_info=True)
         return Existing(NOT_LISTED)
     if not found.live:
         return Existing(NOT_ACTIVE)
-    say = found.told("This page already has", CHANGE_INSTEAD)
+    say = found.told(lead, CHANGE_INSTEAD)
     return Existing(" ".join(say), found.lines) if say else None
 
 
@@ -138,51 +158,83 @@ def of_domain(root: Path, draft: semantic_contract.SemanticPageState) -> Existin
         scope = vocabulary_resolution.profile_scope(taxonomy, draft.frontmatter.get("topics"))
         if scope.kind != vocabulary_resolution.SCOPE_DOMAIN:
             return None
-        # The catalogue finds the page by one keyed read, so a preview never walks the vault.
+
+        def is_the_domains(topics: Any) -> bool:
+            other = vocabulary_resolution.profile_scope(taxonomy, topics)
+            return other.kind == vocabulary_resolution.SCOPE_DOMAIN and other.domain == scope.domain
+
         catalogue = context_catalogue.ContextCatalogue(root)
         try:
-            if not catalogue.built():
-                return Existing(NOT_LOOKED_UP)
-            pages = [
-                page.path for page in domain_profiles.profile_pages(root, caller, catalogue, taxonomy)
-                if page.domain == scope.domain and page.path != draft.path
-            ]
-            pending = any(caller.sees(path) for path in catalogue.pending())
+            built = catalogue.built()  # a preview never builds a catalogue: that walks the whole vault
         finally:
             catalogue.close()
-        found = _listed(root, pages, _categories(map(_key, draft.document.units)), named=True) if pages else None
+        state, catalogue, unlisted = context_catalogue.ensure_unlisted(
+            root, visible=None if caller.visible is None else egress.page_filter_over(root, caller.visible),
+            registry_visible=caller.projects_admitted, fold=context_catalogue.FOLD_DEFER,
+        ) if built else (context_catalogue.WARMING, None, True)
+        if catalogue is None:
+            return Existing(NOT_LOOKED_UP)
+        try:
+            if state != context_catalogue.READY or not catalogue.readable():
+                return Existing(NOT_LOOKED_UP)
+            # `pending` does not name what moved since the last fold, such as a page that was saved a moment ago.
+            named = context_catalogue.unfolded(root, catalogue) if unlisted else catalogue.pending().keys()
+            behind = catalogue.pending().keys() if named is None else named
+            shown = domain_profiles.session_pages(root, caller)
+            pages = [
+                page.path for page in domain_profiles.profile_pages(root, caller, catalogue, taxonomy)
+                if page.domain == scope.domain and page.path not in behind and shown(page.path)
+            ]
+        finally:
+            catalogue.close()
+        # What the catalogue holds of these pages may be old, or nothing, so each is read itself.
+        moved = sorted(filter(shown, behind))
+        for path in moved[:MAX_UNFOLDED_PAGES]:
+            declared = context_catalogue.declared(root, path)
+            if declared is not None and is_the_domains(declared.topics):
+                pages.append(path)
+        unknown = named is None or len(moved) > MAX_UNFOLDED_PAGES
+        types = note_types.Basis(root).reading()
+        found = _listed(
+            root, [path for path in pages if path != draft.path], _categories(map(_key, draft.document.units)), named=True,
+            serves=lambda page: types.selects(
+                semantic_contract.normalized_compiled_type(page.frontmatter.get("type")), note_types.profile,
+            ),
+        ) if pages else None
     except _READ_FAILED:
         log.warning("could not look up the profile a domain already has", exc_info=True)
         return Existing(NOT_LOOKED_UP)
     if found is None or not found.live:
-        # The catalogue does not know yet what a pending page says, so it may be the domain's profile.
-        return Existing(NOT_LOOKED_UP) if pending else None
+        return Existing(NOT_LOOKED_UP) if unknown else None
     names = ", ".join(f'"{Path(path).stem}"' for path in found.live)
     say = f"This domain already has a profile page: {names}. Add or change the line there instead of saving a second page."
-    return Existing(" ".join([say, *found.told("It has")]), found.lines)
+    return Existing(" ".join([say, *found.told("It has lines of the same category")]), found.lines)
 
 
 def _listed(
-    root: Path, paths: Iterable[str], categories: frozenset[str],
+    root: Path, paths: Iterable[str], categories: frozenset[str] | None,
     after: semantic_units.SemanticUnitDocument | None = None, about: semantic_units.SemanticUnit | None = None,
-    *, named: bool = False,
+    *, named: bool = False, serves: Callable[[semantic_contract.SemanticPageState], bool] = lambda _page: True,
 ) -> _Found:
-    """The live lines in these categories that the caller may read on the live pages among these.
+    """The live lines in these categories, or in any for None, that the caller may read on the live pages among these.
 
     `after` is the text that a change leaves on its one page, so a line that is not in it is not listed, and `about` is
     the line that the change is about. A line that the caller may not read is neither listed nor counted.
     """
     live: list[str] = []
 
-    def serves(page: semantic_contract.SemanticPageState) -> bool:
+    def accepts(page: semantic_contract.SemanticPageState) -> bool:
+        if not serves(page):
+            return False
         # `admit` asks this of an active compiled page only, and drops one that another page replaced.
         if not page.frontmatter.get("superseded_by"):
             live.append(page.path)
         return True
 
     admitted = session_units.admit(
-        root, context_views.CallerView.current(root), paths, serves,
-        lambda unit: not categories.isdisjoint(session_units.served_categories(unit)), keep_unproven=True,
+        root, context_views.CallerView.current(root), paths, accepts,
+        lambda unit: categories is None or not categories.isdisjoint(session_units.served_categories(unit)),
+        keep_unproven=True,
     )
     kept = None if after is None else set(map(_key, after.units)) - ({_key(about)} if about else set())
     items = [
@@ -230,7 +282,7 @@ def _listed(
     return _Found(tuple(live), tuple(lines), len(items) - len(lines), errors + (0 if checked else len(items)))
 
 
-def _with_errors(document: semantic_units.SemanticUnitDocument, categories: frozenset[str]) -> int:
+def _with_errors(document: semantic_units.SemanticUnitDocument, categories: frozenset[str] | None) -> int:
     """The lines that a parse error keeps out of recall and that can be in these categories.
 
     They are the units of these categories, or of no readable one, that an error lands in, and the lines that made no
@@ -239,7 +291,8 @@ def _with_errors(document: semantic_units.SemanticUnitDocument, categories: froz
     within = {line for unit in document.units for line in range(unit.line, unit.end_line + 1)}
     possible = (
         unit for unit in document.units
-        if not (named := session_units.served_categories(unit)) or not categories.isdisjoint(named)
+        if categories is None
+        or not (named := session_units.served_categories(unit)) or not categories.isdisjoint(named)
     )
     return sum(map(document.has_errors_in, possible)) + len(
         {error.line for error in document.errors if error.line is not None} - within

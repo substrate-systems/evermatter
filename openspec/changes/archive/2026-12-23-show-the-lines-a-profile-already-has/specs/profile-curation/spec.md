@@ -45,17 +45,22 @@ Editing a profile file directly in the vault SHALL need no preview. The next act
 
 ### Requirement: A profile preview names the lines that already stand
 
-The preview of an observation, an `edit_note` change or a file write that puts a new line on an active profile page SHALL list, in `existing_lines`, the live lines that the page keeps in a category of the new line, each with its id. Its `next_action` SHALL ask to change a line that already says the same. It SHALL say nothing of other categories, compute no similarity and refuse nothing. A line that the write rewords or replaces SHALL NOT be listed. Moving or embedding a line is not covered.
+The preview of an observation, edit or file write that puts a new line on an active profile page SHALL list, in `existing_lines`, the live lines that the page keeps in its category, each with its id, and ask to change one that already says the same. When the page gains the first line of a category, the preview SHALL say so and list its other lines. It SHALL compute no similarity and refuse nothing. A line that the write rewords or replaces SHALL NOT be listed. Moves and embeds are not covered.
 
 #### Scenario: A new line is shown beside the lines of its category
 
 - **WHEN** an agent previews a new `goal` line for the games profile, which holds one `requirement` line and two `goal` lines
 - **THEN** the preview lists the two `goal` lines with their ids, and its `next_action` asks the agent to change one of them if it already says the same
 
-#### Scenario: A duplicate under another category is not shown
+#### Scenario: A first line of its category is shown beside the others
 
-- **WHEN** an agent previews a new `goal` line, and only a `requirement` line of the page already says the same
-- **THEN** the preview neither lists nor mentions that line, because a longer preview makes agents miss the line that it does list
+- **WHEN** an agent previews a new `goal` line, and the page has `requirement` lines and no `goal` line
+- **THEN** the preview says that it found no line of this category, lists the `requirement` lines, and asks the agent to change one of them if it already says the same
+
+#### Scenario: Lines of other categories are not mentioned beside one of the same
+
+- **WHEN** an agent previews a new `goal` line, and the page has a `goal` line and `requirement` lines
+- **THEN** the preview lists the `goal` line and neither lists nor counts the `requirement` lines, because a longer preview makes agents miss the line that matters
 
 #### Scenario: An edited line is not listed beside itself
 
@@ -103,7 +108,7 @@ The preview SHALL say how many live lines of these categories its bound leaves o
 
 ### Requirement: A second profile page for a domain is steered to the first
 
-The preview of a new profile page SHALL name the active profile page that its domain already has, list that page's live lines in the draft's categories, and ask the agent to add or change the line there. It SHALL refuse nothing on this ground, and SHALL NOT name an archived or draft page. When it cannot look the page up, it SHALL say so.
+The preview of a new profile page SHALL name the active profile page that its domain already has, list that page's live lines in the draft's categories, and ask the agent to add or change the line there. It SHALL refuse nothing on this ground, and SHALL NOT name an archived or draft page. It SHALL read a page itself that was saved after the last catalogue update. When it cannot look the page up, it SHALL say so. A page in an excluded folder SHALL change nothing in the preview.
 
 #### Scenario: A second profile page is steered to the first
 
@@ -115,9 +120,14 @@ The preview of a new profile page SHALL name the active profile page that its do
 - **WHEN** an agent previews a new profile page for a domain whose only profile page is archived
 - **THEN** the preview names no page
 
-#### Scenario: A page that is still to be read is said
+#### Scenario: A profile that was saved a moment ago is named
 
-- **WHEN** an agent previews a new profile page while the catalogue still has to read a changed page, and it knows no active profile page for that domain
+- **WHEN** an agent previews a new profile page for a domain whose first profile page was saved after the last catalogue update
+- **THEN** the preview names that first page with its lines of the same categories
+
+#### Scenario: Changed pages that cannot all be read are said
+
+- **WHEN** an agent previews a new profile page while more pages have changed than one preview reads, or the changed pages cannot be named, and it knows no active profile page for that domain
 - **THEN** the preview says that it could not check whether the domain already has a profile page
 
 #### Scenario: A lookup that was not possible is said
