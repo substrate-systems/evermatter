@@ -50,7 +50,9 @@ from . import (
     find_corpus,
     foreground_priority,
     freshness,
+    memory_refs,
     note_types,
+    page_lineage,
     request_budget,
     sidecar_store,
     source_corrections,
@@ -1083,8 +1085,6 @@ def _strings(value: object) -> tuple[str, ...]:
 
 
 def _page_ref(frontmatter: Mapping[str, Any]) -> str | None:
-    from . import memory_refs
-
     identity = memory_refs.read_identity(frontmatter).id
     return memory_refs.memory_ref(identity) if identity else None
 
@@ -1236,6 +1236,8 @@ class _PageEntry:
     standing: bool
     #: The raw anchor entry `_finalize_anchor_aliases` reads, or None.
     anchor: Mapping[str, Any] | None
+    #: The refs of the pages that were merged into this one, while it is live.
+    merged: tuple[str, ...] = ()
 
 
 #: A page whose last change is this recent is re-derived on every walk rather
@@ -1332,6 +1334,26 @@ def _below_managed_root(rel: str) -> str:
     return rel if below is None else below
 
 
+def page_spellings(rel: str, page: Any) -> tuple[str, ...]:
+    """Every spelling, normalised, that this vault resolves for the page at `rel`.
+
+    Frontmatter `aliases` belong here for the same reason the title does: `[[Dossier]]` is a working
+    link, so an alias IS identity, and a map without it leaves an alias-spelled reference
+    unresolvable, which the egress guard reads as "names nothing" and serves. It is also the
+    resolver's strongest evidence kind (`exact_alias`), so treating it as weaker here was incoherent.
+    """
+    frontmatter = page.frontmatter if isinstance(page.frontmatter, dict) else {}
+    stem = rel.rpartition("/")[2].removesuffix(".md")
+    spellings = (
+        rel.removesuffix(".md"),
+        _below_managed_root(rel.removesuffix(".md")),
+        stem,
+        str(frontmatter.get("title") or page.title or stem),
+        *_strings(frontmatter.get("aliases")),
+    )
+    return tuple(dict.fromkeys(key for spelling in spellings if (key := normalize(spelling))))
+
+
 def _page_entry(
     path: Path,
     rel: str,
@@ -1347,28 +1369,7 @@ def _page_entry(
 
     frontmatter = page.frontmatter if isinstance(page.frontmatter, dict) else {}
     title = str(frontmatter.get("title") or page.title or path.stem).strip()
-    # Every spelling this vault resolves for the page. Frontmatter `aliases`
-    # belong here for the same reason the title does: `[[Dossier]]` is a
-    # working link, so an alias IS identity, and a map without it leaves an
-    # alias-spelled reference unresolvable — which the egress guard reads as
-    # "names nothing" and serves. It is also the resolver's strongest evidence
-    # kind (`exact_alias`), so treating it as weaker here was incoherent.
-    spellings = tuple(
-        dict.fromkeys(
-            key
-            for key in (
-                normalize(spelling)
-                for spelling in (
-                    rel.removesuffix(".md"),
-                    _below_managed_root(rel.removesuffix(".md")),
-                    path.stem,
-                    title,
-                    *_strings(frontmatter.get("aliases")),
-                )
-            )
-            if key
-        )
-    )
+    spellings = page_spellings(rel, page)
     # A carrier is attribution, not a link (`provenance.without_carriers`),
     # exactly as in the inbound-link index: its links are never an edge.
     body_links = vault.iter_wikilinks(_WIKILINK, provenance.without_carriers(page.body))
@@ -1434,6 +1435,9 @@ def _page_entry(
         updated=page.updated,
         standing=frontmatter.get("standing") is True,
         anchor=anchor,
+        merged=() if vault.in_excluded_scan_dir(rel) else tuple(
+            memory_refs.memory_ref(merged.id) for merged in page_lineage.merged_pages(frontmatter)
+        ),
     )
 
 
@@ -1507,6 +1511,7 @@ def _walk_page_entries(
         conventions = activation_conventions.load_conventions(Path(vault_root)).conventions
 
     raw: list[dict[str, Any]] = []
+    merged: set[str] = set()
     outbound: dict[str, tuple[str, ...]] = {}
     names: dict[str, list[str]] = {}
     project_members: dict[str, list[tuple[str, str, bool]]] = {}
@@ -1568,6 +1573,7 @@ def _walk_page_entries(
             project_members.setdefault(project_key, []).append((rel, entry.updated, entry.standing))
         if entry.anchor is not None:
             raw.append(entry.anchor)
+        merged.update(entry.merged)
     with _PAGE_MEMO_LOCK:
         _PAGE_MEMO[vault_key] = (context, current, listing)
         _PAGE_MEMO.move_to_end(vault_key)
@@ -1575,6 +1581,11 @@ def _walk_page_entries(
             _PAGE_MEMO.popitem(last=False)
     if observed is not None:
         observed.update(context=context, listing=listing, unowned=unowned)
+    # The page that a merged page went into answers for it. A live page that holds the id is its own anchor.
+    raw = [
+        anchor for anchor in raw
+        if anchor["ref"] not in merged or not vault.in_excluded_scan_dir(anchor["path"])
+    ]
     return raw, outbound, names, project_members
 
 
@@ -2753,6 +2764,8 @@ class _Discovery:
     plan_heads: Mapping[str, str] | None = None
     #: The Planning collections of the store that it could not read whole, by manifest path.
     plans_failed: tuple[str, ...] = ()
+    #: The store's commit point from before the update read any page, or None outside a store.
+    page_point: int | None = None
 
 
 #: THIS update's discovery. A box like `_PENDING_MANIFESTS` and for the same reason.
@@ -2837,7 +2850,11 @@ def _record_discovery(conn: sqlite3.Connection, found: _Discovery) -> None:
     """Record, inside the caller's transaction, whether this build missed store collections (`store_unread`), and the
     state of each Planning collection that it read (`plans_behind`). A build that missed some carried the rows of
     before, so the states of before stand too. So does the state of one that it could not read whole, with the
-    time since when the index is behind it."""
+    time since when the index is behind it. The point its pages were read at (`pages_behind`) goes beside them."""
+    if found.page_point is None:
+        conn.execute("DELETE FROM index_meta WHERE key = 'page_point'")
+    else:
+        conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('page_point', ?)", (str(found.page_point),))
     if found.store_unread:
         conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('store_unread', '1')")
         return
@@ -2871,8 +2888,20 @@ def plans_behind_since(vault_root: Path) -> dict[str, str]:
     return json.loads(row[0]) if row else {}
 
 
-def _begin_discovery(vault_root: Path) -> _Discovery:
+def _store_point(vault_root: Path) -> int | None:
+    """The store's commit point now (`pages_behind`), or None outside a store."""
+    from .vault_store import read as store_read
+
+    if not find_corpus.store_serves(vault_root):
+        return None
+    with store_read.snapshot(vault_root) as view:
+        return view.audit_point()
+
+
+def _begin_discovery(vault_root: Path, *, page_point: int | None = None) -> _Discovery:
     """Install this update's own box for what its discovery finds, and return it.
+
+    `page_point` is the point that an earlier read of the pages began at.
 
     Read at every publish point of the update. A fresh one per update is what keeps two concurrent updates
     of one vault out of each other's way, so it is never reset: the next update replaces it.
@@ -2880,7 +2909,7 @@ def _begin_discovery(vault_root: Path) -> _Discovery:
     from . import record_governance
 
     _PENDING_MANIFESTS.set([None])
-    found = _Discovery()
+    found = _Discovery(page_point=_store_point(vault_root) if page_point is None else page_point)
     try:
         # Before any item is read, so a commit during the build leaves the index behind and never ahead.
         found.plan_heads = record_governance.stored_plan_heads(vault_root)
@@ -3426,6 +3455,21 @@ class WorkingSetIndex:
             return conn.execute("SELECT 1 FROM page_names LIMIT 1").fetchone() is not None
         except sqlite3.Error:
             return False
+
+    def pages_behind(self) -> frozenset[str] | None:
+        """The pages of a store that a commit changed after the last build read them, whose names this index may
+        hold as they were. None when that is unknown: no store, no build since the point is recorded, or more
+        commits than one read of the change log takes."""
+        from .vault_store import read as store_read
+
+        conn = self._connect()
+        row = None if conn is None else conn.execute(
+            "SELECT value FROM index_meta WHERE key = 'page_point'").fetchone()
+        if row is None or not find_corpus.store_serves(self.vault_root):
+            return None
+        with store_read.snapshot(self.vault_root) as view:
+            changed = view.pages_changed_since(int(row[0]))
+        return None if changed is None else changed[1]
 
     def resolve_names(self, names: Iterable[str]) -> dict[str, tuple[str, ...]]:
         """Map wikilink names to EVERY vault path that bears them.
@@ -4123,11 +4167,12 @@ class WorkingSetIndex:
             or semantic_language_registry.load_registry(root) != held.semantic_registry
         ):
             return None
+        point = _store_point(root)
         patched = _patched_listing(root, held.listing, _kb_walk_member(conventions.skip_folders))
         if patched is None or patched[2]:
             return None
         listing = patched[0]
-        found = _begin_discovery(root)
+        found = _begin_discovery(root, page_point=point)
         with principal.owner_local_producer(root, "working_set_index"):
             collections = _collection_candidates(root, carried=self._carried_candidates)
         foreground_priority.check_cancelled()

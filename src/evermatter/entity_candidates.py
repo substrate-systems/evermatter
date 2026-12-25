@@ -5,14 +5,22 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import sqlite3
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
+from typing import Any
 
-from . import memory_refs, note_types
-from .entity_types import load_entity_types
+from . import find_corpus, memory_refs, note_types
+from .entity_types import EntityTypeRegistry, load_entity_types
 from .kbdir import managed_join
-from .vault import PathGuardError, kb_root, parse_frontmatter, read_guarded_text
+from .vault import (
+    PathGuardError,
+    in_excluded_scan_dir,
+    kb_root,
+    parse_frontmatter,
+    read_guarded_text,
+)
 
 log = logging.getLogger(__name__)
 
@@ -146,6 +154,58 @@ def _aliases(value: object) -> tuple[str, ...]:
     return ()
 
 
+def _live_frontmatter(vault_root: Path, rel: str) -> Mapping[str, Any] | None:
+    """The frontmatter of the page that stands at `rel` now, or None when none does."""
+    try:
+        source, _guard = read_guarded_text(vault_root, vault_root / rel)
+        return parse_frontmatter(source.replace("\r\n", "\n").replace("\r", "\n"))[0]
+    except (OSError, UnicodeError, ValueError):
+        return None
+
+
+def _title_and_aliases(rel: str, frontmatter: Mapping[str, Any]) -> tuple[str, tuple[str, ...]]:
+    stem = rel.rpartition("/")[2].removesuffix(".md")
+    return str(frontmatter.get("title") or stem).strip(), _aliases(frontmatter.get("aliases"))
+
+
+def _indexed_paths(vault_root: Path, names: Iterable[str]) -> set[str] | None:
+    """The pages that may answer to one of `names`, from the name index of a store and its change log.
+
+    A page that a commit changed after the index was built counts too, whatever its name. None when the
+    files are the vault, or when no index can answer: the caller then reads the folders.
+    """
+    from . import working_set_index
+    from .vault_store import mode
+
+    if not mode.store_mode_for_reads(Path(vault_root)):
+        return None
+    index = working_set_index.WorkingSetIndex(vault_root)
+    try:
+        # Read first: an index that is built in between holds more, never less.
+        behind = index.pages_behind() if index.names_built() else None
+        forms = [form for name in names for form in (name, " ".join(str(name).split()))]
+        return None if behind is None else behind.union(*index.resolve_names(forms).values())
+    except (working_set_index.WorkingSetIndexUnavailable, sqlite3.Error):
+        return None
+    finally:
+        index.close()
+
+
+def _entity_paths(vault_root: Path, registry: EntityTypeRegistry, names: Iterable[str]) -> Iterator[str]:
+    """The entity pages that may answer to one of `names`, by their type and then by their file name."""
+    indexed = _indexed_paths(vault_root, names)
+    for definition in registry.active_definitions:
+        folder = kb_root(vault_root) / "Entities" / definition.folder
+        folder_rel = folder.relative_to(vault_root).as_posix()
+        if indexed is not None:
+            files = [rel.rpartition("/")[2] for rel in indexed if rel.rpartition("/")[0] == folder_rel]
+        else:
+            files = [path.name for path in folder.glob("*.md")] if folder.is_dir() else []
+        for name in sorted(files, key=str.casefold):
+            if name.casefold() != "index.md":
+                yield f"{folder_rel}/{name}"
+
+
 def resolve_entity_candidate(
     vault_root: Path,
     *,
@@ -194,51 +254,38 @@ def resolve_entity_candidate(
 
     visible = egress.restricted_release_filter(vault_root)
     matches: list[dict[str, str]] = []
-    entities_root = kb_root(vault_root) / "Entities"
-    for definition in registry.active_definitions:
-        folder = entities_root / definition.folder
-        if not folder.is_dir():
+    for rel_path in _entity_paths(vault_root, registry, [name]):
+        if visible is not None and not visible(rel_path):
             continue
-        for path in sorted(folder.glob("*.md"), key=lambda item: item.name.casefold()):
-            if path.name.casefold() == "index.md":
-                continue
-            rel_path = path.relative_to(vault_root).as_posix()
-            if visible is not None and not visible(rel_path):
-                continue
-            try:
-                source, _guard = read_guarded_text(vault_root, path)
-                logical_source = source.replace("\r\n", "\n").replace("\r", "\n")
-                frontmatter, _body, _raw = parse_frontmatter(logical_source)
-            except (OSError, UnicodeError, ValueError):
-                continue
-            if (
-                not note_types.entity_hub(frontmatter.get("type"))
-                or str(frontmatter.get("status") or "").casefold() != "active"
-            ):
-                continue
-            registered = registry.resolve(str(frontmatter.get("entity_type") or ""))
-            if registered is None or (
-                kind_filter is not None and registered.id != kind_filter
-            ) or (
-                family_filter is not None
-                and not registry.matches_family(registered.id, family_filter)
-            ):
-                continue
-            title = str(frontmatter.get("title") or path.stem).strip()
-            title_matches = needle == identity_key(title)
-            alias_matches = any(needle == identity_key(alias) for alias in _aliases(frontmatter.get("aliases")))
-            if not title_matches and not alias_matches:
-                continue
-            candidate = {
-                "path": rel_path,
-                "title": title,
-                "entity_type": registered.id,
-                "entity_family": registry.family_of(registered.id) or registered.id,
-                "matched_by": "title" if title_matches else "alias",
-            }
-            if (identity := memory_refs.read_identity(frontmatter).id) is not None:
-                candidate["ref"] = memory_refs.memory_ref(identity)
-            matches.append(candidate)
+        frontmatter = _live_frontmatter(vault_root, rel_path)
+        if (
+            frontmatter is None
+            or not note_types.entity_hub(frontmatter.get("type"))
+            or str(frontmatter.get("status") or "").casefold() != "active"
+        ):
+            continue
+        registered = registry.resolve(str(frontmatter.get("entity_type") or ""))
+        if registered is None or (
+            kind_filter is not None and registered.id != kind_filter
+        ) or (
+            family_filter is not None
+            and not registry.matches_family(registered.id, family_filter)
+        ):
+            continue
+        title, aliases = _title_and_aliases(rel_path, frontmatter)
+        title_matches = needle == identity_key(title)
+        if not title_matches and not any(needle == identity_key(alias) for alias in aliases):
+            continue
+        candidate = {
+            "path": rel_path,
+            "title": title,
+            "entity_type": registered.id,
+            "entity_family": registry.family_of(registered.id) or registered.id,
+            "matched_by": "title" if title_matches else "alias",
+        }
+        if (identity := memory_refs.read_identity(frontmatter).id) is not None:
+            candidate["ref"] = memory_refs.memory_ref(identity)
+        matches.append(candidate)
 
     bounded_limit = max(1, min(int(limit), 16))
     candidates = matches[:bounded_limit]
@@ -285,36 +332,21 @@ def claimed_names(
     except working_set_index.WorkingSetIndexUnavailable:
         # Integrity, not disclosure: the Entities pass below still answers.
         resolved = {}
-    for key, paths in resolved.items():
-        if key in wanted:
-            found.setdefault(wanted[key], set()).update(paths)
-
-    registry = load_entity_types(vault_root)
-    entities_root = kb_root(vault_root) / "Entities"
-    for definition in registry.active_definitions:
-        folder = entities_root / definition.folder
-        if not folder.is_dir():
+    for rel_path in {path for paths in resolved.values() for path in paths}:
+        # The index keeps an archived page's names for the egress guard, and may trail a move.
+        page = None if in_excluded_scan_dir(rel_path) else find_corpus.CACHE.get(vault_root / rel_path, vault_root)
+        for key in working_set_index.page_spellings(rel_path, page) if page is not None else ():
+            if key in wanted:
+                found.setdefault(wanted[key], set()).add(rel_path)
+    for rel_path in _entity_paths(vault_root, load_entity_types(vault_root), names):
+        frontmatter = _live_frontmatter(vault_root, rel_path)
+        if frontmatter is None or not note_types.entity_hub(frontmatter.get("type")):
             continue
-        for path in folder.glob("*.md"):
-            if path.name.casefold() == "index.md":
-                continue
-            try:
-                source, _guard = read_guarded_text(vault_root, path)
-                frontmatter, _body, _raw = parse_frontmatter(
-                    source.replace("\r\n", "\n").replace("\r", "\n")
-                )
-            except (OSError, UnicodeError, ValueError):
-                continue
-            if not note_types.entity_hub(frontmatter.get("type")):
-                continue
-            rel_path = path.relative_to(vault_root).as_posix()
-            for spelling in (
-                str(frontmatter.get("title") or path.stem),
-                *_aliases(frontmatter.get("aliases")),
-            ):
-                for key in (working_set_index.normalize(spelling), identity_key(spelling)):
-                    if key in wanted:
-                        found.setdefault(wanted[key], set()).add(rel_path)
+        title, aliases = _title_and_aliases(rel_path, frontmatter)
+        for spelling in (title, *aliases):
+            for key in (working_set_index.normalize(spelling), identity_key(spelling)):
+                if key in wanted:
+                    found.setdefault(wanted[key], set()).add(rel_path)
 
     visible = egress.restricted_release_filter(vault_root)
     out: dict[str, tuple[str, ...]] = {}

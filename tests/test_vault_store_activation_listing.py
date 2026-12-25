@@ -11,6 +11,7 @@ import json
 import threading
 
 import pytest
+import test_merged_page_names_in_use as people
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, vault  # noqa: F401
 from test_vault_store_read_write import NEW, put, stored, writer  # noqa: F401
@@ -18,6 +19,7 @@ from test_vault_store_read_write import NEW, put, stored, writer  # noqa: F401
 from evermatter import (
     activation_manifest,
     context_catalogue,
+    entity_candidates,
     find,
     record_governance,
     reserved_paths,
@@ -32,6 +34,7 @@ PAGE = b"---\ntitle: Gamma\ntype: note\n---\n# Gamma\n\nA page that only the sto
 INSIGHT = "Knowledge Base/Notes/Insights/Tide Table.md"
 INSIGHT_V1 = b"---\ntype: insight\nstatus: active\n---\n\n# Tide Table\n\nFirst reading.\n"
 INSIGHT_V2 = INSIGHT_V1.replace(b"First", b"Second")
+OTHER = f"{people.PEOPLE}/Wren Oakes.md"
 DELTA = "Knowledge Base/Entities/Delta.md"
 DELTA_LINKING_ALPHA = (
     b"---\ntitle: Delta\ntype: entity\nentity_type: person\n---\n# Delta\n\nSee [[Alpha]] for more.\n"
@@ -222,3 +225,57 @@ def test_the_record_link_walk_indexes_a_page_that_only_the_store_holds(stored, w
     assert links._walk_candidate_index() is True
 
     assert links.resolver.title_key_for_path(NEW) == "gamma"
+
+
+@pytest.fixture
+def reads(monkeypatch):
+    seen = []
+    read = entity_candidates.read_guarded_text
+
+    def counted(root, path, *args, **kwargs):
+        seen.append(path.relative_to(root).as_posix())
+        return read(root, path, *args, **kwargs)
+
+    monkeypatch.setattr(entity_candidates, "read_guarded_text", counted)
+    return seen
+
+
+def _merge_in_store(root, writer):  # noqa: F811
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut(people.KEPT, people._kept().encode()),
+            write.PagePut(people.ARCHIVED, people._person("Bryony", people.MERGED_ID, status="archived").encode()),
+        ),
+        deletes=(write.PageDelete(people.MERGED),),
+    ))
+
+
+def test_a_name_is_looked_up_in_the_index_and_answers_with_live_pages_only(stored, writer, reads):  # noqa: F811
+    """A create that reads the file of every entity, a merged page that still answers for its name from the archive or
+    from a stale index, and a page whose name only a commit after the last build shows."""
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(
+        write.PagePut(people.KEPT, people._kept(merged=False).encode()),
+        write.PagePut(people.MERGED, people._person("Bryony", people.MERGED_ID).encode()),
+        write.PagePut(OTHER, people._person("Wren Oakes", "00000000-0000-4000-8000-0000000000c2").encode()),
+    )))
+    working_set_index.WorkingSetIndex(stored).rebuild()
+
+    assert entity_candidates.claimed_names(stored, ["Bryony", "Wren  Oakes"]) == {
+        "Bryony": (people.MERGED,), "Wren  Oakes": (OTHER,),
+    }
+    reads.clear()
+    assert entity_candidates.resolve_entity_candidate(stored, name="Bryony")["candidates"][0]["path"] == people.MERGED
+    assert set(reads) == {people.MERGED}
+
+    _merge_in_store(stored, writer)
+
+    for _state in ("index behind", "index built"):
+        reads.clear()
+        found = entity_candidates.resolve_entity_candidate(stored, name="Bryony")
+        assert [(item["path"], item["matched_by"]) for item in found["candidates"]] == [(people.KEPT, "alias")], _state
+        assert OTHER not in reads
+        assert entity_candidates.claimed_names(stored, ["Bryony"]) == {"Bryony": (people.KEPT,)}, _state
+        working_set_index.WorkingSetIndex(stored).rebuild()
+    # The guard against withheld names still knows the archived page by its name.
+    assert set(working_set_index.WorkingSetIndex(stored).resolve_names(["Bryony"])["bryony"]) == {people.KEPT, people.ARCHIVED}

@@ -1138,6 +1138,7 @@ def link(
     if isinstance(checked, IdentityPreparation):
         return checked
     accepted_decision = checked
+    path_reserved = False
     # Windows and default macOS hold `Ada Lovelace.md` and `ada lovelace.md` as one file, so a
     # name that differs only by case or Unicode form is taken, not free.
     if rel_entity is not None:
@@ -1150,8 +1151,14 @@ def link(
             if accepted_decision is not None:
                 reason += " A distinct identity needs its own `slug`."
             raise LinkError("ENTITY_EXISTS", ["name"], reason)
-        _refuse_reserved(vault_root, rel_entity, newest=not validate_only)
-    if title_check.vault_wide or title_check.held(entity_path.stem):
+        try:
+            _refuse_reserved(vault_root, rel_entity, newest=not validate_only)
+        except LinkError as error:
+            if accepted_decision is None or error.code != "ENTITY_EXISTS":
+                raise
+            # No page stands at a path that is only reserved, so a distinct identity takes the next free number.
+            path_reserved = True
+    if title_check.vault_wide or path_reserved or title_check.held(entity_path.stem):
         numbered = title_check.unique_page_path(folder, entity_path.stem)
         if numbered != entity_path or rel_entity is None:
             rel_entity = place(numbered)
