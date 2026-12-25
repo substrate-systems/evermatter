@@ -237,6 +237,19 @@ def test_a_fact_shows_its_present_words_or_says_that_it_moved(memory: Memory) ->
     assert memory.ask("2026-12-25")["outcome"] == "On 25 December: 1 fact changed."
 
 
+@pytest.mark.parametrize(
+    ("content", "shown"),
+    [
+        ("Two lines\nof a longer fact.", "Two lines of a longer fact."),
+        ("See [[Notes/Insights/Kiln]] and [[Kiln#Glaze|the glaze]].", "See Kiln and the glaze."),
+        ("word " * 80, ("word " * 32).strip()[:159].rpartition(" ")[0] + "…"),
+        ("x" * 400, "x" * 159 + "…"),
+    ],
+)
+def test_the_words_of_a_fact_read_as_plain_text_and_stay_short(content: str, shown: str) -> None:
+    assert saves_of_days_reply._fact_words(content) == shown
+
+
 def test_a_fact_that_was_added_and_removed_shows_none_of_its_words(memory: Memory) -> None:
     memory.page("Notes/Insights/Kiln", "- [rule] Open it cold. ^open\n")
     (present,) = memory.heads("Notes/Insights/Kiln")

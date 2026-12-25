@@ -7,6 +7,7 @@ cannot show. It names nothing that is gone and nothing in a closed folder.
 from __future__ import annotations
 
 import datetime as dt
+import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
@@ -15,7 +16,6 @@ from typing import Any
 from . import (
     access,
     capabilities,
-    mutation_terminal,
     originals,
     page_ids,
     saves_of_days_rows,
@@ -24,6 +24,7 @@ from . import (
 )
 from .cli_ops import OpError
 from .kbdir import managed_join
+from .obsidian_links import link_label
 from .saves_of_days import (
     CHANGED,
     KEPT,
@@ -41,6 +42,8 @@ from .saves_of_days_rows import Item, Rows
 #: The most days one call covers and the most items its reply lists. Bounds on the reading and on the reply.
 MOST_DAYS = 31
 MOST_ITEMS = 50
+#: The most characters of a fact that its item shows.
+MOST_FACT_CHARS = 160
 
 _KEPT_KINDS = (("note", "notes"), ("fact", "facts"), ("file", "files"), ("row", "rows"))  # nosemgrep: ep-word-set -- the reply's own closed kinds, singular and plural.
 _CHANGED_KINDS = (("page", "pages"), ("fact", "facts"), ("row", "rows"))  # nosemgrep: ep-word-set -- the reply's own closed kinds, singular and plural.
@@ -259,7 +262,21 @@ def _fact_fields(pages: _Pages, fact: Fact, path: str | None, gone: bool) -> dic
         return {**said, "name": "a fact whose words cannot be read now", "page": title}
     if words is None:
         return {**said, "name": f"a fact, no longer found under {title}"}
-    return {**said, "name": mutation_terminal.fact_words(words), "page": title}
+    return {**said, "name": _fact_words(words), "page": title}
+
+
+def _fact_words(content: str) -> str:
+    """The words of a fact as a person reads them: links by their label, on one line, at most `MOST_FACT_CHARS`."""
+    # The writer stores a link by its full path; without an alias, the person reads the page's name.
+    text = re.sub(
+        r"!?\[\[([^\[\]]+)\]\]", lambda link: link_label(link[1]).rpartition("/")[2] if "|" not in link[1]
+        else link_label(link[1]), content,
+    )
+    text = " ".join(text.split())
+    if len(text) > MOST_FACT_CHARS:
+        head = text[: MOST_FACT_CHARS - 1]
+        text = (head.rpartition(" ")[0] or head).rstrip(" ,;:") + "…"
+    return text
 
 
 def _import_item(imports: Sequence[Import]) -> Item:
