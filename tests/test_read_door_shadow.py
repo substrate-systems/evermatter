@@ -1003,6 +1003,7 @@ class Halves:
 def halves(vault, shadow, monkeypatch):
     monkeypatch.setenv("EVERMATTER_READ_DOOR_READ_MEMORY", "shadow")
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
     monkeypatch.setattr(media_brakes, "short_of_memory", lambda: False)
     monkeypatch.setattr(DOOR, "shadow", shadow)
     monkeypatch.setattr(DOOR, "link", SimpleNamespace(marks=lambda copy: [], dropped=0))
@@ -1053,6 +1054,17 @@ def test_a_kept_request_holds_nothing_that_was_said_and_no_key(halves, vault):
     assert halves.shadow.path in files
     found = {text for file in files for text in (*texts, *digests) if text.encode() in file.read_bytes()}
     assert not found
+
+
+@pytest.mark.parametrize(("setting", "digest"), [("EVERMATTER_DISABLE_QUERY_LOG", True), ("EVERMATTER_CLOUD_CELL", False)])
+def test_a_service_that_logs_no_queries_keeps_no_request(halves, monkeypatch, setting, digest):
+    """Catches a second place that keeps what the owner's setting keeps out of the query log, and a digest of it on a
+    service that logs no private content."""
+    monkeypatch.setenv(setting, "1")
+    halves.answer = lambda attempt: mcp({**REPLY, "status": "draft"})
+    asyncio.run(halves.read())
+    (request, counted), = halves.shadow._connection.execute("SELECT request, input FROM reads").fetchall()
+    assert request is None and (counted is not None) is digest
 
 
 def test_a_release_that_the_worker_refused_blocks_the_switch(halves):

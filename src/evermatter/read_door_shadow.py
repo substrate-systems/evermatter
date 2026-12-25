@@ -803,16 +803,20 @@ def _without_what_was_said(value: Any) -> Any:
     return [_without_what_was_said(one) for one in value] if isinstance(value, list) else value
 
 
-def named(command: str, arguments: dict[str, Any]) -> tuple[str | None, str]:
-    """What a request asked for, unless this service keeps no such content, and a digest that tells equal requests.
+def named(command: str, arguments: dict[str, Any]) -> tuple[str | None, str | None]:
+    """What a request asked for, and a digest that tells equal requests. Neither holds what was said in a conversation or
+    anything that looks like a credential.
 
-    Neither holds what was said in a conversation or anything that looks like a credential."""
+    A service whose owner turned the query log off keeps only the digest, and one that logs no private content neither."""
+    from . import query_log
     from .governance import scrubber
     from .privacy_log import content_private_logging_enabled
 
+    if content_private_logging_enabled():
+        return None, None
     kept, _ = scrubber.scrub_value(_without_what_was_said(arguments))
     text = json.dumps([command, kept], sort_keys=True, ensure_ascii=False, default=str)
-    return None if content_private_logging_enabled() else text, hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    return None if query_log._disabled() else text, hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
 class Shadow:
