@@ -91,6 +91,14 @@ def _texts(entry: dict) -> list[str]:
     return [line["text"] for line in entry["lines"]]
 
 
+def _context_pages(root: Path) -> list[str]:
+    catalogue = context_catalogue.ContextCatalogue(root)
+    try:
+        return [entry.path for entry in catalogue.entries_by_id(catalogue.profile_ids())]
+    finally:
+        catalogue.close()
+
+
 def _printed(entry: dict) -> int:
     return sum(
         len(domain_profiles.item_line(entry["label"], {key: line[key] for key in line if key != "ref"}))
@@ -349,6 +357,60 @@ def test_a_page_in_an_excluded_folder_is_no_profile_for_its_owner(bound, refresh
     reply = _ask(bound, ATLAS)
 
     assert (reply["state"], reply.get("profiles", [])) == ("none", [])
+
+
+CLOSED = "Notes/Closed"
+
+
+def _close(root: Path) -> None:
+    _write(root, f"{KB}/_access.yaml", f"excluded:\n  - {CLOSED}\n")
+
+
+@pytest.mark.parametrize("who", [None, _external()], ids=["owner", "external"])
+@pytest.mark.parametrize("state", ["indexed", "pending"])
+def test_a_closed_page_beside_an_open_one_is_not_named(bound, monkeypatch, who, state) -> None:
+    """A profile that is named only lists its pages unread, so no read of a page can leave the closed one out."""
+    _profile(bound, "cooking", ["cooking"], _lines([f"{at} " + "slow " * 95 for at in range(12)]))
+    _profile(bound, "games", ["games"], _lines([f"{at} " + "table " * 90 for at in range(6)]))
+    _close(bound)
+    _refresh(bound)
+    absent = _ask(bound, ATLAS, HARBOR, who=who)
+    assert _is_named_only(_entry(absent, "games"))
+
+    path = f"{KB}/{CLOSED}/secret-games.md"
+    _write(bound, path, "---\ntype: profile\nstatus: active\ntopics: [games]\n---\n\n- [goal] Keep the closed table shut. ^c1\n")
+    _refresh(bound)
+    assert path in _context_pages(bound), "the catalogue holds the page, so only the rule leaves it out"
+    if state == "pending":
+        _pending(monkeypatch, path)
+
+    assert _ask(bound, ATLAS, HARBOR, who=who) == absent
+
+
+@pytest.mark.parametrize("who", [None, _external()], ids=["owner", "external"])
+def test_a_closed_page_that_is_not_read_yet_leaves_none_as_it_is(bound, monkeypatch, who) -> None:
+    path = f"{KB}/{CLOSED}/unread.md"
+    absent = _ask(bound, BEACON, who=who)
+    assert absent["state"] == "none"
+    _pending(monkeypatch, path)
+    monkeypatch.setattr(context_catalogue.ContextCatalogue, "paths_without_entry", lambda self, behind: list(behind))
+    assert _ask(bound, BEACON, who=who) == UNAVAILABLE, "an open page that nobody read may be the profile"
+    _close(bound)
+
+    assert _ask(bound, BEACON, who=who) == absent
+
+
+def test_a_folder_closed_after_the_compile_withholds_the_reply(bound, monkeypatch) -> None:
+    compiled = domain_profiles.compile_session_profile
+
+    def compile_then_close(*args, **kwargs):
+        found = compiled(*args, **kwargs)
+        _write(bound, f"{KB}/_access.yaml", f"excluded:\n  - {PROFILES.removeprefix(KB + '/')}\n")
+        return found
+
+    monkeypatch.setattr(domain_profiles, "compile_session_profile", compile_then_close)
+
+    assert _ask(bound, ATLAS) == UNAVAILABLE
 
 
 def test_a_hidden_line_gives_the_reply_of_a_vault_without_it(bound) -> None:

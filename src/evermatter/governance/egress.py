@@ -5472,7 +5472,7 @@ def guard_session_profile(vault_root: Path, compiled: Any, caller: Any, *, purpo
             (now.binding, now.domains_admitted, now.projects_admitted)
             == (caller.binding, caller.domains_admitted, caller.projects_admitted)
             and (not compiled.full_source or unrestricted_source_access(root, purpose=now.purpose))
-            and all(now.sees(path) for path in compiled.paths)
+            and all(map(domain_profiles.session_pages(root, now), compiled.paths))
             and all(verdict == UNIT_KEPT for verdict in classify_units(
                 root, copy.deepcopy(list(compiled.units)), purpose=now.purpose, whole_pages=True,
             ))
