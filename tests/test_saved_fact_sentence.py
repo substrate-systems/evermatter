@@ -73,6 +73,20 @@ def test_a_preview_quotes_nothing_as_saved(connector) -> None:
     _run(connector, scene)
 
 
+def test_a_judged_fact_is_not_quoted_as_saved(connector) -> None:
+    """Judging adds a verdict to words that were kept before, so a quote would say that they were kept just now."""
+    async def scene(client: Client) -> None:
+        saved = await _tool(client, "add_observation", _fact())
+        judged = await _tool(client, "edit_note", {
+            "note": saved["id"], "action": "assess_observation", "unit": saved["unit_id"], "kind": "claim",
+            "verdict": "confirmed", "why": "the notes show it"})
+        assert "error" not in judged, judged
+        assert judged.get("user_summary"), judged
+        assert "kiln notes" not in judged["user_summary"]
+
+    _run(connector, scene)
+
+
 def test_the_same_save_sent_again_quotes_the_same_words(connector) -> None:
     async def scene(client: Client) -> None:
         await _keyed(client, "add_observation", _fact(), "one-fact")
