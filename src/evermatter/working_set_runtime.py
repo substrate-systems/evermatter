@@ -1390,20 +1390,20 @@ def ensure_index(
         plans_lag = plans is None or (
             bool(plans) and (visible is None or not view_lag.plans_only_withheld(root, index, plans, visible)))
     if moved:
-        built_at = index.freshness_stamp()
+        built_at, entry = index.built_at()
         # A managed refresh never lands inside the request, so its reader's lag is decided before it is scheduled:
         # a reader that answers warming on the lag has nothing to serve until that build lands.
         lags = None
         if visible is not None and _managed():
             lags = plans_lag or _view_lags(
-                root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
+                root, built_at, entry, freshness_stamp, registry_changed and registry_visible, visible)
         with call_spans.span("working_set.readiness.refresh"):
             refreshed = refresh_index(
                 index, freshness_stamp=freshness_stamp, cold=abstains_on_lag and bool(lags), live=beyond_key)
         if not refreshed and visible is not None:
             if lags is None:
                 lags = plans_lag or _view_lags(
-                    root, built_at, freshness_stamp, registry_changed and registry_visible, visible)
+                    root, built_at, entry, freshness_stamp, registry_changed and registry_visible, visible)
             return READY, index, lags
         return READY, index, not refreshed or plans is None
     if _managed():
@@ -1466,7 +1466,7 @@ def _remember_stamp(
 
 
 def _view_lags(
-    root: Path, built_at: str, freshness_stamp: str, registry_lag: bool, visible: Callable[[str], bool]
+    root: Path, built_at: str, entry: str, freshness_stamp: str, registry_lag: bool, visible: Callable[[str], bool]
 ) -> bool:
     """Whether a restricted reader sees an index built at `built_at` as behind `freshness_stamp`.
 
@@ -1474,14 +1474,21 @@ def _view_lags(
     caller that omits them may ignore a project-registry edit: `registry_lag` says whether this one may not.
     """
     pages_moved = bool(freshness_stamp) and built_at != freshness_stamp
-    return registry_lag or (pages_moved and not lag_is_withheld(root, built_at, visible))
+    return registry_lag or (pages_moved and not lag_is_withheld(root, built_at, visible, entry=entry))
 
 
-def lag_is_withheld(root: Path, built_at: str, visible: Callable[[str], bool]) -> bool:
+def lag_is_withheld(
+    root: Path, built_at: str, visible: Callable[[str], bool], *, entry: str | None = None
+) -> bool:
     """Whether a catalogue built at `built_at` is behind only by pages `visible` rejects.
 
-    An unknown stamp leaves the lag unknown, and an unknown lag is reported.
+    An unknown stamp leaves the lag unknown, and an unknown lag is reported. A store's own change log names the pages
+    since any state that a build recorded, with the log's `entry` beside it (None for a state that this request read).
     """
+    from .vault_store import read as store_read
+
+    if store_read.recorded_revision(built_at) is not None:
+        return view_lag.store_lag_only_withheld(root, built_at, entry, visible)
     with _CACHE_LOCK:
         built = _STAMP_CHECKPOINTS.get((str(root.absolute()), built_at))
     return view_lag.recall_lag_only_withheld(root, "kb", built, visible)
@@ -3549,7 +3556,9 @@ def serve(
     if state == READY and index is not None:
         try:
             if index_stale or find_corpus.store_serves(root):
-                index.follow_the_vault(view, collections=not index_stale)
+                # A restricted reader is not told of a lag in pages that are gone, so theirs are compared too.
+                current = not index_stale and (view is None or index.freshness_stamp() == stamp)
+                index.follow_the_vault(view, collections=current)
         except Exception as error:  # noqa: BLE001 - abstains, never raises: unchecked anchors may name pages that are gone
             log.warning("the anchors could not be checked against the vault (%s); abstaining", type(error).__name__)
             state = UNAVAILABLE

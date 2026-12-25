@@ -3378,6 +3378,16 @@ class WorkingSetIndex:
             return ""
         return str(row[0]) if row else ""
 
+    def built_at(self) -> tuple[str, str]:
+        """The `freshness_stamp`, and the newest entry that the store's change log had at it (`read.log_entry_at`)."""
+        conn = self._connect()
+        try:
+            found = {} if conn is None else dict(conn.execute(
+                "SELECT key, value FROM index_meta WHERE key IN ('freshness_key', 'freshness_entry')").fetchall())
+        except sqlite3.Error:
+            found = {}
+        return str(found.get("freshness_key", "")), str(found.get("freshness_entry", ""))
+
     def store_unread(self) -> bool:
         """Whether the last build could not read collections that a collection store owns.
 

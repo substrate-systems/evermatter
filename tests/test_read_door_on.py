@@ -346,7 +346,7 @@ def test_the_first_rest_of_the_hook_is_short_and_a_late_try_after_it_begins_a_lo
     rest.until = 0.0
     assert after(None) is None and after("deadline") == 60
     rest.until = 0.0
-    assert after("memory") == 600
+    assert after("memory") == 60
     rest = rests["ask_memory"]
     assert after("deadline", "deadline", "deadline") == 600
 
