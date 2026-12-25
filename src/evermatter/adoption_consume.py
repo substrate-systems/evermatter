@@ -241,8 +241,12 @@ def stage_reasons(
     return [(path, size, why(path)) for path, size in files]
 
 
-#: What a restricted caller reads in every case: its view can leave staged files out.
-_PARTIAL_SUMMARY = "This listing can leave files out: only the owner's status says what is left, so the stage is not discarded from here."
+#: What a restricted caller reads in every case: its view can leave staged files out. It names the call that lists every
+#: file of any stage; the listing of windows holds no local import.
+_PARTIAL_SUMMARY = (
+    "This listing can leave files out: only the owner's own file call on this folder says what is left, "
+    "so the stage is not discarded from here."
+)
 
 
 def residual(
