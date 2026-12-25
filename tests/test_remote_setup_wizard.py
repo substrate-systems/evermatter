@@ -997,6 +997,23 @@ def test_a_prompt_offers_no_answer_that_took_in_the_next_line() -> None:
     assert asked == ["GitHub username: "]
 
 
+@pytest.mark.parametrize("path", ["/v/\u66f8\u3000\u985e", "/v/a\u00a0b", "/v/a\u202fb", "/v/\u0645\u06cc\u200c\u062e", "/v/\U0001f468\u200d\U0001f4bb"])
+def test_a_prompt_keeps_every_path_that_a_folder_can_have(path) -> None:
+    assert rsw._ask(lambda _prompt: "", "Vault folder", path) == path
+
+
+def test_doctor_does_not_show_an_address_that_took_in_the_next_line(monkeypatch) -> None:
+    from evermatter import doctor
+
+    for name in ("_check_probe_local", "_check_probe_traffic", "_check_probe_identity_proof"):
+        monkeypatch.setattr(doctor, name, lambda: None)
+    monkeypatch.setenv("EVERMATTER_HOST", "127.0.0.1\nEVERMATTER_REST_API_KEY=synthetic")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://kb.example.com\nEVERMATTER_REST_API_KEY=synthetic")
+    said = repr([*doctor._check_remote_env(), *doctor._check_remote_probes()])
+    assert "synthetic" not in said and said.count("EVERMATTER_BASE_URL holds a line break") == 2
+    assert "EVERMATTER_HOST holds a line break" in said
+
+
 def test_doctor_does_not_show_a_vault_path_that_took_in_the_next_line(monkeypatch) -> None:
     from evermatter import doctor
 

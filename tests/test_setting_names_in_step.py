@@ -394,11 +394,11 @@ def _installer_renderer() -> str:
     return renderer
 
 
-@pytest.mark.parametrize("text", [
-    "EVERMATTER_JWT_SIGNING_KEY=first\nc3ludGhldGlj+cGllY2U=\n",
-    'OTHER_NAME="first\nc3ludGhldGljcGllY2U=\nlast"\n',
+@pytest.mark.parametrize("text, line", [
+    ("EVERMATTER_JWT_SIGNING_KEY=first\nc3ludGhldGlj+cGllY2U=\n", 2),
+    ('# a note\n\nOTHER_NAME="first\nc3ludGhldGljcGllY2U=\nlast"\n', 3),
 ], ids=["a key without quotes", "a value of several lines"])
-def test_the_installer_refuses_a_broken_line_without_printing_it(tmp_path, text) -> None:
+def test_the_installer_refuses_a_broken_line_without_printing_it(tmp_path, text, line) -> None:
     dotenv = tmp_path / ".env"
     dotenv.write_text(text, encoding="utf-8")
     refused = subprocess.run(
@@ -407,7 +407,7 @@ def test_the_installer_refuses_a_broken_line_without_printing_it(tmp_path, text)
         input=_installer_renderer(), capture_output=True, text=True, timeout=60, check=False,
         env=_child_env(EXOMEM_MANAGED_STATE_ROOT_DEFAULT=str(tmp_path / "state"), PATH=os.environ["PATH"]),
     )
-    assert refused.returncode != 0 and str(dotenv) in refused.stderr and "check the quotes" in refused.stderr
+    assert refused.returncode != 0 and f"{dotenv}, line {line}" in refused.stderr and "quotes" in refused.stderr
     assert "c3ludGhldGlj" not in refused.stdout + refused.stderr
 
 

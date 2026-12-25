@@ -761,6 +761,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 from dotenv import dotenv_values
+from dotenv.parser import parse_stream
 
 env_path, systemd_path, process_path, xml_path, log_dir = sys.argv[1:]
 # Passed through the environment rather than as an eighth positional: the
@@ -774,11 +775,19 @@ values = {
     if value is not None
 }
 # The name is not printed: where quotes are broken or missing, it can be a line of a secret.
+lines = {}
+with open(env_path, encoding="utf-8") as text:
+    for entry in parse_stream(text):
+        if entry.key is not None:
+            blank = re.match(r"\s*", entry.original.string).group()
+            lines[entry.key] = f"{env_path}, line {entry.original.line + blank.count(chr(10))}"
 for key, value in values.items():
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
-        raise SystemExit(f"invalid environment variable name in {env_path}: check the quotes, and that each line is one NAME=value")
+        raise SystemExit(f"invalid environment variable name in {lines[key]}: a name takes letters, digits and _ only. "
+                         "If the line is part of the value above it, check the quotes and keep each value on one line")
     if "\n" in value or "\r" in value:
-        raise SystemExit(f"multiline service environment values are not supported: {env_path} holds one; check the quotes")
+        raise SystemExit(f"multiline service environment values are not supported: {lines[key]} starts one. "
+                         "Keep the value on one line; if it is meant to be one, check its quotes")
 
 # A setting may carry any of its three names in the dotenv. The shell has already refused an
 # EVERMATTER_/EXOMEM_ vault, state-root or hosted-state-root conflict. The published files below

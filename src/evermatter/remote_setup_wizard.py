@@ -331,7 +331,7 @@ def _default_env_path() -> Path:
 
 def _ask(input_fn, prompt: str, default: str = "") -> str:
     """The answer, else `default`. A default with a line break took in the lines after it, which can hold a secret."""
-    default = default if default.isprintable() else ""
+    default = "" if "\n" in default or "\r" in default else default
     suffix = f" [{default}]" if default else ""
     answer = input_fn(f"{prompt}{suffix}: ").strip()
     return answer or default
