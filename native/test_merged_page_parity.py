@@ -217,7 +217,7 @@ def test_the_merge_that_the_skill_describes_answers_alike_in_both_engines_and_co
             assert await opened(numbered) == numbered
             assert {name: await opened(name) for name in addresses} == dict.fromkeys(addresses, kept)
             both = await python_read(client, {"page": "Bryony"})
-            assert "Bryony Vale" in json.dumps(both) and "Bryony-2" in json.dumps(both), both
+            assert [item["title"] for item in both["error"]["candidates"]] == ["Bryony Vale", "Bryony"], both
 
             back = await moved(archived, merged, kept, merged)
             assert back["user_summary"].startswith("\u201cBryony\u201d is a page of its own again"), back
