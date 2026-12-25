@@ -3881,6 +3881,20 @@ def _occupancy_refusal(
     return None
 
 
+def _identity_unproven(error: RelationReviewError) -> Exception:
+    """The refusal of a draft whose identity check failed.
+
+    A review folder that changed while it was read proves nothing about the identity, so the save is told to come
+    again: a queued save then stays queued. Every other fault names an artifact that holds the identity.
+    """
+    if error.code == "RELATION_REVIEW_SWAPPED":
+        from . import mutation_lock
+
+        logger.warning("the review folder changed during a draft's identity check; the save may run again")
+        return mutation_lock.planned_write_moved_busy()
+    return RelationReviewError("DRAFT_ID_IN_USE", "draft identity is already reserved")
+
+
 def _attempt(
     root: Path,
     *,
@@ -3909,17 +3923,13 @@ def _attempt(
     except RelationReviewError as error:
         if error.code == "RELATION_REVIEW_DIRECTORY_UNSAFE":
             raise
-        raise RelationReviewError(
-            "DRAFT_ID_IN_USE", "draft identity is already reserved"
-        ) from error
+        raise _identity_unproven(error) from error
     lifecycle_guard: vault.DirectoryCensusGuard | None = None
     if artifact is None:
         try:
             _, _, lifecycle_guard = _inspect_lifecycle_identity(root, identity)
         except RelationReviewError as error:
-            raise RelationReviewError(
-                "DRAFT_ID_IN_USE", "draft identity is already reserved"
-            ) from error
+            raise _identity_unproven(error) from error
         if lifecycle_guard.exists:
             raise RelationReviewError(
                 "DRAFT_ID_IN_USE", "draft identity is already reserved"

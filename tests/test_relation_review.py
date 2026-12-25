@@ -19,7 +19,9 @@ from evermatter import (
     request_budget,
     semantic_contract,
     vault,
+    write_intake,
 )
+from evermatter.cli_ops import OpError
 
 _ID_A = "00000000-0000-4000-8000-000000000001"
 _ID_B = "00000000-0000-4000-8000-000000000002"
@@ -590,6 +592,36 @@ def test_alias_artifact_blocks_lookup_and_identity_reuse(tmp_path: Path) -> None
     assert load_exc.value.code == "RELATION_REVIEW_ALIAS"
     assert commit_exc.value.code == "DRAFT_ID_IN_USE"
     assert not (tmp_path / _PAGE_B).exists()
+
+
+@pytest.mark.parametrize("check", ["_load_one", "_inspect_lifecycle_identity"])
+def test_a_review_folder_that_changes_during_the_identity_check_is_busy_and_not_a_taken_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, check: str
+) -> None:
+    """Defect (24 Dec 2026): a queued save ended for good as DRAFT_ID_IN_USE while nothing held its identity."""
+    source, validation = _reviewed_validation(tmp_path)
+
+    def commit():
+        return relation_review.commit_creation_draft(
+            tmp_path, path=_PAGE_B, source=source, draft_id=_ID_B, operation="create",
+            relation_disposition="reviewed_none", relation_review_hash=validation.draft_hash,
+            relation_review_reason="No honest typed relation yet",
+        )
+
+    def moved(*_args, **_kwargs):
+        raise relation_review.RelationReviewError(
+            "RELATION_REVIEW_SWAPPED", "review directory changed during access"
+        )
+
+    with monkeypatch.context() as patched:
+        patched.setattr(relation_review, check, moved)
+        with pytest.raises(OpError) as busy:
+            commit()
+
+    assert busy.value.code in write_intake.ACCEPTED_REFUSALS
+    assert not (tmp_path / _PAGE_B).exists()
+    commit()
+    assert (tmp_path / _PAGE_B).exists()
 
 
 def test_sync_conflict_duplicate_identity_fails_closed(tmp_path: Path) -> None:
