@@ -94,10 +94,10 @@ def _unrecorded(reply: Any, records: list[dict[str, Any]]) -> bool:
     if isinstance(reply, list):
         # Links to suggest: each entry is a page.
         return not held.issuperset(_files(reply))
-    if "rows" in reply:
+    if "rows" in reply:  # nosemgrep: ep-lexical-intent -- a key of the engine's JSON reply, no text that a person wrote
         # A dataset. Its rows are the owner's own words, and all of them leave with their one file.
         return reply["path"] not in held
-    if "tree" in reply:
+    if "tree" in reply:  # nosemgrep: ep-lexical-intent -- a key of the engine's JSON reply, no text that a person wrote
         # An overview names a file by its place below the folder. The fragment of its record says that place.
         return not {json.loads(record["fragment"]) for record in records}.issuperset(_below(reply))
     if "source_excerpts" in reply:

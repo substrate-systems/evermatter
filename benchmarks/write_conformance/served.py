@@ -298,6 +298,7 @@ class Served(Python):
             save_state,
             save_state_rows,
             semantic_contract,
+            writer_lease,
         )
         from evermatter.collection_store import connection
 
@@ -309,6 +310,9 @@ class Served(Python):
                 save_door.serve(vault, self)
                 if not self.client.is_open:  # Python had the store to itself, for a new collection for one
                     self.client.reopen_store(read_engine_client._EPOCH)
+                # The core advances the vault's own count of commits, which the comparison reads.
+                core._boundary = dataclasses.replace(
+                    core._boundary, generation=writer_lease._commit_generation_path(manager.config.state_dir, vault))
                 return core.grant(manager)
 
             def state(self, owners: tuple[str, ...], asked: Iterable[str] = ()) -> dict[str, dict[str, Any]]:

@@ -34,9 +34,9 @@ pub struct Index {
 }
 
 /// One mention by the only Entity of its name.
-struct Mention<'n> {
-    path: &'n str,
-    span: Span,
+pub(crate) struct Mention<'n> {
+    pub(crate) path: &'n str,
+    pub(crate) span: Span,
 }
 
 /// A name found at a word: the name's key, its span and how many words it takes.
@@ -115,7 +115,7 @@ impl Index {
         matches
     }
 
-    fn find(&self, text: &[char], mask: &[Span]) -> Vec<Mention<'_>> {
+    pub(crate) fn find(&self, text: &[char], mask: &[Span]) -> Vec<Mention<'_>> {
         let mut matches = self.matches(text, mask);
         matches.sort_by_key(|found| (found.span.0, std::cmp::Reverse(found.span.1)));
         let mut through = 0;

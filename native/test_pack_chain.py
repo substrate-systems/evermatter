@@ -642,7 +642,8 @@ def reader(work: Path, layout: str, out: Path) -> None:
         from evermatter.governance.principal import library_scope
         from evermatter.vault_store import write
 
-        shelf, conn = Shelf(bench), bench.writer.connection
+        Shelf(bench)  # it gives the store to this process
+        conn = bench.writer.connection
         found: dict[str, Any] = {"pages": {}, "names": {}}
         folder = work / "asked"
         folder.mkdir()

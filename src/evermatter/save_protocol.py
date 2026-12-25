@@ -58,6 +58,7 @@ COMMANDS = (  # nosemgrep: ep-word-set -- the wire's closed set of commands
     "create_guarded_note",
     "supersede_guarded_note",
     "set_guarded_note_status",
+    "manage_packs",
 )
 SAVED, ANSWERED, REFUSED, UNSETTLED = "saved", "answered", "refused", "unsettled"
 #: The refusal of a save that needs pages whose places the state does not have.

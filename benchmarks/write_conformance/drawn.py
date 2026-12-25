@@ -19,10 +19,14 @@ from evermatter import entity_types, project_keys, sensitivity_classes
 from evermatter.stored_rows import reader
 
 from .cases import ANY, READ, CaseError
+from .cases_pack_export import UNCHECKED
 
 _ALONE = "An invented text for a comparison stands alone."
 _WHY = "An invented reason for a comparison."
 _RECORDS, _PLANNING = "records", "planning"
+#: What makes a manifest one that an export may refuse or list: a link or a name of another part, an address, a mark and a
+#: view. An export of any other shows only the names that the copy's own index finds in it.
+_BOUND = re.compile(r"\[\[|://|&|^\s*(?:references|relation|capture|sensitivity|views):", re.MULTILINE)
 Steps = list[dict[str, Any]]
 
 
@@ -98,6 +102,10 @@ class _Draw:
             named = {(source, PurePosixPath(target.split("#")[0].strip()).name.casefold().removesuffix(".md"))
                      for source, target in conn.execute("SELECT source_path, raw_target FROM inbound_links ORDER BY source_path")}
             stored = {path for (path,) in conn.execute("SELECT path FROM store_pages")}
+            self._shelves = [path for path, text in conn.execute(
+                "SELECT c.manifest_path, m.manifest_text FROM collections c JOIN collection_manifests m "
+                "USING (collection_id, manifest_version) WHERE c.type_name = ? ORDER BY c.collection_id", (_RECORDS,))
+                if not _BOUND.search(text)]
             registry = conn.execute("SELECT body FROM store_pages WHERE '/' || path LIKE '%/\\_Schema/project-keys.yaml' ESCAPE '\\'").fetchone()
         self._projects, self._bound = _registered(bytes(registry[0]).decode("utf-8")) if registry else ([], [])
         self._chance.shuffle(self._bound)
@@ -310,6 +318,28 @@ class _Draw:
             "subject": f"Invented subject {number}", "summary": f"An invented remark number {number}, which only compares a save.",
             "worked_on": ["Counted the invented ropes"], "decided": ["The ropes hang by length"]})]
 
+    def pack_export(self, number: int) -> Steps:
+        """A pack of a collection that stands there, with a new skill that names it, or exported again in other words, so
+        that its zip takes the place of the first one."""
+        shelf = self._chance.choice(self._shelves) if self._shelves else None
+        folder = self._pages[0].partition("Notes/")[0]
+        skill = f"{folder}Skills/invented-tool-{number}/SKILL.md"
+        has_skill = shelf is None or self._chance.random() < 0.5
+        place = f"[[{shelf}]]" if shelf else "the shelf"
+
+        def export(words: str) -> dict[str, Any]:
+            return _step("manage_memory", {"operation": "pack.export", "arguments": {
+                "pack": f"invented-pack-{number}", "accept": [*UNCHECKED], "selection": {
+                    "version": "1.0.0", "title": f"Invented pack {number}", "description": words,
+                    **({"collections": [shelf]} if shelf else {}), **({"skills": [skill]} if has_skill else {})}}}, READ)  # no row proves it
+
+        last = export(f"Keeps the invented tools of entry {number}.")
+        if has_skill:
+            return [_step("manage_memory", {"operation": "files.create", "arguments": {"path": skill, "content": (
+                f"---\nname: invented-tool-{number}\ndescription: Use when the invented tool {number} is kept.\n---\n\n"
+                f"# Invented tool {number}\n\n1. Put it back in {place}.\n")}}), last]
+        return [export(f"Keeps the first invented tools of entry {number}."), last]
+
     def entity(self, number: int) -> Steps:
         """A new Entity of any type: beside a note, as a part of an Entity that stood there, or with its own words alone."""
         def made(kind: str, name: str, **more: Any) -> dict[str, Any]:
@@ -407,6 +437,7 @@ _ROUND: dict[Callable[[_Draw, int], Steps], int] = {
     _Draw.delete: 1, _Draw.recover: 1,
     _Draw.move: 1, _Draw.move_back: 1,
     _Draw.binding: 1, _Draw.binding_removed: 1,
+    _Draw.pack_export: 1,
 }
 ROUND = sum(_ROUND.values())
 #: They come after every other case of a draw. Python re-reads the notes after a change in the schema folder and refuses the

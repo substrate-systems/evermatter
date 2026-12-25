@@ -284,6 +284,8 @@ def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
         _follow_bin(root, terminal["leaf_result"], said)
     elif moved_to:
         pass  # Python neither logs a move as a write nor gives advice with it
+    elif terminal.get("leaf_result", {}).get("operation") == "manage_packs":
+        pass  # an exported pack is a file beside the store: no page to advise on, and Python logs no write for it
     elif (trace := writer_lease.active_mutation_trace()) is not None:
         # Python logs a new page and an observation as a write, and an edit of a page's text or fields not.
         logged = said.get("logged") or ({"tool": trace[1], "cited_sources": []} if trace[1] == "observe_memory" else None)

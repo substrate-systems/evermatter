@@ -122,8 +122,8 @@ def unnamed(conn: sqlite3.Connection, order: Order, saves: list[Save]) -> Iterat
     named: defaultdict[int, set[str]] = defaultdict(set)
     tokens: dict[int, Save] = {}
     for save in saves:
-        # A save of a row alone does not move the revision, so another commit has the one that it states.
-        if save.revision is not None and not save.is_row:
+        # A save of a row or of a file alone does not move the revision, so another commit has the one that it states.
+        if save.revision is not None and save.has_pages:
             named[save.revision] |= save.named
             tokens[save.revision] = save
     if not tokens:
@@ -145,7 +145,7 @@ def again(
     audit judges anyway. The newest saves come first, after those that the last audit did not reach."""
     newest: dict[str, str] = {path: save.token for save in saves for path in save.named}
     items = [(save, path) for save in reversed(saves) for path in sorted(save.named) or [None]
-             if path is not None or save.token not in judged]
+             if path is not None or save.is_row and save.token not in judged]
     if order.kept_from:
         items.sort(key=lambda item: item[0].token > order.kept_from)
     (reset,) = conn.execute(

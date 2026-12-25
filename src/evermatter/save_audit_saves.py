@@ -58,9 +58,14 @@ class Save:
         return self.beside is not None and any(self.beside.startswith(new) for _old, new in self.moved)
 
     @property
+    def has_pages(self) -> bool:
+        return bool(self.named or self.replaced)
+
+    @property
     def is_row(self) -> bool:
-        """Whether it saved a collection's row, which writes no page."""
-        return not self.wrote and not self.replaced
+        """Whether it saved a collection's row, which writes no page. A reply that names a path without a page is about a
+        file beside the store, such as an exported pack, of which the store holds nothing to judge."""
+        return not self.has_pages and self.path is None
 
 
 @dataclass
@@ -96,7 +101,8 @@ def _read_result(token: str, raw: bytes) -> Save:
     result = json.loads(raw.decode("utf-8"))
     reply = result.get("terminal", result)
     path, leaf, revision = reply.get("path"), reply.get("leaf_result") or {}, result.get("revision")
-    wrote = {path for intent in result.get("intents", ()) for path in intent.get("wrote", ())} or {path} - {None}
+    named = [intent["wrote"] for intent in result.get("intents", ()) if "wrote" in intent]
+    wrote = {each for pages in named for each in pages} if named else {path} - {None}
     moved = tuple((old, new) for intent in result.get("intents", ()) for old, new in intent.get("moved", ()))
     beside = next((intent["beside"] for intent in result.get("intents", ()) if "beside" in intent), None)
     paths = [*wrote, *(path for move in moved for path in move), *([] if beside is None else [beside])]
