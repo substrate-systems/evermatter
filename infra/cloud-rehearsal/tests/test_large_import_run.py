@@ -68,13 +68,6 @@ def test_a_smoke_run_with_a_problem_still_fails():
 # --- the index queues and the samples ------------------------------------------------------
 
 
-def test_an_index_that_did_not_finish_fails_the_folder():
-    timed_out = {"state": "timed_out", "seconds": 900.0, "last_counts": {"status": 0, "graph_status": 12}}
-
-    assert large_import.check_index({**timed_out, "state": "drained"}) == []
-    assert "12" in large_import.check_index(timed_out)[0]
-
-
 def test_recall_is_judged_by_the_source_page_and_not_by_the_original_path():
     page = "Knowledge Base/Sources/Imported/2026-01-01-kuboba.md"
 

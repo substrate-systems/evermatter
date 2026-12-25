@@ -2,7 +2,7 @@ from contextlib import closing
 
 import pytest
 
-from evermatter import vocabulary_delivery, vocabulary_recovery
+from evermatter import deferred_index, mutation_terminal, vocabulary_delivery, vocabulary_recovery
 from evermatter.governance.principal import library_scope
 
 
@@ -37,6 +37,126 @@ def test_recovery_cas_cannot_complete_a_newer_write(tmp_path):
         jobs = vocabulary_recovery.page(tmp_path, limit=4)
     assert len(jobs) == 1
     assert jobs[0].key == "new"
+
+
+PAGE = "Knowledge Base/Notes/example.md"
+
+
+def _save(vault, monkeypatch, project):
+    """Deliver one committed save of `PAGE`, whose projection runs `project`."""
+    terminal = mutation_terminal.committed_terminal(
+        {"path": PAGE}, request_id="save", receipt_id="receipt-save", idempotency_key="save"
+    )
+    monkeypatch.setattr(vocabulary_delivery.vocabulary_projection, "proven_empty_for_write", lambda *a, **k: False)
+    monkeypatch.setattr(vocabulary_delivery.vocabulary_review, "_visible", lambda *a: True)
+    monkeypatch.setattr(vocabulary_delivery, "_project", project)
+    return vocabulary_delivery.after_commit(vault, terminal)
+
+
+def _current(*_arguments):
+    return {"sync": {"state": "current"}, "items": [], "continuation": None}
+
+
+def _jobs(vault):
+    return [(job.key, job.attempts) for job in vocabulary_recovery.page(vault, limit=4)]
+
+
+def test_a_save_queues_and_claims_its_row_in_one_durable_commit(tmp_path, monkeypatch):
+    """Defect: two connections and two fully synced commits wrote one row before the reply."""
+    connect = vocabulary_recovery._connect
+    opened, commits, synced = [], [], []
+
+    def watched(root):
+        connection = connect(root)
+        opened.append(root)
+        synced.append(connection.execute("PRAGMA synchronous").fetchone()[0])
+        connection.set_trace_callback(lambda sql: commits.append(sql) if sql == "COMMIT" else None)
+        return connection
+
+    monkeypatch.setattr(vocabulary_recovery, "_connect", watched)
+    before = []
+
+    def project(*arguments):
+        before.append((len(opened), len(commits), list(synced), _jobs(tmp_path)))
+        return _current()
+
+    with library_scope():
+        _save(tmp_path, monkeypatch, project)
+        [(connections, committed, levels, [(_key, attempts)])] = before
+        assert (connections, committed, attempts) == (1, 1, 1)
+        assert levels == [2]  # FULL: the row is on disk before the projection starts
+        assert _jobs(tmp_path) == []
+
+
+def test_a_crash_while_the_page_is_projected_leaves_its_row_to_recover(tmp_path, monkeypatch):
+    class Crash(BaseException):
+        pass
+
+    def crash(*_arguments):
+        raise Crash
+
+    with library_scope():
+        with pytest.raises(Crash):
+            _save(tmp_path, monkeypatch, crash)
+        assert [attempts for _key, attempts in _jobs(tmp_path)] == [1]
+        monkeypatch.setattr(vocabulary_delivery, "_project", _current)
+        assert vocabulary_delivery.recover(tmp_path)["processed"] == 1
+        assert _jobs(tmp_path) == []
+
+
+def test_a_newer_save_of_the_page_keeps_its_row_when_the_older_one_completes(tmp_path, monkeypatch):
+    def overtaken(*_arguments):
+        vocabulary_recovery.enqueue(tmp_path, "newer", PAGE)
+        return _current()
+
+    with library_scope():
+        _save(tmp_path, monkeypatch, overtaken)
+        assert _jobs(tmp_path) == [("newer", 1)]
+
+
+def test_a_save_whose_row_a_drain_took_leaves_it_to_the_drain(tmp_path, monkeypatch):
+    taken = []
+
+    def drained(*_arguments):
+        [job] = vocabulary_recovery.page(tmp_path, limit=4)
+        assert vocabulary_recovery.claim(tmp_path, job)
+        taken.append(job)
+        return _current()
+
+    with library_scope():
+        _save(tmp_path, monkeypatch, drained)
+        assert _jobs(tmp_path) == [(taken[0].key, 2)]
+        vocabulary_recovery.complete(tmp_path, taken[0], continuation=None)
+        assert _jobs(tmp_path) == []
+
+
+def test_a_save_takes_the_page_from_a_drain_that_holds_its_older_row(tmp_path):
+    with library_scope():
+        vocabulary_recovery.enqueue(tmp_path, "older", PAGE)
+        [older] = vocabulary_recovery.page(tmp_path, limit=4)
+        assert vocabulary_recovery.claim(tmp_path, older)
+        newer = vocabulary_recovery.enqueue(tmp_path, "newer", PAGE)
+        assert not vocabulary_recovery.claim(tmp_path, older)
+        vocabulary_recovery.complete(tmp_path, older, continuation="page-2")
+        vocabulary_recovery.reset_cursor(tmp_path, older)
+        assert _jobs(tmp_path) == [("newer", 1)]
+        vocabulary_recovery.complete(tmp_path, newer, continuation=None)
+        assert _jobs(tmp_path) == []
+
+
+def test_opening_an_existing_recovery_table_commits_nothing(tmp_path):
+    with library_scope():
+        vocabulary_recovery.enqueue(tmp_path, "0", PAGE)
+        # An open reader keeps the write-ahead log, which every commit makes longer.
+        with closing(vocabulary_recovery._connect(tmp_path)) as reader:
+            reader.execute("SELECT COUNT(*) FROM vocabulary_recovery_jobs").fetchone()
+            store = deferred_index.store_path(tmp_path)
+            log = store.with_name(f"{store.name}-wal")
+            size = log.stat().st_size
+            vocabulary_recovery._connect(tmp_path).close()
+            assert log.stat().st_size == size
+            vocabulary_recovery.enqueue(tmp_path, "1", "Knowledge Base/Notes/other.md")
+            assert log.stat().st_size > size
 
 
 def test_empty_recovery_does_not_create_a_store(tmp_path):

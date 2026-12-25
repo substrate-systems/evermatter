@@ -18,4 +18,4 @@ from . import program_lookup as _program_lookup  # noqa: E402
 
 _program_lookup.leave_out_working_directory()
 
-__version__ = "0.261.0"  # x-release-please-version
+__version__ = "0.261.1"  # x-release-please-version
