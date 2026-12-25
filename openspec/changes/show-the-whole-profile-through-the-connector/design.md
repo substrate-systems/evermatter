@@ -1,0 +1,85 @@
+## Context
+
+A connector recall has three steps. The engine compiles a packet. The release rules filter it. `fitted_recall` then cuts the reply to the caller's `max_chars`, 6,000 characters when the caller names no size.
+
+- The engine serves up to `domain_profile_max_chars` (1,200) of one profile and `profiles_max_chars` (2,400) of all profiles. Python sends both numbers with each request.
+- The packet already holds the profiles beside `max_chars`. The fit then counts them again, and takes the block away early.
+- The continuity token holds the generation of each profile that the reply served. A generation is a digest of the served lines and their count. A profile that the token holds comes back as `unchanged`, without lines.
+
+## Goals / Non-Goals
+
+**Goals:** every goal of the product that a message is about reaches an assistant that has only the connector, at its first default recall about that product. The assistant knows the names of the person's skills.
+
+**Non-goals:** the profile before the first recall, because no client without hooks offers a moment for it. Which products a message is about. A change in the engine's code.
+
+## Decisions
+
+### 1. The engine serves the whole profile, with a budget of the request
+
+A connector recall of at least the default size sends a larger number for both budgets: the new vault setting `connector_profiles_max_chars`, 12,000 by default and at most 16,000. It is higher than the 8,000 of a session start because the engine counts the reference of each line too. For each of the two budgets the larger value holds, so the setting never lowers what an owner set. A vault that switched its profiles off with a budget of 0 stays without them.
+
+So one place decides which lines are served, released, counted and recorded:
+
+- A second product that no longer fits is named, not recorded, and comes whole when a later message is about it.
+- An edit of any line within the budget changes the generation, so the profile is sent again. An edit past the budget does not. The count of missing lines tells the assistant to read the page.
+- The release rules judge each line as before, and the read process has the record of each line that its last check needs.
+
+Python uses the same numbers when it answers a recall itself, so both engines give one reply. The numbers depend on the request, so they go into the part of the settings that is made for each request, not into the part that is kept for the vault. The total also bounds the definitions of the categories that the served lines use; more lines may bring more of them.
+
+**Alternative:** complete the profile after the engine. It was designed first and rejected. The token would call the short form delivered, so a second product and an edit past the cut would never arrive. The added lines would also need a second release and a second read.
+
+**Alternative:** raise the two ordinary budgets. Every client would get longer packets, also the ones whose session start already showed the profile.
+
+### 2. Only recalls of the default size or more
+
+Full detail, the CLI, REST and the hooks keep the ordinary budgets. So does a caller that asks for less than the default size: it gets the shorter profile, and the fit may cut it. The generation of a shorter form differs from that of the whole one, so a later recall of the default size sends the whole profile. A small recall in between makes the whole profile come once more.
+
+### 3. Profiles stand beside the size
+
+The fit no longer counts or cuts the profiles of such a recall. Their own budget bounds them. The packet already works this way, and now the reply does too. The text of `max_chars` in the tool says it in a few words. The whole reply can then be as long as `max_chars` and the profiles together. In JSON the profiles take more characters than the budget counts, up to about one and a half times.
+
+The key `domain_profiles` stands last in the text that the server sends, after the leads, `continuity`, `user_summary` and `limits`. The transport adds the save notice, the unsettled saves and the reporting detail after the tool has returned. For such a recall it puts them before the profiles, because nothing else tells the person that a save failed.
+
+Inside the block, `profiles` is the last key, after `omitted`, the definitions and `about`. A profile with lines states how many lines it shows before them. A client that cuts a long reply then loses the end of the profiles and nothing else, and the assistant can see that lines are missing and read the page. Every other reply keeps the order of its keys.
+
+### 4. The missing count travels
+
+The connector's short form drops the count of lines that a profile left out. It keeps that count when it is not 0, so the assistant can say that goals are missing and read the page.
+
+### 5. Skills by name
+
+When the reply describes only some skills, it names the others, up to 600 characters, beside the size as well, and counts what is left. Below the default size it keeps the count alone, as today. The names come from the packet. A name works in place of a ref in `read_page`. Collections stay a count.
+
+### 6. A client that does not send the token back
+
+The server knows what a conversation holds only from the token. Some clients do not return it. They then get the whole profile with each recall about the product, as they get the shorter one today. That costs tokens. When messages keep naming two products, the first can fill the budget each time, and the second is then only named, where today it gets a short form. The register of a product that is only named is missing from that reply too. The assistant can read its page. The tool's description already asks for the token.
+
+A client with hooks has the profile from its session start and gets it once more from its first own recall. The request carries nothing that tells the two apart.
+
+### 7. Proof
+
+Free tests, on both engines where recall has two:
+
+- A profile longer than the ordinary budget arrives whole at the default size, also when save notices fill much of the reply.
+- Two products in one message, then a message about the second alone: its whole profile arrives.
+- An edited last line within the budget arrives with the next recall. Past the budget, the count of missing lines stays.
+- A small recall first, then a default one: the whole profile arrives.
+- No token: each recall holds the profile.
+- A restricted caller sees no trace of a withheld line, also when its page holds one of the lines past the ordinary budget.
+- The other parts of the packet are equal with the larger and the ordinary budgets, with three exceptions: the registers follow the profiles that are served, `continuity` holds their generations, and `budget.serialized_chars` counts their text.
+- In the text that the server sends, the profiles stand last, also beside a save notice, unsettled saves and the reporting detail.
+- A line whose category sends the recall back to Python gives the same reply.
+- Full detail, REST and hook packets are unchanged, byte for byte.
+- More skills than fit: every name up to the bound, and a count.
+
+A real assistant with the connector alone, on a made-up product whose deciding goal stands last: three runs. The answer must weigh that goal in each. No run without the change is needed: the old reply cannot hold the line, which a free test shows.
+
+Before the merge, one recall in full detail in a chat app shows whether a reply longer than this one arrives whole. Full detail is not cut, so this needs no build. When the app cuts it, the shipped default goes so low that the longest whole reply stays below the cut. The whole reply is `max_chars`, the profiles in JSON and the names of the skills together.
+
+The length of the block is measured on real profiles before the merge. The time of a recall with a whole profile is compared with the shorter one on a large store. It must stay within the noise of repeated runs, because no read is added. The exception is a recall that the read engine hands back to Python for the meaning of a category.
+
+## Risks / Trade-offs
+
+- **Longer replies.** Bounded by the setting, and an owner can lower it.
+- **A chat app may cut a long reply on its side.** The profiles stand last, the check before the merge sets the default, and one recall is read back after the release.
+- **A weakly related product may also arrive whole.** The strongest comes first, and the budget ends the list.

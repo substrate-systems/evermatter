@@ -1,0 +1,17 @@
+## 1. Build, on top of the change that serves recall from the read engine
+
+- [ ] 1.1 The setting `connector_profiles_max_chars`, with its bounds, its shipped default and its text (decision 1).
+- [ ] 1.2 A connector recall of the default size or more uses it for both budgets, in Python and in the read engine's settings for each request, never in the kept ones (decisions 1 and 2).
+- [ ] 1.3 The fit leaves the profiles of such a recall whole and outside the size. They stand last in the text that the server sends, after every notice, and `profiles` stands last in their block, each with its number of lines before the lines (decision 3).
+- [ ] 1.4 The short form keeps the count of missing lines (decision 4).
+- [ ] 1.5 Skills by name (decision 5).
+- [ ] 1.6 The description of `max_chars`, within the size budget of the tools.
+
+## 2. Proof and delivery
+
+- [ ] 2.1 The free tests of decision 7, first, with comparison cases for both engines.
+- [ ] 2.2 One recall in full detail in a chat app, and the length of the block on real profiles. Both set the shipped default, by the length of the whole reply (decision 7).
+- [ ] 2.3 Three runs with a real assistant, and the time comparison.
+- [ ] 2.4 One user note. Tick task 6.4 of `print-the-whole-profile-at-session-start`.
+- [ ] 2.5 Strict gate, public-artifact gate, blind review with a pass for isolation.
+- [ ] 2.6 After the release, read back one first recall in a chat app, whole and not cut by the app.

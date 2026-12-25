@@ -1,0 +1,34 @@
+## MODIFIED Requirements
+
+### Requirement: The default connector reply fits the size asked for
+
+The JSON text of a default `activate_context` reply SHALL be at most the clamped `max_chars` long. Keys, escapes, the store block and every notice count, also one that the transport adds. From the default size up, domain profiles and the names of undescribed skills SHALL stand beside it, in their own bounds, the profiles last, after every notice. Any other reply that fits SHALL stay byte for byte, unless it owes the saving policy. REST, the CLI and `response_detail="full"` SHALL NOT be cut.
+
+#### Scenario: A short reply from a memory with many skills
+
+- **WHEN** a caller asks for 2,500 characters and the skills list alone is longer
+- **THEN** the whole returned text is at most 2,500 characters long
+
+#### Scenario: Escaped and non-Latin text
+
+- **WHEN** the leads hold quotes, tabs, newlines and non-Latin text
+- **THEN** the returned text, with its escapes, is at most `max_chars` long
+
+#### Scenario: A notice arrives after the packet
+
+- **WHEN** a service notice, a disk warning or a save notice joins the reply
+- **THEN** the reply with that notice is at most `max_chars` long
+
+#### Scenario: A small memory
+
+- **WHEN** the whole reply is shorter than `max_chars` and the caller holds the saving policy
+- **THEN** the caller gets the same text as before this bound existed
+
+#### Scenario: Full detail
+
+- **WHEN** a caller asks for `response_detail="full"` with `max_chars` 500
+- **THEN** the reply holds the whole released packet
+
+#### Scenario: A whole profile beside a full reply
+- **WHEN** a default recall reaches a product with a long profile and the rest of the reply fills `max_chars`
+- **THEN** the text that the server sends holds the whole profile as its last field, after a save notice too, and the text without the profile and the skills' names is at most `max_chars` long
