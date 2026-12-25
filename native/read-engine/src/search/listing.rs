@@ -5,14 +5,47 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::types::Value as Sql;
+use serde::Deserialize;
 
 use crate::json::J;
 
 use super::paging::{count, short_digest, spell, text, unspell, Refusal, DIGEST_CHARS, VERSION};
 
 const PREFIX: &str = "ul1.";
+
+/// `read_engine_search_state._listing`: how a list is cut, and what its categories and kinds mean. A label that no map
+/// names stands for itself.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Vocabulary {
+    /// `unit_listing.PAGE_CAP`.
+    page_cap: i64,
+    /// The day that a page without one sorts under (`unit_listing.UNDATED`).
+    pub undated: String,
+    /// Below this total Python names near categories too (`category_counts.SHORT_TOTAL`).
+    short_total: i64,
+    /// The key that `store_meta` holds while pages wait to be read under a higher limit of categories.
+    limit_pass: String,
+    /// The most characters of a unit that a hit shows.
+    pub excerpt: usize,
+    /// The kind of an observation in one line.
+    pub compact_kind: String,
+    /// Whether the registry has an error, so that no label can be trusted.
+    invalid: bool,
+    /// Categories that hold only for some projects or types.
+    pub scoped: HashSet<String>,
+    /// What each known label is resolved to.
+    pub categories: HashMap<String, String>,
+    kinds: HashMap<String, String>,
+    /// The labels under which a page may write a category, and the headings that a kind goes by.
+    category_labels: HashMap<String, Vec<String>>,
+    heading_labels: HashMap<String, Vec<String>>,
+    /// The verdict that each folded spelling names.
+    pub verdicts: HashMap<String, String>,
+}
 
 /// `unit_listing.Key`, with the tier that a widened list puts in front of it.
 #[derive(Clone, Debug, PartialEq, Eq)]

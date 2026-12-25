@@ -128,6 +128,9 @@ pub struct State {
     /// Whether the vocabularies are bound to instances (`vocabulary.instances.configuration`).
     instances: bool,
     paging: Paging,
+    /// What a complete list of units reads. No search calls it yet.
+    #[allow(dead_code)]
+    listing: listing::Vocabulary,
 }
 
 /// What the pages of a search are cut by, and the step that each names, as the JSON text of the step. None when the
