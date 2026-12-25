@@ -21,8 +21,6 @@ use super::{units, Paging};
 
 const PREFIX: &str = "ul1.";
 
-/// The most values that one list of a filter names (`structured_filters.MAX_LIST_VALUES`), and the most characters of a
-/// category (`semantic_units.canonicalize_category`). Python words the refusal of more.
 /// The furthest place that a list's value may name. A list holds far fewer units, and the place, what follows it and
 /// the numbers of the first line then stay far inside an i64.
 const MOST_POSITION: i64 = 1 << 53;

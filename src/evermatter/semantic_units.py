@@ -1070,7 +1070,7 @@ def canonicalize_category(raw: str) -> str:
     if not _is_valid_category(category):
         raise ValueError(
             "category must start with a Unicode letter, contain only letters, "
-            "digits, spaces, underscores, or hyphens, and be at most 64 codepoints"
+            f"digits, spaces, underscores, or hyphens, and be at most {CATEGORY_MAX_CHARS} codepoints"
         )
     normalized = unicodedata.normalize("NFKC", category).casefold()
     return _CATEGORY_SEPARATORS_RE.sub("_", normalized).strip("_")
