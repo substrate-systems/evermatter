@@ -428,6 +428,7 @@ def hook_env(work: Path, engagement: str, inject: str = DEFAULT_HOOK_INJECT) -> 
         "EVERMATTER_PROMINENCE": engagement,
         "EVERMATTER_HOOK_HOME": str(work / "hook-home"),
         "EVERMATTER_HOOK_CLIENT": "claude",
+        "EVERMATTER_CAPTURE_NUDGE_HEADLESS": "1",  # the closes stand for a person's session
         "EVERMATTER_RETRIEVE_INJECT": inject,
         "EVERMATTER_CONFIG_PATH": str(work / "exomem-config.json"),
         # Both modes fetch over REST (native mode for its session context), and the REST rung reads the user's

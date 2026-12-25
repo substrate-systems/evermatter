@@ -5458,6 +5458,8 @@ RETRIEVAL_WARMING_SITES = (
     # A page named by title or short id under a request budget, before the title resolver is ready
     # (`page_names.PageTitlesWarming`): the request may not build it from every page.
     "page_names",
+    # A `skill://` address read before the list of vault skills is built (`skills_extension.SkillListWarming`).
+    "skill_list",
 )
 
 
