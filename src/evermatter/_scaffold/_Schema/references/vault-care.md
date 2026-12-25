@@ -169,7 +169,8 @@ registry names, then the folder with the most entries.
    remote merge runs as a maintenance job (above).
 4. Read the result. A move that the ordinary move refuses is skipped and listed with its reason; the preview
    cannot foresee such a refusal. The merge then removes each other spelling that is left empty and logs the
-   removal. Preview again to see what is left.
+   removal. `remaining_splits` names each split that no merge ends, with what the owner does about it. Preview
+   again to see what is left.
 
 The merge is one-way: bytes are kept, links are rewritten and each moved page's lineage names its old path, but
 nothing moves the files back.

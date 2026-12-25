@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_vault_folder_portability import SPLITS, askable
 from test_vault_store_migration import (  # noqa: F401
     ALPHA,
     BETA,
@@ -727,7 +728,7 @@ def checked(db, change):
         binaries=(),
         removed=[move.src for move in change.moves],
     )
-    case_check.verify(db, plan)
+    case_check.verify(db, plan, Path())
     db.set_progress_handler(None, 0)
     db.set_trace_callback(None)
     return steps[0], statements
@@ -1220,6 +1221,56 @@ def test_a_merge_finishes_where_the_other_spelling_holds_a_split_of_its_own(serv
                 if rel.endswith(("/b.md", "/c.md"))}
     assert folder.startswith(f"{NOTES}/{right}/")
     assert path_variants.preview(served)["split_count"] == 0
+
+
+@pytest.mark.parametrize("split", SPLITS)
+def test_every_spelling_of_a_stored_split_lands_in_the_folder_that_the_merge_keeps(served, writer, split):  # noqa: F811
+    """Defect: a spelling that the split did not hold went to the first of its folders in sorted order."""
+    folders, right = SPLITS[split]
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "split",
+        puts=tuple(
+            write.PagePut(f"{NOTES}/{name}/{index}-{number}.md", BODY)
+            for index, (name, count) in enumerate(folders.items()) for number in range(count)
+        ),
+    ))
+
+    [row] = [row for row in path_variants.preview(served)["splits"] if row["canonical"] in folders]
+    landed = {
+        asked: (
+            vault_module.respell_new_path(served, f"{NOTES}/{asked}/new.md"),
+            vault_module.respell_new_path(served, f"{NOTES}/{asked}", leaf_is_folder=True),
+        )
+        for asked in askable(folders)
+    }
+
+    assert row["canonical"] == right
+    assert landed == {asked: (f"{NOTES}/{right}/new.md", f"{NOTES}/{right}") for asked in landed}
+
+
+def test_a_merge_takes_the_folder_below_from_the_store_and_not_from_the_disk(served, writer):  # noqa: F811
+    """Defect: a page that a merge moved into `Shed/` counted its own `Sub/` as chosen. With more files on disk there,
+    the page was sent beside the stored `Shed/sub/` and refused, while the preview called `sub` the right one."""
+    needs_two_spellings(served)
+    held = (*(f"{NOTES}/Shed/{name}.md" for name in ("x", "y", "z")), f"{NOTES}/Shed/sub/a.md", f"{NOTES}/shed/Sub/b.md")
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "split", puts=tuple(write.PagePut(rel, BODY) for rel in held),
+    ))
+    projector.Projector(served, run=lambda work: work(writer)).run_pass()
+    strays = _stray_files(served, f"{NOTES}/Shed/Sub")
+
+    done = _merge(served, writer)
+
+    assert {(row["parent"], row["canonical"]) for row in done["preview"]["splits"]} == {
+        (NOTES, "Shed"), (f"{NOTES}/Shed", "sub"),
+    }
+    assert {move["to"] for move in done["preview"]["moves"]} == {
+        f"{NOTES}/Shed/sub/{name}" for name in ("b.md", *strays)
+    }
+    assert (done["outcome"], done["moved_count"], done["skipped"]) == ("committed", 1 + len(strays), [])
+    assert _stored_below(served, f"{NOTES}/Shed", f"{NOTES}/shed") == {
+        *held[:4], *(f"{NOTES}/Shed/sub/{name}" for name in ("b.md", *strays)),
+    }
 
 
 @pytest.mark.parametrize("card", [False, True], ids=["alone", "with its card"])

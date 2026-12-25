@@ -538,8 +538,13 @@ def apply(vault_root: Path, *, plan_id: str, why: str) -> dict[str, Any]:
     kept: list[dict] = []
     if stopped is None:
         removed, kept, stopped = _remove_emptied(root, plan["folders"], plan_id, why)
+    # No merge ends these splits: each reason says what a person does first, and a new preview then follows.
+    remaining = [
+        {"parent": row["parent"], "spellings": [variant["name"] for variant in row["variants"]], "reason": row["reason"]}
+        for row in plan["listed"] if row.get("mergeable") is False
+    ]
     # A blocked file can lie in a folder that only the store holds, so no kept folder on disk speaks for it.
-    complete = not (skipped or kept or plan["blocked"]) and stopped is None
+    complete = not (skipped or kept or plan["blocked"] or remaining) and stopped is None
     outcome = {
         "outcome": "committed" if complete and (moved or removed) else "partial" if moved or removed else "unchanged",
         "moved_count": len(moved),
@@ -547,6 +552,8 @@ def apply(vault_root: Path, *, plan_id: str, why: str) -> dict[str, Any]:
         "skipped": skipped[:LIST_LIMIT],
         "removed_folders": removed,
         "kept_folders": kept,
+        "remaining_split_count": len(remaining),
+        "remaining_splits": remaining[:LIST_LIMIT],
         **({"stopped": stopped} if stopped is not None else {}),
     }
     # A job's receipt keeps the compact reply of a write, so the merge's own account goes in its notes.

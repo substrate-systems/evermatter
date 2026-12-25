@@ -199,7 +199,7 @@ def twin_of(
     return None
 
 
-def verify(tx: Connection, plan: Plan, root: Path | None = None) -> None:
+def verify(tx: Connection, plan: Plan, root: Path) -> None:
     """Refuse the commit with ``CASE_COLLISION`` when a new path or a new folder spelling has a twin.
 
     It runs after the commit's statements. A twin is a remaining row with the new path's key and another
@@ -258,7 +258,7 @@ def _carried(tx: Connection, mine: str | None, theirs: str | None, *, folder: bo
     return not folder or not (_holds_below(tx, mine) and _holds_below(tx, theirs))
 
 
-def refusal(new: str, existing: str, root: Path | None = None) -> OpError:
+def refusal(new: str, existing: str, root: Path) -> OpError:
     """The ``CASE_COLLISION`` error for a new path ``new`` that differs only by case from ``existing``.
 
     A folder has a closing ``/``. A folder split is mended by writing to the folder spelling that exists. A file
@@ -267,15 +267,14 @@ def refusal(new: str, existing: str, root: Path | None = None) -> OpError:
     raise this one error, so the message agrees; an upload carries the message under its taken-name code.
     A caller limited to some folders of the vault ``root`` may not see ``existing``, so it hears no name.
     """
-    if root is not None:
-        from ..governance import egress
+    from ..governance import egress
 
-        if egress.caller_restricted(root):
-            return OpError(
-                COLLISION,
-                f"`{new}` differs only by case from a name that the vault already holds. Choose another name.",
-                "Name the new file or folder differently.",
-            )
+    if egress.caller_restricted(root):
+        return OpError(
+            COLLISION,
+            f"`{new}` differs only by case from a name that is taken, so one vault cannot hold both. Choose another name.",
+            "Name the new file or folder differently.",
+        )
     if existing.endswith("/"):
         return OpError(
             COLLISION,

@@ -643,6 +643,74 @@ def test_a_merge_fills_the_right_folder_though_it_is_empty(vault: Path, parent: 
     assert _merge(vault)["outcome"] == "unchanged"
 
 
+#: Splits of a folder under Notes: how many pages each spelling holds, and the right one.
+SPLITS = {
+    "declared": ({"Insights": 1, "INSIGHTS": 3}, "Insights"),
+    "composed": ({COMPOSED: 1, DECOMPOSED: 3}, COMPOSED),
+    "look-alikes": ({"Garden Beds": 3, "garden-beds": 1}, "Garden Beds"),
+    "fuller": ({"garden": 3, "Garden": 1}, "garden"),
+}
+
+
+def askable(names) -> list[str]:
+    """Every way that a person can write the name of a split: its spellings, in other letters, separators and forms."""
+    joined = {name.replace("-", " ") for name in names}
+    return sorted({
+        unicodedata.normalize(form, written.replace(" ", separator))
+        for name in joined for written in (name, name.lower(), name.upper(), name.title(), name.swapcase())
+        for separator in (" ", "-", "_", "") for form in ("NFC", "NFD")
+    } | set(names))
+
+
+@pytest.mark.parametrize("split", SPLITS)
+def test_every_spelling_of_a_split_lands_in_the_folder_that_the_merge_keeps(vault: Path, split: str) -> None:
+    """Defect: a spelling that the split did not hold went to the first of its folders in sorted order."""
+    from evermatter import path_variants
+
+    folders, right = SPLITS[split]
+    notes = vault / "Knowledge Base" / "Notes"
+    shutil.rmtree(notes / right, ignore_errors=True)  # the shipped vault keeps pages in the declared folder
+    for name, count in folders.items():
+        for number in range(count):
+            _page(notes / name / f"{name}-{number}.md")
+
+    [row] = path_variants.preview(vault)["splits"]
+    landed = {
+        asked: (
+            vault_module.respell_new_path(vault, f"Knowledge Base/Notes/{asked}/new.md"),
+            vault_module.respell_new_path(vault, f"Knowledge Base/Notes/{asked}", leaf_is_folder=True),
+        )
+        for asked in askable(folders)
+    }
+
+    assert row["canonical"] == right
+    assert landed == {asked: (f"Knowledge Base/Notes/{right}/new.md", f"Knowledge Base/Notes/{right}") for asked in landed}
+
+
+def test_a_merge_says_which_split_remains_and_what_a_person_does_about_it(vault: Path) -> None:
+    """Defect: the apply said that it was done while a split that no merge ends still blocked the export."""
+    kb = vault / "Knowledge Base"
+    (kb / "Records").mkdir(exist_ok=True)
+    _page(kb / "records" / "a.md")
+    _page(kb / "Notes" / "Garden" / "a.md")
+    _page(kb / "Notes" / "Garden" / "b.md")
+    _page(kb / "Notes" / "garden" / "c.md")
+
+    done = _merge(vault)
+
+    assert (done["outcome"], done["moved_count"], done["skipped_count"]) == ("partial", 1, 0)
+    [left] = done["remaining_splits"]
+    assert (left["parent"], sorted(left["spellings"])) == ("Knowledge Base", ["Records", "records"])
+    assert "rename one by hand" in left["reason"] and done["remaining_split_count"] == 1
+    assert done["next"] == {"tool": "maintain_memory", "args": {"mode": "path-variants"}}
+
+    (kb / "records" / "a.md").rename(kb / "Records" / "a.md")
+    (kb / "records").rmdir()
+    _page(kb / "Notes" / "garden" / "d.md")
+    after = _merge(vault)
+    assert (after["outcome"], after["remaining_splits"], "next" in after) == ("committed", [], False)
+
+
 def test_an_empty_twin_that_is_not_the_right_spelling_goes(vault: Path) -> None:
     notes = vault / "Knowledge Base" / "Notes"
     _page(notes / "Garden" / "a.md")

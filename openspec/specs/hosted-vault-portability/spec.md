@@ -321,7 +321,7 @@ When a destination passes through, or ends at, a folder that has a variant sibli
 
 ### Requirement: A split's canonical spelling comes from data
 
-The canonical spelling of a split SHALL be, in order: the one in NFC form; one that the vault's layout declares (the managed root, the scaffold's folders, a folder that a registry gives a type or placement) or the project registry names; one below which the store holds a page or binary; the one with the most direct entries; the first by code point. At the vault's top or the managed root, a split with no declared spelling SHALL have none. Writers and the merge SHALL use this one rule.
+The canonical spelling of a split SHALL be, in order: the NFC form; one that the vault's layout declares (the managed root, a folder of the scaffold or of a registry) or the project registry names; one below which the store holds a page or binary; the one with the most direct entries; the first by code point. At the vault's top or the managed root, a split with no declared spelling SHALL have none. The merge SHALL use this rule; a write SHALL use it among the stored spellings, if any.
 
 #### Scenario: The registry names the canonical spelling
 
@@ -332,6 +332,11 @@ The canonical spelling of a split SHALL be, in order: the one in NFC form; one t
 
 - **WHEN** a stray `notes/` holds more entries than the layout's `Notes/`, and a write names `notes/Research/idea.md`
 - **THEN** the page lands at `Notes/Research/idea.md`
+
+#### Scenario: A write names a third spelling
+
+- **WHEN** `Notes/Garden Beds/` holds more entries than `Notes/garden-beds/`, and a write names `Notes/Garden-Beds/plan.md`
+- **THEN** the page lands at `Notes/Garden Beds/plan.md`, the spelling that the merge keeps
 
 #### Scenario: The NFC spelling wins a Unicode split
 
@@ -374,6 +379,11 @@ The canonical spelling of a split SHALL be, in order: the one in NFC form; one t
 - **WHEN** `Evidence/Garden/` and `Evidence/garden/` each hold files, a page links to a file under `Evidence/garden/`, and the owner applies the preview's `plan_id`
 - **THEN** every file is under `Evidence/Garden/`
 - **AND** the link names the moved file
+
+#### Scenario: A split that no merge ends
+
+- **WHEN** a plan merges one split, while `Records/` and `records/` stand in the managed root and no layout declares either
+- **THEN** the apply merges the first, does not report the merge as complete, and lists the other split with what a person does about it
 
 #### Scenario: A file arrives after the preview
 
@@ -422,7 +432,7 @@ After its moves, the apply SHALL remove each other spelling that the plan listed
 
 ### Requirement: A refusal over a folder's spelling gives advice that works
 
-A refusal SHALL NOT tell a caller to use the spelling that it already used. Where another spelling on disk bars a folder that the store holds, the refusal SHALL name both and say to rename the one on disk. To a caller limited to some folders, no refusal or warning of a merge, a move, a create or a preserve SHALL name a folder that it may not see.
+A refusal SHALL NOT tell a caller to use the spelling that it already used. Where another spelling on disk bars a folder that the store holds, the refusal SHALL name both and say to rename the one on disk. In a merge, a move, a create or a preserve, no refusal or warning about two spellings of a folder SHALL name to a caller limited to some folders one that it may not see.
 
 #### Scenario: The disk shows another spelling than the store
 
