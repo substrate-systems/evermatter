@@ -8,7 +8,7 @@ the other spellings into it.
 
 `preview` (the dry run) lists every split with its canonical spelling, each move of a file into
 it, the files that cannot move and why, and the other spellings that the apply removes once they
-are empty. Its `plan_id` binds the moves and those folders. `apply` (`dry_run=false` with that
+are empty, with those that an earlier merge left empty. Its `plan_id` binds the moves and those folders. `apply` (`dry_run=false` with that
 `plan_id` and a one-line `why`) plans again, refuses a changed plan, then moves each file through
 `move_file`, which rewrites the links to it. A file whose move `move_file` refuses is skipped and
 listed. The apply then removes each listed spelling that the moves left empty, with a held
@@ -195,6 +195,28 @@ def _splits(root: Path, view: Any, projection: _Projection) -> list[_Split]:
     return found
 
 
+def _empty_twins(root: Path, view: Any, projection: _Projection) -> list[str]:
+    """Every folder with no file in its tree beside a sibling folder of the same name that holds one.
+
+    An earlier merge can leave one behind: in store mode its files leave the disk only after the moves, so the
+    folder still held them when that merge looked. No export sees it, so it is no split; it only wants removal.
+    """
+    found: list[str] = []
+    for parent, subdirs, names in sibling_names(root, view, projection):
+        held = set(names)
+        hollow = {name for name in subdirs if name not in held}
+        if not hollow or not kbdir.is_in_managed_root(f"{parent}/_"):
+            continue
+        entries = _entries_reader(root, view, parent)
+        folders = [name for name in names if entries(name) is not None]
+        for group in sibling_groups([*folders, *sorted(hollow)], lambda _name: True, parent=parent):
+            if not hollow.issuperset(group):
+                paths = [f"{parent}/{name}" if parent else name for name in group if name in hollow]
+                found.extend(path for path in paths if not access.writable_reason(root, path)
+                             and _empty_tree(root, view, path) is not None)
+    return found
+
+
 def _entries_reader(root: Path, view: Any, parent: str) -> Callable[[str], set[str] | None]:
     def entries(name: str) -> set[str] | None:
         return vault.folder_entries(root, view, f"{parent}/{name}" if parent else name)
@@ -345,6 +367,9 @@ def _plan(root: Path) -> dict[str, Any]:
                 files = len(hidden) + len(candidates) + sum(original is not None for original in candidates.values())
                 row["variants"].append({"name": name, "files": files})
             listed.append(row)
+        # Below a spelling that folds, the removal of its emptied tree takes them along.
+        folders.extend(path for path in _empty_twins(root, view, projection)
+                       if not any(path.startswith(f"{folder}/") for folder in folded))
     plan_id = maintenance_jobs.plan_identity(MODE, {}, [
         *(("move", unit["from"], unit["to"]) for unit in moves),
         *(("pair", unit["from"], unit["original"]["from"], unit["original"]["to"]) for unit in moves if "original" in unit),

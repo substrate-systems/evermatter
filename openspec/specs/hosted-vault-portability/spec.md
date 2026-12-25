@@ -348,6 +348,12 @@ The canonical spelling of a split SHALL be, in order: the spelling in NFC form; 
 - **THEN** the preview names `Evidence/Garden` as canonical and one move
 - **AND** the vault is unchanged
 
+#### Scenario: An earlier merge left an empty spelling
+
+- **WHEN** `Evidence/Garden/` holds files and `Evidence/garden/` holds none at any depth
+- **THEN** the preview lists `Evidence/garden` among the folders it removes, with no move
+- **AND** an empty folder without such a sibling is not listed
+
 ### Requirement: The preview's apply merges every split into its canonical spelling
 
 `maintain_memory(mode="path-variants", dry_run=false, plan_id, why)` SHALL move every file the preview with that `plan_id` listed into the canonical spelling within its own tree, through the ordinary file move with link rewrites. A plan that changed since the preview SHALL be refused before anything moves. A move the file move refuses SHALL be skipped and listed with its reason.

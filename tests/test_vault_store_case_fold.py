@@ -34,6 +34,7 @@ from evermatter import (
     delete_file,
     doctor,
     move_file,
+    path_variants,
     preserve,
     recover_from_trash,
 )
@@ -247,6 +248,37 @@ def test_a_path_variants_move_and_a_delete_resolve_the_pairs_the_count_names(sto
     figures = mode.status(stored)
     assert "unreadable" not in figures, figures["unreadable"]
     assert figures["case_twins"]["count"] == 0
+
+
+def test_the_twin_that_a_merge_empties_only_on_the_disk_is_removed_by_the_next_merge(served, writer):  # noqa: F811
+    """Defect (25 Dec 2026): the merge left the folder, because its file leaves the disk after the move, and no
+    later preview named it."""
+    needs_two_spellings(served)
+    projecting = projector.Projector(served, run=lambda work: work(writer))
+    page, moved = f"{NOTES}/Garden/a.md", f"{NOTES}/garden/b.md"
+    split = (page, f"{NOTES}/Garden/c.md", moved)
+    for rel in split:  # both folders stood on the disk before the vault moved into the store
+        (served / rel).parent.mkdir(exist_ok=True)
+        (served / rel).write_bytes(BODY)
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "a split an older build wrote",
+        puts=tuple(write.PagePut(rel, BODY) for rel in split),
+    ))
+    projecting.run_pass()
+    assert (served / moved).is_file()
+
+    first = path_variants.preview(served)
+    result = path_variants.apply(served, plan_id=first["plan_id"], why="merge the garden split")
+    assert (result["moved_count"], result["removed_folders"]) == (1, [])
+    projecting.run_pass()
+    assert not (served / moved).exists() and (served / moved).parent.is_dir()
+
+    second = path_variants.preview(served)
+    assert (second["move_count"], second["folders"]) == (0, [f"{NOTES}/garden"])
+    assert path_variants.apply(served, plan_id=second["plan_id"], why="remove what it left")["removed_folders"] == [
+        f"{NOTES}/garden"
+    ]
+    assert (served / NOTES / "Garden" / "b.md").is_file()
 
 
 INSIDE_SPLIT = {
