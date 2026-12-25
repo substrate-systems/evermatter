@@ -705,11 +705,13 @@ def _path_authority_allows(vault_root: Path, rel_path: str) -> bool:
         policy = policy_module.load(root)
     except Exception:  # noqa: BLE001 - an undecidable policy refuses
         return False
+    who = effective_principal()
+    if egress._access_withholds(root, rel_path, who):
+        return False
     if policy.empty:
         # No governance configured: the same open fast path `annotate_hits`
         # takes, so a deleted target behaves exactly as a present one would.
         return True
-    who = effective_principal()
     if policy.blocked or not who.resolved:
         return False
     try:
@@ -717,9 +719,10 @@ def _path_authority_allows(vault_root: Path, rel_path: str) -> bool:
     except Exception:  # noqa: BLE001 - an undecidable session refuses
         return False
     try:
-        scope_ids = membership.evaluate_path_only(
-            root, rel_path, policy
-        ).require_classified()
+        with egress.excluded_parents(root, who):
+            scope_ids = membership.evaluate_path_only(
+                root, rel_path, policy
+            ).require_classified()
     except Exception:  # noqa: BLE001 - unresolved membership refuses
         return False
     decision = decisions.decide(

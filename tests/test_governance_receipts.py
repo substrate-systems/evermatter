@@ -2925,7 +2925,7 @@ def test_tombstone_gates_registered_and_explicit_routes_without_policy(
     assert egress.filter_withheld_entries(vault, [{"path": rel}]) == []
     assert egress.release_allows_download(vault, rel) is False
     assert egress.release_allows_frames(vault, rel) is False
-    assert egress.redact_withheld_references(vault, f"read {rel}") == "read [withheld]"
+    assert egress.redact_withheld_references(vault, f"read {rel}") == "read [unavailable]"
 
 
 def test_selector_tombstone_coverage_mutation_fails_closed(
@@ -3478,7 +3478,7 @@ def test_stable_memory_ref_remains_tombstoned_after_source_disappears(vault: Pat
 
     policy._CACHE.clear()
 
-    assert egress.redact_withheld_references(vault, stable_ref) == "[withheld]"
+    assert egress.redact_withheld_references(vault, stable_ref) == "[unavailable]"
 
 
 def test_media_recovery_stays_hidden_until_clip_is_rebuilt(

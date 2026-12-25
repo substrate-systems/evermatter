@@ -410,11 +410,12 @@ def build_advisory(
     target_ref = str(target.get("ref") or path)
     # The advisory exposes raw frontmatter and a whole-page hash. A released
     # excerpt alone does not authorize either.
-    if not egress.release_allows_download(Path(vault_root), path, purpose=purpose):
-        return None
     try:
-        text = reserved_paths.read_generic_bytes(Path(vault_root), path).data.decode("utf-8")
+        data = reserved_paths.read_generic_bytes(Path(vault_root), path).data
+        text = data.decode("utf-8")
     except (OSError, UnicodeDecodeError, reserved_paths.ReservedPathLeafError):
+        return None
+    if not egress.release_allows_download(Path(vault_root), path, purpose=purpose, snapshot=data):
         return None
     page_hash = vault_module.content_hash(text)
     frontmatter, _body, _raw = vault_module.parse_frontmatter(text)

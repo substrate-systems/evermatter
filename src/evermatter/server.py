@@ -1541,6 +1541,8 @@ def build_server(
                     result = ResourceResult([ResourceContent(content, mime_type=descriptor["mime_type"])])
                 artifact_recovery.complete_native_grant(grant)
                 return result
+            except artifact_recovery.RecoveryLinked as error:
+                raise ResourceError(error.reason) from None
             except (artifact_recovery.RecoveryUnavailable, reserved_paths.ReservedPathLeafError):
                 raise ResourceError("original recovery is unavailable") from None
 

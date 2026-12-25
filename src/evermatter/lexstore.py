@@ -1278,6 +1278,13 @@ def _axis_test_sql(
             branches.append(sql)
             params.extend(bound)
         return "(" + " OR ".join(branches) + ")", params
+    if test.op == "may_name":
+        # Every reference has a character outside this set, or the `__` that starts a protected name.
+        named = "({0} GLOB '*[^A-Za-z0-9 _-]*' OR instr({0}, '__') > 0)"
+        branches = [] if scalar_col is None else [f"({scalar_col} IS NOT NULL AND {named.format(scalar_col)})"]
+        if members_col is not None:
+            branches.append(f"EXISTS(SELECT 1 FROM json_each({members_col}) je WHERE {named.format('je.value')})")
+        return "(" + " OR ".join(branches) + ")", []
     # range
     assert scalar_col is not None
     parts = [f"{scalar_col} IS NOT NULL"]
@@ -5779,6 +5786,7 @@ def search_current_published_substrings(
 def search_keyword_groups_result(
     vault_root: Path, query_norm: str, *, scope: str, freshness: tuple | None,
     limit: int, allowed_paths: set[str] | None, pending_rows: list[dict[str, Any]],
+    hides_parent: Callable[[str], bool] | None = None,
 ) -> CatalogQueryResult[list[KeywordGroup]]:
     """Select emitted keyword groups from the retained catalogue and frozen pending facts."""
     if not _usable():
@@ -5787,7 +5795,7 @@ def search_keyword_groups_result(
     return store._serve_from_ready_catalog_result(
         scope, freshness,
         lambda conn: store._keyword_groups_query(
-            conn, literal_needles(query_norm), scope, limit, allowed_paths, pending_rows,
+            conn, literal_needles(query_norm), scope, limit, allowed_paths, pending_rows, hides_parent,
         ),
         "lexical keyword group query failed (%s)",
     )
@@ -17054,8 +17062,12 @@ class LexicalStore:
     def _keyword_groups_query(
         self, conn: sqlite3.Connection, tokens: list[str], scope: str, limit: int,
         allowed_paths: set[str] | None, pending_rows: list[dict[str, Any]],
+        hides_parent: Callable[[str], bool] | None = None,
     ) -> list[KeywordGroup]:
-        """Merge every frozen pending parent before grouping and capping matching sources."""
+        """Merge every frozen pending parent before grouping and capping matching sources.
+
+        A parent that `hides_parent` names counts as absent: its child is a group of its own.
+        """
         if allowed_paths is None:
             clauses, params = self._substring_predicate(tokens, scope)
             source = f"FROM tri CROSS JOIN {lexical_source(conn, 'pages')} p ON p.rowid = tri.rowid"
@@ -17064,6 +17076,13 @@ class LexicalStore:
             source = f"FROM json_each(?) matched CROSS JOIN {lexical_source(conn, 'pages')} p ON p.path = matched.value"
             clauses = []
             params = [json.dumps(matched, ensure_ascii=False)]
+        hidden: list[str] = []
+        if hides_parent is not None:
+            asked = "" if allowed_paths is None else " AND p.path IN (SELECT value FROM json_each(?))"
+            hidden = [parent for parent, in conn.execute(
+                f"SELECT DISTINCT p.emitted_parent_path FROM {lexical_source(conn, 'pages')} p "
+                f"WHERE p.emitted_parent_path IS NOT NULL{asked}", params if asked else [],
+            ) if hides_parent(parent)]
         clauses.extend((
             "p.eligibility_view_json IS NOT NULL", "p.content_hash IS NOT NULL",
             "p.ranking_json IS NOT NULL", "p.path NOT IN (SELECT path FROM pending WHERE path IS NOT NULL)",
@@ -17077,7 +17096,8 @@ class LexicalStore:
             "json_extract(value, '$.hash') AS hash, json_extract(value, '$.media_file') AS media_file, "
             "json_extract(value, '$.ordinal') AS ordinal, json_extract(value, '$.matches') AS matches, "
             "json_extract(value, '$.parseable') AS parseable FROM json_each(?)), "
-            "matched AS (SELECT p.path, p.emitted_parent_path AS parent, p.updated, p.content_hash AS hash, "
+            "matched AS (SELECT p.path, CASE WHEN p.emitted_parent_path IN (SELECT value FROM json_each(?)) THEN NULL "
+            "ELSE p.emitted_parent_path END AS parent, p.updated, p.content_hash AS hash, "
             "json_extract(p.eligibility_view_json, '$.media_file') AS media_file, 1 AS priority, 0 AS ordinal "
             + source + " WHERE " + " AND ".join(clauses) + " "
             "UNION ALL SELECT path, parent, updated, hash, media_file, 0, ordinal "
@@ -17109,7 +17129,8 @@ class LexicalStore:
             "WHERE source_rank = 1 ORDER BY recency DESC, emitted_path DESC LIMIT ?) g "
             f"LEFT JOIN {lexical_source(conn, 'pages')} page ON page.path = g.emitted_path "
             "ORDER BY g.recency DESC, g.emitted_path DESC",
-            [json.dumps(pending_rows, ensure_ascii=False), *params, max(0, int(limit))],
+            [json.dumps(pending_rows, ensure_ascii=False), json.dumps(hidden, ensure_ascii=False), *params,
+             max(0, int(limit))],
         )
         groups = []
         for path, parent_hash, source, source_hash, frame, frame_hash, superseded_by in rows:

@@ -409,6 +409,8 @@ class ReadSession:
         self._estimated_visits = 0
         # Fields the projection can change; `project_with` is the only way to install one.
         self._projected_fields = frozenset()
+        self._by_view = None
+        self._by_view_read = False
         # The `record_governance.LinkText` that `route.run` shares among this session's link projectors,
         # related rows' included, so the reply lists every value shown as text and the reader is decided once.
         self.link_text = None
@@ -449,6 +451,22 @@ class ReadSession:
 
         self._project_values = project
         self._projected_fields = fields
+
+    @property
+    def by_view(self):
+        """How a restricted caller reads the values of stored rows (`egress.stored_values_by_view`), else None. Every
+        session has it, so a new caller cannot print a row without it by leaving it out."""
+        if not self._by_view_read:
+            from ..governance import egress
+
+            policy = None if self._authorization is None else self._authorization.policy
+            self._by_view = egress.stored_values_by_view(self._root, policy=policy, rows=True)
+            self._by_view_read = True
+        return self._by_view
+
+    def read_by_view(self, value):
+        """`value`, a stored value or a map of them, as this caller reads it: with its unanswered references marked."""
+        return value if self.by_view is None else self.by_view([value])[0]
 
     def check(self) -> None:
         if self._failure is not None:
@@ -866,11 +884,13 @@ class SharedSnapshot:
     that admits a query on the same snapshot would meet the first one's tables.
     """
 
-    def __init__(self, store_path: Path, *, limits: QueryLimits, deadline: Deadline, leave_free: int = 1) -> None:
+    def __init__(self, store_path: Path, *, limits: QueryLimits, deadline: Deadline, leave_free: int = 1,
+                 by_view=None) -> None:
         self._store, self._limits, self.deadline, self._leave_free = Path(store_path), limits, deadline, leave_free
         self._stack = ExitStack()
         self._snapshot: QuerySnapshot | None = None
         self._refusal: QueryError | None = None
+        self._by_view = by_view  # A restricted caller's reader that the request made ready before the deadline began.
 
     def __enter__(self) -> SharedSnapshot:
         return self
@@ -898,6 +918,8 @@ class SharedSnapshot:
         """A read session over the shared snapshot, bound to the shared deadline."""
         with read_session(root, self._store, limits=self._limits, deadline=self.deadline,
                           snapshot=self._open()) as session:
+            if self._by_view is not None and self._by_view.policy == session._authorization.policy:
+                session._by_view, session._by_view_read = self._by_view, True
             yield session
 
 
