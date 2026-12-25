@@ -154,6 +154,26 @@ picture takes longer to read in the background, because every listed model reads
 Cloud cells ignore the setting. Pictures read before you set it keep their text
 until you reprocess them.
 
+Reading one picture has a limit: each OCR pass may use half an hour of processor time, and all passes of the
+picture together one hour. When the pass with all listed models reaches it, OCR stops that pass and reads
+the picture with the listed models whose name or letters match its detected script, and with the installed
+vertical models that match beside them. When the list holds only such models, it does not read again. When
+no installed model matches, as for Korean, and for Japanese without the Japanese script model, the first
+listed model reads the picture. The page of a picture that was read this way opens its text with a line that
+says it is incomplete, search results say so in the picture's label, and `extracted_by` ends in
+`+incomplete`. From the third restart that cut its reading, a picture is also read by its detected script,
+and a picture that a restart cut waits behind the others. An incomplete picture gets no second reader: that
+reader's thresholds were set on whole readings. A search never finds a page by the words of the line.
+`evermatter doctor` lists the incomplete texts of a vault in store mode.
+
+To read an incomplete picture again, reprocess it. That one reading takes the full way with four times the limit.
+When that was not enough either, list fewer models, or use a smaller or cut picture. A new reading replaces a
+complete text only with another complete one. A picture that gave no text within its limits is blocked as
+`reading_limit` until you retry it, and that retry has the same larger limit. Each scanned page of a
+document has the limits of a picture: the document says at the start of its text and at the page which pages are
+incomplete, and a document of which no page could be read within the limits is blocked. A shorter list makes
+each picture faster to read.
+
 A personal install that reads every picture with `EVERMATTER_OCR_ALWAYS_LANGS` can add a second
 reader for Japanese and Cyrillic text in photos. Tesseract still reads first. When it kept only a small
 share of a picture's words, RapidOCR reads the picture again. Its text replaces Tesseract's kept text

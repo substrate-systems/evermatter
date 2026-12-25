@@ -64,7 +64,7 @@ from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, AsrFacts
 from .capture_metadata import CaptureFacts
 from .held_fs import vault_name_key
 from .kbdir import managed_join, managed_relative
-from .ocr_facts import OcrFacts, engine_with_ocr_text
+from .ocr_facts import OcrFacts, engine_with_ocr_text, incomplete_reason, ocr_text_incomplete
 from .source_inspection import Inspection, inspect_source, is_dataset_name
 from .vault import (
     MISSING_CONTENT_HASH,
@@ -2463,11 +2463,14 @@ def render_sidecar_extraction(
     content = set_speech_tracks_pin(content, speech_tracks)
     if diarize is False or (diarize is None and diarize_pin(before) is False):
         speaker_verification = "not-requested"
-    content = _set_frontmatter_field(content, "extracted_by", engine_with_ocr_text(engine, ocr))
+    label = engine_with_ocr_text(engine, ocr)
+    # The text there is counts as completed. What reads the rest again is the next step.
+    reason = incomplete_reason(text) if ocr_text_incomplete(label) else None
+    content = _set_frontmatter_field(content, "extracted_by", label)
     content = _set_frontmatter_field(content, "processing_state", "completed")
     content = _set_frontmatter_field(content, "processing_error", "null")
     content = _set_frontmatter_field(content, "processing_retryable", "false")
-    content = _set_frontmatter_field(content, "processing_next_action", "null")
+    content = _set_frontmatter_field(content, "processing_next_action", "null" if reason is None else yaml_scalar(reason))
     if attempts is not None:
         content = _set_frontmatter_field(content, "processing_attempts", str(attempts))
     current_verification = re.search(r"(?m)^speaker_verification:\s*(\S+)\s*$", content)

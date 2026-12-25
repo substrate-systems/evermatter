@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import ocr_models, preserve, state_migration
-from .ocr_facts import MAX_SERVER_WORD_BYTES, MAX_SERVER_WORDS, OcrWords
+from .ocr_facts import MAX_SERVER_WORD_BYTES, MAX_SERVER_WORDS, OcrWords, notice_length
 from .readings_schema import MAX_ALTERNATIVES, MAX_ID_DIGITS, MAX_TEXT_CHARS
 from .speech_attach_schema import MAX_ENGINE_CHARS
 from .vault import document_newline, parse_frontmatter, with_newline
@@ -349,11 +349,12 @@ def server_batch(text: str, frontmatter: Mapping[str, object], words: OcrWords |
         return None
     extracted = preserve.extracted_text(text)
     kept = [word for word in words.words if word.span is not None]
-    spans = ocr_models.word_spans(extracted, [word.text for word in kept]) if kept else None
+    lead = notice_length(extracted)  # the notice of an incomplete reading is not the picture's own text
+    spans = ocr_models.word_spans(extracted[lead:], [word.text for word in kept]) if kept else None
     if not spans:
         return None
     rows = tuple(
-        (round(word.confidence), *(int(value) for value in word.box), start, end)
+        (round(word.confidence), *(int(value) for value in word.box), lead + start, lead + end)
         for word, (start, end) in zip(kept, spans, strict=True)
     )
     batch = Batch(
