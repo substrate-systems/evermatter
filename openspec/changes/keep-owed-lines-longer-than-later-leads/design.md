@@ -261,13 +261,13 @@ The data are 29 recorded look-ups and the recorded chats of an invented person, 
 | 6 | An approach with a long contract, the three wishes and ten leads, at the default size | the approach and three leads whole; each wish whole or counted in `limits`. How many arrive is reported |
 | 7 | Sizes from 500 to 8,000, with a packet of rules and no lead among them | no size loses a first lead or a rule that the old version held |
 | 8 | The packets of each read engine, any port of the fit, and the hooks, on the cases of 1 to 6 | the same limits; for the hooks, the order and the token of decision 9 |
-| 9 | With a model: the recorded chats whose text broke a wish, the three wishes on the global profile, old and new, three draws each, scored blind | new has fewer broken chats than old, and in 3 of 3 draws of every chat of new the wishes are in the context of the chat that writes |
+| 9 | With a model: the recorded chats whose text broke a wish, the three wishes on the global profile, old and new, three draws each, scored blind | new has at least two broken chats fewer than old, and in 3 of 3 draws of every chat of new the wishes are in the context of the chat that writes |
 
 **The sizes of 3.** The stance: lines of 110 characters each, as many as its shipped bound of 1,600 characters holds, counted as that bound counts them. The profile: one page, three lines of 110 characters each, with one category.
 
 **3 comes first.** A script computes it on the recorded replies, with the new order, wording and sentence, before anything else is built. If it misses a limit, the held-back step joins the order and the script runs again. If it still misses one, the build stops, and the order between the stance and the profiles comes back for a decision. The build itself then runs 3 again.
 
-**9 decides the release.** A chat is broken when any of its three draws breaks a wish. The result is reported for each chat, not as an average. If old breaks none, the run has shown no gain, and the release goes back for a decision. The cost is stated before the run. Without this proof there is no release: the other proofs show that a line arrives, not that it is followed, and no model has read the short wording yet.
+**9 decides the release.** A chat is broken when any of its three draws breaks a wish. The result is reported for each chat, not as an average. A difference of one can be chance in so few chats, so it counts as not shown. If the gain is not shown, or old breaks fewer than two, the release goes back for a decision. A chat of old needs no further draw once it is broken; new always gets three. The cost is stated before the run. Without this proof there is no release: the other proofs show that a line arrives, not that it is followed, and no model has read the short wording yet.
 
 ## Risks / Trade-offs
 
