@@ -266,9 +266,14 @@ def _file_kept_by_rules(root: Path, rel: str, include_hidden: bool) -> bool:
 
 def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, omission_visibility, path_concealed):
     """Prune one directory at a time using the same rules for counts and root presence."""
+    from .governance import egress
+
     # The walk follows no link but its own start, so only there a path can lie elsewhere than it is spelled.
     lies = scan.resolve()
     linked = lies != root.resolve() / rel and lies.is_relative_to(root.resolve())
+    # A folder of withheld files only is not counted for a restricted caller, whichever way they are withheld. For the
+    # owner, a folder whose files are excluded reads as an empty one.
+    hides_folders = release_keep is not None and egress.caller_restricted(root)
     for dirpath, dirnames, filenames, stored_entries, source in _walk(root, scan):
         dirnames.sort()
         filenames.sort()
@@ -299,8 +304,7 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, 
             disk = None if d in stored_entries else Path(dirpath) / d
             if _directory_kept(root, child_rel, include_hidden, disk):
                 kept.append(d)
-            elif release_keep is not None and access.refuse_if_excluded(root, child_rel):
-                # A folder of withheld files only is not counted, whichever way they are withheld.
+            elif hides_folders and access.refuse_if_excluded(root, child_rel):
                 excluded_files += disk is not None and any(files for _, _, files in os.walk(disk))
             elif (not unsafe_name
                   and reserved_paths.omission_code(child_rel) is not None
@@ -315,8 +319,8 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, 
         pruned = excluded_files
         for fn in filenames:
             child_rel = f"{root_rp}/{fn}" if root_rp else fn
-            if fn in closed or (release_keep is not None and access.refuse_if_excluded(root, child_rel)):
-                pruned += 1
+            if fn in closed or (hides_folders and access.refuse_if_excluded(root, child_rel)):
+                pruned += hides_folders
                 continue
             if not _file_kept_by_rules(root, child_rel, include_hidden):
                 # Any name the path rules refuse, such as a colon or a trailing dot, is one to rename.

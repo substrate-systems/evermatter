@@ -30,6 +30,7 @@ from evermatter import deferred_write_advisory, duplicates
 from evermatter.governance import egress
 from evermatter.governance.principal import effective_principal, owner_principal, request_scope
 from evermatter.published_admission import admission_of
+from evermatter.vault_store import read as store_read
 
 OPEN, HIDDEN, ABSENT = f"{NOTES}/open.md", f"{WITHHELD_DIR}/plan.md", f"{WITHHELD_DIR}/none.md"
 
@@ -41,6 +42,12 @@ def _asked(keep: Callable[[str], bool] | None, path: str) -> bool:
 def _decided(vault: Path, path: str, *, kept: bool) -> bool:
     keep = egress.restricted_release_filter(vault)
     return keep is None or path in egress.admitted(keep, [path], kept=kept)
+
+
+def _in_a_batch(vault: Path, path: str) -> bool:
+    """A request to a store decides a set of pages by their stored scopes, and by its own look at `_access.yaml`."""
+    with store_read.request_snapshot(vault):
+        return _decided(vault, path, kept=False)
 
 
 #: Whether the caller of this context gets the page, by each function that a reader asks.
@@ -65,6 +72,7 @@ DECISIONS: dict[str, Callable[[Path, str], bool]] = {
     "release_walk_filter": lambda vault, path: _asked(egress.release_walk_filter(vault), path),
     "a set of the walk filter": lambda vault, path: _decided(vault, path, kept=False),
     "a kept set of the walk filter": lambda vault, path: _decided(vault, path, kept=True),
+    "a set of the walk filter in a request": _in_a_batch,
     "path_levels": lambda vault, path: (
         egress.path_levels(vault, egress.release_basis(vault), [path])[path] >= egress.RELEASE_FLOOR
     ),

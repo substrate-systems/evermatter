@@ -15,7 +15,7 @@ For a restricted caller, an excluded page is a withheld page. The code that deci
 
 Two things are not part of this change:
 
-- **What the unrestricted owner reads.** The owner's answer can still name an excluded page.
+- **What the unrestricted owner reads.** A call that names an excluded page answers the owner as if the page were absent, which an earlier change did. A list or a map can still name it to the owner.
 - **The owner's writes** in a protected folder.
 
 ## Decisions
@@ -39,7 +39,7 @@ A few functions decide without either place, and ask `_access.yaml` themselves:
 - **Collections** decide the rows of a store and their plain files in one operation of their own, which holds the access rules beside the policy (`content_available`).
 - **A few checks that read no page**: the folders of a listing, a notice about a missing store, the target of a late advisory whose page is deleted, and the candidates for a duplicate.
 
-`tests/test_page_deciders.py` lists each function that calls the policy's decision, asks for the scopes of a path, takes a level from its path alone or reads a released view, with what gives it the exclusion. It fails on a function that the list does not name.
+`tests/test_page_deciders.py` lists each function that calls the policy's decision, asks for the scopes of a path, takes a level from its path alone or reads a released view, with what gives it the exclusion. It fails on a function that the list does not name. When it fails on a function that decides nothing for a caller, the author of the change adds one line with the reason, and nobody else waits.
 
 One check in the dispatcher, over the finished answer, was rejected. A title, a count and an error code no longer show which page they came from.
 
@@ -53,6 +53,8 @@ A frame in the folder of its video, a part of a long Source and a member of a co
 
 - Per path, each place that reads scopes to decide for one caller names the parents that `_access.yaml` withholds from that caller, and the kernel refuses such a parent before it reads it (`membership.parents_withheld_by`). The places are the content floors, `egress.deciding_scopes`, the replay of a held proof, the check of a late advisory, and the write check with its ceiling (`connector_boundary._membership_sets`, `require_write`). A write must ask too: its refusal, or the page that a writer files beside the scenes with a guessed `parent_media`, would tell that the parent exists. Three decisions hold for another reader than the caller, so they refuse an excluded parent whoever asks (`membership.excluded_parents_absent`): whether a deletion or a restore is governed, because the copy in the trash leads to no parent and the deletion decides for every later reader, and whether the source of a bridge still holds. Everywhere else the kernel refuses none. A test lists each function that reads scopes and does not ask, with its reason, so a new one that decides for a caller fails there (`tests/test_page_deciders.py`).
 - The store keeps the child's scope set, which holds the parent's scopes, with the parent's path (`inherit_path`). The inner view asks for that path at read time (`AdmittedView.parent_excluded`), so an exclusion after the build counts at once. The derivation of a scope set never asks the access file: the stored set is the same whether the parent is excluded, so the removal of an exclusion counts at once too.
+
+The picture of a scene, and any other file with a page that describes it, takes its scopes from that page, and the picture of a scene from its video too, where a rule selects by a field such as a tag. **An excluded page or video lends none there either** (`membership._require_open_companion`): the caller gets the answer for a file without its page, which is withheld. A picture also needs the page of its video, as the page of the scene does.
 
 In a vault without rules nobody reads the parent's scopes. The child stands on its own there, whether the parent is missing or excluded.
 
@@ -76,9 +78,9 @@ Verdicts and page cuts are kept between requests under a key that names all that
 
 For the unrestricted owner, and in a vault that excludes nothing, the keys are the same as before.
 
-### D5. The cost falls on a restricted caller of a vault that excludes something
+### D5. The cost falls on a restricted caller
 
-- **A search.** It is made anew for each request of a restricted caller, and each step of it decides each parent of the pages that it found once.
+- **A search.** It is made anew for each request of a restricted caller, in every vault, and each step of it decides each parent of the pages that it found once.
 - **A path.** The floors compare the path with the entries of the file. No page is read for it.
 - **The store.** SQLite calls Python for each page that a statement decides. A page cut decides every page, so it makes one call for each page of the vault. The cut is then kept across requests, and the next one is made after a commit, an edit of `_access.yaml` or a change of the caller's levels. The cut leaves out the excluded pages itself, so nothing filters it a second time.
 

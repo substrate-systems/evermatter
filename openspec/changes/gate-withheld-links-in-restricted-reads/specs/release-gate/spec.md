@@ -119,6 +119,7 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 - **AND** the unrestricted owner still reads the scene
 - **AND** a restricted writer that edits, moves, deletes or files over the scene, or files a page that names the video as its parent, gets the refusal of a vault without the video
 - **AND** the scene stays withheld from a restricted caller after its deletion, in the trash too
+- **AND** the picture of the scene is withheld with its page, in each vault whose rules read what a picture is from its page, such as by a tag
 
 #### Scenario: A page is deleted
 
@@ -143,12 +144,13 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 - **AND** a page that a bridge releases MAY be withheld when a source of the bridge is gone or excluded, and stay released when a rule withholds the source
 - **AND** after the deletion of a folder that held a withheld page, its other pages MAY be withheld in the trash with it
 - **AND** the presence of the trash folder and the number of folders MAY differ after a deletion
-- **AND** in a vault of files, a list MAY name a folder that is empty since the deletion of its last page, when a rule withheld that page by itself and not the folder
+- **AND** in a vault of files, a list MAY name a folder that is empty since the deletion of its last page, when a rule or an entry of `_access.yaml` withheld that page by itself and not the folder
 - **AND** in a vault of files, the downloaded record of a deletion MAY hold the number of links that led to the page
 - **AND** under load, the names in `coverage_not_measured` MAY differ
 - **AND** a link to a visible page MAY be missing when its path also fits a withheld page outside the managed root or, in a context, a withheld page whose path differs only in upper and lower case
 - **AND** an entry MAY be missing when it repeats a writer's own row or mapping in a place that the gate does not know, and a field in it that has a name the product uses for paths holds the path of a withheld file; the answer without that file MAY print that path as written
 - **AND** the preview of a stored plan that folds duplicates or episodes, or that is about an entity, and the refusal to run it MAY tell a page of the plan that is withheld from one that is gone, by the health and the code, but not by a name or by text of the page
+- **AND** a writer that files a page with the id of a withheld page MAY be refused, without a name or a path
 
 #### Scenario: The product's own examples
 
