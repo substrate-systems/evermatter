@@ -40,6 +40,9 @@ log = logging.getLogger(__name__)
 
 #: What the flow keeps of the request's budget for the filter, the release check and the receipt.
 RELEASE_MS = 250
+#: The names with parts of their own: ``RELEASE_MS``, and in place of ``read_door.ENGINE_LATE_MS`` how long past its
+#: part of the budget the engine may answer. The usual ones alone would use up so short a budget.
+_PARTS_MS = {read_door.RECALL_REST: (100, 50)}
 #: What a wait before the engine is asked leaves for the engine's own work.
 ENGINE_MS = 250
 #: How often a read looks whether the saves of its login are done.
@@ -174,16 +177,26 @@ def fault(error: BaseException) -> str:
     return "coordinator_refused" if refused else "coordinator_unavailable"
 
 
+def _over_rest() -> bool:
+    from . import capabilities
+
+    surface = capabilities.current_active_surface()
+    return surface is not None and surface.surface == "rest"
+
+
 def _owners_read(attempt: read_door.Attempt, command: Any, arguments: dict[str, Any]) -> None:
     """Pass everything but a read that the owner asks of a command this door answers, in the way it answers it."""
     from . import commands
     from .governance import raw_protection
     from .governance.principal import effective_principal
 
-    attempt.command = command.name
+    rest = _over_rest()
+    attempt.command = name = read_door.name_of(command.name, rest=rest)
     modes = ("on", "shadow") if attempt.shadow or attempt.rehearsal else ("on",)
-    if command.name not in read_door.commands_in(*modes) or not commands.invocation_is_read_only(command, arguments):
+    if name not in read_door.commands_in(*modes) or not commands.invocation_is_read_only(command, arguments):
         raise Pass(read_door.NOT_A_READ)
+    if rest and name != read_door.RECALL_REST:
+        raise Pass("surface")
     if not raw_protection.is_owner(effective_principal()):
         raise Pass("not_owner")
     attempt.owners = True
@@ -272,7 +285,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
         ):
             with published_admission.deciding(own=True), nullcontext() if records else _page_view(root):
                 withheld = (_withheld(root, paths, whole=records) if asks is None
-                            else asks.withheld(root, answer))
+                            else asks.withheld(root, answer, arguments))
                 replaced = [] if records or asks or withheld else _replaced(root, answer.reply, paths, held.corrections[1])
                 if withheld or replaced:
                     # The mark of a page that the worker refuses for the same reason (`_withheld_page_refusal`), or that
@@ -445,6 +458,11 @@ def _coverage(root: Path, reply: dict[str, Any], arguments: dict[str, Any]) -> d
     return {"coverage": source_refresh.ON_FIRST_PAGE}
 
 
+def kept_ms(command: str | None) -> int:
+    """What the door keeps of a caller's budget from the engine."""
+    return sum(_PARTS_MS.get(command or "", (RELEASE_MS, read_door.ENGINE_LATE_MS)))
+
+
 def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, arguments: dict[str, Any],
          started: float) -> read_engine_client.EngineReply:
     """The engine's answer to one read of the owner's, or ``Pass``."""
@@ -459,7 +477,8 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
     operation, _ = _OPERATIONS[command.name]
     defaults = _defaults(command.name)
     given = {name: value for name, value in arguments.items() if name not in defaults or value != defaults[name]}
-    reserved_ms = RELEASE_MS + engine.hard_bound_ms
+    release_ms, late_ms = _PARTS_MS.get(attempt.command or "", (RELEASE_MS, engine.hard_bound_ms))
+    reserved_ms = release_ms + late_ms
     digests = {"connector_boundary": held.boundary, "governance": held.governance}
     answers = None
     if command.name != "record_memory":
@@ -470,6 +489,8 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
             # A recall searches too.
             state["search"], more = read_door_search.frame_state(root)
         if command.name == read_door_recall.COMMAND:
+            # The engine takes no recall without its turn, and the empty one of a hook's session fetch is a default.
+            args.setdefault("turn", "")
             state["recall"], files = read_door_recall.frame_state(root, args)
             if args.get("conversation") is not None:
                 # The engine reads it in the state, within its bounds and without credentials, and here only that it came.
@@ -491,7 +512,7 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
     answer = engine.request(
         operation, args, principal=who,
         # The engine reads until its reply grace before this budget. The door itself waits only as long as it says.
-        budget_ms=int(budget) + read_engine_client.REPLY_GRACE_MS, wait_ms=int(budget) + engine.hard_bound_ms,
+        budget_ms=int(budget) + read_engine_client.REPLY_GRACE_MS, wait_ms=int(budget) + late_ms,
         guard_reserve_ms=0,
         store={
             "root": str(store.parent), "store_id": held.window.store_id, "instance_id": held.window.instance_id,
@@ -671,7 +692,7 @@ def prime() -> str | None:
 
     warmed = read_door.commands_in("on", "shadow")
     for name in warmed:
-        attempt, passed = _rehearse(name, _OPERATIONS[name][1])
+        attempt, passed = _rehearse(name, _OPERATIONS[read_door.command_of(name)][1])
         # Any other answer of the engine's stands until the vault or the release changes, so it is no reason to wait.
         if "engine" not in attempt.timings or passed.reason == "store_closed":
             raise passed
@@ -691,21 +712,23 @@ def rehearse_again() -> None:
 
     warmed = read_door.commands_in("on", "shadow")
     for name in warmed:
-        _rehearse(name, _OPERATIONS[name][1])
+        _rehearse(name, _OPERATIONS[read_door.command_of(name)][1])
     if "read_memory" in warmed and DOOR.listing != "warmed":
         DOOR.listing = _list_folders(lambda: _rehearse("read_memory", _NO_PAGE)[1].reason, reads=1)
 
 
 def _rehearse(name: str, arguments: dict[str, Any]) -> tuple[read_door.Attempt, Pass]:
     """Run one read that names nothing through the engine, for nobody."""
-    from . import commands, vault
+    from . import capabilities, commands, server_rest, vault
     from .governance import principal
 
-    command = next(command for command in commands.product_commands_for("mcp") if command.name == name)
+    command = next(command for command in commands.product_commands_for("mcp") if command.name == read_door.command_of(name))
+    rest = name == read_door.RECALL_REST
     attempt = read_door.Attempt(rehearsal=True)
     token = read_door.ATTEMPT.set(attempt)
     try:
-        with principal.request_scope(principal.owner_principal(surface="mcp")):
+        with (principal.request_scope(principal.owner_principal(surface="rest" if rest else "mcp")),
+              capabilities.active_surface(server_rest.surface()) if rest else nullcontext()):
             dispatch(command, vault.resolve_vault(), **arguments)
     except Pass as passed:
         return attempt, passed
@@ -733,24 +756,35 @@ def _list_folders(read: Callable[[], str], *, reads: int = LISTING_READS) -> str
 
 
 def routes(held_over: Collection[str] = ()) -> read_door.Routes:
-    """The public tools whose calls the door serves. No REST path is among them, so a recall over REST stays with the
-    worker, although the engine would answer it. The commands ``held_over`` from an earlier release run in the shadow."""
+    """The public tools whose calls the engine serves, and the two paths of a recall over REST. No other REST path is
+    among them: what the engine answers there is what the MCP surface does. The commands ``held_over`` from an earlier
+    release run in the shadow."""
+    commands = [command for command in read_door.commands_in("on") if command not in held_over]
     return read_door.Routes(
-        {_tool(command): command for command in read_door.commands_in("on") if command not in held_over})
+        {_tool(command): command for command in commands if command != read_door.RECALL_REST},
+        _recall_paths() if read_door.RECALL_REST in commands else {})
+
+
+def _recall_paths() -> dict[str, str]:
+    return {f"/api/{name}": read_door.RECALL_REST for name in (read_door.RECALL, _tool(read_door.RECALL))}
 
 
 def shadowed(held_over: Collection[str] = ()) -> read_door.Routes:
-    """The requests this door wants copies of. The REST paths are among them, so that the shadow counts the reads that
-    the door does not serve there."""
-    commands = [*read_door.commands_in("shadow"), *held_over]
+    """The requests this door wants copies of. The REST paths of every command are among them, so that the shadow counts
+    the reads that the engine does not answer there. Those of a recall have a name of their own."""
+    names = [*read_door.commands_in("shadow"), *held_over]
+    commands = [command for command in names if command != read_door.RECALL_REST]
+    paths = {f"/api/{name}": command for command in commands if command != read_door.RECALL
+             for name in (command, _tool(command))}
     return read_door.Routes(
         {_tool(command): command for command in commands},
-        {f"/api/{name}": command for command in commands for name in (command, _tool(command))})
+        paths | (_recall_paths() if read_door.RECALL_REST in names else {}))
 
 
 def unserved_surface(name: str, arguments: dict[str, Any]) -> str:
     """Why the engine does not answer a REST request: the surface, or because it asks for no read at all."""
     from . import commands
 
-    command = next(command for command in commands.product_commands_for("mcp") if command.name == name)
+    command = next(command for command in commands.product_commands_for("mcp")
+                   if command.name == read_door.command_of(name))
     return "surface" if commands.invocation_is_read_only(command, arguments) else read_door.NOT_A_READ

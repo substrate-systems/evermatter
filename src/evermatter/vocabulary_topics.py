@@ -702,17 +702,27 @@ def working_subjects(
     registered key equals the request's workspace, or when it lists the workspace as a folder key. A caller that cannot
     read the project registry gets none.
     """
+    return read_working_subjects(root, repository=repository, workspace=workspace, repositories=repositories)[0]
+
+
+def read_working_subjects(
+    root: Path, *, repository: str | None, workspace: str | None, repositories: Sequence[str] = (),
+) -> tuple[tuple[WorkingSubject, ...], bool]:
+    """`working_subjects`, and whether the project registry could be read.
+
+    A caller that may not read the registry gets True: a reply must not tell that caller about the registry's state.
+    """
     from . import project_keys
 
     if not repository and not workspace and not repositories:
-        return ()
+        return (), True
     registry_path = project_registry_path(root)
     if registry_path is None:
-        return ()
+        return (), True
     bindings = project_keys.load_project_bindings(root, max_bytes=registry.MAX_OVERLAY_BYTES)
     found = bindings.working_subjects(repository=repository, workspace=workspace, repositories=repositories)
     if not found:
-        return ()
+        return (), bindings.readable
     declared, carried = bindings.domains, project_carried_topics(root)  # the registry is read once per request
     return tuple(
         WorkingSubject(
@@ -720,7 +730,7 @@ def working_subjects(
             tuple(dict.fromkeys((*declared.get(project, ()), *carried.get(project, ())))),
         )
         for project, how in found
-    )
+    ), bindings.readable
 
 
 class _Adapter(registry.FixedPackAdapter):

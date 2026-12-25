@@ -512,7 +512,7 @@ class _Reader:
                  "measure": {"field": subject.measure, **({"description": description} if description else {})},
                  "state": "ready"}
         if subject.state is not None:
-            entry["by_state"] = [{"state": group["state"], "sum": group["sum"], "rows": group["rows"]}
+            entry["by_state"] = [{"state": self.session.read_by_view(group["state"]), "sum": group["sum"], "rows": group["rows"]}
                                  for group in sorted(groups, key=_state_order)]
         entry["total"] = {"sum": total, "rows": rows}
         entry["unknown"] = {"measure": sum(group["unknown_measure"] for group in groups),
@@ -588,7 +588,7 @@ class _Reader:
         self.session.charge_visits(len(found))
         rows = []
         for _, item_key, *cells_of_row in found:
-            values = decode(tuple(cells_of_row))
+            values = self.session.read_by_view(decode(tuple(cells_of_row)))
             # Only a Records collection declares `subject`, so each row is a record ref.
             rows.append({"ref": structured_collections.record_ref(lookup.collection_id, item_key),
                          "values": {name: values.get(name) for name in names}})

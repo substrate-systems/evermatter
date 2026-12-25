@@ -70,10 +70,14 @@ records the declared revision, artifact digest, original filename, and verified
 installed interpreter/package identity in `provenance.json` beside it.
 
 ```sh
-<operator-python> -m evermatter.service_upgrade --runtime-dir <runtime-dir> \
+EVERMATTER_UV="$PWD/.uvbin/uv" <operator-python> -m evermatter.service_upgrade --runtime-dir <runtime-dir> \
   --wheel /absolute/path/to/evermatter-0.80.0-py3-none-any.whl \
   --source-revision <40-hex-commit> --profile standard
 ```
+
+Run it from the checkout root. `EVERMATTER_UV` names the checkout's pinned uv, which an
+installed interpreter does not find by itself. Leave it out when the checkout has no
+`.uvbin/uv` and the pinned version is on `PATH`.
 
 `<operator-python>` must come from a tested checkout or newly installed
 interpreter that contains this staging feature. The manager's existing launcher
@@ -799,7 +803,8 @@ the CLI sync and the managed-install manifest helpers:
 2. Read the runtime directory from the rendered unit's `--runtime-dir` argument.
 3. Read the profile from `service_profile` in `~/.config/evermatter/managed-install.json`
    (`~/.config/exomem/managed-install.json` on an install that has not moved).
-4. From the checkout root, run `<operator-python> -m evermatter.service_upgrade --runtime-dir <runtime-dir> --profile <profile>`.
+4. From the checkout root, run `EVERMATTER_UV="$PWD/.uvbin/uv" <operator-python> -m evermatter.service_upgrade --runtime-dir <runtime-dir> --profile <profile>`.
+   Leave `EVERMATTER_UV` out when the checkout has no `.uvbin/uv` and the pinned version is on `PATH`.
 5. Read the printed JSON result: it contains a `release_retention` report.
 
 ## The standby sequence

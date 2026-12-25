@@ -6,14 +6,21 @@ The engine is the stand-in of ``test_read_door_serve``. ``native/test_read_door_
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import os
+import socket
 import sqlite3
-from contextlib import closing
+import threading
+import time
+from contextlib import closing, suppress
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from test_browse_listing_pages import _deny_unrelated_folder_to_owner
+from test_hook_fetch_rows import KEY, _rows, built  # noqa: F401 - the fixture is used by name
 from test_read_door_serve import (  # noqa: F401 - the fixture is used by name
     OTHER,
     PAGE,
@@ -22,10 +29,14 @@ from test_read_door_serve import (  # noqa: F401 - the fixture is used by name
 )
 from test_read_door_shadow import mcp, shadow  # noqa: F401 - the fixture is used by name
 from test_recall_reply_fits import _packet as large_packet
-from test_recall_summary import _packet as whole_packet
+from test_recall_summary import _packet as summary_packet
+from test_service_ingress import _scope
 
 from evermatter import (
+    __version__,
     activation_conventions,
+    call_ledger,
+    cli_ops,
     command_surface,
     commands,
     context_roles,
@@ -34,10 +45,14 @@ from evermatter import (
     disk_report,
     due_state,
     episode_nudge,
+    hook_cadence_carrier,
     kbdir,
+    latency_watch,
+    media_brakes,
     query_log,
     read_door,
     read_door_control,
+    read_door_ingress,
     read_door_recall,
     read_door_serve,
     read_door_state,
@@ -51,17 +66,29 @@ from evermatter import (
     structured_collections,
     upkeep,
     vocabulary_delta,
+    working_set_runtime,
+    write_intake_notice,
+    writer_lease,
 )
-from evermatter.governance import principal
-from evermatter.read_door_process import DOOR
+from evermatter import vault as vault_module
+from evermatter._hooks import evermatter_retrieve_nudge as retrieve_hook
+from evermatter.governance import (
+    authorization_request,
+    authorization_sessions,
+    authorization_transport,
+    principal,
+)
+from evermatter.read_door_process import DOOR, Gate
 from evermatter.read_door_shadow import (
     Compared,
     Read,
+    Shadow,
     asks_again,
     compare,
     forbidding,
     settled,
 )
+from evermatter.service_ingress import ServiceIngress
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
 
@@ -89,7 +116,7 @@ def recall(ask, monkeypatch):  # noqa: F811
     monkeypatch.setattr(read_engine_search_state, "search_frame_state", lambda _root: {
         "vectors": None, "images": None, "values": {"file": ".values.sqlite"}})
     monkeypatch.setattr(read_engine_recall_state, "recall_frame_state", lambda _root, args: {
-        "files": {"activation": ".activation.sqlite"}, "turn": args["turn"]})
+        "files": {"activation": ".activation.sqlite"}, "turn": args.get("turn", "")})
     monkeypatch.setattr(read_engine_recall_day, "answers", lambda _root, purpose: f"answers for {purpose}")
     copy = read_door_state.Copy()
     copy.number, copy.facts = 4, {"dreamer": {"delivering": True, "failure": None}}
@@ -151,6 +178,24 @@ def test_a_recall_that_is_answered_leaves_the_worker_what_its_own_would(ask, rec
     own_to_each = {"ts", "ts_utc", "request_id", "duration_ms"}
     assert {name: value for name, value in doors.items() if name not in own_to_each} == {
         name: value for name, value in own.items() if name not in own_to_each}
+
+
+def test_a_recall_from_older_rows_tells_the_worker_which_state_they_are_of(ask, recall, vault, monkeypatch):  # noqa: F811
+    """Catches a vault that stays behind its last save, because the one process that can build never hears of it."""
+    heard = []
+    monkeypatch.setattr(working_set_runtime, "follow_lag", lambda root, state: heard.append((root, state)))
+
+    def told(generation, **how):
+        assert recall(packet(generation=generation), **how)[0] == "served"
+        return [intent for intent in ask.attempts[-1].intents if intent["kind"] == "lagging"]
+
+    older = {"freshness_key": "the state before the save", "index_stale": True}
+    [notice] = told(older)
+    read_door_control._record(vault, json.loads(json.dumps(notice)))
+    assert heard == [(vault, "the state before the save")]
+    assert told({"freshness_key": "the state of now"}) == [], "these rows follow the vault"
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT", "shadow")
+    assert told(older, shadow=True) == [], "the worker answers this recall itself"
 
 
 def test_new_vocabulary_is_told_to_one_of_two_recalls_and_again_after_one_that_did_not_leave(ask, recall, monkeypatch):  # noqa: F811
@@ -331,7 +376,7 @@ def test_the_shadow_names_what_a_caller_is_told_once_and_compares_the_rest(shado
     assert found == Compared("same", ("not_compared:episode_due", "not_compared:vocabulary_delta"))
     assert compare(mcp(told), mcp(plain)).verdict == "differs", "no other read may leave a part out"
     assert compare(mcp(plain), mcp(plain), recall=True) == Compared("same")
-    wrong = compare(mcp(told), mcp({**plain, "limits": ["Recent changes may not be searchable yet."]}), recall=True)
+    wrong = compare(mcp(told), mcp({**plain, "limits": ["Recent changes may be missing, or shown as they were before."]}), recall=True)
     assert wrong.verdict == "differs" and "$.reply.limits:extra" in wrong.classes
     full = {"diagnostics": {"budget": {"limit_chars": 6000, "used_chars": 1000}}}
     fuller = {"diagnostics": {"budget": {"limit_chars": 6000, "used_chars": 1090}, "upkeep": {"items": []}}}
@@ -505,7 +550,7 @@ def test_the_worker_marks_a_recall_that_it_cut_short(said, cut):
     marks = []
     token = read_door._LEFT.set(marks)
     try:
-        recall_summary.attach(whole_packet(**said))
+        recall_summary.attach(summary_packet(**said))
     finally:
         read_door._LEFT.reset(token)
     assert marks == ([CUT] if cut else [])
@@ -689,3 +734,575 @@ def test_a_page_that_the_cut_took_out_of_the_workers_own_reply_is_none_too_many(
     assert compare(mcp(cut), mcp(engine), (marked, []), recall=True).verdict == "told_apart"
     assert "governance" in compare(mcp(cut), mcp(engine), (other, []), recall=True).classes
     assert compare(mcp(cut), mcp(engine), None, recall=True).verdict == "told_apart", "a worker without marks names the block"
+
+
+# -- a recall over REST ------------------------------------------------------------------------------------------
+
+
+OVER_REST = "EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT_REST"
+HOOK = {hook_cadence_carrier.HEADER: "1", hook_cadence_carrier.FETCH_HEADER: f"prompt.{7:016x}"}
+#: What the hook of a coding agent fetches for a session, with all that it may say of it.
+FETCH = {"turn": "", "max_chars": 3000, "client": "claude-code", "session": "ep-" + "5a" * 16, "workspace": "northern-corridor",
+         "repository": "ab" * 12, "repositories": ["cd" * 12], "native_skills": ["lantern-care"], "continuity": "a-token"}
+
+
+class OverRest:
+    """The whole application in the door, asked over REST as the hook asks. ``reply`` and ``intents`` are the engine's."""
+
+    def __init__(self, app):
+        self.gate, self.reply, self.intents, self.asked, self.attempt = Gate(app), packet(), [LOGGED], [], None
+
+    def request(self, _operation, args, **frame):
+        self.asked.append({"args": args, **frame})
+        return read_engine_client.EngineReply(
+            "served", None, self.reply, records=[{"path": PAGE}], intents=list(self.intents))
+
+    def __call__(self, body=None, path="/api/recall_context", *, how=None, **headers):
+        """``served`` with the reply's body, or why the door passed it. ``how`` is what the attempt is."""
+        self.attempt = read_door.Attempt(**(how or {}))
+        sent = {"authorization": f"Bearer {KEY}", "content-type": "application/json", **headers}
+        scope = {
+            "type": "http", "http_version": "1.1", "method": "POST", "scheme": "http", "path": path,
+            "raw_path": path.encode(), "query_string": b"", "root_path": "", "client": ("127.0.0.1", 1),
+            "server": ("localhost", 80), "headers": [(name.encode(), value.encode()) for name, value in sent.items()]}
+        reply = asyncio.run(self.gate._attempt(
+            self.attempt, scope, json.dumps(FETCH if body is None else body).encode(), asyncio.Event().wait))
+        if not self.attempt.served:
+            print("== not served", self.attempt.reason, reply[-1:])
+            return self.attempt.reason, None
+        return "served", json.loads(b"".join(message.get("body", b"") for message in reply))
+
+
+@pytest.fixture
+def over_rest(recall, built, monkeypatch):  # noqa: F811
+    """A door in the process of the worker. Each request goes to the one that it is for."""
+    monkeypatch.setenv(OVER_REST, "on")
+    monkeypatch.delenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT")
+    # The first call loads what every later one uses, and these tests are not about time.
+    monkeypatch.setattr(read_door, "BUDGETS_MS", {read_door.RECALL_REST: 60_000})
+
+    def dispatched(*call, **arguments):
+        run = writer_lease.invoke_command if read_door.ATTEMPT.get() is None else read_door_serve.dispatch
+        return run(*call, **arguments)
+
+    found = OverRest(built.http_app())  # first: an application that is built in the door brings its own gate
+    monkeypatch.setattr(read_door, "_dispatcher", dispatched)
+    monkeypatch.setattr(read_engine_client, "client", lambda: SimpleNamespace(hard_bound_ms=100, request=found.request))
+    return found
+
+
+def test_a_hooks_fetch_is_served_under_a_name_of_its_own(over_rest, recall, monkeypatch):  # noqa: F811
+    """Catches a hook whose recalls all go to the worker, one that gets another envelope than the worker's, an engine that
+    is asked as an MCP client asks, and a switch of one surface that opens the other."""
+    way, reply = over_rest(**HOOK)
+    assert way == "served" and set(reply) <= {"success", "data", "reporting_detail"} and reply["success"] is True, over_rest.attempt
+    assert reply["data"].items() >= {**over_rest.reply, "budget": reply["data"]["budget"]}.items()
+    [frame] = over_rest.asked
+    assert frame["state"]["read"]["surface"]["kind"] == "rest"
+    assert frame["args"] == FETCH, "the engine refuses a recall without its turn, also an empty one"
+    assert over_rest.attempt.command == read_door.RECALL_REST
+    assert over_rest(path="/api/activate_context")[0] == "served", "the command's own name is the other path"
+    assert over_rest({"turn": TURN, "conversation": {"recent": [{"role": "user", "text": "Hello"}]}})[0] == "served"
+
+    assert recall()[0] == read_door.NOT_A_READ, "the switch of the REST name opens no MCP recall"
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT", "on")
+    monkeypatch.setattr(read_door, "BUDGETS_MS", {read_door.RECALL: 60_000})
+    monkeypatch.delenv(OVER_REST)
+    assert recall()[0] == "served" and over_rest(**HOOK)[0] == read_door.NOT_A_READ
+
+
+@pytest.mark.parametrize(("mcp_mode", "rest_mode", "tools", "paths", "copied_tools", "copied_paths"), [
+    ("on", "off", 1, 0, 0, 0), ("off", "on", 0, 2, 0, 0), ("shadow", "off", 0, 0, 1, 0), ("off", "shadow", 0, 0, 0, 2),
+    ("on", "shadow", 1, 0, 0, 2), ("shadow", "on", 0, 2, 1, 0),
+])
+def test_the_two_paths_of_a_recall_belong_to_the_name_for_rest(
+    monkeypatch, mcp_mode, rest_mode, tools, paths, copied_tools, copied_paths,
+):
+    """Catches a REST recall that counts for the MCP command, and with it for that command's switch."""
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT", mcp_mode)
+    monkeypatch.setenv(OVER_REST, rest_mode)
+    both = {"/api/recall_context": read_door.RECALL_REST, "/api/activate_context": read_door.RECALL_REST}
+    one = {"recall_context": read_door.RECALL}
+    assert read_door_serve.routes() == read_door.Routes(one if tools else {}, both if paths else {})
+    assert read_door_serve.shadowed() == read_door.Routes(one if copied_tools else {}, both if copied_paths else {})
+
+
+def test_a_recall_that_an_earlier_release_gave_back_runs_in_the_shadow_on_its_own_surface(monkeypatch):
+    """Catches a hook whose recall the next release serves although a wrong reply was confirmed, one that nobody compares
+    any more, and one that takes the other surface with it."""
+    for name in ("ACTIVATE_CONTEXT", "ACTIVATE_CONTEXT_REST", "READ_MEMORY"):
+        monkeypatch.setenv(f"EVERMATTER_READ_DOOR_{name}", "on")
+    both = {"/api/recall_context": read_door.RECALL_REST, "/api/activate_context": read_door.RECALL_REST}
+    recall, page = {"recall_context": read_door.RECALL}, {"read_page": "read_memory"}
+    pages = {"/api/read_memory": "read_memory", "/api/read_page": "read_memory"}
+    for held_over, served, copied in (
+        ([], (recall | page, both), ({}, {})), ([read_door.RECALL_REST], (recall | page, {}), ({}, both)),
+        ([read_door.RECALL], (page, both), (recall, {})), (["read_memory"], (recall, both), (page, pages)),
+    ):
+        assert read_door_serve.routes(held_over) == read_door.Routes(*served), held_over
+        assert read_door_serve.shadowed(held_over) == read_door.Routes(*copied), held_over
+
+
+def test_a_door_that_serves_only_rest_warms_up_as_it_serves_and_follows_the_workers_state(over_rest, vault, monkeypatch):
+    """Catches a door that is ready before a recall over REST was tried in it, and one that never hears the state that
+    each recall needs, so that it passes them all."""
+    monkeypatch.setattr(vault_module, "resolve_vault", lambda: vault)
+    for other in ("READ_MEMORY", "RECORD_MEMORY"):
+        monkeypatch.delenv(f"EVERMATTER_READ_DOOR_{other}")
+    read_door_serve.prime()
+    assert [frame["state"]["read"]["surface"]["kind"] for frame in over_rest.asked] == ["rest"]
+    asked = []
+    monkeypatch.setattr(read_door_control.Link, "_connect", lambda _self, link: asked.append(link) or SimpleNamespace(
+        makefile=lambda *_, **__: None))
+    read_door_control.Link(vault, oldest_window=lambda: None)
+    assert "state" in asked
+    monkeypatch.delenv(OVER_REST)
+    asked.clear()
+    read_door_control.Link(vault, oldest_window=lambda: None)
+    assert "state" not in asked
+
+
+def another_reader(monkeypatch):
+    monkeypatch.setattr(principal, "resolve_rest_principal", lambda _scope: principal.RequestPrincipal(
+        audience_id="another-reader", surface="rest", resolved=True, issuer_family="rest-cf-access"))
+
+
+def another_command(monkeypatch):
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_READ_MEMORY", "on")
+
+
+@pytest.fixture
+def unrecorded(monkeypatch, tmp_path):
+    """Fails a door that counts, logs or observes a request that the worker answers."""
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
+    from evermatter import log_events, metrics
+
+    noted = []
+    for module, name in ((log_events, "log_event"), (metrics, "inc_counter"), (metrics, "observe_duration_ms"),
+                         (latency_watch, "observe")):
+        monkeypatch.setattr(module, name, lambda *what, name=name, **more: noted.append((name, str((what, more)))))
+    yield
+    assert [one for one in noted if one[0] in ("log_event", "observe") or "evermatter_tool_" in one[1]] == [] and _rows() == [] and not (tmp_path / "logs/activations.jsonl").exists()
+
+
+@pytest.mark.parametrize(("reason", "asked", "path", "headers", "given"), [
+    ("not_owner", None, "recall_context", HOOK, another_reader),
+    ("surface", {"path": PAGE}, "read_memory", {}, another_command),
+    ("level_alone", None, "recall_context", {**HOOK, hook_cadence_carrier.ONLY_HEADER: "1"}, None),
+    ("args_unported", {"turn": TURN, "anchor": PAGE}, "recall_context", {}, None),
+    ("authorization_session", None, "recall_context", "a credential", None),
+    ("not_dispatched", {"turn": TURN, "no_such_field": 1}, "recall_context", HOOK, None),
+], ids=["a scoped caller", "another command", "the level alone", "an argument", "an authorization session", "a refused argument"])
+def test_a_request_over_rest_that_the_door_cannot_answer_is_passed_by_its_reason(
+    over_rest, unrecorded, monkeypatch, reason, asked, path, headers, given,
+):
+    """Catches a door that answers for another reader, one that sends a whole recall for the level alone, and one that
+    records a request which the worker then answers and records again."""
+    if headers == "a credential":
+        headers = {authorization_transport.AUTHORIZATION_SESSION_HEADER_NAME.lower(): authorization_sessions._encode_credential(b"a" * 16, b"b" * 32)}
+    if given is not None:
+        given(monkeypatch)
+    assert over_rest(asked, f"/api/{path}", **headers)[0] == reason
+    assert over_rest.asked == [] and over_rest.attempt.intents == []
+    if reason in ("level_alone", "authorization_session"):
+        rest = read_door_ingress.Rest()
+        for end in ("deadline", reason, "deadline", reason, "deadline"):
+            rest.ended(end)
+        assert rest.reason == "deadlines", "no engine was asked, so it is no sign that the machine keeps up"
+
+
+def test_nothing_is_read_in_the_door_for_a_caller_who_is_not_the_owner(over_rest, monkeypatch):
+    """Catches a slow request of another reader's that takes the door from the owner's hook for a while."""
+    read = []
+    monkeypatch.setattr(authorization_transport, "connector_release_view", lambda *_, **__: read.append("view") or ((), False))
+    monkeypatch.setattr(authorization_request, "verify_authorization_context", lambda *_, **__: read.append("context"))
+    another_reader(monkeypatch)
+    assert over_rest(**HOOK)[0] == "not_owner" and read == []
+
+
+def test_a_session_fetch_that_wants_its_context_beside_the_level_is_served(over_rest):
+    """Catches a pass of every request of a hook that recovers its level, also of one that needs the rest."""
+    only = {hook_cadence_carrier.ONLY_HEADER: "1"}
+    assert over_rest({"turn": TURN}, **HOOK, **only)[0] == "served"
+    assert over_rest({"turn": ""}, **only)[0] == "served", "without the session header it is an ordinary recall"
+
+
+@pytest.mark.parametrize("fails", ["the boundary", "the login"])
+def test_a_check_that_fails_after_the_door_decided_to_serve_gives_everything_back(over_rest, unrecorded, monkeypatch, fails):
+    """Catches a refusal of the last checks that leaves as the door's own reply, and new vocabulary that no reply told and
+    that nobody tells again."""
+    claimed, given_back = [], []
+    monkeypatch.setattr(due_state, "claim", lambda _scope, value, **_: claimed.append(value) or True)
+    monkeypatch.setattr(due_state, "release", lambda _scope, value, **_: given_back.append(value))
+    over_rest.reply = packet(vocabulary_delta=dict(WORDS), budget={"limit_chars": 6000, "used_chars": 1090})
+    over_rest.intents = [CLAIM, LOGGED]
+    way, reply = over_rest(**HOOK)
+    assert way == "served" and reply["data"]["vocabulary_delta"] == WORDS and claimed and not given_back
+
+    def refused(*_args, **_how):
+        if over_rest.attempt.served:
+            raise authorization_request.AuthorizationContextUnavailable
+        return checked(*_args, **_how)
+
+    if fails == "the boundary":
+        checked = authorization_transport.connector_release_view
+        monkeypatch.setattr(authorization_transport, "connector_release_view", refused)
+    else:
+        from evermatter import auth_sessions
+
+        async def checked(_principal):
+            return True
+
+        async def login(who):
+            return not over_rest.attempt.served and await checked(who)
+
+        monkeypatch.setattr(auth_sessions, "origin_session_active", login)
+    assert over_rest(**HOOK)[0] == "reply_failed"
+    assert given_back == claimed[1:] and len(claimed) == 2
+
+
+def test_a_recall_over_rest_that_quotes_an_error_is_served(over_rest):
+    """Catches a reply over REST that is read as one over MCP: each packet with a member of that name would count as a
+    failure, and the worker would answer it again."""
+    quoted = {"ref": "evermatter://memory/00000000-0000-4000-8000-0000000000a1", "values": {"error": "BELT_SLIPPED"}}
+    over_rest.reply = packet(turn_slice={"state": "ready", "items": [quoted]})
+    way, reply = over_rest(**HOOK)
+    assert way == "served" and reply["data"]["turn_slice"]["items"] == [quoted], over_rest.attempt
+    assert Gate._refusal(json.dumps({"success": False, "error": {"code": "BELT_SLIPPED"}}).encode(), rest=True)
+
+
+def test_a_reply_over_rest_carries_the_notice_of_failed_saves(over_rest, monkeypatch):
+    """Catches a hook's packet that says nothing of a save that failed, because only the worker counts them."""
+    monkeypatch.setattr(write_intake_notice, "save_notice", lambda _root, who: f"One save of {who.surface} failed.")
+    way, reply = over_rest(**HOOK)
+    assert way == "served" and reply["data"]["save_notice"] == "One save of rest failed."
+
+
+def test_the_engine_is_told_only_what_a_call_over_rest_said(over_rest):
+    """Catches an argument that REST and MCP leave out in two ways: the engine would then take a default for a wish."""
+    command = next(command for command in commands.product_commands_for("rest") if command.name == read_door.RECALL)
+    leaf = {name: one.default for name, one in inspect.signature(command.leaf).parameters.items()}
+    assert set(cli_ops.coerce(command.params, {}, tool=command.name).items()) <= {
+        (name, value) for name, value in leaf.items() if name in {param.name for param in command.params}}
+    defaults = read_door_serve._defaults(read_door.RECALL)
+    assert defaults and {name: leaf[name] for name in defaults} == defaults
+    assert over_rest(defaults)[0] == "served" and over_rest.asked[-1]["args"] == {"turn": ""}
+
+
+@pytest.mark.parametrize(("turn", "recorded"), [(TURN, [OTHER, PAGE]), ("", []), ("  ", [])])
+def test_a_recall_without_a_turn_records_no_collection_that_it_names(tmp_path, monkeypatch, turn, recorded):
+    """Catches a receipt that only the door writes: the worker decides its collections before it ranks them for a turn."""
+    from evermatter import read_door_recall
+    from evermatter.collection_store import ownership
+    from evermatter.governance import egress
+
+    decided = []
+    monkeypatch.setattr(ownership, "owned", lambda _root, path: path)
+    monkeypatch.setattr(egress, "release_among", lambda _root, paths, level: set(paths))
+    monkeypatch.setattr(egress, "release_level_for", lambda _root, path: decided.append(path))
+    answer = SimpleNamespace(records=[{"path": PAGE}, {"path": OTHER}])
+    assert read_door_recall.withheld(tmp_path, answer, {"turn": turn}) == [] and decided == sorted(recorded)
+
+
+def whole_packet(*whys, used=3000, **more):
+    """A recall as REST sends it: the whole packet, with its sizes and the digest of its leads."""
+    leads_of_it = context_task._with_generation({"state": "ready", "candidates": [lead(0, *whys)], "missing": []})
+    return packet(**{"task_context": leads_of_it, "budget": {
+        "limit_chars": 6000, "used_chars": used, "serialized_chars": used * 3}, **more})
+
+
+def rest(data) -> bytes:
+    return json.dumps({"success": True, "data": data}).encode()
+
+
+@pytest.mark.parametrize(("worker", "engine", "marked", "verdict", "named"), [
+    (whole_packet(BARE), whole_packet(QUOTED, used=3020), True, "worker_warming", WHY),
+    (whole_packet(BARE), whole_packet(QUOTED, used=3020), False, "differs", WHY),
+    (whole_packet(BARE), whole_packet(QUOTED, used=3020, capture_policy="Ask."), True, "differs", "$.reply.capture_policy:extra"),
+    (whole_packet(BARE, vocabulary_delta=WORDS, used=3100), whole_packet(BARE), False, "same", "not_compared:vocabulary_delta"),
+    (whole_packet(BARE, used=3100), whole_packet(BARE), False, "differs", f"$.reply.{reply_judge.name('budget')}.*:value"),
+], ids=["a line that only the engine quotes", "without the worker's word", "another block", "new vocabulary", "another size"])
+def test_the_whole_packet_of_a_recall_over_rest_is_excused_as_its_short_form_is(worker, engine, marked, verdict, named):
+    """Catches a right engine that counts as wrong over REST alone, because the packet says its sizes and the digest of its
+    leads there, and an excuse that hides more than what follows from the one thing that it names."""
+    marks = ([read_door.mark({"kind": read_door.COLD_TITLES})] if marked else [], [])
+    found = compare(rest(worker), rest(engine), marks, recall=True, rest=True)
+    assert found.verdict == verdict and named in found.classes, found
+
+
+def test_leads_whose_digest_is_wrong_are_a_difference():
+    """Catches an excuse for the engine's own digest."""
+    engine = whole_packet(QUOTED, used=3020)
+    engine["task_context"]["generation"] = "0" * 32
+    cold = ([read_door.mark({"kind": read_door.COLD_TITLES})], [])
+    assert compare(rest(whole_packet(BARE)), rest(engine), cold, recall=True, rest=True).verdict == "differs"
+
+
+def test_a_save_between_the_two_reads_of_a_whole_packet_shows_no_page_that_its_caller_may_not_see():
+    """Catches a hook that loses the door at a save, because only the whole packet says which state of the vault it read."""
+    before, after = (rest(whole_packet(BARE, generation={"freshness_key": f"notes {at}"})) for at in (1, 2))
+    found = compare(before, after, ([], []), recall=True, rest=True)
+    assert found.verdict == "differs" and "governance" not in found.classes
+    assert settled(found, moved=True, marked=True, again=False).verdict == "store_moved"
+    assert settled(found, moved=False, marked=True, again=False).verdict == "differs"
+
+
+@pytest.mark.parametrize(("ref", "verdict"), [(NEW, "worker_behind"), (HIDDEN, "differs")], ids=["let-go", "not-let-go"])
+def test_a_whole_packet_beside_an_earlier_map_waits_as_its_short_form_does(ref, verdict):
+    """Catches a hook that loses the door after a save, because the whole packet names more than its short form and nothing
+    says that the door let that go; and a hidden page that waits there for the worker's next map."""
+    worker, engine = (rest(whole_packet(
+        BARE, used=3000 + at, generation={"freshness_key": f"notes {at}", "map_generation": f"g{at}"},
+        map={"generation": f"g{at}", "items": items})) for at, items in ((1, []), (2, [{"ref": ref, "title": "Tide table"}])))
+    found = compare(worker, engine, ([EARLIER], []), recall=True, rest=True, lets_go=LETS_GO)
+    assert (found.verdict, "governance" in found.classes) == (verdict, verdict == "differs"), found
+    assert compare(worker, engine, ([], []), recall=True, rest=True, lets_go=LETS_GO).verdict == "differs"
+    assert compare(engine, engine, ([EARLIER], []), recall=True, rest=True, lets_go=LETS_GO).verdict == "same"
+
+
+def test_a_whole_packet_that_the_worker_cut_short_is_no_measure_as_its_short_form_is_none():
+    """Catches a hook that loses the door because the worker once ran out of time, and an excuse for a gap that both name."""
+    short, full = whole_packet(**NO_TIME), rest(whole_packet(**BY_REF))
+    found = compare(rest(short), full, ([CUT], []), recall=True, rest=True, lets_go=LETS_GO)
+    assert found.verdict == "worker_cut" and not forbidding(found.verdict, found.classes)
+    assert compare(rest(short), full, ([], []), recall=True, rest=True, lets_go=LETS_GO).verdict == "differs"
+    both = rest(whole_packet(**NO_TIME, **BY_REF))
+    assert compare(rest(short), both, ([CUT], []), recall=True, rest=True, lets_go=LETS_GO).verdict == "differs"
+
+
+def test_a_lead_that_the_quoted_line_left_no_room_for_is_told_apart_over_rest_too():
+    """Catches a right engine that counts as wrong because REST does not say in a sentence that a lead did not fit."""
+    cold = ([read_door.mark({"kind": read_door.COLD_TITLES})], [])
+    both = {"state": "ready", "candidates": [lead(0, BARE), lead(1)], "missing": []}
+    fewer = {"state": "ready", "candidates": [lead(0, QUOTED)], "missing": [
+        {"role": "task_context", "reason": "task_candidates_truncated"}]}
+    worker, engine = (whole_packet(task_context=context_task._with_generation(block)) for block in (both, fewer))
+    assert compare(rest(worker), rest(engine), cold, recall=True, rest=True).verdict == "told_apart"
+    engine["task_context"]["missing"] = []
+    assert compare(rest(worker), rest(engine), cold, recall=True, rest=True).verdict == "differs"
+
+
+class Whole:
+    """The real ingress before the real application, which is the door and the worker in one process. An engine that
+    ``knows`` the worker's last packet stands behind the door."""
+
+    def __init__(self, vault, over_rest, monkeypatch):
+        self.asked, self.over_rest = [], over_rest
+        self.door = read_door_ingress.DoorUpstream(vault / "no.sock")
+        self.gate, self.worker = over_rest.gate, read_door.DoorNoted(over_rest.gate.app)
+        self.ingress = ServiceIngress()
+        self.ingress.door = self.door
+        monkeypatch.setattr(DOOR, "link", SimpleNamespace(
+            lease=DOOR.link.lease, state=DOOR.link.state, marks=read_door.marks_of, dropped=0,
+            record=lambda left: [read_door_control._record(vault, json.loads(json.dumps(one, default=str))) for one in left]))
+
+    async def __aenter__(self):
+        await self.door._client.aclose()
+        self.door._client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=lambda *call: self.gate(*call)), base_url="http://localhost", timeout=None)
+        self._client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.worker), base_url="http://worker", timeout=None)
+        self.ingress.resume(self._client)
+        return self
+
+    async def __aexit__(self, *_):
+        await self.door.aclose()
+        await self._client.aclose()
+
+    async def ask(self, body: dict, **headers: str) -> dict:
+        """The reply that the caller gets for one request, once all that it set going has ended."""
+        self.door.advertise(read_door_serve.routes(), read_door_serve.shadowed(), "1.0.0")
+        asked = [{"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}]
+        sent = []
+
+        async def receive():
+            return asked.pop() if asked else await asyncio.Event().wait()
+
+        async def send(message):
+            sent.append(message)
+
+        given = {"authorization": f"Bearer {KEY}", "content-type": "application/json", **headers}
+        await self.ingress(_scope(target="/api/recall_context", headers=[
+            (name.encode(), value.encode()) for name, value in given.items()]), receive, send)
+        await asyncio.gather(*self.door._copies)
+        self.door._next_sample.clear()
+        assert sent[0]["status"] == 200, sent
+        return json.loads(b"".join(message.get("body", b"") for message in sent))
+
+
+@pytest.fixture
+def whole(over_rest, vault, monkeypatch, tmp_path):
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
+    monkeypatch.setattr(media_brakes, "short_of_memory", lambda: False)
+    monkeypatch.setattr(DOOR, "routes", None)
+    monkeypatch.setattr(DOOR, "withdrawn", {})
+    found = Whole(vault, over_rest, monkeypatch)
+    with closing(Shadow(vault)) as store:
+        monkeypatch.setattr(DOOR, "shadow", store)
+        yield found
+
+
+@pytest.mark.parametrize(("mode", "more", "way", "implementation"), [
+    ("on", {}, "served", "core"),
+    ("on", {"anchor": PAGE}, "args_unported", "fallback"),
+    ("shadow", {}, None, "python"),
+], ids=["served", "passed", "in the shadow"])
+def test_one_request_of_the_hook_leaves_one_row_of_each_kind(whole, monkeypatch, tmp_path, mode, more, way, implementation):
+    """Catches a request that the ledger, the log or the watch counts twice, because the door notes a pass, a copy or a
+    comparison too, one that a served reply loses, and one that counts as an MCP call."""
+    from evermatter import command_surface, metrics, runtime_readiness
+
+    monkeypatch.setenv(OVER_REST, mode)
+    watched, counted, told = [], [], []
+    observe = latency_watch.observe
+    monkeypatch.setattr(latency_watch, "observe", lambda **what: watched.append(what) or observe(**what))
+    monkeypatch.setattr(metrics, "inc_counter", lambda name, labels=None, *_: counted.append((name, labels)))
+    monkeypatch.setattr(command_surface, "_log_tool_success", lambda **_: told.append("mcp"))
+    monkeypatch.setattr(runtime_readiness, "get_silent_traffic_monitor", lambda: told.append("mcp"))
+    monkeypatch.setattr(DOOR, "routes", read_door_serve.routes())
+    monkeypatch.setattr(DOOR, "shadowed", read_door_serve.shadowed())
+
+    async def scenario():
+        async with whole:
+            return await whole.ask({"turn": TURN, "client": "claude-code", **more}, **HOOK)
+
+    reply = asyncio.run(scenario())
+    status = whole.door.status()
+    assert reply["success"] is True and reply["data"]
+    assert (status["served"], status["passes"]) == (int(way == "served"), {} if way in (None, "served") else {way: 1})
+    if way == "served":
+        assert status["samples"] == {"kept": 1}, "control: the worker read it too, for the comparison"
+    if way is None:
+        assert DOOR.shadow.summary()[read_door.RECALL_REST]["reads"] == 1, "control: the door read it too"
+
+    [row] = _rows()
+    assert (row["tool"], row["rendering"], row["transport"], row["outcome"], row["client_name"]) == (
+        "activate_context", "recall_context", "rest", "ok", "claude-code")
+    assert row["hook_fetch"] == {"for": "prompt", "id": f"{7:016x}"} and row["implementation"] == implementation
+    assert row["total_ms"] > 0 and row["principal_kind"] and row["spans"]
+    assert f"door.pass.{way}" in str(row["spans"]) or way in (None, "served")
+    assert TURN not in json.dumps(row) and call_ledger.verify(call_ledger.ledger_path()) == []
+    logged = [json.loads(line) for line in (tmp_path / "logs/activations.jsonl").read_text("utf-8").splitlines()]
+    assert len(logged) == 1
+    # The first one goes with the row of the query log.
+    assert sorted((one["surface"], one["tool"], one["outcome"]) for one in watched) == [
+        ("activation", "activate_context", "ok"), ("rest", "activate_context", "ok")]
+    assert counted.count(("evermatter_tool_calls_total", {"tool": "activate_context", "outcome": "success"})) == 1
+    assert told == []
+
+
+# -- a slow engine -----------------------------------------------------------------------------------------------
+
+
+#: What the door has for a recall over REST in the shipped code. The other tests here give it all the time.
+SHIPPED = read_door.BUDGETS_MS[read_door.RECALL_REST]
+WORKED = b'{"success": true, "data": {"map": {"items": []}}}'
+WORKER_MS = 300
+
+
+class Engine:
+    """A read engine behind its real socket that answers each read with ``reply``: at once, ``late_ms`` after the door
+    gives it up, or never."""
+
+    def __init__(self, path, reply):
+        self.path, self.reply, self.late_ms, self.asked = path, reply, float("-inf"), 0
+        self._listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._listener.bind(os.fspath(path))
+        self._listener.listen(4)
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        with suppress(OSError):
+            while True:
+                sock, _ = self._listener.accept()
+                threading.Thread(target=self._serve, args=(sock,), daemon=True).start()
+
+    def _serve(self, sock):
+        with sock, suppress(OSError, read_engine_client.EngineFailure):
+            while True:
+                frame = read_engine_client._receive(sock, time.monotonic() + 60)
+                told = {"id": frame["id"], "status": "ok", "v": read_engine_client.PROTOCOL_VERSION,
+                        "engine": {"version": __version__}}
+                if frame["op"] == "recall":
+                    self.asked += 1
+                    if self.late_ms is None:
+                        continue
+                    waits_ms = frame["budget_ms"] - read_engine_client.REPLY_GRACE_MS + 50
+                    time.sleep(max(0, waits_ms + self.late_ms) / 1000)
+                    told = {"id": frame["id"], "status": "served", "reply": self.reply, "records": [{"path": PAGE}],
+                            "intents": []}
+                read_engine_client._send(sock, told)
+
+    def close(self):
+        self._listener.close()
+
+
+@pytest.fixture
+def slow(whole, over_rest, monkeypatch, tmp_path):
+    """The whole service with an engine of its own and a worker that takes 300 ms for each reply."""
+    engine = Engine(tmp_path / "engine.sock", packet())
+    client = read_engine_client.ReadEngineClient(
+        engine.path, grants=False, hard_bound_ms=read_door.ENGINE_LATE_MS, release=__version__)
+    monkeypatch.setattr(read_engine_client, "client", lambda: client)
+
+    async def worker(scope, receive, send):
+        await asyncio.sleep(WORKER_MS / 1000)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": WORKED})
+
+    whole.worker, whole.engine = read_door.DoorNoted(worker), engine
+    monkeypatch.setattr(DOOR, "routes", read_door_serve.routes())
+    monkeypatch.setattr(whole.door, "_sample", lambda *_: None)  # the two replies differ, and nobody compares them here
+    yield whole
+    engine.close()
+
+
+@pytest.mark.parametrize(("late_ms", "hangs", "way"), [
+    (None, False, "engine_timeout"), (30, False, "engine_timeout"), (float("-inf"), True, "door_silent"),
+], ids=["an engine that never answers", "an engine that is just too late", "a door that hangs"])
+def test_a_slow_door_costs_the_hook_no_reply_and_the_next_request_no_wait(slow, monkeypatch, late_ms, hangs, way):
+    """Catches a hook that gives up before the worker's reply because the door kept it waiting, and one that waits for
+    the door again at its next request."""
+    async def timed():
+        began = time.monotonic()
+        reply = await slow.ask({"turn": TURN}, **HOOK)
+        return reply, (time.monotonic() - began) * 1000
+
+    def ways() -> dict[str, int]:
+        return dict(slow.door.status()["passes"])
+
+    async def scenario():
+        async with slow:
+            await timed()
+            assert slow.door.status()["served"] == 1 and slow.engine.asked == 1, "control: an engine in time is served"
+            read_door.BUDGETS_MS[read_door.RECALL_REST] = SHIPPED
+            slow.engine.late_ms = late_ms
+            if hangs:
+                async def silent(_scope, _receive, _send):
+                    await asyncio.Event().wait()
+
+                slow.gate = silent
+            # This process is the door, the engine and the worker at once, and a busy machine may stop it. A door that
+            # costs too much does so each time.
+            waits = []
+            for tried in range(1, 4):
+                slow.door._rests.clear()
+                reply, waited = await timed()
+                assert reply == json.loads(WORKED) and ways()[way] == tried
+                waits.append(waited)
+                reply, waited = await timed()
+                assert reply == json.loads(WORKED) and ways()["resting"] == tried, "the next one does not ask the door"
+                if waits[-1] < LIMIT_MS and waited < WORKER_MS + 100:
+                    return waits
+                time.sleep(1.1)  # the client asks no engine for a second after one that was too late
+            raise AssertionError(f"the hook gave up: {waits}")
+
+    waits = asyncio.run(scenario())
+    print("== waited", waits)
+    assert waits[-1] >= WORKER_MS + 100, "control: the door did take some of the time"
+
+
+LIMIT_MS = retrieve_hook.SESSION_CONTEXT_BUDGET_SECONDS * 1000

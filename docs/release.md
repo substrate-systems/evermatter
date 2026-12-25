@@ -205,6 +205,19 @@ reads the refreshed catalog as it is, so no rebuild step is necessary. A vault
 that is not enrolled in governance has no governed catalog, and a downgrade
 does not affect it.
 
+### Committed inbox items: downgrading below this release
+
+The release that accepts a promise in the inbox saves a plan item with
+`horizon: inbox` and `commitment: committed`, without a parent. It accepts such
+an item from any caller, from its first day. An older release refuses the item
+when it reads it, so every query and every write of that plan fails there. Other
+plans still work.
+
+Do not downgrade the service below this release when a plan holds such an item.
+If an older release runs, upgrade the service to this release or a later one.
+The plan then answers again. The stored items are unharmed, and nobody has to
+change one.
+
 ### Shared original storage: downgrading below this release
 
 The release that adds shared original storage starts each new archive in shared
@@ -617,7 +630,8 @@ with the next try or upgrade.
 `blocks_a_switch` under `this_release` names what still forbids a switch. `if_on_ms` says how long callers would have
 waited at most with the command `on`, for each of four time limits, and `worker` in it how long they did wait. The time
 to write the receipt is not in it, because a copy writes none. The limit of this release is 2,000 ms (`budget_2000`) for
-searches and recalls, and 1,000 ms (`budget_1000`) for page reads and records queries. `means` names the limit of the
+searches and recalls, 1,000 ms (`budget_1000`) for page reads and records queries, and 300 ms (`budget_300`) for the
+recalls over REST that the hook of a coding agent makes (`activate_context_rest`). `means` names the limit of the
 command, and no setting changes it. Switch a command on only when, in `if_on_ms` under `this_release`, the `p95` of its
 limit is under one second, and neither it nor the `p50` is above that of `worker`. Design D10 of
 `move-the-evermatter-core-to-rust` names what else to look at first, such as the memory of the door.
@@ -632,7 +646,7 @@ limit is under one second, and neither it nor the `p50` is above that of `worker
    ```
 
    `$socket` is `read_door.socket` in the answer of `evermatter.service_upgrade --status`. The other commands
-   are `record_memory`, `ask_memory` and `activate_context`. The answer lists the command under `withdrawn`. This holds
+   are `record_memory`, `ask_memory`, `activate_context` and `activate_context_rest`. The answer lists the command under `withdrawn`. This holds
    after a restart too, for the rest of the release. The service does the same by itself when it finds and confirms a
    wrong reply.
 

@@ -13,7 +13,7 @@ from typing import Any
 from .. import collection_refs, memory_refs, vault
 from .. import structured_collections as collections
 from ..cli_ops import OpError
-from ..governance import policy
+from ..governance import egress, policy
 from ..query_engine import cursors, ir, runtime, typed_sql
 from ..query_engine.errors import QueryError
 from ..query_engine.typed_rows import decode_item_key
@@ -216,7 +216,8 @@ def _scope(session, request, store_path):
             continue
         details = tuple(name for name in declaration.details if name in fields)
         candidates = (*manifest.schema.natural_key, declaration.field, *details)
-        if (plan.natural_key_withheld or any(manifest.schema.fields[name].references is not None
+        # A match names its row by the item key.
+        if (plan.natural_key_withheld or plan.item_key_withheld or any(manifest.schema.fields[name].references is not None
                                            for name in manifest.schema.natural_key)
                 or not operation.admits_all_native_summary_rows(manifest, contract, check=session.check,
                                                                 row_metadata=cid in row_metadata)):
@@ -401,7 +402,7 @@ def _decode_batch(session, scopes, projections, physical_rows, row_budget):
             continue
         manifest = scope.manifest
         item_key = decode_item_key(scope.layout, key)
-        row = {"title": values.pop(manifest.title_lookup.field), "details": values,
+        row = {"title": values.pop(manifest.title_lookup.field), "details": session.read_by_view(values),
                "collection": {"title": manifest.title, "ref": memory_refs.memory_ref(manifest.collection_id)},
                "record_ref": collections.record_ref(manifest.collection_id, item_key)}
         yield physical[0], row
@@ -465,6 +466,9 @@ def lookup(writer, values, *, private):
         raise QueryError("QUERY_VALUE_INVALID", "Use a non-empty exact title that fits the Records reply.")
     if type(limit) is not int or not 1 <= limit <= _MAX_PAGE:
         raise QueryError("QUERY_VALUE_INVALID", f"Set limit between 1 and {_MAX_PAGE}.")
+    # The index holds stored titles, and no title that a restricted caller reads spells an unanswered reference.
+    if (by_view := egress.stored_values_by_view(writer.root, rows=True)) is not None:
+        title = by_view([title])[0]
     request = _Release(title, selector, limit, dt.datetime.now(dt.UTC).isoformat(), private, {})
     named = selector is not None and collection_refs.names_a_manifest(selector.strip())
     query_deadline = deadline()

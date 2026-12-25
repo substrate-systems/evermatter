@@ -114,6 +114,11 @@ def result_of(response: httpx.Response) -> dict[str, Any]:
     return json.loads(text)["result"]
 
 
+def _any_route(advertised: dict[str, Any]) -> bool:
+    """Whether a door asks for any request. Raises ``TypeError`` while there is none, which ``Service.until`` waits out."""
+    return bool(advertised["tools"] or advertised["paths"])
+
+
 class Service:
     def __init__(self, root: Path, python: Path, environment: dict[str, str]):
         self.root, self.python = root, python
@@ -274,7 +279,7 @@ class Service:
         return self.door()["door"]["shadow"][command]
 
     def wait_for_door(self, seconds: float = READY_SECONDS) -> None:
-        self.until(lambda: self.door()["ingress"]["advertised"]["tools"], seconds)
+        self.until(lambda: _any_route(self.door()["ingress"]["advertised"]), seconds)
 
     def running(self, **settings: str) -> None:
         """Have the service run with these settings, and with its door ready when they switch it on."""
@@ -285,7 +290,7 @@ class Service:
         if "on" in settings.values():
             self.wait_for_door()
         if "shadow" in settings.values():
-            self.until(lambda: self.door()["ingress"]["shadow"]["advertised"]["tools"], READY_SECONDS)
+            self.until(lambda: _any_route(self.door()["ingress"]["shadow"]["advertised"]), READY_SECONDS)
 
     # -- the callers --------------------------------------------------------------------------------------------
 
@@ -341,7 +346,7 @@ class Service:
         assert response.status_code == 200, (response.status_code, response.text, self.tail())
         return result_of(response)["structuredContent"]
 
-    def post_rest(self, command: str, arguments: dict[str, Any]) -> httpx.Response:
+    def post_rest(self, command: str, arguments: dict[str, Any], **headers: str) -> httpx.Response:
         return self.ask(
             "POST", f"http://127.0.0.1:{self.port}/api/{command}", json=arguments,
-            headers={"authorization": f"Bearer {REST_KEY}"})
+            headers={"authorization": f"Bearer {REST_KEY}", **headers})

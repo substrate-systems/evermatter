@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from evermatter import env_compat
+from evermatter import env_compat, folder_settings
 from evermatter import remote_setup_wizard as rsw
 from evermatter.__main__ import main
 
@@ -947,3 +947,30 @@ def test_the_env_helper_scripts_rewrite_an_old_line_as_one_evermatter_line(
     assert lines[0] == "OTHER=kept"
     assert [line.split("=", 1)[0] for line in lines[1:]] == [f"EVERMATTER_{key}"]
     assert not lines[1].endswith("=old")
+
+
+@pytest.mark.parametrize("text, code", [
+    ("OTHER=1\u2028EVERMATTER_REST_API_KEY=theirs\n", 0),
+    ("OTHER=1\x0cEVERMATTER_JWT_SIGNING_KEY=theirs\n", 0),
+    ("evermatter_rest_api_key=theirs\n", 2),
+    ('A="\nEVERMATTER_VAULT_PATH=a"\nB="\nEVERMATTER_REST_API_KEY=theirs\n"\n', 2),
+    ('A="\nEVERMATTER_JWT_SIGNING_KEY=theirs\n"\n', 2),
+    ('A="an open quote\n', 0),
+], ids=["line separator", "form feed", "lower case", "quotes change places", "own name in a quote", "open quote"])
+def test_another_projects_file_ends_with_this_setups_settings_or_as_it_was(tmp_path, monkeypatch, text, code) -> None:
+    """The server's own reader decides what the written file sets, not the lines that the wizard sees."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(folder_settings, "_http_server", False)
+    monkeypatch.setattr(folder_settings, "_written", None)
+    monkeypatch.setattr(env_compat, "apply_settings", lambda *_args, **_kwargs: True)
+    env_path = tmp_path / ".env"
+    env_path.write_text(text, encoding="utf-8")
+    ended, said, _ = _run(None)
+    assert ended == code, said
+    written = env_path.read_text(encoding="utf-8")
+    if code:
+        assert written == text and "No changes were written" in said
+        return
+    settings = env_compat.dotenv_settings(env_path)[0]
+    assert settings["EVERMATTER_BASE_URL"] == "https://kb.example.com" and settings["EVERMATTER_JWT_SIGNING_KEY"] != "theirs"
+    assert "EVERMATTER_REST_API_KEY" not in settings

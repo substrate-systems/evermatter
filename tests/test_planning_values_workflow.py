@@ -312,7 +312,8 @@ def test_one_refusal_says_all_that_finishing_an_inbox_item_takes(
     message = refused["message"]
     assert ("status must be one of" in message.lower()) == (word == "done")
     assert ("completed need committed" if word == "done" else "commitment committed") in message
-    assert "horizon week, month, quarter, year, multi-year" in message
+    # A kept promise may stay in the inbox; a status that is no status may be one that may not.
+    assert ("horizon week, month, quarter, year, multi-year" in message) == (word == "done")
     assert "kind work-item takes an active parent of kind: initiative" in message
     assert "lifecycle archived" in message
 

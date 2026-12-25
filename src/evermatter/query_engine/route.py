@@ -20,6 +20,7 @@ from dataclasses import asdict, replace
 from .. import capabilities, context_refs, item_keys, measurement_units
 from ..collection_store import connection as store_connection
 from ..collection_store.types import reference_fields
+from ..governance import egress
 from ..structured_collections import declared_references
 from . import (
     cursors,
@@ -168,6 +169,45 @@ def _either_scheme_query(query, fields: frozenset):
                    having=_either_scheme(query.having, query.source, fields))
 
 
+#: The field types whose values the manifest's validation keeps free of text.
+_TEXTLESS = frozenset({"integer", "number", "boolean", "date", "datetime"})  # nosemgrep: ep-word-set -- the closed set of field types
+
+
+def _text_fields(manifest, by_view) -> frozenset[str]:
+    """The fields whose stored values can hold a reference that the caller reads as a marker.
+
+    A closed list of values that holds none keeps its index: its values are the manifest's, which the caller reads.
+    """
+    return frozenset(
+        name for name, spec in manifest.schema.fields.items()
+        if spec.type not in _TEXTLESS and not (spec.enum and by_view([list(spec.enum)])[0] == list(spec.enum)))
+
+
+def _selects_by(query, names: frozenset[str], by_view) -> bool:
+    """Whether a row query filters or sorts on one of `names` in a way that the marked text can answer differently.
+
+    An equality to a text that the caller reads as it is written selects the same rows on either text: a stored text
+    that differs from it reads as it only when the marker stands in it. So an index still answers that test.
+    """
+    if any(not key.implicit and key.field.alias is None and key.field.path in names for key in query.order_by.keys):
+        return True
+
+    def differs(node) -> bool:
+        if node is None:
+            return False
+        if node.children:
+            return any(differs(child) for child in node.children)
+        if node.field.alias is not None or node.field.path not in names or node.op in ir.PRESENCE_OPS | ir.NULL_STATE_OPS:
+            return False
+        # nosemgrep: ep-word-membership -- The query IR fixes its equality and membership operators.
+        if node.op not in ("eq", "ne", "in", "nin"):
+            return True
+        values = [node.value] if node.op in ("eq", "ne") else list(node.value)
+        return any(egress.UNAVAILABLE_REFERENCE in str(value) for value in values) or by_view(values) != values
+
+    return differs(query.where)
+
+
 def run(writer, selector: str, raw, *, facade_profile: str,
         view: str | None = None, view_identity: str | None = None) -> dict:
     """Validate ``raw`` against the admitted collection and run it in its mode and profile.
@@ -178,9 +218,12 @@ def run(writer, selector: str, raw, *, facade_profile: str,
     it in ``links_without_page``. A link field may be
     selected, aggregated or grouped, which read projected values, but cannot
     filter, sort or join, which would evaluate the stored ones.
+
+    A restricted caller's filters, sorts and groups read each text with its unanswered references marked. An
+    index holds the stored text, so a query that the two can answer differently scans the rows instead.
     """
     from ..collection_store import connection
-    from ..record_governance import LinkText, _LinkProjector, links_without_page
+    from ..record_governance import LinkText, _LinkProjector, links_without_page, marked_by_view
 
     with writer.read_collection(selector, facade_profile=facade_profile) as manifest:
         collection_id = manifest.collection_id
@@ -197,14 +240,20 @@ def run(writer, selector: str, raw, *, facade_profile: str,
             ref_fields = reference_fields(manifest)
             withheld = session._field_plans[collection_id].item_key_withheld
             declaration = typed_rows.declaration(manifest, basis, projected=links, item_key_withheld=withheld)
+        by_view = session.by_view
+        texts = frozenset() if by_view is None else _text_fields(manifest, by_view)
+        project = None
         if links or ref_fields:
             # A bare-title or memory link may build the candidate index inside the query deadline;
             # a cold build that runs past it fails the query with QUERY_TIMEOUT, never drops the link.
             # The projector also shows a reference field in the current scheme, in rows and group keys alike.
-            session.project_with(_LinkProjector.create(
+            project = _LinkProjector.create(
                 writer.root, manifest, policy=operation.policy, authorize_path=operation.allows_file,
                 row_label=reference_resolution.row_labeller(session),
-                link_text=session.link_text), fields=links | ref_fields)
+                link_text=session.link_text)
+        if project is not None or texts:
+            session.project_with(project if by_view is None else marked_by_view(project, by_view),
+                                 fields=links | ref_fields | texts)
         bound_refs: dict = {}
         bound_inverses: dict = {}
 
@@ -258,6 +307,7 @@ def run(writer, selector: str, raw, *, facade_profile: str,
         query = _either_scheme_query(result.query, ref_fields)
         view_meta = {"view": {"name": view, "identity": view_identity}} if view is not None else {}
         named = _names_reference(query)
+        by_text = by_view is not None and query.aggregate is None and _selects_by(query, texts | {"item_key"}, by_view)
         filtered_reduction = query.aggregate is not None and (
             named or query.where is not None
             or any(value.where is not None for value in query.aggregate.values))
@@ -281,7 +331,7 @@ def run(writer, selector: str, raw, *, facade_profile: str,
                                           uniform=uniform, manifest=manifest, as_of=query.as_of)
         elif query.aggregate is not None:
             reply = session.reduce(query, as_of=query.as_of)
-        elif named:
+        elif named or by_text:
             reply = reference_rows.run(session, query, bound_refs, bound_inverses, basis=basis,
                                        uniform=uniform, manifest=manifest, as_of=query.as_of)
         elif query.mode == "execute":

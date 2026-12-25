@@ -47,6 +47,22 @@ def _download(url: str, target: Path) -> None:
         time.sleep(RETRY_WAITS[attempt] * random.uniform(1, 1.5))
 
 
+def _release_file(repository: str, version: str, name: str, target: Path) -> None:
+    """Write one file of the release's tag, from this checkout when it holds the tag, else from GitHub.
+
+    The jobs that run every shard check out all tags. Reading the file there asks no host, so a host that
+    refuses connections for minutes cannot fail the run.
+    """
+    held = subprocess.run(
+        ["git", "show", f"refs/tags/v{version}:{name}"],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, check=False,
+    )
+    if held.returncode == 0:
+        target.write_bytes(held.stdout)
+        return
+    _download(f"https://raw.githubusercontent.com/{repository}/v{version}/{name}", target)
+
+
 def main(version: str, venv: str, sha: str, env_name: str) -> None:
     github_env = os.environ["GITHUB_ENV"]
     repository = os.environ.get("GITHUB_REPOSITORY", "substrate-systems/evermatter")
@@ -72,7 +88,7 @@ def main(version: str, venv: str, sha: str, env_name: str) -> None:
     project = work / "project"
     project.mkdir()
     for name in ("pyproject.toml", "uv.lock"):
-        _download(f"https://raw.githubusercontent.com/{repository}/v{version}/{name}", project / name)
+        _release_file(repository, version, name, project / name)
     locked = work / "locked.txt"
     # --no-config ignores the tag's uv version pin; the frozen export needs none of its uv settings.
     subprocess.run(

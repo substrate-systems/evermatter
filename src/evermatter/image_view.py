@@ -1593,7 +1593,7 @@ def _decode_in_child(
                 # and the unlinked file dies with the last open descriptor.
                 child = start_process(
                     [
-                        sys.executable, "-m", "evermatter.media_preview_child",
+                        sys.executable, "-P", "-m", "evermatter.media_preview_child",
                         "view" if download_deadline is None else "box",
                         suffix, request.to_json(), str(memory_limit),
                         str(deadline + CHILD_ALARM_GRACE_SECONDS),

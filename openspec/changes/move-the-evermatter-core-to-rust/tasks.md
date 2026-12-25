@@ -48,6 +48,7 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [x] 3.11 Every install and upgrade on Linux fetches the engine of its own release from PyPI, with a check of who published it, and goes on without it when that fails (design D11).
   - Proof: `tests/test_read_engine_install.py` with invented wheels and the real uv, also for an engine that comes after the upgrade; `test_an_engine_that_comes_later_starts_without_a_restart_of_the_service`, `test_a_staged_release_fetches_its_read_engine_and_goes_on_without_it`, and `test_every_release_path_fetches_the_read_engine_and_ends_well_without_it`.
 - [ ] 3.12 Take the lease credential from the door again: the worker states the owner of the collection store over the control link. Do this before `on` becomes anybody's default (design D10).
+- [ ] 3.16 Serve the hook's recall over REST under a name and a switch of its own, within half of the hook's time limit (design D10). The code is there; this stays open until its shadow on the installed service allows the switch.
 
 ## 4. Reads 2, search (design D10)
 
@@ -100,6 +101,10 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [x] 5.14 Before any command is turned on: log a private folder before it is made, so that a list of the private files made meanwhile has it (design D10).
 - [x] 5.15 Before searches are turned on: rank the pages by their words on the text index alone, and read only the rows of the best pages. Reading one row for each hit takes seconds when the rows are not in memory.
 - [x] 5.16 Before recalls are turned on: the same for the ranking of a recall in a vault without access rules (`recall/reach.rs`). Both rankings share one loop (`search::lexical::best_first`).
+- [x] 5.17 Before 4.4 or 5.6 turns a command on: compare the summary of a recall for the person also when only one of the two
+  replies could name its caller's unsettled saves. Only the words about the saves stay out of the comparison.
+  - Proof: `test_a_wrong_word_beside_what_a_summary_says_of_saves_is_a_difference` and the tests after it in
+    `tests/test_read_door_shadow.py`.
 
 ## 6. Closure
 
