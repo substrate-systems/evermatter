@@ -11,11 +11,23 @@ runs. Each page keeps which version of itself it replaced. In Python's twin anot
 a turn fitted between the two on some runs, and the page of the other writer's commit was the one replaced. In the engine's
 twin that commit comes inside the save, where the store thread takes no turn. So it takes none before the reply in either.
 
+A turn that has worked for a quarter of a second also stops for a request that waits. When it stops between the commit that
+prepares a page and the write of its file, the next turn prepares the page once more, and the page keeps its own unwritten
+version among those that it may replace. Only a slow machine gets there, in either twin. So here a turn ends the page that
+it began.
+
 A written file carries the step's time, because the store keeps the time of each file.
 
 Python also gives up on some small reads of a save after 10 ms to 1 s, and then stores or says less: a kept refusal loses the
 version that it was held to, a standing choice is answered without the earlier ones on its subject, and the offer of a topic page is
 not kept. Whether that happens depends on the machine's load, so these limits are out of reach here.
+
+The offer to file a folder, tag or project under a topic has limits of its own. Its guard gets half a second. It asks each
+lock once and does not wait, while the due-state thread may hold the review state for a moment. And it counts again after
+half an hour, which a long run reaches. An offer that changed is written to the review state, and that moves the revision
+of the review index. So one twin stood a revision ahead of the other whenever only one of them made the offer. Here the
+offer waits as the other advice does, and a count holds for the whole run. The note of what a reply has shown first asks
+the same lock once, so it waits too.
 
 Python derives a save's pages in as many commits as it expects to fit in a moment, from what the last page took. Each commit
 moves the store's revision, which later rows keep, so here one commit derives the whole save. The pass that derives every page
@@ -34,6 +46,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import math
 import os
 import threading
 import time
@@ -49,6 +62,7 @@ _HELD_SECONDS = 0.01
 _SHORT_LIMITS = {
     "mutation_lock": ("OPTIONAL_WAIT_SECONDS",),
     "supersession_candidates": ("MAX_SECONDS",),
+    "topic_carrier_considerations": ("GUARD_SECONDS",),
     "write_advice": ("ADVICE_SECONDS",),
     "write_intake": ("_PENDING_READ_SECONDS", "_UNSETTLED_READ_SECONDS"),
     "write_intake_kept": ("WRITE_BOUND_SECONDS", "_FAILURE_KEY_SECONDS"),
@@ -65,7 +79,14 @@ class Order:
         self._recovering, self._recovered = 0, False
 
     def install(self) -> None:
-        from evermatter import held_fs, server_runtime, write_advice
+        from evermatter import (
+            held_fs,
+            mutation_lock,
+            review_state,
+            server_runtime,
+            topic_carrier_considerations,
+            write_advice,
+        )
         from evermatter.collection_store import runtime
         from evermatter.vault_store import derivation, projector, rederive
 
@@ -80,6 +101,9 @@ class Order:
                 self._files.release()
 
         write_views = runtime.StoreServer._views_tick
+        if not hasattr(runtime.StoreServer, "_window_stop"):
+            raise AttributeError("find where a turn of the store thread stops for a request now")
+        runtime.StoreServer._window_stop = lambda _thread: lambda: False
 
         def views_after_reply(this: Any) -> float:
             """The seconds until the next turn, as the turn itself gives them."""
@@ -109,6 +133,12 @@ class Order:
                 if not hasattr(module, limit):
                     raise AttributeError(f"evermatter.{name} has no {limit}: find where the product bounds that read now")
                 setattr(module, limit, ADVICE_WAIT_SECONDS)
+        if not hasattr(topic_carrier_considerations, "COUNT_TTL_SECONDS"):
+            raise AttributeError("find how long the count of a topic offer holds now")
+        topic_carrier_considerations.COUNT_TTL_SECONDS = math.inf
+        waiting_until, locked = mutation_lock.waiting_until, review_state.ReviewStateStore.locked
+        mutation_lock.waiting_until = lambda deadline: waiting_until(deadline + ADVICE_WAIT_SECONDS)
+        review_state.ReviewStateStore.locked = lambda store, **_limit: locked(store, timeout_seconds=ADVICE_WAIT_SECONDS)
         if not hasattr(derivation, "_estimated_pages"):
             raise AttributeError("find where derivation sizes its commits now")
         derivation._estimated_pages = lambda _writer, _seconds: derivation.BATCH_PAGES
