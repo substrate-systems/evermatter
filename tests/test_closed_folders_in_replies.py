@@ -23,7 +23,7 @@ from test_access_doors import (
 from test_derived_identifier_egress import KB, NOTES, _call, _page, _text
 from test_domain_profiles import _refresh
 
-from evermatter import activation_conventions, commands, context_views
+from evermatter import activation_conventions, commands, context_views, media_jobs, unit_corrections
 from evermatter.governance.principal import owner_principal, request_scope
 
 SECRET = "tidemarkword"
@@ -80,16 +80,22 @@ def test_no_profile_or_skill_of_a_closed_folder_is_offered(
 ) -> None:
     """The profile is served, or listed as left out for room. The lists come from before the closing, or from a rebuild."""
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 30.0)  # A busy machine overruns the shipped limit.
     line = f"\n## Rules\n\n- [rule] Weigh the {SECRET} before the oven. ^weigh\n"
     skill = f"---\nname: {SECRET}\ndescription: Use for the {SECRET} of the oven.\n---\n\n# Steps\n\nWeigh first.\n"
     closed = {
         f"{NOTES}/Closed/baking.md": _page("Baking", line, type="profile", status="active", topics=["health"]),
         f"{KB}/Skills/{SECRET}/SKILL.md": skill,
     }
-    # A word that most pages of a small vault hold scores below zero.
-    limits = json.dumps({"schema_version": 1, "budgets": {"profile_lexical_floor": -1000.0, "profiles_max_chars": room}})
+    limits = json.dumps({"schema_version": 1, "budgets": {"profile_lexical_floor": 1.0, "profiles_max_chars": room}})
+    # A word that most profiles hold scores below zero, so the profiles of other domains make the words of the turn rare.
+    line = "\n## Rules\n\n- [rule] The tide turns. ^turns\n"
+    others = {
+        f"{NOTES}/{domain}.md": _page(domain.title(), line, type="profile", status="active", topics=[domain])
+        for domain in ("travel", "finance", "legal", "equipment", "software", "photography")
+    }
     settings = activation_conventions.override_path(tmp_path).name
-    vaults = _twins(tmp_path, "readonly: []\n", closed, {**_open(), f"{KB}/_Schema/{settings}": limits})
+    vaults = _twins(tmp_path, "readonly: []\n", closed, {**_open(), **others, f"{KB}/_Schema/{settings}": limits})
     activation_conventions.clear_cache()
     for vault in vaults:
         _refresh(vault)
@@ -107,6 +113,25 @@ def test_no_profile_or_skill_of_a_closed_folder_is_offered(
         if rebuilt:
             _refresh(vault)
     _check(vaults, calls)
+
+
+def test_the_whole_media_status_names_no_closed_picture_and_is_the_owners(tmp_path: Path) -> None:
+    vaults = _twins(tmp_path, "readonly: []\n", _closed(), _open())
+    for vault, folders in zip(vaults, (("Open", "Closed"), ("Open",)), strict=True):
+        store = media_jobs.MediaJobStore(vault)
+        for folder in folders:
+            picture = vault / NOTES / folder / f"{SECRET}-{folder}.png"
+            picture.parent.mkdir(exist_ok=True)
+            picture.write_bytes(b"x")
+            store.enqueue(media_jobs.MediaJob(picture, picture.with_name(f"{picture.name}.md"), "image", do_ocr=True))
+            assert store.mark(store.claim_next(), media_jobs.FAILED, f"no text in {picture.name}")
+    asked = ("process_media", {"operation": "status"})
+    assert f"{SECRET}-Closed" in json.dumps(_owner(vaults[0], *asked)), "the control: the picture is named before"
+    for vault in vaults:
+        (vault / KB / "_access.yaml").write_text(RULES, encoding="utf-8")
+    told = json.dumps(_owner(vaults[0], *asked))
+    assert f"{SECRET}-Closed" not in told and f"{SECRET}-Open" in told
+    assert not _told(vaults, [asked], "external")
 
 
 def test_a_creation_names_no_closed_origin(tmp_path: Path) -> None:

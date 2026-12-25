@@ -2109,7 +2109,7 @@ def test_a_remote_reconcile_preview_is_a_read_only_job_whose_receipt_starts_the_
     assert not (vault / _ORPHAN_FRAMES).exists()
 
 
-def test_a_preview_by_a_caller_other_than_the_owner_returns_its_report_without_a_job(server, vault) -> None:
+def test_a_preview_by_a_caller_other_than_the_owner_is_refused_and_starts_no_job(server, vault) -> None:
     stranger = principal_module.RequestPrincipal(audience_id="someone-else", surface="mcp")
 
     async def scenario(client):
@@ -2118,8 +2118,9 @@ def test_a_preview_by_a_caller_other_than_the_owner_returns_its_report_without_a
 
     report, listed = _session(server, scenario)
 
-    assert report["plan_id"] and report["would_update"]
-    assert "run_id" not in report
+    # The report counts every page, so a caller who may not see all of them gets none of it.
+    assert (report["available"], report["reason"]) == (False, "audience_restricted")
+    assert not {"plan_id", "would_update", "run_id"} & set(report)
     assert _jobs(listed) == []
 
 

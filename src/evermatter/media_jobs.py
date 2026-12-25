@@ -18,13 +18,14 @@ import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import (
+    access,
     cloud_cell,
     held_fs,
     media_brakes,
@@ -3968,7 +3969,7 @@ def _read_status_rows(
     waiting = ",".join(f"'{value}'" for value in sorted(_WAITING_REASONS))
     # Waiting rows are not errors to the tenant; doctor reports their reasons.
     errors = conn.execute(
-        f"SELECT state, last_error FROM (SELECT state, last_error, updated_at, {reason} FROM jobs{selector}) "
+        f"SELECT binary_rel, state, last_error FROM (SELECT binary_rel, state, last_error, updated_at, {reason} FROM jobs{selector}) "
         "WHERE state IN ('blocked', 'failed') AND NOT (state = 'blocked' AND "
         f"coalesce(blocked_reason, '') IN ({waiting})) ORDER BY updated_at DESC LIMIT 5",
         parameters
@@ -4205,6 +4206,8 @@ def status(
                 rows, runtime, errors, jobs, reconciliation_required_count, compute_runtime_count, facts = _read_status_rows(conn, binary_rel=path)
             finally:
                 conn.close()
+        # An original in an `excluded` folder has no row. The counts stay those of the whole store.
+        jobs, errors = (_outside_closed(vault_root, part, "binary_rel") for part in (jobs, errors))
         counts = {state: 0 for state in STATES}
         reasons = {MEMORY_BLOCKED: 0, OVER_BUDGET: 0, ENGINE_DISABLED: 0}
         for row in rows:
@@ -4281,6 +4284,12 @@ def _renamed(value: Any, old: str, new: str) -> Any:
     return value.replace(old, new) if isinstance(value, str) else value
 
 
+def _outside_closed(vault_root: Path, rows: Iterable[Any], field: str) -> list[Any]:
+    """The rows whose original lies outside each folder that `_access.yaml` excludes."""
+    open_place = access.indexable_filter(Path(vault_root))[1]
+    return [row for row in rows if open_place is None or open_place(str(row[field]))]
+
+
 def _tool_status(vault_root: Path | None, path: str | None) -> dict[str, Any]:
     full = status(vault_root, path=path)
     fields = TOOL_STATUS_FIELDS if cloud_cell.cloud_mode_enabled() else TOOL_STATUS_FIELDS + MACHINE_STATUS_FIELDS
@@ -4292,6 +4301,8 @@ def _tool_status(vault_root: Path | None, path: str | None) -> dict[str, Any]:
         if originals.binding_for(vault_root) is not None:
             result["stored_originals"], stored_coverage = media_store.processing_status(vault_root, path=path)
             result["offload_refusals"], refusal_coverage = media_store.offload_refusals(vault_root, path=path)
+            for part in ("stored_originals", "offload_refusals"):
+                result[part] = _outside_closed(vault_root, result[part], "path")
             result["media_inventory"] = {"stored_originals": stored_coverage, "offload_refusals": refusal_coverage}
             _add_replica_status(vault_root, result, path)
     if vault_root is not None and path is not None:
