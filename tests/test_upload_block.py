@@ -809,6 +809,21 @@ def test_a_save_reply_names_where_the_block_lives_and_asks_for_no_lane(upload_en
     assert "no lane" in step["text"] and "that you asked for in this call" not in step["text"], step
     assert set(reply["send"]) == {"url", "ticket"}, reply
 
+
+def test_a_picture_save_reply_says_what_a_client_that_cannot_send_does(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    """Catches a reply whose only step needs a shell and the skill: another client then drops the picture's meaning."""
+    file = tmp_path / "chat.png"
+    file.write_bytes(_payload(KIB))
+
+    with _personal(upload_env, monkeypatch, tmp_path, server_one=64 * KIB, block_one=16 * KIB, part=16 * KIB):
+        reply = _ask(upload_env, monkeypatch, tmp_path, "save_source", {
+            "title": "Chat", "source_kind": "session", "upload": {"path": str(file)}})
+
+    send, other = reply["next"]
+    assert send["step"] == "send", send
+    assert "save what the picture means" in other["text"] and "was not kept" in other["text"], other
+
+
 # A held lane ends committed, with the receipt of the bytes that arrived.
 
 @needs_shell

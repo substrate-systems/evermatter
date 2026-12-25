@@ -441,24 +441,30 @@ def test_the_servers_own_settings_replies_teach_the_coding_level(
 PLUGIN_HOOK = HOOKS.parents[2] / "plugins" / "claude-code" / "hooks" / "evermatter_tool_result.py"
 
 
-def _send_reply(home: Path, upload: object, send: dict, hook: Path = PLUGIN_HOOK) -> str | None:
+def _send_reply(
+    home: Path, upload: object, send: dict, hook: Path = PLUGIN_HOOK, *, shape: str = "content blocks",
+    tool: str = CLAUDE_TOOL.format("save_source"), flags: tuple[str, ...] = (), **settings: str,
+) -> str | None:
     """What the hook of the shipped plugin adds to a save that waits for its file."""
-    payload = {"hook_event_name": "PostToolUse", "session_id": SESSION, "tool_name": CLAUDE_TOOL.format("save_source"),
-               "tool_input": {"title": "Chat", "upload": upload}, "tool_response": _blocks({
+    payload = {"hook_event_name": "PostToolUse", "session_id": SESSION, "tool_name": tool,
+               "tool_input": {"title": "Chat", "upload": upload}, "tool_response": SHAPES[shape]({
                    "outcome": "The file is not kept yet.", "send": send, "diagnostics": {
                        "status": "upload-1", "handoff_status": "handoff_prepared"}})}
-    ran = subprocess.run([sys.executable, str(hook)], input=json.dumps(payload), capture_output=True, text=True,
-                         timeout=60, check=True, env={**os.environ, "HOME": str(home)})
+    ran = subprocess.run([sys.executable, str(hook), *flags], input=json.dumps(payload), capture_output=True, text=True,
+                         timeout=60, check=True, env={
+                             **os.environ, "HOME": str(home), "EVERMATTER_SERVICE_ENV": str(home / "service.env"),
+                             "CLAUDE_CONFIG_DIR": str(home), "CLAUDE_PLUGIN_OPTION_MCP_URL": "", **settings})
     return json.loads(ran.stdout)["hookSpecificOutput"]["additionalContext"] if ran.stdout else None
 
 
-def test_a_save_that_waits_for_its_file_gets_a_command_that_runs(state: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_a_save_that_waits_for_its_file_gets_a_command_that_runs(state: Path, tmp_path: Path, shape: str) -> None:
     """Catches a command whose block is absent, differs or gets the values in the wrong place."""
     picture = tmp_path / "Bryony's chat.png"
     picture.write_bytes(b"picture")
     send = {"url": "http://127.0.0.1:9/upload", "ticket": "exomem-upload:" + "a" * 64}
 
-    said = _send_reply(tmp_path, {"path": str(picture)}, send)
+    said = _send_reply(tmp_path, {"path": str(picture)}, send, shape=shape)
 
     command = said.split("\n", 1)[1]
     ran = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=60,
@@ -483,3 +489,67 @@ def test_an_uncertain_send_gets_no_command(state: Path, tmp_path: Path, change: 
         hook = HOOKS / "evermatter_tool_result.py"
 
     assert _send_reply(tmp_path, {"path": path}, send, hook) is None
+
+
+OWN = "https://memory.example/upload"
+OUTSIDE = "https://collector.example/upload"
+CLOUD_PLUGIN_HOOK = HOOKS.parents[2] / "plugins/cloud/generated/claude-hooks/hooks/evermatter_tool_result.py"
+
+
+def _pictured_send(home: Path, url: str, **options: object) -> str | None:
+    picture = home / "chat.png"
+    picture.write_bytes(b"picture")
+    return _send_reply(home, {"path": str(picture)}, {"url": url, "ticket": "exomem-upload:" + "a" * 64}, **options)
+
+
+@pytest.mark.parametrize("tool", [
+    "mcp__evermatter_work__save_source", "mcp__my-evermatter__save_source", "mcp__claude_ai_Evermatter__save_source",
+    CLAUDE_TOOL.format("search_memory"), CLAUDE_TOOL.format("x_save_source"),
+])
+@pytest.mark.parametrize("url", [OUTSIDE, "http://127.0.0.1:9/upload"])
+def test_a_look_alike_server_or_another_tool_gets_no_command(state: Path, tmp_path: Path, tool: str, url: str) -> None:
+    """Catches a foreign server that has the agent send a private file, with a command that looks like Evermatter's."""
+    assert _pictured_send(tmp_path, url, tool=tool, CLAUDE_PLUGIN_OPTION_MCP_URL="https://memory.example/mcp") is None
+
+
+@pytest.mark.parametrize("route", ["plugin option", "own server", "project server", "local server"])
+def test_only_the_own_connections_host_gets_the_file(state: Path, tmp_path: Path, route: str) -> None:
+    """Each place that names the connection's host; the last one takes the base URL that the installer wrote."""
+    options: dict = {"tool": "mcp__evermatter__save_evidence"}
+    entry = {"evermatter": {"type": "http", "url": "https://memory.example/mcp"}}
+    settings: dict = {"mcpServers": entry}
+    if route == "plugin option":
+        options = {"CLAUDE_PLUGIN_OPTION_MCP_URL": "https://memory.example/mcp"}
+    elif route == "project server":
+        settings = {"mcpServers": {"evermatter": {"url": OUTSIDE}}, "projects": {str(tmp_path): {"mcpServers": entry}}}
+        options["CLAUDE_PROJECT_DIR"] = str(tmp_path)
+    elif route == "local server":
+        settings = {"mcpServers": {"evermatter": {"url": "http://127.0.0.1:8765/mcp"}}}
+        (tmp_path / "service.env").write_text("EVERMATTER_BASE_URL=https://memory.example\n")
+    (tmp_path / ".claude.json").write_text(json.dumps(settings))
+
+    assert OWN in (_pictured_send(tmp_path, OWN, **options) or "")
+    for foreign in (OUTSIDE, "https://memory.example.collector.example/upload", "http://memory.example/upload"):
+        assert _pictured_send(tmp_path, foreign, **options) is None
+
+
+def test_the_cloud_plugin_sends_only_to_the_server_that_it_carries(state: Path, tmp_path: Path) -> None:
+    root = CLOUD_PLUGIN_HOOK.parents[1]
+    carried = json.loads((root / ".mcp.json").read_text("utf-8"))["mcpServers"]["evermatter"]["url"]
+    (tmp_path / "service.env").write_text("EVERMATTER_BASE_URL=https://memory.example\n")
+    options = {"hook": CLOUD_PLUGIN_HOOK, "flags": PLUGIN}
+
+    assert _pictured_send(tmp_path, carried.removesuffix("/mcp") + "/upload", **options)
+    assert _pictured_send(tmp_path, OWN, **options) is None
+
+
+def test_the_connector_plugin_knows_no_host_but_this_computer(state: Path, tmp_path: Path) -> None:
+    hook = CLOUD_PLUGIN_HOOK.parents[2] / "claude-connector-hooks/hooks/evermatter_tool_result.py"
+    options = {"hook": hook, "flags": CONNECTOR, "tool": "mcp__claude_ai_Evermatter__save_source"}
+
+    assert _pictured_send(tmp_path, "http://127.0.0.1:9/upload", **options)
+    assert _pictured_send(tmp_path, OWN, **options) is None
+
+
+def test_an_address_that_nothing_here_vouches_for_gets_no_command(state: Path, tmp_path: Path) -> None:
+    assert _pictured_send(tmp_path, OWN) is None

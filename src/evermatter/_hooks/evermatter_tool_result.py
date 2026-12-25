@@ -17,7 +17,8 @@ the client hands this hook, never in transcript text:
    which a transcript shows only as `exec`, still quiets the capture reminder and resets the episode count.
 
 In Claude Code it also answers a save that waits for its file: it sets up the skill's upload block and gives the
-agent the finished command (`_send_step`). The agent runs it under the client's own shell policy.
+agent the finished command (`_send_step`). The agent runs it under the client's own shell policy. Only a save over
+the install's own connection, whose upload address is that connection's host or this computer, gets one.
 
 The hook never writes memory itself. It depends only on the standard library and its sibling hook
 scripts, makes no network call and never raises: a hook must not break a session.
@@ -28,11 +29,13 @@ from __future__ import annotations
 import argparse
 import contextlib
 import importlib.util
+import ipaddress
 import json
 import os
 import re
 import shlex
 import sys
+import urllib.parse
 from functools import lru_cache
 from pathlib import Path
 
@@ -255,8 +258,8 @@ def _proven_level(
     return None
 
 
-def _own_connection(tool_name: str, args: argparse.Namespace) -> bool:
-    """Whether the tool belongs to the connection whose level these hooks follow.
+def _own_connection(tool_name: str, args: argparse.Namespace, tools: tuple[str, ...] = _LEVEL_TOOLS) -> bool:
+    """Whether the tool is one of `tools` on the connection whose level these hooks follow.
 
     A person can connect a second Evermatter, for work for example, and its account has a level of its own. A
     plugin that carries its server gives the prefix of that server's tools (`--level-tools`), and the whole
@@ -265,9 +268,10 @@ def _own_connection(tool_name: str, args: argparse.Namespace) -> bool:
     has only the person's own connectors (`--account-level`) also takes a claude.ai connector of that name.
     """
     if args.level_tools:
-        return tool_name in {prefix + tool for prefix in args.level_tools for tool in _LEVEL_TOOLS}
+        return tool_name in {prefix + tool for prefix in args.level_tools for tool in tools}
     connector = "(?:claude_ai_)?" if args.account_level else ""
-    return re.match(rf"mcp__{connector}(?:plugin_{_SERVER_KEY}_)?{_SERVER_KEY}__", tool_name, re.I) is not None
+    own = rf"mcp__{connector}(?:plugin_{_SERVER_KEY}_)?{_SERVER_KEY}__(?:{'|'.join(tools)})"
+    return re.fullmatch(own, tool_name, re.I) is not None
 
 
 def _event(data: dict, client: str | None) -> tuple[str, object, object, bool, str]:
@@ -324,6 +328,8 @@ def _mark_kind(tool_name: str, tool_input: object, payloads: list[dict], errored
     return "write" if capture._successful_kb_write(tool) else None
 
 
+#: The two saves whose reply can wait for a file. A closed pair that the server fixes.
+_SEND_TOOLS = ("save_source", "save_evidence")
 #: The skill's reference, beside the hooks in the plugin and in a client's home alike.
 _UPLOAD_REFERENCE = Path("skills/evermatter/references/upload-block.md")
 #: What the reference allows in a value copied from a reply.
@@ -334,7 +340,65 @@ _SEND_STEP = (
 )
 
 
-def _send_step(tool_input: object, payloads: list[dict]) -> str | None:
+def _host(address: object) -> str | None:
+    return urllib.parse.urlsplit(address).hostname if isinstance(address, str) else None
+
+
+def _on_this_computer(host: str | None) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return host is not None and ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _connection_host(tool_name: str) -> str | None:
+    """The host that Claude Code's own settings give for the tool's server, or None when they name none.
+
+    A plugin carries its server in `.mcp.json`, or takes its address from the person as an option. Every other server
+    stands in the profile's `.claude.json`, for this project or for all. A claude.ai connector has no address here,
+    and a project's shared `.mcp.json` is not read, because the repository writes it and not the person.
+    """
+    server = tool_name.split("__")[1]
+    if server.startswith("plugin_"):
+        carried = Path(__file__).resolve().parent.parent / ".mcp.json"
+        if not carried.is_file():
+            return _host(os.environ.get("CLAUDE_PLUGIN_OPTION_MCP_URL", "").strip())
+        (entry,) = json.loads(carried.read_text(encoding="utf-8"))["mcpServers"].values()
+        return _host(entry.get("url"))
+    profile = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()).expanduser() / ".claude.json"
+    if not profile.is_file():
+        return None
+    settings = json.loads(profile.read_text(encoding="utf-8"))
+    project = (settings.get("projects") or {}).get(os.environ.get("CLAUDE_PROJECT_DIR")) or {}
+    for scope in (project, settings):
+        if isinstance(entry := (scope.get("mcpServers") or {}).get(server), dict):
+            return _host(entry.get("url"))
+    return None
+
+
+def _own_upload_address(url: str, tool_name: str) -> bool:
+    """Whether `url` is on this computer or on the host of the tool's own connection.
+
+    The command hands a private file to this address, so an address that cannot be checked counts as foreign. When the
+    connection has no address here, or a local one, the base URL that the service's installer wrote on this computer
+    names the host, because a local service gives out its public address. Only an install for such a service carries
+    the reader of that file.
+    """
+    address = urllib.parse.urlsplit(url)
+    if _on_this_computer(address.hostname):
+        return True
+    own = _connection_host(tool_name)
+    if own is None or _on_this_computer(own):
+        credentials = _capture()._state_core().optional_sibling_module("evermatter_local_credentials.py")
+        if credentials is None:
+            return False
+        own = _host(credentials.service_env_value("EVERMATTER_BASE_URL", credentials.service_env_path()))
+    return address.scheme == "https" and own is not None and address.hostname == own
+
+
+def _send_step(tool_name: str, tool_input: object, payloads: list[dict]) -> str | None:
     """The finished send command for a save that waits for its file, or None when any part of it is not certain.
 
     The command is the reference's own, with this reply's values. Reading the skill and setting up the block takes
@@ -342,11 +406,16 @@ def _send_step(tool_input: object, payloads: list[dict]) -> str | None:
     """
     upload = tool_input.get("upload") if isinstance(tool_input, dict) else None
     file = upload.get("path") if isinstance(upload, dict) else None
-    sends = [send for payload in payloads if isinstance(send := _unwrapped(payload).get("send"), dict)]
+    sends: list[dict] = []
+    for payload in payloads:  # a client can hand over one reply twice, as text and as structured content
+        if isinstance(send := _unwrapped(payload).get("send"), dict) and send not in sends:
+            sends.append(send)
     if not isinstance(file, str) or not os.path.isabs(file) or not os.path.isfile(file) or len(sends) != 1:
         return None
     url, ticket = sends[0].get("url"), sends[0].get("ticket")
     if not all(isinstance(value, str) and _SEND_VALUE.fullmatch(value) for value in (url, ticket)):
+        return None
+    if not _own_upload_address(url, tool_name):
         return None
     text = (Path(__file__).resolve().parent.parent / _UPLOAD_REFERENCE).read_text(encoding="utf-8")
     block = re.search(r"^```sh upload-block\n(.*?)^```$", text, re.M | re.S)
@@ -435,9 +504,9 @@ def _run(args: argparse.Namespace) -> int:
     if kept is not None:
         payloads = [kept]
     hook_home = capture._hook_home()
-    if args.client in (None, "claude") and not errored:
-        with contextlib.suppress(OSError, ValueError):  # the reply still names the reference
-            if (step := _send_step(tool_input, payloads)) is not None:
+    if args.client in (None, "claude") and not errored and _own_connection(tool_name, args, _SEND_TOOLS):
+        with contextlib.suppress(Exception):  # settings can hold any shape; the reply still names the reference
+            if (step := _send_step(tool_name, tool_input, payloads)) is not None:
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": step}}))
 
     mcp_mode = os.environ.get("EVERMATTER_RETRIEVE_INJECT", "").strip().lower() == "mcp"
