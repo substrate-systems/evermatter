@@ -33,7 +33,7 @@ import os
 import struct
 import tempfile
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Literal
@@ -624,6 +624,19 @@ def _same_pass(plan: tuple[str | None, str], listed: Sequence[str]) -> bool:
     return layout == _PSM_AUTO and models is not None and set(models.split("+")) == set(listed)
 
 
+@contextlib.contextmanager
+def working_folder() -> Iterator[str]:
+    """A temporary folder for one picture. One that cannot be removed is logged and never hides how the reading ended."""
+    folder = None
+    try:
+        # A program that outlives its end can hold the files.
+        with tempfile.TemporaryDirectory(prefix="exomem-ocr-", ignore_cleanup_errors=True) as folder:
+            yield folder
+    finally:
+        if folder is not None and os.path.lexists(folder):
+            log.warning("a working folder of the picture reader could not be removed and may hold a copy of a picture: %s", folder)
+
+
 def read_image(
     cmd: str, image: Path, *, combined: bool = True, start: ReadingStart | None = None
 ) -> OcrReading:
@@ -636,7 +649,8 @@ def read_image(
     When that combined pass reaches its limit, or `start` leaves it out, the picture is read by its
     script instead and the reading is incomplete, unless that is the same pass again: one that reached
     its limit is not repeated, and one that `start` left out is then whole. A reading that lost another
-    pass to a limit is incomplete too. Raises `OcrStopped` when no pass ended within the limits.
+    pass to a limit is incomplete too. Raises `OcrStopped` when no pass ended within the limits, also when
+    a later program failed or could not start.
     """
     start = start or ReadingStart()
     budget = _Budget(start)
@@ -644,8 +658,7 @@ def read_image(
     always = always_read(models).reading if combined else ()  # empty unless the list applies
     readings: list[OcrReading] = []
     stopped: OcrStopped | None = None
-    # A program that outlives its end can hold these files, which must not hide how the reading ended.
-    with tempfile.TemporaryDirectory(prefix="exomem-ocr-", ignore_cleanup_errors=True) as tmp:
+    with working_folder() as tmp:
         if always and not start.short:
             try:
                 return _read(cmd, image, "+".join(always), _PSM_AUTO, Path(tmp), budget)
@@ -657,7 +670,13 @@ def read_image(
             # Tesseract's default language, as OCR read before script detection.
             plans: list[tuple[str | None, str]] = [(None, _PSM_AUTO)]
         else:
-            detected = _detect_script(cmd, image, budget)
+            try:
+                detected = _detect_script(cmd, image, budget)
+            except (OcrUnavailable, OSError) as failure:
+                if stopped is None:
+                    raise
+                log.warning("script detection after a stopped pass failed (%s); reading without a script", failure)
+                detected = None
             plans = _short_passes(models, always, detected) if always else passes_for(models, detected)
         if always and (stopped is not None or start.short in (LIMIT, JOB_TIME)) and _same_pass(plans[0], always):
             # The short way would repeat the stopped pass. Its vertical pass does not start without that one; where both
@@ -669,7 +688,7 @@ def read_image(
             except OcrStopped as stop:
                 log.warning("a pass over a picture was stopped (%s)", stop)
                 stopped = stop
-            except (OcrFailed, OSError) as failure:
+            except (OcrFailed, OcrUnavailable, OSError) as failure:
                 if stopped is None:
                     raise
                 log.warning("a pass after a stopped one failed (%s); the reading ends as stopped", failure)
