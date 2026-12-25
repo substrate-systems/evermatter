@@ -974,6 +974,28 @@ A kept edit that named its row by a key alone, such as a record id, stated no ve
 - **AND** the agent redeems it with `record` set to the row's current versioned id
 - **THEN** nothing is written, and the reply says that the row changed after the save was kept and shows its current values
 
+### Requirement: A refused row id is offered only a way that works
+
+Where the refusal of a kept collection-row edit says that its id names no row, every reply that offers its redeem SHALL leave the `record` or `plan_item` override to fill, and a redeem filled with the current id of a row of that collection SHALL land and close the kept row. Where it says that the stated version of the row is no longer current, no reply SHALL offer a redeem: each SHALL say to read the row and send a new edit. The last refusal of a repeated edit SHALL decide which.
+
+#### Scenario: An id of no row leaves the row id to fill
+
+- **WHEN** an `edit_record` is refused because its versioned id names no row of the collection
+- **AND** the agent redeems it with `record` set to the current `id` of the row that it meant
+- **THEN** the edit commits on that version, and the kept row is no longer listed
+
+#### Scenario: A stale version offers a new edit
+
+- **WHEN** an `edit_record` is refused because another save changed the row since the version that it states
+- **THEN** its reply, the `unsettled_writes` entry and the queued-write read name no redeem call, and say to read the row and send a new edit with its current id
+- **AND** the new edit of that row that makes the whole kept change supersedes the kept row
+
+#### Scenario: The collection is named by its title over a served store
+
+- **WHEN** the edit names its collection by the title, and the store that holds the pages is served and idle
+- **THEN** the filled redeem reads the collection and lands
+- **AND** where the collection cannot be read, the redeem writes nothing and says that it could not verify the version of this kept save
+
 ### Requirement: A refused redeem shows the current values
 
 A redeem refused under the redeemed-edit version rule SHALL write nothing and leave the row as it was. Its reply SHALL say that the target changed after the save was kept, SHALL NOT advise a retry with the current id, and SHALL name a new edit as what closes the row only where one can. It SHALL show the current values of the fields that the row sets which the target's read decision and the caller's egress filter both pass, and name each withheld field without its value.
@@ -1816,7 +1838,7 @@ A recall's `user_summary` SHALL say nothing of a `kept` row, because an agent re
 
 ### Requirement: The unsettled block names how to clear a failed save
 
-Each `unsettled_writes` entry SHALL say how it clears. A `kept` row, or a `failed` one with `committed: false` or that a redeem left incomplete, SHALL name its `review.redeem_save` call, leaving a key-only edit's row id to fill, or with no arguments ask for one resend. An outcome-unknown row SHALL ask for a landing check, then settlement. A personal install SHALL name `evermatter intake dismiss <ref>`. A Cloud cell SHALL name no local command and, with its switch off, ask for the check alone.
+Each `unsettled_writes` entry SHALL say how it clears. A `kept` row, or a `failed` one with `committed: false` or that a redeem left incomplete, SHALL name its `review.redeem_save` call or the step of its refused row id, or with no arguments ask for one resend. An outcome-unknown row SHALL ask for a landing check, then settlement. A personal install SHALL name `evermatter intake dismiss <ref>`. A Cloud cell SHALL name no local command and, with its switch off, ask for the check alone.
 
 #### Scenario: A login with a failed save learns how it is cleared
 
