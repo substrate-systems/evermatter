@@ -9,7 +9,6 @@ One commit archives the merged page, sets its status and `superseded_by`, gives 
 | Key in `merged_from` | Holds |
 |---|---|
 | `id`, `title`, `path`, `paths` | the merged page's addresses; `paths` are its earlier paths, also those from a relayout record |
-| `claims` | the names that the merge took over: file name, title, trailing paths |
 | `operation`, `by`, `at` | the merge, which call made it, and when |
 | `archived`, `hash` | the archive path, and the hash of the archived page as the merge wrote it |
 | `prior` | the merged page's status and `superseded_by` before the merge |
@@ -21,19 +20,17 @@ One commit archives the merged page, sets its status and `superseded_by`, gives 
 - Obsidian does not read claims. A link by name opens the archived page, whose notice leads on. A link that holds a folder finds no file.
 - For a link through a claim, the Rust recall hands the whole request to Python, which is slower, for as long as the link exists.
 
-**Every link that resolves today still resolves after a merge.** So a claim matches in each way in which a live name matches:
+**A name counts as if the merged page still stood, and leads to the kept page.** So a merge changes no link except those that led to the merged page:
 
-| Order | Form | Who wins |
+| Order | Form | Which pages fit |
 |---|---|---|
-| 1 | full path | a live page, then a claim |
-| 2 | file name | a live page, then a claim |
-| 3 | title, without regard to case | a claim, then a live title |
+| 1 | full path | a live page there; else the claim |
+| 2 | file name | live pages and claims together |
+| 3 | title, without regard to case | live pages and claims together |
 | 4 | earlier file name | as today |
-| 5 | trailing path or file name, without regard to case (Obsidian's rule) | a live page, then a claim |
+| 5 | trailing path or file name, without regard to case (Obsidian's rule) | live pages and claims together |
 
-**A merge claims only a name that led to the merged page alone.** It claims no file name, title or trailing path that another live page holds in the same form, or that another merged page had. Such a name gets a row that is marked shared: it leads to no kept page, now or after a later merge, and a read by that name names the pages. So no name is ever claimed twice, and a page that comes back never meets a claim on its own name. The entry lists what was claimed. The cost: when two people had one name and both pages were merged, a link by that bare name leads to neither. *Refused:* claim every name and let the older claim win. A merge would then take the title of a live namesake.
-
-In row 3 a claim wins over a title that came later, and the file-name claim comes before live titles too. Otherwise a second person titled "Bryony" would silently take old `[[Bryony]]` links. When a new read or write gives a name that a claim and a live title both hold, both pages are named.
+As today, the first row with a fit decides. When all fits in it lead to one page, the link opens that page. When they lead to different pages, the link is ambiguous, and a read or a new write by that name names them. So a copy that is merged into its namesake makes the name clear again. A link never moves to a second person who has or gets the name, in any order of merges and undos. The entry needs no list of names and no age. The cost: while two people share a name, a link by that bare name opens neither, as today. *Refused:* let a claim win, or let a live page win. Each sends some link to the wrong person.
 
 **Rows.** Paths use the `prior_paths` rows that exist. The file name, the title, the lower-case base name and the id get a row each, with the keys `stem:`, `title:`, `base:` and `memory:`. No portable path holds a colon, so no key can meet a path. A live page that holds the id wins. The commit writes all rows itself. Otherwise the id would answer "not found" until the page is derived.
 

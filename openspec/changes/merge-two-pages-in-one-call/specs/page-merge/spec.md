@@ -73,53 +73,38 @@ A merge and its undo SHALL change only the two pages, also when `files.move` mak
 - **THEN** the row's bytes do not change
 - **AND** `cited_by` of the kept page lists that row
 
-### Requirement: Every link that resolves before a merge resolves after it
+### Requirement: A link that led to the merged page leads to the kept page
 
-A link that led to the merged page SHALL lead to the kept page. Each path and each name that a `merged_from` entry claims SHALL be a merge claim, which matches as a live name does: by full path, by file name, by title without regard to case, and by trailing path. A claim SHALL follow the visibility and reservation rules of a prior path. A live page at the same path or file name SHALL win over it. The merge commit SHALL write the claim's derived rows.
+Each path, file name and title in a `merged_from` entry SHALL be a merge claim. By file name, by title without regard to case, and by trailing path, a claim SHALL count beside the live pages as the merged page did, and SHALL lead to the kept page. By full path, a live page at that path SHALL win over the claim. A claim SHALL follow the visibility and reservation rules of a prior path. The merge commit SHALL write the claim's derived rows.
 
 #### Scenario: Each form of a link
 
 - **WHEN** "People/Bryony" was merged into "Bryony Vale", and pages link `[[Bryony]]`, `[[bryony]]`, `[[People/Bryony]]` and the full path
 - **THEN** each link resolves to "Bryony Vale", in the Python reader and in the native read engine
 
-#### Scenario: A live page has the trailing path
+#### Scenario: A copy is merged into its namesake
 
-- **WHEN** a link by trailing path fits a live page and a merge claim
-- **THEN** it resolves to the live page
+- **WHEN** two pages have the title "Bryony", and the second is merged into the first
+- **THEN** a `[[bryony]]` link resolves to the first page
 
-### Requirement: A merge claims only names that led to the merged page
+### Requirement: A merge moves no link to another person
 
-A merge SHALL claim a file name, a title or a trailing path only when no other live page holds it in the same form at that moment and no other merged page had it. The `merged_from` entry SHALL list the names that it claimed. A name that it did not claim SHALL be marked as shared, and a mark SHALL lead to no page. When no live page answers to a shared name, a read by it SHALL name the kept pages.
+When the live pages and claims that fit a name in one step of the link order lead to different pages, the link SHALL be ambiguous, as it is for two live pages. A read or a new write by that name SHALL name those pages that the caller may see. In every order of merges and undos, a link that opened a page SHALL open that page, the page it was merged into, or none.
 
-#### Scenario: A namesake is still there
+#### Scenario: A second person gets the old name as a title
 
-- **WHEN** two live pages have the title "Bryony", and the second one is merged into "Bryony Hale"
-- **THEN** a `[[bryony]]` link leads to the first "Bryony", and never to "Bryony Hale"
+- **WHEN** "People/Bryony" was merged into "Bryony Vale", and a page "Bryony (2)" with the title "Bryony" is created for a second person
+- **THEN** a `[[Bryony]]` link from before still resolves to "Bryony Vale", by its file name
 
-#### Scenario: The namesake was merged earlier and comes back
+#### Scenario: The first namesake is merged
 
-- **WHEN** the first "Bryony" was merged into "Bryony Vale", the second into "Bryony Hale", and the first merge is undone
-- **THEN** a `[[bryony]]` link leads to the first "Bryony"
+- **WHEN** two people's pages have the title "Bryony", and the first is merged into "Bryony Vale"
+- **THEN** a link by that title is ambiguous, as before the merge, and never opens the second person's page alone
 
-### Requirement: An old name keeps its links when a second person takes it
+#### Scenario: Both namesakes were merged and one comes back
 
-A link by a merged name SHALL be tried against live file names first, then against the merge claims, then against live titles. A page that gets a merged name as its title SHALL NOT take a link that was written for the merged page. When a read or a new write gives a bare name that a merge claim and a live title both hold, the answer SHALL name both pages.
-
-#### Scenario: A second person has the old name
-
-- **WHEN** "Bryony" was merged into "Bryony Vale", and a page for a second person with the title "Bryony" is created
-- **THEN** a `[[Bryony]]` link from before still resolves to "Bryony Vale"
-- **AND** `read_page` with the name "Bryony" names both pages
-
-#### Scenario: Both namesakes were merged
-
-- **WHEN** both pages titled "Bryony" were live, and each was merged into another page
-- **THEN** `[[bryony]]` leads to neither kept page, and `read_page` with the name "Bryony" names both
-
-#### Scenario: The second person is merged too
-
-- **WHEN** the page of the second "Bryony" is later merged into "Bryony Hale"
-- **THEN** a `[[Bryony]]` link still resolves to "Bryony Vale"
+- **WHEN** the two pages were merged into "Bryony Vale" and "Bryony Hale", and the first merge is undone
+- **THEN** a link by the title "Bryony" is ambiguous between the first page and "Bryony Hale"
 
 ### Requirement: A reference to a fact opens that fact
 
