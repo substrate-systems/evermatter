@@ -16,6 +16,7 @@ from __future__ import annotations
 import functools
 import sys
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
 
 from . import attention, context_refs, page_ids, relation_queue, review_state
@@ -124,23 +125,37 @@ def bind(
         ]
         if not held:
             continue
-        current = held[0]
-        same_ref = _is_ref(item) and context_refs.stored(item) == context_refs.stored(str(current["ref"]))
-        if item_id(current) != item and not same_ref:
-            raise OpError(
-                "STALE_ITEM",
-                f"review item {item} is stale; it now has id {item_id(current)}. "
-                "List the review items again and retry with the current id.",
-                details={"current_id": item_id(current)},
-            )
-        bound = {"ref": str(current["ref"]), "expected_fingerprint": str(current["fingerprint"])}
-        if relation_queue.is_relation_ref(bound["ref"]) and isinstance(current.get("from"), str):
-            bound["source_path"] = current["from"]
-        return bound
+        return _bound(item, held[0])
     raise OpError(
         "ITEM_NOT_FOUND",
         f"review item {item} is on no review queue; list the review items for the current ids.",
     )
+
+
+def _bound(item: str, current: Mapping[str, Any]) -> dict[str, str]:
+    """What `item` stands for, given the item that its head names now; another version is stale."""
+    same_ref = _is_ref(item) and context_refs.stored(item) == context_refs.stored(str(current["ref"]))
+    if item_id(current) != item and not same_ref:
+        raise OpError(
+            "STALE_ITEM",
+            f"review item {item} is stale; it now has id {item_id(current)}. "
+            "List the review items again and retry with the current id.",
+            details={"current_id": item_id(current)},
+        )
+    bound = {"ref": str(current["ref"]), "expected_fingerprint": str(current["fingerprint"])}
+    if relation_queue.is_relation_ref(bound["ref"]) and isinstance(current.get("from"), str):
+        bound["source_path"] = current["from"]
+    return bound
+
+
+def bind_shown(vault_root: Path, item: str) -> dict[str, str] | None:
+    """`bind` for a relation suggestion that a listing cut at the deadline showed, from its own page.
+
+    A whole read shows only the first pages in rank, so it can miss a suggestion that such a listing
+    showed. None when no such listing showed it, or its page offers it no longer.
+    """
+    current = relation_queue.shown_review(vault_root, head_of(item))
+    return None if current is None else _bound(item, current)
 
 
 def bind_decision(

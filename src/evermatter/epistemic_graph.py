@@ -12264,12 +12264,15 @@ class EpistemicGraphIndex:
         limit_pages: int = 50,
         limit_per_page: int = 10,
         status_basis: lifecycle_statuses.Basis | None = None,
+        bounded: bool = False,
     ) -> dict[str, Any]:
         """Assemble the relation queue after the caller's aggregate admission.
 
         Stream all current file metadata for exact coverage and live source
         selection, then run the existing bounded candidate-family queries.
         No Markdown census, embeddings or writer authority are involved.
+        `bounded` stops the page loop a reserve before the request's deadline (`review_turn`); the
+        batch then carries `review_turn.MINIMUMS`.
         """
         from types import SimpleNamespace
 
@@ -12278,6 +12281,7 @@ class EpistemicGraphIndex:
             context_refs,
             relation_queue,
             review_state,
+            review_turn,
             semantic_contract,
             vocabulary_topics,
         )
@@ -12348,20 +12352,19 @@ class EpistemicGraphIndex:
             ).fetchall()
             # Retain these already-read endpoints for menus; no extra query or page read.
             menu_rows = {str(row[0]): row for row in rows}
-            rows = [
-                row for row in rows
-                if not view.replaced.covers(str(row[0])) and activation.structurally_eligible(
+            turn = review_turn.Turn(self.vault_root, "review.relation-queue", bounded=bounded)
+            for row in turn.rows(rows):
+                path = str(row[0])
+                if view.replaced.covers(path) or not activation.structurally_eligible(
                     self.vault_root,
                     SimpleNamespace(
-                        path=self.vault_root / str(row[0]), rel_path=str(row[0]),
+                        path=self.vault_root / path, rel_path=path,
                         page_type=row[6], tags=json.loads(row[7]),
                     ),
                     selects=note_types.governed_endpoint,
                     type_basis=type_basis,
-                )
-            ]
-            for row in rows:
-                path = str(row[0])
+                ):
+                    continue
                 view.hold(path, row[8])
                 parent = view.parent(path)
                 if parent is None:
@@ -12402,6 +12405,7 @@ class EpistemicGraphIndex:
                 source_rows.append((priority, path, row[:6]))
                 source_rows = heapq.nsmallest(source_cap + 1, source_rows)
             eligible_total = coverage["eligible_pages"]
+            minimums = review_turn.MINIMUMS if turn.cut else {}
             selected_rows = [item[2] for item in source_rows[:source_cap]]
             selected = [str(row[0]) for row in selected_rows]
             if not selected or page_cap == 0 or item_cap == 0:
@@ -12411,7 +12415,7 @@ class EpistemicGraphIndex:
                     "shown": 0,
                     "pages_shown": 0,
                     "pages_scanned": 0,
-                    "pages_truncated": eligible_total > 0,
+                    "pages_truncated": eligible_total > 0 or turn.cut,
                     "items_truncated": False,
                     "filtered": {
                         "authored_edge": 0,
@@ -12423,8 +12427,9 @@ class EpistemicGraphIndex:
                         "relation_pages_scanned": 0,
                         "relation_candidate_pages_found": 0,
                         "relation_candidates_found": 0,
-                        "relation_scan_complete": eligible_total == 0,
+                        "relation_scan_complete": eligible_total == 0 and not turn.cut,
                     },
+                    **minimums,
                 }
             placeholders = ",".join("?" for _ in selected)
             target_identity = (
@@ -12547,6 +12552,8 @@ class EpistemicGraphIndex:
             resolution_targets = {
                 str(row[2]): _path_for_node_key(conn, str(row[2])) for row in resolution_rows
             }
+            # Both queries test it with NOT IN, which SQLite builds once: a correlated EXISTS parses this
+            # whole list again for every candidate pair. No path or page key in it is null.
             authored_cte = (
                 "authored(source_path, dst_page_key, relation_type, origin, core_relation) AS ("
                 "SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), "
@@ -12576,10 +12583,8 @@ class EpistemicGraphIndex:
                 "ON d.node_key = e.dst_key AND d.kind = 'file' "
                 f"WHERE e.source_path IN ({placeholders}) AND e.origin = 'frontmatter' "
                 f"AND e.source_anchor = ? AND e.relation_type = ?{leads_on} "
-                "AND NOT EXISTS (SELECT 1 FROM authored p "
-                "WHERE p.source_path = e.source_path "
-                "AND p.dst_page_key = e.dst_key AND p.origin = 'markdown_relation' "
-                "AND p.core_relation = ?)) "
+                "AND (e.source_path, e.dst_key) NOT IN (SELECT source_path, dst_page_key FROM authored "
+                "WHERE origin = 'markdown_relation' AND core_relation = ?)) "
                 "SELECT source_path, target_path, exomem_id, "
                 "CASE WHEN exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
@@ -12615,10 +12620,8 @@ class EpistemicGraphIndex:
                 "AND e2.origin = 'frontmatter' AND e2.source_anchor = ? "
                 "AND e2.relation_type = ? "
                 f"AND e2.source_path <> e1.source_path{both_lead_on} "
-                "AND NOT EXISTS (SELECT 1 FROM authored p "
-                "WHERE p.source_path = e1.source_path "
-                "AND p.dst_page_key = ('file:' || e2.source_path) "
-                "AND p.relation_type = ?)) "
+                "AND (e1.source_path, 'file:' || e2.source_path) NOT IN ("
+                "SELECT source_path, dst_page_key FROM authored WHERE relation_type = ?)) "
                 "SELECT source_path, target_path, dst_key, exomem_id, "
                 "CASE WHEN exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
@@ -13194,7 +13197,7 @@ class EpistemicGraphIndex:
                         "items": visible,
                     }
                 )
-        pages_truncated = pages_scanned < eligible_total
+        pages_truncated = pages_scanned < eligible_total or turn.cut
         shown = sum(len(group["items"]) for group in groups)
         if identity_census_needed and (
             identity_snapshot is None
@@ -13240,6 +13243,7 @@ class EpistemicGraphIndex:
                 "relation_scan_complete": not pages_truncated
                 and not coverage["definitions_unavailable_pages"],
             },
+            **minimums,
         }
 
 

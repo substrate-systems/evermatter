@@ -4608,6 +4608,11 @@ def op_audit(
         detail=detail,
         legacy_sample_limit=legacy_sample_limit,
     )
+    return _naming_budget_cuts(result)
+
+
+def _naming_budget_cuts(result: dict) -> dict:
+    """`result` with the `budget` block when the call's deadline left a part of it out."""
     budget = request_budget_module.current()
     block = budget.as_response_block() if budget is not None else None
     if block is not None:
@@ -13560,12 +13565,13 @@ def op_review_memory(
     if mode == "attention":
         return op_attention(vault_root, categories=categories, limit=limit, state=state, continuation=continuation)
     if mode == "activation":
-        return attention_module.activation(
+        return _naming_budget_cuts(attention_module.activation(
             vault_root,
             categories=categories,
             limit=limit,
             state=state,
-        ).as_dict()
+            bounded=not attention_module.looking_up(),
+        ).as_dict())
     if mode == "item":
         if not ref:
             raise ValueError("INVALID_REVIEW: item mode requires `ref`")
@@ -13629,7 +13635,9 @@ def op_review_memory(
     if mode == "relation-debt":
         return op_attention(vault_root, categories=["relation_debt"], limit=limit, state=state)
     if mode == "relation-queue":
-        return relation_queue_module.build_queue(vault_root, limit_pages=limit)
+        return _naming_budget_cuts(relation_queue_module.build_queue(
+            vault_root, limit_pages=limit, bounded=not attention_module.looking_up(),
+        ))
     if mode == "adoption":
         adoption_run_id: str | None = None
         if ref and (run := context_refs.parse_ref(ref, context_refs.ADOPTION_RUN)) is not None:
@@ -14251,7 +14259,8 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
             else due_state_module.stored_by_head(vault_root, review_ids_module.head_of(item_id))
         )
         try:
-            bound = review_ids_module.bind_decision(read, item=item_id, stored=stored)
+            bound = (review_ids_module.bind_shown(vault_root, item_id)
+                     or review_ids_module.bind_decision(read, item=item_id, stored=stored))
         except OpError as refusal:
             budget = request_budget_module.current()
             if refusal.code == "ITEM_NOT_FOUND" and budget is not None and budget.yielded():
@@ -14584,7 +14593,7 @@ def _bind_connect_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any
     # The command schema fixes the explicit guards that item_id replaces.
     if any(arguments.get(key) is not None for key in ("ref", "expected_hash", "expected_fingerprint")):
         raise ValueError("INVALID_MODE: item_id replaces ref, expected_hash and expected_fingerprint")
-    bound = review_ids_module.bind(
+    bound = review_ids_module.bind_shown(vault_root, item_id) or review_ids_module.bind(
         lambda **kw: op_review_memory(vault_root, **kw), item=item_id,
         modes=review_ids_module.RELATION_QUEUE_MODES,
     )

@@ -31,7 +31,7 @@ from pathlib import Path
 
 from . import activation as activation_module
 from . import audit as audit_module
-from . import call_spans, context_refs, fusion, request_budget, review_pass
+from . import call_spans, context_refs, fusion, request_budget, review_pass, review_turn
 from . import contradiction_stance as contradiction_stance_module
 from . import review_state as review_state_module
 from .audit import AuditFinding
@@ -234,9 +234,12 @@ class AttentionReport:
     # newer pass is due or running. Absent when the listing ran its own pass.
     as_of: str | None = None
     refreshing: bool = False
+    # What a listing that the deadline cut tells the person first. Its counts are then minimums.
+    user_summary: str | None = None
 
     def as_dict(self) -> dict:
         out = {
+            **({"user_summary": self.user_summary, **review_turn.MINIMUMS} if self.user_summary else {}),
             "items": [it.as_dict() for it in self.items],
             "summary": self.summary,
             "shown": self.shown,
@@ -276,6 +279,11 @@ def lookup() -> Iterator[None]:
         yield
     finally:
         _LOOKUP.reset(token)
+
+
+def looking_up() -> bool:
+    """Whether the caller reads the review surfaces to find one item (`lookup`), so it needs each whole."""
+    return _LOOKUP.get()
 
 
 def _from_pass(report: AttentionReport, held: review_pass.View | None) -> AttentionReport:
@@ -768,8 +776,12 @@ def activation(
     today=None,
     state: str = "open",
     record_surfacing: bool = True,
+    bounded: bool = False,
 ) -> AttentionReport:
-    """Rank deterministic existing-corpus activation measurements. Read-only."""
+    """Rank deterministic existing-corpus activation measurements. Read-only.
+
+    `bounded` lets a listing's own scan stop at the request's deadline; the report then says so first.
+    """
     resolved = (
         set(activation_module.ACTIVATION_CATEGORIES)
         if not categories
@@ -803,7 +815,8 @@ def activation(
     )
     # The scan reads no date, so a pinned `today` still ranks the held pass.
     held = review_pass.view(vault_root, review_pass.ACTIVATION)
-    scan = activation_module.scan(vault_root) if held is None else held
+    scan = activation_module.scan(vault_root, bounded=bounded) if held is None else held
+    complete = held is not None or scan.complete
     findings = [f for f in scan.findings if f.category not in excluded]
     findings = _decided_findings(vault_root, findings)
     ranked = _rank(
@@ -821,7 +834,7 @@ def activation(
 
     refusal = egress.owner_only_aggregate(Path(vault_root), raw_admitted=True)
     ranked.coverage = scan.coverage if refusal is None else refusal
-    return _from_pass(
+    report = _from_pass(
         _apply_review_state(
             vault_root,
             ranked,
@@ -835,6 +848,14 @@ def activation(
         ),
         held,
     )
+    if not complete:
+        report.user_summary = review_turn.summary(report.total or 0, "review item", "review items")
+        if report.truncated:
+            report.note = (
+                f"Showing top {report.shown} of at least {report.total} review items "
+                f"(at least {report.truncated} more not shown; raise `limit`)."
+            )
+    return report
 
 
 #: What a ref may be resolved against when the default union does not hold it.

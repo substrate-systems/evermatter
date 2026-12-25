@@ -20,6 +20,7 @@ from . import (
     note_types,
     project_membership,
     relation_registry,
+    review_turn,
     semantic_language_registry,
     semantic_units,
     state_paths,
@@ -43,13 +44,16 @@ _WIKILINK_RE = re.compile(r"\[\[([^\]|\n]+)(?:\|[^\]\n]+)?\]\]")
 class ActivationScan:
     findings: list[AuditFinding]
     coverage: dict[str, int]
+    #: Whether every page was read. A listing that the deadline cut read only some, so its counts are minimums.
+    complete: bool = True
 
 
-def scan(vault_root: Path) -> ActivationScan:
+def scan(vault_root: Path, *, bounded: bool = False) -> ActivationScan:
     """Measure activation coverage and review deficits in one tolerant vault walk.
 
     Each page is admitted through RAW before it is counted, as the audit's
     page walk is, so a protected capture counts for the owner only.
+    `bounded` stops the walk a reserve before the request's deadline (`review_turn`).
     """
     from . import find_corpus, semantic_index
     from .governance import egress
@@ -77,11 +81,12 @@ def scan(vault_root: Path) -> ActivationScan:
     if not kb.is_dir() and not find_corpus.store_serves(vault_root):
         return ActivationScan(findings=findings, coverage=coverage)
 
-    corpus = find_corpus.corpus_pages(
+    turn = review_turn.Turn(vault_root, "review.activation", bounded=bounded)
+    corpus = turn.walked(lambda takes: find_corpus.corpus_pages(
         vault_root, "kb", lambda **walk: find_module._walk_md(kb, **walk),
         lambda path: find_module._parse_page(path, path.stat().st_mtime, vault_root),
-        keep=lambda rel, content: egress.content_permits(vault_root, rel, who, snapshot=content),
-    )
+        keep=lambda rel, content: takes() and egress.content_permits(vault_root, rel, who, snapshot=content),
+    ))
     # One unit per page, as in the audit's page walk. A bulk pass holds no snapshot of the store here.
     for page in foreground_priority.yielding_in_bulk(corpus):
         if not is_eligible_governed_page(
@@ -139,6 +144,7 @@ def scan(vault_root: Path) -> ActivationScan:
             key=lambda item: (ACTIVATION_CATEGORIES.index(item.category), item.path),
         ),
         coverage=coverage,
+        complete=not turn.cut,
     )
 
 

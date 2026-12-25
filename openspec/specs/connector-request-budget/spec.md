@@ -96,6 +96,17 @@ Budgeted audits SHALL check their remaining allowance before expensive preparati
 - **THEN** the waiter stops without cancelling the owner's build
 - **AND** an expired owner's abandoned build does not pass its request-specific failure to other callers
 
+### Requirement: A Review Listing Cut By The Deadline Says So
+
+When a request budget applies, the relation-queue and activation listings SHALL stop reading pages in time to deliver their reply. A cut listing SHALL say first that it is not complete, mark its counts as minimums and name the cut in its `budget` block. The next listing SHALL start at the first page that the cut one did not read. A suggestion that a cut listing showed SHALL stay decidable by its id until the service restarts. A listing that read every page SHALL carry none of this.
+
+#### Scenario: A large vault outlasts one listing
+
+- **WHEN** the deadline nears while the relation queue or the activation listing still measures pages
+- **THEN** the reply holds the items of the pages it read, in the usual order, and says first that the list is not complete
+- **AND** its counts are marked as minimums and its `budget` block names the cut listing as truncated
+- **AND** repeated listings that are each cut read every page in turn
+
 ### Requirement: Audited Result Release Preserves Fresh Authorization
 
 A budgeted audit SHALL obtain fresh authorization for its final report and check its allowance throughout release and accepted read batches. If release cannot complete, it SHALL discard the report and return a fixed `AUDIT_BUDGET_EXHAUSTED` terminal in the existing error shape. This terminal SHALL finalize without corpus enumeration, contain no findings, paths or counts, and recommend narrower categories.

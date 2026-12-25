@@ -340,10 +340,10 @@ def note_truncated(stage: str) -> None:
         budget.note_truncated(stage)
 
 
-def _past_deadline() -> RequestBudget | None:
-    """The call's budget when its deadline has passed, else None, with no budget bound or time left."""
+def _past_deadline(reserve: float = 0.0) -> RequestBudget | None:
+    """The call's budget when only `reserve` seconds or less are left, else None, with no budget bound or time left."""
     budget = current()
-    return budget if budget is not None and budget.remaining() <= 0 else None
+    return budget if budget is not None and budget.remaining() <= reserve else None
 
 
 def skipped_at_deadline(stage: str, *, reserve: float = 0.0) -> bool:
@@ -355,12 +355,13 @@ def skipped_at_deadline(stage: str, *, reserve: float = 0.0) -> bool:
     return True
 
 
-def cut_at_deadline(stage: str) -> bool:
+def cut_at_deadline(stage: str, *, reserve: float = 0.0) -> bool:
     """`skipped_at_deadline` for a stage that has started: whether to stop it, recorded as truncated.
 
-    A stage that reads in units, such as the dataset value lane's cards, asks before each unit.
+    A stage that reads in units, such as the dataset value lane's cards, asks before each unit. `reserve`
+    seconds stay for the work that must follow the stage.
     """
-    budget = _past_deadline()
+    budget = _past_deadline(reserve)
     if budget is None:
         return False
     budget.note_truncated(stage)

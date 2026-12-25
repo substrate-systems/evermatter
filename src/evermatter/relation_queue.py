@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,12 +29,14 @@ from . import (
     context_refs,
     markdown_relations,
     note_types,
+    page_ids,
     project_membership,
     recall_policy,
     relation_barrier,
     relation_endpoints,
     relation_options,
     relation_registry,
+    review_turn,
     semantic_language_registry,
     semantic_units,
     source_corrections,
@@ -1345,11 +1349,13 @@ def build_queue(
     limit_pages: int = _DEFAULT_LIMIT_PAGES,
     limit_per_page: int = _DEFAULT_LIMIT_PER_PAGE,
     today=None,
+    bounded: bool = False,
 ) -> dict[str, Any]:
     """Assemble one bounded graph-native relation-acceptance queue.
 
     The queue is the owner's: another audience receives the
-    `audience_restricted` refusal before anything is read.
+    `audience_restricted` refusal before anything is read. `bounded` lets a
+    listing stop at the request's deadline; the queue then says so first.
     """
     from . import lifecycle_statuses
     from .governance import egress
@@ -1364,6 +1370,7 @@ def build_queue(
         limit_pages=limit_pages,
         limit_per_page=limit_per_page,
         status_basis=lifecycle_statuses.Basis(vault_root),
+        bounded=bounded,
     )
     status = str(batch.get("status") or "warming")
     if status != "available":
@@ -1409,7 +1416,13 @@ def build_queue(
             items.append(item)
         group["items"] = items
         groups.append(group)
+    cut = batch.keys() >= review_turn.MINIMUMS.keys()
+    if cut:
+        _remember_shown(vault_root, groups)
     return {
+        **({"user_summary": review_turn.summary(
+            int(batch.get("shown") or 0), "relation suggestion", "relation suggestions"
+        )} if cut else {}),
         **batch,
         "status": "available",
         "mode": "relation-queue",
@@ -1417,6 +1430,42 @@ def build_queue(
         "groups": groups,
         "retryable": False,
     }
+
+
+#: The page of each suggestion that a cut listing showed, by vault and id head. A whole read ranks every page and
+#: shows only the first ones, so it need not hold a suggestion from a later turn: a decision reads its page instead.
+_SHOWN: OrderedDict[tuple[str, str], tuple[str, str]] = OrderedDict()
+_SHOWN_CAP = 4096
+_SHOWN_LOCK = threading.Lock()
+
+
+def _shown_key(vault_root: Path, head: str) -> tuple[str, str]:
+    return str(Path(vault_root).resolve()), head
+
+
+def _remember_shown(vault_root: Path, groups: list[dict[str, Any]]) -> None:
+    with _SHOWN_LOCK:
+        for item in (item for group in groups for item in group["items"]):
+            key = _shown_key(vault_root, page_ids.part_head(str(item["ref"])))
+            _SHOWN[key] = str(item["review_id"]), str(item["from"])
+            _SHOWN.move_to_end(key)
+        while len(_SHOWN) > _SHOWN_CAP:
+            _SHOWN.popitem(last=False)
+
+
+def shown_review(vault_root: Path, head: str) -> dict[str, str] | None:
+    """The `ref`, `fingerprint` and `from` page of a suggestion that a cut listing showed and its page still offers."""
+    with _SHOWN_LOCK:
+        shown = _SHOWN.get(_shown_key(vault_root, head))
+    if shown is None:
+        return None
+    review_id, source_path = shown
+    try:
+        fields, _unsettled = open_reviews(vault_root, source_path, identities=[review_id])
+    except ValueError:
+        return None  # No current graph, or another audience: the whole read says which.
+    current = fields.get(review_id)
+    return current and {"ref": current["ref"], "fingerprint": current["fingerprint"], "from": source_path}
 
 
 def _refuse_other_audiences(vault_root: Path) -> None:
@@ -1451,6 +1500,8 @@ def resolve_candidate(
     _refuse_other_audiences(vault_root)
     vault_root = Path(vault_root)
     wanted = parse_relation_review_ref(ref)
+    if source_path is None and (shown := shown_review(vault_root, page_ids.part_head(ref))) is not None:
+        source_path = shown["from"]
     if source_path is None:
         queue = build_queue(
             vault_root,
