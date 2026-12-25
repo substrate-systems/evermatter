@@ -97,7 +97,8 @@ def test_a_queued_save_is_made_once_when_its_worker_stops_beside_the_core(
     state = _read_past_busy(vault, receipt["queued_write"]["ref"])["queued_write"]["state"]
     here = (vault / PAGE).read_text("utf-8").count(TEXT)
     assert (state, len(core.saved) + here) == ("applied", 1)
-    assert len(followed) == 1, "what follows a commit is left out, or is done twice"
+    # Python itself makes the save that the core did not make, so nothing of the core is to follow then.
+    assert len(followed) == len(core.saved), "what follows a commit of the core is left out, or is done twice"
 
 
 def test_a_save_of_the_core_is_not_told_as_failed_when_a_later_step_of_the_service_fails(
@@ -187,6 +188,7 @@ def test_a_queued_save_that_its_row_ends_is_logged_as_the_command_of_the_row(
     core, token = _beside(_Silent(), monkeypatch), save_protocol.new_token()
     core.settled = 1
     assert save_settle.claim(managers[0].idempotency, "the-replay", "digest", token)
+    monkeypatch.setattr(write_intake_unknown, "settle", lambda *_args, **_more: True)  # no row stands in the queue here
     row = {"id": "0" * 32, "generation": 0, "command": "observe_memory", "replay_key": "the-replay",
            "principal": json.dumps(write_intake.principal_record(local_owner_principal(surface="mcp")))}
 
