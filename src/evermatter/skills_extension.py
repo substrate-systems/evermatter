@@ -35,6 +35,7 @@ from mcp.shared.exceptions import MCPError
 from mcp_types import INVALID_PARAMS, PaginatedRequestParams, RequestParams
 
 from . import (
+    access,
     context_catalogue,
     context_views,
     find,
@@ -229,7 +230,7 @@ def file_path(root: Path, address: str) -> str:
     `<path>` is relative to the skill's folder, percent-encoded as `uri` writes it; no path and `SKILL.md` name the
     skill's page. The skill is looked up in the caller's own view and the read of the returned path takes its own release
     decision, so a caller this extension does not serve reads what that path gives it. A withheld, switched-off or
-    unknown skill or file is the same NOT_FOUND as any other address that names none. A file that is no UTF-8 text is
+    unknown skill or file, or one in an `excluded` folder, is the same NOT_FOUND as any other address that names none. A file that is no UTF-8 text is
     UNREADABLE. Before the skill list is ready, the answer is one for every address (`_address_catalogue`).
     """
     name, _, path = address.removeprefix(SCHEME).partition("/")
@@ -241,7 +242,9 @@ def file_path(root: Path, address: str) -> str:
             entries = skills_context.live_skills(view, catalogue, offer=vault_skills.served_to_client)
         finally:
             catalogue.close()
-        skill = _offerable(root, view, [entry for entry in entries if entry.skill == name]).get(name)
+        # The catalogue can still hold a page of a folder that was closed since.
+        shown = access.outside_excluded(root, view.sees) or view.sees
+        skill = _offerable(root, view, [entry for entry in entries if entry.skill == name and shown(entry.path)]).get(name)
         if skill is not None:
             if path == vault_skills.SKILL_FILE:
                 return skill.path

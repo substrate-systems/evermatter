@@ -8,7 +8,7 @@ A page read SHALL take `skill://<name>/<path>` for a file of a live skill the ca
 - **THEN** the reply is the one `read_page` gives for the file's vault path
 
 #### Scenario: The skill's page lists its files
-- **WHEN** an agent calls `read_page` with `skill://plan-a-trip`
+- **WHEN** an agent calls `read_page` with `skill://plan-a-trip`, and the skill's folder can be checked
 - **THEN** the reply lists the skill's files, each text file with a ref that `read_page` opens
 
 ### Requirement: A skill address that opens nothing says what to do

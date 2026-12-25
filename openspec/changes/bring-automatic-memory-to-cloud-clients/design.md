@@ -119,7 +119,7 @@ Why only `maximal`: the landing rule protects autonomous runs, and the person wh
 - [An unattended run at `maximal` gets asked for episodes it never records] → The doubling bound and the typed-turn gate cap the cost.
 
 - [The hooks do not know the level] → They serve the neutral text and ask for nothing. The neutral text tells the agent to read the level first, which also stores it for the hooks, whether or not the person saved one.
-- [Payload shapes read from docs and source, not from a client] → One Claude Code session is recorded: the tool reply arrives as a JSON string, the hook stored the saved level from it, and the Stop hook asked for a save. Its server was a local one, so that session does not cover the Cloud sign-in. The Codex payload waits for task 4.1. No payload from Antigravity or Grok Build is recorded yet: their proofs run before the merge and check the stored level file and a fired ask, not only a save.
+- [Payload shapes read from docs and source, not from a client] → One Claude Code session is recorded: the tool reply arrives as a JSON string, the hook stored the saved level from it, and the Stop hook asked for a save. Its server was a local one, so that session does not cover the Cloud sign-in. The Codex payload waits for task 4.1. Payloads from Antigravity and Grok Build are recorded (tasks 0.2, 0.3, 4.3 and 4.4). None of them comes from a Grok Build subagent (task 4.6).
 
 ## Migration Plan
 
