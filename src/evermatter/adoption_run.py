@@ -67,7 +67,7 @@ from . import (
 from . import adopt as adopt_module
 from . import overview as overview_module
 from .adopt import _TEXT_IMPORT_SUFFIXES
-from .governance import raw_protection
+from .governance import egress, raw_protection
 from .kbdir import is_in_managed_root, managed_root, managed_root_label
 from .log_events import log_event
 from .mutation_terminal import as_reused
@@ -979,6 +979,11 @@ def _judged_where_it_lies(
     return judged
 
 
+def _importable(root: Path, scan_root: Path) -> Callable[[str], bool] | None:
+    """The originals under `scan_root` that this caller may see (`import_stage.caller_view`), or None when all are."""
+    return _judged_where_it_lies(root, scan_root, import_stage.caller_view(root))
+
+
 def walk_inventory(
     root: Path,
     *,
@@ -996,8 +1001,8 @@ def walk_inventory(
     with its file count; ``hidden_files`` counts skipped hidden files. Rows are
     stat-only (no file reads); per-source sha256 is deferred to ``plan``. A file above the ceiling stays
     eligible when ``stage`` (a run that consumes) records an identity that its stat equals: adoption files
-    it by rename and copies nothing. A file in an `excluded` folder has no row and is in no count, as if it
-    were not there.
+    it by rename and copies nothing. A file that the caller may not see has no row and is in no count, as if
+    it were not there (`_importable`).
     """
     from . import client_artifacts
 
@@ -1007,7 +1012,7 @@ def walk_inventory(
     rows: list[dict] = []
     folders: list[dict] = []
     hidden_files = 0
-    indexable = _judged_where_it_lies(root, scan_root, access.indexable_filter(root)[1])
+    indexable = _importable(root, scan_root)
     if scan_root.is_dir():
         for dirpath, dirnames, filenames in os.walk(scan_root):
             dirnames.sort()
@@ -1115,11 +1120,11 @@ def probe_staleness(root: Path, run: dict) -> list[str]:
     reads = _CallReads()
     outcomes = run.get("outcomes") or {}
     items = {item["original_path"]: item for item in (run.get("plan") or {}).get("items") or []}
-    indexable = _judged_where_it_lies(root, root / (run.get("source_root") or ""), access.indexable_filter(root)[1])
+    importable = _importable(root, root / (run.get("source_root") or ""))
     for p in selected:
         fpath = root / p
         row = inv.get(p)
-        if not fpath.exists() or (indexable is not None and not indexable(p)):
+        if not fpath.exists() or excluded_path(root, p) or (importable is not None and not importable(p)):
             # Adoption removes a staged copy after it files it; that copy is not missing, it is consumed.
             # The flag settles it at once; the index is read only for a call that stopped before it saved.
             if not (outcomes.get(p) or {}).get("consumed") and (
@@ -1553,8 +1558,9 @@ def _residual_actions(residual: dict | None, where: str = "finish.residual") -> 
         actions.append({"action": "review-residual", "status": "available",
                         "description": f"{summary} {residual['files']} files ({residual['bytes']} bytes) stay staged in {residual['folder']}; "
                                        f"{where}.by_reason says why. Review members that still need attention before discarding."})
-    actions.append({"action": "discard", "status": "available",
-                    "description": f"Only after the person agrees, and permanently: {residual['discard']}."})
+    if residual["discard"]:  # none for a caller whose view can leave staged files out
+        actions.append({"action": "discard", "status": "available",
+                        "description": f"Only after the person agrees, and permanently: {residual['discard']}."})
     return actions
 
 
@@ -1668,7 +1674,9 @@ def _collection_of(root: Path, source_root: str, label: str | None, stage: impor
             folder = _only_folder(listed or stage.members)
         else:
             try:
-                entries = [e for e in (root / source_root).iterdir() if not e.name.startswith(".")]
+                sees = import_stage.caller_view(root)
+                entries = [e for e in (root / source_root).iterdir()
+                           if not e.name.startswith(".") and (sees is None or sees(f"{source_root}/{e.name}"))]
             except OSError:
                 entries = []
             folder = entries[0].name if len(entries) == 1 and entries[0].is_dir() and not entries[0].is_symlink() else None
@@ -5103,7 +5111,8 @@ def finish(
         # Empty folders go only for a run that consumes; the residual is reported for any recorded stage.
         removed_folders = adoption_consume.remove_empty_folders(root, run) if run.get("consume", True) else 0
         stage_residual = _stage_residual(root, run, (run, *_earlier_pages(store, run)))
-        if stage_residual is not None:
+        # A folder that a hidden file keeps would show in this count.
+        if stage_residual is not None and not egress.caller_restricted(root):
             stage_residual["removed_empty_folders"] = removed_folders
         # The counts the last `apply` recorded from its own re-hash — never a fresh
         # re-hash at finish time, which could disagree with what was verified then.
@@ -5364,9 +5373,12 @@ def _unscanned(root: Path, store: AdoptionRunStore, page: dict) -> int:
     if len(parts) < 2 or parts[0] != IMPORT_STAGE_DIR:
         return 0
     inner = parts[2:]  # the folder that the scan covered inside the stage, when it did not cover the whole stage
+    importable = _importable(root, root / page["source_root"])
     files = [
         (path, size) for path, size in import_stage.staged_files(root, parts[1])
         if PurePosixPath(path).parts[:len(inner)] == inner
+        # A scan leaves out a file that this caller may not see, so a new scan would not classify it either.
+        and (importable is None or importable(f"{IMPORT_STAGE_DIR}/{parts[1]}/{path}"))
         and not any(_hidden(name) for name in PurePosixPath(path).parts[len(inner):]) and _recordable(path)
     ]
     pages = (page, *_earlier_pages(store, page))
