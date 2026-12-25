@@ -293,6 +293,26 @@ Coordination status for a concrete vault SHALL probe the same process-safe OS bo
 - **THEN** status clears the stale metadata before releasing the mutation lock and metadata mutex
 - **AND** it cannot delete metadata published by the new holder
 
+### Requirement: A Mutation Lock Counts Only While Its File Is In Place
+
+A process SHALL count a mutation lock as taken only while the file it locked is still the file at the lock's path, and SHALL otherwise open the path again within the same wait bound.
+
+#### Scenario: The lock file is replaced while a process waits
+
+- **WHEN** a process waits for a lock whose file is removed, and another process creates the file at that path again
+- **THEN** the waiting process does not count its lock on the removed file and opens the path again
+- **AND** at most one of the two processes holds the lock at any time
+
+### Requirement: Idle Mutation Lock Files Go At A Second Look
+
+The serving process SHALL remove the files of a lock name only while it holds that name's locks, only after seven days without a change, and only at a second look at least one day after the look that marked the name. An open that goes on to hold the lock SHALL cancel the removal. It SHALL never remove a name of a vault it serves. On Windows it SHALL remove none.
+
+#### Scenario: A marked name is opened before the second look
+
+- **WHEN** a first look marked two idle names, and a process of any release then opens and holds one of them
+- **THEN** a second look one day later removes the untouched name with all its files
+- **AND** it keeps the name that was opened, whose holder holds alone
+
 ### Requirement: Configured Mutation Wait Bound Is Effective
 
 The default lease manager SHALL use the validated `LeaseConfig.mutation_timeout_seconds` value for process-safe boundary acquisition. Explicit constructor overrides MAY be used by tests and embedded callers, but the environment-derived `EXOMEM_MUTATION_TIMEOUT` MUST NOT be silently ignored.

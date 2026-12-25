@@ -578,6 +578,11 @@ def apply_for_item(
     return result
 
 
+def review_lock_identity(path: Path) -> str:
+    """The mutation-lock identity of the review state stored at ``path``."""
+    return f"review-state:{path}"
+
+
 class ReviewStateStore:
     def __init__(self, vault_root: Path):
         self.vault_root = Path(vault_root)
@@ -589,7 +594,7 @@ class ReviewStateStore:
         from . import mutation_lock, state_paths
 
         coordinator = mutation_lock.VaultMutationCoordinator(
-            state_paths.state_store_root(), f"review-state:{self.path}",
+            state_paths.state_store_root(), review_lock_identity(self.path),
         )
         with coordinator.hold(
             timeout_seconds=timeout_seconds, operation="review-state", holder_kind="reserved-state",

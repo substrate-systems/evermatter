@@ -1406,6 +1406,11 @@ def _disclosure_checkpoint() -> request_budget.ReadCheckpoint | None:
     return check if check is not None and check.bound_disclosure else None
 
 
+def receipt_lock_identity(vault_root: Path) -> str:
+    """The mutation-lock identity of one vault's receipt append lock."""
+    return f"receipt:{Path(vault_root).resolve()}"
+
+
 @contextmanager
 def _receipt_lock(vault_root: Path, *, hold_deadline: float | None = None):
     """Lean process/thread append lock acquired before sidecar bootstrap.
@@ -1419,7 +1424,6 @@ def _receipt_lock(vault_root: Path, *, hold_deadline: float | None = None):
     check = _disclosure_checkpoint()
     if check is not None:
         check()
-    root = Path(vault_root).resolve()
     state_root = LeaseConfig.from_env().state_dir
     try:
         mutation_lock.prepare_windows_private_state_root(state_root)
@@ -1427,7 +1431,7 @@ def _receipt_lock(vault_root: Path, *, hold_deadline: float | None = None):
         raise ReceiptError(str(exc)) from exc
     coordinator = VaultMutationCoordinator(
         state_root,
-        f"receipt:{root}",
+        receipt_lock_identity(vault_root),
     )
     lock_path = coordinator.lock_path
     with request_budget.checking(check), request_budget.locked(_RECEIPT_LOCAL_LOCKS_GUARD):

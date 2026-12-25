@@ -662,20 +662,24 @@ def _remove_unparseable(store: Path, path: Path, now: float) -> None:
 
 
 def run_expiry_sweep(vault_root: Path, stop: threading.Event) -> None:
-    """Reclaim expired session files off the request path for the serving runtime."""
-    while not stop.wait(_SWEEP_INTERVAL_SECONDS):
-        try:
-            # Keep the scan cursor across batches. Restarting at each pause would
-            # repeatedly read the same names and strand older entries.
-            with closing(_sweep_entries(vault_root)) as entries:
-                for count, (store, path) in enumerate(entries, start=1):
-                    if stop.is_set():
-                        return
-                    _sweep_entry(vault_root, store, path, _now())
-                    if count % _SWEEP_BATCH_SIZE == 0 and stop.wait(_SWEEP_BATCH_PAUSE_SECONDS):
-                        return
-        except OSError:
-            log.warning("upload session expiry sweep could not finish", exc_info=True)
+    """Reclaim expired session files and idle mutation locks off the request path for the serving runtime."""
+    from .mutation_lock_sweep import LockFolderSweep
+
+    with closing(LockFolderSweep(vault_root)) as lock_files:
+        while not stop.wait(_SWEEP_INTERVAL_SECONDS):
+            try:
+                # Keep the scan cursor across batches. Restarting at each pause would
+                # repeatedly read the same names and strand older entries.
+                with closing(_sweep_entries(vault_root)) as entries:
+                    for count, (store, path) in enumerate(entries, start=1):
+                        if stop.is_set():
+                            return
+                        _sweep_entry(vault_root, store, path, _now())
+                        if count % _SWEEP_BATCH_SIZE == 0 and stop.wait(_SWEEP_BATCH_PAUSE_SECONDS):
+                            return
+            except OSError:
+                log.warning("upload session expiry sweep could not finish", exc_info=True)
+            lock_files.run_pass(stop)
 
 
 @dataclass

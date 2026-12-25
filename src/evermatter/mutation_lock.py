@@ -2178,6 +2178,25 @@ def _note_acquire_attempt(state: _LocalLockState) -> None:
         state.acquire_attempts += 1
 
 
+def lock_folder(state_root: Path) -> Path:
+    """The folder of every mutation lock under one runtime state root."""
+    return state_root / "mutation-locks"
+
+
+def lock_name(identity: str) -> str:
+    """The digest that names the lock files of one canonical identity (`canonical_mutation_identity`)."""
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+def companion_paths(lock_path: Path) -> tuple[Path, Path, Path]:
+    """The metadata mutex, the holder record and the waiters sidecar beside one lock file."""
+    return (
+        lock_path.with_name(f"{lock_path.stem}.metadata.lock"),
+        lock_path.with_name(f"{lock_path.stem}.holder.json"),
+        _waiters_lock_path(lock_path),
+    )
+
+
 def _waiters_lock_path(lock_path: Path) -> Path:
     """The sidecar that carries a boundary's cross-process waiter signal."""
     return lock_path.with_name(f"{lock_path.stem}.waiters.lock")
@@ -2430,6 +2449,12 @@ def _state_for(lock_path: Path) -> _LocalLockState:
         return state
 
 
+def lock_names_used_here() -> frozenset[str]:
+    """The lock names that this process has held, waited for or probed since it started."""
+    with _LOCAL_STATES_GUARD:
+        return frozenset(path.stem for path in _LOCAL_STATES)
+
+
 def current_thread_holds_boundary() -> bool:
     """Whether this thread holds any mutation boundary in this process.
 
@@ -2556,11 +2581,8 @@ class VaultMutationCoordinator:
         self.vault_path = (
             state_paths.resolved_vault_path(vault_or_cell) if isinstance(vault_or_cell, os.PathLike) else None
         )
-        digest = hashlib.sha256(self.identity.encode("utf-8")).hexdigest()
-        lock_root = self.state_root / "mutation-locks"
-        self.lock_path = lock_root / f"{digest}.lock"
-        self.metadata_lock_path = lock_root / f"{digest}.metadata.lock"
-        self.metadata_path = lock_root / f"{digest}.holder.json"
+        self.lock_path = lock_folder(self.state_root) / f"{lock_name(self.identity)}.lock"
+        self.metadata_lock_path, self.metadata_path, _waiters = companion_paths(self.lock_path)
         self.timeout_seconds = timeout_seconds
         self.poll_interval_seconds = poll_interval_seconds
         self.long_holder_seconds = long_holder_seconds

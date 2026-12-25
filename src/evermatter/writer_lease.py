@@ -7114,6 +7114,14 @@ class _RenewalStop(threading.Event):
 #: The cause of a publication step that its ``cancelled`` ended: an orderly publication, a stop or a lost lease.
 _PUBLICATION_CANCELLED = "the publication step was cancelled"
 
+#: The label of the reserved-identity gate, which stands beside one lock for each domain.
+IDENTITY_GATE_LABEL = "gate"
+
+
+def reserved_identity_lock_identity(label: str, vault_identity: str) -> str:
+    """The mutation-lock identity of the reserved-identity gate or of one domain, for one canonical vault identity."""
+    return f"reserved-identity-v1:{label}:{vault_identity}"
+
 
 class LeaseManager:
     def __init__(
@@ -7740,13 +7748,13 @@ class LeaseManager:
         manager_deadline = time.monotonic() + self._mutation_timeout_seconds
         deadline = manager_deadline if deadline is None else min(deadline, manager_deadline)
         gate = self._mutation_coordinator_for(
-            f"reserved-identity-v1:gate:{vault_identity}", kind=COORDINATOR_IDENTITY_GATE
+            reserved_identity_lock_identity(IDENTITY_GATE_LABEL, vault_identity), kind=COORDINATOR_IDENTITY_GATE
         )
         domain_locks = [
             (
                 domain,
                 self._mutation_coordinator_for(
-                    f"reserved-identity-v1:{domain}:{vault_identity}",
+                    reserved_identity_lock_identity(domain, vault_identity),
                     kind=COORDINATOR_IDENTITY_DOMAIN,
                     name=domain,
                 ),
