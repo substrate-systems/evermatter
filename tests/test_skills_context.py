@@ -235,15 +235,18 @@ def test_a_caller_who_cannot_see_a_skill_is_told_nothing_of_it(skills_vault):
     assert restricted["generation"] == two_skill_vault["generation"]
 
 
-def test_a_skill_that_waits_for_the_catalogue_is_told_only_to_a_caller_who_can_see_it(skills_vault, monkeypatch):
+@pytest.mark.parametrize("waits", ["for a fold that was put off", "for a fold that failed"])
+def test_a_skill_that_waits_for_the_catalogue_is_told_only_to_a_caller_who_can_see_it(skills_vault, monkeypatch, waits):
     _withhold(skills_vault, MID, ceiling=0)
     _refresh(skills_vault)
     settled = _activate(skills_vault, caller=_external())["skills"]
     assert settled["state"] == "ready", "control"
 
-    monkeypatch.setattr(
-        context_catalogue.ContextCatalogue, "pending", lambda self: {MID: context_catalogue.PENDING_CHANGED}
-    )
+    if waits == "for a fold that failed":
+        context_catalogue._mark_behind(skills_vault, [MID])
+    else:
+        owed = {MID: context_catalogue.PENDING_CHANGED}
+        monkeypatch.setattr(context_catalogue.ContextCatalogue, "pending", lambda self: owed)
 
     assert _activate(skills_vault)["skills"]["state"] == "behind"
     assert _activate(skills_vault, caller=_external())["skills"] == settled

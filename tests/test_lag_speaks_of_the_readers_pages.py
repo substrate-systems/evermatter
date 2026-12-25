@@ -98,6 +98,19 @@ def test_no_reply_moves_when_a_page_changes_that_its_reader_may_not_see(served, 
     assert not [word for word in WITHHELD_WORDS if word in str(after)]
 
 
+@pytest.mark.parametrize("served", ["files"], indirect=True)
+def test_the_first_change_after_the_first_build_is_folded_from_its_list(served, monkeypatch):  # noqa: F811
+    """A build that keeps no point leaves its first change without a list, and that waits for a fold of the whole vault."""
+    _settled(served, monkeypatch)
+    _replies(served, OWNER, monkeypatch)
+
+    _change(served, "edit")
+    _replies(served, OWNER, monkeypatch)
+
+    (entry,) = context_catalogue.ContextCatalogue(served.root).entries_by_id([QUARRY])
+    assert "Cuts nothing" in entry.description
+
+
 @STORE
 @pytest.mark.parametrize("way", WAYS)
 def test_a_change_before_the_first_recall_after_a_restart_is_not_told_either(served, monkeypatch, way):  # noqa: F811
