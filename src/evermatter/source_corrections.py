@@ -101,6 +101,65 @@ def _receipt_path(root: Path, reference: str) -> Path:
     return receipt_root(root) / f"{identity}.json"
 
 
+def _captured_source(root: Path, rel_path: str) -> tuple[str, dict[str, Any]] | None:
+    """Text and fields of the captured Source at `rel_path`; None for any other page and for one this caller may not read."""
+    try:
+        if not _authorizer(root)(rel_path):
+            return None
+        text, _guard = vault.read_guarded_text(root, root / rel_path)
+        metadata, _body, _marker = vault.parse_frontmatter(text)
+        if not note_types.Basis(root).selects(metadata.get("type"), note_types.captured_source):
+            return None
+    except (OSError, UnicodeError, ValueError):
+        return None
+    return text, metadata
+
+
+def leave_out_route(root: Path, rel_path: str) -> str | None:
+    """The sentence a refused delete adds for a captured Source: how to take a part of it out of later replies.
+
+    A person who wants something forgotten is served by a replacement without it: a replaced Source speaks in no
+    reply. The words stay stored, and the sentence has the assistant say so. None for any other page, for one this
+    caller may not read or correct, and for one whose words stand in a kept file, which a new text cannot change.
+    """
+    # A delete can name a recording of any size; only a page is read here.
+    if not rel_path.endswith(".md") or (captured := _captured_source(root, rel_path)) is None:
+        return None
+    text, metadata = captured
+    try:
+        replaced = has_correction(root, metadata)
+    except SourceCorrectionUnavailable:
+        return None
+    if replaced:
+        return (
+            "A later text has replaced it, and recall and search give that one. If the later text still holds the "
+            "part, correct that one: read_page on this page opens it. This text stays stored: tell the person that."
+        )
+    reference = memory_refs.ref_from_markdown(text)
+    if (
+        reference is None or metadata.get("evidence_file")
+        or access.writable_reason(root, rel_path) is not None or not can_record(root, reference)
+    ):
+        return None
+    from . import add
+
+    # The same reading that the correction itself makes, so a field that it learns to keep is named here too.
+    names = {"source_type": "source_kind", "why_captured": "why"}
+    kept = [names.get(name, name) for name, value in add.correction_carry(text).items() if value is not True]
+    fields = (
+        f"The new text keeps these fields of this page unless you pass them: {', '.join(kept)}. Pass each one that "
+        'holds the part, without it: "" or [] clears a field, but source_kind and domain need another value. '
+        if kept else ""
+    )
+    return (
+        "To take a part of it out of what later chats are given, call save_source with no files, a title and the "
+        "whole text as content without that part, and "
+        f'options.correction = {{"supersedes": "{reference}", "expected_hash": "<its content_hash from read_page>", '
+        '"reason": "<why, without naming the part>"}. '
+        f"{fields}The earlier text then leaves recall and search but stays stored: tell the person that."
+    )
+
+
 def correction_route(root: Path, rel_path: str) -> str | None:
     """The sentence an in-place edit's refusal adds for the captured Source at `rel_path`, or None for any other page.
 
@@ -109,15 +168,9 @@ def correction_route(root: Path, rel_path: str) -> str | None:
     media reprocessing first, because re-saving it would duplicate the recording as a text-only Source. A page the
     caller may not read gets None, so the refusal never names its ref.
     """
-    try:
-        if not _authorizer(root)(rel_path):
-            return None
-        text = (root / rel_path).read_text(encoding="utf-8")
-        metadata, _body, _marker = vault.parse_frontmatter(text)
-        if not note_types.Basis(root).selects(metadata.get("type"), note_types.captured_source):
-            return None
-    except (OSError, UnicodeError, ValueError):
+    if (captured := _captured_source(root, rel_path)) is None:
         return None
+    text, metadata = captured
     reference = memory_refs.ref_from_markdown(text)
     if reference is not None and not can_record(root, reference):
         sentence = _NOT_PERMITTED.split(": ", 1)[1]

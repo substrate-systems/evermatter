@@ -11,9 +11,11 @@ read-only, and the owner's own writes stay as they were.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
+import os
 import uuid
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import pytest
@@ -27,9 +29,27 @@ from test_connector_boundary import (
 
 from granted_writer import grant_writer
 
-from evermatter import cli_ops, commands, delete_file, find, lexstore, pointer_write, recover_from_trash, state_migration, writer_lease
+from evermatter import (
+    access,
+    artifact_lifecycle,
+    cli_ops,
+    commands,
+    delete_file,
+    find,
+    lexstore,
+    original_conversion,
+    original_fixity,
+    originals,
+    pointer_write,
+    recover_from_trash,
+    state_migration,
+    writer_lease,
+)
 from evermatter import schema as schema_module
 from evermatter.governance import connector_boundary, egress, membership, policy, principal
+from evermatter.preserve import _sidecar_paths
+from evermatter.vault_store import ownership
+from evermatter.vault_store import read as store_read
 
 RESIDUAL = "01ARZ3NDEKTSV4RRFFQ69G5FAY"
 OWN = "01ARZ3NDEKTSV4RRFFQ69G5FAZ"
@@ -541,6 +561,287 @@ def test_every_write_door_answers_a_read_only_page_as_a_hidden_or_absent_one(con
 
     assert all(_refused(answer) for answer in answers.values()), answers
     assert {path: (vault / path).read_bytes() for path in snapshot} == snapshot
+
+
+ACCESS_FILE = "Knowledge Base/_access.yaml"
+_ACCESS_FILE_DOORS = {
+    "delete": {"operation": "delete", "path": ACCESS_FILE, "confirm": True},
+    "delete under another case": {"operation": "delete", "path": "Knowledge Base/_ACCESS.yaml", "confirm": True},
+    "delete through a link": {"operation": "delete", "path": "Knowledge Base/Notes/link.yaml", "confirm": True},
+    "append": {"operation": "append", "path": ACCESS_FILE, "content": "note: more"},
+    "overwrite": {"operation": "create", "path": ACCESS_FILE, "content": "excluded: []\n", "overwrite": True},
+    "move away": {"operation": "move", "old_path": ACCESS_FILE, "new_path": "Knowledge Base/Notes/rules.yaml"},
+    "move onto": {"operation": "move", "old_path": "Knowledge Base/Notes/spare.yaml", "new_path": ACCESS_FILE},
+}
+
+
+@pytest.fixture
+def ruled(vault, tmp_path, monkeypatch):
+    """A vault whose access file excludes a folder, and a writer whose scope covers the whole knowledge base."""
+    (vault / "Knowledge Base/Notes/Closed").mkdir(parents=True)
+    (vault / "Knowledge Base/Notes/Closed/hidden.md").write_text("# Hidden\n\nhidden text\n", encoding="utf-8")
+    (vault / "Knowledge Base/Notes/spare.yaml").write_text("excluded: []\n", encoding="utf-8")
+    (vault / ACCESS_FILE).write_text("excluded:\n  - Notes/Closed\n", encoding="utf-8")
+    writer = grant_writer(vault, tmp_path, monkeypatch, writable_paths=["**"], capture_paths=["Knowledge Base"])
+    return writer("external")
+
+
+@pytest.mark.parametrize("door", _ACCESS_FILE_DOORS)
+def test_a_restricted_writer_cannot_change_the_access_file(ruled, vault, door):
+    """The access file limits the writer, so no writable scope admits it, whatever the operation or the spelling."""
+    before = (vault / ACCESS_FILE).read_bytes()
+    if door == "delete through a link":
+        (vault / "Knowledge Base/Notes/link.yaml").symlink_to(vault / ACCESS_FILE)
+
+    answer = _call(vault, ruled, "manage_memory_file", **_ACCESS_FILE_DOORS[door])
+
+    assert (vault / ACCESS_FILE).read_bytes() == before
+    assert _refused(answer), answer
+
+
+_STAND_INS = {
+    "file": {"operation": "create", "path": ACCESS_FILE, "content": "excluded: []\n"},
+    "folder": {"operation": "create", "path": ACCESS_FILE, "kind": "dir"},
+    "file below it": {"operation": "create", "path": f"{ACCESS_FILE}/page.md", "content": "# Page\n\nText.\n"},
+    "folder below it": {"operation": "create", "path": f"{ACCESS_FILE}/folder", "kind": "dir"},
+    "folder past it": {"operation": "create", "path": f"{ACCESS_FILE}/../Notes/new", "kind": "dir"},
+    "folder past it on windows": {
+        "operation": "create", "path": "Knowledge Base\\_ACCESS.yaml\\..\\Notes\\new", "kind": "dir"},
+    "move below it": {"operation": "move", "old_path": "Knowledge Base/Notes/spare.yaml",
+                      "new_path": f"{ACCESS_FILE}/spare.yaml"},
+}
+
+
+@pytest.mark.parametrize("stand_in", _STAND_INS)
+def test_a_restricted_writer_puts_nothing_in_the_place_of_an_absent_access_file(ruled, vault, stand_in):
+    """A folder there cannot be read as rules, so it would close every page to everybody."""
+    (vault / ACCESS_FILE).unlink()
+
+    answer = _call(vault, ruled, "manage_memory_file", **_STAND_INS[stand_in])
+
+    assert "_access.yaml" not in [name.casefold() for name in os.listdir(vault / "Knowledge Base")]
+    assert _refused(answer), answer
+
+
+@pytest.mark.parametrize("operation", ["append", "delete"])
+def test_a_restricted_writer_cannot_change_the_file_that_the_access_file_links_to(ruled, vault, operation):
+    rules = vault / "Knowledge Base/Notes/rules.yaml"
+    (vault / ACCESS_FILE).rename(rules)
+    (vault / ACCESS_FILE).symlink_to(rules)
+    before = rules.read_bytes()
+    request = {"append": {"content": "note: more"}, "delete": {"confirm": True}}[operation]
+
+    answer = _call(vault, ruled, "manage_memory_file", operation=operation, path="Knowledge Base/Notes/rules.yaml", **request)
+
+    assert rules.read_bytes() == before
+    assert _refused(answer), answer
+
+
+@pytest.mark.parametrize("who", ["writer", "owner"])
+def test_a_page_named_after_the_access_file_moves_alone(ruled, vault, who):
+    before = (vault / ACCESS_FILE).read_bytes()
+    caller = ruled if who == "writer" else principal.owner_principal(surface="mcp")
+    created = _call(vault, caller, "manage_memory_file", operation="create", path=f"{ACCESS_FILE}.md",
+                    content="# Rules\n\nText.\n")
+    assert (vault / f"{ACCESS_FILE}.md").is_file(), created
+
+    moved = _call(vault, caller, "manage_memory_file", operation="move", old_path=f"{ACCESS_FILE}.md",
+                  new_path="Knowledge Base/Notes/moved.yaml.md")
+
+    assert (vault / "Knowledge Base/Notes/moved.yaml.md").is_file(), moved
+    assert (vault / ACCESS_FILE).read_bytes() == before
+    assert not (vault / "Knowledge Base/Notes/moved.yaml").exists()
+
+
+def _describe(vault, name, raw):
+    """A page that names the file as its original, with the hash and the size of `raw`."""
+    (vault / f"{name}.md").write_text(
+        f"---\ntype: source\nevidence_file: {name}\nbinary_sha256: {hashlib.sha256(raw).hexdigest()}\n"
+        f"binary_size: {len(raw)}\n---\nText.\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(("name", "leaves"), [(ACCESS_FILE, False), ("Knowledge Base/Notes/spare.yaml", True)])
+def test_the_access_file_never_leaves_the_disk_for_a_media_store(ruled, vault, name, leaves):
+    _describe(vault, name, (vault / name).read_bytes())
+
+    assert originals.original_state(vault, vault / name).offloadable is leaves
+
+
+@pytest.mark.parametrize("name", [ACCESS_FILE, "Knowledge Base/Notes/other.yaml"])
+def test_the_check_of_the_originals_never_replaces_the_access_file(ruled, vault, tmp_path, monkeypatch, name):
+    """The check restores a damaged original from a file with the recorded hash. The access file is no original."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_ORIGINAL_FIXITY", raising=False)
+    monkeypatch.setattr("evermatter.machine_paths.journal_home", lambda _name: tmp_path / "user-state")
+    copy = "Knowledge Base/Notes/spare.yaml"
+    recorded = (vault / copy).read_bytes()
+    if name != ACCESS_FILE:
+        (vault / name).write_text("excluded:\n  - Notes/Closed\n", encoding="utf-8")
+    before = (vault / name).read_bytes()
+    _describe(vault, copy, recorded)
+    _describe(vault, name, recorded)
+
+    for _ in range(2):  # The first pass can only find the damage.
+        original_fixity.walk(vault)
+        original_fixity.run_pass(vault)
+
+    assert (vault / name).read_bytes() == (before if name == ACCESS_FILE else recorded)
+
+
+@pytest.mark.parametrize(("name", "stays"), [(ACCESS_FILE, True), ("Knowledge Base/Notes/spare.yaml", False)])
+def test_the_conversion_to_shared_originals_leaves_the_access_file(ruled, vault, monkeypatch, name, stays):
+    monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
+    _describe(vault, name, (vault / name).read_bytes())
+
+    with principal.library_scope():
+        plan = original_conversion.convert(vault)
+        original_conversion.convert(vault, dry_run=False, plan_id=plan["plan_id"])
+
+    assert (vault / name).exists() is stays
+
+
+@pytest.mark.parametrize("spelling", [
+    "Knowledge Base\\_access.yaml",
+    "Knowledge Base\\.\\_access.yaml",
+    "Knowledge Base/Notes/../_access.yaml",
+    "knowledge base/_ACCESS.yaml", "Knowledge Base/_access.yaml/rules.md",
+    "Knowledge Base/_acc\u200cess.yaml", "Knowledge Base/_access\ufe0f.yaml", "Knowledge Base/_acc\u034fess.yaml",
+    "Knowledge Base/\u3164_access.yaml", "Knowledge Base/_access\U000e0100.yaml", "Knowledge Base/_áccess.yaml", "Knowledge\ufe0f Base/_access.yaml",
+    "Knowledge Base/_access.yaml.", "Knowledge Base/_access.yaml::$DATA", "Knowledge Base./_access.yaml /rules",
+    "Knowledge Base/_access.yaml/../Notes/new", "Knowledge Base/Notes/../_access.yaml/../Notes",
+])
+def test_each_spelling_that_a_disk_accepts_is_the_access_file(vault, spelling):
+    assert access.holds_access_rules(vault, spelling)
+    other = spelling.replace("ess", "essed").replace("ESS", "ESSED")
+    assert other != spelling
+    assert not access.holds_access_rules(vault, other)
+
+
+def test_another_name_of_the_managed_folder_leads_to_the_empty_place_of_the_access_file(vault):
+    """As the folder's short name on Windows does. Only the disk knows such a name."""
+    (vault / "KNOWLE~1").symlink_to(vault / "Knowledge Base", target_is_directory=True)
+    (vault / "OTHER~1").symlink_to(vault / "Knowledge Base/Notes", target_is_directory=True)
+
+    assert access.holds_access_rules(vault, "KNOWLE~1/_access.yaml")
+    assert not access.holds_access_rules(vault, "OTHER~1/_access.yaml")
+
+
+def test_the_rule_of_the_access_file_is_about_its_folder_too(vault):
+    for path in ("_access.yaml", "Knowledge Base/Notes/_access.yaml", "Knowledge Base/_access.yaml.md", "Knowledge Base"):
+        assert not access.holds_access_rules(vault, path), path
+
+
+@pytest.mark.parametrize("spelling", [
+    "Notes/rules.yaml", "Notes/RULES.yaml", "Notes/rules.yaml.", "Notes/ru\ufe0fles.yaml", "Notes/rules.yaml/x",
+    "Notes/rules.yaml/../new",
+])
+def test_the_missing_target_of_the_access_file_is_the_place_of_the_rules(vault, spelling):
+    """What fills that place is read as the rules, so it is refused as the empty place itself is."""
+    (vault / ACCESS_FILE).symlink_to(vault / "Knowledge Base/Notes/rules.yaml")
+
+    assert access.holds_access_rules(vault, f"Knowledge Base/{spelling}")
+    assert not access.holds_access_rules(vault, f"Knowledge Base/{spelling}".replace("Notes/", "Notes/other-"))
+    assert not access.holds_access_rules(vault, f"Knowledge Base/{spelling}".replace("Notes", "Sources"))
+
+
+@pytest.mark.parametrize("request_", [
+    {"path": "Knowledge Base/Notes/rules.yaml", "content": "excluded: []\n"},
+    {"path": "Knowledge Base/Notes/RULES.yaml", "content": "excluded: []\n"},
+    {"path": "Knowledge Base/Notes/rules.yaml/x", "kind": "dir"},
+], ids=["file", "other case", "folder through it"])
+def test_a_restricted_writer_puts_nothing_where_the_link_of_the_access_file_leads(ruled, vault, request_):
+    (vault / ACCESS_FILE).unlink()
+    (vault / ACCESS_FILE).symlink_to(vault / "Knowledge Base/Notes/rules.yaml")
+
+    answer = _call(vault, ruled, "manage_memory_file", operation="create", **request_)
+
+    assert "rules.yaml" not in [name.casefold() for name in os.listdir(vault / "Knowledge Base/Notes")]
+    assert _refused(answer), answer
+
+
+def test_a_page_that_the_store_serves_is_not_looked_for_on_the_disk(ruled, vault, monkeypatch):
+    """A request reads such a page from the store alone. Any other path is still compared on the disk."""
+    looked, samefile = [], Path.samefile
+    monkeypatch.setattr(store_read, "serves", lambda _root, rel: ownership.classify(rel) is ownership.Ownership.PAGE)
+    monkeypatch.setattr(Path, "samefile", lambda one, other: looked.append(one.name) or samefile(one, other))
+    os.link(vault / ACCESS_FILE, vault / "Knowledge Base/_ACCES~1.YAM")
+
+    assert not access.holds_access_rules(vault, "Knowledge Base/Notes/page.md")
+    assert looked == []
+    assert access.holds_access_rules(vault, "Knowledge Base/_ACCES~1.YAM")
+
+    (vault / ACCESS_FILE).rename(vault / "Knowledge Base/Notes/rules.md")
+    (vault / ACCESS_FILE).symlink_to(vault / "Knowledge Base/Notes/rules.md")
+    assert access.holds_access_rules(vault, "Knowledge Base/Notes/rules.md")
+    assert not access.holds_access_rules(vault, "Knowledge Base/Notes/page.md")
+    assert "rules.md" not in looked and "page.md" not in looked
+
+
+def test_an_access_file_that_links_to_itself_stops_no_other_path(vault):
+    (vault / ACCESS_FILE).symlink_to(vault / ACCESS_FILE)
+
+    assert access.holds_access_rules(vault, ACCESS_FILE)
+    assert not access.holds_access_rules(vault, "Knowledge Base/Notes/page.md")
+
+
+def test_a_second_name_that_the_disk_gives_the_access_file_is_the_access_file(ruled, vault):
+    """As a short name on Windows, which `test_windows_path_alias_guard.py` asks a real disk for."""
+    os.link(vault / ACCESS_FILE, vault / "Knowledge Base/_ACCES~1.YAM")
+    (vault / "Knowledge Base/_OTHER~1.YAM").write_bytes((vault / ACCESS_FILE).read_bytes())
+
+    assert access.holds_access_rules(vault, "Knowledge Base/_ACCES~1.YAM")
+    assert not access.holds_access_rules(vault, "Knowledge Base/_OTHER~1.YAM")
+
+
+def test_the_conversion_leaves_the_access_file_that_a_page_names_as_windows_does(
+    ruled, vault, monkeypatch
+):
+    """Windows reads a backslash in a page's pointer as a separator, so the page binds the file."""
+    supported = frozenset(artifact_lifecycle.LIFECYCLE_IDS)
+    monkeypatch.setattr(artifact_lifecycle, "_supported", supported)
+    monkeypatch.setattr(originals, "companion_paths", lambda relative: tuple(
+        found.as_posix() for found in _sidecar_paths(PureWindowsPath(relative), protected=False)))
+    raw = (vault / ACCESS_FILE).read_bytes()
+    (vault / f"{ACCESS_FILE}.md").write_text(
+        "---\ntype: source\nevidence_file: 'Knowledge Base\\_access.yaml'\n"
+        f"binary_sha256: {hashlib.sha256(raw).hexdigest()}\n"
+        f"binary_size: {len(raw)}\n---\nText.\n",
+        encoding="utf-8")
+
+    with principal.library_scope():
+        plan = original_conversion.convert(vault)
+        original_conversion.convert(vault, dry_run=False, plan_id=plan["plan_id"])
+
+    assert (vault / ACCESS_FILE).read_bytes() == raw
+
+
+@pytest.mark.parametrize(("folder", "allowed"), [
+    ("Knowledge Base/Capture/new-folder", ("fenced-connector", "bound-non-owner", "unfenced-connector", "administration")),
+    ("Knowledge Base/Notes/new-folder", ("unfenced-connector", "administration")),
+])
+def test_a_folder_is_created_only_where_the_writer_may_create_a_file(confined, vault, folder, allowed):
+    _, authenticate = confined
+    for kind, who in _writers(authenticate).items():
+        answer = _call(vault, who, "manage_memory_file", operation="create", kind="dir", path=folder)
+
+        assert (vault / folder).is_dir() == (kind in allowed), (kind, answer)
+        assert _refused(answer) == (kind not in allowed), (kind, answer)
+        if (vault / folder).is_dir():
+            (vault / folder).rmdir()
+
+
+def test_the_same_writer_still_writes_beside_the_access_file(ruled, vault):
+    answer = _call(vault, ruled, "manage_memory_file", operation="append", path="Knowledge Base/Notes/spare.yaml",
+                   content="note: more")
+
+    assert not _refused(answer), answer
+    assert "note: more" in (vault / "Knowledge Base/Notes/spare.yaml").read_text(encoding="utf-8")
+
+
+def test_the_owner_still_changes_the_access_file(ruled, vault):
+    answer = _call(vault, principal.owner_principal(surface="mcp"), "manage_memory_file", operation="append",
+                   path=ACCESS_FILE, content="# note")
+
+    assert "# note" in (vault / ACCESS_FILE).read_text(encoding="utf-8"), answer
 
 
 def test_an_adoption_run_is_a_write_only_the_unrestricted_may_start(confined, vault):

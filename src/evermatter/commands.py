@@ -57,6 +57,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 from typing_extensions import TypedDict
 
+from . import access as access_module
 from . import activation_conventions as activation_conventions_module
 from . import activation_result as activation_result_module
 from . import add as add_module
@@ -265,6 +266,7 @@ from .query_compat import public_filter_annotation as _public_filter_annotation
 from .vault import (
     VaultPathError,
     admit_write_target,
+    excluded_path,
     inbound_pages_named,
     latest_operation_id,
     read_bytes_without_pinning,
@@ -5797,7 +5799,7 @@ def _replacement_predecessor_hash(vault_root: Path, old_path: str) -> str:
         raise ValueError(f"{refusal.code}: {refusal.reason}") from None
     # A predecessor the caller may not see is unavailable exactly as a missing
     # one is, and is never read.
-    if egress_module.write_target_withheld(vault_root, old_path):
+    if excluded_path(vault_root, old_path) or egress_module.write_target_withheld(vault_root, old_path):
         raise ValueError(unavailable)
     try:
         return hashlib.sha256(read_bytes_without_pinning(
@@ -7152,6 +7154,8 @@ def op_delete(
         admit_write_target(vault_root, rel)
         # A store-mode folder exists while the store holds a page below it, projected or not.
         is_dir = abs_path.is_dir() or store_read_module.holds_folder(vault_root, rel)
+        if is_dir and excluded_path(vault_root, rel):
+            is_dir = False  # the file backend answers it as a missing path
     except VaultPathError as refusal:
         if refusal.code == "WRITE_REFUSED":
             raise ValueError(f"{refusal.code}: {refusal.reason}") from None
@@ -7341,8 +7345,9 @@ def op_list_inbound_links(
     relation_vocabulary_module.validate_candidate_limit(limit)
     target = _resolve_memory_identifier(vault_root, target)
     # The caller's view (`None` for the owner): a bare link counts when the
-    # target's basename is unique among the pages the caller may see.
-    visible = egress_module.visible_page_filter(vault_root)
+    # target's basename is unique among the pages the caller may see. A page in an
+    # `excluded` folder is no page for the owner either.
+    visible = access_module.outside_excluded(vault_root, egress_module.visible_page_filter(vault_root))
     try:
         target_norm = list_inbound_links_module.normalize_target(vault_root, target)
     except list_inbound_links_module.ListInboundLinksError as e:
@@ -7385,6 +7390,7 @@ def op_list_inbound_links(
         pages = inbound_pages_named(vault_root, match_target.removesuffix(".md"))
     else:
         pages = []
+    pages = [page for page in pages if not access_module.refuse_if_excluded(vault_root, page)]
     # Only a restricted caller hears a missing target as a withheld one; the filter, which a bound
     # store applies to every caller, decides the target pages that exist.
     restricted = egress_module.caller_restricted(vault_root)
@@ -7401,6 +7407,7 @@ def op_list_inbound_links(
         else:
             result = list_inbound_links_module.list_for_target(
                 vault_root, target_norm, visible=visible, governed=restricted,
+                lineage=not excluded_path(vault_root, target_norm),
             )
             payload = result.as_dict()
             if replaced := source_corrections.silence(vault_root):
@@ -8316,7 +8323,8 @@ def op_activate_context(
                                 records_digest.SPAN
                             ):
                                 records_cut = records_digest.for_packet(
-                                    vault_root, packet, store_reads, linked=records_linked,
+                                    vault_root, packet, store_reads, linked=records_linked, turn=str(turn or ""),
+                                    focus=bounded.focus if bounded is not None else "",
                                 )
                             read_next_action.settle_records(
                                 packet, records_cut, next_action_held, trigger=trigger, turn=turn,
@@ -11042,6 +11050,7 @@ def op_capture_source(
                 domain=domain, url=url, slug=slug,
             )
             add_module.capture_classification(vault_root, sensitivity, prepared.kind, plan)
+            add_module.plan_projects(vault_root, projects)
         except add_module.AddError as error:
             raise ValueError(f"{error.code}: {error.reason}") from error
         # Planning checks the supplied form before any bytes move. The arriving save plans it again.

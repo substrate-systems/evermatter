@@ -6,6 +6,7 @@ import stat
 from pathlib import Path
 from typing import Any
 
+from .. import access
 from . import egress
 from . import policy as policy_module
 from .principal import OWNER_AUDIENCE, RequestPrincipal, effective_principal
@@ -26,6 +27,8 @@ def _canonical_vault_path(vault_root: Path, raw_path: object) -> str:
     if candidate.is_absolute() or any(part in {"", ".", ".."} for part in candidate.parts):
         raise InspectionError("INVALID_INSPECTION_PATH", "path must be canonical")
     root = Path(vault_root)
+    if access.refuse_if_excluded(root, candidate.as_posix()):  # An excluded item is absent, for the owner too.
+        raise InspectionError("INVALID_INSPECTION_PATH", "path must be canonical")
     from ..vault_store import read as store_read
 
     if store_read.serves(root, candidate.as_posix()):

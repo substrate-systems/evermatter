@@ -58,12 +58,15 @@ def list_inbound_links(
 
 def list_for_target(
     vault_root: Path, target: str, *, visible: Callable[[str], bool] | None = None,
-    governed: bool = False,
+    governed: bool = False, lineage: bool = True,
 ) -> ListInboundLinksResult:
-    """List inbound links after the caller validates and admits the normalized target."""
+    """List inbound links after the caller validates and admits the normalized target.
+
+    `lineage` reads the places that the target left, so it is off for a target that the caller may not see.
+    """
     # A hub's list for a restricted caller must not refuse for a backlog of waiting pages, so it omits them.
     matches = find_inbound_wikilinks(
-        vault_root, target, visible=visible, governed=governed, omit_waiting=governed,
+        vault_root, target, visible=visible, lineage=lineage, governed=governed, omit_waiting=governed,
     )
     return ListInboundLinksResult(
         target=target,

@@ -377,6 +377,10 @@ def _write(
     with _store(vault_root, mode="create" if create else "write", deadline=deadline) as conn:
         if not wait_for_lock:
             conn.execute("PRAGMA busy_timeout=0")
+        elif deadline is not None:
+            # Opening the store used part of the time, so the wait for the write lock gets only what is left.
+            left = min(_STORE_TIMEOUT_SECONDS, max(0.0, deadline - time.monotonic()))
+            conn.execute(f"PRAGMA busy_timeout={int(left * 1000)}")
         _limit_sqlite_work(conn, deadline)
         conn.execute("BEGIN IMMEDIATE")
         _limit_sqlite_work(conn, work_deadline)

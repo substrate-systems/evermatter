@@ -8249,7 +8249,8 @@ def folder_variants(names: Iterable[str], name: str) -> list[str]:
 
 
 def respell_new_path(
-    vault_root: Path, rel: str, *, replacing: str | None = None, leaf_is_folder: bool = False
+    vault_root: Path, rel: str, *, replacing: str | None = None, leaf_is_folder: bool = False,
+    holds_outside_files: bool = False,
 ) -> str:
     """The spelling under which a path that a writer is about to create joins the vault.
 
@@ -8273,9 +8274,12 @@ def respell_new_path(
     renames it. Each component costs one `lstat`, and each folder on the way
     one listing; the destination's own folder is not listed when the leaf is an
     existing file. Fails open to `rel` when a component cannot be read.
+
+    Where the store holds a folder, a spelling that only the disk shows does not count. It counts for a folder that
+    holds files a person put there (`holds_outside_files`, the advice for an outside edit).
     """
     parts = [part for part in str(rel).replace("\\", "/").split("/") if part]
-    stored = _respell_in_store(Path(vault_root), parts, replacing, leaf_is_folder)
+    stored = _respell_in_store(Path(vault_root), parts, replacing, leaf_is_folder, holds_outside_files)
     if stored is not None:
         return stored
     root = Path(vault_root)
@@ -8465,15 +8469,32 @@ def _steered_folder(
     return targets[0] if len(targets) == 1 else canonical_variant(vault_root, prefix, targets, entries)
 
 
+def _respells_folder(replacing: str | None, prefix: str, part: str) -> bool:
+    """Whether the move out of `replacing` has changed only the spelling of a folder by `part` below `prefix`.
+
+    It stays true below that folder: the rest of the path then lies in the spelling that the move chose.
+    """
+    if replacing is None:
+        return False
+    asked = [*filter(None, prefix.split("/")), part]
+    for depth, (left, new) in enumerate(zip(replacing.split("/")[:-1], asked, strict=False)):
+        if left != new:
+            return vault_name_key(left) == vault_name_key(new) or (
+                separator_rule_applies("/".join(asked[:depth]))
+                and folder_lookalike_key(left) == folder_lookalike_key(new)
+            )
+    return False
+
+
 def _respell_in_store(
-    vault_root: Path, parts: list[str], replacing: str | None, leaf_is_folder: bool
+    vault_root: Path, parts: list[str], replacing: str | None, leaf_is_folder: bool, holds_outside_files: bool = False
 ) -> str | None:
-    """``respell_new_path`` for a stored page, reading folders from the store and the disk.
+    """``respell_new_path`` for a stored page, reading folders from the store, and the disk where the store has none.
 
     It returns None for a path that the store does not serve: a page that it owns, or with
     `leaf_is_folder` a folder whose pages it owns. A stored page may have no file yet,
-    so a folder that only the store knows would read as new. A folder that holds no page (one with
-    only binaries) is not in the store, so the disk adds its names.
+    so a folder that only the store knows would read as new. The disk adds the names of folders that hold nothing
+    stored.
     """
     from .vault_store import mode, ownership, read
 
@@ -8488,16 +8509,28 @@ def _respell_in_store(
     spelled: list[str] = []
     with read.snapshot(vault_root) as view:
 
-        def names_in(prefix: str) -> set[str]:
-            names = {child.name for child in view.children(prefix)}
-            names.update(_listed(vault_root / prefix if prefix else vault_root))
-            return names
+        def names_in(prefix: str, part: str, rest: list[str]) -> set[str]:
+            folder = (bool(rest) or leaf_is_folder) and not (
+                holds_outside_files or _respells_folder(replacing, prefix, part)
+            )
+            names = stored_names(view, prefix) if folder else {child.name for child in view.children(prefix)}
+            held = part in names or held_fs.name_variants(names, part) or (
+                separator_rule_applies(prefix) and folder_variants(names, part)
+            )
+            # The store decides between the spellings of a folder that it holds: a folder that only the disk shows
+            # would take the write into a spelling that the commit refuses. A file that exists as asked keeps its path,
+            # and a move out of the stored spelling (the merge of a split) may choose the one on disk.
+            if held and folder and not (
+                rest and _stored_or_on_disk(vault_root, view, "/".join(filter(None, (prefix, part, *rest))))
+            ):
+                return names
+            return names | set(_listed(vault_root / prefix if prefix else vault_root))
 
         for index, part in enumerate(parts):
             prefix = "/".join(spelled)
-            names = names_in(prefix)
+            rest = parts[index + 1 :]
+            names = names_in(prefix, part, rest)
             if part in names:
-                rest = parts[index + 1 :]
                 part = _split_spelling(
                     vault_root, names, part, prefix, replacing,
                     exists=lambda name, prefix=prefix, rest=rest: _stored_or_on_disk(
@@ -8522,6 +8555,14 @@ def _respell_in_store(
                 break
             spelled.append(variant)
     return "/".join(spelled)
+
+
+def stored_names(view: Any, prefix: str) -> set[str]:
+    """The names that the store holds in a folder: its pages, its binaries and the folders that hold either."""
+    names = {child.name for child in view.children(prefix)}
+    keys = {vault_name_key(name) for name in names}
+    # `child_names` adds the binaries, but gives one spelling for each key; the pages' own spellings stand.
+    return names | {name for name in view.child_names(prefix) if vault_name_key(name) not in keys}
 
 
 def folder_entries(vault_root: Path, view: Any, rel: str) -> set[str] | None:
@@ -8654,6 +8695,21 @@ def _write_target_withheld(vault_root: Path, resolved: Path, vault_resolved: Pat
     return egress.write_target_withheld(vault_root, rel)
 
 
+def excluded_path(vault_root: Path, path: str) -> bool:
+    """Whether `_access.yaml` excludes the place that `path` names, as spelled or as a link leads to it."""
+    from . import access
+
+    indexable = access.indexable_filter(vault_root)[1]
+    if indexable is None:
+        return False
+    try:
+        place = resolve_under_vault(vault_root, path, return_details=True)
+    except VaultPathError:
+        return False
+    assert isinstance(place, VaultPathResolution)
+    return not (indexable(place.relative) and indexable(place.resolved_relative))
+
+
 def missing_path_reason(path: str) -> str:
     """The NOT_FOUND text for a vault path that does not exist.
 
@@ -8733,7 +8789,8 @@ def resolve_under_vault(
     first, from scope sets alone, so a withheld, an absent and a read-only target
     raise the same `WRITE_REFUSED`. For any other caller, with `must_exist`, an
     existing file it may not see (`egress.write_target_withheld`) raises exactly
-    the NOT_FOUND an absent path raises.
+    the NOT_FOUND an absent path raises; for every caller, so does any path in an
+    `excluded` folder of `_access.yaml`.
 
     Raises VaultPathError with code in {INVALID_PATH, NOT_FOUND,
     NOT_A_FILE, NOT_A_DIR}.
@@ -8814,8 +8871,14 @@ def resolve_under_vault(
             )
         raise VaultPathError(code="INVALID_PATH", reason=reason)
 
+    excluded = False
     if refuse_withheld:
+        from . import access
+
         admit_write_target(vault_root, rel, resolved)
+        excluded = any(
+            access.refuse_if_excluded(vault_root, form) for form in (rel, resolved.relative_to(vault_resolved).as_posix())
+        )
     if stored and (must_exist or must_be_file or must_be_dir):
         key = resolved.relative_to(vault_resolved).as_posix()
         with store_read.snapshot(vault_root) as view:
@@ -8825,7 +8888,7 @@ def resolve_under_vault(
         exists = is_file or is_dir
     if must_exist and (
         not (exists if stored else _path_exists(candidate))
-        or (refuse_withheld and _write_target_withheld(vault_root, resolved, vault_resolved))
+        or (refuse_withheld and (excluded or _write_target_withheld(vault_root, resolved, vault_resolved)))
     ):
         raise VaultPathError(code="NOT_FOUND", reason=missing_path_reason(rel))
     if must_be_file and (exists if stored else _path_exists(candidate)) and not (
@@ -11288,7 +11351,7 @@ def find_inbound_wikilinks(
 
     `visible` is a reader's view (see `egress.visible_page_filter`; `None`
     for the owner): uniqueness is then counted over the pages it admits, as
-    in a vault without the others. Only a basename that is shared is decided.
+    in a vault without the others.
 
     `target_has_no_file` says the target is a page that the vault holds but has no file yet (a
     store page that the projector has not written): the basename count includes it, so a bare
@@ -11599,7 +11662,7 @@ def _select_inbound_wikilinks(
     )
 
     stem_count = data.stem_counts.get(target_basename, 0)
-    if visible is not None and stem_count > 1:
+    if visible is not None and stem_count:
         stem_count = sum(
             1
             for rel in data.stem_paths.get(target_basename, ())
@@ -12539,20 +12602,23 @@ def writer_link_visibility(vault_root: Path) -> Callable[[str], bool] | None:
     """The pages a writer's own links may resolve to, or `None` for every page.
 
     `None` for the owner and on an ungoverned vault, so their writes resolve
-    exactly as before. For any other writer under a policy, a link resolves
+    exactly as before, unless `_access.yaml` excludes a folder: no writer's link
+    leads there. For any other writer under a policy, a link resolves
     only over the pages that writer may see: a stem, title or path that
     matches only withheld pages resolves as it would if those pages were
     absent, and an ambiguity names only visible pages.
     """
+    from . import access
     from .governance import egress
     from .governance.principal import effective_principal
 
     # A bound store hands every caller a release filter, the owner's too; "restricted" is the question this answers.
     # The explicit principal keeps a caller that no surface bound restricted: without it, no armed connector
     # boundary reads that caller as unrestricted.
-    if not egress.caller_restricted(vault_root, principal=effective_principal()):
-        return None
-    return egress.visible_page_filter(vault_root)
+    restricted = egress.caller_restricted(vault_root, principal=effective_principal())
+    return access.outside_excluded(
+        vault_root, egress.visible_page_filter(vault_root) if restricted else None
+    )
 
 
 def normalize_wikilink(

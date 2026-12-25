@@ -12,7 +12,14 @@ from contextlib import closing
 import numpy as np
 import pytest
 
-from evermatter import context_catalogue, embeddings, passage_terms, vecstore, working_set_index
+from evermatter import (
+    context_catalogue,
+    embeddings,
+    passage_terms,
+    record_word_index,
+    vecstore,
+    working_set_index,
+)
 from evermatter.embedding_index import CHUNK_PATH_LOG, EmbeddingIndex, _ensure_store_stamps
 from evermatter.vault_store import sidecar_registry, store_guard
 
@@ -83,3 +90,12 @@ def test_every_table_of_a_context_catalogue_has_a_registry_entry_and_a_new_one_f
         assert store_guard.unclassified(conn, sidecar_registry.CONTEXT_CATALOGUE) == []
         conn.execute("CREATE TABLE a_table_with_no_entry(path TEXT)")
         assert store_guard.unclassified(conn, sidecar_registry.CONTEXT_CATALOGUE) == ["a_table_with_no_entry"]
+
+
+def test_every_table_of_a_records_word_index_has_a_registry_entry_and_a_new_one_fails_the_walk(tmp_path):
+    """Defect: a table that joins the word index and names pages, with no decision whether recall takes the cut."""
+    (tmp_path / "Knowledge Base").mkdir()
+    with closing(record_word_index._open(tmp_path)) as conn:
+        assert store_guard.unclassified(conn, sidecar_registry.RECORD_WORDS) == []
+        conn.execute("CREATE TABLE a_table_with_no_entry(path TEXT)")
+        assert store_guard.unclassified(conn, sidecar_registry.RECORD_WORDS) == ["a_table_with_no_entry"]

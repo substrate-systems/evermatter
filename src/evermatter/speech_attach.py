@@ -294,10 +294,11 @@ def resolve(
     if media_engines.engine_for(media_type) != engine:
         raise refuse("ATTACH_NOT_MEDIA", f"{binary.name!r} is not {what}")
     relative = binary.relative_to(vault).as_posix()
-    if access.access_tier(vault, relative) in {access.TIER_EXCLUDED, access.TIER_READONLY}:
+    tier = access.access_tier(vault, relative)
+    if tier == access.TIER_READONLY:
         raise refuse("MEDIA_PATH_ACCESS_DENIED", f"media path is not writable under _access.yaml: {relative}")
     stored = originals.original_state(vault, relative)
-    if not stored.present or stored.binary_sha256 is None or stored.binary_size is None:
+    if tier == access.TIER_EXCLUDED or not stored.present or stored.binary_sha256 is None or stored.binary_size is None:
         raise refuse("MEDIA_NOT_FOUND", "this recording has no original and Source page; process it first")
     content = media_processing._read_sidecar_text(vault, stored.sidecar_path)  # noqa: SLF001 - the one reader that confines a sidecar to the vault
     if content is None:

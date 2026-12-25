@@ -2692,6 +2692,40 @@ def _check_media_blocking_companions(vault_root: Path | None) -> DoctorCheck | N
     )
 
 
+#: How many incomplete pictures and documents the doctor names.
+_INCOMPLETE_SHOWN = 20
+
+
+def _check_incomplete_readings(vault_root: Path | None) -> DoctorCheck | None:
+    """The pictures and documents whose text is incomplete because their reading was stopped, from the store's index."""
+    if vault_root is None:
+        return None
+    from . import ocr_facts
+    from .vault_store import mode as store_mode
+    from .vault_store import read
+
+    try:
+        if not store_mode.store_mode_for_reads(vault_root):
+            return None  # without the store's index only a read of every page can tell
+        with read.snapshot(vault_root) as view:
+            # Only the current page of an original names it; the page of an earlier extraction does not.
+            marked = view.pages_with_text("extracted_by", ocr_facts.INCOMPLETE_MARK, beside="evidence_file")
+    except (OSError, sqlite3.Error, OpError):
+        return None
+    paths = [path for path, engine in marked if ocr_facts.ocr_text_incomplete(engine)]
+    if not paths:
+        return _check("media.incomplete", "pass", "No picture or document has an incomplete text from a stopped reading.")
+    shown = paths[:_INCOMPLETE_SHOWN]
+    more = len(paths) - len(shown)
+    return _check(
+        "media.incomplete", "pass",
+        f"{len(paths)} picture(s) or document(s) have an incomplete text, because their reading was stopped: "
+        f"{'; '.join(shown)}{f', and {more} more' if more else ''}.",
+        "The notice in each page says what can read the rest.",
+        details={"count": len(paths), "pages": shown},
+    )
+
+
 def _check_media_child(vault_root: Path | None) -> DoctorCheck | None:
     """Media children that keep dying by a signal. A check of its own, so an old failed job cannot hide it."""
     if vault_root is None:
@@ -5029,7 +5063,9 @@ def _doctor_report(
     media_child = _check_media_child(vault_root)
     if media_child is not None:
         checks.append(media_child)
-    for disk_check in (_check_disk_usage(vault_root), _check_media_blocking_companions(vault_root)):
+    for disk_check in (
+        _check_disk_usage(vault_root), _check_media_blocking_companions(vault_root), _check_incomplete_readings(vault_root)
+    ):
         if disk_check is not None:
             checks.append(disk_check)
     media_gpu = _check_media_gpu(vault_root)

@@ -49,15 +49,18 @@ def terms(frontmatter: Mapping[str, Any], rel_path: str) -> str:
 
 
 def label(frontmatter: Mapping[str, Any], rel_path: str) -> str | None:
-    """`<album> · <folder> · 14 Jul 2024 18:02` for a picture, with missing parts left out; None for any other page.
+    """`<album> · <folder> · 14 Jul 2024 18:02` for a picture, with missing parts left out.
 
     A picture with no album names its tree instead. The folder is the last folder of its first
-    recorded path. The time is the capture time as the file states it, never converted.
+    recorded path. The time is the capture time as the file states it, never converted. A picture whose
+    reading was stopped says so at the end, and so does a document, which has no other label, so a search
+    result never shows such a text as complete. None for any other page.
     """
-    if not is_picture(frontmatter):
-        return None
-    from . import preserve
+    from . import ocr_facts, preserve
 
+    incomplete = ocr_facts.INCOMPLETE_LABEL if ocr_facts.ocr_text_incomplete(frontmatter.get("extracted_by")) else None
+    if not is_picture(frontmatter):
+        return incomplete
     albums = _albums(frontmatter)
     first_path = _collection_paths(frontmatter)[:1]
     folders = (
@@ -67,6 +70,7 @@ def label(frontmatter: Mapping[str, Any], rel_path: str) -> str | None:
         albums[0] if albums else preserve.artifact_tree_label(rel_path),
         folders[-1] if folders else None,
         _when(frontmatter),
+        incomplete,
     ]
     text = _SEPARATOR.join(part for part in parts if part)
     return text or None
