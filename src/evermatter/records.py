@@ -91,7 +91,7 @@ _EXPORT_CHECKPOINT_DOMAIN = b"exomem-collection-store-export-checkpoint:v1\0"
 #: never what the comparison looks at.
 _ROUND_TRIP_PROBE_KEY = "00000000-0000-4000-8000-000000000000"
 _MAX_RECEIVED_KEY_CHARS = 256
-_HELD_TYPE = "held-record"
+_HELD_TYPE = record_formats.HELD_TYPE
 _HELD_DIRECTORY = "Held"
 #: Tagged form for the floats strict JSON cannot spell, restored on resume.
 _HELD_FLOAT_TAG = "__float__"
@@ -1089,6 +1089,8 @@ def _validate_artifact_delivery(
 
     evidence_page = str(delivery["evidence_page"])
     try:
+        if vault.excluded_path(root, evidence_page):
+            raise vault.VaultPathError("NOT_FOUND", vault.missing_path_reason(evidence_page))
         page_path, page_rel = vault.resolve_under_vault(
             root, evidence_page, must_exist=True, must_be_file=True
         )

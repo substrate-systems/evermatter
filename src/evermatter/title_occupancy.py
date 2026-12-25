@@ -14,7 +14,7 @@ from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Protocol
 
-from . import find, kbdir, layout, obsidian_links, readiness
+from . import access, find, kbdir, layout, obsidian_links, readiness
 from .held_fs import vault_name_key
 from .vault import (
     WikilinkResolver,
@@ -45,19 +45,22 @@ def owned_pages(vault_root: Path) -> Callable[[str], bool]:
 
     A name or a title that a page outside the managed root holds never makes a new page's name unique. That page is
     a folder that the layout record lists as unmanaged, a dot folder or the import staging folder, and it is read-only
-    input. The record is read when the predicate first answers, so a write that asks nothing never reads it.
+    input. A page in an `excluded` folder of `_access.yaml` holds no name either: a number would tell that it is there.
+    Both records are read when the predicate first answers, so a write that asks nothing never reads them.
     """
     managed: kbdir.Managed | None = None
+    indexable: Callable[[str], bool] | None = None
 
     def owned(path: str) -> bool:
-        nonlocal managed
+        nonlocal managed, indexable
         if managed is None:
             managed = layout.managed_of(vault_root)
+            indexable = access.outside_excluded(vault_root, None)
         # The name key makes the unmanaged entries compare as the rest of the vault's names do.
         inside = kbdir.managed_split(
             path, key=vault_name_key, layout=managed.layout, unmanaged=managed.unmanaged
         )
-        return inside is not None and not in_excluded_scan_dir(path)
+        return inside is not None and not in_excluded_scan_dir(path) and (indexable is None or indexable(path))
 
     return owned
 
@@ -257,7 +260,8 @@ class TitleCheck:
         A new name asks about the owned pages (`name_holder`). A rename's safe name asks about every page that a
         bare link to its stem resolves over: each page the resolver indexes, inside the managed root or not, by
         the exact stem or by Obsidian's file-name key, and each live page whose lineage holds that stem. The
-        writer's view filters none of them, as `name_holder` explains. `excluding` names the page being renamed.
+        writer's view filters none of them, as `name_holder` explains, but a page in an `excluded` folder of
+        `_access.yaml` holds no name for any writer. `excluding` names the page being renamed.
         """
         if self._rename:
             resolver = self._resolver()
@@ -267,9 +271,10 @@ class TitleCheck:
             pages = {f"{path}.md" for path in resolver.stems.get(stem, ())}
             pages.update(resolver.link_index.get(vault_name_key(stem), ()))
             pages.discard(excluding)
+            shown = access.outside_excluded(self._root, None)
             # A prior stem answers a bare link only when no live stem or title does, so it is asked last.
-            return bool(pages) or any(
-                page != excluding for page in prior_stem_pages(self._root, stem, resolver, visible=None)
+            return any(shown is None or shown(page) for page in pages) or any(
+                page != excluding for page in prior_stem_pages(self._root, stem, resolver, visible=shown)
             )
         if self._name_holder is None:
             self._name_holder = name_holder(self._root, self._resolver)

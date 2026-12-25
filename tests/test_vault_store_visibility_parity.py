@@ -82,14 +82,14 @@ DIFFERENCES: dict[str, tuple[tuple[tuple[str, ...], ...], str]] = {
 #: released answer, so its parity proves only that the refusal names no withheld page. A read that starts or stops
 #: refusing fails here.
 LINEAGE_REFUSALS: dict[str, str] = {
-    # This harness binds no store runtime, so a Records read decides the collection's manifest path as a page. That
-    # path is no store page and holds no lineage, so a class policy withholds it. A request that the service routes
-    # binds the runtime and decides through the collection's governance instead (`test_sensitivity_lineage`).
+    # These samples name a collection that the vault does not hold.
     **dict.fromkeys((
-        "maintain_memory:structured-files", "plan_memory:history", "plan_memory:query", "plan_memory:validate",
-        "record_memory:history", "record_memory:import:preview", "record_memory:import:status",
-        "record_memory:inspect", "record_memory:query", "record_memory:validate",
+        "plan_memory:history", "plan_memory:query", "plan_memory:validate", "record_memory:validate",
     ), "COLLECTION_NOT_FOUND"),
+    # The sample dataset keeps its rows in a file and its manifest carries no class, so the caller finds it. The
+    # refusal is the one that the owner gets.
+    "maintain_memory:structured-files": "UNSUPPORTED_STORAGE",
+    **dict.fromkeys(("record_memory:import:preview", "record_memory:import:status"), "IMPORT_UNAVAILABLE"),
     **dict.fromkeys(("adoption_studio:status", "adoption_studio:work-item"), "RUN_NOT_FOUND"),
     **dict.fromkeys((
         "audit", "connect_memory:suggest-relations", "maintain_memory:audit", "maintain_memory:backfill-ids",
@@ -154,6 +154,9 @@ LINEAGE_NO_PAGE: dict[str, str] = {
     "query_dataset": "the rows of a CSV dataset",
     "record_memory:describe": "the Records contract",
     "record_memory:find_title": "that the collection has no exact-title lookup",
+    "record_memory:history": "that the dataset's row has no retained versions",
+    "record_memory:inspect": "the declaration of a CSV dataset",
+    "record_memory:query": "the rows of a CSV dataset",
     "review_memory:adoption": "no adoption run",
     "review_memory:dispositions": "the review dispositions",
     "review_memory:evolution": "no timeline: the sample vault holds no dated revisions",

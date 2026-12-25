@@ -49,6 +49,10 @@ FOR_EDIT = "for_edit"
 #: sources of its revisions. A read of a switched-off skill without `FOR_EDIT` serves none of them.
 TEXT_FIELDS = ("body", "content", "units", "embeds", "revision_history")
 
+#: What the block says in place of a skill's files when nobody could list them, such as while the private path check
+#: after a start still runs.
+FILES_UNCHECKED = "this skill's folder could not be checked, so its files are not listed; read this page again shortly"
+
 _OFF = "This skill is switched off. Do not follow it, even when the person names it, until the person switches it on."
 
 #: What a read of a switched-off skill says in place of `FOLLOW`: by a status that is not live, or by both invocation
@@ -159,7 +163,8 @@ def for_page(
 
     A switched-off skill says so in place of the follow text and lists no linked skill or file; the read that carries
     the block leaves out its `TEXT_FIELDS` unless it was made `for_edit` (`without_text`). A switched-on one also
-    lists the files of its folder when the caller may read any (`skill_files.list_files`). An explicit-only skill
+    lists the files of its folder when the caller may read any (`skill_files.list_files`), or says in `files_unchecked`
+    that they could not be listed: the follow text and the linked skills hold without them. An explicit-only skill
     carries `explicit_only` beside the follow text, since no route offered it and a read by name is how it is used.
     """
     basis = lifecycle_statuses.Basis(root)
@@ -172,7 +177,11 @@ def for_page(
     block = live(root, path, body, purpose=purpose, basis=basis)
     if skill_mode == vault_skills.MODE_EXPLICIT_ONLY:
         block["explicit_only"] = EXPLICIT_ONLY
-    block.update(files_fields(root, path))
+    try:
+        block.update(files_fields(root, path))
+    except Exception:  # noqa: BLE001 - a folder that cannot be listed costs the block its files only
+        log.debug("skill block: files not listed", exc_info=True)
+        block["files_unchecked"] = FILES_UNCHECKED
     return block | settings
 
 

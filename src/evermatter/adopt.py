@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    access,
     adoption_plan,
     capabilities,
     context_refs,
@@ -45,7 +46,9 @@ from .vault import (
     VaultPathError,
     batch_atomic_write,
     escape_wikilinks_for_log,
+    excluded_path,
     kb_root,
+    missing_path_reason,
     parse_frontmatter,
     plan_log_content,
     plan_log_entries,
@@ -233,6 +236,8 @@ def _resolve_manifest_path(root: Path, manifest_path: str | None, today: dt.date
         connector_boundary.require_create(root, rel)
     except ValueError as error:
         raise AdoptError("WRITE_REFUSED", "target is unavailable") from error
+    if (protected := access.writable_reason(root, rel)) is not None:
+        raise AdoptError("READONLY_PROTECTED", protected)
     from .vault_store import read as store_read
 
     if defaulted:
@@ -773,6 +778,8 @@ def create_draft_notes(
 
 def _resolve_selected_text_file(root: Path, raw: str) -> tuple[Path, str] | dict:
     try:
+        if excluded_path(root, raw):
+            raise VaultPathError("NOT_FOUND", missing_path_reason(raw))
         abs_path, rel = resolve_under_vault(root, raw, must_exist=True, must_be_file=True)
     except VaultPathError as e:
         return {"path": raw, "code": e.code, "reason": e.reason}
@@ -1391,6 +1398,8 @@ def _source_wikilink_path(rel_path: str) -> str:
 
 def _resolve_compile_selection(root: Path, raw: str) -> dict:
     try:
+        if excluded_path(root, raw):
+            raise VaultPathError("NOT_FOUND", missing_path_reason(raw))
         abs_path, rel = resolve_under_vault(root, raw, must_exist=True, must_be_file=True)
     except VaultPathError as e:
         return {"kind": "skip", "path": raw, "code": e.code, "reason": e.reason}

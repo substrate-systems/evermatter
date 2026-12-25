@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from pathlib import Path
@@ -62,6 +63,13 @@ def test_excluded_hides_and_blocks(vault: Path) -> None:
     assert access.is_indexable(vault, "Knowledge Base/Private/secret.md") is False
     assert access.is_indexable(vault, "Knowledge Base/Notes/x.md") is True
     assert access.writable_reason(vault, "Knowledge Base/Private/secret.md") is not None
+
+
+def test_a_path_is_judged_by_the_place_it_names(vault: Path) -> None:
+    _write_cfg(vault, "excluded:\n  - Private\n")
+    for spelled in ("Open/../Private/a.md", "./Private/a.md", "Private//a.md", "Open/./../Private/a.md"):
+        assert access.access_tier(vault, f"Knowledge Base/{spelled}") == access.TIER_EXCLUDED, spelled
+    assert access.access_tier(vault, "Knowledge Base/Private/../Open/a.md") == access.TIER_READ_WRITE
 
 
 def test_excluded_outranks_readonly(vault: Path) -> None:
@@ -517,6 +525,21 @@ def test_a_restart_beside_a_broken_file_keeps_the_last_rules(vault: Path) -> Non
     assert "in force before" in access.unread_rules(vault)
 
 
+@pytest.mark.parametrize("folder", ["Notes/Cafe\u0301", "Notes/\uff23afe"])
+def test_rules_that_an_earlier_release_kept_still_close_their_folder(vault: Path, folder: str) -> None:
+    """An earlier release kept each name as it was typed. The file is broken when the new release first starts."""
+    from evermatter import state_paths
+
+    state = state_paths.ensure_vault_state_dir(vault)
+    kept = {"fingerprint": "earlier", "readonly": [], "excluded": [folder]}
+    (state / access.KEPT_RULES_FILENAME).write_text(json.dumps(kept), encoding="utf-8")
+    _write_cfg(vault, "excluded: [\n")
+    _restart()
+
+    assert access.access_tier(vault, f"Knowledge Base/{folder}/page.md") == access.TIER_EXCLUDED
+
+
+
 @pytest.mark.parametrize(("text", "closed"), FAULTY.values(), ids=FAULTY)
 def test_a_first_file_with_a_fault_closes_what_it_can_and_says_so(vault: Path, text: str, closed: tuple[str, ...]) -> None:
     """Catches a first slip that hides nothing without a word, or that shuts the owner out of every page."""
@@ -720,6 +743,43 @@ def test_a_link_to_a_missing_file_is_a_file_that_cannot_be_opened(vault: Path) -
     assert disclosure._load_access(vault)[0] == disclosure.STATE_UNKNOWN
 
 
+def test_the_engine_answers_no_query_of_records_while_the_owner_is_owed_a_warning(vault: Path) -> None:
+    """Catches a reply of the Rust engine without the warning, also when the fault comes while the engine reads."""
+    from evermatter import read_engine_client
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    config = _write_cfg(vault, "readonly:\n  - Notes\n")
+    with request_scope(owner_principal(surface="mcp")):
+        assert read_engine_client._released_whole(vault)
+        before = access.policy_fingerprint(vault), read_engine_client.governance_digest(vault)
+        config.write_text("readonly:\n  - Notes\nmine: 1\n", encoding="utf-8")
+        assert not read_engine_client._released_whole(vault)
+        assert access.policy_fingerprint(vault) == before[0], "the rules in force are the same"
+        assert read_engine_client.governance_digest(vault) != before[1]
+
+
+@pytest.mark.parametrize("missed", ["an exclusion", "all earlier rules"])
+def test_no_row_is_released_by_rules_that_only_this_process_remembers(vault: Path, missed: str) -> None:
+    """Catches the read door, which releases rows by the rules that it knew itself, while the worker closed a folder."""
+    from evermatter import read_engine_client, state_paths
+
+    state_paths.ensure_vault_state_dir(vault)
+    config = _write_cfg(vault, "readonly: [Other]\n")
+    assert read_engine_client._released_whole(vault)
+    door = dict(access._CACHE)
+    config.write_text("version: 1\nexcluded: [Private]\n", encoding="utf-8")
+    assert not read_engine_client._released_whole(vault)
+
+    config.write_text("excluded: [\n", encoding="utf-8")
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+    # Another process of the vault, whose own rules hide nothing. What the worker kept for it may be lost.
+    (state_paths.vault_state_dir(vault) / access.KEPT_RULES_FILENAME).unlink()
+    access._CACHE.clear()
+    if missed == "an exclusion":
+        access._CACHE.update(door)
+    assert not read_engine_client._released_whole(vault)
+
+
 def test_a_fault_in_the_access_file_stops_no_upgrade(vault: Path) -> None:
     """Catches a doctor row that fails the preflight of an upgrade, which has stopped the service by then."""
     from evermatter import doctor
@@ -791,6 +851,9 @@ def test_the_same_bytes_that_now_hide_more_get_a_new_identity(vault: Path) -> No
     assert fingerprint != hashlib.sha256(wrapped.read_bytes()).hexdigest()
     assert access.publication_policy_snapshot(vault).fingerprint == fingerprint
     assert access.bounded_policy_state(vault)[0] == fingerprint
+    # A name outside ASCII matched one spelling of a file, and matches each now.
+    wrapped.write_text("excluded:\n  - Notes/caf\u00e9.md\n", encoding="utf-8")
+    assert access.policy_fingerprint(vault) != hashlib.sha256(wrapped.read_bytes()).hexdigest()
 
 
 def test_the_read_door_keeps_no_copy_of_the_rules(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:

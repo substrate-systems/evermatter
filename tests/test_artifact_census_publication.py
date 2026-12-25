@@ -14,6 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from _hidden_by import rule_globs
 from conftest import bind_root_vault, initialize_vault_state_offline
 
 from evermatter import (
@@ -50,6 +51,8 @@ def _withhold_from_external(vault: Path, *globs: str, ceiling: int = 0) -> None:
     governance = policy.governance_root(vault)
     (governance / "scopes").mkdir(parents=True, exist_ok=True)
     (governance / "rules").mkdir(parents=True, exist_ok=True)
+    if ceiling == 0:
+        globs = rule_globs(vault, *globs)
     paths = ", ".join(f'"{glob}"' for glob in globs)
     (governance / "scopes" / "withheld.yaml").write_text(
         "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\n"

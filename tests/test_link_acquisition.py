@@ -1336,6 +1336,16 @@ def test_a_bad_sensitivity_label_is_refused_before_the_fetch(
     assert origin.requests == []
 
 
+def test_a_project_key_that_no_save_takes_is_refused_before_the_fetch(upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/article", ARTICLE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {
+        "title": "Notes on tides", "url": origin.url("/article"), "projects": ["Harbor Light"]})
+
+    assert "Use 'harbor-light'" in reply["error"]["message"]
+    assert origin.requests == []
+
+
 def test_document_form_is_refused_before_the_fetch(
         upload_env, origin, monkeypatch, tmp_path):
     origin.serve("/article", ARTICLE)

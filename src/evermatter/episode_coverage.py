@@ -212,6 +212,22 @@ def survey(
     return found
 
 
+def file_names(vault_root: Path, base: Path) -> list[str]:
+    """The names in a recap folder as the vault has them; `FileNotFoundError` when a vault of files has no such folder.
+
+    A page that the store holds counts from its commit on. Its file is written later, so a listing of the disk alone
+    would let the next recap of the episode miss the page and leave a second live one beside it.
+    """
+    from .vault_store import mode, read
+
+    root = Path(vault_root)
+    if mode.store_mode_for_reads(root):
+        with read.snapshot(root) as view:
+            return sorted(view.child_names(base.relative_to(root).as_posix()))
+    with os.scandir(base) as entries:
+        return [entry.name for entry in entries if entry.is_file()]
+
+
 def revision_paths(vault_root: Path, paths: Iterable[str]) -> set[str]:
     """Every revision path of each episode that a recap among `paths` belongs to, from one folder listing.
 
@@ -223,7 +239,7 @@ def revision_paths(vault_root: Path, paths: Iterable[str]) -> set[str]:
         return set()
     base = folder(vault_root)
     try:
-        names = [entry.name for entry in os.scandir(base) if entry.is_file()]
+        names = file_names(vault_root, base)
     except FileNotFoundError:
         return set()
     return {

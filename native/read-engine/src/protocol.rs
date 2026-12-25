@@ -68,6 +68,8 @@ pub enum Reason {
     CollectionShape,
     /// A row that the reply depends on holds a link, whose text Python derives.
     ProjectedLinks,
+    /// The store holds a link of the unit that is read, or cannot say whether it does. Python shows those links.
+    UnitLinks,
 }
 
 impl Serialize for Reason {
@@ -108,6 +110,7 @@ impl Reason {
             Reason::Citations => "citations",
             Reason::CollectionShape => "collection_shape",
             Reason::ProjectedLinks => "projected_links",
+            Reason::UnitLinks => "unit_links",
         }
     }
 
@@ -278,11 +281,12 @@ pub struct Request {
 }
 
 /// One unit the reply serves, which the door re-decides before the reply leaves (plan D4).
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Record {
     pub path: String,
     pub unit: String,
     pub revision: i64,
+    /// The text to decide by, where the reply shows it otherwise.
     pub fragment: String,
 }
 

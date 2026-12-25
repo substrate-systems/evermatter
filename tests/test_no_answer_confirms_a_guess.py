@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 import test_rows_in_every_answer as rows
 import test_subject_records as ledgers
+from _hidden_by import hidden_by as hidden_by
 from test_collection_store_writer import store as store  # noqa: F401
 from test_context_catalogue import _built
 from test_governance_egress import _external

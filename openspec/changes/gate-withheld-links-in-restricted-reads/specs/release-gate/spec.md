@@ -83,10 +83,66 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 - **AND** a text whose first folder name holds a space, a text of several lines, a path of code or data and any other text follow the rules for text
 - **AND** the page keeps its other properties and the collection keeps the row, whether a withheld page answers the path or no page does
 
+#### Scenario: A page that the access file excludes
+
+- **WHEN** `_access.yaml` excludes a page that no rule withholds, and a restricted caller reads a page that links it, or names it by path, bare name, title or id
+- **THEN** the answer equals the answer for a page that does not exist, also in a vault whose rules were removed
+
+#### Scenario: An excluded page that links a visible one
+
+- **WHEN** `_access.yaml` excludes a page that links a visible page, and a restricted caller asks for the inbound links, the graph, the counts or the context of the visible page
+- **THEN** the answer holds no row, no count and no text of the excluded page
+- **AND** a link by bare name counts for the visible page, also when an excluded page has the same file name
+
+#### Scenario: An excluded file is downloaded
+
+- **WHEN** a restricted caller asks for a download of an excluded page or an excluded original, also through a link that was made before the exclusion
+- **THEN** the refusal equals the one for a file that does not exist
+
+#### Scenario: The access file changes
+
+- **WHEN** `_access.yaml` starts or stops excluding a page that a restricted caller already read
+- **THEN** the caller's next request follows the file as it is now, also where an earlier answer, verdict or set of pages was kept
+
+#### Scenario: The parent of a page is hidden
+
+- **WHEN** a page that a restricted caller may see names a video or a picture as its parent, and the caller may not see that parent
+- **THEN** a search finds the page by its own words and its own fields, as it does when the parent does not exist
+- **AND** no field of the parent decides whether the page is found
+- **AND** a parent with a protected name takes its page along, whether or not the parent exists
+
+#### Scenario: A page inherits its scopes from an excluded page
+
+- **WHEN** `_access.yaml` excludes a video or a long Source, but not the pages of its scenes or parts, in a vault with rules
+- **THEN** a restricted caller's answer about such a scene or part is the one of a vault without the video or the Source
+- **AND** the exclusion and its removal count from the next request
+- **AND** the unrestricted owner still reads the scene
+- **AND** a restricted writer that edits, moves, deletes or files over the scene, or files a page that names the video as its parent, gets the refusal of a vault without the video
+- **AND** the scene stays withheld from a restricted caller after its deletion, in the trash too
+
+#### Scenario: A page is deleted
+
+- **WHEN** a restricted caller lists the trash, after the deletion of a page or a folder that it may not see
+- **THEN** no listing names the copy or its deletion record, whose name holds the old path
+- **AND** the record of a page that the caller may see still shows, and so does the record of a folder that held only such pages
+- **AND** the list of the trash gives the caller no number of links that led to the page
+- **AND** no list names an empty folder when a rule withholds all that lies in it
+- **AND** the unrestricted owner's listing is unchanged
+
+#### Scenario: The unrestricted owner and an excluded page
+
+- **WHEN** the unrestricted owner reads a page that links an excluded page
+- **THEN** the answer is the one that the owner had before this change
+
 #### Scenario: What may differ
 
 - **WHEN** a restricted caller's answer is compared with the one from a vault without the withheld pages
 - **THEN** the order of full-text results MAY differ, and so which of them a small `limit` returns
+- **AND** in a vault of files, the number of results under a small `limit` MAY differ
+- **AND** where rules use sensitivity classes, a page that cites a withheld page with a class MAY be withheld with it
+- **AND** a page that a bridge releases MAY be withheld when a source of the bridge is gone or excluded, and stay released when a rule withholds the source
+- **AND** after the deletion of a folder that held a withheld page, its other pages MAY be withheld in the trash with it
+- **AND** the presence of the trash folder and the number of folders MAY differ after a deletion
 - **AND** under load, the names in `coverage_not_measured` MAY differ
 - **AND** a link to a visible page MAY be missing when its path also fits a withheld page outside the managed root or, in a context, a withheld page whose path differs only in upper and lower case
 - **AND** an entry MAY be missing when it repeats a writer's own row or mapping in a place that the gate does not know, and a field in it that has a name the product uses for paths holds the path of a withheld file; the answer without that file MAY print that path as written

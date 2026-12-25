@@ -9,10 +9,12 @@ that Python wrote, and it compares Python's own answers over edge cases and over
 from __future__ import annotations
 
 import itertools
+import random
 import sqlite3
 import subprocess
 import unicodedata
 from contextlib import closing
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -232,6 +234,33 @@ def test_the_operand_function_answers_and_refuses_exactly_as_python_does(answere
     assert found.returncode == 0, found.stdout + found.stderr
     refused, given = conn.execute("SELECT sum(refused), count(*) - sum(refused) FROM operand_answers").fetchone()
     assert refused > 5000 and given > 5000, "both answers and refusals are compared"
+
+
+def halfway(number: float) -> bool:
+    """Whether a double lies exactly between its shortest text and the next text of that length."""
+    text = Decimal(repr(number))
+    return 2 * abs(Decimal(number) - text) == Decimal(1).scaleb(text.as_tuple().exponent)
+
+
+def test_a_stored_number_is_spelled_as_python_spells_it(answered, built_engine):  # noqa: F811
+    """Defect: the engine gives a double another shortest text than Python's ``repr``, so it takes a row that Python
+    stored for damaged, and its hash over a row is not Python's. A stored text must be the engine's own to be read."""
+    conn, file = answered
+    draw = random.Random(1024)
+    numbers = []
+    for _ in range(50_000):
+        # Seventeen digits, where a double can lie halfway between two texts of sixteen, and then any k/2^n.
+        digits = draw.randint(2, 23)
+        numbers += [draw.randint(4 * 10**16 // 5**digits, 2 * 10**17 // 5**digits) / 2**digits,
+                    draw.choice((-1, 1)) * draw.getrandbits(draw.randint(1, 53)) / 2 ** draw.randint(0, 1023)]
+    between = [number for number in numbers if halfway(number)]
+    assert len(between) > 5000 and sum("e-" in repr(number) for number in between) > 500
+    answer(conn, None, native_operands.FUNCTION, [
+        (Codec.JSON.value, CID, 7, 0, "number", "[]", "store", ESCAPE + canonical_json(number).encode(), 512, "key")
+        for number in numbers])
+    assert conn.execute("SELECT sum(refused) FROM operand_answers").fetchone() == (0,)
+    found = prove(built_engine, file)
+    assert found.returncode == 0, found.stdout + found.stderr
 
 
 def test_the_title_fold_agrees_on_every_code_point_and_its_contexts(answered, built_engine):  # noqa: F811

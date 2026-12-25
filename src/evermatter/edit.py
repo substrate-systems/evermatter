@@ -79,6 +79,7 @@ from .vault import (
     admit_write_target,
     content_hash,
     escape_wikilinks_for_log,
+    excluded_path,
     in_append_only_tree,
     is_casing_only_rewrite,
     kb_root,
@@ -603,7 +604,8 @@ def _existing_page_outside_kb(vault_root: Path, given: str) -> str | None:
         inside_vault = real.is_relative_to(vault)
         under_root = real.is_relative_to(kb_root(vault_root).resolve())
         # `real` is the link target, so a symlink is judged by what it points at.
-        return page if inside_vault and not under_root and real.is_file() else None
+        found = inside_vault and not under_root and real.is_file() and not excluded_path(vault_root, page)
+        return page if found else None
     except (ValueError, OSError):
         return None
 
@@ -680,6 +682,7 @@ def _resolve(vault_root: Path, path: str) -> tuple[Path, str, bool]:
             )
         raise EditError(code=refusal[0], missing=["path"], reason=refusal[1])
     found_on_disk = physical is not None
+    named = rel  # A refusal names this one: the spelling on disk would tell that the page exists.
     if physical is not None:
         candidate, rel = Path(vault_root) / physical, physical
     try:
@@ -695,11 +698,11 @@ def _resolve(vault_root: Path, path: str) -> tuple[Path, str, bool]:
         ) from None
     # A page the caller may not see is answered exactly as a missing one, and
     # never loaded (see `egress.write_target_withheld`).
-    if not candidate.exists() or _write_target_withheld(vault_root, rel):
+    if not candidate.exists() or excluded_path(vault_root, rel) or _write_target_withheld(vault_root, rel):
         # Re-rooting the caller's path can miss a page that really exists elsewhere
         # in the vault (#599). `_missing_page_error` picks the refusal; nothing is
         # ever written outside the managed root.
-        raise _missing_page_error(vault_root, path, rel)
+        raise _missing_page_error(vault_root, path, named)
     # Return the rel-form re-spelled to the real on-disk casing, reusing the
     # `resolved` already computed for the escape check above (no extra
     # syscalls). On a case-insensitive filesystem a caller addressing

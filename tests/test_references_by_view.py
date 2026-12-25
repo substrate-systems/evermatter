@@ -7,13 +7,16 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import re
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 import pytest
+from _hidden_by import hidden_by as hidden_by
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import page_bytes
 from _vault_backend import vault_backend as vault_backend
@@ -23,6 +26,7 @@ from test_derived_identifier_egress import (
     WITHHELD_DIR,
     _call,
     _filler,
+    _materialize,
     _page,
     _principal,
     _reset,
@@ -35,7 +39,7 @@ from test_derived_identifier_egress import granted_writer as granted_writer
 from evermatter import commands, extraction_parts, find, page_ids, page_names
 from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
-from evermatter.governance import egress
+from evermatter.governance import egress, lifecycle, policy
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.source_capture import SourceCaptureError
 
@@ -67,10 +71,23 @@ FORMS = (
 )
 NAME, SPACED = "quiet-otter", "quiet plan for spring"
 _TOLD = ("quiet", "otter", "spring", "Hidden Draft", _ID)
-_SECRET = _page("Hidden Draft", "Withheld body text.", type="insight", title="Hidden Draft", exomem_id=_ID)
+#: The hidden pages link the visible page `lonely`, by its name and by its path, so a reader of its
+#: links can tell them.
+_SECRET = _page(
+    "Hidden Draft",
+    "Withheld body text on [[lonely]].\n\n- [decision] hold [[lonely]]\n\n"
+    "## Relations\n\n- supports [[Notes/lonely]]",
+    type="insight",
+    title="Hidden Draft",
+    exomem_id=_ID,
+)
 WITHHELD = {
-    f"{WITHHELD_DIR}/{NAME}.md": _SECRET, f"{WITHHELD_DIR}/{SPACED}.md": _page("Spaced", "Withheld body text.", type="insight"),
-    f"{WITHHELD_DIR}/{NAME}.png": "picture", f"{WITHHELD_DIR}/{SPACED}.png": "picture",
+    f"{WITHHELD_DIR}/{NAME}.md": _SECRET,
+    f"{WITHHELD_DIR}/{SPACED}.md": _page(
+        "Spaced", "Withheld body text on [[Notes/lonely]].", type="insight"
+    ),
+    f"{WITHHELD_DIR}/{NAME}.png": "picture",
+    f"{WITHHELD_DIR}/{SPACED}.png": "picture",
 }
 
 
@@ -151,11 +168,20 @@ def _wrong_read(vaults: dict[str, Path], audience: str, label: str, command: str
     for answer in answers.values():
         if isinstance(answer, dict):
             answer.pop("served_context_id", None)  # A new one for each call.
+            # The time since the vault was built.
+            (answer.get("lag") or {}).pop("oldest_queued_age_seconds", None)
             (answer.get("seed") or {}).pop("query", None)  # The caller's own words.
             for item in answer.get("items") or ():
                 item.pop("first_surfaced_at", None)  # The time of this call.
+    texts = {variant: _text(answer) for variant, answer in answers.items()}
+    # No assert here: pytest's own difference of two long texts takes minutes.
+    for variant in ("A", "C"):
+        shared = len(os.path.commonprefix([texts[variant], texts["B"]]))
+        if texts[variant] != texts["B"]:
+            start = max(0, shared - 100)
+            return str({one: texts[one][start : shared + 200] for one in (variant, "B")})
     try:
-        _tells_nothing(_same(answers, label), label, told)
+        _tells_nothing(answers["A"], label, told)
     except AssertionError as error:
         return str(error)[:600]
     return None
@@ -174,18 +200,122 @@ def test_every_form_reads_as_the_marker_through_every_read(tmp_path: Path, audie
     assert wrong == {}
 
 
-@pytest.mark.parametrize("audience", AUDIENCES)
-def test_a_reference_to_an_excluded_page_reads_like_one_to_no_page(tmp_path: Path, audience: str) -> None:
-    """Catches a gate that asks the policy alone: a page that `_access.yaml` excludes and no rule withholds kept its links."""
-    base = {**_filler(), PROBE: _probe(), "Knowledge Base/_access.yaml": "excluded:\n  - Notes/Withheld\n"}
-    vaults = _twins(tmp_path, base, WITHHELD, audience, scope="Notes/Sealed/**")
+# The vault is built with no `_access.yaml`.
+@pytest.mark.parametrize("hidden_by", ["rule"], indirect=True)
+def test_an_exclusion_counts_from_its_first_request_to_its_last(tmp_path: Path) -> None:
+    """The vault was read before the exclusion, so each kept answer and each index has the page."""
+    vaults = _twins(
+        tmp_path, {**_filler(), PROBE: _probe()}, WITHHELD, "external", "Notes/Sealed/**"
+    )
+    asked = (
+        "read_memory",
+        "find",
+        "find-units",
+        "graph-context",
+        "inbound-links",
+        "context-hidden-title",
+        "browse_memory",
+    )
 
-    wrong = {}
+    def telling() -> set[str]:
+        return {label for label in asked if _wrong_read(vaults, "external", label, *_READS[label])}
+
+    for _ in range(2):  # The first round builds the caches that the second one reads.
+        before = telling()
+    # The control: without an exclusion each of these reads tells the page.
+    assert before == set(asked)
+
+    for vault in vaults.values():
+        (vault / "Knowledge Base/_access.yaml").write_text(
+            "excluded:\n  - Notes/Withheld\n", encoding="utf-8"
+        )
+    assert telling() == set()
+    for vault in vaults.values():
+        (vault / "Knowledge Base/_access.yaml").unlink()
+    assert telling() == before
+
+
+# Without a rule only `_access.yaml` hides a page.
+@pytest.mark.parametrize("hidden_by", ["excluded"], indirect=True)
+@pytest.mark.parametrize(
+    ("name", "found"),
+    [("quiet-otter.png", True), ("__exomem_raw_v1__otter.png", False)],
+    ids=["ordinary", "protected-name"],
+)
+def test_a_page_is_found_whether_its_excluded_parent_exists_or_not(
+    tmp_path: Path, name: str, found: bool
+) -> None:
+    """Defect: a search left out a visible page because its picture lies in an excluded folder.
+
+    A protected name still takes its page along, so no reader learns whether that parent exists.
+    """
+    parent = f"{NOTES}/Withheld/{name}"
+    child = _page("Probe", "Marmalade.", type="source", media_type="image", parent_media=parent)
+    there = {f"{parent}.md": _page("Otter", "Withheld words.", type="source", media_type="image")}
+    for label, files in (("missing", {}), ("existing", there)):
+        pages = {**_filler(), PROBE: child, **files}
+        vault = _materialize(tmp_path / label / "vault", pages, "external", "Notes/Withheld/**")
+        answer = _text(_call(vault, _principal("external"), "find", query="marmalade"))
+        assert (Path(PROBE).name in answer) is found, (label, answer[:300])
+
+
+@pytest.mark.parametrize("hidden_by", ["excluded"], indirect=True)
+@pytest.mark.parametrize("remembers", [True, False], ids=["with-a-deletion", "with-no-deletion"])
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_a_vault_without_rules_tells_nothing_of_an_excluded_page(
+    tmp_path: Path, audience: str, remembers: bool
+) -> None:
+    """The record of a deletion outlives the rule, and the reader then has a gate but no policy."""
+    sealed = f"{NOTES}/Sealed/old.md"
+    vaults = _twins(
+        tmp_path,
+        {**_filler(), PROBE: _probe(), sealed: _page("Old", "Gone soon.", type="insight")},
+        WITHHELD,
+        audience,
+    )
+    for vault in vaults.values():
+        if remembers:
+            _call(
+                vault,
+                owner_principal(),
+                "manage_memory_file",
+                operation="delete",
+                path=sealed,
+                confirm=True,
+                force_orphan=True,
+            )
+        for part in ("scopes", "rules"):
+            shutil.rmtree(vault / "Knowledge Base/_Governance" / part)
+        assert bool(lifecycle.tombstoned_paths(vault)) is remembers and policy.load(vault).empty
     _ask(vaults, audience, "activate_context", turn="What does the probe page cite?")  # Builds the index of names.
-    for label, (command, kwargs) in _READS.items():
-        if error := _wrong_read(vaults, audience, label, command, kwargs):
-            wrong[label] = error
+    wrong = {label: error for label, (command, kwargs) in _READS.items()
+             if (error := _wrong_read(vaults, audience, label, command, kwargs, told=()))}
     assert wrong == {}
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_the_history_of_a_visible_page_shows_no_hidden_predecessor(
+    tmp_path: Path, audience: str
+) -> None:
+    link = f"[[Knowledge Base/Notes/Withheld/{NAME}]]"
+    base = {
+        **_filler(),
+        PROBE: _page("Probe", "Marmalade notes.", type="insight", supersedes=f'"{link}"'),
+    }
+    hidden = {
+        **WITHHELD,
+        f"{WITHHELD_DIR}/{NAME}.md": _page(
+            "Hidden Draft",
+            "Withheld body text.",
+            type="insight",
+            status="superseded",
+            superseded_by='"[[Knowledge Base/Notes/probe]]"',
+        ),
+    }
+    vaults = _twins(tmp_path, base, hidden, audience)
+    for kwargs in ({"query": "marmalade"}, {"query": "Hidden Draft"}, {"path": PROBE}):
+        answers = _ask(vaults, audience, "review_memory", mode="evolution", **kwargs)
+        _tells_nothing(_same(answers, kwargs), kwargs, ("quiet", "otter", "Withheld body"))
 
 
 @pytest.mark.parametrize("audience", AUDIENCES)
@@ -622,6 +752,9 @@ _BARE_IDS = (_ID, page_ids.id_head(_ID, ""))
 for _guess in _BARE_IDS:
     _GUESSED[f"read_memory {_guess}"] = {"path": _guess}
     _GUESSED[f"connect_memory {_guess}"] = {"operation": "context", "path": _guess}
+#: A bare name and a title name a page without its folder.
+for _guess in ("quiet-otter", "quiet-otter.md", "Withheld/quiet-otter", "Hidden Draft"):
+    _GUESSED[f"read_memory {_guess}"] = {"path": _guess}
 _COMMANDS = {"browse-file": "browse_memory", "transfer-name": "transfer_artifact",
              "connect-links": "connect_memory", "connect-suggest": "connect_memory"}
 
@@ -657,7 +790,7 @@ def test_an_edit_by_the_bare_id_of_a_withheld_page_answers_as_for_an_absent_page
             ) for variant, vault in vaults.items()}, guess)
             assert "NOT_FOUND" in _text(refused), refused
             _tells_nothing(refused, guess, ("quiet", "otter", "Hidden Draft"))
-    assert b"Withheld body text." in page_bytes(vaults["A"], f"{WITHHELD_DIR}/{NAME}.md")
+    assert b"Withheld body text on" in page_bytes(vaults["A"], f"{WITHHELD_DIR}/{NAME}.md")
 
 
 @pytest.mark.parametrize("audience", AUDIENCES)
