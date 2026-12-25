@@ -25,6 +25,7 @@ from . import (
 )
 from . import curation as curation_module
 from .kbdir import managed_join, managed_split
+from .obsidian_links import link_label
 from .operation_entries import OutcomeVerb
 from .readings_schema import ATTACH_READINGS_OPERATION
 from .speech_attach_schema import SPEECH_OPERATIONS
@@ -2758,7 +2759,39 @@ def _user_summary(
     if verb == "replaced" and len(names) == 2:
         # A replacement stores `paths` as [old, new]. The person now has the new page, so it leads.
         return f"{head} -> {names[1]}, was {names[0]}"
+    if len(names) == 1 and (fact := _quoted_fact(result.get("leaf_result"))) is not None:
+        return f'{head} in {names[0]}: "{fact}"'
     return _lead(head, names) + _capture_clauses(result, head, verb)
+
+
+#: The observe operations that store new words; the others move, judge or remove a unit.
+_WORDED_OPERATIONS = frozenset({"add", "insert", "update", "supersede"})  # nosemgrep: ep-word-set -- closed operation names
+
+#: The most characters of a saved fact that the sentence after the save repeats.
+QUOTED_FACT_CHARS = 160
+
+
+def _quoted_fact(leaf: Any) -> str | None:
+    """The words of the observation a leaf stored, as a person reads them, or None.
+
+    It comes from the stored leaf, so a replay quotes the same words. Links read by their label.
+    """
+    if not isinstance(leaf, Mapping) or leaf.get("operation") not in _WORDED_OPERATIONS:
+        return None
+    unit = leaf.get("unit")
+    content = unit.get("content") if isinstance(unit, Mapping) else None
+    if not isinstance(content, str) or not leaf.get("unit_ref"):
+        return None
+    # The writer stores a link by its full path; without an alias, the person reads the page's name.
+    text = re.sub(
+        r"!?\[\[([^\[\]]+)\]\]", lambda link: link_label(link[1]).rpartition("/")[2] if "|" not in link[1]
+        else link_label(link[1]), content,
+    )
+    text = " ".join(text.split())
+    if len(text) > QUOTED_FACT_CHARS:
+        head = text[: QUOTED_FACT_CHARS - 1]
+        text = (head.rpartition(" ")[0] or head).rstrip(" ,;:") + "…"
+    return text or None
 
 
 def written_paths(result: Mapping[str, Any]) -> list[str]:
