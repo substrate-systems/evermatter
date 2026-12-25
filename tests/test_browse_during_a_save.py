@@ -76,7 +76,43 @@ def test_a_page_deleted_a_moment_ago_is_left_out(waiting, vault) -> None:  # noq
     assert _newest(vault, limit=2) == ["harbour-5", "harbour-3"]
 
 
-def test_a_page_that_left_the_filter_a_moment_ago_is_left_out(waiting, vault) -> None:  # noqa: F811
-    source = _page("2026-02-05", title="Harbour 5").replace(b"type: insight", b"type: failure")
+@pytest.mark.parametrize("day", ["05", "09"], ids=["same date", "newer date"])
+@pytest.mark.parametrize(
+    ("field", "filters"),
+    [
+        ((b"type: insight", b"type: failure"), {"types": ["insight"]}),
+        ((b"status: active", b"status: superseded"), {"filters": {"page.status": {"$eq": "active"}}}),
+    ],
+    ids=["type", "status"],
+)
+def test_a_page_that_left_the_filter_a_moment_ago_is_left_out(waiting, vault, field, filters, day) -> None:  # noqa: F811
+    source = _page(f"2026-02-{day}", title="Harbour 5").replace(*field)
     write.commit(waiting, put(f"{FOLDER}/harbour-5.md", source))
-    assert _newest(vault, limit=2, types=["insight"]) == ["harbour-4", "harbour-3"]
+    assert _newest(vault, limit=2, **filters) == ["harbour-4", "harbour-3"]
+    derivation.drain(vault, waiting)
+    assert _newest(vault, limit=2, **filters) == ["harbour-4", "harbour-3"]
+
+
+def test_a_page_that_still_passes_the_filter_takes_the_place_of_its_new_date(waiting, vault) -> None:  # noqa: F811
+    write.commit(waiting, put(f"{FOLDER}/harbour-3.md", _page("2026-02-09", title="Harbour 3")))
+    assert _newest(vault, limit=3, types=["insight"]) == ["harbour-3", "harbour-5", "harbour-4"]
+
+
+def test_a_date_filter_reads_the_new_date(waiting, vault) -> None:  # noqa: F811
+    write.commit(waiting, put(f"{FOLDER}/harbour-5.md", _page("2026-01-02", title="Harbour 5")))
+    since = {"page.updated": {"$gte": "2026-02-01"}}
+    assert _newest(vault, limit=2, filters=since) == ["harbour-4", "harbour-3"]
+
+
+def test_a_filter_on_units_still_refuses(waiting, vault) -> None:  # noqa: F811
+    def lined(day: str) -> bytes:
+        return _page(day, title="Harbour 5") + b"\n- [fact] The harbour is deep. ^depth\n"
+
+    units = {"filters": {"unit.category": {"$eq": "fact"}}, "result_level": "page"}
+    write.commit(waiting, put(f"{FOLDER}/harbour-5.md", lined("2026-02-05")))
+    derivation.drain(vault, waiting)
+    assert _newest(vault, limit=2, **units) == ["harbour-5"]
+    write.commit(waiting, put(f"{FOLDER}/harbour-5.md", lined("2026-02-09")))
+    with pytest.raises(find.RetrievalIndexWarming) as refusal:
+        _newest(vault, limit=2, **units)
+    assert refusal.value.site == "browse_ordering_stale"

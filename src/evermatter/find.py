@@ -7271,10 +7271,19 @@ def _find_managed_browse(
     follows the limit. `eligible_paths` then holds only the relation and admission set; a window
     that cannot answer exactly resolves the plan and takes the exhaustive route.
     """
+    from . import lexstore
+
     type_basis = type_basis or note_types.Basis(vault_root)
+    plan = None if window is None else window.plan
     common = dict(
         limit=limit,
         pending=pending,
+        plan=plan,
+        # An eligible set names pages by their rows (a relation, a person, an admission or a plan resolved before
+        # this call), and a unit is no part of the page's own fields: neither can be asked of the page itself.
+        page_decides=lexstore.store_rows_serve(vault_root)
+        and eligible_paths is None
+        and (plan is None or not (plan.has_unit_predicate or plan.index_dimensions)),
         types=types,
         projects=projects,
         tags=tags,
@@ -7378,6 +7387,8 @@ def _browse_hits(
     *,
     limit: int,
     filtered: bool,
+    plan: structured_filters.FilterPlan | None,
+    page_decides: bool,
     pending: Any | None,
     types: list[str] | None,
     projects: list[str] | None,
@@ -7391,15 +7402,14 @@ def _browse_hits(
 ) -> list[Hit]:
     """Hydrate the first `limit` emitted pages of `order`, refilling from it after a failed hydration.
 
-    A store-mode commit stores a page before its catalogue rows follow, so `order` can hold an older date, parent or
-    filter value of a page that was just saved. There the page itself decides: it takes the place of its current date,
-    and it is left out when it is gone, belongs to another page or no longer passes the filters. The reply's notice
-    already says that recently saved pages may be missing (`vault_store.read.registry_notice`). A file catalogue has
-    its own list of waiting pages (`pending`), so a disagreement there still refuses.
+    A store-mode commit stores a page before its catalogue rows follow, so `order` can hold an older date or filter
+    value of a page that was just saved. With `page_decides` the page itself then answers: it takes the place of its
+    current date, and it is left out when it is gone or no longer passes `plan`. Everything else that disagrees with
+    its row still refuses: a page that joined, left or lost the page it is reported as, and every page of a request
+    whose filters the page alone cannot answer.
     """
     from . import lexstore
 
-    rows_trail = lexstore.store_rows_serve(vault_root)
     emitted_pages = iter(order)
     if select_pages is not None:
         # Preserve the original lane limit and freeze mixed identities before
@@ -7429,20 +7439,15 @@ def _browse_hits(
             if view is not None:
                 view.incomplete = True
                 continue
-            if rows_trail:
+            if page_decides and emitted.first == emitted.path:
                 continue
             raise RetrievalIndexWarming(site="browse_snapshot_unavailable")
-        if rows_trail and any(
-            current.emitted_parent != emitted.metadata[current.rel_path].parent for current in (candidate, page)
-        ):
-            continue
-        for current in () if rows_trail else (candidate, page):
+        for current in (candidate, page):
             expected = emitted.metadata[current.rel_path]
-            if (
-                _browse_order_key(current.rel_path, current.updated)
-                != _browse_order_key(current.rel_path, expected.updated)
-                or current.emitted_parent != expected.parent
-            ):
+            dated = _browse_order_key(current.rel_path, current.updated) == _browse_order_key(
+                current.rel_path, expected.updated
+            )
+            if current.emitted_parent != expected.parent or not (dated or page_decides):
                 raise RetrievalIndexWarming(site="browse_ordering_stale")
         if not _passes_filters(
             page, type_basis=type_basis,
@@ -7456,8 +7461,12 @@ def _browse_hits(
         ):
             # The maintained eligibility query has already applied these
             # predicates. A disagreement means its proof no longer holds.
-            if filtered and not rows_trail:
+            if filtered and not page_decides:
                 raise RetrievalIndexWarming(site="browse_eligibility_stale")
+            continue
+        if page_decides and plan is not None and not structured_filters.page_matches(
+            plan, page=structured_filters.page_view(page, type_basis)
+        ):
             continue
         frame = None if emitted.frame is None else emitted.metadata[emitted.frame]
         hit = Hit(
