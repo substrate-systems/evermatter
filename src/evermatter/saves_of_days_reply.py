@@ -19,6 +19,7 @@ from . import (
     originals,
     page_ids,
     saves_of_days_rows,
+    source_corrections,
     time_zone_setting,
     vault,
 )
@@ -155,12 +156,16 @@ class _Pages:
         return all(self.open(path) for path in _places(key))
 
     def find(self, page: Page) -> str | None:
-        """The present path of a page, None when it is gone."""
+        """The present path of a page, or of the page that speaks for a replaced Source; None when there is none."""
         from .vault_store import read as store_read
 
         if page.removed:
             return None
-        return next((path for path in _places(page.key) if store_read.holds_file(self._root, path)), None)
+        path = next((path for path in _places(page.key) if store_read.holds_file(self._root, path)), None)
+        try:
+            return path and source_corrections.speaking_path(self._root, path)
+        except source_corrections.SourceCorrectionUnavailable:
+            return None
 
     def is_file(self, page: Page, path: str | None) -> bool:
         """Whether a saved thing is a file: its save was one, or the page of a saved Source keeps an original."""
@@ -205,11 +210,15 @@ def _read_pages(pages: _Pages, found: Iterable[Page]) -> tuple[Counter, Counter,
     changed: Counter = Counter()
     removed = 0
     items: list[Item] = []
-    for page in found:
-        path = pages.find(page)
+    placed = [(page, pages.find(page)) for page in found]
+    # A replaced Source and the page that speaks for it are one saved thing.
+    shown = {path for page, path in placed if page.stamp is not None and path in _places(page.key)}
+    for page, path in placed:
         if not (pages.shows(page.home) if path is None else pages.open(path)):
             continue
-        if page.stamp is not None:
+        speaks_for_another = path is not None and path not in _places(page.key)
+        if page.stamp is not None and not (speaks_for_another and path in shown):
+            shown.add(path)
             if page.removed:
                 removed += 1
             elif page.kept is not None:

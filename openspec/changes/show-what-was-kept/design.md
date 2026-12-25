@@ -64,6 +64,8 @@ A page that moved is followed through the later `move_file` entries, whose bodie
 
 The item says "since removed", without a name, only when the log or the row transactions hold the removal. A fact can also move to another page, or lose its anchor in an edit, and the log does not say so. Then the item says "a fact, no longer found under" and the page. A page that is gone without an entry reads "a page that can no longer be found", without a name.
 
+A Source that was replaced shows no word of its own. The page that speaks for it now stands in its place, and the two count as one thing, also when both were saved in the asked days. When that page cannot be read, the item has no name.
+
 A row shows its present label. A row that is gone counts as removed.
 
 ### 5. Only the owner reads it, and closed folders stay closed

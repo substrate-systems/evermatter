@@ -15,6 +15,7 @@ from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
 
 from evermatter import (
+    add,
     page_ids,
     saves_of_days,
     saves_of_days_reply,
@@ -156,6 +157,31 @@ def test_a_source_is_a_file_when_it_holds_one_and_its_revision_a_changed_page(me
     assert said["outcome"] == "On 24 December: 1 note and 1 file kept, 1 page changed."
     assert {_shown(item)[:3] for item in said["items"]} == {
         ("kept", "note", "A talk"), ("kept", "file", "The plan"), ("changed", "page", "An older talk")}
+
+
+def test_a_replaced_source_is_one_saved_thing_under_the_name_of_its_successor(memory: Memory, source_schema) -> None:
+    """Catches the title of a Source that was replaced to leave something out, and a thing that counts twice."""
+    def save(title: str, **fields) -> str:
+        return add.add(memory.root, source_schema, source_type="session", title=title, content=f"{title}.\n", **fields).path
+
+    def replace(old: str, title: str) -> str:
+        text = (memory.root / old).read_text(encoding="utf-8")
+        return save(title, correction={
+            "supersedes": old, "expected_hash": vault_module.content_hash(text), "reason": "Part of it is left out."})
+
+    first = save("Odile joins the choir")
+    second = replace(first, "Odile sings")
+    last = replace(second, "Odile and dinner")
+    alone = save("A plain talk")
+    for date, path in (("24", first), ("24", second), ("25", last), ("24", alone)):
+        memory.entry(f"2026-12-{date}T08:00:00Z", "add", saves_of_days.key_of(path))
+    memory.serve()
+
+    for days in (("2026-12-24", None), ("2026-12-24", "2026-12-25")):
+        said = memory.ask(*days)
+        assert "2 notes" in said["outcome"]
+        assert sorted(item["name"] for item in said["items"]) == ["A plain talk", "Odile and dinner"]
+        assert "choir" not in json.dumps(said) and "sings" not in json.dumps(said)
 
 
 def test_a_moved_page_is_shown_under_its_present_title(memory: Memory) -> None:

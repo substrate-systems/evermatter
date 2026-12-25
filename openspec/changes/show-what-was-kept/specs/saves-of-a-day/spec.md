@@ -114,6 +114,11 @@ Only an unrestricted owner login SHALL receive the reply; every other login SHAL
 - **WHEN** a page saved that day was deleted since
 - **THEN** the reply counts it as removed and does not hold its title
 
+#### Scenario: A replaced Source
+
+- **WHEN** a Source saved that day was replaced since by one that leaves something out
+- **THEN** the reply counts one thing, under the title of the Source that replaced it
+
 #### Scenario: A restricted login
 
 - **WHEN** a login with limited access asks for a day
