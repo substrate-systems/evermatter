@@ -6,6 +6,7 @@ import multiprocessing
 import os
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -252,8 +253,9 @@ def test_a_waiter_signal_counts_only_on_the_file_at_its_path(tmp_path: Path, mon
 
 
 @posix_only
+@pytest.mark.parametrize("seconds, removals, enters", [(5.0, 1, True), (0.0, 1, True), (0.0, 99, False)])
 def test_a_receipt_lock_counts_only_on_the_file_at_its_path(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seconds: float, removals: int, enters: bool
 ) -> None:
     """The receipt lock takes its file in the same folder with code of its own."""
     from evermatter.governance import receipts
@@ -266,18 +268,21 @@ def test_a_receipt_lock_counts_only_on_the_file_at_its_path(
     removed: list[int] = []
 
     def removing(handle):
-        if not removed:
+        if len(removed) < removals:
             removed.append(1)
             path.unlink()
         return real_try(handle)
 
     monkeypatch.setattr(receipts, "_try_os_lock", removing)
-    with receipts._receipt_lock(vault):
-        assert removed
-        assert mutation_lock.lock_file_is_held(path)
+    with (nullcontext() if enters else pytest.raises(receipts.RecoveryChanged, match="busy")):
+        with receipts._receipt_lock(vault, hold_deadline=time.monotonic() + seconds):
+            assert removed
+            assert mutation_lock.lock_file_is_held(path)
+    assert len(removed) == (removals if enters else 2)
     assert not mutation_lock.lock_file_is_held(path)
 
 
+@posix_only
 def test_a_hold_refreshes_an_old_modification_time_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     coordinator = _coordinator(tmp_path)
     with coordinator.hold():
@@ -422,6 +427,27 @@ def test_an_untouched_name_goes_at_the_second_look_and_not_before(
     _clock(monkeypatch, 1.01)
     assert _sweep(folder).run_pass(threading.Event()) == 1
     assert _present(idle) == 0
+
+
+@posix_only
+def test_an_open_after_the_first_answer_of_the_second_look_keeps_the_name(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process of an older release that opens the file there locks it without a look at its path."""
+    idle = _used(folder, "idle", days=8)
+    assert _sweep(folder).run_pass(threading.Event()) == 0
+    _clock(monkeypatch, 1.01)
+    real_due, answers = mutation_lock_sweep._due, []
+
+    def opened_after_the_first(lock_path, others):
+        answers.append(real_due(lock_path, others))
+        if len(answers) == 1:
+            mutation_lock._open_lock_handle(lock_path).close()
+        return answers[-1]
+
+    monkeypatch.setattr(mutation_lock_sweep, "_due", opened_after_the_first)
+    assert not mutation_lock_sweep.look_at(idle.lock_path)
+    assert answers == [mutation_lock_sweep._Due.REMOVE, None] and _present(idle) == 4
 
 
 @posix_only
@@ -728,7 +754,7 @@ def test_a_sweep_beside_holds_that_come_and_go_never_gives_two_holders(tmp_path:
     context = multiprocessing.get_context("spawn")
     enough = context.Event()
     processes = [context.Process(target=_come_and_go, args=(str(tmp_path), 200, enough)) for _ in range(3)]
-    processes.append(context.Process(target=_sweep_always, args=(str(tmp_path), 200, enough)))
+    processes += [context.Process(target=_sweep_always, args=(str(tmp_path), 100, enough)) for _ in range(2)]
     for process in processes:
         process.start()
     _finish(processes)

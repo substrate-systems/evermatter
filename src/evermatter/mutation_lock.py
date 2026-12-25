@@ -2517,22 +2517,20 @@ def _lock_file_in_place(handle: BinaryIO, path: Path, *, refresh: bool = False) 
     FILE_SHARE_DELETE, so a file with an open handle can be neither removed nor renamed.
 
     ``refresh`` renews a modification time older than `LOCK_FILE_REFRESH_SECONDS`, so that a lock
-    in use never becomes idle.
+    in use never becomes idle. Windows needs none, because nothing is swept there.
     """
-    windows = os.name == "nt"
-    if windows and not refresh:
+    if os.name == "nt":
         return True
     held = os.fstat(handle.fileno())
-    if not windows:
-        try:
-            current = os.stat(path)
-        except (FileNotFoundError, NotADirectoryError):
-            return False
-        if not os.path.samestat(held, current):
-            return False
+    try:
+        current = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    if not os.path.samestat(held, current):
+        return False
     if refresh and time.time() - held.st_mtime > LOCK_FILE_REFRESH_SECONDS:
         try:
-            os.utime(path if windows else handle.fileno())
+            os.utime(handle.fileno())
         except OSError:
             # The lock stands without it, and the sweep still removes no lock that is held.
             logger.debug("could not refresh a mutation lock file", exc_info=True)

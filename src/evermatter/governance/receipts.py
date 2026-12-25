@@ -1466,7 +1466,7 @@ def _receipt_lock(vault_root: Path, *, hold_deadline: float | None = None):
             local_lock.release()
         return
     handle = None
-    locked = False
+    locked = last_try = False
     try:
         try:
             while not locked:
@@ -1484,8 +1484,11 @@ def _receipt_lock(vault_root: Path, *, hold_deadline: float | None = None):
                     with _RECEIPT_LOCAL_LOCKS_GUARD:
                         _RECEIPT_LOCK_HANDLES.discard(handle)
                     handle.close()
+                    # The new file gets one try after the deadline: nobody was seen to hold the lock.
                     if deadline - time.monotonic() <= 0:
-                        timed_out()
+                        if last_try:
+                            timed_out()
+                        last_try = True
         except OSError as exc:
             # Name the OS failure. Eight concurrent first-users on a Windows CI
             # shard produced this, and "unavailable" alone cannot say whether it
