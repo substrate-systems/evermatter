@@ -33,6 +33,7 @@ class OverlayMoved(RuntimeError):
 def _overlays(root: Path) -> list[dict[str, str | None]]:
     """Each selected vocabulary overlay with the digest of its stored bytes, or None when the vault has none."""
     from . import (
+        category_ties,
         entity_types,
         lifecycle_statuses,
         note_types,
@@ -46,7 +47,7 @@ def _overlays(root: Path) -> list[dict[str, str | None]]:
         instances.selected_overlay(root, spec)
         for spec in (
             note_types.SPEC, lifecycle_statuses.SPEC, relation_registry.SPEC, entity_types.SPEC,
-            semantic_language_registry.CATEGORY_SPEC,
+            semantic_language_registry.CATEGORY_SPEC, category_ties.SPEC,
         )
     })
     # One read of the store for all of them: a search pays for this each time.
@@ -254,12 +255,46 @@ def _listing(root: Path) -> dict[str, Any]:
     }
 
 
-#: Each vault's vocabulary and the part of it that a list of units reads, with the basis that both were read from.
+def _near(root: Path) -> dict[str, Any]:
+    """How the categories near a short list and the categories in use are counted (`category_counts`), and the accepted ties
+    between categories, their ends as the registry resolves them (`category_ties.expand_categories`)."""
+    from . import category_counts, category_ties, semantic_language_registry
+    from .vocabulary import registry
+
+    kinds = category_ties._kinds()  # noqa: SLF001
+    try:
+        entries = registry.load(category_ties.SPEC, root).entries
+        resolve = category_ties._resolver(root)  # noqa: SLF001
+        ties = [
+            {"key": tie.key, "kind": tie.kind, "from": resolve(tie.source), "to": resolve(tie.target)}
+            for tie in category_ties._active_ties(entries, include_proposed=False)  # noqa: SLF001
+        ]
+    except Exception:  # noqa: BLE001 - a search then names what it can without ties, so the engine leaves it to Python
+        ties = None
+    return {
+        "max_near": category_counts.MAX_NEAR,
+        "most_used": category_counts.MOST_USED,
+        "pool_cap": category_counts.POOL_CAP,
+        "count_seconds": category_counts.COUNT_SECONDS,
+        "shared_part_chars": category_counts.SHARED_PART_CHARS,
+        "one_edit_chars": category_counts.ONE_EDIT_CHARS,
+        "max_categories": category_ties.MAX_CATEGORIES,
+        "registered": sorted(registry.load(semantic_language_registry.CATEGORY_SPEC, root).entries),
+        "tie_kinds": {
+            # Every shipped kind is directed and transitive, or symmetric and one step (`category_ties._implemented`).
+            key: {"label": kind.label, "narrows": kind.attributes["direction"] == category_ties.DIRECTED}
+            for key, kind in kinds.items()
+        },
+        "ties": ties,
+    }
+
+
+#: Each vault's vocabulary and the parts of it that a list of units and its counts read, with the basis that all were read from.
 #: Reading the registries costs far more than a search.
-_KEPT: dict[Path, tuple[tuple[Any, ...], tuple[dict[str, Any], dict[str, Any]]]] = {}
+_KEPT: dict[Path, tuple[tuple[Any, ...], tuple[dict[str, Any], ...]]] = {}
 
 
-def _kept_vocabulary(root: Path) -> tuple[list[dict[str, str | None]], tuple[dict[str, Any], dict[str, Any]]]:
+def _kept_vocabulary(root: Path) -> tuple[list[dict[str, str | None]], tuple[dict[str, Any], ...]]:
     """The overlays of the vault and what they say, read again only when an overlay's bytes or a setting changed."""
     from . import epistemic_graph, find, referent_runtime
 
@@ -269,7 +304,7 @@ def _kept_vocabulary(root: Path) -> tuple[list[dict[str, str | None]], tuple[dic
         kept = _KEPT.get(root)
         if kept is not None and kept[0] == basis:
             return overlays, kept[1]
-        vocabulary = _vocabulary(root), _listing(root)
+        vocabulary = _vocabulary(root), _listing(root), _near(root)
         if overlays == _overlays(root):
             _KEPT[root] = (basis, vocabulary)
             return overlays, vocabulary
@@ -695,9 +730,10 @@ def search_frame_state(vault_root: str | os.PathLike[str]) -> dict[str, Any]:
     from . import capabilities
 
     root = Path(vault_root)
-    overlays, (vocabulary, listing) = _kept_vocabulary(root)
+    overlays, (vocabulary, listing, near) = _kept_vocabulary(root)
     return {
         "overlays": overlays, **vocabulary, **_constants(), **_settings(root),
         "paging": _paging(capabilities.current_active_surface()),
         "listing": listing,
+        "near": near,
     }

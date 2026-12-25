@@ -1,27 +1,64 @@
-//! The near categories of a short category search, the first line of a list of categories (`category_counts.py`) and
-//! the digest of a tie expansion (`category_ties.Expansion.digest`). Pure functions: the caller reads the store.
+//! The near categories of a short category search, the list of the categories in use (`category_counts.py`) and the
+//! categories that ties add to the asked ones (`category_ties.py`). Pure functions: the caller reads the store.
 //!
 //! No search calls this yet, so outside the tests the code is dead.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use serde::Deserialize;
 
 use crate::json::J;
 use crate::recall::pyjson;
 
 use super::paging::{short_digest, DIGEST_CHARS};
 
-/// The most near categories one reply names.
-const MAX_NEAR: usize = 5;
-/// How many of the vault's most used categories join the candidates.
-const MOST_USED: usize = 16;
-/// The most candidates one request counts (`structured_filters.MAX_LIST_VALUES`).
-const POOL_CAP: usize = 64;
-/// The shortest whole underscore-separated part that makes two keys close.
-const SHARED_PART_CHARS: usize = 3;
-/// The longest shorter key that one edit makes close; a longer pair is close within two.
-const ONE_EDIT_CHARS: usize = 5;
+/// `read_engine_search_state._near`: the bounds of `category_counts.py`, the registry's keys and the accepted ties.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Rules {
+    /// The most near categories one reply names.
+    max_near: usize,
+    /// How many of the vault's most used categories join the candidates.
+    most_used: usize,
+    /// The most candidates one request counts.
+    pub pool_cap: usize,
+    /// How long Python counts for one request. What it says of a count that took longer depends on its clock.
+    pub count_seconds: f64,
+    /// The shortest whole underscore-separated part that makes two keys close.
+    shared_part_chars: usize,
+    /// The longest shorter key that one edit makes close; a longer pair is close within two.
+    one_edit_chars: usize,
+    /// The most categories that a search widened by ties covers (`category_ties.MAX_CATEGORIES`).
+    max_categories: usize,
+    /// Every key of the category registry.
+    pub registered: HashSet<String>,
+    /// The kinds of ties by key. A vault adds none.
+    tie_kinds: HashMap<String, TieKind>,
+    /// The active accepted ties, or None when the worker could not read them.
+    ties: Option<Vec<Tie>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TieKind {
+    /// What opens a reason, before the asked category.
+    label: String,
+    /// Whether an asked category reaches the narrower ones, and theirs in turn. Else a tie reaches its other end alone.
+    narrows: bool,
+}
+
+/// `category_ties._Tie`, its ends as the category registry resolves them.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Tie {
+    key: String,
+    kind: String,
+    from: String,
+    to: String,
+}
+
 /// The first-line sentence of a reply whose near categories include one that a tie adds.
 const WIDEN_LINE: &str = "To include the tied categories, search again with widen_categories.";
 
@@ -41,13 +78,13 @@ pub(super) fn edit_distance(left: &str, right: &str) -> usize {
 }
 
 /// `category_counts.close`: whether two resolved keys share a whole part or are a few edits apart.
-pub(super) fn close(left: &str, right: &str) -> bool {
-    let long = |part: &&str| part.chars().count() >= SHARED_PART_CHARS;
+pub(super) fn close(rules: &Rules, left: &str, right: &str) -> bool {
+    let long = |part: &&str| part.chars().count() >= rules.shared_part_chars;
     if left.split('_').filter(long).any(|part| right.split('_').any(|other| other == part)) {
         return true;
     }
     let shorter = left.chars().count().min(right.chars().count());
-    let allowed = if shorter <= ONE_EDIT_CHARS { 1 } else { 2 };
+    let allowed = if shorter <= rules.one_edit_chars { 1 } else { 2 };
     edit_distance(left, right) <= allowed
 }
 
@@ -88,10 +125,11 @@ pub(super) struct Candidate {
     pub source: Source,
 }
 
-/// `category_counts.candidates`: the pool of a short search for the resolved keys `asked`, at most `POOL_CAP`.
+/// `category_counts.candidates`: the pool of a short search for the resolved keys `asked`, at most `pool_cap`.
 /// `in_use` is each category's count in the vault; `ties` is each category that a tie adds, with its reason.
 /// The caller passes each key of `ties` once, in the order the ties reach them, because Python takes a dict.
 pub(super) fn candidates(
+    rules: &Rules,
     asked: &[String],
     in_use: &BTreeMap<String, i64>,
     ties: &[(String, String)],
@@ -107,14 +145,14 @@ pub(super) fn candidates(
         offer(key.as_str(), Source::Tie(reason.clone()));
     }
     for key in in_use.keys() {
-        if let Some(near) = asked.iter().find(|category| close(key, category)) {
+        if let Some(near) = asked.iter().find(|category| close(rules, key, category)) {
             offer(key, Source::Spelling(near.clone()));
         }
     }
     // The map's keys ascend and the sort is stable, so equal counts stay in key order.
     let mut used: Vec<(&String, i64)> = in_use.iter().map(|(key, count)| (key, *count)).collect();
     used.sort_by_key(|(_, count)| Reverse(*count));
-    for (key, _) in used.into_iter().take(MOST_USED) {
+    for (key, _) in used.into_iter().take(rules.most_used) {
         offer(key, Source::Use);
     }
     let used = |key: &str| in_use.get(key).copied().unwrap_or(0);
@@ -122,7 +160,7 @@ pub(super) fn candidates(
         let order = |item: &Candidate| (item.source.rank(), Reverse(used(&item.key)));
         order(left).cmp(&order(right)).then_with(|| left.key.cmp(&right.key))
     });
-    chosen.truncate(POOL_CAP);
+    chosen.truncate(rules.pool_cap);
     chosen
 }
 
@@ -134,9 +172,9 @@ pub(super) struct Near {
     pub why: String,
 }
 
-/// `category_counts.near`: the counted candidates, then the ones that were not counted, at most `MAX_NEAR`. A
+/// `category_counts.near`: the counted candidates, then the ones that were not counted, at most `max_near`. A
 /// candidate that the request counts zero times is left out.
-pub(super) fn near(pool: &[Candidate], counts: &BTreeMap<String, i64>) -> Vec<Near> {
+pub(super) fn near(rules: &Rules, pool: &[Candidate], counts: &BTreeMap<String, i64>) -> Vec<Near> {
     let mut counted: Vec<(&Candidate, Option<i64>)> = Vec::new();
     let mut uncounted = Vec::new();
     for candidate in pool {
@@ -152,7 +190,7 @@ pub(super) fn near(pool: &[Candidate], counts: &BTreeMap<String, i64>) -> Vec<Ne
     counted
         .into_iter()
         .chain(uncounted)
-        .take(MAX_NEAR)
+        .take(rules.max_near)
         .map(|(candidate, count)| Near { category: candidate.key.clone(), count, why: candidate.source.why() })
         .collect()
 }
@@ -180,15 +218,31 @@ pub(super) fn near_line(asked: &[String], entries: &[Near], tied: bool) -> Strin
     line
 }
 
+/// `category_counts.list_pool`: the most used categories, which a list counts, and how many in use lie beyond them.
+pub(super) fn list_pool(rules: &Rules, in_use: &BTreeMap<String, i64>) -> (Vec<String>, usize) {
+    let mut keys: Vec<&String> = in_use.keys().collect();
+    keys.sort_by_key(|key| Reverse(in_use[*key]));
+    let beyond = keys.len().saturating_sub(rules.pool_cap);
+    (keys.into_iter().take(rules.pool_cap).cloned().collect(), beyond)
+}
+
+/// `category_counts.list_entries`: the categories that the request counts at least once, the most used first.
+pub(super) fn list_entries(counts: &BTreeMap<String, i64>) -> Vec<(String, i64)> {
+    let mut entries: Vec<(String, i64)> =
+        counts.iter().filter(|(_, count)| **count > 0).map(|(key, count)| (key.clone(), *count)).collect();
+    entries.sort_by_key(|(_, count)| Reverse(*count));
+    entries
+}
+
 /// `category_counts.list_line`: the first line of a list of categories. `entries` is each counted category with its
 /// count, `beyond` how many less used ones were not counted, `not_counted` how many the time did not reach.
-pub(super) fn list_line(entries: &[(String, i64)], beyond: usize, not_counted: usize) -> String {
+pub(super) fn list_line(rules: &Rules, entries: &[(String, i64)], beyond: usize, not_counted: usize) -> String {
     let was = |count: usize| if count == 1 { "was" } else { "were" };
     let noun = |count: usize| if count == 1 { "category" } else { "categories" };
     let mut line = if !entries.is_empty() {
         let shown: Vec<String> =
-            entries.iter().take(MAX_NEAR).map(|(category, count)| format!("{category} ({count})")).collect();
-        let more = if entries.len() > MAX_NEAR { ", and more" } else { "" };
+            entries.iter().take(rules.max_near).map(|(category, count)| format!("{category} ({count})")).collect();
+        let more = if entries.len() > rules.max_near { ", and more" } else { "" };
         format!("Found {} {} in use: {}{more}.", entries.len(), noun(entries.len()), shown.join(", "))
     } else if not_counted == 0 {
         "No categories are in use in this scope.".to_owned()
@@ -208,8 +262,61 @@ pub(super) fn list_line(entries: &[(String, i64)], beyond: usize, not_counted: u
     line
 }
 
+/// `category_ties.expand_categories`: the categories that accepted ties add to the resolved keys `asked`, each once with its
+/// reason, by depth then key. None when the ties are not known.
+pub(super) fn expand(rules: &Rules, asked: &[String]) -> Option<Vec<(String, String)>> {
+    let mut ties: Vec<&Tie> = rules.ties.as_ref()?.iter().collect();
+    ties.sort_by_key(|tie| &tie.key);
+    let mut kinds: BTreeMap<&str, Vec<&Tie>> = BTreeMap::new();
+    for tie in ties {
+        kinds.entry(&tie.kind).or_default().push(tie);
+    }
+    // The first reach of each category: its depth, the place of the asked one, the kind and the tie.
+    let mut reached: BTreeMap<&str, (usize, usize, &str, &str)> = BTreeMap::new();
+    let mut offer = |category, rank| {
+        if !asked.iter().any(|key| key == category) {
+            let held = reached.entry(category).or_insert(rank);
+            *held = rank.min(*held);
+        }
+    };
+    for (kind, ties) in &kinds {
+        let narrows = rules.tie_kinds.get(*kind)?.narrows;
+        for (position, start) in asked.iter().map(String::as_str).enumerate() {
+            if !narrows {
+                for tie in ties.iter().filter(|tie| tie.from == start || tie.to == start) {
+                    let other = if tie.from == start { &tie.to } else { &tie.from };
+                    offer(other.as_str(), (1, position, *kind, tie.key.as_str()));
+                }
+                continue;
+            }
+            let (mut seen, mut frontier, mut depth) = (BTreeSet::from([start]), vec![start], 0);
+            while !frontier.is_empty() {
+                depth += 1;
+                let mut following = Vec::new();
+                for node in frontier {
+                    for tie in ties.iter().filter(|tie| tie.to == node) {
+                        if seen.insert(&tie.from) {
+                            following.push(tie.from.as_str());
+                            offer(&tie.from, (depth, position, *kind, &tie.key));
+                        }
+                    }
+                }
+                frontier = following;
+            }
+        }
+    }
+    let mut ordered: Vec<_> = reached.into_iter().collect();
+    ordered.sort_by_key(|(category, (depth, ..))| (*depth, *category));
+    ordered.truncate(rules.max_categories.saturating_sub(asked.len()));
+    let reason = |(_, position, kind, _): (usize, usize, &str, &str)| {
+        format!("{} {}", rules.tie_kinds[kind].label, asked[position])
+    };
+    Some(ordered.into_iter().map(|(category, rank)| (category.to_owned(), reason(rank))).collect())
+}
+
 /// `category_ties.Expansion.digest`: the asked categories, the added ones, and each added one's reason. How many
-/// categories were cut off is not part of it.
+/// categories were cut off is not part of it. No search is widened yet, so outside the tests the code is dead.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn expansion_digest(asked: &[String], added: &[String], reasons: &BTreeMap<String, String>) -> String {
     let texts = |texts: &[String]| J::Arr(texts.iter().map(J::str).collect());
     let reasons = reasons.iter().map(|(key, reason)| J::Arr(vec![J::str(key), J::str(reason)])).collect();
@@ -228,6 +335,20 @@ mod tests {
 
     fn counts(entries: &[(&str, i64)]) -> BTreeMap<String, i64> {
         entries.iter().map(|&(key, count)| (key.to_owned(), count)).collect()
+    }
+
+    /// The bounds as `category_counts.py` has them, and these ties, each as its key, kind and ends.
+    fn rules(ties: &[(&str, &str, &str, &str)]) -> Rules {
+        let ties: Vec<_> = ties
+            .iter()
+            .map(|(key, kind, from, to)| serde_json::json!({"key": key, "kind": kind, "from": from, "to": to}))
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "max_near": 5, "most_used": 16, "pool_cap": 64, "count_seconds": 1.5, "shared_part_chars": 3,
+            "one_edit_chars": 5, "max_categories": 64, "registered": [], "ties": ties,
+            "tie_kinds": {"kind_of": {"label": "a kind of", "narrows": true}, "related": {"label": "related to", "narrows": false}},
+        }))
+        .unwrap()
     }
 
     fn candidate(key: &str, source: Source) -> Candidate {
@@ -272,8 +393,8 @@ mod tests {
             ("", "a", true),
             ("éééé", "éé", false),
         ] {
-            assert_eq!(close(left, right), expected, "{left} {right}");
-            assert_eq!(close(right, left), expected, "{right} {left}");
+            assert_eq!(close(&rules(&[]), left, right), expected, "{left} {right}");
+            assert_eq!(close(&rules(&[]), right, left), expected, "{right} {left}");
         }
     }
 
@@ -287,7 +408,7 @@ mod tests {
         ];
         let spelled = || Source::Spelling("finding".to_owned());
         assert_eq!(
-            candidates(&owned(&["finding", "findingz"]), &in_use, &ties),
+            candidates(&rules(&[]), &owned(&["finding", "findingz"]), &in_use, &ties),
             [
                 candidate("vision", Source::Tie("related to finding".to_owned())),
                 candidate("sighting", Source::Tie("a kind of finding".to_owned())),
@@ -305,13 +426,13 @@ mod tests {
         // its place among them.
         let mut in_use: BTreeMap<String, i64> = (0..20).map(|at| (format!("{at:02}{at:02}{at:02}{at:02}"), 3)).collect();
         in_use.insert("harbor".to_owned(), 5);
-        let pool = candidates(&owned(&["harbor"]), &in_use, &[]);
-        assert_eq!(pool.len(), MOST_USED - 1);
+        let pool = candidates(&rules(&[]), &owned(&["harbor"]), &in_use, &[]);
+        assert_eq!(pool.len(), 15);
         assert_eq!(pool.last().unwrap().key, "14141414");
 
         let in_use: BTreeMap<String, i64> = (0..80).map(|at| (format!("harbor_{at:02}"), at)).collect();
-        let pool = candidates(&owned(&["harbor"]), &in_use, &[]);
-        assert_eq!((pool.len(), pool[0].key.as_str(), pool[63].key.as_str()), (POOL_CAP, "harbor_79", "harbor_16"));
+        let pool = candidates(&rules(&[]), &owned(&["harbor"]), &in_use, &[]);
+        assert_eq!((pool.len(), pool[0].key.as_str(), pool[63].key.as_str()), (64, "harbor_79", "harbor_16"));
     }
 
     #[test]
@@ -326,7 +447,7 @@ mod tests {
             candidate("mast", Source::Use),
         ];
         assert_eq!(
-            near(&pool, &counts(&[("goals", 1), ("goad", 4), ("rope", 0), ("tide", 2), ("mast", 2)])),
+            near(&rules(&[]), &pool, &counts(&[("goals", 1), ("goad", 4), ("rope", 0), ("tide", 2), ("mast", 2)])),
             [
                 entry("goad", Some(4), "spelled like goal"),
                 entry("goals", Some(1), "spelled like goal"),
@@ -335,8 +456,8 @@ mod tests {
                 entry("vision", None, "related to goal"),
             ]
         );
-        assert_eq!(near(&pool, &counts(&[])).len(), MAX_NEAR);
-        assert_eq!(near(&[candidate("sail", Source::Tie(String::new()))], &counts(&[]))[0].why, "often used");
+        assert_eq!(near(&rules(&[]), &pool, &counts(&[])).len(), 5);
+        assert_eq!(near(&rules(&[]), &[candidate("sail", Source::Tie(String::new()))], &counts(&[]))[0].why, "often used");
     }
 
     #[test]
@@ -385,7 +506,72 @@ mod tests {
             (0, 2, 0, "No categories are in use in this scope. 2 categories less used in the vault were not counted; \
              name them in categories to count them."),
         ] {
-            assert_eq!(list_line(&listed(entries), beyond, not_counted), line);
+            assert_eq!(list_line(&rules(&[]), &listed(entries), beyond, not_counted), line);
+        }
+    }
+
+    /// Catches a list that cuts its pool by key, that loses count of the rest, or that names a category it counts zero times.
+    #[test]
+    fn a_list_counts_the_most_used_and_names_the_ones_it_found() {
+        let mut in_use: BTreeMap<String, i64> = (0..66).map(|at| (format!("k{at:02}"), 1)).collect();
+        in_use.insert("zeal".to_owned(), 2);
+        let (pool, beyond) = list_pool(&rules(&[]), &in_use);
+        assert_eq!((pool.len(), pool[0].as_str(), pool[63].as_str(), beyond), (64, "zeal", "k62", 3));
+        assert_eq!(list_pool(&rules(&[]), &counts(&[("goal", 1)])), (owned(&["goal"]), 0));
+        let entries = list_entries(&counts(&[("aim", 2), ("goal", 9), ("none", 0), ("act", 2)]));
+        assert_eq!(entries, [("goal".to_owned(), 9), ("act".to_owned(), 2), ("aim".to_owned(), 2)]);
+    }
+
+    fn expanded(rules: &Rules, asked: &[&str]) -> Vec<(String, String)> {
+        expand(rules, &owned(asked)).unwrap()
+    }
+
+    fn reasons(added: &[(&str, &str)]) -> Vec<(String, String)> {
+        added.iter().map(|&(key, reason)| (key.to_owned(), reason.to_owned())).collect()
+    }
+
+    /// Catches a walk towards the broader category, one that a cycle holds, one that a related tie carries further, and a
+    /// category that two ties reach under the later one's reason. Python's `_walk` gives the same for each.
+    #[test]
+    fn ties_add_the_narrower_and_the_related_categories_by_their_first_reach() {
+        let ties = rules(&[
+            ("t1", "kind_of", "direction", "path"), ("t2", "kind_of", "menu", "direction"), ("t3", "kind_of", "submenu", "menu"),
+            ("t4", "kind_of", "direction", "submenu"), ("t5", "related", "direction", "vision"), ("t6", "related", "dream", "vision"),
+            ("t7", "related", "menu", "direction"), ("t8", "kind_of", "submenu", "goal"),
+        ]);
+        assert_eq!(expanded(&ties, &["direction"]), reasons(&[
+            ("menu", "a kind of direction"), ("vision", "related to direction"), ("submenu", "a kind of direction"),
+        ]));
+        // One step from the second asked category comes before two from the first.
+        assert_eq!(expanded(&ties, &["direction", "goal"])[1], ("submenu".to_owned(), "a kind of goal".to_owned()));
+        assert_eq!(expanded(&ties, &["vision"]), reasons(&[("direction", "related to vision"), ("dream", "related to vision")]));
+        assert_eq!(expanded(&ties, &["rope"]), []);
+        assert_eq!(expand(&Rules { ties: None, ..rules(&[]) }, &owned(&["direction"])), None);
+    }
+
+    /// Catches a cut that counts the asked categories out, or that keeps the deeper categories.
+    #[test]
+    fn a_search_covers_a_bounded_number_of_categories() {
+        let held: Vec<(String, String)> = (0..70).map(|at| (format!("t{at}"), format!("k{at:02}"))).collect();
+        let mut ties: Vec<(&str, &str, &str, &str)> =
+            held.iter().map(|(tie, key)| (tie.as_str(), "kind_of", key.as_str(), "finding")).collect();
+        ties.push(("a", "kind_of", "a", "k00"));
+        let added = expanded(&rules(&ties), &["finding", "fact"]);
+        assert_eq!((added.len(), added[0].0.as_str(), added[61].0.as_str()), (62, "k00", "k61"));
+    }
+
+    /// The frozen values of `tests/test_search_token_vectors.py`, from the ties that give each expansion.
+    #[test]
+    fn an_expansion_of_ties_has_the_frozen_digest() {
+        for (asked, ties, digest) in [
+            (&["finding"][..], &[][..], "2cea6f8c38c55b35"),
+            (&["finding"], &[("a", "kind_of", "sighting", "finding")], "3d86387d96094d9c"),
+            (&["goal"], &[("a", "related", "goal", "vision")], "5dfd2da741854fac"),
+            (&["café", "港口"], &[("a", "kind_of", "naïve", "café")], "c3cf137da81cae0c"),
+        ] {
+            let added = expanded(&rules(ties), asked);
+            let keys: Vec<String> = added.iter().map(|(key, _)| key.clone()).collect();
+            assert_eq!(expansion_digest(&owned(asked), &keys, &added.into_iter().collect()), digest);
         }
     }
 

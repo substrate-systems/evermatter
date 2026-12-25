@@ -129,6 +129,8 @@ pub struct State {
     instances: bool,
     paging: Paging,
     listing: listing::Vocabulary,
+    #[allow(dead_code)]
+    near: categories::Rules,
 }
 
 /// What the pages of a search are cut by, and the step that each names, as the JSON text of the step. None when the
