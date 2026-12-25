@@ -273,7 +273,6 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
         answer = _ask(attempt, held, command, root, arguments, started)
         if recall:
             read_door_recall.told_once(attempt, root, answer, arguments.get("session"))
-        coverage = _coverage(root, answer.reply, arguments) if records else {}
         filtering = time.monotonic()
         paths = list(dict.fromkeys(record["path"] for record in answer.records))
         # What the caller would see of a page that must not leave. A search names many pages, and shows some beside a hit.
@@ -300,6 +299,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                                       if page.get("unit", page["path"]) != page["path"]}
                 with egress.decided_slots(_decided(reply, paths)) if records else nullcontext():
                     result = egress.postfilter(command.name, reply, root, request_kwargs=arguments)
+            coverage = _coverage(root, reply, arguments) if records else {}
             owners.finish()
             if attempt.shadow or attempt.sampled:
                 attempt.kept_back = read_door.filtered(reply, result)
@@ -447,15 +447,26 @@ def _recheck(attempt: read_door.Attempt, held: _Held, root: Path) -> None:
 
 def _coverage(root: Path, reply: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any]:
     """What leads a query reply on a connected collection, as ``source_refresh.with_coverage`` words it. A read's first
-    page says how complete the collection is, which the worker computes from its store."""
-    from . import source_refresh
+    page says how complete the collection is."""
+    from . import source_refresh, source_schedule
 
     # nosemgrep: ep-word-membership -- the one action whose reply carries coverage
-    if arguments.get("action") != "query" or source_refresh.connected_source(root, reply) is None:
+    connected = source_refresh.connected_source(root, reply) if arguments.get("action") == "query" else None
+    if connected is None:
         return {}
-    if not arguments.get("continuation"):
-        raise Pass("coverage")
-    return {"coverage": source_refresh.ON_FIRST_PAGE}
+    if arguments.get("continuation"):
+        return {"coverage": source_refresh.ON_FIRST_PAGE}
+    row, collection_id = connected
+    if source_schedule.is_moving(root, row.key):
+        raise Pass("coverage_moves")
+
+    def known(read: Callable[[], Any]) -> Any:
+        try:
+            return read()
+        except Exception:  # noqa: BLE001 - the worker may have what the door could not read, and shows `unknown` if not
+            raise Pass("coverage_unread") from None
+
+    return {"coverage": source_refresh.of_first_page(root, row, collection_id, known)}
 
 
 def kept_ms(command: str | None) -> int:

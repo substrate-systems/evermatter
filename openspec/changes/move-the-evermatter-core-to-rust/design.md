@@ -26,7 +26,7 @@ Reads 1 still ships with four kinds of help from Python. The door sends the firs
 - **Facts of its own process and release.** The caller and what the policy and the access rules say of that caller, the vault's root and layout, the names, limits and texts that Python's code holds, the owner's day, and how many of the caller's saves still wait.
 - **Finished members of the list of collections.** The manifests that cannot be read, the older trackers, the count of notes that wait for a row, and the route to the contract. The door hands a full list back to Python for now: it cannot tell when the worker's count missed a save.
 - **The release decision for records.** Python's policy kernel computes whether the caller may see every collection whole (`released`), and what deletions took back (`tombstones`). The engine applies both, and the door compares the governance digest again before the receipt (D10). That comparison is what protects the rows, and it stays until the kernel is in the core.
-- **The note on coverage of a continued query.** It says that the first page tells how complete a connected collection is.
+- **The coverage of a connected collection.** It says how complete the collection is, and a later page says that the first page tells it. The door computes it with the worker's own function, over a read of the store that it opens beside the engine's, so another save may lie between the two, as in the worker. A read of the store that fails is the worker's to answer, and so is a query while a scheduled refresh is due or runs.
 
 Reads 2 adds one: the pack of a `deep` search, which the door makes with the worker's own function (D10).
 

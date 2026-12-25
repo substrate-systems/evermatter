@@ -43,6 +43,7 @@ from evermatter import (
     source_corrections,
     source_refresh,
     source_runs,
+    source_schedule,
     working_set_heat,
     writer_lease,
 )
@@ -729,10 +730,52 @@ def test_a_connected_collection_says_on_which_page_its_coverage_is(ask, vault, m
     provider = next(row for row in connected_sources.rows() if row.role == "source")
     source_runs.write(vault, provider.key, "run", {"provider": provider.key, "collection_id": CID})
     reply = {"collection_id": CID, "rows": [], "truncated": False}
-    assert ask("record_memory", QUERY, reply)[0] == "coverage"
-    way, served, _ = ask("record_memory", {**QUERY, "continuation": "next"}, reply)
-    assert way == "served"
-    assert list(served.items()) == [("coverage", source_refresh.ON_FIRST_PAGE), *reply.items()]
+    monkeypatch.setattr(source_refresh, "coverage", lambda *_args, **_how: {"stored": 3})
+    for more, block in ({}, {"stored": 3}), ({"continuation": "next"}, source_refresh.ON_FIRST_PAGE):
+        way, served, _ = ask("record_memory", {**QUERY, **more}, reply)
+        assert way == "served"
+        assert list(served.items()) == [("coverage", block), *reply.items()]
+
+
+@pytest.mark.parametrize(("schedule", "way"), [
+    (None, "served"),
+    ({"state": "on", "next_due": 60}, "served"),
+    ({"state": "on", "next_due": -1}, "coverage_moves"),
+    ({"state": "on", "next_due": 60, "running": 60}, "coverage_moves"),
+    ({"state": "paused", "next_due": -1}, "served"),
+    # The operator turned scheduled refreshes off, so nothing runs that is due.
+    ({"state": "on", "next_due": -1, "disabled": True}, "served"),
+])
+def test_the_worker_answers_while_a_scheduled_refresh_is_due_or_runs(ask, vault, monkeypatch, schedule, way):
+    """Catches a coverage that gives the time of the door's own look as the next run, and rows in between two states."""
+    provider = next(row for row in connected_sources.rows() if row.role == "source")
+    source_runs.write(vault, provider.key, "run", {"provider": provider.key, "collection_id": CID})
+    if schedule is not None:
+        if schedule.get("disabled"):
+            monkeypatch.setenv(source_schedule.DISABLE_ENV, "1")
+        source_runs.write(vault, provider.key, source_schedule.KIND, {
+            **schedule, "every_seconds": 3600, "next_due": time.time() + schedule["next_due"]})
+    monkeypatch.setattr(source_refresh, "coverage", lambda *_args, **_how: {"stored": 3})
+    assert ask("record_memory", QUERY, {"collection_id": CID, "rows": [], "truncated": False})[0] == way
+
+
+@pytest.mark.parametrize("failing", ["_rows_and_limit", "_whole_release", "_edge"])
+def test_the_worker_answers_when_the_door_cannot_read_a_part_of_the_coverage(ask, vault, monkeypatch, failing):
+    """Catches a coverage that calls something unknown which the worker knows."""
+    provider = next(row for row in connected_sources.rows() if row.role == "source")
+    source_runs.write(vault, provider.key, "run", {"provider": provider.key, "collection_id": CID})
+    reads = {"_rows_and_limit": (12, None), "_whole_release": True, "_edge": 1_772_619_705}
+    for name, found in reads.items():
+        monkeypatch.setattr(source_refresh, name, lambda *_args, found=found: found)
+    reply = {"collection_id": CID, "rows": [], "truncated": False}
+    way, served, _ = ask("record_memory", QUERY, reply)
+    assert way == "served" and served["coverage"]["stored"] == 12
+
+    def fails(*_args):
+        raise connection.CollectionStoreError("COLLECTION_STORE_BUSY", "an invented refusal")
+
+    monkeypatch.setattr(source_refresh, failing, fails)
+    assert ask("record_memory", QUERY, reply)[::2] == ("coverage_unread", [])
 
 
 def test_a_query_waits_for_the_saves_of_its_login_and_python_answers_when_they_take_too_long(ask, vault):
