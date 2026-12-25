@@ -41,6 +41,7 @@ from pathlib import Path
 
 import yaml
 
+from . import state_paths
 from .kbdir import Layout, managed_root, managed_root_rel, managed_split, managed_split_parts
 
 log = logging.getLogger(__name__)
@@ -743,6 +744,20 @@ def indexable_filter(vault_root: Path) -> tuple[str, Callable[[str], bool] | Non
     if not fail_closed and not cfg["excluded"]:
         return fingerprint, None
     return fingerprint, lambda rel_path: not _excluded_under(cfg, fail_closed, rel_path)
+
+
+def request_indexable_filter(vault_root: Path) -> tuple[str, Callable[[str], bool] | None]:
+    """`indexable_filter` as this request first read the policy, so that its decisions agree.
+
+    Outside a request scope (`state_paths.request_memo_scope`), and under a bound bounded policy,
+    each call reads.
+    """
+    bound = _BOUND_ACCESS_POLICY.get()
+    if bound is not None and Path(vault_root) == bound[0]:
+        return indexable_filter(vault_root)
+    return state_paths.request_memo(
+        "access-exclusion", (str(vault_root),), lambda: indexable_filter(vault_root),
+    )
 
 
 def outside_excluded(

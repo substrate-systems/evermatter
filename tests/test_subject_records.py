@@ -30,12 +30,14 @@ from evermatter import (
     read_next_action,
     record_currency,
     record_governance,
+    records_digest,
     request_budget,
     subject_records,
     working_set,
 )
 from evermatter import structured_collections as collections
 from evermatter.collection_store import connection, typed_storage
+from evermatter.governance import egress, policy
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.query_engine import runtime
 
@@ -100,6 +102,9 @@ def add(store, label, person_ref, amount, status, day, note, who=None):
 
 
 def build(store, monkeypatch, layout="sqlite", rows=ROWS, subject=SUBJECT, ready=True, fields=FIELDS):
+    # A slow machine must not lose the block. A test that gives the request a budget keeps the product's bound.
+    bound = records_digest._window
+    monkeypatch.setattr(records_digest, "_window", lambda settings: 60.0 if request_budget.current() is None else bound(settings))
     monkeypatch.setattr(connection, "store_path", lambda root: store.handle.path)
     monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     _seed_structure(store.root)
@@ -562,6 +567,40 @@ def test_a_row_the_caller_may_not_read_leaves_no_trace_in_the_sums(world):
     assert entry["by_state"] == [{"state": "settled", "sum": 55, "rows": 3}]
     assert entry["total"] == {"sum": 55, "rows": 3}
     assert collections.record_ref(LEDGER, key("r2")) not in str(entry)
+
+
+def test_a_newest_row_shows_a_hidden_path_as_a_query_of_it_does(world, monkeypatch):
+    """The path starts at a folder that shows the caller nothing, and only a withheld page or none has it."""
+    monkeypatch.setattr(records_digest, "_window", lambda settings: 60.0)  # A slow machine must not lose the block.
+    add(world, "r9", MARA_REF, 5, "settled", "2026-11-30", "Private/closed/plan.md")
+    write_scope(world.root, paths="**/closed/**")
+    write_rule(world.root, ceiling=0)
+    [absent] = blocks(_activate(world.root, _external(), turn=TURN))
+    assert absent["newest"][0]["values"]["note"] == "[unavailable]"
+    page = world.root / "Private/closed/plan.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("---\ntype: insight\n---\n# A page\n\nText.\n", encoding="utf-8")
+    assert blocks(_activate(world.root, _external(), turn=TURN)) == [absent]
+
+
+def test_a_reader_made_ready_under_another_policy_is_not_used(world):
+    """The owner withholds a folder between the moment the reader is made ready and the block's own session."""
+    write_scope(world.root, paths="Unrelated/**")
+    write_rule(world.root, ceiling=0)
+    page = world.root / "Private/closed/plan.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("---\ntype: insight\n---\n# A page\n\nText.\n", encoding="utf-8")
+    with request_scope(_external()):
+        early = egress.stored_values_by_view(world.root, rows=True)
+        assert early(["Private/closed/plan.md"]) == ["Private/closed/plan.md"]
+        write_scope(world.root, paths="**/closed/**")
+        policy._CACHE.clear()
+        limits = runtime.QueryLimits(profile="records")
+        for reader in (early, None):
+            with runtime.SharedSnapshot(world.handle.path, limits=limits, deadline=runtime.Deadline(60_000), by_view=reader) as shared, \
+                    shared.session(world.root) as session:
+                assert session.by_view is not early
+                assert session.read_by_view("Private/closed/plan.md") == "[unavailable]"
 
 
 def test_an_index_still_building_says_warming_instead_of_a_zero_total(store, monkeypatch, corpus_cache_on):

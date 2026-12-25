@@ -2380,6 +2380,10 @@ def preflight_existing(
     `about_unit` is the unit that the change is about, which a profile's preview does not list beside the new one.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
+    if validate_only:
+        from .governance import connector_boundary
+
+        connector_boundary.require_preview_keeps_hidden_references(vault_root, path, after_source)
     with (
         _write_phase("preview" if validate_only else None),
         _write_metric("evermatter_write_preflight_ms", str(operation)),
