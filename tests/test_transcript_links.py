@@ -613,7 +613,8 @@ def test_a_reader_who_may_not_see_a_linked_transcript_sees_the_recording_without
 
     assert owner["frontmatter"]["text_from"] == link(subtitles)
     assert owner["content"] == (vault / recording.sidecar_path).read_text(encoding="utf-8")
-    assert not {"transcripts", "transcripts_matched", "text_from"} & set(reader["frontmatter"])
+    for name in {"transcripts", "transcripts_matched", "text_from"} & set(reader["frontmatter"]):  # the marker names nothing
+        assert reader["frontmatter"][name] in (egress.UNAVAILABLE_REFERENCE, [egress.UNAVAILABLE_REFERENCE])
     assert Path(subtitles.path).as_posix() not in json.dumps(reader, default=str)  # not in the raw text either
     assert speech["talk"][30] in reader["body"]  # text already copied stays, as copied text does
 

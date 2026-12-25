@@ -4928,9 +4928,14 @@ def op_provenance_report(
         {findings: [{path, line_number, row_text, tags}], summary:
          {key: count}}. line_number is body-relative (frontmatter excluded).
     """
+    keep = egress_module.restricted_release_filter(vault_root) if egress_module.caller_restricted(vault_root) else None
+    if keep is not None and path is not None:
+        _refuse_withheld_page_seed(vault_root, path)
     findings = provenance_module.scan_provenance(
         vault_root, tag=tag, key=key, value=value, path=path
     )
+    if keep is not None:  # Before the count, which would tell of the rows that go.
+        findings = [finding for finding in findings if keep(finding.path)]
     summary: dict[str, int] = {}
     for f in findings:
         for k in f.tags:
@@ -6608,6 +6613,7 @@ def op_query_data(
             date_to=date_to,
             date_column=date_column,
             authorize_path=partial(_authorize_dataset_path, vault_root),
+            by_view=egress_module.stored_values_by_view(vault_root, rows=True),
         )
     except query_data_module.QueryDataError as e:
         # A folder may exist only to hold pages withheld from this caller, and a
@@ -8293,7 +8299,7 @@ def op_activate_context(
                         # charged into its reserve before any carrier without one, so a full packet cannot either.
                         # The sums are decided under the purpose the request declared, as its citations are.
                         # The ledger and the rows read the store through one shared reader slot and wall-clock bound.
-                        with records_digest.open_reads(vault_root) as store_reads:
+                        with records_digest.open_reads(vault_root, purpose) as store_reads:
                             with principal_module.declared_purpose_scope(purpose), activation_span(
                                 "activation.subject_records"
                             ):
@@ -8321,7 +8327,8 @@ def op_activate_context(
                                 records_digest.SPAN
                             ):
                                 records_cut = records_digest.for_packet(
-                                    vault_root, packet, store_reads, linked=records_linked,
+                                    vault_root, packet, store_reads, linked=records_linked, turn=str(turn or ""),
+                                    focus=bounded.focus if bounded is not None else "",
                                 )
                             read_next_action.settle_records(
                                 packet, records_cut, next_action_held, trigger=trigger, turn=turn,
@@ -9532,8 +9539,9 @@ def _window_extracted_text(vault_root: Path, result: dict, offset: int | None) -
     """Return one window of a long Source's extracted text instead of its whole body.
 
     Only a page released in full is windowed, and only when the released body is the stored
-    one or that body without its origin carriers: positions count the stored text, and a
-    window never shows what the release withheld. The window is part of the page, not the
+    one, without its origin carriers and with its unanswered references marked where the caller
+    reads it so: positions count the stored text, and a window never shows what the release
+    withheld. The window is part of the page, not the
     page, so it carries no `content_hash` and cannot guard a write of the whole body.
     """
     from . import extraction_parts, transcript_passages
@@ -9577,7 +9585,11 @@ def _window_extracted_text(vault_root: Path, result: dict, offset: int | None) -
         return result
     # The public reader and search both use CommonMark's physical line endings.
     served = markdown_lf(body)
-    if served != stored and served != provenance_module.withheld_prose(stored, owner_path=path):
+    hidden = egress_module.hidden_spans_by_view(vault_root)
+    whole = [stored, provenance_module.withheld_prose(stored, owner_path=path)]
+    if hidden is not None and served not in whole:  # The read has marked the references of this page already.
+        whole = [egress_module.redact_withheld_references(vault_root, text, by_view=True, whole=True) for text in whole]
+    if served not in whole:
         if offset:
             raise ValueError("INVALID_OFFSET: this read releases the page only as a whole")
         return result
@@ -9589,6 +9601,8 @@ def _window_extracted_text(vault_root: Path, result: dict, offset: int | None) -
             first,
             offset or 0,
             withhold=lambda text: egress_module.carrier_spans_for_caller(vault_root, text, owner_path=path),
+            hidden=hidden,
+            marker=egress_module.UNAVAILABLE_REFERENCE,
         )
     except ValueError as error:
         raise ValueError(f"INVALID_OFFSET: {error}") from error
@@ -12200,6 +12214,11 @@ def op_process_media(
     from .cli_ops import OpError
 
     validate_process_media_operation(operation)
+    unseen = _unseen_media(vault_root, [path] if paths is None else paths)
+    if unseen is not None and operation == "status" and paths is None:
+        return {"operation": operation, "results": []}
+    if unseen is not None and operation != "status":
+        raise OpError("MEDIA_NOT_FOUND", vault.missing_path_reason(unseen), remediation=_media_remediation("MEDIA_NOT_FOUND"))
     if operation == readings_schema_module.ATTACH_READINGS_OPERATION:
         if any(value is not None for value in (paths, language, store, diarize, tracks, segments, asr, renames)) \
                 or multilingual or turns or names or replace_labelled:
@@ -12277,6 +12296,32 @@ def op_process_media(
     # the commit gate inside the carrier keeps it silent — that is the contract,
     # not an omission.
     return _carrying_batch_advisories(vault_root, result)
+
+
+def _unseen_media(vault_root: Path, selected: object) -> str | None:
+    """The first of a restricted caller's media paths that it may not see or that is not there; None for the owner.
+
+    The release boundary drops a row for a withheld path and keeps one for an absent path, so both need one answer
+    before that. An original can be gone from its path while its companion page still stands for it.
+    """
+    from . import originals
+    from .vault_store import read as store_read
+
+    if not isinstance(selected, list) or not egress_module.caller_restricted(vault_root):
+        return None
+    root = Path(vault_root).resolve()
+
+    def seen(relative: str) -> bool:
+        return store_read.holds_file(root, relative) and not egress_module.write_target_withheld(root, relative)
+
+    for value in selected:
+        if not isinstance(value, str) or not value:
+            continue  # The operation says what is wrong with the value.
+        [(_binary, relative)] = _selected_media_paths(root, path=None, paths=[value])
+        if not seen(relative) and (egress_module.write_target_withheld(root, relative)
+                                   or not seen(originals.sidecar_path(Path(relative)).as_posix())):
+            return value
+    return None
 
 
 def _declared_tracks(operation: str, path: str | None, tracks: object) -> tuple[Any, ...] | None:
@@ -13587,7 +13632,7 @@ def op_review_item_context(
         max_history=max_history,
         max_evolution_versions=max_evolution_versions,
     )
-    return egress_module.filter_withheld_entries(vault_root, assembled)
+    return egress_module.filter_assembled(vault_root, assembled)
 
 
 def _refuse_pairless_stance(ref: str, action: str) -> None:
@@ -14609,7 +14654,10 @@ def op_connect_memory(
             continuation=continuation,
         )
         result["recurrence_available"] = observations is not None
-        result["context"] = {"path": path, "target": target}
+        if not egress_module.caller_restricted(vault_root):
+            # No page was looked up for these two, so a restricted caller, whose answer leaves out a withheld page's
+            # path and keeps an absent one's, does not get them back.
+            result["context"] = {"path": path, "target": target}
         return result
     if operation == "accept-relation":
         if item_id is not None:

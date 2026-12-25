@@ -4342,6 +4342,7 @@ def apply(
     run's seal no longer holds and the index must be read in full first.
     """
     from . import client_artifacts
+    from .governance import egress
     from .writer_lease import active_manager, active_mutation_recovery_identity
 
     root = Path(root)
@@ -4437,6 +4438,14 @@ def apply(
                     "another interrupted invocation holds this chunk; reconcile its original mutation identity first",
                 )
         run["outcomes"] = outcomes
+        # Another caller's plan can hold paths made from a title that this caller does not read in full. Asked of the
+        # items that this call files: a retried item and a note still owed count, and nothing is saved before.
+        hides_part_of = egress.title_hider(root)
+        if any(
+            hides_part_of(item.get("title")) or hides_part_of((item.get("note") or {}).get("title"))
+            for item in _pending(run)
+        ):
+            raise AdoptionRunError("WRITE_REFUSED", egress.TITLE_NOT_READABLE)
         if identity is not None and not reconciling:
             invocation = {
                 "identity_digest": identity[0], "command_digest": identity[1], "plan_id": plan_id,

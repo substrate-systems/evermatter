@@ -131,15 +131,14 @@ def _resolve_subtree(root: Path, path: str) -> tuple[Path, str]:
     store_mode_read = store_mode.store_mode_for_reads(root)
 
     def refuse_leaf(resolved_rel: str | None = None) -> None:
-        if store_mode_read:
-            from .governance import egress
+        from .governance import egress
 
-            if egress.caller_restricted(root):
-                keep = egress.cut_release_filter(root, egress.release_walk_filter(root))
-                if keep is not None and (
-                    not keep(rel) or (resolved_rel is not None and not keep(resolved_rel))
-                ):
-                    raise OverviewError("NOT_FOUND", f"no such vault path: {rel}")
+        if egress.caller_restricted(root):
+            keep = egress.cut_release_filter(root, egress.release_walk_filter(root))
+            if keep is not None and (
+                not keep(rel) or (resolved_rel is not None and not keep(resolved_rel))
+            ):
+                raise OverviewError("NOT_FOUND", f"no such vault path: {rel}")
         raise OverviewError("NOT_A_DIR", f"not a directory: {rel}")
 
     if store_mode_read and rel and (
@@ -279,6 +278,7 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, 
         root_rp = f"{rel}/{rp}" if rel and rp else (rel or rp)
 
         unsafe_name = False
+        excluded_files = 0
         kept: list[str] = []
         for d in dirnames:
             if _skips_directory(d, include_hidden) and d != GOVERNANCE_DIRNAME:
@@ -290,6 +290,9 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, 
             disk = None if d in stored_entries else Path(dirpath) / d
             if _directory_kept(root, child_rel, include_hidden, disk):
                 kept.append(d)
+            elif release_keep is not None and access.refuse_if_excluded(root, child_rel):
+                # A folder of withheld files only is not counted, whichever way they are withheld.
+                excluded_files += disk is not None and any(files for _, _, files in os.walk(disk))
             elif (not unsafe_name
                   and reserved_paths.omission_code(child_rel) is not None
                   and not access.refuse_if_excluded(root, child_rel)
@@ -300,9 +303,12 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, 
         dirnames[:] = kept
 
         kept_files = []
-        pruned = 0
+        pruned = excluded_files
         for fn in filenames:
             child_rel = f"{root_rp}/{fn}" if root_rp else fn
+            if release_keep is not None and access.refuse_if_excluded(root, child_rel):
+                pruned += 1
+                continue
             if not _file_kept_by_rules(root, child_rel, include_hidden):
                 # Any name the path rules refuse, such as a colon or a trailing dot, is one to rename.
                 if ((include_hidden or not fn.startswith("."))

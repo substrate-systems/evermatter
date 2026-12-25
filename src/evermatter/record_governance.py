@@ -271,7 +271,7 @@ def _inspection_observed_values(value: Any) -> dict[str, dict[str, Any]] | None:
             # Distinctness is NOT asserted here: two distinct values sharing the
             # display window collapse to the same display string, and both are
             # flagged. The invariant lives at the producer instead --
-            # _observed_field_values keys its counter on the full stripped
+            # observed_field_values keys its counter on the full stripped
             # value, so one entry per distinct full value is structural.
             entries.append({"value": observed, "count": count, "value_truncated": cut})
         normalized[field] = {"values": entries, "truncated": summary["truncated"]}
@@ -1323,6 +1323,21 @@ class LinkText:
         return tuple(sorted(found))
 
 
+def marked_by_view(
+    project: Callable[[Mapping[str, Any]], dict[str, Any]] | None, by_view: Callable[[list[Any]], list[Any]],
+) -> Callable[[Mapping[str, Any]], dict[str, Any]]:
+    """`project`, then each value of the row as a restricted caller reads it (`egress.stored_values_by_view`).
+
+    Whatever the caller asks of the row is then a function of the marked text, never of the stored one.
+    """
+    def marked(values: Mapping[str, Any]) -> dict[str, Any]:
+        return by_view([values if project is None else project(values)])[0]
+
+    if project is not None:
+        marked.__wrapped__ = project  # `query_data.prime_rows` finds the projector's `prime` behind it.
+    return marked
+
+
 @dataclass(slots=True)
 class _LinkProjector:
     root: Path
@@ -2240,16 +2255,18 @@ def query_collection_and_links(
                     measure=lambda candidate: _released_page_bytes(manifest, annotated(candidate),
                                                                    stored=writer is not None),
                 )
+            # A restricted caller's filter, sort and aggregate read marked text, so each row is marked before them.
+            by_view = egress.stored_values_by_view(root, policy=policy, rows=True)
             try:
                 result = record_formats.query_collection(
                     root,
                     manifest,
                     readable=readable,
                     authorize_path=authorize_path if writer is not None else authorize_item,
-                    project_values=links,
+                    project_values=links if by_view is None else marked_by_view(links, by_view),
                     project_child_value=links.project_presentation_value,
-                    late_link_projection=late_link_projection,
-                    stage_store_projection=writer is not None and not late_link_projection,
+                    late_link_projection=late_link_projection and by_view is None,
+                    stage_store_projection=writer is not None and not late_link_projection and by_view is None,
                     reserve=reserve,
                     **kwargs,
                 )
@@ -2645,6 +2662,7 @@ def inspect_collection(
                 manifest,
                 authorize_path=authorize_path,
                 snapshot=shared,
+                by_view=egress.stored_values_by_view(root, rows=True),
             )
         except collections.CollectionError as error:
             inspection = record_formats.CollectionInspection(
@@ -3110,14 +3128,18 @@ def _released_unfinished(root: Path, writer, path: str) -> collections.Collectio
         return None
     manifest = writer.released_unfinished(entry)
     if manifest is not None:
-        # The refusal's text filter records the paths that it can decide, and it cannot decide this one.
-        operation = writer._operation
-        egress._outcome_for_decision(
-            root, path, decision=operation.decision(operation.manifest_subject(entry["collection_id"])),
-            policy=operation.policy, audience=operation.who.audience_id, principal=operation.who, outcome="released",
-            purpose=operation.purpose, purpose_is_bound=True, content_hash=manifest.manifest_version.hash,
-        )
+        _record_candidate(root, writer, entry["collection_id"], manifest)
     return manifest
+
+
+def _record_candidate(root: Path, writer, cid: str, manifest: collections.CollectionManifest) -> None:
+    """Record that a refusal names this collection. The refusal's text filter takes its path as released."""
+    operation = writer._operation
+    egress._outcome_for_decision(
+        root, manifest.path, decision=operation.decision(operation.manifest_subject(cid)),
+        policy=operation.policy, audience=operation.who.audience_id, principal=operation.who, outcome="released",
+        purpose=operation.purpose, purpose_is_bound=True, content_hash=manifest.manifest_version.hash,
+    )
 
 
 @canonical_read
@@ -3141,11 +3163,15 @@ def require_current_title_candidates(
                         break
                 elif (writer := selected_writer(root, path)) is None:
                     manifest = collections.load_manifest(root, path)
+                    if bound is not None:
+                        # A bound store decides a file without a receipt row, and this refusal owes one for each name.
+                        egress.release_level_for_file(root, path, receipt_decision="released")
                 else:
                     cid = ownership.current(root).selected(root, path)["collection_id"]
                     if not writer._shown(cid, path, None):
                         break
                     manifest = writer._operation.field_manifest(cid)
+                    _record_candidate(root, writer, cid, manifest)
                 if manifest.path != path or manifest.semantic_profile != profile or vault.title_key(manifest.title) != key:
                     break
                 candidates.append((path, None if writer is None else manifest.collection_id,

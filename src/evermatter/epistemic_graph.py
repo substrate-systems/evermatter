@@ -14038,6 +14038,8 @@ def graph_context(
     """
     replaced = source_corrections.silence(vault_root)
 
+    from .governance import egress
+
     def _allowed(rel_path: str) -> bool:
         return (
             not replaced.covers(rel_path)
@@ -14097,6 +14099,14 @@ def graph_context(
             check=check_deadline if budget is not None else None,
             governed=governed,
             replaced=replaced,
+        )
+        # A restricted caller's edges end on pages that it may see. A link to a withheld page and
+        # one to an absent page are both left out before any cap or count.
+        held_ends = (
+            (lambda edge: _edge_recall_allowed(
+                conn, vault_root, edge, keep=keep, placeholders=False, replaced=replaced
+            ))
+            if keep is not None and egress.caller_restricted(vault_root) else None
         )
         query_instance, query_definitions = _query_meaning(
             view, registry_scope=registry_scope, path=path, unit_ref=unit_ref
@@ -14348,6 +14358,7 @@ def graph_context(
             rows, inspection_overflow = view.neighbor_edges(
                 frontier,
                 limit=max(0, edge_inspection_budget - inspected_edges),
+                accept=held_ends,
             )
             if parent_records is not None and rows:
                 # These two fields are the graph edge protocol's fixed endpoint keys.
@@ -14375,7 +14386,9 @@ def graph_context(
             for edge in rows:
                 if not _current_record(
                     edge, parent_path=str(edge.get("source_path") or "")
-                ) or not _edge_recall_allowed(conn, vault_root, edge, keep=keep, replaced=replaced):
+                ) or held_ends is None and not _edge_recall_allowed(
+                    conn, vault_root, edge, keep=keep, replaced=replaced
+                ):
                     continue
                 status = edge.get("registry_status")
                 if status == "unregistered":
@@ -19843,14 +19856,17 @@ def _edge_recall_allowed(
     edge: dict[str, Any],
     *,
     keep: Callable[[str], bool] | None = None,
+    placeholders: bool = True,
     replaced: source_corrections.Silence = source_corrections.NOTHING_REPLACED,
 ) -> bool:
     """Reject an edge before it can reconstruct a suppressed endpoint.
 
     `keep` is the caller's release decision: an edge a withheld page authored,
     or one that ends on a withheld page, is rejected like an excluded one, and so
-    is one with a `replaced` Source at an end.
+    is one with a `replaced` Source at an end. Without `placeholders`, so is one
+    that ends on a page that does not exist.
     """
+    from .vault_store import read as store_read
 
     def _allowed(rel_path: str) -> bool:
         return (
@@ -19869,7 +19885,13 @@ def _edge_recall_allowed(
                 return False
         else:
             path = _path_for_node_key(conn, key)
-            if path is not None and not _placeholder_path_allowed(vault_root, path):
+            if path is None:
+                continue
+            if not _placeholder_path_allowed(vault_root, path):
+                return False
+            if not placeholders and not (
+                store_read.holds_file(vault_root, path) and _allowed(path)
+            ):
                 return False
     return True
 

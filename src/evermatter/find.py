@@ -10,6 +10,7 @@ Cached in-process between calls: keyed by file path, invalidated by mtime.
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import logging
 import os
@@ -69,6 +70,7 @@ from .find_types import (
     SemanticUnitHit,
 )
 from .governance import policy as governance_policy
+from .governance import raw_protection
 from .kbdir import managed_form, managed_root, managed_split, managed_splitter, stays_in_vault
 from .published_admission import AdmittedPredicate
 
@@ -869,14 +871,17 @@ class FreshnessSnapshot:
                 path: page.emitted_parent
                 for path in paths if (page := resolve(path)) is not None
             }
-        # Parent authority does not depend on existence: an ordinary orphan stays
-        # visible, while a missing protected parent cannot authorize its child.
+        # Parent authority does not depend on existence, or the answer would tell that a hidden parent is there. A
+        # parent that this caller may not see counts as absent, so its child stays, as an ordinary orphan does. A
+        # protected name is judged without its page, so such a parent refuses its child, present or missing.
         admits_parent = admit_path if named is None else named({
             parent for path in paths if (parent := parents.get(path)) is not None
         }).__contains__
+        hides = isinstance(admit_path, CallerAdmission)
         return {
             path for path in paths if path in parents
-            and ((parent := parents[path]) is None or admits_parent(parent))
+            and ((parent := parents[path]) is None or admits_parent(parent)
+                 or (hides and not raw_protection.floored(parent)))
         }
 
     def _named_cut(self, admit_path: Callable[[str], bool]) -> Callable[[Iterable[str]], set[str]] | None:
@@ -2231,7 +2236,7 @@ def find(
         filter_plan, dimension_check = _managed_dimension_plan(
             filter_plan, dimension_lookups, result_level=result_level, stored=lexstore.store_catalogue()
         )
-    filter_plan = _withhold_positions(vault_root, filter_plan)
+    filter_plan = _read_by_view(vault_root, _withhold_positions(vault_root, filter_plan))
     if filter_plan.root is not None and (managed_runtime or filter_plan.index_dimensions):
         # A managed reader refuses a field no index can evaluate, and refuses it
         # HERE — before the freshness key, the hot cache, any catalogue query or
@@ -2592,12 +2597,27 @@ def find(
 
         return egress.restricted_release_filter(vault_root) if egress.caller_restricted(vault_root) else None
 
+    # The caller asked for pictures only: its own filters require an image or video kind, or it named people.
+    pictures_only = face_restriction is not None or structured_filters.requires_one_of(
+        filter_plan, "page.file_type", media_types.VISUAL_KINDS
+    )
+    # Pictures take turns by the words they hold, so a page that release withholds later must neither count nor
+    # take a turn (`picture_words.by_turns`). None when release withholds nothing from this caller.
+    picture_release: Callable[[str], bool] | None = None
+    if pictures_only and mode == "hybrid" and query_norm:
+        from . import picture_words
+        from .governance import egress
+
+        if picture_words.enabled() and (admit_path is not None or egress.gate_state(vault_root)[1]):
+            picture_release = egress.page_release_filter(vault_root)
+
     cache_size = (
         0
         if (prefer_used or mixed or retrieval_trace is not None or pending_active or admit_path is not None
-            # What a restricted caller may see decides whether BM25 answers, so that answer is its own.
-            # The other modes reach a keyword search only as a failed lane, which no cache keeps.
-            or (mode == "keyword" and query_norm and _release() is not None))
+            or picture_release is not None  # the order is this caller's own
+            # What a restricted caller may see decides whether BM25 answers and which pages count as a parent, so
+            # its answer is its own.
+            or _release() is not None)
         else _find_cache_size()
     )
     cache_key: tuple | None = None
@@ -2999,10 +3019,7 @@ def find(
     # Only the caller's own filters size the candidate pool. Admission narrows
     # what every lane ranks; it never deepens the pool (`collect_candidates`).
     filtered = eligible_paths is not None
-    # The caller asked for pictures only: its own filters require an image or video kind, or it named people.
-    media_restricted = filtered and (face_restriction is not None or structured_filters.requires_one_of(
-        filter_plan, "page.file_type", media_types.VISUAL_KINDS
-    ))
+    media_restricted = filtered and pictures_only
     if admitted_paths is not None:
         eligible_paths = admitted_paths if eligible_paths is None else eligible_paths & admitted_paths
 
@@ -3082,6 +3099,7 @@ def find(
                 eligible_paths=eligible_paths,
                 filtered=filtered,
                 media_restricted=media_restricted,
+                picture_release=picture_release,
                 admitted_paths=admitted_paths,
                 recall_scope="kb" if scope == "kb-only" else "vault",
                 retrieval_trace=retrieval_trace,
@@ -3499,6 +3517,14 @@ def _withhold_positions(
     if allowed is None:
         return plan
     return plan.with_position_gate(lambda original: not allowed(original))
+
+
+def _read_by_view(vault_root: Path, plan: structured_filters.FilterPlan) -> structured_filters.FilterPlan:
+    """`plan` made to compare a restricted caller's operands with marked values, never with the stored text."""
+    from .governance import egress
+
+    by_view = None if plan.root is None else egress.stored_values_by_view(vault_root)
+    return plan if by_view is None else plan.with_view(by_view)
 
 
 def _origin_view(vault_root: Path) -> bool:
@@ -5348,6 +5374,9 @@ def _eligible_filter_paths(
             exclude_file_types=None,
         )
 
+    from .governance import egress
+
+    hides = egress.hidden_parents(vault_root)
     eligibility_by_emitted_path: dict[str, bool] = {}
     eligible: set[str] = set()
     for page in pages.values():
@@ -5355,7 +5384,8 @@ def _eligible_filter_paths(
         # scene-frame child whose match is emitted as its parent video.
         if not _indexable(page):
             continue
-        emitted = pages.get(page.emitted_parent, page) if page.emitted_parent else page
+        parent = page.emitted_parent
+        emitted = pages.get(parent, page) if parent and not (hides is not None and hides(parent)) else page
         if page.part_of and emitted is page:
             # A part is its Source's text, never a memory of its own.
             continue
@@ -6347,9 +6377,13 @@ def _reusable_eligible_filter_paths(
     part of the plan's identity (`FilterPlan.to_dict`), and the values it serves follow inputs the
     proof does not name.
     """
-    # A plan gated for a caller who may not see positions answers differently from the same plan ungated, and the
-    # cache key does not carry the gate, so a gated plan neither reads nor fills the cache.
-    if plan.has_unit_predicate or plan.position_withheld or plan.dimensions is not None:
+    from .governance import egress
+
+    # A plan gated for a caller who may not see positions answers differently from the same plan ungated, and so does
+    # one asked by a caller from whom a page can be hidden. The cache key carries neither, so such a plan neither reads
+    # nor fills the cache.
+    if (plan.has_unit_predicate or plan.position_withheld or plan.dimensions is not None
+            or plan.by_view is not None or egress.hidden_parents(vault_root) is not None):
         return _managed_eligible_filter_paths(vault_root, scope=scope, plan=plan, snapshot=snapshot)
     proof = _eligibility_proof(vault_root, scope, snapshot)
     if proof is None:
@@ -6558,10 +6592,15 @@ def _emission_rule(
     One rule for the eligibility pass and both browse routes. A navigation page, or a page that the
     caller may not see, is dropped. A child is reported as its emitted parent when that parent has a
     view and is a recall candidate, else as itself; the page it is reported as must be visible too.
+    A parent that the caller may not see counts as absent.
     `proven` holds the paths that the catalogue's projection already admitted for recall; the
     symlink and access walk runs only for the others, once per path, in one
     `recall_policy.admitted_among` batch over the rows of `metadata`, which applies the access policy.
     """
+
+    from .governance import egress
+
+    hides = egress.hidden_parents(vault_root)
 
     def viewed(rel: str | None) -> bool:
         row = metadata.get(rel) if rel is not None else None
@@ -6581,7 +6620,8 @@ def _emission_rule(
         if rel.rsplit("/", 1)[-1].lower() in _NAVIGATION_BASENAMES or not visible(rel):
             return None
         parent = metadata[rel].parent
-        emitted = parent if viewed(parent) and recall_admitted(parent) else rel
+        shown = viewed(parent) and recall_admitted(parent) and not (hides is not None and hides(parent))
+        emitted = parent if shown else rel
         return emitted if visible(emitted) else None
 
     return emitted_as
@@ -6742,6 +6782,9 @@ def _indexed_eligible_filter_paths(
             exclude_file_types=None,
         )
 
+    from .governance import egress
+
+    hides = egress.hidden_parents(vault_root)
     eligibility_by_emitted_path: dict[str, bool] = {}
     eligible: set[str] = set()
     for rel_path in candidate_parent_paths:
@@ -6752,8 +6795,10 @@ def _indexed_eligible_filter_paths(
         # scene-frame child whose match is emitted as its parent video.
         if page is None or not _indexable(page):
             continue
+        parent = page.emitted_parent
         emitted = (
-            _resolve_page(vault_root, page.emitted_parent, pending) if page.emitted_parent else None
+            _resolve_page(vault_root, parent, pending)
+            if parent and not (hides is not None and hides(parent)) else None
         ) or page
         if page.part_of and emitted is page:
             # A part is its Source's text, never a memory of its own.
@@ -7597,6 +7642,11 @@ class _KeywordRecall:
         keep = self.release()
         return keep is None or keep(rel_path)
 
+    def parent_of(self, page: ParsedPage) -> str | None:
+        """The parent that `page` is emitted under. One that the caller may not see counts as absent."""
+        parent = page.emitted_parent
+        return parent if parent and self.visible(parent) else None
+
 
 class _KeywordReader:
     """One keyword search's canonical page reads, and the hit that a selected group gives."""
@@ -7868,12 +7918,10 @@ def _bm25_groups(
             judged.add(path)
             if not recall.visible(path) or (source := reader.page(path)) is None:
                 continue
-            if source.emitted_parent and not recall.visible(source.emitted_parent):
-                continue
             seen += 1
             if path.rsplit("/", 1)[-1].lower() in _NAVIGATION_BASENAMES:
                 continue
-            parent = reader.page(source.emitted_parent) if source.emitted_parent else None
+            parent = reader.page(shown) if (shown := recall.parent_of(source)) else None
             if source.part_of and (parent is None or not _listed_part(reader.vault_root, source)):
                 # A part is its Source's text, never a memory of its own; a leftover is no text of it.
                 continue
@@ -7894,6 +7942,7 @@ def _find_managed_keyword(
 ) -> list[Hit]:
     """Fix emitted groups in SQL, then verify only the selected canonical evidence."""
     from . import lexstore
+    from .governance import egress
 
     vault_root, query_norm = reader.vault_root, reader.query_norm
     allowed_paths = eligible_paths if eligible_paths is not None else admitted_paths
@@ -7905,7 +7954,7 @@ def _find_managed_keyword(
             # These keys transport held parser facts, not caller-configured vocabulary.
             pending_rows.append({
                 "path": path,
-                "parent": page.emitted_parent if page is not None else None,
+                "parent": recall.parent_of(page) if page is not None else None,
                 "updated": page.updated if page is not None else None,
                 "hash": page.snapshot_hash if page is not None else None,
                 "media_file": page.media_file if page is not None else None,
@@ -7926,7 +7975,7 @@ def _find_managed_keyword(
     def ranked_groups(depth: int) -> list[KeywordGroup]:
         result = lexstore.search_keyword_groups_result(
             vault_root, query_norm, scope=scope, freshness=freshness_key, limit=depth,
-            allowed_paths=allowed_paths, pending_rows=pending_rows,
+            allowed_paths=allowed_paths, pending_rows=pending_rows, hides_parent=egress.hidden_parents(vault_root),
         )
         if not result.readiness.complete:
             _raise_catalog_outcome(result.readiness, "keyword")
@@ -8102,9 +8151,10 @@ def _find_keyword(
         part_match: dict[str, object] | None = None
         child: ParsedPage | None = None  # the page that lends its text and frame to its parent's hit
         if page.emitted_parent:
-            parent_page = _resolve_page(vault_root, page.emitted_parent, pending)
-            if page_memo is not None:
-                page_memo[page.emitted_parent] = parent_page
+            shown = recall.parent_of(page)
+            parent_page = _resolve_page(vault_root, shown, pending) if shown else None
+            if page_memo is not None and shown:
+                page_memo[shown] = parent_page
             if page.part_of and (parent_page is None or not _listed_part(vault_root, page)):
                 # A part is its Source's text, never a memory of its own; a leftover is no text of it.
                 continue
@@ -8207,6 +8257,7 @@ def _find_semantic(
     eligible_paths: set[str] | None = None,
     filtered: bool = False,
     media_restricted: bool = False,
+    picture_release: Callable[[str], bool] | None = None,
     admitted_paths: set[str] | None = None,
     recall_scope: str | None = None,
     retrieval_trace: Any | None = None,
@@ -8231,6 +8282,7 @@ def _find_semantic(
             embeddings,
             lexstore,
             media_engines,
+            picture_words,
             readiness,
             scene_frames,
             transcript_passages,
@@ -8350,6 +8402,7 @@ def _find_semantic(
             eligible_paths=eligible_paths,
             filtered=filtered,
             media_restricted=media_restricted,
+            picture_release=picture_release,
             admitted_paths=admitted_paths,
             capture_trace=retrieval_trace is not None,
             query_vector_provider=query_vector_provider,
@@ -8490,7 +8543,6 @@ def _find_semantic(
     # whenever reranking is even possible.
     may_rerank = rerank is True or (rerank is None and auto_rerank)
     target_n = limit * 3 if may_rerank else limit
-    rerank_candidate_limit = bounded_rerank.candidate_limit(limit, rerank_max_candidates)
     hits: list[Hit] = []
     seen: set[str] = set()
     selected: list[tuple[str, ParsedPage, str | None]] = []
@@ -8528,27 +8580,51 @@ def _find_semantic(
             and access.is_indexable(vault_root, path)
         )
 
+    def ranks(path: str) -> bool:
+        if not admissible(path):
+            return False
+        if path not in bundle.ranking_pages:
+            return True
+        ranking_page = bundle.ranking_pages[path]
+        if ranking_page is None:
+            incomplete()
+            return False
+        return (
+            not _needs_corroboration(path)
+            or find_results.literal_tokens_present(ranking_page, query_norm)
+            or _supported_stems(ranking_page)
+        )
+
     def ranked_paths() -> Iterable[str]:
         for path, _score in bundle.in_order():
             if path in seen:
                 continue
             seen.add(path)
-            if not admissible(path):
-                continue
-            if path in bundle.ranking_pages:
-                ranking_page = bundle.ranking_pages[path]
-                if ranking_page is None:
-                    incomplete()
-                    continue
-                if (
-                    _needs_corroboration(path)
-                    and not find_results.literal_tokens_present(ranking_page, query_norm)
-                    and not _supported_stems(ranking_page)
-                ):
-                    continue
-            yield path
+            if ranks(path):
+                yield path
 
     paths = ranked_paths()
+    # The results that hold the query's words on the picture; only a search restricted to pictures has pages to check.
+    on_pictures: set[str] = set()
+    page_by_turns: Iterable[str] = ()
+    if bundle.word_pages:
+        # Only what the ranking lists counts, or the walk below would look for the rest to its end.
+        listed = {path for path, _score in bundle.fused}
+        if eligible_paths is not None:
+            listed &= eligible_paths
+        on_pictures = {
+            path for path in picture_words.holders(
+                query, bundle.word_pages,
+                lambda rel: bundle.ranking_pages.get(rel) if rel in bundle.ranking_pages else _page_of(rel),
+                _page_of,
+            ) if path in listed and ranks(path)
+        }
+    if on_pictures:
+        # `selected_page` drops the ineligible paths too; dropped there, they would first have taken a turn.
+        paths, walked = itertools.tee(path for path in ranked_paths() if path in listed)
+        page_by_turns = picture_words.by_turns(walked, on_pictures.__contains__, len(on_pictures), picture_release)
+        if not may_rerank:
+            paths, page_by_turns = page_by_turns, ()
     extra_paths: set[str] = set()
     verified_transcripts: set[str] = set()
     timed_passages: set[str] = set()
@@ -8648,11 +8724,32 @@ def _find_semantic(
                     keyword_excerpt = _collapse(body[:EXCERPT_MAX_LEN]) if body else ""
             return rel_path, page, keyword_excerpt
 
-        for rel_path in paths:
-            if row := selected_page(rel_path):
-                selected.append(row)
-                if len(selected) >= target_n:
+        built_rows: dict[str, tuple[str, ParsedPage, str | None] | None] = {}
+
+        def select(ranking: Iterable[str], places: int) -> int:
+            """Select the first `places` results of `ranking` that have a page, and count those that are new."""
+            shown, before = 0, len(selected)
+            for rel_path in ranking:
+                if rel_path not in built_rows:
+                    built_rows[rel_path] = row = selected_page(rel_path)
+                    if row is not None:
+                        selected.append(row)
+                shown += built_rows[rel_path] is not None
+                if shown >= places:
                     break
+            return len(selected) - before
+
+        select(paths, target_n)
+        # A rerank scores the places that it scored without the turns, so no photo leaves its pool, and beside them
+        # the page that the turns alone would show. Every second turn takes a result from the first `limit` places,
+        # so that brings only pictures with the words, at most half a page, rounded up.
+        brought = select(page_by_turns, limit)
+        rerank_candidate_limit = bounded_rerank.candidate_limit(limit, rerank_max_candidates, beyond=brought)
+        brought_paths = {path for path, _page, _excerpt in selected[len(selected) - brought:]}
+        if brought and retrieval_trace is not None:
+            retrieval_trace.record_rerank_bound(
+                requested=rerank_max_candidates, effective=rerank_candidate_limit, hard_max=MAX_RERANK_CANDIDATES,
+            )
 
         selected_paths = {path for path, _page, _excerpt in selected}
         for rel_path in bundle.neutral_prefix:
@@ -8886,7 +8983,7 @@ def _find_semantic(
                     "reason": "auto_policy_not_allowed",
                 }
             else:
-                do_rerank = should_rerank(hits, query, config)
+                do_rerank = should_rerank([hit for hit in hits if hit.path not in brought_paths], query, config)
                 rerank_outcome = {
                     "decision": "pending" if do_rerank else "skipped",
                     "reason": "auto_policy_selected" if do_rerank else "auto_policy_declined",
@@ -9092,6 +9189,13 @@ def _find_semantic(
 
         built = {hit.path: hit for hit in hits}
         hits = [hit for hit in hits if hit.path not in extra_paths]
+        if on_pictures:
+            # Again, because a rerank has its own order. That order without the turns holds no brought picture.
+            hits = list(picture_words.by_turns(
+                hits, lambda hit: hit.path in on_pictures, len(on_pictures),
+                None if picture_release is None else lambda hit: picture_release(hit.path),
+                lambda hit: hit.path in brought_paths,
+            ))
         passage_preference = None
         if bundle.neutral_prefix:
             passages = {
@@ -9161,6 +9265,8 @@ def _find_semantic(
                 scorer_input_count=scorer_input_count,
                 unscored_tail_count=unscored_tail_count,
             )
+            for path in (hit.path for hit in final_hits if hit.path in on_pictures):
+                retrieval_trace.evidence_by_id[path]["ordering_path"].append({"stage": "words_on_picture"})
             if passage_preference in retrieval_trace.evidence_by_id:
                 retrieval_trace.evidence_by_id[passage_preference]["ordering_path"].append(
                     {"stage": "source_passage_preference"},

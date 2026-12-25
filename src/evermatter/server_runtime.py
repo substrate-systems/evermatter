@@ -450,6 +450,7 @@ class LocalRuntimeActivation:
             ("import filer", self._start_import_filer),
             ("link acquirer", self._start_link_acquirer),
             ("source schedule", self._start_source_schedule),
+            ("Records word index", self._start_record_word_index),
             # Last: upkeep is the least important background work and must
             # never contend with admission, the watcher or graph convergence.
             ("dreamer", self._start_dreamer),
@@ -605,6 +606,7 @@ class LocalRuntimeActivation:
             lexstore,
             link_acquisition,
             maintenance_jobs,
+            record_word_index,
             source_schedule,
             working_set_runtime,
             write_intake,
@@ -622,6 +624,7 @@ class LocalRuntimeActivation:
         # Likewise: a fetch in flight stops at its next read and its open record resumes after the restart.
         link_acquisition.stop(self.vault_root)
         working_set_runtime.stop_builds(self.vault_root)
+        record_word_index.stop(self.vault_root)
         # Jobs commit in chunks, so each stops at its next checkpoint and a restart can plan the rest again.
         producers_stopped = maintenance_jobs.stop_all(self.vault_root) is True
         with self._lock:
@@ -922,6 +925,13 @@ class LocalRuntimeActivation:
         from . import source_schedule
 
         source_schedule.start(vault_root)
+
+    def _start_record_word_index(self, vault_root: Path) -> None:
+        """Bring the word index over Records rows to the store. The pass runs only while this process holds the lease."""
+        from . import record_word_index, record_word_recall
+
+        if record_word_recall.enabled():
+            record_word_index.start(vault_root)
 
     def _recover_maintenance_jobs(self, vault_root: Path) -> None:
         """Record the jobs that a previous process left running as interrupted."""

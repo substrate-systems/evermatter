@@ -512,8 +512,8 @@ def _withheld_target(
     def listable_file(relative_path: str) -> str | None:
         if not _listable(relative_path.split("/"), include_hidden):
             return None
-        child = f"{rel_path.rstrip('/')}/{relative_path}" if rel_path else relative_path
-        return None if access.refuse_if_excluded(vault_root, child) else child
+        # `keep` refuses an excluded file, so a folder that holds nothing else counts as withheld.
+        return f"{rel_path.rstrip('/')}/{relative_path}" if rel_path else relative_path
 
     def observe_unsafe_file(relative_path: str) -> None:
         nonlocal withheld_seen

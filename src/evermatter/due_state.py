@@ -169,7 +169,8 @@ OWNER_RELATION_MISSING = owner_relation_review.CATEGORY
 
 #: The families served to the owner only, because each count or row moves with a page that a restricted
 #: caller may not see. Such a caller gets the item from its own audit, which reads the page as absent.
-OWNER_QUEUES: tuple[str, ...] = (EPISODE_BACKLOG, NAME_DRIFT, OWNER_RELATION_MISSING)
+#: A broken `supersedes` chain has no such item: the audit resolves it over every page.
+OWNER_QUEUES: tuple[str, ...] = (EPISODE_BACKLOG, NAME_DRIFT, OWNER_RELATION_MISSING, "supersession_integrity")
 
 #: The four due-state categories, in the tiebreak preference the attention surface
 #: already uses. `prediction_window` leads because it fires on a date a human wrote

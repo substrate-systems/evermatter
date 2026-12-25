@@ -2047,7 +2047,8 @@ def _planning_candidates(vault_root: Path, manifest: Any, rel: str) -> list[_Can
         title = str(values.get("title") or "").strip()
         if not title:
             continue
-        item_path = str(row.get("path") or "") if isinstance(row, Mapping) else ""
+        # In a flat row, `path` is a field of the item's own and says nothing about its page.
+        item_path = str(row.get("path") or "") if row is not values else ""
         # The item's own page is what the anchor REPORTS (task 6.12): a turn
         # about one intended item is served that item, never the manifest it
         # is filed under. The collection stays the anchor's `path`, its home:

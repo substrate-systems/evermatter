@@ -371,7 +371,7 @@ def test_canonical_metadata_does_not_authorize_the_same_resource_reference(store
     assert path in {entry["path"] for entry in result["source_versions"]}
     value = result["observed_values"]["resource"]["values"][0]["value"]
     assert path not in value
-    assert egress.WITHHELD_REFERENCE in value
+    assert egress.UNAVAILABLE_REFERENCE in value
 
 
 @pytest.mark.parametrize("action", ["inspect", "query"])
@@ -430,7 +430,7 @@ def test_source_version_extra_fields_keep_generic_filtering_and_scrub_collisions
         result = governance._seal_inspection_projection(result, governance._inspection_evidence(result))
         cleaned = egress.postfilter("record_memory", result, store.root)
         details = next(entry for entry in cleaned["source_versions"] if entry["path"] == path)["details"]
-        assert details == {"entries": [], "ReSoUrCe_text": f"Read {egress.WITHHELD_REFERENCE} next.",
+        assert details == {"entries": [], "ReSoUrCe_text": f"Read {egress.UNAVAILABLE_REFERENCE} next.",
                            scrubber.NOTICE: "authored key", f"{scrubber.NOTICE}#1": "scrubbed key"}
         assert egress.postfilter("record_memory", cleaned, store.root) == cleaned
 

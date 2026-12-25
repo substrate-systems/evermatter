@@ -368,15 +368,47 @@ def test_a_copy_cached_for_one_principal_never_answers_another(work):
 
 
 def test_a_rule_written_after_a_copy_hides_its_row_from_the_next_statement(work):
-    """A copy cached for this audience must not outlive the rule that withholds one of its rows."""
+    """A copy made for this audience must not outlive the rule that withholds one of its rows."""
     statement = "SELECT id FROM Work ORDER BY id"
     sql(work, statement, _external())
-    assert sql(work, statement, _external())["sources"][0]["cached"] is True
+    # A restricted copy holds markers, which depend on pages that no store basis covers, so none is kept.
+    assert sql(work, statement, _external())["sources"][0]["cached"] is False
     write_scope(work.root, paths=f"Records/Work/Items/{W1}.md")
     write_rule(work.root, ceiling=0)
     for _ in range(2):  # mixed release: neither statement may answer from, or leave, a cached copy
         after = sql(work, statement, _external())
         assert after["rows"] == [["w2"], ["w3"]] and after["sources"][0]["cached"] is False
+
+
+def test_an_expression_reads_the_marker_of_a_hidden_reference_and_never_its_name(work):
+    """An expression gives a stored text back in pieces, so the copy holds the marker before the statement runs."""
+    texts = {"r1": "See: [[quiet-otter]] today", "r2": "Notes/Withheld/quiet-otter.md today", "r3": "See [[no-such-page]]"}
+    for number, (name, text) in enumerate(texts.items()):
+        work.append_record(CID, item={"id": name, "utc_offset": text}, item_key=f"00000000-0000-4000-8000-0000000000e{number}",
+                           why="record")
+    lonely = work.root / "Knowledge Base/Notes/lonely.md"  # A path counts from a folder that the caller can see.
+    lonely.parent.mkdir(parents=True, exist_ok=True)
+    lonely.write_text("---\ntype: insight\n---\n# Lonely\n\nText.\n", encoding="utf-8")
+    write_scope(work.root, paths="Notes/Withheld/**")
+    write_rule(work.root, ceiling=0)
+    where = "FROM Work WHERE id LIKE 'r%' ORDER BY id"
+    statements = (f"SELECT id, utc_offset {where}", f"SELECT substr(utc_offset, 8, 19) {where}",
+                  f"SELECT replace(utc_offset, '[', '') {where}", f"SELECT length(utc_offset) {where}",
+                  f"SELECT instr(utc_offset, 'quiet') {where}", f"SELECT hex(utc_offset) {where}",
+                  "SELECT group_concat(substr(utc_offset, 1, 9)) FROM Work WHERE utc_offset LIKE '%otter%'")
+    guest = _external()
+    absent = [sql(work, statement, guest)["rows"] for statement in statements]
+    page = work.root / "Knowledge Base/Notes/Withheld/quiet-otter.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("---\ntype: insight\n---\n# Hidden\n\nText.\n", encoding="utf-8")
+
+    assert [sql(work, statement, guest)["rows"] for statement in statements] == absent
+    marker = "[unavailable]"
+    assert absent[0] == [["r1", f"See: {marker} today"], ["r2", f"{marker} today"], ["r3", f"See {marker}"]]
+    assert absent[4] == [[0], [0], [0]] and absent[6] == [[None]]
+    # A copy that another question could reuse would keep a marker for a page that is released later.
+    assert sql(work, statements[0], guest)["sources"][0]["cached"] is False
+    assert sql(work, statements[0])["rows"] == [[name, text] for name, text in texts.items()]
 
 
 def test_a_retracted_row_leaves_the_copy(world):
@@ -1559,7 +1591,7 @@ def test_permission_revocation_prevents_reuse_of_an_existing_target_copy(world):
     statement = "SELECT d.title, s.name FROM Diary AS d JOIN Sites AS s ON s.item_key = d.site__ref"
     assert sql(world, statement, guest)["rows"] == [["day one", "North field"]]
     repeated = sql(world, statement, guest)
-    assert next(source["cached"] for source in repeated["sources"] if source["ref"] == f"ref:{SITES}")
+    assert not any(source["cached"] for source in repeated["sources"])
     write_scope(world.root, paths="Records/Sites/**")
     write_rule(world.root, ceiling=0)
     refusal = refused(world, statement, guest)
@@ -1615,7 +1647,7 @@ def test_a_withheld_edge_cannot_extend_recursive_reachability(store):
     assert sql(store, statement, guest, mode="explain")["plan"] == absent_plan
 
 
-def test_two_uniform_recipients_each_warm_their_own_copy(world):
+def test_two_uniform_recipients_each_get_a_new_copy_for_each_statement(world):
     first, second = (
         RequestPrincipal(audience_id=normalize_audience(subject=subject, issuer="https://example.invalid"),
                          surface="mcp")
@@ -1624,12 +1656,12 @@ def test_two_uniform_recipients_each_warm_their_own_copy(world):
     statement = "SELECT title FROM Diary ORDER BY title"
     first_cold = sql(world, statement, first)
     assert first_cold["sources"][0]["cached"] is False
-    assert sql(world, statement, first)["sources"][0]["cached"] is True
+    assert sql(world, statement, first)["sources"][0]["cached"] is False
 
     second_cold = sql(world, statement, second)
     assert second_cold["sources"][0]["cached"] is False
     assert second_cold["rows"] == first_cold["rows"] == [["day one"], ["day three"], ["day two"]]
-    assert sql(world, statement, second)["sources"][0]["cached"] is True
+    assert sql(world, statement, second)["sources"][0]["cached"] is False
 
 
 def test_a_derived_rebuild_that_finishes_before_release_invalidates_an_unknown_count(derived):

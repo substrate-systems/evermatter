@@ -697,6 +697,8 @@ def _decided_findings(vault_root: Path, findings: list[AuditFinding]) -> list[Au
         # Relationship roles are the owner's alone, and the item's count and examples span pages a restricted
         # caller may not see.
         and not (restricted and finding.category == audit_module.RELATIONSHIP_ROLE_UNMAPPED)
+        # The check resolves each pointer over every page, so its report would tell a withheld page from an absent one.
+        and not (restricted and finding.category == "supersession_integrity")
         and visible(finding.path)
         and all(visible(path) for path in finding.paths or ())
     ]

@@ -31,6 +31,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _hidden_by import hidden_by as hidden_by
+from _hidden_by import rule_globs
 from _vault_backend import backend_writer, initialize_backend, page_bytes, prepare_vault, write_page
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
@@ -60,6 +62,24 @@ ISSUER = "https://memory.example.test"
 RULE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FB0"
 FIXED_MTIME = 1_780_000_000
 PRINCIPAL_AUDIENCE = "principal:" + "ab" * 32
+#: The access file hides a page from the owner too, so the owner's own checks need a rule.
+BY_RULE = pytest.mark.parametrize("hidden_by", ["rule"], indirect=True)
+
+
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    """The access file hides pages in the vaults with a store only.
+
+    This is the slowest module, and what the access file hides is decided by path, alike in both
+    kinds of vault. The smaller modules that import `hidden_by` run every combination.
+    """
+    marks = metafunc.definition.iter_markers("parametrize")
+    named = " ".join(str(mark.args[0]) for mark in marks)
+    if "vault_backend" not in named and "hidden_by" not in named:
+        cases = [("file", "rule"), ("store", "rule"), ("store", "excluded")]
+        both = pytest.mark.parametrize(("vault_backend", "hidden_by"), cases, indirect=True)
+        metafunc.definition.add_marker(both)  # A mark replaces the parameters of the two fixtures.
+
+
 AUDIENCES = ("external", PRINCIPAL_AUDIENCE)
 ONE_AUDIENCE = (PRINCIPAL_AUDIENCE,)
 # (audience, response detail). The leaf decides for the audience and never receives the detail, which only
@@ -70,7 +90,7 @@ _DEFAULT_FOR_BOTH = [
 _LEGACY_FOR_BOTH = [
     ("external", "legacy"), (PRINCIPAL_AUDIENCE, "legacy"), (PRINCIPAL_AUDIENCE, "full"), (PRINCIPAL_AUDIENCE, "compact"),
 ]
-_COMMANDS = {command.name: command for command in commands.PRODUCT_COMMANDS}
+_COMMANDS = {command.name: command for command in (*commands.COMMANDS, *commands.PRODUCT_COMMANDS)}
 
 
 @pytest.fixture(autouse=True)
@@ -102,11 +122,11 @@ def _filler() -> dict[str, str]:
 
 
 def _govern(vault: Path, audience: str, scope: str = "Notes/Withheld/**") -> None:
-    """Withhold `scope` (one glob, or several separated by commas) at L0."""
+    """Withhold `scope` (globs separated by commas) at L0, or exclude it: see `_hidden_by`."""
     governance = vault / KB / "_Governance"
     (governance / "scopes").mkdir(parents=True, exist_ok=True)
     (governance / "rules").mkdir(parents=True, exist_ok=True)
-    paths = json.dumps([glob.strip() for glob in scope.split(",")])
+    paths = json.dumps(rule_globs(vault, *(glob.strip() for glob in scope.split(","))))
     (governance / "scopes" / "withheld.yaml").write_text(
         f"governance_version: 1\nid: {SCOPE_ID}\nname: Withheld\npaths: {paths}\n",
         encoding="utf-8",
@@ -471,7 +491,7 @@ _CONTEXT_SURFACES: dict[str, dict[str, Any]] = {
 
 @pytest.mark.parametrize("audience", AUDIENCES)
 def test_restricted_context_reads_as_if_the_withheld_page_were_absent(
-    tmp_path: Path, audience: str
+    tmp_path: Path, audience: str, hidden_by: str
 ) -> None:
     base, withheld = _inbound_linker()
     vaults = _twins(tmp_path, base, withheld, audience)
@@ -489,9 +509,11 @@ def test_restricted_context_reads_as_if_the_withheld_page_were_absent(
         assert _text(answers["A"][label]) == _text(answers["B"][label]), label
         assert _text(answers["C"][label]) == _text(answers["B"][label]), label
     assert answers["A"]["context-withheld-path"]["message"].startswith("NOT_FOUND")
-    # The owner still receives the withheld page as a neighbour of beta.
-    owner = _call(vaults["A"], None, "connect_memory", operation="context", path=f"{NOTES}/beta.md")
-    assert f"{WITHHELD_DIR}/linker.md" in _text(owner)
+    if hidden_by == "rule":  # The access file hides the page from the owner too.
+        # The owner still receives the withheld page as a neighbour of beta.
+        beta = f"{NOTES}/beta.md"
+        owner = _call(vaults["A"], None, "connect_memory", operation="context", path=beta)
+        assert f"{WITHHELD_DIR}/linker.md" in _text(owner)
 
 
 # ---------------------------------------------------------------------------
@@ -524,7 +546,7 @@ _QUEUE_FIELDS = ("groups", "shown", "pages_shown", "filtered", "items_truncated"
 
 @pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_relation_proposals_read_as_if_the_withheld_page_were_absent(
-    tmp_path: Path, audience: str
+    tmp_path: Path, audience: str, hidden_by: str
 ) -> None:
     base, withheld = _shared_source()
     vaults = _twins(tmp_path, base, withheld, audience)
@@ -547,15 +569,17 @@ def test_relation_proposals_read_as_if_the_withheld_page_were_absent(
     assert not _names_withheld(answers["A"])
     assert _text(answers["A"]) == _text(answers["B"])
     assert _text(answers["C"]) == _text(answers["B"])
-    owner = _call(
-        vaults["A"], None, "connect_memory", operation="suggest-relations", path=f"{NOTES}/alpha.md"
-    )
-    assert f"{WITHHELD_DIR}/merger-memo.md" in _text(owner)
+    if hidden_by == "rule":  # The access file hides the page from the owner too.
+        alpha = f"{NOTES}/alpha.md"
+        owner = _call(
+            vaults["A"], None, "connect_memory", operation="suggest-relations", path=alpha
+        )
+        assert f"{WITHHELD_DIR}/merger-memo.md" in _text(owner)
 
 
 @pytest.mark.parametrize("audience", AUDIENCES)
 def test_relation_recurrence_reads_as_if_the_withheld_page_were_absent(
-    tmp_path: Path, audience: str
+    tmp_path: Path, audience: str, hidden_by: str
 ) -> None:
     """Defect: resolve-relation counts a relation label that only a withheld page uses, and names that page
     as its example, to a caller the page is withheld from."""
@@ -578,8 +602,9 @@ def test_relation_recurrence_reads_as_if_the_withheld_page_were_absent(
 
     assert not _names_withheld(answers["A"])
     assert _text(answers["A"]) == _text(answers["B"]) == _text(answers["C"])
-    owner = _call(vaults["A"], None, "connect_memory", **resolve)
-    assert f"{WITHHELD_DIR}/merger-memo.md" in _text(owner)
+    if hidden_by == "rule":  # The access file hides the page from the owner too.
+        owner = _call(vaults["A"], None, "connect_memory", **resolve)
+        assert f"{WITHHELD_DIR}/merger-memo.md" in _text(owner)
 
 
 @pytest.mark.parametrize("audience", ONE_AUDIENCE)
@@ -665,7 +690,7 @@ _EVOLUTION_SURFACES: dict[str, dict[str, Any]] = {
     ],
 )
 def test_restricted_evolution_reads_as_if_the_withheld_page_were_absent(
-    tmp_path: Path, audience: str, scenario: str
+    tmp_path: Path, audience: str, scenario: str, hidden_by: str
 ) -> None:
     base, withheld = _supersede() if scenario == "supersedes-visible" else _visible_pointer()
     vaults = _twins(tmp_path, base, withheld, audience)
@@ -684,8 +709,9 @@ def test_restricted_evolution_reads_as_if_the_withheld_page_were_absent(
     for label in _EVOLUTION_SURFACES:
         assert _text(answers["A"][label]) == _text(answers["B"][label]), label
         assert _text(answers["C"][label]) == _text(answers["B"][label]), label
-    owner = _call(vaults["A"], None, "review_memory", mode="evolution", query="beta rollout")
-    assert f"{WITHHELD_DIR}/newer.md" in _text(owner["timelines"]), owner
+    if hidden_by == "rule":  # The access file hides the page from the owner too.
+        owner = _call(vaults["A"], None, "review_memory", mode="evolution", query="beta rollout")
+        assert f"{WITHHELD_DIR}/newer.md" in _text(owner["timelines"]), owner
 
 
 # ---------------------------------------------------------------------------
@@ -1095,6 +1121,7 @@ def test_a_restricted_moves_review_carry_reads_over_its_view(
     assert signature(vaults["A"], None) != signature(vaults["B"], None)
 
 
+@BY_RULE
 def test_the_owner_still_judges_a_draft_by_every_page(tmp_path: Path) -> None:
     base, withheld = _drafted_fixture()
     vault = _materialize(tmp_path / "vault", {**base, **withheld}, "external")
@@ -1335,7 +1362,7 @@ _BROWSE_SURFACES: dict[str, dict[str, Any]] = {
 
 @pytest.mark.parametrize("audience", AUDIENCES)
 def test_restricted_browsing_reads_as_if_the_withheld_folder_were_absent(
-    tmp_path: Path, audience: str
+    tmp_path: Path, audience: str, hidden_by: str
 ) -> None:
     base, withheld = _inbound_linker()
     vaults = {
@@ -1358,8 +1385,9 @@ def test_restricted_browsing_reads_as_if_the_withheld_folder_were_absent(
     )
     for label in _BROWSE_SURFACES:
         assert _text(answers["A"][label]) == _text(answers["B"][label]), label
-    owner = _call(vaults["A"], None, "browse_memory", mode="list", path=NOTES)
-    assert WITHHELD_DIR in _text(owner)
+    if hidden_by == "rule":  # The access file hides the page from the owner too.
+        owner = _call(vaults["A"], None, "browse_memory", mode="list", path=NOTES)
+        assert WITHHELD_DIR in _text(owner)
 
 
 # ---------------------------------------------------------------------------
@@ -1669,7 +1697,7 @@ _FOLDERS = {
     ("audience", "recursive"), [(PRINCIPAL_AUDIENCE, True), (PRINCIPAL_AUDIENCE, False), ("external", False)]
 )
 def test_a_restricted_writer_deletes_no_folder(
-    tmp_path: Path, audience: str, recursive: bool
+    tmp_path: Path, audience: str, recursive: bool, hidden_by: str
 ) -> None:
     """One refusal for a folder the writer may see, whatever it holds. A folder
     holding only withheld pages answers as an absent path at the same place does:
@@ -1681,10 +1709,11 @@ def test_a_restricted_writer_deletes_no_folder(
         f"{NOTES}/Mixed/open.md": _page("Open", "Open text.", type="insight"),
         f"{WITHHELD_DIR}/hidden.md": _page("Hidden Draft", "Withheld body text."),
         f"{WITHHELD_DIR}/Sub/deep.md": _page("Deep Draft", "Withheld body text."),
+        f"{NOTES}/Lone/only.md": _page("Only Draft", "Withheld body text."),
     }
-    vault = _materialize(
-        tmp_path / "vault", files, audience, scope="Notes/Withheld/**,Notes/Mixed/hidden.md"
-    )
+    # The entry for the lone page names the page, so nothing but the listing hides its folder.
+    scope = "Notes/Withheld/**,Notes/Mixed/hidden.md,Notes/Lone/only.md"
+    vault = _materialize(tmp_path / "vault", files, audience, scope=scope)
     (vault / NOTES / "Mixed" / "hidden.md").write_text(
         _page("Hidden Draft", "Withheld body text."), encoding="utf-8"
     )
@@ -1698,7 +1727,13 @@ def test_a_restricted_writer_deletes_no_folder(
         )
         return _text(answer).replace(folder, "<folder>")
 
-    folders = {**_FOLDERS, "withheld-sub": f"{WITHHELD_DIR}/Sub", "missing-withheld": f"{WITHHELD_DIR}/Nowhere"}
+    folders = {
+        **_FOLDERS,
+        "lone": f"{NOTES}/Lone",
+        "withheld-sub": f"{WITHHELD_DIR}/Sub",
+        "missing-withheld": f"{WITHHELD_DIR}/Nowhere",
+    }
+    pairs = {"withheld-only": "missing", "lone": "missing", "withheld-sub": "missing-withheld"}
     answers = {label: delete(folder, confirm=True) for label, folder in folders.items()}
     unconfirmed = {label: delete(folder) for label, folder in folders.items()}
 
@@ -1709,14 +1744,16 @@ def test_a_restricted_writer_deletes_no_folder(
         }
     )
     assert answers["visible"] == answers["mixed"] == refused, answers
-    for hidden_folder, absent_folder in {"withheld-only": "missing", "withheld-sub": "missing-withheld"}.items():
+    for hidden_folder, absent_folder in pairs.items():
         assert answers[hidden_folder] == answers[absent_folder], answers
         assert unconfirmed[hidden_folder] == unconfirmed[absent_folder], unconfirmed
     if recursive:
         assert answers["missing"] == answers["missing-withheld"] == refused, answers
     else:
         assert "NOT_FOUND" in answers["missing"], answers
-        assert "WRITE_REFUSED: target is unavailable" in answers["missing-withheld"], answers
+        # A rule closes the place to writes, and an excluded place answers as an absent one.
+        closed = "WRITE_REFUSED: target is unavailable" if hidden_by == "rule" else "NOT_FOUND"
+        assert closed in answers["missing-withheld"], answers
         listed = _call(vault, principal, "browse_memory", mode="list", path=WITHHELD_DIR)
         assert "NOT_FOUND" in _text(listed), listed
     assert sorted(p.name for p in (vault / NOTES / "Mixed").iterdir()) == ["hidden.md", "open.md"]
@@ -1730,7 +1767,7 @@ def test_a_restricted_writer_deletes_no_folder(
 _VOLATILE_TEXT = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}"
     r"|\d{4}-\d\d-\d\d[T ][\d:.+Z]+"
-    r'|"age_seconds": \d+|waited \d+ seconds'
+    r'|"age_seconds": \d+|The page file (?:has waited \d+ seconds to catch up|catches up shortly)'
 )
 
 
@@ -2115,6 +2152,7 @@ def test_a_restricted_file_delete_counts_the_links_it_may_see(
 
 
 @pytest.mark.parametrize(("linker", "rewritten"), [("non-compliant", True), ("sources", False)])
+@BY_RULE
 def test_the_owner_gets_no_skip_for_a_withheld_linker(
     tmp_path: Path, linker: str, rewritten: bool
 ) -> None:
@@ -2147,6 +2185,7 @@ def test_the_owner_gets_no_skip_for_a_withheld_linker(
         assert page_bytes(vault, hidden).decode() == text
 
 
+@BY_RULE
 def test_the_owner_still_writes_to_a_page_withheld_from_others(tmp_path: Path) -> None:
     base, withheld = _write_door_fixture()
     vault = _materialize(tmp_path / "vault", {**base, **withheld}, "external", scope=_WRITE_SCOPE)
@@ -2158,6 +2197,7 @@ def test_the_owner_still_writes_to_a_page_withheld_from_others(tmp_path: Path) -
     assert "More text." in page_bytes(vault, _WITHHELD_TARGET).decode()
 
 
+@BY_RULE
 def test_an_unbound_call_needs_explicit_library_authority_to_write(tmp_path: Path) -> None:
     """An unbound call keeps read filters neutral but needs library authority to write."""
     base, withheld = _write_door_fixture()
@@ -2288,13 +2328,20 @@ def test_relation_queue_totals_are_the_owners_under_a_governed_policy(
 @pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_inbound_link_counts_follow_the_listed_links(tmp_path: Path, audience: str) -> None:
     base, withheld = _inbound_linker()
+    # A hidden page with the file name of a visible one must not take that page's links by bare
+    # name.
+    base |= {f"{NOTES}/orchard.md": _page("Orchard", "Apple rows.", type="insight"),
+             f"{NOTES}/gardener.md": _page("Gardener", "Prunes the [[orchard]].", type="insight")}
+    withheld[f"{WITHHELD_DIR}/orchard.md"] = _page(
+        "Orchard sale", "Sells the rows.", type="insight"
+    )
     vaults = _twins(tmp_path, base, withheld, audience)
     principal = _principal(audience)
 
     answers = {
         variant: {
             target: _call(vault, principal, "connect_memory", operation="inbound-links", target=target)
-            for target in (f"{NOTES}/lonely.md", f"{NOTES}/beta.md")
+            for target in (f"{NOTES}/lonely.md", f"{NOTES}/beta.md", f"{NOTES}/orchard.md")
         }
         for variant, vault in vaults.items()
     }
@@ -2303,6 +2350,7 @@ def test_inbound_link_counts_follow_the_listed_links(tmp_path: Path, audience: s
     assert _text(answers["C"]) == _text(answers["B"])
     for answer in answers["A"].values():
         assert answer["count"] == len(answer["inbound"])
+    assert answers["A"][f"{NOTES}/orchard.md"]["count"] == 1
     owner = _call(
         vaults["A"], None, "connect_memory", operation="inbound-links", target=f"{NOTES}/lonely.md"
     )
@@ -2474,7 +2522,7 @@ def test_an_empty_provenance_list_stays_as_written(tmp_path: Path, audience: str
 def test_a_bare_link_only_a_withheld_page_answers_reads_as_unresolved(
     tmp_path: Path, audience: str
 ) -> None:
-    """The link is listed as an unresolved one is when the page is absent."""
+    """No list names the link and the text marks it, as when the page is absent."""
     base = {
         **_filler(),
         f"{NOTES}/alpha.md": _page(
@@ -2495,9 +2543,167 @@ def test_a_bare_link_only_a_withheld_page_answers_reads_as_unresolved(
         for variant, vault in vaults.items()
     }
 
-    assert answers["B"]["links"]["outbound"] == ["secret", "beta"]
+    assert answers["B"]["links"]["outbound"] == ["beta"]
     assert _text(answers["A"]) == _text(answers["B"])
     assert _text(answers["C"]) == _text(answers["B"])
+
+
+_SECRET_ID = "6f1f3a52-3c55-4d0b-9a53-0c4f6b0f7a11"
+_BETA_ID = "0b0c7a5e-52f6-4f3c-8f3e-6a1f5d2c9b22"
+
+#: Every form a page can name another page in. `{n}` is a file name, `{t}` a title, `{d}` its folder below `Notes/`.
+_REFERENCE_FORMS = (
+    "[[{n}]]", "[[{n}|the label]]", "![[{n}]]", "[[{n}#Part]]", "[[{t}]]", "[[{d}{n}]]", "[[Notes/{d}{n}.md]]",
+    f"[[{NOTES}/{{d}}{{n}}]]", f"{NOTES}/{{d}}{{n}}.md", f"{NOTES}/{{d}}{{n}}", "Notes/{d}{n}.md", "Notes/{d}{n}",
+    "[a caption](Notes/{d}{n}.md)", "`[[{n}]]`", f"`{NOTES}/{{d}}{{n}}.md`",
+)
+
+
+def _guess_page(n: str, t: str, d: str, memory_id: str) -> str:
+    """A page that names the page `n` in every form, one numbered observation a form."""
+    forms = [form.format(n=n, t=t, d=d) for form in _REFERENCE_FORMS]
+    forms += [f"evermatter://memory/{memory_id}", f"evermatter://vault/Knowledge%20Base/Notes/{d}{n}.md"]
+    lines = "\n".join(f"- [decision] probe{index} cites {form} here. ^p{index}" for index, form in enumerate(forms))
+    return _page("Probe", lines, type="insight", summary=f"probe of [[{n}]]", sources=[f"[[Notes/{d}{n}]]", f"[[{n}]]"],
+                 related=[f"{NOTES}/{d}{n}.md"])
+
+
+def _guess_surfaces(path: str) -> dict[str, tuple[str, dict[str, Any]]]:
+    return {
+        "read_memory": ("read_memory", {"path": path, "links": True, "units": True, "include_raw": True}),
+        "get": ("get", {"path": path}),
+        "find": ("find", {"query": "probe cites", "limit": 5}),
+        "find-units": ("find", {"query": "probe3 cites", "limit": 5, "result_level": "unit", "detail": "full"}),
+        "ask_memory": ("ask_memory", {"query": "probe cites", "limit": 5, "detail": "full"}),
+    }
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_a_guessed_name_reads_the_same_whether_the_page_is_withheld_or_absent(tmp_path: Path, audience: str) -> None:
+    """A page names one page in every form. The page is withheld in A and absent in B, and no read tells which."""
+    probe = f"{NOTES}/probe.md"
+    base = {**_filler(), probe: _guess_page("secret", "Hidden Draft", "Withheld/", _SECRET_ID)}
+    withheld = {f"{WITHHELD_DIR}/secret.md": _page(
+        "Hidden Draft", "Withheld body text.", type="insight", title="Hidden Draft", exomem_id=_SECRET_ID)}
+    vaults = _twins(tmp_path, base, withheld, audience)
+
+    for label, (command, kwargs) in _guess_surfaces(probe).items():
+        answers = {variant: _call(vault, _principal(audience), command, **kwargs) for variant, vault in vaults.items()}
+        assert "__error__" not in answers["B"], answers["B"]
+        assert _text(answers["A"]) == _text(answers["B"]), label
+        assert _text(answers["C"]) == _text(answers["B"]), label
+        assert "probe" in _text(answers["A"]), label
+        told = [name for name in ("secret", "Hidden Draft", "the label", _SECRET_ID) if name in _text(answers["A"])]
+        assert told == [], (label, _text(answers["A"]))
+        assert egress.UNAVAILABLE_REFERENCE in _text(answers["A"]), label
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_every_form_that_names_a_visible_page_stays_as_written(tmp_path: Path, audience: str) -> None:
+    """The same forms name a page the caller may see, beside a withheld page of the same file name and title."""
+    probe = f"{NOTES}/probe.md"
+    base = {
+        **_filler(), probe: _guess_page("beta", "Beta Topic", "", _BETA_ID),
+        f"{NOTES}/beta.md": _page("Beta Topic", "Beta background.", type="insight", title="Beta Topic",
+                                  exomem_id=_BETA_ID),
+    }
+    withheld = {f"{WITHHELD_DIR}/beta.md": _page("Beta Topic", "Withheld body text.", type="insight", title="Beta Topic")}
+    vaults = _twins(tmp_path, base, withheld, audience)
+
+    for label, (command, kwargs) in _guess_surfaces(probe).items():
+        answers = {variant: _call(vault, _principal(audience), command, **kwargs) for variant, vault in vaults.items()}
+        assert _text(answers["A"]) == _text(answers["B"]), label
+        assert egress.UNAVAILABLE_REFERENCE not in _text(answers["A"]), label
+    read = _call(vaults["A"], _principal(audience), "read_memory", path=probe, links=True, include_raw=True)
+    assert read["content"] == base[probe]
+    assert "beta" in read["links"]["outbound"]
+
+
+#: Text that names no page: ordinary prose, files, addresses and code. A restricted read keeps each as written.
+_NO_PAGE_TEXT = """\
+Either/or, 24/7, km/h, v1.2/v1.3 and he/she stay. Edit README.md or src/app/main.py, then see docs/guide.md.
+Read https://example.com/Notes/Withheld/secret.md and [the site](https://example.com/a/b.md), or [[https://example.com]].
+Jump to [[#Details]] or [there](#details). The folder Knowledge Base/Notes/ and `Knowledge Base/Notes` hold it.
+Its picture is ![[chart.png]] beside Knowledge Base/Notes/chart.png and [[Notes/]]. Its own page is [[plain]].
+The plan `Knowledge Base/Notes/Spring plan.md` and Knowledge Base/Notes/Spring plan.md are one page.
+
+```sh
+if [[ -f notes.txt ]]; then echo secret; fi
+```
+"""
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_text_that_names_no_page_stays_as_written(tmp_path: Path, audience: str) -> None:
+    plain = f"{NOTES}/plain.md"
+    base = {
+        **_filler(), plain: _page("Plain", _NO_PAGE_TEXT, type="insight"), f"{NOTES}/chart.png": "picture",
+        f"{NOTES}/Spring plan.md": _page("Spring", "The plan.", type="insight"),
+    }
+    withheld = {f"{WITHHELD_DIR}/secret.md": _page("Hidden Draft", "Withheld body text.", type="insight")}
+    vaults = _twins(tmp_path, base, withheld, audience)
+
+    answers = {variant: _call(vault, _principal(audience), "read_memory", path=plain, links=True, include_raw=True)
+               for variant, vault in vaults.items()}
+
+    assert answers["A"]["content"] == base[plain]
+    assert _text(answers["A"]) == _text(answers["B"]) == _text(answers["C"])
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_a_guessed_path_with_spaces_goes_whole(tmp_path: Path, audience: str) -> None:
+    """A path's file name can hold spaces, so a marker over its first word alone would leave most of the name."""
+    probe = f"{NOTES}/probe.md"
+    text = (f"First {WITHHELD_DIR}/Quiet plan for spring.md, then `Notes/Withheld/Quiet plan for spring` and "
+            "![[Quiet scan.png]] end.")
+    base = {**_filler(), probe: _page("Probe", text, type="insight")}
+    withheld = {f"{WITHHELD_DIR}/Quiet plan for spring.md": _page("Quiet", "Withheld body text.", type="insight"),
+                f"{WITHHELD_DIR}/Quiet scan.png": "picture"}
+    vaults = _twins(tmp_path, base, withheld, audience)
+
+    answers = {variant: _call(vault, _principal(audience), "read_memory", path=probe) for variant, vault in vaults.items()}
+
+    gone = egress.UNAVAILABLE_REFERENCE
+    assert f"First {gone}, then `{gone}` and {gone} end." in answers["A"]["body"]
+    assert _text(answers["A"]) == _text(answers["B"]) == _text(answers["C"])
+
+
+@pytest.mark.usefixtures("granted_writer")
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_a_restricted_writer_learns_nothing_from_a_guess_it_writes_reads_and_removes(
+    tmp_path: Path, audience: str
+) -> None:
+    """The writer puts a guess in its own page, reads it back, writes the read back, then deletes the guess."""
+    base, withheld = _writer_fixture()
+    vaults = _twins(tmp_path, base, withheld, audience)
+    writer = _writer(audience)
+    outcomes = {}
+    for variant, vault in vaults.items():
+        path = _written(vault, writer)["path"]
+        read = _call(vault, writer, "read_memory", path=path, links=True, include_raw=True)
+
+        def replace(body: str, vault: Path = vault, path: str = path) -> Any:
+            stored = _call(vault, writer, "read_memory", path=path)["content_hash"]
+            return _call(vault, writer, "edit_memory", path=path, why="Edit the probe.", operation={
+                "kind": "replace_body", "new_body": body, "expected_hash": stored})
+
+        written_back = replace(read["body"])
+        held = page_bytes(vault, path).decode()
+        removed = replace("Guesses: none.\n\n- [decision] The probe page keeps [[other]] #probe\n")
+        outcomes[variant] = {
+            # Its id and creation time are the page's own in each vault.
+            "read": {**{key: read.get(key) for key in ("body", "links")}, "raw": "content" in read},
+            "written_back": written_back.get("message"), "held": held, "removed": removed.get("message"),
+            "after": page_bytes(vault, path).decode().split("\n---\n", 1)[1],
+        }
+
+    for key in outcomes["B"]:
+        if key != "held":
+            assert outcomes["A"][key] == outcomes["B"][key] == outcomes["C"][key], key
+    seen = outcomes["A"]
+    assert "guess" not in _text(seen["read"]) and "other" in _text(seen["read"]["body"])
+    assert "WRITE_REFUSED" in seen["written_back"] and "[[nonexistent-guess]]" in seen["held"]
+    assert seen["removed"] is None and "Guesses: none" in seen["after"]
 
 
 _RECALL_GRAPH_SURFACES = {
@@ -2779,7 +2985,7 @@ def test_a_guests_referents_count_as_if_the_marked_entity_were_absent(tmp_path: 
     assert guest[0]["referents"] == guest[1]["referents"]
 
 
-
+@BY_RULE
 def test_the_owner_keeps_referent_counts_while_the_service_binds_its_store_writer(
     tmp_path: Path, vault_backend: str
 ) -> None:
@@ -3338,6 +3544,7 @@ def test_the_owner_still_reviews_relations_under_a_governed_policy(tmp_path: Pat
     assert "__error__" not in suggested and "available" not in suggested, suggested
 
 
+@BY_RULE
 def test_the_owner_still_resolves_links_over_every_page(tmp_path: Path) -> None:
     base, withheld = _stem_collision()
     vault = _materialize(tmp_path / "vault", {**base, **withheld}, "external")
@@ -3631,6 +3838,7 @@ def test_a_restricted_reclassification_and_revert_answer_as_if_no_withheld_page_
 
 @pytest.mark.usefixtures("granted_writer")
 @pytest.mark.parametrize("audience", AUDIENCES)
+@BY_RULE
 def test_a_restricted_revert_leaves_a_withheld_repointed_page_resolving_and_answers_alike(
     tmp_path: Path, audience: str
 ) -> None:

@@ -122,7 +122,8 @@ def assemble_context(
     from . import media_readings
 
     for page in pages:
-        prose = egress.prose_for_caller(vault_root, page.body, owner_path=page.rel_path)
+        prose = egress.text_by_view(
+            vault_root, egress.prose_for_caller(vault_root, page.body, owner_path=page.rel_path))
         served = media_readings.served_body(prose, page.frontmatter)
         body, truncated = _bounded(prose if served is None else served, max_body_chars)
         document: dict[str, Any] = {
