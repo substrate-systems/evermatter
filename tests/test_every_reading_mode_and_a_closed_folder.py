@@ -41,6 +41,7 @@ from evermatter import (
     find,
     find_corpus,
     freshness,
+    graph_sync,
     lexstore,
     media_jobs,
     schema,
@@ -110,10 +111,12 @@ def _beside() -> dict[str, str]:
     body = (f"See [[harbour]], [[Quayside]] and [[{NOTES}/Shut/harbour]]; also [[next]] and [[tide]].\n\n- [fact] Lantern light. ^l1\n\n"
             f"## Relations\n\n- supports [[{NOTES}/Shut/harbour]]\n- mentions [[{KB}/Entities/Organizations/Shut/quayco]]\n")
     return {
-        OPEN: _page("Lantern", body, type="insight", status="active", exomem_id=_id(20)),
-        f"{NOTES}/pier.md": _page("Pier", "Pier words, oven rules.\n\n- [decision] Tide is at midnight. ^p1\n", type="insight",
-                                  status="active", updated="2020-01-01", tags=["quay", "harbour-tag"], exomem_id=_id(21)),
-        f"{NOTES}/old.md": _page("Old", "Old words.", type="insight", exomem_id=_id(22)),
+        OPEN: _page("Lantern", body, type="insight", status="active", exomem_id=_id(20),
+                    sources=["[[Sources/Articles/Shut/tide]]", "[[Sources/Articles/open]]"]),
+        f"{NOTES}/pier.md": _page("Pier", f"Pier words, oven rules, [[{NOTES}/twin2]] and [[{PICTURE}]].\n\n- [decision] Tide is at midnight. ^p1\n",
+                                  type="insight", status="active", updated="2020-01-01", tags=["quay", "harbour-tag"], exomem_id=_id(21)),
+        f"{NOTES}/old.md": _page("Old", f"Old words, [[{PICTURE}]].", type="insight", exomem_id=_id(22), superseded_by="[[Notes/Shut/next]]",
+                                sources=[f"[[{SOURCE}]]"]),
         f"{NOTES}/twin2.md": _page("Shared Title", "Open twin.", type="insight", exomem_id=_id(2)),
         f"{KB}/Sources/Articles/open.md": _page("Open Source", "Open source words.", type="source", source_type="article",
                                                 url="https://example.test/open", exomem_id=_id(23), moved_from=[MOVED]),
@@ -395,6 +398,11 @@ def _set(vaults: tuple[Path, Path], rules: str, *, derived: bool) -> None:
         (vault / KB / "_access.yaml").write_text(rules, encoding="utf-8")
         if derived:
             _regraph(vault)  # It empties the caches of the process, so the watchers look at both vaults after it.
+        elif not store_mode.store_mode_for_reads(vault):
+            # The graph file answers "not yet" until it has followed the rules. Every other copy is from before.
+            graph_sync.await_active_rebuild(vault)
+            with library_scope():
+                epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
     for vault in vaults:
         if derived:
             _seen_by_the_service(vault)

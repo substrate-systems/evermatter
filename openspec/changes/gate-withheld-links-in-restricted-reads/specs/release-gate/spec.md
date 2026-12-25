@@ -200,9 +200,10 @@ A page or file in a folder that `_access.yaml` excludes SHALL be absent from eve
 
 #### Scenario: A link to a closed page
 
-- **WHEN** an open page links a closed page, by path or by name
-- **THEN** each list, graph, count and check treats the link as one that leads to no page
+- **WHEN** an open page links or cites a closed page or another closed file, by path or by name
+- **THEN** each list, graph, count and check treats the link as one that leads to nothing, so an audit reports it like the link to a deleted file
 - **AND** the text of the open page keeps the link for the owner, as its author wrote it
+- **AND** a field that lists the pages it draws on leaves the link out, as it does for a page that is gone
 - **AND** a name that an open page and a closed page share leads to the open page
 
 #### Scenario: A page is deleted and its folder closed later
@@ -492,6 +493,7 @@ An operation that a restricted caller runs SHALL make no file name from a stored
 - **THEN** the preview shows only the id and the kind of that step, also when the caller may read the page as it is now
 - **AND** the preview shows `[unavailable]` as the title of the plan, only the codes of its blockers, and no entity that the plan is about
 - **AND** a proposed undo shows only the id and the kind of each of its steps
+- **AND** an undo that needs a page hidden from that caller is refused as when the page is gone
 
 #### Scenario: A run that the owner began
 
