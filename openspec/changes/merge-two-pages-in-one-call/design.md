@@ -31,7 +31,7 @@ One commit archives the merged page, sets its status and `superseded_by`, gives 
 | 4 | earlier file name | as today |
 | 5 | trailing path or file name, without regard to case (Obsidian's rule) | a live page, then a claim |
 
-**A merge claims only a name that led to the merged page alone.** It claims no file name, title or trailing path that another live page or an earlier claim holds at that moment, so no name is ever claimed twice, and no page takes links that never led to it. The entry lists what was claimed. *Refused:* claim every name and let the older claim win. A merge would then take the title of a live namesake.
+**A merge claims only a name that led to the merged page alone.** It claims no file name, title or trailing path that another live page holds in the same form, or that another merged page had. Such a name gets a row that is marked shared: it leads to no kept page, now or after a later merge, and a read by that name names the pages. So no name is ever claimed twice, and a page that comes back never meets a claim on its own name. The entry lists what was claimed. The cost: when two people had one name and both pages were merged, a link by that bare name leads to neither. *Refused:* claim every name and let the older claim win. A merge would then take the title of a live namesake.
 
 In row 3 a claim wins over a title that came later, and the file-name claim comes before live titles too. Otherwise a second person titled "Bryony" would silently take old `[[Bryony]]` links. When a new read or write gives a name that a claim and a live title both hold, both pages are named.
 

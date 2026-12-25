@@ -89,12 +89,12 @@ A link that led to the merged page SHALL lead to the kept page. Each path and ea
 
 ### Requirement: A merge claims only names that led to the merged page
 
-A merge SHALL claim a file name, a title or a trailing path only when no other live page and no earlier merge claim holds it at that moment. The `merged_from` entry SHALL list the names that it claimed. A name that is not claimed SHALL keep leading where it led.
+A merge SHALL claim a file name, a title or a trailing path only when no other live page holds it in the same form at that moment and no other merged page had it. The `merged_from` entry SHALL list the names that it claimed. A name that it did not claim SHALL be marked as shared, and a mark SHALL lead to no page. When no live page answers to a shared name, a read by it SHALL name the kept pages.
 
 #### Scenario: A namesake is still there
 
 - **WHEN** two live pages have the title "Bryony", and the second one is merged into "Bryony Hale"
-- **THEN** a `[[bryony]]` link leads to the first "Bryony", as before the merge
+- **THEN** a `[[bryony]]` link leads to the first "Bryony", and never to "Bryony Hale"
 
 #### Scenario: The namesake was merged earlier and comes back
 
@@ -110,6 +110,11 @@ A link by a merged name SHALL be tried against live file names first, then again
 - **WHEN** "Bryony" was merged into "Bryony Vale", and a page for a second person with the title "Bryony" is created
 - **THEN** a `[[Bryony]]` link from before still resolves to "Bryony Vale"
 - **AND** `read_page` with the name "Bryony" names both pages
+
+#### Scenario: Both namesakes were merged
+
+- **WHEN** both pages titled "Bryony" were live, and each was merged into another page
+- **THEN** `[[bryony]]` leads to neither kept page, and `read_page` with the name "Bryony" names both
 
 #### Scenario: The second person is merged too
 
