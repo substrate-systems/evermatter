@@ -2,7 +2,7 @@
 
 ### Requirement: The default connector reply fits the size asked for
 
-The JSON text of a default `activate_context` reply SHALL be at most the clamped `max_chars` long. Keys, escapes, the store block and every notice count, also one that the transport adds. From the default size up, domain profiles and the names of undescribed skills SHALL stand beside it, in their own bounds, the profiles last, after every notice. Any other reply that fits SHALL keep every value, unless it owes the saving policy. REST, the CLI and `response_detail="full"` SHALL NOT be cut.
+The JSON text of a default `activate_context` reply SHALL be at most the clamped `max_chars` long. Keys, escapes, the store block and every notice count, also one that the transport adds. From the default size up, domain profiles and all that the names of undescribed skills add SHALL stand beside it, in their own bounds, the profiles last, after every notice. A reply that fits SHALL keep every value, unless it owes the saving policy. REST, the CLI and `response_detail="full"` SHALL NOT be cut.
 
 #### Scenario: A short reply from a memory with many skills
 
@@ -31,7 +31,7 @@ The JSON text of a default `activate_context` reply SHALL be at most the clamped
 
 #### Scenario: A whole profile beside a full reply
 - **WHEN** a default recall reaches a product with a long profile and the rest of the reply fills `max_chars`
-- **THEN** the text that the server sends holds the whole profile as its last field, after a save notice too, and the text without the profile and the skills' names is at most `max_chars` long
+- **THEN** the text that the server sends holds the whole profile as its last field, after a save notice too, and the text without the profile and without all that the skills' names add is at most `max_chars` long
 
 ## ADDED Requirements
 

@@ -36,7 +36,7 @@ Full detail, the CLI, REST and the hooks keep the ordinary budgets. So does a ca
 
 ### 3. Profiles stand beside the size
 
-The fit no longer counts or cuts the profiles of such a recall. Their own budget bounds them. The packet already works this way, and now the reply does too. The text of `max_chars` in the tool says it in a few words. The whole reply can then be as long as `max_chars` and the profiles together. In JSON the profiles take more characters than the budget counts, up to about one and a half times.
+The fit no longer counts or cuts the profiles of such a recall. Their own budget bounds them. The packet already works this way, and now the reply does too. The text of `max_chars` in the tool says it in a few words. The whole reply can then be as long as `max_chars`, the profiles and what decision 5 puts beside the size together. In JSON the profiles take more characters than the budget counts, up to about one and a half times.
 
 The key `domain_profiles` stands last in the text that the server sends, after every other key. The transport adds the save notice, the unsettled saves and the reporting detail after the tool has returned. For such a recall it puts them before the profiles, because nothing else tells the person that a save failed.
 
@@ -58,7 +58,7 @@ A client with hooks has the profile from its session start and gets it once more
 
 ### 7. A connector reply begins with its outcome
 
-`user_summary`, `limits` and `next_action` stood late in the reply, in the order in which the packet is built. A client that cuts a long reply then loses them, and its model goes to look for them with other tools. They now stand first in every connector reply, in that order, in full detail too. Only the order changes. The packets of REST, the CLI and the hooks keep theirs, because a program reads them by key.
+`user_summary`, `limits` and `next_action` stood late in the reply, in the order in which the packet is built. A client that cuts a long reply then loses them. They now stand first in every connector reply, in that order, in full detail too. Only the order changes. The packets of REST, the CLI and the hooks keep theirs, because a program reads them by key.
 
 ### 8. Proof
 
@@ -80,7 +80,7 @@ Free tests, on both engines where recall has two:
 
 A real assistant with the connector alone, on a made-up product whose deciding goal stands last: three runs. The answer must weigh that goal in each. No run without the change is needed: the old reply cannot hold the line, which a free test shows.
 
-Before the merge, one recall in full detail in a chat app shows whether a reply longer than this one arrives whole. Full detail is not cut, so this needs no build. When the app cuts it, the shipped default goes so low that the longest whole reply stays below the cut. The whole reply is `max_chars`, the profiles in JSON and the names of the skills together.
+Before the merge, one recall in full detail in a chat app shows whether a reply longer than this one arrives whole. Full detail is not cut, so this needs no build. When the app cuts it, the shipped default goes so low that the longest whole reply stays below the cut. The whole reply is `max_chars`, the profiles in JSON and what decision 5 puts beside the size together: the names, the sentence that opens a skill by its name, and the block around them.
 
 The length of the block is measured on real profiles before the merge. The time of a recall with a whole profile is compared with the shorter one on a large store. It must stay within the noise of repeated runs, because no read is added. The exception is a recall that the read engine hands back to Python for the meaning of a category.
 
