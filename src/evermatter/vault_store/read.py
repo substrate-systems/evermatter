@@ -403,6 +403,26 @@ class StoreSnapshot:
             if len(rows) < KEYS_PER_QUERY:
                 return
 
+    def folders(self, dir_rel: str) -> tuple[str, ...]:
+        """The names of the folders directly in a folder that hold a page or a binary, in name order.
+
+        The query passes the pages beside them, so a folder of many pages gives no row for each of them.
+        """
+        prefix = f"{dir_rel}/" if dir_rel else ""
+        first = "SELECT path FROM {} WHERE path >= ?1 AND path < ?2 AND instr(substr(path, ?3), '/') ORDER BY path LIMIT 1"
+        pages, binaries = (first.format(table) for table in (self._trusted("store_pages"), "store_binaries"))
+        found, lower = [], prefix
+        while True:
+            request_budget.checkpoint()
+            (path,) = self.connection.execute(
+                f"SELECT min(path) FROM (SELECT * FROM ({pages}) UNION ALL SELECT * FROM ({binaries}))",
+                (lower, prefix + AFTER, len(prefix) + 1),
+            ).fetchone()
+            if path is None:
+                return tuple(found)
+            found.append(path[len(prefix):].partition("/")[0])
+            lower = f"{prefix}{found[-1]}0"  # "0" is the code point after "/", as in `children`
+
     def _keyed(self) -> bool:
         """Whether the store has the case-key table: a store that no release with it has opened has none."""
         if "path_keyed" not in self.memo:

@@ -46,6 +46,11 @@ def keep(title: str, content: str, *, kind: str = "app-note", **more: Any) -> St
     return Step("save_source", {"title": title, "source_kind": kind, "content": content, **more}, SAVED)
 
 
+def proof(name: str, text: str) -> Step:
+    """A text for a folder of Evidence that the owner protects."""
+    return Step("save_evidence", {"scope": "Harbor watch", "category": "Tar", "name": name, "text": text}, "READONLY_PROTECTED")
+
+
 def search(query: str) -> Step:
     return Step("search_memory", {"query": query}, READ)
 
@@ -252,6 +257,13 @@ CHOSEN = {
             f"Private/{of_letter(pages)}": "Another price.\n"}),
         keep("Rope price list", "Three coins."),
     ),
+    "protected_folders": (
+        keep("Rope price list", "Two coins."),
+        on_disk(lambda _pages: {"_access.yaml": "readonly: [Sources/App notes, Evidence]\n"}),
+        keep("Tar price list", "Three coins.")._replace(expect="READONLY_PROTECTED"),
+        proof("tar-count.txt", "Nineteen barrels."),
+        keep("Oar price list", "Four coins.", kind="correspondence"),
+    ),
     "loose_twin": (
         keep("Rope price list", "Two coins.", kind="correspondence"),
         on_disk(lambda pages: {
@@ -358,6 +370,15 @@ def test_a_page_in_an_excluded_folder_keeps_the_link_long(vault: Vault) -> None:
     run = vault.compared("excluded_twin")
     assert differences(run) == []
     assert by_core(run) == 0
+
+
+@in_a("root")
+def test_a_protected_folder_takes_no_new_page(vault: Vault) -> None:
+    """A person protects two folders with `readonly`. Python then refuses a new page there and names the rule, so a core
+    that saves one breaks a promise to the owner. A new page beside those folders is still the core's."""
+    run = vault.compared("protected_folders")
+    assert differences(run) == []
+    assert by_core(run) == 2
 
 
 @in_a("root")

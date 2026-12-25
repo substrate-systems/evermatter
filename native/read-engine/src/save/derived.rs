@@ -27,6 +27,8 @@ use crate::protocol::Reason;
 pub const CATALOGUE_SCHEMA: &str = "23";
 /// How many pages outside the save, whose links it moves, one save derives again (`derivation.BATCH_PAGES`).
 pub const DEPENDENTS: usize = 32;
+/// The tier of a folder that its owner protects (`access.TIER_READONLY`).
+const READONLY: &str = "readonly";
 /// The full-text tables whose rows take the number of the page's row.
 const PAGE_TEXTS: [&str; 4] = ["fts", "name_mention_fts", "title_fts", "tri"];
 /// The key of a full-text row, which its number stands for.
@@ -58,6 +60,12 @@ pub fn write(tx: &Connection, known: Known, revision: i64) -> Result<(), Refusal
     }
     let inputs = &*inputs;
     let written = queued(tx, revision)?;
+    // Python tells the owner which folder is protected. It decides there for every kind of page that a save makes.
+    for path in &written {
+        if inputs.place(tx, path)?.tier == READONLY {
+            return Err(Reason::PageUnported.into());
+        }
+    }
     let texts = written.iter().map(|path| text(tx, path)?.ok_or(Reason::StoreError.into()));
     let texts = texts.collect::<Result<Vec<_>, Refusal>>()?;
     let sources = written.iter().zip(&texts).map(|(path, text)| source(tx, path, text, inputs));

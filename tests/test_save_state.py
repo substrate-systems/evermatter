@@ -551,6 +551,27 @@ def test_an_empty_folder_of_sources_is_listed_while_the_disk_has_it(door):
     assert folder.name not in door.now("source")["on_disk"]
 
 
+def test_the_folder_of_a_domain_counts_before_its_page_is_on_the_disk(door):
+    """Catches a source that the engine files under the registry's name beside the folder that Python files into. Between
+    two folders Python chooses by what they hold, so such a source stays with Python."""
+    stated = door.now("source")["originals"]
+    name, kind = next(iter(stated["kinds"].items()))
+    domain, label = next(iter(stated["domains"].items()))
+    folder = (kb_root(door.root) / "Sources" / kind["folder"]).relative_to(door.root).as_posix()
+    seen = []
+
+    def beside(writer: Any) -> None:
+        for spelled, title in ((label.upper(), "Old reed"), (label.lower(), "New reed")):
+            page = f"{folder}/{spelled}/{title}.md"
+            write.commit(writer, write.StoreChange(
+                write.Origin.GOVERNED, WHY, puts=(write.PagePut(page, f"# {title}\n".encode()),)))
+            assert not (door.root / page).exists(), "control: the page has no file yet"
+            seen.append(door.now("source")["originals"]["kinds"][name]["domain_folders"])
+
+    projector.store_thread_runner(door.root, operation="test")(beside)
+    assert seen == [{domain: label.upper()}, {domain: None}]
+
+
 def test_only_a_folder_that_python_lists_is_a_folder_of_sources(door):
     """Catches a row in the index of sources for a scratch folder, or for an empty folder that is named like a page."""
     names = ("Burrow drawings", ".left", "_left", ".exomem-batch-left", f"{held_fs.PROBE_ENTRY_PREFIX}{'0f' * 16}", "Old burrows.md")

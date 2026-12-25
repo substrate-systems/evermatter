@@ -47,7 +47,7 @@ def test_the_state_follows_the_file_of_a_registry(door: Door, spec: object) -> N
 
 
 def test_the_state_follows_the_folders_of_the_domains(door: Door) -> None:  # noqa: F811
-    """A page of a domain goes into the folder that is there, and Python refuses to choose between two of them."""
+    """A page of a domain goes into the folder that is there. Between two of them Python chooses, and not the engine."""
     kinds = lambda: door.now("source")["originals"]["kinds"]  # noqa: E731
     name, kind = next(iter(kinds().items()))
     domain, label = next(iter(door.now("source")["originals"]["domains"].items()))
