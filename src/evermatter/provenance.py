@@ -802,7 +802,7 @@ def scan_provenance(
     replaced = source_corrections.silence(vault_root)
     if path is not None:
         res = get_page_module.get_page(vault_root, path=path)
-        if replaced.covers(res.path):
+        if replaced.replaces(res.path):
             try:
                 speaking = source_corrections.speaking_path(vault_root, res.path)
             except source_corrections.SourceCorrectionUnavailable:

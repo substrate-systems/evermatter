@@ -40,6 +40,7 @@ import logging
 import mimetypes
 import operator
 import os
+import posixpath
 import re
 import sqlite3
 import textwrap
@@ -12318,8 +12319,8 @@ class _PageView:
         self.printed = frozenset(map(str, entries))  # An answer can print an entry that is no text as one.
         paths = {text for text in _strings(entries, keys=True) if "[[" not in text and (_entry_page_paths(text) or _names_a_file(text))}
         spellings = {spelling for entry in paths for spelling in (entry, *_entry_page_paths(entry))}
-        self.entries = re.compile(r"(?<![\w/])(?:%s)(?![\w/])" % "|".join(
-            re.escape(spelling) for spelling in sorted(spellings, key=len, reverse=True))) if spellings else None
+        named = "|".join(re.escape(spelling) for spelling in sorted(spellings, key=len, reverse=True))
+        self.entries = re.compile(rf"(?<![\w/])(?:{named})(?![\w/])") if spellings else None
         self.flat, kept = _flat(text)
         self.spans = [(bisect.bisect_left(kept, start), bisect.bisect_left(kept, end)) for start, end in blocked]
 
@@ -12685,6 +12686,16 @@ def _trash_record_filter(vault_root: Path, shown: Callable[[str], bool]) -> Call
         return any(f"{name}{end}" in beside and shown(f"{copy}{end}") for end in ("", ".md"))
 
     return named
+
+
+def stored_row_filter(
+    vault_root: Path, *, principal: RequestPrincipal | None = None, purpose: str | None = None,
+) -> Callable[[str], bool] | None:
+    """`release_walk_filter` for rows that were collected earlier, without the pages of an `excluded` folder.
+
+    A walk skips such a folder, so its own filter need not say so. A row can be older than the closing of the folder.
+    """
+    return access.outside_excluded(vault_root, release_walk_filter(vault_root, principal=principal, purpose=purpose))
 
 
 def release_walk_filter(
@@ -13503,15 +13514,21 @@ def write_target_withheld(
     that writer pays, and the owner never does (`False` for the owner and on
     an ungoverned vault), with one exception: a page in an `excluded` folder
     of `_access.yaml` is absent for every caller, as it is for every read.
+
+    The file is judged where it lies: `a//b`, `a/../b` and a link that leads
+    to it name the same file.
     """
     from .. import access
 
+    root = Path(vault_root)
     rel = str(rel_path or "").replace("\\", "/").strip().lstrip("/")
-    if rel and access.refuse_if_excluded(Path(vault_root), rel):
+    rel = posixpath.normpath(rel) if rel else ""
+    indexable = access.indexable_filter(root)[1]
+    if rel and indexable is not None and not all(map(indexable, _names_of(root, rel))):
         from ..vault_store import read as store_read
 
         try:
-            return store_read.holds_file(Path(vault_root), rel)
+            return store_read.holds_file(root, rel)
         except OSError:
             return True
     # A bound store filters the owner's walk too (it leaves out the trash, for one); that view
@@ -13525,10 +13542,19 @@ def write_target_withheld(
 
     try:
         # A stored page exists while the store holds it, whatever its projection shows.
-        exists = bool(rel) and store_read.holds_file(Path(vault_root), rel)
+        exists = bool(rel) and store_read.holds_file(root, rel)
     except OSError:
         return False
-    return exists and not keep(rel)
+    return exists and not all(map(keep, _names_of(root, rel)))
+
+
+def _names_of(root: Path, rel: str) -> tuple[str, ...]:
+    """The path itself, and the path of the file that it leads to when a folder or the name is a link."""
+    try:
+        lies = (root / rel).resolve().relative_to(root.resolve()).as_posix()
+    except (OSError, ValueError, RuntimeError):
+        return (rel,)
+    return (rel,) if lies == rel else (rel, lies)
 
 
 class _ProvenWithheld:
@@ -13608,7 +13634,11 @@ def visible_page_filter(
     the set the request holds (`proven_withheld_scope`).
     """
     keep = restricted_release_filter(vault_root, principal=principal, purpose=purpose)
-    return None if keep is None else page_filter_over(vault_root, keep, withheld=withheld)
+    if keep is None:
+        return None
+    visible = page_filter_over(vault_root, keep, withheld=withheld)
+    # A restricted caller's release decision asks `_access.yaml` itself. A bound store gives the owner one that does not.
+    return visible if caller_restricted(vault_root, principal=principal) else access.outside_excluded(vault_root, visible)
 
 
 def page_filter_over(

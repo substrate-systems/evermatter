@@ -10955,6 +10955,19 @@ def _merge_inbound(found: Iterable[list[InboundLink]]) -> list[InboundLink]:
     return merged
 
 
+def every_page(_path: str) -> bool:
+    """A view that hides nothing, for work on the pages themselves: without a view, a lookup skips closed folders."""
+    return True
+
+
+def _counted_view(vault_root: Path, visible: Callable[[str], bool] | None) -> Callable[[str], bool] | None:
+    """`visible`, or the owner's view: a page in an `excluded` folder has no name, and links to nothing."""
+    from . import access
+
+    # A reader's view leaves those pages out itself.
+    return access.request_indexable_filter(vault_root)[1] if visible is None else visible
+
+
 def find_inbound_wikilinks(
     vault_root: Path,
     target_rel_path: str,
@@ -10983,7 +10996,7 @@ def find_inbound_wikilinks(
     cached one, so a caller on a read request uses `cached_inbound_wikilinks`.
 
     `visible` is a reader's view (see `egress.visible_page_filter`; `None`
-    for the owner): uniqueness is then counted over the pages it admits, as
+    for the owner, whose view is every page outside a closed folder): uniqueness is then counted over the pages it admits, as
     in a vault without the others.
 
     `target_has_no_file` says the target is a page that the vault holds but has no file yet (a
@@ -11002,6 +11015,7 @@ def find_inbound_wikilinks(
     they resolve to it. A move or reclassification that plans rewrites of links to the old path
     passes `lineage=False`: the page keeps its lineage, so its prior paths keep resolving.
     """
+    visible = _counted_view(vault_root, visible)
     priors = lineage_link_targets(vault_root, target_rel_path) if lineage else ()
     stored = _store_inbound(
         vault_root, (target_rel_path, *priors), visible, governed=governed, omit_waiting=omit_waiting,
@@ -11050,6 +11064,7 @@ def find_inbound_wikilinks_many(
     reader's view, as for `find_inbound_wikilinks`, which also says what `governed` means; `None` is the
     owner's.
     """
+    visible = _counted_view(vault_root, visible)
     targets = list(targets)
     stored = _store_inbound(vault_root, targets, visible, governed=governed)
     if stored is not None:
@@ -11091,6 +11106,7 @@ def cached_inbound_wikilinks(
     A candidate limit applies to file-mode reads with a current index. The
     bound covers possible candidates before the caller's view reads them.
     """
+    visible = _counted_view(vault_root, visible)
     if candidate_limit is None:
         stored = _store_inbound(vault_root, (target_rel_path,), visible, governed=governed)
         if stored is not None:
@@ -11723,7 +11739,8 @@ class WikilinkResolver:
         machinery_changed(root)
         # A store-mode vault's corpus holds the store's pages and the files that it does not own.
         corpus = find_corpus.corpus_paths(
-            root, "vault", lambda **walk: walk_vault_md(root, **walk)
+            root, "vault", lambda **walk: walk_vault_md(root, **walk),
+            with_closed_pages=True,  # The resolver is kept over a change of the access file. Each lookup filters.
         )
         # One snapshot reads each stored page's body once, as the walk of the disk reads each file.
         with (
@@ -12247,7 +12264,8 @@ def normalize_wikilink(
       forward reference, or to abort.
 
     `visible` (see `writer_link_visibility`) restricts every match to the
-    pages it admits; `None` matches over every page.
+    pages it admits; `None` matches over every page outside a closed folder,
+    and `every_page` over those too.
 
     `targeted_namespace_contains` answers exact resolver keys for explicit
     paths. Bare names use `resolver` or lazily call `resolver_factory`. With it,
@@ -12507,6 +12525,7 @@ def _normalize_wikilink(
 ) -> tuple[str, str | None, WikilinkCandidate | None]:
     """Normalize a link and retain the physical owner for internal consumers."""
 
+    visible = _counted_view(vault_root, visible)
     cleaned, anchor = split_wikilink_target(target)
     cleaned = wikilink_page_key(cleaned)
     if not cleaned:

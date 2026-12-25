@@ -1387,6 +1387,14 @@ class SemanticCorpusContext:
         object.__setattr__(self, "outbound", _mapping_of_tuples(self.outbound))
         object.__setattr__(self, "registry", _copy_registry(self.registry))
 
+    def identity_owners(self, identity: str) -> tuple[str, ...] | None:
+        """The pages with this stable identity. One in an `excluded` folder counts only while no open page has it."""
+        owners = self.identity_census.paths_by_identity.get(identity)
+        if owners is None or len(owners) < 2:
+            return owners
+        opened = access.indexable_filter(self.vault_root)[1]
+        return owners if opened is None else tuple(filter(opened, owners)) or owners
+
     @classmethod
     def from_states(
         cls,
@@ -2391,7 +2399,7 @@ def current_identity_paths(vault_root: Path, identity: str) -> tuple[str, ...] |
     context = snapshot._cache_context_identity
     if not isinstance(context, SemanticCorpusContext):
         return None
-    paths = tuple(context.identity_census.paths_by_identity.get(identity, ()))
+    paths = tuple(context.identity_owners(identity) or ())
     return paths if reference_identity_snapshot_is_current(root, snapshot) else None
 
 
@@ -6477,7 +6485,10 @@ def _build_corpus_context_uncached(
     states: dict[str, SemanticPageState] = {}
     candidate_path = candidate.path if candidate is not None else None
     eligible: dict[str, Path] = {}
-    paths = find_corpus.corpus_paths(root, "vault", lambda **walk: vault.walk_vault_md(root, **walk))
+    # Closed pages stay: the context is matched with the file registry, which lists each page. Its readers filter.
+    paths = find_corpus.corpus_paths(
+        root, "vault", lambda **walk: vault.walk_vault_md(root, **walk), with_closed_pages=True
+    )
     # A stored page's path is the store's: resolving its file would stat a projection.
     store_mode = isinstance(paths, find_corpus.StoreCorpus)
     stored = {root.joinpath(*meta.path.split("/")): meta.path for meta in paths.pages} if store_mode else {}
@@ -7881,7 +7892,7 @@ def _qualifying_body_wikilink_targets(
 def _unique_stable_identity(page: SemanticPageState, corpus: SemanticCorpusContext) -> bool:
     return (
         page.identity_kind == "exomem_id"
-        and corpus.identity_census.paths_by_identity.get(page.identity) == (page.path,)
+        and corpus.identity_owners(page.identity) == (page.path,)
     )
 
 
@@ -9060,7 +9071,7 @@ def _raw_findings(
     minimum_finding = _missing_semantic_unit_finding(page)
     if minimum_finding is not None:
         findings.append(_definitions_unavailable_finding(page) if page.definitions_unavailable else minimum_finding)
-    owners = corpus.identity_census.paths_by_identity.get(page.identity)
+    owners = corpus.identity_owners(page.identity)
     if page.identity_kind == "exomem_id" and not identity_owners_match(
         owners, page.path, folds=vault.vault_casefolds(corpus.vault_root)
     ):

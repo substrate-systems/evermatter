@@ -16163,7 +16163,8 @@ def graph_drift(vault_root: Path) -> list[dict[str, Any]]:
         return drift
     disk_paths: set[str] = set()
     for source in find_corpus.corpus_sources(
-        vault_root, "kb", lambda **walk: find_module._walk_md(kb, **walk)
+        vault_root, "kb", lambda **walk: find_module._walk_md(kb, **walk),
+        with_closed_pages=True,  # Upkeep: a row of a closed page is not one of a missing file. The audit leaves it out.
     ):
         try:
             rel = find_corpus.page_relative_path(source.path, vault_root)
