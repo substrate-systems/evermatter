@@ -72,6 +72,27 @@ def test_the_map_and_the_context_hold_no_page_of_a_folder_that_was_closed_later(
     _check(vaults, MAP)
 
 
+def test_no_profile_or_skill_of_a_closed_folder_is_offered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    line = f"\n## Rules\n\n- [rule] Weigh the {SECRET} before the oven. ^weigh\n"
+    skill = f"---\nname: {SECRET}\ndescription: Use for the {SECRET} of the oven.\n---\n\n# Steps\n\nWeigh first.\n"
+    closed = {
+        f"{NOTES}/Closed/baking.md": _page("Baking", line, type="profile", status="active", topics=["health"]),
+        f"{KB}/Skills/{SECRET}/SKILL.md": skill,
+    }
+    vaults = _twins(tmp_path, "readonly: []\n", closed, _open())
+    calls = [
+        ("read_memory", {"path": context_views.topic_ref("health")}),
+        ("read_memory", {"path": context_views.MAP_REF}),
+        ("activate_context", {"turn": f"which health rule of the oven says {SECRET}?"}),
+    ]
+    before = {command + str(arguments): json.dumps(_owner(vaults[0], command, arguments)) for command, arguments in calls}
+    assert f"Skills/{SECRET}" in str(before) and "Closed/baking" in str(before), "the control: both are offered before"
+    for vault in vaults:
+        (vault / KB / "_access.yaml").write_text(f"{RULES}  - Skills/{SECRET}\n", encoding="utf-8")
+    _check(vaults, calls)
+
+
 def test_a_creation_names_no_closed_origin(tmp_path: Path) -> None:
     vaults = _twins(tmp_path, RULES, _closed(), _open())
     asked = {"operation": "create-entity", "entity_type": "organization", "name": "Pier", "summary": "A pier.", "ref": CLOSED}
