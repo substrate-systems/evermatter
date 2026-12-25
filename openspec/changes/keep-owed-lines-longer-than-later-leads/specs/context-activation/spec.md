@@ -124,8 +124,6 @@ When a reply does not fit as released, the fit SHALL word the owed blocks shortl
 
 A `stance` block whose own bound left lines out SHALL carry `omitted_pages`: the references of the pages that hold those lines, each once, in the stance's order, at most three. It SHALL name only pages that this caller may read, under the rule that admits the lines themselves. A block that left nothing out SHALL carry none.
 
-The stance's generation SHALL NOT depend on `omitted_pages`, so a caller's token from before the field stays valid. A read engine that does not write the field yet SHALL leave it out, and the reply then SHALL give the number and name no page. A comparison of two engines' replies SHALL NOT count this absence as a difference.
-
 #### Scenario: Another page fills the bound
 
 - **WHEN** the lines of a first page fill the stance's bound, and three lines of the global profile do not fit
@@ -135,6 +133,10 @@ The stance's generation SHALL NOT depend on `omitted_pages`, so a caller's token
 
 - **WHEN** the stance's bound holds every line
 - **THEN** the block has no `omitted_pages`
+
+### Requirement: The page list changes no token and may be absent
+
+The stance's generation SHALL NOT depend on `omitted_pages`, so a caller's token from before the field stays valid. A read engine that does not write the field yet SHALL leave it out, and the reply then SHALL give the number and name no page. A comparison of two engines' replies SHALL NOT count this absence as a difference.
 
 #### Scenario: An engine does not write the field yet
 
