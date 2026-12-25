@@ -35,6 +35,7 @@ from evermatter import (
     commands,
     disk_report,
     recall_fit,
+    recall_summary,
     reporting_detail,
     working_set,
     write_intake,
@@ -318,6 +319,40 @@ def test_the_server_sends_the_profile_whole_and_last(
     assert len(names) > 5 and len(json.dumps(reply["skills"]["names"])) <= 600
     assert f"The steps of {names[-1]}." in sent("read_page", page=names[-1])
     assert "read_page(page=" in reply["skills"]["note"], reply["skills"]
+
+
+def test_a_reply_that_drops_the_names_of_lists_keeps_the_profiles_whole(
+    profiles_vault: Path, connector, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The names of the lists that hold a word go first, and that step cut the profiles to the ordinary size."""
+    _long_games(profiles_vault)
+    fits: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    fit = recall_fit.fit
+    monkeypatch.setattr(recall_fit, "fit", lambda *args, **options: fits.append((args, options)) or fit(*args, **options))
+    connector(GAMES_TURN)
+    (packet, added, _limit), options = fits[0]
+    assert options["whole"]
+    words = {"record_words_unshown": ["kiln"], "record_words_unshown_in": {"kiln": ["Firing log " * 9, "Glaze tests " * 9]}}
+    packet = {key: value for key, value in packet.items() if key not in ("user_summary", "limits")} | {
+        "generation": {**(packet.get("generation") or {}), **words}}
+    recall_summary.attach(packet)
+    counted = _beside(recall_summary.project(packet) | dict(added))
+    assert "Firing log" in json.dumps(recall_summary.project(packet))
+
+    reply = fit(packet, added, counted - 1, **options).reply
+
+    assert _beside(reply) < counted
+    assert len(_texts(reply)) == 14 and _texts(reply)[-1].endswith(DECIDES) and [*reply][-1] == "domain_profiles"
+
+
+def test_a_reply_begins_with_its_outcome(profiles_vault: Path, connector) -> None:
+    """A client that cuts a long reply then keeps the summary, the limits and the next step."""
+    _long_games(profiles_vault)
+
+    for arguments in ({}, {"max_chars": 4000}, {"response_detail": "full"}):
+        reply = [*connector(GAMES_TURN, **arguments)]
+        lead = [name for name in ("user_summary", "limits", "next_action") if name in reply]
+        assert lead[0] == "user_summary" and reply[:len(lead)] == lead
 
 
 def test_every_part_that_the_transport_adds_stands_before_the_profiles(profiles_vault: Path, connector) -> None:

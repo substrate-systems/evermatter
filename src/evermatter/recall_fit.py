@@ -171,6 +171,12 @@ def added_chars(add: Callable[[dict[str, Any]], Any]) -> int:
     return text_chars(add(probe)) - text_chars(probe)
 
 
+def _size(fitted: Fitted, whole: bool) -> int:
+    """The characters of the reply that count in the caller's size."""
+    return text_chars(
+        connector_profiles.beside(fitted.reply, names="skills" in fitted.cut) if whole else fitted.reply)
+
+
 def fit(
     packet: dict[str, Any], appended: Mapping[str, Any], limit: int, *,
     turn: str = "", own_chars: int = 0, grows: bool = True, policy_in_full: bool = True,
@@ -189,14 +195,15 @@ def fit(
     reply = recall_summary.project(packet) | dict(appended)
     if whole:
         reply = connector_profiles.last(reply, packet)
-    if text_chars(connector_profiles.beside(reply, names=False) if whole else reply) <= limit:
-        return Fitted(packet, reply)
+    if _size(uncut := Fitted(packet, reply), whole) <= limit:
+        return uncut
     if (bare := recall_summary.without_lists(packet)) is not packet:
         # The names of lists are the first to go, before a limit, a row or a lead. They return where the room is left.
-        fitted = fit(bare, appended, limit, turn=turn, own_chars=own_chars, grows=grows, policy_in_full=policy_in_full)
+        fitted = fit(bare, appended, limit, turn=turn, own_chars=own_chars, grows=grows, policy_in_full=policy_in_full,
+                     whole=whole)
         for sentence in (recall_summary._LIMIT_WORDS_UNSHOWN, recall_summary._SUMMARY_WORDS_UNSHOWN) if fitted else ():  # noqa: SLF001
-            named = recall_summary.reworded(fitted.reply, sentence, bare, packet)
-            fitted = fitted._replace(reply=named) if text_chars(named) <= limit else fitted
+            named = fitted._replace(reply=recall_summary.reworded(fitted.reply, sentence, bare, packet))
+            fitted = named if _size(named, whole) <= limit else fitted
         return fitted
     work = _Cutting(packet, reply, dict(appended), limit, turn=turn, own_chars=own_chars, grows=grows,
                     policy_in_full=policy_in_full, whole=whole)
@@ -334,8 +341,7 @@ class _Cutting:
         return low
 
     def _fits(self, fitted: Fitted) -> bool:
-        reply = connector_profiles.beside(fitted.reply, names="skills" in fitted.cut) if self.whole else fitted.reply
-        return text_chars(reply) <= self.limit
+        return _size(fitted, self.whole) <= self.limit
 
     def _compose(self, levels: Mapping[str, int], form: int) -> Fitted:
         # The text that a rules block explains itself with is not something left out; a rule or the block itself is.

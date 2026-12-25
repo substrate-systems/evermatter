@@ -160,6 +160,9 @@ TOP_LEVEL_KEEP = frozenset(
     }
 )
 
+#: The fields that lead a reply, in this order.
+_FIRST = ("user_summary", "limits", "next_action")
+
 #: Block-level keys kept per block; every other field a full reply carries
 #: under `diagnostics.blocks.<name>.fields`.
 BLOCK_KEEP: Mapping[str, frozenset[str]] = {
@@ -846,6 +849,8 @@ def project(packet: dict[str, Any], detail: str = "compact") -> dict[str, Any]:
         action["say"] = advice + (" " + say if say else "")
         compact["next_action"] = action
 
+    # A client that cuts a long reply keeps its start, so the outcome, its limits and the next step stand there.
+    compact = {key: compact[key] for key in _FIRST if key in compact} | compact
     if detail != "full":
         return compact
 
