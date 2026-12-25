@@ -137,8 +137,9 @@ def beside_change(
     standing = Counter(map(_key, before.document.units))
     added = kept - standing
     categories = _categories(added)
-    gains = about is None and kept.total() > standing.total()
-    # Nothing else may end this here: a caller who may not read every line would see from the silence that one is hidden.
+    grows = kept.total() > standing.total()
+    # Nothing about the other lines may end this here, or decide what a page that is not active gets: a caller who may
+    # not read every line would learn from the difference that one is hidden.
     if not added:
         return None
     # More lines of a category than before: a line that the change only rewords is no new one.
@@ -146,7 +147,7 @@ def beside_change(
     lead = SAME_CATEGORY
     try:
         found = _listed(root, [before.path], categories, after.document, about)
-        if gains and found.live and any(found.categories.isdisjoint(names) for names in grown):
+        if grows and about is None and found.live and any(found.categories.isdisjoint(names) for names in grown):
             every = _listed(root, [before.path], None, after.document)
             if every.total > found.total or every.unchecked > found.unchecked:
                 lead = MIXED_CATEGORIES if found.total else OTHER_CATEGORIES
@@ -155,7 +156,7 @@ def beside_change(
         log.warning("could not list the profile lines beside a change", exc_info=True)
         return Existing(NOT_LISTED)
     if not found.live:
-        return Existing(NOT_ACTIVE)
+        return Existing(NOT_ACTIVE) if grows else None
     say = found.told(lead, CHANGE_INSTEAD)
     return Existing(" ".join(say), found.lines) if say else None
 

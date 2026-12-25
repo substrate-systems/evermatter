@@ -399,6 +399,10 @@ def test_a_page_that_is_not_active_gets_one_answer_whatever_lines_it_holds(pages
     _live(pages, PROFILE, lines, status="draft")
 
     assert _add(pages, "One game at a time.")["next_action"].startswith(profile_lines.NOT_ACTIVE)
+    # New words for a line add none, so the page's state is of no use to the caller.
+    _live(pages, PROFILE, f"{lines}- [rule] Slow play.\n", status="draft")
+    reworded = _edit(pages, PROFILE, validate_only=True, old_string="Slow play", new_string="Calm play")
+    assert reworded["semantic"]["next_action"] == semantic_writes.PROFILE_PREVIEW_NEXT_ACTION
 
 
 def test_an_edit_of_the_only_line_of_a_category_does_not_list_the_others(pages: Path) -> None:
