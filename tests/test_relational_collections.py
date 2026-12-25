@@ -672,10 +672,8 @@ def test_a_vault_unit_that_overlaps_a_shipped_one_keeps_its_text_and_is_a_warnin
     ({"stone": {**STONE, "aliases": ["ST"]}}, "stone"),
     ({"ream": vault_unit("rm"), "room": vault_unit("rm")}, "room"),
     ({"ream": vault_unit("rm"), "room": vault_unit("roo", aliases=["RM"])}, "room"),
-    ({"gram": vault_unit("grm")}, "gram"),
     ({"ream": vault_unit("rm", factor="0")}, "ream"),
-], ids=["alias-folds-onto-its-own-symbol", "one-symbol-twice", "alias-folds-onto-a-vault-symbol", "shipped-key",
-        "no-factor"])
+], ids=["alias-folds-onto-its-own-symbol", "one-symbol-twice", "alias-folds-onto-a-vault-symbol", "no-factor"])
 def test_a_refused_overlay_row_leaves_every_other_unit_in_force(tmp_path, entries, refused_key):
     overlay(tmp_path, {**entries, "sachet": vault_unit("sachet")})
 
@@ -683,7 +681,7 @@ def test_a_refused_overlay_row_leaves_every_other_unit_in_force(tmp_path, entrie
     held = measurement_units.units(tmp_path)
 
     assert (finding["path"], finding["severity"]) == (f"entries.{refused_key}", "error")
-    assert {*entries, "sachet"} - set(held) == {refused_key} - {"gram"}
+    assert {*entries, "sachet"} - set(held) == {refused_key}
     assert measurement_units.resolve(tmp_path, "g").shipped
 
 
