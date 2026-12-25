@@ -814,7 +814,10 @@ def test_a_restricted_caller_is_refused_once_after_a_save_that_moves_an_anchor(
 
         _write(vault, f"{KB}/Entities/Organizations/Harbour Pilots.md",
                "---\ntype: entity\nentity_type: organization\nstatus: active\nupdated: 2026-10-02\n---\n\n# Harbour Pilots\n\nBody.\n")
-        assert guest_map("after-the-save")["abstention"]["reason"] == INDEX_WARMING
+        refusal = guest_map("after-the-save")["abstention"]
+        assert refusal["reason"] == INDEX_WARMING
+        # His request holds the build back until it ends. It was said not to have started, as if nobody had asked for it.
+        assert refusal["diagnostics"]["build"] == {"state": "waiting", "seconds": 0.0, "job": "activation index"}
         assert settled.wait(30)
         assert built == ["activation index", "context catalogue"]
         packet = guest_map("after-the-save")

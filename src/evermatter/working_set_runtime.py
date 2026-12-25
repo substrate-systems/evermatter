@@ -362,8 +362,15 @@ def first_turn_warm_wait_seconds() -> float:
 
 
 def background_build_state(vault_root: Path) -> dict[str, object]:
-    """The state of the build in a vault's background slot, for a warming diagnostic."""
-    return _BUILD_RECORD.state(Path(vault_root).absolute(), ready=False)
+    """The state of the build in a vault's background slot, for a warming diagnostic.
+
+    An index build that this request holds back until it ends (`defer_index_refreshes`) waits, though the slot is free.
+    """
+    root = Path(vault_root).absolute()
+    state = _BUILD_RECORD.state(root, ready=False)
+    if "seconds" not in state and root in (_DEFERRED_BUILDS.get() or {}):
+        state |= {"state": build_record.WAITING, "seconds": 0.0, "job": _INDEX_LABEL}
+    return state
 
 
 _CACHE_LOCK = threading.Lock()
