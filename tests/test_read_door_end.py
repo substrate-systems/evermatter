@@ -6,20 +6,22 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import queue
 import socket
 import sqlite3
 import subprocess
 import sys
 import threading
-from contextlib import closing
+import time
+from contextlib import closing, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from evermatter import __version__, read_door, read_door_control
+from evermatter import __version__, read_door, read_door_control, read_door_process, read_door_serve
 from evermatter.governance import receipts, store
-from evermatter.read_door_process import FINISH_SECONDS, LEAVE_SECONDS, Door
+from evermatter.read_door_process import FINISH_SECONDS, LEAVE_SECONDS, LOCK_SECONDS, Door
 from evermatter.read_door_supervisor import ReadDoorSupervisor
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
@@ -182,7 +184,7 @@ def test_the_worker_checks_the_receipts_unless_the_door_said_goodbye(vault: Path
         read_door_control._send(door, {"link": "lease", "release": __version__})
         assert json.loads(lines.readline()) == {"release": __version__}
         read_door_control._send(door, {"oldest_window": None})
-        assert json.loads(lines.readline()) == {"lease": None}
+        assert json.loads(lines.readline())["lease"] is None
         assert checked == [vault], "the next door is let in only after the check"
         read_door_control._send(door, last)
     serving.join(timeout=60)
@@ -197,7 +199,86 @@ def test_a_door_that_ends_takes_no_new_request_and_waits_for_the_one_that_runs()
     assert not door.takes(read_door.Attempt(), {}, b"", compares=True) and not door.idle()
     door.finished(SimpleNamespace(served=False, reason="late"), taken=True)
     assert door.idle()
-    assert FINISH_SECONDS < LEAVE_SECONDS
+    assert (read_door.budget_ms("read_memory") + read_door.SILENCE_MS) / 1000 <= FINISH_SECONDS < LEAVE_SECONDS - LOCK_SECONDS
+
+
+class _Left(BaseException):
+    """Stands for the end of the process."""
+
+
+@pytest.fixture
+def ends(monkeypatch):
+    """End a door beside a worker that takes its records only ``after`` some seconds, or never. How many of them are
+    left then, and how long the end took. The records are more than the socket holds."""
+    door_end, worker_end = socket.socketpair()
+    for end, option in ((door_end, socket.SO_SNDBUF), (worker_end, socket.SO_RCVBUF)):
+        end.setsockopt(socket.SOL_SOCKET, option, 4096)
+    link = object.__new__(read_door_control.Link)
+    link._queue, link.dropped, link._intents_sock = queue.Queue(read_door_control.QUEUE), 0, door_end
+    link.goodbye = lambda: None
+    left = []
+
+    def leaves(_status):
+        left.append(link._queue.unfinished_tasks)
+        raise _Left
+
+    monkeypatch.setattr(read_door_process.os, "_exit", leaves)
+    monkeypatch.setattr(read_door_process, "_AWAITED", threading.Event())
+    monkeypatch.setattr(read_door_process, "DOOR", door := Door())
+    door.link = link
+
+    def sends():
+        with suppress(OSError):
+            link._send_intents()
+
+    def takes(after):
+        time.sleep(after)
+        with suppress(OSError):
+            while worker_end.recv(65536):
+                pass
+
+    def end(status, after):
+        threading.Thread(target=sends, daemon=True).start()
+        link.record([{"kind": "call", "row": "x" * 2000}] * 40)
+        if after is not None:
+            threading.Thread(target=takes, args=(after,), daemon=True).start()
+        started = time.monotonic()
+        with pytest.raises(_Left):
+            read_door_process._end(status)
+        assert link.dropped == 0
+        return left[0], time.monotonic() - started
+
+    end.worker = worker_end
+    yield end
+    worker_end.close()  # first, so that a send that still waits ends
+    door_end.close()
+
+
+@pytest.mark.parametrize(("status", "after", "all_taken"), [
+    (0, 0.2, True), (0, 3, False), (read_door.WORKER_SLOW, 3, True),
+], ids=["a busy moment", "its manager waits no longer", "a worker that was busy for long"])
+def test_a_door_that_ends_hands_over_the_rows_of_the_replies_that_have_left(ends, status, after, all_taken) -> None:
+    """Catches a reply that a caller got and that no row tells of, because the door ended while its worker was busy; and an
+    end that its manager cuts off, so that the door dies without its goodbye."""
+    left, took = ends(status, after)
+    assert (left == 0) is all_taken
+    assert took < LEAVE_SECONDS or status == read_door.WORKER_SLOW
+
+
+@pytest.mark.parametrize("change", ["the worker is gone", "the manager waits"])
+def test_a_door_whose_rows_nobody_takes_does_not_wait_for_long(ends, monkeypatch, change) -> None:
+    """Catches a door that keeps the next one out, or its manager waiting, for rows that no worker takes."""
+    def changes():
+        if change == "the worker is gone":
+            ends.worker.close()
+        else:
+            read_door_process._AWAITED.set()
+
+    timer = threading.Timer(0.3, changes)
+    timer.start()
+    left, took = ends(read_door.WORKER_SLOW, None)
+    timer.join()
+    assert left > 0 and took < read_door_process.BUSY_SECONDS / 2
 
 
 class _Worker:
@@ -243,7 +324,7 @@ class _Worker:
 def test_a_door_tells_a_busy_worker_from_one_that_is_gone(tmp_path, monkeypatch, renewals, status) -> None:
     """Catches a status that hides a machine too busy for the door behind the ordinary end of a worker."""
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(read_door_control, "REPLY_SECONDS", 0.5)
+    monkeypatch.setattr(read_door_control, "RENEWAL_SECONDS", 0.5)
     ended: list[int] = []
     done = threading.Event()
     with closing(_Worker(renewals)) as worker:
@@ -251,6 +332,53 @@ def test_a_door_tells_a_busy_worker_from_one_that_is_gone(tmp_path, monkeypatch,
         link.start(lambda found: (ended.append(found), done.set()))
         assert done.wait(30)
     assert ended[0] == status and link.lease is None
+
+
+def test_a_door_that_nobody_asks_stays_warm(monkeypatch) -> None:
+    """Catches a door whose memory the machine put away while nobody asked, so that the next read comes too late, and one
+    that rehearses beside its callers or stops after a rehearsal that failed."""
+    monkeypatch.setattr(read_door_process, "IDLE_SECONDS", 2.0)
+    monkeypatch.setattr(read_door_process, "WAIT_SECONDS", 0.01)
+    door, rehearsed = Door(), []
+
+    def again() -> None:
+        rehearsed.append(time.monotonic())
+        raise RuntimeError("no engine")
+
+    monkeypatch.setattr(read_door_serve, "rehearse_again", again)
+    warm = threading.Thread(target=door.stay_warm, daemon=True)
+    warm.start()
+    until = time.monotonic() + 3
+    while time.monotonic() < until:
+        door.window_opened(1.0)
+        door.window_closed(1.0)
+        time.sleep(0.05)
+    assert rehearsed == []
+    until = time.monotonic() + 60
+    while len(rehearsed) < 2 and time.monotonic() < until:
+        time.sleep(0.05)
+    door.close()
+    warm.join(60)
+    assert len(rehearsed) >= 2 and not warm.is_alive()
+
+
+def test_a_late_renewal_ends_what_a_recall_is_served_from_and_not_the_door(tmp_path, monkeypatch) -> None:
+    """Catches a door that ends, and starts for a long time, because its worker stood still for seconds, and a recall
+    that is served meanwhile from what the worker said long ago."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(read_door_control, "RENEW_SECONDS", 0.1)
+    monkeypatch.setattr(read_door_control, "REPLY_SECONDS", 0.9)
+    ended: list[int] = []
+    with closing(_Worker([{"lease": [2, time.monotonic() + 60, 7], "state": 4}, None])) as worker:
+        link = read_door_control.Link(worker.path, oldest_window=lambda: None)
+        assert link.state is None
+        link.start(ended.append)
+        for wanted in (4, None):
+            until = time.monotonic() + 30
+            while link.state != wanted and time.monotonic() < until:
+                time.sleep(0.01)
+            assert link.state == wanted
+        assert link.lease is not None and ended == []
 
 
 def test_one_slow_answer_does_not_cost_the_next_reads_their_marks(tmp_path, monkeypatch) -> None:

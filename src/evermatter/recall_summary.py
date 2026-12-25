@@ -97,6 +97,11 @@ _LANE_FAILED = "lane_failed"
 _UNAVAILABLE = "unavailable"
 #: The standing-rules reasons that mean an operator turned the check off: the slice, or the block's own budget at 0.
 _RULES_OFF = frozenset({"slice_off", "disabled"})  # nosemgrep: ep-word-set -- closed reasons the block declares.
+#: The gaps of one call. A later call may not have them, so the runtime keeps no packet with one either.
+_GAPS_OF_ONE_CALL = frozenset({  # nosemgrep: ep-word-set -- closed reasons the packet declares.
+    _LANE_FAILED, "task_lookup_unavailable", "task_lookup_budget"})
+#: The states of the text encoder that end by themselves.
+_ENCODER_LATE = frozenset({"warming", "busy"})  # nosemgrep: ep-word-set -- closed states the packet declares.
 #: The entry states of the `records` block (`records_rows`) that carry rows.
 _SERVED_STATES = frozenset({"ready", "partial"})  # nosemgrep: ep-word-set -- closed states the records block declares.
 _UNCHANGED = "unchanged"
@@ -649,15 +654,28 @@ def _any_unchanged(packet: Mapping[str, Any]) -> bool:
     return any(_block_unchanged(packet.get(name)) for name in _BLOCK_NAMES)
 
 
+def _cut_short(packet: Mapping[str, Any], fired: frozenset[str]) -> bool:
+    """Whether this one call left the packet with less than the vault gives: it ran out of time, a lane failed, or the
+    text encoder was not ready. A cut that only the vocabulary notice paid for took nothing that a shadow compares."""
+    generation = packet.get("generation")
+    return (
+        "out_of_time" in fired
+        or isinstance(generation, Mapping) and generation.get("semantic_evidence") in _ENCODER_LATE
+        or any(entry.get("reason") in _GAPS_OF_ONE_CALL for entry in _missing_entries(packet))
+    )
+
+
 def attach(packet: dict[str, Any], *, empty_turn: bool = False) -> None:
     """Set `user_summary` and `limits` on the final packet, on every door.
 
     Here the packet shows every cause, so here its `next_action` is brought in line with a search that did not finish.
     """
-    from . import read_next_action, serving_vault
+    from . import read_door, read_next_action, serving_vault
     from .vault_store.read import PARSER_PASS_LANE, PARSER_PASS_SUMMARY
 
     fired, limits = _limits(packet, empty_turn=empty_turn)
+    if read_door.marking() and _cut_short(packet, fired):
+        read_door.left_to_record(read_door.CUT_SEARCH)
     unfinished = _found_nothing_unfinished(packet, fired, empty_turn=empty_turn)
     summary = _user_summary(packet, fired, limits, empty_turn=empty_turn, unfinished=unfinished)
     if unfinished:
