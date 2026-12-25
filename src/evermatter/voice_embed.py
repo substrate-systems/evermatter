@@ -116,6 +116,10 @@ def import_failure() -> str | None:
     if not installed():
         return "speechbrain is not installed: install the 'diarization' extra"
     try:
+        _require_embedder_release()
+    except Exception as exc:  # noqa: BLE001 - each load stops here too, and a readiness probe never raises
+        return str(exc)[:300]
+    try:
         probe = subprocess.run(  # noqa: S603 - fixed interpreter and fixed program
             [sys.executable, "-P", "-c", f"import {_EMBEDDER_MODULE}"],
             stdin=subprocess.DEVNULL,

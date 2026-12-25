@@ -801,7 +801,19 @@ def test_a_service_that_reads_its_store_from_another_file_leaves_the_store_unkno
     assert _issue(elsewhere, tmp_path, FASTMCP_HOME=home).returncode == 0
 
 
+def test_an_exported_but_empty_store_counts_as_unset(elsewhere, own_session, tmp_path):
+    """The service's store is used, not the current folder, which is what fastmcp makes of an empty home."""
+    _dotenv(tmp_path, "# no store")
+    agenda = elsewhere("agenda", FASTMCP_HOME="")
+    assert (agenda.returncode, json.loads(agenda.stdout)) == (0, CENSUS), agenda.stderr[-2000:]
+    issued = _issue(elsewhere, tmp_path, FASTMCP_HOME="")
+    assert issued.returncode == 0, issued.stderr[-2000:]
+    assert [record.session_id for record in _sessions()] == [json.loads(issued.stdout)["session_id"]]
+    assert not (tmp_path / "project" / "oauth-sessions").exists()
+
+
 @pytest.mark.parametrize("line", ["FASTMCP_HOME=data/fastmcp", "FASTMCP_HOME=~/fastmcp", "FASTMCP_HOME=",
+                                  "FASTMCP_HOME=${HOME}/fastmcp", "FASTMCP_HOME='/srv/a$b'",
                                   "EVERMATTER_OAUTH_STORAGE_URL=https://storage.example"])
 def test_a_store_that_only_the_service_can_place_stops_a_command_that_writes(line, elsewhere, tmp_path):
     """The service reads such a home from its own folder, and `auth` takes no shared storage from `service.env`."""
@@ -810,13 +822,14 @@ def test_a_store_that_only_the_service_can_place_stops_a_command_that_writes(lin
         settings.write(f"{line}\n")
     before = sorted(tmp_path.rglob("oauth-sessions"))
     name = line.split("=")[0]
-    for result in (_issue(elsewhere, tmp_path), elsewhere("auth", "revoke", "--all", **OWNER)):
+    for result in (_issue(elsewhere, tmp_path), _issue(elsewhere, tmp_path, FASTMCP_HOME=""),
+                   elsewhere("auth", "revoke", "--all", **OWNER)):
         assert result.returncode == 2 and name in result.stderr and "service.env" in result.stderr, result
     assert not (tmp_path / "issued-token").exists() and sorted(tmp_path.rglob("oauth-sessions")) == before
     listed = elsewhere("auth", "sessions", **OWNER)
     assert listed.returncode == 0 and "service.env" in listed.stderr, listed
-    if line == "FASTMCP_HOME=data/fastmcp":
-        agenda = json.loads(elsewhere("agenda").stdout)
+    if line in ("FASTMCP_HOME=data/fastmcp", "FASTMCP_HOME=${HOME}/fastmcp"):
+        agenda = json.loads(elsewhere("agenda", FASTMCP_HOME="").stdout)
         assert agenda["error"]["code"] == "LOCAL_SESSION_UNAVAILABLE" and name in json.dumps(agenda), agenda
 
 

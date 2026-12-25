@@ -46,7 +46,7 @@ _REMEDY = ("set EVERMATTER_LOCAL_TOKEN_FILE to a token from `evermatter auth iss
 
 #: `read(lane, deadline, own_session=True)`: the census read, told that the bearer is this command's own session.
 Reader = Callable[..., tuple[int, dict]]
-_RELATIVE_HOME = "sets FASTMCP_HOME to a path that is not a full one"
+_UNKNOWN_HOME = "sets FASTMCP_HOME to a path that is not a full one, or that holds a $"
 _NO_SESSION_BY_DEADLINE = "the command could not open its own session by the call's deadline; it sent no request"
 
 
@@ -93,8 +93,9 @@ def _authority():
     """The local session authority and owner identity, from the environment, else from `service.env`."""
     from . import env_compat
 
+    _unset_empty_home()
     fastmcp_env.ignore_working_folder()
-    path, relative = credentials.service_env_path(), False
+    path, unknown = credentials.service_env_path(), False
     try:
         settings, conflicts, elsewhere = _read_service_env()
     except (OSError, UnicodeDecodeError) as error:
@@ -107,15 +108,15 @@ def _authority():
             raise _Unavailable("session_settings", f"the service's settings file {path} sets {names} to different "
                                "values; keep one name for each setting")
         # The environment keeps what it sets, as the port lookup does; the file fills each gap.
-        settings, relative = _without_relative_home(_yield_to_chosen_store(settings))
+        settings, unknown = _without_unknown_home(_yield_to_chosen_store(settings))
         env_compat.apply_settings(settings, override=False)
     env_compat.promote_legacy()
     try:
         env_compat.refuse_process_conflicts(every_setting=True)
     except env_compat.SettingsConflict as conflict:
         raise _Unavailable("session_settings", str(conflict)) from None
-    if (elsewhere or relative) and not _store_is_named():
-        said = f"sets {fastmcp_env.FILE_SETTING}" if elsewhere else _RELATIVE_HOME
+    if (elsewhere or unknown) and not _store_is_named():
+        said = f"sets {fastmcp_env.FILE_SETTING}" if elsewhere else _UNKNOWN_HOME
         raise _Unavailable("session_settings", f"{path} {said}, so the service's session "
                            "store is unknown; set FASTMCP_HOME to the full path of the service's fastmcp folder")
     # After the settings are in place: the session store's folder is read from them when fastmcp loads.
@@ -141,6 +142,7 @@ def take_service_store() -> tuple[str | None, tuple[str, str]]:
     """
     from . import env_compat
 
+    _unset_empty_home()
     fastmcp_env.ignore_working_folder()
     path, problem = credentials.service_env_path(), None
     try:
@@ -151,13 +153,13 @@ def take_service_store() -> tuple[str | None, tuple[str, str]]:
         if settings is None and os.environ.get("EVERMATTER_SERVICE_ENV", "").strip():
             problem = f"EVERMATTER_SERVICE_ENV names {path}, which is not a file"
     store = {name: value for name, value in (settings or {}).items() if env_compat.is_fastmcp_setting(name)}
-    store, relative = _without_relative_home(_yield_to_chosen_store(store))
+    store, unknown = _without_unknown_home(_yield_to_chosen_store(store))
     env_compat.apply_settings(store, override=False)
     from .session_settings import storage_identity
 
     shared = storage_identity(settings or {})
-    if (elsewhere or relative) and not shared[0] and not _store_is_named():
-        problem = f"{path} sets {fastmcp_env.FILE_SETTING}" if elsewhere else f"{path} {_RELATIVE_HOME}"
+    if (elsewhere or unknown) and not shared[0] and not _store_is_named():
+        problem = f"{path} sets {fastmcp_env.FILE_SETTING}" if elsewhere else f"{path} {_UNKNOWN_HOME}"
     return problem, shared
 
 
@@ -166,7 +168,7 @@ def _store_is_named() -> bool:
     from .session_settings import storage_identity
 
     return bool(storage_identity(os.environ)[0]) or any(
-        store_home(held) is not None for held in (os.environ, _read_chosen_file()))
+        chosen_home(held) is not None for held in (os.environ, _read_chosen_file()))
 
 
 def store_home(settings: Mapping[str, str]) -> str | None:
@@ -174,20 +176,33 @@ def store_home(settings: Mapping[str, str]) -> str | None:
     return next((value for name, value in settings.items() if name.upper() == "FASTMCP_HOME"), None)
 
 
-def _without_relative_home(settings: dict[str, str]) -> tuple[dict[str, str], bool]:
-    """`settings` without a `FASTMCP_HOME` that is not a full path, and whether they held one.
+def chosen_home(settings: Mapping[str, str]) -> str | None:
+    """The `FASTMCP_HOME` that names a store in `settings`, or None: an empty one counts as unset."""
+    home = store_home(settings)
+    return home if home and home.strip() else None
 
-    The service reads such a path from its own working folder, and this command would read it from the caller's.
+
+def _unset_empty_home() -> None:
+    """Take an exported but empty `FASTMCP_HOME` out of the environment: fastmcp would read it as the current folder."""
+    for name in [name for name, value in os.environ.items() if name.upper() == "FASTMCP_HOME" and not value.strip()]:
+        del os.environ[name]
+
+
+def _without_unknown_home(settings: dict[str, str]) -> tuple[dict[str, str], bool]:
+    """`settings` of `service.env` without a `FASTMCP_HOME` that this command cannot place, and whether they held one.
+
+    The service reads a path that is not a full one from its own working folder, and this command would read it from
+    the caller's. The service's manager takes a `$` as it stands, and this command would expand it.
     """
     home = store_home(settings)
-    if home is None or os.path.isabs(home):
+    if home is None or (os.path.isabs(home) and "$" not in home):
         return settings, False
     return {name: value for name, value in settings.items() if name.upper() != "FASTMCP_HOME"}, True
 
 
 def _yield_to_chosen_store(settings: dict[str, str]) -> dict[str, str]:
     """`settings` without `FASTMCP_HOME` when the environment, or the file its `FASTMCP_ENV_FILE` names, sets it."""
-    if store_home(os.environ) is None and store_home(_read_chosen_file()) is None:
+    if chosen_home(os.environ) is None and chosen_home(_read_chosen_file()) is None:
         return settings
     return {name: value for name, value in settings.items() if name.upper() != "FASTMCP_HOME"}
 
@@ -213,7 +228,8 @@ def _read_chosen_file() -> dict[str, str]:
 
 def _read_service_env():
     """The installer's `service.env` settings and conflicts, or `None` and `()` without one, and whether a line of it
-    sends the service's fastmcp to another file, which may name the session store.
+    sends the service's fastmcp to another file, which may name the session store. A `FASTMCP_HOME` with a `$` is given
+    as written.
 
     Not through `dotenv_guard`, which imports vault code. It resolves the path itself and takes none, so the loader
     invariant's exemption for it cannot pass another file.
@@ -227,7 +243,11 @@ def _read_service_env():
     # `dotenv_settings` drops the line; one that needs the environment has the value None.
     elsewhere = any(name.upper() == fastmcp_env.FILE_SETTING and value not in ("", os.devnull)
                     for name, value in env_compat.compared_settings(path).items())
-    return *env_compat.dotenv_settings(path), elsewhere
+    settings, conflicts = env_compat.dotenv_settings(path)
+    written = env_compat.settings_in(path.read_text(encoding="utf-8")).get("FASTMCP_HOME") or ""
+    if "$" in written:
+        settings = {name: written if name.upper() == "FASTMCP_HOME" else value for name, value in settings.items()}
+    return settings, conflicts, elsewhere
 
 
 def _store_message(error: BaseException) -> str:

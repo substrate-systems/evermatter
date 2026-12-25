@@ -155,22 +155,6 @@ def _env_line_key(line: str) -> tuple[str | None, str]:
     return (key or None), prefix
 
 
-def parse_env(text: str) -> dict[str, str]:
-    """Parse `.env` text into a {KEY: value} dict (last write wins).
-
-    Ignores blank lines, comments, and lines without `=`. A leading `export `
-    is accepted, as python-dotenv accepts it. Values are taken verbatim after
-    the first `=` (no quote stripping — the wizard never quotes).
-    """
-    out: dict[str, str] = {}
-    for line in _lines(text):
-        key, _prefix = _env_line_key(line)
-        if key is None:
-            continue
-        out[key] = line.partition("=")[2].strip()
-    return out
-
-
 def patch_env(existing: str, updates: dict[str, str | None]) -> str:
     """Merge `updates` into `.env` text, preserving every unrelated line.
 
@@ -202,6 +186,18 @@ def patch_env(existing: str, updates: dict[str, str | None]) -> str:
     if text and not text.endswith("\n"):
         text += "\n"
     return text
+
+
+def _misread(before: str, patched: str, updates: dict[str, str | None]) -> list[str]:
+    """The names that the server's reader does not find in `patched` as `before` with `updates` applied gives them.
+
+    A name without a value sets nothing, so it counts as absent.
+    """
+    rewritten = {name for key in updates for name in env_compat.names_for(key)}
+    expected = {name: value for name, value in env_compat.settings_in(before).items() if name not in rewritten}
+    expected |= {env_compat.emitted_name(key): value for key, value in updates.items()}
+    found = env_compat.settings_in(patched)
+    return sorted(name for name in expected.keys() | found.keys() if expected.get(name) != found.get(name))
 
 
 def render_oauth_fields(base_url: str) -> str:
@@ -264,7 +260,8 @@ def _load_env(env_path: Path) -> None:
 
 def _oauth_app_notice(path: Path, text: str) -> str | None:
     """What to say when a file that is not used here holds another GitHub OAuth App, which this setup would replace."""
-    held = [name for name in ("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET") if parse_env(text).get(name)]
+    settings = env_compat.settings_in(text)
+    held = [name for name in ("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET") if settings.get(name)]
     if not held:
         return None
     return (
@@ -277,7 +274,8 @@ def _oauth_app_notice(path: Path, text: str) -> str | None:
 def _print_asking_line(print_fn: Callable[[str], None], before: str, env_path: Path, command: str = "") -> None:
     """Print `before` and the line that makes the file at `env_path` count, with `command` below it when given."""
     line = folder_settings.asking_line(env_path.parent)
-    every = f"{folder_settings.OWN_FOLDER}, because every line of {folder_settings.shown(env_path)} then counts"
+    every = (f"{folder_settings.OWN_FOLDER}, because every line of {folder_settings.shown(env_path)} then counts, and a "
+             "server that is started there takes every line of that file too")
     if line is None:
         print_fn(f"{before} {every}: set {folder_settings.SETTING} to that folder in the environment first.")
         return
@@ -357,11 +355,9 @@ def run_remote_setup(
         return 2
     # This command writes credentials, so a conflict between names refuses it rather than pick.
     env_compat.refuse_process_conflicts(every_setting=True)
-    # The stop above reads the other project's file as the server does, so what the wizard's own reader finds there
-    # beyond that is no setting: no answer may start from it.
-    existing = {} if foreign is not None else env_compat.canonical_settings(
-        parse_env(existing_text), source="the .env file", refuse_all=True
-    )
+    # The stop above leaves no setting in another project's file, so no answer may start from one.
+    before = existing_text if foreign is None else ""
+    existing = env_compat.canonical_settings(env_compat.settings_in(before), source="the .env file", refuse_all=True)
 
     def _existing(key: str) -> str:
         return existing.get(key) or os.environ.get(key, "")
@@ -613,10 +609,13 @@ def run_remote_setup(
     if refuse_vault_env(vault_path):
         return 2
     patched = patch_env(existing_text, updates)
-    if foreign is not None and env_compat.settings_in(patched) != env_compat.settings_in(patch_env("", updates)):
+    if misread := _misread(before, patched, updates):
+        remedy = "Run the command from another folder." if foreign is not None else (
+            "Correct the quotes, each # and each second line for a name in that file, or this setup's own value."
+        )
         print_fn(
-            f"setup --remote: with this setup's lines added, {folder_settings.shown(env_path)} would set something else "
-            "than this setup writes. Run the command from another folder. No changes were written."
+            f"setup --remote: with this setup's lines added, {folder_settings.shown(env_path)} would not set "
+            f"{' and '.join(misread)} as intended. {remedy} No changes were written."
         )
         return 2
     env_path.write_text(patched, encoding="utf-8")

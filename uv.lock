@@ -1161,7 +1161,7 @@ requires-dist = [
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.8" },
     { name = "pypdf", marker = "extra == 'media-cpu'", specifier = ">=7.1,<8" },
     { name = "pypdfium2", marker = "extra == 'media-cpu'", specifier = ">=5.15,<6" },
-    { name = "python-dotenv", specifier = ">=1.0" },
+    { name = "python-dotenv", specifier = ">=1.2.0" },
     { name = "python-multipart", specifier = ">=0.0.9" },
     { name = "python-slugify", specifier = ">=8.0" },
     { name = "pyyaml", specifier = ">=6.0" },

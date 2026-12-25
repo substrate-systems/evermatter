@@ -18,14 +18,14 @@ import secrets
 from pathlib import Path
 
 from evermatter import env_compat
-from evermatter.remote_setup_wizard import parse_env, patch_env
+from evermatter.remote_setup_wizard import patch_env
 
 ENV = Path(__file__).resolve().parents[1] / ".env"
 KEY = "EVERMATTER_REST_API_KEY"  # patch_env writes this name and drops the same setting under an earlier prefix
 
 
 def _is_set(text: str) -> bool:
-    return bool(env_compat.rename_settings(parse_env(text))[0].get(KEY, "").strip())
+    return bool((env_compat.rename_settings(env_compat.settings_in(text))[0].get(KEY) or "").strip())
 
 
 def main() -> None:

@@ -59,6 +59,27 @@ def _call_name(node: ast.Call) -> str | None:
     return None
 
 
+def _reads_only_given_text(call: ast.Call) -> bool:
+    """Whether a loader call names no path, and gives the loader its text: without a `stream` it looks for a file itself."""
+    named = {keyword.arg: keyword.value for keyword in call.keywords}
+    paths = [*call.args[:1], *(value for name, value in named.items() if name in (None, "dotenv_path"))]
+    stream = named.get("stream")
+    return all(isinstance(path, ast.Constant) and path.value is None for path in paths) and (
+        isinstance(stream, ast.Call) and _call_name(stream) == "StringIO"
+    )
+
+
+@pytest.mark.parametrize("call, exempt", [
+    ("DotEnv(None, stream=StringIO(text), interpolate=False)", True), ("dotenv_values(stream=io.StringIO(text))", True),
+    ("dotenv_values(None)", False), ("load_dotenv(None)", False), ("load_dotenv()", False),
+    ("dotenv_values(None, stream=None)", False), ("dotenv_values(path, stream=StringIO(text))", False),
+    ("load_dotenv(dotenv_path=path, stream=StringIO(text))", False), ("dotenv_values(None, stream=open(path))", False),
+    ("dotenv_values(stream=StringIO(text), **more)", False),
+])
+def test_a_loader_reads_only_given_text_when_it_gets_no_path_and_a_text_stream(call: str, exempt: bool) -> None:
+    assert _reads_only_given_text(ast.parse(call, mode="eval").body) is exempt
+
+
 def _importers(modules: list[tuple[str, ast.Module]], target: str) -> set[str]:
     found: set[str] = set()
     for name, tree in modules:
@@ -134,9 +155,9 @@ def test_every_env_file_loader_reads_only_the_working_directory_env() -> None:
                 # each caller is checked here, because both are loader names.
                 continue
             if (name, function.name) == ("env_compat.py", "settings_in") and all(
-                isinstance(call.args[0], ast.Constant) and call.args[0].value is None for call in calls
+                map(_reads_only_given_text, calls)
             ):
-                # Exempt only while no loader in it gets a path: it reads text that its caller holds, and sets nothing.
+                # Exempt only while each loader in it gets the text that its caller holds, and no path; it sets nothing.
                 continue
             if (name, function.name) == ("agenda_session.py", "_read_service_env") and not (
                 function.args.args or function.args.posonlyargs or function.args.kwonlyargs

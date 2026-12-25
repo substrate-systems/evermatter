@@ -61,7 +61,7 @@ class ModelFilesUnavailable(RuntimeError):
 #: The second remedy of a refused name, in a lane that also loads folders.
 OWN_FOLDER_REMEDY = (
     "Only if that folder is your own, because its files can run code: "
-    "give the model setting its full path"
+    "give the model setting the full path of the folder with the model's name"
 )
 
 

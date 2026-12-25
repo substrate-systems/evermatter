@@ -24,8 +24,8 @@ from evermatter.__main__ import main
 
 
 def _read_settings(env_path: Path) -> dict[str, str]:
-    """What the service reads from the file: every spelling of a setting folded into its EXOMEM_ name."""
-    return env_compat.rename_settings(rsw.parse_env(env_path.read_text(encoding="utf-8")))[0]
+    """What the service reads from the file: every spelling of a setting folded into its EVERMATTER_ name."""
+    return env_compat.dotenv_settings(env_path)[0]
 
 
 # ============================================================================
@@ -92,20 +92,6 @@ def test_connector_and_callback_urls() -> None:
     base = "https://kb.example.com"
     assert rsw.connector_url(base) == "https://kb.example.com/mcp"
     assert rsw.callback_url(base) == "https://kb.example.com/auth/callback"
-
-
-# ============================================================================
-# parse_env
-# ============================================================================
-
-
-def test_parse_env_ignores_comments_blanks_and_bad_lines() -> None:
-    text = "# comment\n\nEVERMATTER_BASE_URL=https://kb.example.com\nBARE_LINE\nA=1\n"
-    assert rsw.parse_env(text) == {"EVERMATTER_BASE_URL": "https://kb.example.com", "A": "1"}
-
-
-def test_parse_env_last_write_wins() -> None:
-    assert rsw.parse_env("A=1\nA=2\n") == {"A": "2"}
 
 
 # ============================================================================
@@ -375,7 +361,7 @@ def test_remote_setup_over_an_exomem_file_leaves_each_setting_under_one_name(tmp
     code, _, _ = _run(env_path, base_url="https://new.example.com")
 
     assert code == 0
-    written = rsw.parse_env(env_path.read_text(encoding="utf-8"))
+    written = env_compat.settings_in(env_path.read_text(encoding="utf-8"))
     assert written["EVERMATTER_VAULT_PATH"] == str(Path("/vault").expanduser())
     assert written["EVERMATTER_BASE_URL"] == "https://new.example.com"
     assert written["EVERMATTER_GITHUB_USERNAME"] == "octocat"
@@ -858,9 +844,45 @@ def test_setup_remote_owner_flags_are_exclusive() -> None:
     assert e.value.code == 2
 
 
-def test_parse_env_reads_export_prefixed_lines_like_dotenv() -> None:
-    parsed = rsw.parse_env("export A=1\n  export   B=2\nexporter=3\n# export C=4\n")
-    assert parsed == {"A": "1", "B": "2", "exporter": "3"}
+@pytest.mark.parametrize("line", [
+    'EVERMATTER_GITHUB_USER_ID="1234" # the owner', "export EVERMATTER_GITHUB_USER_ID='1234'", "EXOMEM_GITHUB_USER_ID=1234 # the owner",
+])
+def test_an_existing_answer_is_what_the_server_reads(tmp_path: Path, line: str) -> None:
+    """Quotes, a comment and `export` belong to the line, not to the answer."""
+    env_path = tmp_path / ".env"
+    env_path.write_text(f"{line}\n", encoding="utf-8")
+    code, said, _ = _run(env_path)
+    assert code == 0, said
+    assert env_compat.settings_in(env_path.read_text(encoding="utf-8"))["EVERMATTER_GITHUB_USER_ID"] == "1234"
+
+
+def test_a_name_without_a_value_is_no_answer_and_no_difference(tmp_path: Path) -> None:
+    """The server reads no setting there, so the wizard makes a key and the file may keep the line."""
+    env_path = tmp_path / ".env"
+    kept = "EVERMATTER_JWT_SIGNING_KEY\nexport EXOMEM_GITHUB_USER_ID\nEVERMATTER_PORT\n"
+    env_path.write_text(kept, encoding="utf-8")
+    code, said, _ = _run(env_path)
+    assert code == 0, said
+    written = _read_settings(env_path)
+    assert len(written["EVERMATTER_JWT_SIGNING_KEY"]) >= 64 and written["EVERMATTER_GITHUB_USER_ID"] == "1234"
+    assert "EVERMATTER_PORT" not in written and env_path.read_text(encoding="utf-8").startswith(kept)
+
+
+@pytest.mark.parametrize("text, name", [
+    ('A="\nEVERMATTER_VAULT_PATH=a"\nB="\nEVERMATTER_REST_API_KEY=text\n"\n', "EVERMATTER_REST_API_KEY"),
+    ('A="\nEVERMATTER_JWT_SIGNING_KEY=text\n"\n', "EVERMATTER_JWT_SIGNING_KEY"),
+    ("EVERMATTER_BASE_URL=https://old.example\nevermatter_base_url=https://older.example\n", "EVERMATTER_BASE_URL"),
+    ("EVERMATTER_BASE_URL=https://old.example\nEVERMATTER_BASE_URL\n", "EVERMATTER_BASE_URL"),
+    ('EVERMATTER_JWT_SIGNING_KEY="synthetic #key"\n', "EVERMATTER_JWT_SIGNING_KEY"),
+], ids=["quotes change places", "own name in a quote", "lower case after it", "no value after it", "value needs its quotes"])
+def test_a_file_that_the_server_would_misread_after_the_setup_stays_as_it_was(tmp_path: Path, text: str, name: str) -> None:
+    """In a folder that counts: the old settings with this setup's updates, or nothing is written."""
+    env_path = tmp_path / ".env"
+    env_path.write_text(text, encoding="utf-8")
+    code, said, doctor_calls = _run(env_path)
+    assert code == 2 and env_path.read_text(encoding="utf-8") == text and doctor_calls == [], said
+    assert "No changes were written" in said and str(env_path) in said and name in said
+    assert "synthetic #key" not in said
 
 
 def test_patch_env_replaces_and_removes_export_prefixed_lines() -> None:
@@ -874,7 +896,7 @@ def test_patch_env_replaces_and_removes_export_prefixed_lines() -> None:
 @pytest.mark.parametrize("separator", [" ", "\t", " \t ", "\t\t"])
 def test_patch_env_removes_an_export_line_with_any_whitespace(separator: str) -> None:
     text = f"KEEP=1\nexport{separator}{OWNER_KEY}=github:1234\n"
-    assert rsw.parse_env(text) == {"KEEP": "1", OWNER_KEY: "github:1234"}
+    assert env_compat.settings_in(text) == {OWNER_KEY: "github:1234"}
     assert rsw.patch_env(text, {OWNER_KEY: None}) == "KEEP=1\n"
 
 

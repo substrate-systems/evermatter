@@ -16,10 +16,13 @@ from __future__ import annotations
 
 import argparse
 import re
+from io import StringIO
 from pathlib import Path
 
+from dotenv import dotenv_values
+
 from evermatter import env_compat
-from evermatter.remote_setup_wizard import parse_env, patch_env
+from evermatter.remote_setup_wizard import patch_env
 
 ENV = Path(__file__).resolve().parents[1] / ".env"
 _KEY_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
@@ -37,7 +40,8 @@ def main() -> None:
     value = args.value.strip()
 
     text = ENV.read_text(encoding="utf-8") if ENV.exists() else ""
-    present = any(name in parse_env(text) for name in env_compat.names_for(key))
+    held = dotenv_values(stream=StringIO(text), interpolate=False)
+    present = any(held.get(name) is not None for name in env_compat.names_for(key))
     ENV.write_text(patch_env(text, {key: value}), encoding="utf-8")
     action = "updated" if present else "set"
 

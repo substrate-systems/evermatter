@@ -1073,6 +1073,17 @@ def embedder_module(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     voice_embed.import_failure.cache_clear()
 
 
+def test_a_release_that_each_load_refuses_is_not_called_usable(monkeypatch: pytest.MonkeyPatch, embedder_module) -> None:
+    """The module imports, but the loader takes no speechbrain below the extra's floor."""
+    from importlib import metadata
+
+    real = metadata.version
+    embedder_module("class EncoderClassifier: pass\n")
+    monkeypatch.setattr(metadata, "version", lambda name: "1.0.3" if name == "speechbrain" else real(name))
+    failure = voice_embed.import_failure()
+    assert failure is not None and "older than 1.1" in failure
+
+
 def test_readiness_healthy_logs_info_with_profiles(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path, embedder_module
 ) -> None:

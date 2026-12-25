@@ -244,6 +244,7 @@ def test_the_line_to_paste_holds_the_path_as_the_shell_reads_it(system, name, li
     assert folder_settings.asking_line(place) == (line and line.format("/synthetic"))
     said = []
     remote_setup_wizard._print_asking_line(said.append, "First.", place / ".env")
+    assert "a server that is started there takes every line of that file too" in said[0], said
     assert len(said) == (2 if line else 1) and ("in PowerShell" in said[0]) is (system == "nt" and line is not None), said
 
 

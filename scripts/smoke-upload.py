@@ -19,16 +19,15 @@ import urllib.request
 from pathlib import Path
 
 from evermatter import env_compat
-from evermatter.remote_setup_wizard import parse_env
 
 URL = "http://127.0.0.1:8765/upload"
 ENV = Path(__file__).resolve().parents[1] / ".env"
 
 
 def _token() -> str:
-    token = env_compat.rename_settings(parse_env(ENV.read_text(encoding="utf-8")))[0].get(
-        "EVERMATTER_UPLOAD_TOKEN", ""  # the internal name; the .env may set it under any of its names
-    )
+    token = env_compat.rename_settings(env_compat.settings_in(ENV.read_text(encoding="utf-8")))[0].get(
+        "EVERMATTER_UPLOAD_TOKEN"  # the internal name; the .env may set it under any of its names
+    ) or ""
     if token.strip():
         return token.strip()
     raise SystemExit("EVERMATTER_UPLOAD_TOKEN not set in .env — run scripts/set-upload-token.py first")
