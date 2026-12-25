@@ -294,9 +294,9 @@ def get_frames(vault_root: Path, path: str, *, max_frames: int = 8,
             with policy.outside_request_policy_snapshot(), state_paths.outside_resolution_scope():
                 # A path through a link is judged where the file lies too. It is refused here and not before the
                 # preparation, so that a hidden original costs what a missing one costs.
-                if access.refuse_if_excluded(vault_root, relative) or egress.write_target_withheld(
-                    vault_root, relative
-                ) or not egress.release_allows_frames(vault_root, relative, artifact_copy=held):
+                if access.refuse_if_excluded(vault_root, relative) or not egress.release_allows_frames(
+                    vault_root, relative, artifact_copy=held
+                ) or egress.write_target_withheld(vault_root, relative):
                     _fail("NOT_FOUND", "video does not exist")
 
         try:
