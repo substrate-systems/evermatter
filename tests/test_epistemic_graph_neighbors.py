@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from evermatter import epistemic_graph, index_sync
+from evermatter import epistemic_graph, index_sync, recall_policy
 
 SEED = "Knowledge Base/Notes/Insights/seed.md"
 TARGET = "Knowledge Base/Notes/Insights/target.md"
@@ -125,6 +125,12 @@ def test_neighbors_validation_is_bounded_by_unique_endpoints(tmp_path: Path, mon
         return original(root, rel)
 
     monkeypatch.setattr(epistemic_graph, "_recall_path_allowed", _counting_allowed)
+    # The far ends of the rows are decided in one batch, a seed alone. Both ways count.
+    batch = recall_policy.admitted_among
+    monkeypatch.setattr(
+        recall_policy, "admitted_among",
+        lambda root, rels: calls.extend(asked := list(rels)) or batch(root, asked),
+    )
 
     assert idx.neighbors_for([SEED])
     assert set(calls) == {SEED, TARGET, LINKED, INBOUND}
