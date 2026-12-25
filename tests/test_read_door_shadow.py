@@ -7,6 +7,7 @@ The ingress's half and the door's half run here against each other in one proces
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import itertools
 import json
 import logging
@@ -970,9 +971,9 @@ class Halves:
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": body or b""})
 
-    async def read(self, reply=None, status=200, path="/mcp", tool="read_page", client="a-client"):
+    async def read(self, reply=None, status=200, path="/mcp", tool="read_page", client="a-client", arguments=None):
         """One request as the ingress handles it: why the door got no copy of it, or None."""
-        arguments = {"page": PAGE}
+        arguments = arguments or {"page": PAGE}
         body = json.dumps(arguments if path != "/mcp" else {
             "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
                 "name": tool, "arguments": arguments,
@@ -1030,6 +1031,28 @@ def test_a_difference_is_kept_with_its_class_and_never_with_its_text(halves, vau
     rows = halves.shadow._connection.execute("SELECT * FROM reads WHERE verdict = 'differs'").fetchall()
     assert len(rows) == 1 and PAGE in str(rows), "the row holds the request, so that the read can be repeated"
     assert "Friday" not in str(rows) and "Monday" not in str(rows)
+
+
+def test_a_kept_request_holds_nothing_that_was_said_and_no_key(halves, vault):
+    """Catches a private file from which somebody reads a conversation or a session's key, or confirms a guess at one."""
+    said = {"focus": "The heron left the harbour at dusk", "recent": ["Who fed the heron?"]}
+    turn, person, key, token = "Where is the heron?", "Ada Invented", "as1.invented-key-of-a-session", "gho_" + "4kT9" * 9
+    arguments = {"turn": turn, "conversation": said, "authorization_session_credential": key, "purpose": f"Bearer {token}",
+                 "options": {"people": [person]}, "workspace": {"path": "/harbour"}}
+    halves.answer = lambda attempt: mcp({**REPLY, "status": "draft"})
+    asyncio.run(halves.read(arguments=arguments))
+    (kept,), = halves.shadow._connection.execute("SELECT request FROM reads WHERE verdict = 'differs'").fetchall()
+    assert "/harbour" in kept, "control: the row holds the request"
+    lengths = json.loads(kept)[1]
+    assert lengths["turn"] == {"bytes": len(turn) + 2} and lengths["conversation"] == {"bytes": len(json.dumps(said))}
+    texts = [turn, person, key, token, *said["recent"], said["focus"]]
+    whole = [json.dumps(one, sort_keys=True, ensure_ascii=False) for one in (said, turn, ["read_memory", arguments], [
+        "read_memory", {name: one for name, one in arguments.items() if name != "authorization_session_credential"}])]
+    digests = [hashlib.sha256(text.encode()).hexdigest()[:16] for text in (*texts, *whole)]
+    files = [file for file in state_paths.vault_state_dir(vault).rglob("*") if file.is_file()]
+    assert halves.shadow.path in files
+    found = {text for file in files for text in (*texts, *digests) if text.encode() in file.read_bytes()}
+    assert not found
 
 
 def test_a_release_that_the_worker_refused_blocks_the_switch(halves):

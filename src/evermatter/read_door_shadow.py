@@ -5,8 +5,9 @@ request, and the worker's reply once that is whole. It runs the whole served flo
 receipt and nothing leaves, and it compares the two replies here with the judge of the conformance scoreboard.
 
 One row per read of the owner's says what became of it, in a private store beside the vault's other state. For two
-replies that differ the row names the classes, which are JSON paths, and holds the request, so that the read can be
-repeated. No row holds a value from a reply, nor a name that its owner gave a field. Every other request leaves no row,
+replies that differ the row names the classes, which are JSON paths, and holds the request, so that somebody can look into
+it. Of a turn, a conversation and the people of a search it holds only the length (``named``). No row holds a value from a
+reply, nor a name that its owner gave a field. Every other request leaves no row,
 only a count (``Tally``), so no other caller can push a row out. ``Shadow.summary`` adds both up for the service status,
 and names every reason that still forbids a switch.
 
@@ -50,7 +51,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import __version__, read_door, reply_judge, sidecar_store, state_paths
+from . import __version__, call_ledger, read_door, reply_judge, sidecar_store, state_paths
 from .write_intake_notice import NOTICE_KEY
 
 log = logging.getLogger(__name__)
@@ -696,13 +697,18 @@ async def received(
 
 
 def asked(scope: dict[str, Any], body: bytes) -> dict[str, Any]:
-    """The arguments of one shadowed request."""
+    """The arguments of one shadowed request, without the key of its session: the body still has that, because the
+    application takes it out of its own copy."""
+    from .governance.authorization_transport import MCP_CREDENTIAL_PARAMETER
+
     try:
         call = json.loads(body)
         found = call["params"].get("arguments") if scope["path"] == "/mcp" else call
     except (ValueError, KeyError, AttributeError, TypeError):
         return {}
-    return found if isinstance(found, dict) else {}
+    if not isinstance(found, dict):
+        return {}
+    return {name: value for name, value in found.items() if name != MCP_CREDENTIAL_PARAMETER}
 
 
 def moment(root: Path) -> tuple[Any, ...]:
@@ -784,11 +790,28 @@ class Read:
     timings: dict[str, float] | None = None
 
 
+#: What somebody said and whom they asked about. The call ledger keeps only the length of such an argument, because even a
+#: digest of a short text lets a reader of the file try guesses. Here the turn counts as well.
+# nosemgrep: ep-word-set -- argument names that the tool schemas fix, not vocabulary.
+_ONLY_LENGTH = call_ledger._LENGTH_ONLY_ARG_NAMES | {"turn"}  # noqa: SLF001
+
+
+def _without_what_was_said(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {name: {"bytes": len(json.dumps(one, default=str))} if name in _ONLY_LENGTH else _without_what_was_said(one)
+                for name, one in value.items()}
+    return [_without_what_was_said(one) for one in value] if isinstance(value, list) else value
+
+
 def named(command: str, arguments: dict[str, Any]) -> tuple[str | None, str]:
-    """What a request asked for, unless this service keeps no such content, and a digest that tells equal requests."""
+    """What a request asked for, unless this service keeps no such content, and a digest that tells equal requests.
+
+    Neither holds what was said in a conversation or anything that looks like a credential."""
+    from .governance import scrubber
     from .privacy_log import content_private_logging_enabled
 
-    text = json.dumps([command, arguments], sort_keys=True, ensure_ascii=False, default=str)
+    kept, _ = scrubber.scrub_value(_without_what_was_said(arguments))
+    text = json.dumps([command, kept], sort_keys=True, ensure_ascii=False, default=str)
     return None if content_private_logging_enabled() else text, hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 

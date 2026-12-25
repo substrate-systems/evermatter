@@ -233,6 +233,16 @@ The shadow's status SHALL name every reason that forbids a command's switch, and
 - **THEN** the status names that as a reason that forbids the switch, with the count by reason
 - **AND** none of the 11 counts as equal
 
+### Requirement: The comparison keeps nothing that was said
+
+The store of the comparisons SHALL keep of a turn, of a conversation and of the people that a search names only the length, never the text or a digest. It SHALL NOT keep the key of an authorization session. What else it keeps of a request SHALL first pass the shared egress scrubber.
+
+#### Scenario: A recall with a conversation differs
+
+- **WHEN** the two replies of a recall differ, and the recall came with a conversation and the key of an authorization session
+- **THEN** no file under the vault's machine-local state root contains the turn, a text of the conversation, the key or a digest of any of them
+- **AND** the row of the read still names the places that differ
+
 ### Requirement: A commit between two reads is no difference
 
 When the two replies differ and the store changed between the two reads, both SHALL read once more, and the read SHALL count once, by the second result. The same SHALL hold after a change of the person's settings or of the rules of what a caller may see, and when they tell of a failed save differently. A second read of Python's SHALL leave its receipt and no other record of use. No such change SHALL excuse a difference in what a caller may see, in a reply that the caller got or in a second read.
