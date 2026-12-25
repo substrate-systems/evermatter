@@ -3892,6 +3892,7 @@ def _identity_unproven(error: RelationReviewError) -> Exception:
 
         logger.warning("the review folder changed during a draft's identity check; the save may run again")
         return mutation_lock.planned_write_moved_busy()
+    logger.warning("a draft's identity check failed with %s; the save is refused", error.code)
     return RelationReviewError("DRAFT_ID_IN_USE", "draft identity is already reserved")
 
 
