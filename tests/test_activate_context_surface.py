@@ -19,7 +19,12 @@ from _public_call import public_call
 from starlette.testclient import TestClient
 
 from evermatter import (
-    capture_carrier, commands, recall_summary, server, working_set_index, working_set_runtime,
+    capture_carrier,
+    commands,
+    recall_summary,
+    server,
+    working_set_index,
+    working_set_runtime,
 )
 from evermatter.__main__ import main as cli_main
 from evermatter.governance.principal import library_scope
