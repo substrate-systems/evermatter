@@ -559,7 +559,10 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
                 kept.pop(index)
                 break
         else:
-            break
+            if cause != "words_unshown":
+                break
+            # Four that stay came before it. `collections_reached` is one of them and names `query_records` as well.
+            kept.remove("collections_unavailable")
         kept.append(cause)
     causes = frozenset(cause for cause in fired if fired[cause])
     # `incomplete_records` only repeats that one of the others fired.

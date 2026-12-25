@@ -2067,8 +2067,10 @@ def activation_packet(
         )
 
 
-def _skill_rows_behind(root: Path) -> bool:
+def _skill_rows_behind(root: Path, seen: Callable[[str], bool] | None = None) -> bool:
     """Whether the catalogue's skill rows may not show a skill write that committed before this request.
+
+    `seen` is a restricted caller's release: a write of a skill that the caller may not see is no lag for it.
 
     A skill page whose fold failed or waits marks the vault (`context_catalogue.skill_rows_unconfirmed`); in store mode,
     the request may also have stopped waiting for the derivation of an earlier skill write (`read.request_held_back_file`).
@@ -2076,8 +2078,8 @@ def _skill_rows_behind(root: Path) -> bool:
     """
     from .vault_store import read as store_read
 
-    return context_catalogue.skill_rows_unconfirmed(root) or store_read.request_held_back_file(
-        root, vault_skills.SKILL_FILE
+    return context_catalogue.skill_rows_unconfirmed(root, seen) or store_read.request_held_back_file(
+        root, vault_skills.SKILL_FILE, seen
     )
 
 
@@ -2203,7 +2205,7 @@ def _activation_packet(
                     try:
                         skills_listing = skills_context.compile_listing(
                             root, caller, native=native_skills, known_generation=known_skills, catalogue=catalogue,
-                            behind=_skill_rows_behind(root),
+                            behind=_skill_rows_behind(root, caller.sees if caller.restricted else None),
                         )
                     except Exception:  # noqa: BLE001 - optional skills must leave the map, stance and turn context available
                         log.warning("skills unavailable", exc_info=True)

@@ -39,6 +39,10 @@ DEADLINES = 3
 #: took too long, so one late door is enough.
 _DEADLINES_OF = {read_door.RECALL_REST: 1}
 REST_SECONDS = 600.0
+#: The rest after too little memory, which only comparisons take. It is several times the window of the kernel's `avg10`,
+#: which begins it, so the next read finds a stall that lasts. A longer rest would lose the comparisons of many reads to
+#: one short stall.
+MEMORY_REST_SECONDS = 60.0
 #: The names whose rest is shorter unless the read that tries the door after it is late too. One late read in many begins
 #: a rest of theirs, so the long one would leave most of their reads to the worker although the door keeps up.
 _FIRST_REST_SECONDS_OF = {read_door.RECALL_REST: 60.0}
@@ -76,9 +80,9 @@ async def held_body(
 
 
 class Rest:
-    """Whether a door is left alone for now. ``deadlines`` reads in a row that ran out of time, or one that found memory
-    short, begin a rest of ``REST_SECONDS``, or of ``first_seconds`` for the first one after deadlines. After it one more
-    such read begins the next rest, and any other answer ends it."""
+    """Whether a door is left alone for now. ``deadlines`` reads in a row that ran out of time begin a rest of
+    ``REST_SECONDS``, or of ``first_seconds`` for the first one, and one read that found memory short begins a rest of
+    ``MEMORY_REST_SECONDS``. After it one more such read begins the next rest, and any other answer ends it."""
 
     def __init__(self, deadlines: int = DEADLINES, first_seconds: float = REST_SECONDS) -> None:
         self._deadlines = deadlines
@@ -109,7 +113,7 @@ class Rest:
             return  # A read that began before the rest neither shortens it nor counts as the one that tries the door.
         self._late = self._late + 1 if reason in _DEADLINE_REASONS else 0
         if reason == "memory":
-            self.reason, self.until = "memory", time.monotonic() + REST_SECONDS
+            self.reason, self.until = "memory", time.monotonic() + MEMORY_REST_SECONDS
         elif self._late >= self._deadlines:
             seconds = self._first_seconds if self._late == self._deadlines else REST_SECONDS
             self.reason, self.until = "deadlines", time.monotonic() + seconds
