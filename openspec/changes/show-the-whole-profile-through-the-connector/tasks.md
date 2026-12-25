@@ -13,6 +13,6 @@
 - [x] 2.1 The free tests of decision 8, first, with comparison cases for both engines.
 - [ ] 2.2 One recall in full detail in a chat app, and the length of the block on real profiles. Both set the shipped default, by the length of the whole reply (decision 8).
 - [ ] 2.3 Three runs with a real assistant, and the time comparison.
-- [ ] 2.4 One user note. Tick task 6.4 of `print-the-whole-profile-at-session-start`.
+- [x] 2.4 One user note. Tick task 6.4 of `print-the-whole-profile-at-session-start`.
 - [ ] 2.5 Strict gate, public-artifact gate, blind review with a pass for isolation.
 - [ ] 2.6 After the release, read back one first recall in a chat app, whole and not cut by the app.
