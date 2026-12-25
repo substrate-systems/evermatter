@@ -440,8 +440,8 @@ def test_a_repeat_save_of_a_video_without_captions_waits_for_its_comments_and_re
     assert _steps(video) == ["text", "comments"] and len(saves.sources()) == 1
 
 
-@pytest.mark.parametrize("availability", ["public", "private"])
-def test_a_repeat_save_that_waits_gives_the_details_and_the_summary_of_the_first(saves, video, slow_comments, availability):
+@pytest.mark.parametrize("availability", ["public", "unlisted"])
+def test_a_repeat_save_that_waits_gives_the_details_and_claims_no_more_than_the_first(saves, video, slow_comments, availability):
     """The waiting reply said that only the link was kept, though the Source held the video's details."""
     video.behave(answers={
         "text": text_answer(with_captions=False, availability=availability), "comments": comments_answer(3)})
@@ -449,8 +449,22 @@ def test_a_repeat_save_that_waits_gives_the_details_and_the_summary_of_the_first
 
     again = saves.save(title="another title")
 
+    # The page of a video that is not public holds its address alone, so no reply says that its details were filed.
+    assert ("the link and the details of" in first["user_summary"]) == (availability == "public")
     assert first["details"] and again["details"] == first["details"]
-    assert again["user_summary"] == first["user_summary"] and "the link and the details of" in again["user_summary"]
+    assert again["user_summary"].startswith("The earlier save of") and "another title" not in again["user_summary"]
+
+
+def test_a_repeat_save_whose_read_fails_says_that_the_earlier_page_is_unchanged(saves, video):
+    video.behave(answers={"text": text_answer(with_captions=False), "comments": comments_answer(1)})
+    first = saves.save()
+    saves.discussion()
+    video.behave(answers={"text": failure("extractor")})
+
+    again = saves.save()
+
+    assert _same_page(again, first) and again["user_summary"].startswith("The earlier save of")
+    assert "Only the link" not in again["user_summary"]
 
 
 def test_a_repeat_save_whose_wait_ends_first_reads_no_video_and_says_pending(saves, video, slow_comments, monkeypatch):
@@ -580,7 +594,8 @@ def test_two_share_links_saved_at_once_join_one_job(saves, video, monkeypatch):
     assert _steps(video).count("text") == 1
 
 
-def test_a_save_queued_behind_another_write_asks_for_the_comments_only_when_it_lands(saves, video, monkeypatch):
+@pytest.mark.parametrize("with_captions", [True, False])
+def test_a_save_queued_behind_another_write_asks_for_the_comments_only_when_it_lands(saves, video, monkeypatch, with_captions):
     real_invoke, real_read = write_intake.invoke_in_background, write_intake.read
     landed: dict = {}
     applied = threading.Event()
@@ -606,13 +621,16 @@ def test_a_save_queued_behind_another_write_asks_for_the_comments_only_when_it_l
     real_comments = media_text.read_comments
     monkeypatch.setattr(media_text, "read_comments", lambda *a, **k: (reads.append("read"), real_comments(*a, **k))[1])
 
+    video.behave(answers={"text": text_answer(with_captions=with_captions), "comments": comments_answer(1)})
     first = saves.save()
     time.sleep(1.0)  # the comments job polls the write: it must not read before the Source is filed
 
     assert first["outcome"] == "still_working" and not reads
     applied.set()
     done = _until(lambda: (lambda r: r if r["outcome"] != "still_working" else None)(saves.read(first["ref"])))
-    assert done["outcome"] == "saved_text_only"
+    assert done["outcome"] == ("saved_text_only" if with_captions else "saved_link_only")
+    if not with_captions:  # the queued write lost the details, so the final reply said that only the link was kept
+        assert "the link and the details of" in done["user_summary"] and done["details"]["uploader"] == "A Channel"
     saves.discussion()
     assert reads == ["read"] and len(saves.sources()) == 1
 

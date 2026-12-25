@@ -815,7 +815,7 @@ def _after_open_comments(
     if source is None or not noted.get("reason"):
         return None
     return {"outcome": SAVED_LINK_ONLY, "reason": noted["reason"], "fix": noted.get("next_step") or _LINK_ONLY_FIX,
-            "source": {"ref": source["ref"], "path": source["path"]}, "details": record.get("details"),
+            "source": {"ref": source["ref"], "path": source["path"]}, "earlier": True, "details": record.get("details"),
             "title": (record.get("request") or {}).get("title")}
 
 
@@ -1130,7 +1130,10 @@ def _summary(outcome: str, result: Mapping[str, Any], title: str) -> str:
     title = '"' + one_line(title, _SUMMARY_TITLE_CHARS).replace('"', "'") + '"'
     if outcome == SAVED_TEXT_ONLY:
         return f"Saved the captions of {title} as a text document; the video file was not kept."
-    if outcome == SAVED_LINK_ONLY and result.get("details") is not None:
+    if outcome == SAVED_LINK_ONLY and result.get("earlier"):
+        # This call filed nothing, and what the page holds depends on what the site gave the save that filed it.
+        return f"The earlier save of {title} is unchanged, and the item itself is still not stored: {_sentence(result.get('reason'))}"
+    if outcome == SAVED_LINK_ONLY and result.get("details_filed"):
         return f"Saved the link and the details of {title}, and the video file was not kept: {_sentence(result.get('reason'))}"
     if outcome == SAVED:
         text = {TEXT_READY: "its text is ready to read", TEXT_PENDING: "its text is ready once extraction finishes",
@@ -1144,7 +1147,8 @@ def _summary(outcome: str, result: Mapping[str, Any], title: str) -> str:
         if result.get("queued_write"):
             pending = result.get("pending") or {}
             if pending.get("outcome") == SAVED_LINK_ONLY:
-                return (f"Only the link to {title} will be kept, and its save is queued behind another write: "
+                kept = "The link and the details of" if pending.get("details_filed") else "Only the link to"
+                return (f"{kept} {title} will be kept, and the save is queued behind another write: "
                         f"{_sentence(pending.get('reason'))}")
             return f"The fetch of {title} finished and its save is queued behind another write."
         return f"Still fetching {title}; the fetch continues on its own."
@@ -1630,6 +1634,9 @@ class _Job:
             principal, link_comments.NO_CAPTIONS["reason"], fix=link_comments.NO_CAPTIONS["next_step"], content=content)
         # A repeat that still finds none returns the Source that is already here, so the reply carries what the site gave.
         result["details"] = media_text.reply_details(details)
+        for answer in (result, result.get("pending")):  # a queued save gives its answer once the write lands
+            if answer is not None:
+                answer.update(details=result["details"], details_filed=content is not None)
         return result
 
     def _with_captions(
@@ -1748,7 +1755,7 @@ class _Job:
             return {"outcome": ALREADY_SAVED, "source": {"ref": holding["ref"], "path": holding["path"]}}
         if existing is not None:
             # A repeat that still gives a link-only result returns the Source that is already here.
-            return {"outcome": SAVED_LINK_ONLY, "reason": reason, "fix": fix, "source": existing}
+            return {"outcome": SAVED_LINK_ONLY, "reason": reason, "fix": fix, "source": existing, "earlier": True}
         row = self.row or policy.host_row(self.address.host) or policy.fallback_row()
         note = (self.request.get("why") or "").strip()
         arguments: dict[str, Any] = {
