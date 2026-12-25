@@ -174,7 +174,7 @@ def test_the_record_of_a_deletion_shows_with_what_was_deleted(tmp_path: Path) ->
     listed = _text(_call(vault, _principal("external"), "manage_memory_file", operation="list", path=NOTES))
     assert "Sealed" not in listed, listed
     numbered = _call(vault, _principal("external"), "manage_memory_file", operation="trash-list")["entries"]
-    assert all(entry["inbound_link_count_at_trash"] is None for entry in numbered), numbered
+    assert all(entry["inbound_link_count_at_trash"] is entry["force_orphan_used"] is None for entry in numbered), numbered
     for command, asked in (
         ("browse_memory", {"path": trash}), ("manage_memory_file", {"operation": "list", "path": trash, "recursive": True}),
         ("manage_memory_file", {"operation": "trash-list"}),
