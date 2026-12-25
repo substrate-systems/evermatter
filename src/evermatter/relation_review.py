@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 
 from . import (
     activation_manifest,
@@ -1139,16 +1139,8 @@ def _inspect_lifecycle_identity(
             max_entries=_LIFECYCLE_MAX_DIRECTORY_ENTRIES,
             admission=admission,
         )
-    except vault.PathGuardError as error:
-        if error.code == "PATH_GUARD_LIMIT":
-            raise RelationReviewError(
-                "RELATION_REVIEW_DIRECTORY_LIMIT",
-                "lifecycle directory exceeds its bounded entry limit",
-            ) from error
-        raise RelationReviewError(
-            "RELATION_REVIEW_DIRECTORY_UNSAFE",
-            "review directory cannot be inspected",
-        ) from error
+    except (vault.PathGuardError, OSError) as error:
+        raise _census_fault(root, ("lifecycle", identity), error) from error
     if census.directory_identity is None:
         return current, (), census
     raw_names = tuple(Path(entry.relative_path).name for entry in census.entries)
@@ -1160,10 +1152,8 @@ def _inspect_lifecycle_identity(
     )
     try:
         census.recheck(root)
-    except vault.PathGuardError as error:
-        raise RelationReviewError(
-            "RELATION_REVIEW_SWAPPED", "review directory changed during access"
-        ) from error
+    except (vault.PathGuardError, OSError) as error:
+        raise _census_fault(root, ("lifecycle", identity), error) from error
     return current, names, census
 
 
@@ -3047,6 +3037,42 @@ def _require_artifact_admission(admission: Callable[[str], bool] | None, path: s
         raise target_unavailable()
 
 
+def _unsafe_review_folder(
+    root: Path, folder: Path, why: str, repair: str = "Make it an ordinary folder that the service can read",
+) -> RelationReviewError:
+    """The refusal that names the folder a person must repair; no retry passes it."""
+    name = "the vault folder" if folder == root else folder.relative_to(root).as_posix()
+    return RelationReviewError(
+        "RELATION_REVIEW_DIRECTORY_UNSAFE",
+        f"{name} {why}, so the relation reviews cannot be checked. {repair}, then send the request again",
+    )
+
+
+def _unsafe_review_entry(root: Path, folder: Path) -> RelationReviewError:
+    return _unsafe_review_folder(
+        root, folder, "holds an entry that the service cannot check", "Move that entry out of the folder"
+    )
+
+
+def _census_fault(root: Path, nested: tuple[str, ...], error: vault.PathGuardError | OSError) -> RelationReviewError:
+    """What the failed census of a review folder means: too many entries, a change meanwhile, or a folder to repair."""
+    if isinstance(error, OSError):
+        error = vault.read_fault(error)
+    if error.code == "PATH_GUARD_LIMIT":
+        return RelationReviewError(
+            "RELATION_REVIEW_DIRECTORY_LIMIT", "lifecycle directory exceeds its bounded entry limit"
+        )
+    if error.code == vault.PATH_GUARD_CHANGED:
+        return RelationReviewError("RELATION_REVIEW_SWAPPED", "review directory changed during access")
+    try:
+        folder, _chain = _capture_review_directory(root, nested)
+    except RelationReviewError as named:
+        return named  # The folder at fault can be one above, and the census does not say which.
+    if error.code == "PATH_GUARD_IO":
+        return _unsafe_review_folder(root, folder, "cannot be read")
+    return _unsafe_review_entry(root, folder)
+
+
 def _capture_review_directory(
     root: Path,
     nested: tuple[str, ...] = (),
@@ -3063,14 +3089,15 @@ def _capture_review_directory(
         except FileNotFoundError:
             return directory, None
         except OSError as error:
-            raise RelationReviewError(
-                "RELATION_REVIEW_DIRECTORY_UNSAFE",
-                "review directory cannot be inspected",
-            ) from error
+            if vault.read_fault(error).code == vault.PATH_GUARD_CHANGED:
+                raise RelationReviewError(
+                    "RELATION_REVIEW_SWAPPED", "review directory changed during access"
+                ) from error
+            # Without a permission, it is the folder above that does not let this one be seen.
+            closed = current.parent if isinstance(error, PermissionError) and current != root else current
+            raise _unsafe_review_folder(root, closed, "cannot be read") from error
         if stat.S_ISLNK(info.st_mode) or vault._is_reparse(info) or not stat.S_ISDIR(info.st_mode):
-            raise RelationReviewError(
-                "RELATION_REVIEW_DIRECTORY_UNSAFE", "review directory is unsafe"
-            )
+            raise _unsafe_review_folder(root, current, "is a link or a file, not a folder")
         relative = "." if component is None else current.relative_to(root).as_posix()
         identities.append(vault._identity(relative, info))
     return directory, tuple(identities)
@@ -3111,9 +3138,7 @@ def _open_review_directory(
     try:
         descriptor = vault._open_directory_path(directory)
     except OSError as error:
-        raise RelationReviewError(
-            "RELATION_REVIEW_DIRECTORY_UNSAFE", "review directory cannot be opened"
-        ) from error
+        raise _census_fault(root, nested, error) from error
     try:
         opened_info = os.fstat(descriptor)
         if not vault._same_identity(chain[-1], opened_info) or not stat.S_ISDIR(
@@ -3138,14 +3163,7 @@ def _open_review_directory(
                     admission=admission,
                 )
             except vault.PathGuardError as error:
-                code = (
-                    "RELATION_REVIEW_DIRECTORY_LIMIT"
-                    if error.code == "PATH_GUARD_LIMIT"
-                    else "RELATION_REVIEW_DIRECTORY_UNSAFE"
-                )
-                raise RelationReviewError(
-                    code, "review directory cannot be enumerated safely"
-                ) from error
+                raise _census_fault(root, nested, error) from error
             raw_names = [Path(entry.relative_path).name for entry in census.entries]
         if admission is not None:
             relative = directory.relative_to(root).as_posix()
@@ -3161,27 +3179,26 @@ def _open_review_directory(
             root, directory, descriptor, names, chain, descriptor_relative, admission,
         )
     except UnicodeEncodeError as error:
-        raise RelationReviewError(
-            "RELATION_REVIEW_DIRECTORY_UNSAFE", "review directory name is invalid"
-        ) from error
+        raise _unsafe_review_entry(root, directory) from error
     except OSError as error:
-        raise RelationReviewError(
-            "RELATION_REVIEW_DIRECTORY_UNSAFE",
-            "review directory cannot be enumerated",
-        ) from error
+        raise _census_fault(root, nested, error) from error
     finally:
         os.close(descriptor)
 
 
-#: The faults that only a file found under a draft's identity can raise, here and in the lifecycle
-#: checks above: each proves that the identity is taken. A new fault stays out of this set, and so
-#: means "busy", unless it proves that too.
+#: What a fault of the check of a draft's identity, here and in the lifecycle checks above, says about it. Only a
+#: file found under the identity raises one of these, so each proves that the identity is taken. A check that
+#: something else cut short raises one of `_IDENTITY_RETRY_FAULTS`, and the next check can pass. Any other fault, a
+#: new one too, reaches the caller as itself: a person must act, and a retry would only hold up the saves behind it.
 _IDENTITY_HELD_FAULTS = frozenset({  # nosemgrep: ep-word-set -- closed fault codes that this module raises.
     "RELATION_REVIEW_ALIAS", "RELATION_REVIEW_DIRECTORY_LIMIT", "RELATION_REVIEW_DUPLICATE_KEY",
     "RELATION_REVIEW_FILENAME_MISMATCH", "RELATION_REVIEW_HISTORY_LIMIT",
     "RELATION_REVIEW_INVALID_ENCODING", "RELATION_REVIEW_INVALID_JSON", "RELATION_REVIEW_INVALID_SCHEMA",
-    "RELATION_REVIEW_NONCANONICAL", "RELATION_REVIEW_TOO_LARGE", "RELATION_REVIEW_UNSAFE_FILE",
-    "RELATION_REVIEW_UNSUPPORTED_VERSION",
+    "RELATION_REVIEW_IO", "RELATION_REVIEW_TOO_LARGE",
+    "RELATION_REVIEW_UNSAFE_FILE", "RELATION_REVIEW_UNSUPPORTED_VERSION",
+})
+_IDENTITY_RETRY_FAULTS = frozenset({  # nosemgrep: ep-word-set -- closed fault codes that this module raises.
+    "RELATION_REVIEW_SWAPPED", "STALE_SEMANTIC_WRITE",
 })
 
 
@@ -3193,6 +3210,15 @@ def _artifact_children_for(opened: _OpenReviewDirectory | None, identity: str) -
     if any(name != expected for name in matches) or len(matches) > 1:
         raise RelationReviewError("RELATION_REVIEW_ALIAS", "review identity has a filename alias")
     return matches
+
+
+def _artifact_read_fault(error: vault.PathGuardError | OSError, reason: str) -> RelationReviewError:
+    """The fault of a listed artifact that was not read: it changed meanwhile, or it stands there unreadable."""
+    if isinstance(error, OSError):
+        error = vault.read_fault(error)
+    if error.code in (vault.PATH_GUARD_CHANGED, vault.PATH_GUARD_CONTENT):
+        return RelationReviewError("RELATION_REVIEW_SWAPPED", "review artifact changed during read")
+    return RelationReviewError("RELATION_REVIEW_IO", reason)
 
 
 def _read_artifact_bytes(
@@ -3209,9 +3235,7 @@ def _read_artifact_bytes(
         )
     except OSError as error:
         _require_artifact_admission(opened.admission, relative)
-        raise RelationReviewError(
-            "RELATION_REVIEW_IO", "review artifact cannot be inspected"
-        ) from error
+        raise _artifact_read_fault(error, "review artifact cannot be inspected") from error
     _require_artifact_admission(opened.admission, relative)
     if (
         stat.S_ISLNK(before.st_mode)
@@ -3232,9 +3256,7 @@ def _read_artifact_bytes(
         )
     except OSError as error:
         _require_artifact_admission(opened.admission, relative)
-        raise RelationReviewError(
-            "RELATION_REVIEW_IO", "review artifact cannot be opened"
-        ) from error
+        raise _artifact_read_fault(error, "review artifact cannot be opened") from error
     try:
         opened_info = os.fstat(descriptor)
         _require_artifact_admission(opened.admission, relative)
@@ -3247,7 +3269,7 @@ def _read_artifact_bytes(
         raw = os.read(descriptor, _MAX_ARTIFACT_BYTES + 1)
     except OSError as error:
         _require_artifact_admission(opened.admission, relative)
-        raise RelationReviewError("RELATION_REVIEW_IO", "review artifact cannot be read") from error
+        raise _artifact_read_fault(error, "review artifact cannot be read") from error
     finally:
         os.close(descriptor)
     _require_artifact_admission(opened.admission, relative)
@@ -3275,9 +3297,7 @@ def _read_artifact_bytes(
             expected_content_hash=hashlib.sha256(raw).hexdigest(),
         )
     except vault.PathGuardError as error:
-        raise RelationReviewError(
-            "RELATION_REVIEW_SWAPPED", "review artifact changed during read"
-        ) from error
+        raise _artifact_read_fault(error, "review artifact cannot be read") from error
     _recheck_review_directory(opened.root, opened.chain)
     _require_artifact_admission(opened.admission, relative)
     return raw, guard
@@ -3894,20 +3914,23 @@ def _occupancy_refusal(
     return None
 
 
-def _identity_unproven(error: RelationReviewError) -> Exception:
-    """The refusal of a draft whose identity check failed: taken when the fault proves it, else busy.
+def _refuse_identity(error: RelationReviewError) -> NoReturn:
+    """Refuse a draft whose identity check failed: the identity is taken, the check may run again, or a person must act.
 
-    A folder that changed while it was read, a history that could not be read in time and a disk
-    error prove nothing about the identity, so the save is told to come again and a queued save
-    stays queued.
+    A folder that changed while it was read and a history that could not be read in time prove nothing about the
+    identity, so the save is told to come again and a queued save stays queued. An unsafe folder stays unsafe, so
+    its own refusal, which names it, ends the save at once.
     """
     if error.code in _IDENTITY_HELD_FAULTS:
         logger.warning("a draft's identity check failed with %s; the save is refused", error.code)
-        return RelationReviewError("DRAFT_ID_IN_USE", "draft identity is already reserved")
-    logger.warning("a draft's identity check ended with %s; the save may run again", error.code)
-    if error.code == "STALE_SEMANTIC_WRITE":
-        return mutation_lock.preparation_spent_busy()
-    return mutation_lock.planned_write_moved_busy()
+        raise RelationReviewError("DRAFT_ID_IN_USE", "draft identity is already reserved") from error
+    if error.code in _IDENTITY_RETRY_FAULTS:
+        logger.warning("a draft's identity check ended with %s; the save may run again", error.code)
+        if error.code == "STALE_SEMANTIC_WRITE":
+            raise mutation_lock.preparation_spent_busy() from error
+        raise mutation_lock.planned_write_moved_busy() from error
+    logger.warning("a draft's identity check failed with %s; a person must act", error.code)
+    raise error
 
 
 def _free_identity_guard(root: Path, identity: str) -> vault.DirectoryCensusGuard:
@@ -3915,7 +3938,7 @@ def _free_identity_guard(root: Path, identity: str) -> vault.DirectoryCensusGuar
     try:
         _, _, guard = _inspect_lifecycle_identity(root, identity)
     except RelationReviewError as error:
-        raise _identity_unproven(error) from error
+        _refuse_identity(error)
     if guard.exists:
         raise RelationReviewError("DRAFT_ID_IN_USE", "draft identity is already reserved")
     return guard
@@ -3947,9 +3970,7 @@ def _attempt(
     try:
         artifact, artifact_hash = _load_one(root, identity)
     except RelationReviewError as error:
-        if error.code == "RELATION_REVIEW_DIRECTORY_UNSAFE":
-            raise
-        raise _identity_unproven(error) from error
+        _refuse_identity(error)
     lifecycle_guard = _free_identity_guard(root, identity) if artifact is None else None
     destination_exists = os.path.lexists(destination_path)
     if destination_exists:

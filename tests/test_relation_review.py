@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import multiprocessing
@@ -665,9 +666,14 @@ def test_a_fault_that_proves_no_holder_is_busy_and_the_retry_saves(
     assert (tmp_path / _PAGE_B).exists()
 
 
-@pytest.mark.parametrize(
-    "held", [b"\xff", b"{", b"[]", b'{"a": 1, "a": 2}', b'{"schema_version": 99}', b" " * 20_000, None, "history"]
-)
+_MODES_BIND = os.name == "posix" and os.geteuid() != 0
+_needs_modes = pytest.mark.skipif(not _MODES_BIND, reason="needs a user that file modes bind")
+
+
+@pytest.mark.parametrize("held", [
+    b"\xff", b"{", b"[]", b'{"a": 1, "a": 2}', b'{"schema_version": 99}', b" " * 20_000, None, "history",
+    pytest.param("closed", marks=_needs_modes),
+])
 def test_an_unreadable_file_under_the_identity_still_holds_it(tmp_path: Path, held: bytes | str | None) -> None:
     source, validation = _reviewed_validation(tmp_path)
     artifact = relation_review.review_artifact_path(tmp_path, _ID_B)
@@ -677,13 +683,184 @@ def test_an_unreadable_file_under_the_identity_still_holds_it(tmp_path: Path, he
     if held is None:
         artifact.symlink_to(tmp_path / _PAGE_A)
     else:
-        artifact.write_bytes(b"{}" if held == "history" else held)
+        artifact.write_bytes(b"{}" if isinstance(held, str) else held)
+        artifact.chmod(0o000 if held == "closed" else 0o600)
 
     with pytest.raises(relation_review.RelationReviewError) as taken:
         _commit_reviewed(tmp_path, source, validation)
 
     assert taken.value.code == "DRAFT_ID_IN_USE"
     assert not (tmp_path / _PAGE_B).exists()
+
+
+def test_a_review_file_that_goes_while_it_is_read_is_busy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source, validation = _reviewed_validation(tmp_path)
+    artifact = relation_review.review_artifact_path(tmp_path, _ID_B)
+    artifact.parent.mkdir(parents=True)
+    artifact.write_bytes(b"{}")
+    real_open = os.open
+
+    def gone(path, *args, **kwargs):
+        if Path(os.fsdecode(path)).name == artifact.name:
+            artifact.unlink(missing_ok=True)
+        return real_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(relation_review.os, "open", gone)
+        with pytest.raises(OpError) as busy:
+            _commit_reviewed(tmp_path, source, validation)
+
+    assert busy.value.code == "MUTATION_BUSY" and not (tmp_path / _PAGE_B).exists()
+    _commit_reviewed(tmp_path, source, validation)
+    assert (tmp_path / _PAGE_B).exists()
+
+
+@pytest.mark.parametrize("moment", ["the review folder is read", "the lifecycle folder is read"])
+def test_a_deadline_in_the_identity_check_is_no_fault_of_the_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    source, validation = _reviewed_validation(tmp_path)
+    relation_review.review_artifact_path(tmp_path, _ID_B).parent.mkdir(parents=True)
+
+    def late(*_args, **_kwargs):
+        raise TimeoutError("the request ran out of time")
+
+    if moment == "the review folder is read":
+        monkeypatch.setattr(relation_review, "_artifact_children_for", late)
+    else:
+        monkeypatch.setattr(vault.DirectoryCensusGuard, "capture", late)
+    with pytest.raises(TimeoutError, match="ran out of time"):
+        _commit_reviewed(tmp_path, source, validation)
+
+
+#: What each fault of the check of a draft's identity says about the save: a file found under the identity holds it,
+#: a fault that passes is worth another try, and any other waits for a person.
+_IDENTITY_ANSWERS = {
+    "DRAFT_IDENTITY_MISMATCH": "person",
+    "INVALID_DRAFT_TOKEN": "person",
+    "RELATION_REVIEW_ALIAS": "held",
+    "RELATION_REVIEW_DIRECTORY_LIMIT": "held",
+    "RELATION_REVIEW_DIRECTORY_UNSAFE": "person",
+    "RELATION_REVIEW_DUPLICATE_KEY": "held",
+    "RELATION_REVIEW_FILENAME_MISMATCH": "held",
+    "RELATION_REVIEW_HISTORY_LIMIT": "held",
+    "RELATION_REVIEW_INVALID_ENCODING": "held",
+    "RELATION_REVIEW_INVALID_ID": "person",
+    "RELATION_REVIEW_INVALID_JSON": "held",
+    "RELATION_REVIEW_INVALID_SCHEMA": "held",
+    "RELATION_REVIEW_IO": "held",
+    "RELATION_REVIEW_SWAPPED": "retry",
+    "RELATION_REVIEW_TOO_LARGE": "held",
+    "RELATION_REVIEW_UNSAFE_FILE": "held",
+    "RELATION_REVIEW_UNSUPPORTED_VERSION": "held",
+    "STALE_SEMANTIC_WRITE": "retry",
+}
+
+
+def _identity_check_faults() -> set[str]:
+    """Every code that the functions behind the two reads of the check can raise, from the source of the module."""
+    body = ast.parse(Path(relation_review.__file__).read_text(encoding="utf-8")).body
+    parts = {node.name: node for node in body if isinstance(node, (ast.FunctionDef, ast.ClassDef))}
+    found: set[str] = set()
+    reached: set[str] = set()
+    left = ["_load_one", "_inspect_lifecycle_identity"]
+    while left:
+        if (name := left.pop()) in reached:
+            continue
+        reached.add(name)
+        for node in ast.walk(parts[name]):
+            if isinstance(node, ast.Name) and node.id in parts:
+                left.append(node.id)
+            elif isinstance(node, ast.arguments):
+                pairs = zip(node.kwonlyargs, node.kw_defaults, strict=True)
+                found.update(default.value for arg, default in pairs if arg.arg == "code")
+            elif isinstance(node, ast.Call):
+                found.update(item.value.value for item in node.keywords if item.arg == "code")
+                if isinstance(node.func, ast.Name) and node.func.id == "RelationReviewError":
+                    code = node.args[0]
+                    # Only `code`, whose values are the keywords and the default above, may stand for a literal.
+                    assert isinstance(code, ast.Constant) or ast.unparse(code) == "code", ast.unparse(code)
+                    found.update([code.value] if isinstance(code, ast.Constant) else [])
+    return found
+
+
+def test_each_fault_of_the_identity_check_has_an_answer_of_its_own() -> None:
+    """A new code belongs in this table before it can reach a save."""
+    assert _identity_check_faults() == set(_IDENTITY_ANSWERS)
+
+
+@pytest.mark.parametrize("check", ["_load_one", "_inspect_lifecycle_identity"])
+@pytest.mark.parametrize(("fault", "answer"), [*_IDENTITY_ANSWERS.items(), ("RELATION_REVIEW_ADDED_LATER", "person")])
+def test_a_fault_of_the_identity_check_is_tried_again_only_when_it_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, check: str, fault: str, answer: str
+) -> None:
+    """Defect (25 Dec 2026): every fault outside one list answered busy, so a lasting one held up a login's saves."""
+    source, validation = _reviewed_validation(tmp_path)
+
+    def failed(*_args, **_kwargs):
+        raise relation_review.RelationReviewError(fault, "the check failed")
+
+    monkeypatch.setattr(relation_review, check, failed)
+    with pytest.raises((OpError, relation_review.RelationReviewError)) as refused:
+        _commit_reviewed(tmp_path, source, validation)
+
+    assert refused.value.code == {"held": "DRAFT_ID_IN_USE", "retry": "MUTATION_BUSY", "person": fault}[answer]
+    assert (refused.value.code in write_intake.RETRY_REFUSALS) is (answer == "retry")
+    assert not (tmp_path / _PAGE_B).exists()
+
+
+@pytest.mark.parametrize("folder", ["", "lifecycle", f"lifecycle/{_ID_B}"], ids=["reviews", "lifecycle", "identity"])
+@pytest.mark.parametrize("fault", ["link", "file", pytest.param("closed", marks=_needs_modes)])
+def test_an_unsafe_review_folder_is_named_and_the_save_works_once_it_is_repaired(
+    tmp_path: Path, folder: str, fault: str
+) -> None:
+    """Defect (25 Dec 2026): only the first of the two reads named the folder; the other one answered busy for good."""
+    source, validation = _reviewed_validation(tmp_path)
+    unsafe = relation_review.review_artifact_path(tmp_path, _ID_B).parent / folder
+    unsafe.parent.mkdir(parents=True, exist_ok=True)
+    if fault == "link":
+        (tmp_path / "elsewhere").mkdir()
+        unsafe.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    elif fault == "file":
+        unsafe.write_bytes(b"")
+    else:
+        unsafe.mkdir()
+        unsafe.chmod(0o000)
+    try:
+        with pytest.raises(relation_review.RelationReviewError) as refused:
+            _commit_reviewed(tmp_path, source, validation)
+    finally:
+        if fault == "closed":
+            unsafe.chmod(0o700)
+
+    assert refused.value.code == "RELATION_REVIEW_DIRECTORY_UNSAFE"
+    assert refused.value.reason.startswith(f"{unsafe.relative_to(tmp_path).as_posix()} ")
+    assert "ordinary folder" in refused.value.reason and "send the request again" in refused.value.reason
+    assert not (tmp_path / _PAGE_B).exists()
+
+    unsafe.rmdir() if fault == "closed" else unsafe.unlink()
+    _commit_reviewed(tmp_path, source, validation)
+    assert (tmp_path / _PAGE_B).exists()
+
+
+def test_a_review_folder_that_became_a_link_by_the_commit_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, validation = _reviewed_validation(tmp_path)
+    lifecycle = relation_review.review_artifact_path(tmp_path, _ID_B).with_name("lifecycle")
+    lifecycle.mkdir(parents=True)
+
+    def replaced(*_args, **_kwargs):
+        lifecycle.rename(lifecycle.with_name("moved-away"))
+        lifecycle.symlink_to(lifecycle.with_name("moved-away"), target_is_directory=True)
+        raise vault.PathGuardError("PATH_GUARD_CHANGED", "guarded directory changed")
+
+    monkeypatch.setattr(vault, "batch_atomic_write", replaced)
+    with pytest.raises(relation_review.RelationReviewError) as refused:
+        _commit_reviewed(tmp_path, source, validation)
+
+    assert refused.value.code == "RELATION_REVIEW_DIRECTORY_UNSAFE"
+    assert lifecycle.relative_to(tmp_path).as_posix() in refused.value.reason
 
 
 def test_sync_conflict_duplicate_identity_fails_closed(tmp_path: Path) -> None:
