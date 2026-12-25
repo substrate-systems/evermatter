@@ -104,6 +104,12 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 - **WHEN** a restricted caller reads the history of a page, and a kept revision links a name that a visible page and an excluded page have
 - **THEN** the history is the one of a vault without the excluded page
 
+#### Scenario: The history of a page that moved
+
+- **WHEN** a restricted caller reads the history of a page that had another path when a revision was kept
+- **THEN** the answer holds that revision, whether or not another page has the old path now
+- **AND** it leaves the revision out when a rule or the access file hides the old path from the caller
+
 #### Scenario: An excluded file is downloaded
 
 - **WHEN** a restricted caller asks for a download of an excluded page or an excluded original, also through a link that was made before the exclusion

@@ -211,6 +211,31 @@ def test_the_key_of_a_kept_verdict_names_the_access_file_that_withholds_a_page(
     assert keys(external) == plain[0]
 
 
+@pytest.mark.parametrize(("folder", "shown"), (("Open", 1), ("Closed", 0)))
+def test_a_page_that_moved_shows_its_earlier_versions_unless_it_came_from_a_hidden_folder(
+    tmp_path: Path, hidden_by: str, folder: str, shown: int
+) -> None:
+    page, moved = f"{NOTES}/{folder}/history.md", f"{NOTES}/Later/history.md"
+    text = ("---\ntype: insight\nstatus: active\nexomem_id: 0f5b9f3e-1111-4a4a-8a8a-000000000001\n---\n"
+            "# History\n\n## Claim\n- category: rule\n- id: stable\n\nFirst wording.\n")
+    vault = _materialize(tmp_path / "vault", {page: text}, "external", "Notes/Closed/**" if hidden_by == "rule" else "Notes/Nowhere/**")
+    with library_scope():
+        unit = semantic_index.current_parent_index_state(vault, page).document.units[0]
+    _call(vault, None, "observe_memory", path=page, operation="update", category="rule", content="Second wording.",
+          kind="claim", unit_ref=unit.unit_ref, expected_fingerprint=unit.fingerprint, reason="Clearer.",
+          expected_hash=content_hash((vault / page).read_text(encoding="utf-8")))
+    _call(vault, None, "manage_memory_file", operation="move", old_path=page, new_path=moved, update_wikilinks=False)
+    if hidden_by == "excluded":  # The folder closes after the page left it: a closed page cannot be edited or moved.
+        (vault / KB / "_access.yaml").write_text("excluded:\n  - Notes/Closed\n", encoding="utf-8")
+    lexstore.ensure_fresh(vault)
+    counts = []
+    for who in (None, _principal("external")):
+        answer = _call(vault, who, "read_memory", path=moved, include_history=True)
+        told = answer.get("revision_history") or answer["diagnostics"]["revision_history"]
+        counts.append(len(told["revisions"]))
+    assert counts == [1, shown]
+
+
 def test_a_kept_revision_shows_beside_an_excluded_page_of_the_name_it_links(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
