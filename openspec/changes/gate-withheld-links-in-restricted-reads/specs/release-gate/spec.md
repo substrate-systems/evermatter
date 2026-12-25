@@ -487,6 +487,12 @@ A command that takes a path from a restricted caller SHALL answer a path that a 
 - **AND** a run that another caller began MAY show the counts that it was scanned with
 - **AND** the import of the other files goes on, except that a run whose planned file is no longer there asks for a new scan
 
+#### Scenario: What an import leaves behind
+
+- **WHEN** a restricted caller asks which files of an import are still unfiled
+- **THEN** the answer always says to keep the source folder until the owner's status says that nothing is left, whether a hidden file is there or not
+- **AND** the owner's answer lists and counts each file that is left, also one that the access file excludes, because it can be the only copy
+
 #### Scenario: A guess sent beside the page that holds it
 
 - **WHEN** a restricted caller asks a command about a page or a collection that holds a guessed path, and sends the guess in another path argument of the same call

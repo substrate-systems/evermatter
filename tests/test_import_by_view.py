@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from conftest import FIXTURE_VAULT, initialize_vault_state_offline
+from test_adoption_consume import _adopt, _finish
 from test_app_export_import import _private_journal_folder as _private_journal_folder
 from test_app_export_import import claude_conversation
 from test_app_export_import import vault as vault
@@ -23,6 +24,7 @@ from test_takeout_sidecars import ALBUM, photo, sidecar, stage_takeout
 
 from evermatter import (
     adoption_run,
+    cloud_import_job,
     export_expansion,
     export_sidecars,
     import_stage,
@@ -103,3 +105,37 @@ def test_a_recording_brings_no_transcript_that_its_caller_may_not_see(
         assert isinstance(examined(), kept_speech.Unpaired)
         with pytest.raises(kept_speech.Changed):
             kept_speech.load(vault, record)
+
+
+@WAYS
+def test_nobody_is_told_to_let_go_of_a_source_that_can_be_the_only_copy(way: str, vault: Path) -> None:  # noqa: F811
+    """A view leaves members out. Only a caller who reads of every member may hear that nothing is left."""
+    shut = "box/shut.md"
+    import_id = stage_takeout(vault, {"box/open.md": b"# Open\n\nPlain words.\n", shut: b"# Shut\n\nMarmalade.\n"})
+
+    def told(who: RequestPrincipal | None) -> tuple[dict, list[str]]:
+        with library_scope() if who is None else request_scope(who):
+            listing = import_windows.report(vault)["import_windows"]
+            return listing["keep_source"], [member["path"] for window in import_windows.census(vault) for member in window.members]
+
+    plain = told(GUEST)[0]
+    _hide(vault, way, f"_Imports/{import_id}/{shut}")
+    assert told(GUEST) == (plain, ["box/open.md"])
+    keep, members = told(None)
+    assert keep["keep"] and sorted(members) == ["box/open.md", shut]
+
+    cloud_import_job.discard(vault, import_id)
+    keep, members = told(None)
+    assert keep["keep"] and sorted(members) == ["box/open.md", shut]
+    assert told(GUEST)[0] == plain
+    assert plain["keep"] and shut not in json.dumps(told(GUEST))
+
+
+def test_the_owner_reads_of_an_excluded_file_that_a_finished_run_leaves(vault: Path) -> None:  # noqa: F811
+    import_id = stage_takeout(vault, {"box/open.md": b"# Open\n\nPlain words.\n", "box/shut.md": b"# Shut\n\nMarmalade.\n"})
+    stage = f"_Imports/{import_id}"
+    _hide(vault, "excluded", f"{stage}/box/shut.md")
+    with library_scope():
+        run = _adopt(vault, stage)[0]
+        left = _finish(vault, run)["finish"]["residual"]
+    assert left["unfiled"]["files"] == 1, left

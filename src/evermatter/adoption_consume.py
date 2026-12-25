@@ -267,9 +267,13 @@ def residual(
     recorded_stage = run.get("stage")
     if not isinstance(recorded_stage, dict):
         return None
+    from .governance import egress
+
     folder = f"{import_stage.STAGE_DIR}/{recorded_stage['stage']}"
     by_reason: dict[str, dict[str, int]] = {}
-    staged = import_stage.seen_files(root, recorded_stage["stage"])
+    # An unrestricted caller reads of every file that stays, an excluded one too: a discard deletes it.
+    left = import_stage.seen_files if egress.caller_restricted(root) else import_stage.staged_files
+    staged = left(root, recorded_stage["stage"])
     for _path, size, reason in stage_reasons(recorded_stage["stage"], staged, (run, *earlier_pages), filed_statuses, known):
         entry = by_reason.setdefault(reason, {"files": 0, "bytes": 0})
         entry["files"] += 1
