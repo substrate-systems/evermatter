@@ -67,6 +67,8 @@ DISK_REFRESH = "Reference/Drill File"
 HALVES = ("A1", "B1", "B2", "A2")
 ARMS = {"A": "baseline", "B": "S1"}
 WARM_TIMEOUT_SECONDS = 1800
+#: How long a client goes on for the receipt of a save that it knows committed.
+CUT_REPLY_SECONDS = 60
 # The two scripted conflicts have precommit guards. Other failures keep the effect in their reply.
 CONFLICT_REFUSALS = {
     "same_title": ("DRAFT_DESTINATION_OCCUPIED", "PATH_GUARD_CHANGED"),
@@ -897,6 +899,28 @@ def prepare_seed(root, pages, links, saves):
     return count
 
 
+def save_as_client(root, principal, arguments):
+    """Save as a client does, and return the whole receipt with the number of cut replies before it.
+
+    A reply can say that the save committed and withhold the rest, when the store has no turn left to filter it
+    (`terminal_read_not_taken`). The same save sent again with its key returns the receipt. Any other reply without an
+    outcome fails, and so does a receipt that does not come in time.
+    """
+    from test_records_contention_drill import call_as
+
+    arguments = {**arguments, "idempotency_key": f"hub-{uuid.uuid4()}"}
+    deadline = time.monotonic() + CUT_REPLY_SECONDS
+    cut = 0
+    while "outcome" not in (receipt := call_as(root, principal, arguments)):
+        why = (receipt.get("withheld") or {}).get("reason")
+        assert receipt.get("committed") is True and why == "terminal_read_not_taken", receipt
+        assert time.monotonic() < deadline, ("the receipt never came", cut, receipt)
+        cut += 1
+        time.sleep(0.5)
+    assert receipt["outcome"] == "committed", receipt
+    return receipt, cut
+
+
 def lineage_hub_holds(root, pages, links, tmp_path, monkeypatch):
     """Use the production hold instrument while a fenced Records write changes a hub's class."""
     from granted_writer import grant_writer
@@ -906,7 +930,7 @@ def lineage_hub_holds(root, pages, links, tmp_path, monkeypatch):
     from test_vault_store_readers import EXTERNAL, restrict_external
 
     from evermatter import latency_watch, structured_collections
-    from evermatter.collection_store import capability
+    from evermatter.collection_store import capability, tokens
     from evermatter.governance import store as governance_store
     from evermatter.governance.principal import OWNER_AUDIENCE, owner_principal, request_scope
     from evermatter.vault_store import sensitivity_lineage
@@ -968,7 +992,12 @@ def lineage_hub_holds(root, pages, links, tmp_path, monkeypatch):
     with store_thread(root, startup_seconds=WARM_TIMEOUT_SECONDS, shutdown_seconds=120):
         run = projector.store_thread_runner(root)
 
-        deferred = 0
+        deferred = cut_replies = 0
+
+        def stored_row():
+            (version, payload), = store_rows(
+                root, "SELECT row_version, payload_hash FROM items WHERE item_key = ?", row_key)
+            return version, tokens.item_version(collection, row_key, version, payload)
 
         def settle():
             nonlocal deferred
@@ -994,23 +1023,29 @@ def lineage_hub_holds(root, pages, links, tmp_path, monkeypatch):
             try:
                 for index in range(bar.min_samples):
                     started = time.monotonic()
-                    published = call_as(root, principal, {
+                    about = None if index % 2 else f"[[{source_path.removesuffix('.md')}]]"
+                    published, cut = save_as_client(root, principal, {
                         "action": "update", "collection": collection, "item_key": row_key, "why": WHY,
-                        "changes": {"about": None if index % 2 else f"[[{source_path.removesuffix('.md')}]]"},
+                        "changes": {"about": about},
                         "expected_container_hash": published["after_container_hash"],
                         "expected_item_version": published["after_item_hash"],
                     })
-                    assert published["outcome"] == "committed"
+                    cut_replies += cut
+                    # Each save wrote once, and the store holds the version that its receipt names.
+                    assert stored_row() == (index + 2, published["after_item_hash"])
                     settle()
                     time.sleep(max(0.0, started + interval - time.monotonic()))
             finally:
                 stop.set()
             counts = reads.result()
+        row, = call_as(root, owner_principal(), {
+            "action": "query", "collection": collection, "item_key": row_key})["rows"]
+        assert row.get("about") == about, row
     holds = watch.verdicts()
     assert len(holds) == 1, holds
     return {"layout": "class hub", "linked_pages": links, "publications": bar.min_samples,
             "filtering_reads": dict(counts), "filtering_read_attempts": sum(counts.values()),
-            "deferred_batches": deferred, **holds[0]}
+            "cut_replies": cut_replies, "deferred_batches": deferred, **holds[0]}
 
 
 def warm_half(root, half, cell):
@@ -1131,6 +1166,70 @@ def check_paired_cases(cell, halves, saves):
             assert len(refusals) == 1 and refusals[0] in expected, (arm, conflict, refusals)
     assert indices[0] == indices[1], cell
     return sorted(indices[0])
+
+
+def test_a_save_whose_reply_was_cut_gives_its_receipt_to_the_same_save_again(stored, tmp_path, monkeypatch):  # noqa: F811
+    """The drill follows a cut reply as a client does, so that way must lead on: the save sent again with its key writes
+    nothing more, and its receipt holds the versions that the next save needs."""
+    from granted_writer import grant_writer
+    from test_collection_store_importer import manifest_text
+    from test_vault_store_readers import restrict_external
+    from test_vault_store_served import worker_writes
+
+    from evermatter.governance.principal import OWNER_AUDIENCE, owner_principal, request_scope
+    from evermatter.vault_store import sensitivity_lineage
+
+    collection, row_key = str(uuid.uuid4()), str(uuid.uuid4())
+    stop_writer()
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(stored, handle)
+        with request_scope(owner_principal()):
+            writer.create_collection("Knowledge Base/Records/Survey/_collection.md", manifest_text(
+                collection, "Survey", "  natural_key: [title]\n  fields:\n    title: {type: string, required: true}\n"
+                "    count: {type: integer}\n"), why=WHY, scaffold=False)
+            published = writer.append_record(collection, item_key=row_key, item={"title": "Survey"}, why=WHY)
+        project(writer, stored)
+        derivation.drain(stored, writer)
+        while sensitivity_lineage.settle(stored, writer) == rederive.ADVANCED:
+            pass
+    restrict_external(stored, 'sensitivity: ["financial"]')
+    caller = grant_writer(stored, tmp_path, monkeypatch, writable_paths=["Records/**"],
+                          capture_paths=["Knowledge Base/Records/Inbox"], assign_public_vocabulary=True)(OWNER_AUDIENCE)
+    assert egress.caller_restricted(stored, principal=caller)
+    worker_writes(monkeypatch)
+    terminal, refusals = runtime.StoreServer.read_write_terminal, [2]
+
+    def read_write_terminal(server, work):
+        if refusals[0]:
+            refusals[0] -= 1
+            raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+        return terminal(server, work)
+
+    monkeypatch.setattr(runtime.StoreServer, "read_write_terminal", read_write_terminal)
+    cuts = []
+    with store_thread(stored):
+        for count in (1, 2):
+            published, cut = save_as_client(stored, caller, {
+                "action": "update", "collection": collection, "item_key": row_key, "why": WHY,
+                "changes": {"count": count}, "expected_container_hash": published["after_container_hash"],
+                "expected_item_version": published["after_item_hash"]})
+            cuts.append(cut)
+    assert cuts[0] >= 1 and cuts[-1] == 0, cuts
+    assert store_rows(stored, "SELECT json_extract(values_json, '$.count'), row_version FROM items WHERE item_key = ?",
+                      row_key) == [(2, 3)], "a save sent again wrote again, or a save is missing"
+
+
+@pytest.mark.parametrize("reply", [
+    {}, {"committed": False}, {"committed": True}, {"committed": True, "withheld": {"reason": "terminal_filter_failed"}},
+    {"committed": True, "outcome": "queued"}, {"committed": True, "withheld": {"reason": "terminal_read_not_taken"}},
+], ids=["nothing", "not-committed", "no-reason", "another-reason", "another-outcome", "cut-for-ever"])
+def test_the_drill_accepts_no_save_without_its_receipt(monkeypatch, reply):
+    import test_records_contention_drill
+
+    monkeypatch.setattr(test_records_contention_drill, "call_as", lambda *_arguments: reply)
+    monkeypatch.setattr(sys.modules[__name__], "CUT_REPLY_SECONDS", 0)
+    with pytest.raises(AssertionError):
+        save_as_client(None, None, {})
 
 
 @pytest.mark.skipif(not REPORT, reason="Explicit load drill")
