@@ -711,11 +711,11 @@ def _comments_part(
             "next_step": "save the link again to ask for them"}
 
 
-def _source_page(vault_root: Path, path: str) -> tuple[Mapping[str, Any], str]:
+def _source_page(vault_root: Path, path: str) -> tuple[Mapping[str, Any], bool]:
     from .vault import parse_frontmatter, read_guarded_text
 
     text, _guard = read_guarded_text(vault_root, vault_root / path)
-    return parse_frontmatter(text)[0], text
+    return parse_frontmatter(text)[0], has_text(text)
 
 
 def _link_in(frontmatter: Mapping[str, Any]) -> str | None:
@@ -747,12 +747,10 @@ def names_video(canonical: str) -> bool:
     return row is not None and reads_video(row, canonical)
 
 
-def _captions_part(pages: Sequence[tuple[Mapping[str, Any], str]], filename: str) -> dict[str, Any] | None:
-    from . import preserve
-
+def _captions_part(pages: Sequence[tuple[Mapping[str, Any], bool]], filename: str) -> dict[str, Any] | None:
     pending = False
     failed = False
-    for frontmatter, text in pages:
+    for frontmatter, has_text in pages:
         if frontmatter.get("original_filename") != filename:
             continue
         method = str(frontmatter.get("extracted_by") or "")
@@ -760,7 +758,7 @@ def _captions_part(pages: Sequence[tuple[Mapping[str, Any], str]], filename: str
             pending = True
         elif method.startswith("failed:"):
             failed = True
-        elif preserve.extracted_text(text).strip():
+        elif has_text:
             return {"state": PRESENT}
     if pending:
         return {"state": PENDING}
@@ -770,8 +768,19 @@ def _captions_part(pages: Sequence[tuple[Mapping[str, Any], str]], filename: str
     return None
 
 
-def parts_for(vault_root: Path, canonical: str, pages: Sequence[tuple[Mapping[str, Any], str]]) -> dict[str, Any] | None:
-    """Report the parts from Sources that the calling operation already read and authorised."""
+def has_text(content: str) -> bool:
+    """Whether a whole page, or its whole body, holds extracted text."""
+    from . import preserve
+
+    return bool(preserve.extracted_text(content).strip())
+
+
+def parts_for(vault_root: Path, canonical: str, pages: Sequence[tuple[Mapping[str, Any], bool]]) -> dict[str, Any] | None:
+    """Report the parts from Sources that the calling operation already read and authorised.
+
+    Each page is its frontmatter and whether it holds extracted text (`has_text`). The caller says so, because a read of a
+    long page releases one window of the text without the heading that marks it in the whole page.
+    """
     from . import document_forms, originals
     from .governance import raw_protection
     from .governance.principal import effective_principal
@@ -795,7 +804,7 @@ def parts_for(vault_root: Path, canonical: str, pages: Sequence[tuple[Mapping[st
     elif not owner:
         captions = dict(_UNSEEN)
     else:
-        captions = {"state": NOT_FETCHED, "reason": "no Source of this video holds captions that can be read now",
+        captions = {"state": NOT_FETCHED, "reason": "the saved record of this video holds no captions",
                     "next_step": "save the link again to read them"}
     return {"captions": captions, "comments": _comments_part(
         vault_root, record, (frontmatter for frontmatter, _ in pages), owner=owner)}

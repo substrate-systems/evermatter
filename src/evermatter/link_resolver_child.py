@@ -187,7 +187,7 @@ def on_hosts(address: str, hosts: list[str]) -> bool:
 
 def scrub(message: str) -> str:
     """A diagnostic line with a bound and with every address, path and parameter removed: an extractor message can embed signed ones."""
-    words = ["<address>" if "/" in word or "=" in word else word for word in str(message).split()]
+    words = ["<address>" if any(mark in word for mark in "/\\=") else word for word in str(message).split()]
     text = "".join(c if c.isprintable() else " " for c in " ".join(words))
     return text[:_MAX_DIAGNOSTIC_CHARS]
 
@@ -296,6 +296,12 @@ def classify(error: BaseException) -> str:
         elif isinstance(link, TransportError):
             return "no_network"
     return "extractor"
+
+
+def _outline(error: BaseException) -> str:
+    """The types of a failure and the site's HTTP status, without its words: a library can quote part of a proxy's login."""
+    status = next((link.status for link in _chain(error) if isinstance(getattr(link, "status", None), int)), None)
+    return type(error).__name__ + (f": HTTP {status}" if status is not None else "")
 
 
 def _chapters(info: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -412,8 +418,9 @@ def _answer(request: Mapping[str, Any], scratch: Path) -> dict[str, Any]:
     except ChildError as error:
         return _failure(error.cause, error.message)
     except Exception as error:  # noqa: BLE001 - the resolver fails with its own types; each is classified, none escapes
-        resolver_failure = type(error).__name__ == "LinkSaveError"
-        return _failure("extractor" if resolver_failure else classify(error), f"{type(error).__name__}: {error}")
+        if type(error).__name__ == "LinkSaveError":
+            return _failure("extractor", f"LinkSaveError: {error}")
+        return _failure(classify(error), _outline(error))
 
 
 def _write(output: Path, answer: Mapping[str, Any], max_bytes: int) -> None:

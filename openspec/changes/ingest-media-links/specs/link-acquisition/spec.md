@@ -187,7 +187,7 @@ The service SHALL take the uploader's track in the video's language first, then 
 
 ### Requirement: A video without captions keeps its details
 
-When no captions could be read, the service SHALL file its details as a `citation-record` and report `saved_link_only`. That Source SHALL NOT count as holding the content. A later save of the link SHALL read the video again, and SHALL file the captions when they exist by then. When there are still none, the service SHALL return the earlier Source and give the details in the reply.
+When no captions could be read, the service SHALL file its details as a `citation-record` and report `saved_link_only`. That Source SHALL NOT count as holding the content. A later save of the link SHALL read the video again, unless its comments are still being read, and SHALL file the captions when they exist by then. When there are still none, the service SHALL return the earlier Source and give the details in the reply.
 
 #### Scenario: A video without captions
 - **WHEN** a video has no caption track
@@ -339,6 +339,10 @@ When a Source holds the content of a `media-text` link and its `comments` part i
 #### Scenario: The comments are still being read
 - **WHEN** the owner saves the same link again while its comments job is open
 - **THEN** the call waits for the job for a bounded time and lists `comments` as `present` when it ends in that time
+
+#### Scenario: The comments of a video without captions are still being read
+- **WHEN** the owner saves the link of a video without captions again while its comments are `pending` and their job runs
+- **THEN** the call waits for the job for a bounded time, reports `saved_link_only` with the earlier Source and does not read the video again
 
 #### Scenario: A later chat has no link
 - **WHEN** an agent finds the Source of a saved video by search and reads the page

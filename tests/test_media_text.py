@@ -189,3 +189,11 @@ def _alive(pid: int) -> bool:
     except ProcessLookupError:
         return False
     return Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z" if Path(f"/proc/{pid}").exists() else False
+
+
+def test_a_deeply_nested_answer_is_malformed(tmp_path):
+    answer = tmp_path / "answer.json"
+    answer.write_text("[" * 200_000)
+    with pytest.raises(media_text.ReadFailed) as failed:
+        media_text._answer(answer, 1 << 20)
+    assert failed.value.cause == "malformed"

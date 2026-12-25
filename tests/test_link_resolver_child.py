@@ -121,7 +121,8 @@ def test_a_track_without_a_webvtt_format_is_not_chosen() -> None:
     assert _choice(info).kind == "automatic"
 
 
-@pytest.mark.parametrize("message", ["failed https://example.test/a?sig=SECRET and more", "x" * 1000])
+@pytest.mark.parametrize("message", [
+    "failed https://example.test/a?sig=SECRET and more", r"no file C:\Users\SECRET\captions.vtt", "x" * 1000])
 def test_a_diagnostic_line_holds_no_address_and_stays_short(message: str) -> None:
     """A signed address in the stored diagnostics, or an unbounded line from a site's own error text."""
     scrubbed = child.scrub(message)
@@ -276,3 +277,13 @@ def test_only_a_direct_result_for_the_checked_item_is_accepted(tmp_path: Path, c
 
     assert answer["ok"] is False and answer["cause"] == "extractor"
     assert "requested item" in answer["message"]
+
+
+def test_a_librarys_words_never_reach_the_answer(monkeypatch, tmp_path: Path) -> None:
+    """Part of a proxy's password, quoted by the library that failed to parse the proxy's address."""
+    def broken(*_args):
+        raise ValueError("Port could not be cast to integer value as 'Zq9xSECRET'")
+
+    monkeypatch.setattr(child, "_text_step", broken)
+
+    assert child._answer({"step": "text"}, tmp_path) == {"ok": False, "cause": "extractor", "message": "ValueError"}

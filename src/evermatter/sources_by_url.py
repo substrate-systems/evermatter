@@ -151,7 +151,7 @@ def lookup(vault_root: Path, url: str, sha256: str | None = None) -> dict[str, A
 
     return link_comments.with_parts(
         reply, canonical, lambda: link_comments.parts_for(
-            vault_root, canonical, [(match.payload.frontmatter, match.payload.text) for match in visible]
+            vault_root, canonical, [(match.payload.frontmatter, link_comments.has_text(match.payload.text)) for match in visible]
         ) if indexed else None)
 
 

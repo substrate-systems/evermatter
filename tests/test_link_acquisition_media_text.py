@@ -129,6 +129,11 @@ def saves(upload_env, monkeypatch, tmp_path, video) -> Iterator[Saves]:
         yield Saves(vault, portal, client)
 
 
+def _same_page(one: dict, other: dict) -> bool:
+    """Whether two replies name one Source. The part after the dot is its version, which the comments' filing moves on."""
+    return one["source"]["id"].split(".")[0] == other["source"]["id"].split(".")[0]
+
+
 def _steps(child: FakeChild) -> list[str]:
     return [start["request"]["step"] for start in child.all_starts()]
 
@@ -353,9 +358,11 @@ def test_a_video_without_captions_keeps_its_details_and_a_later_save_reads_the_c
     text = source.read_text(encoding="utf-8")
     assert "document_form: citation-record" in text and "About tides." in text and not source.with_suffix("").exists()
 
+    # While the comments job is open, a repeat waits for it and does not read the video.
+    _until(lambda: link_acquisition._read(saves.vault, link_comments.record_id(ADDRESS))["state"] == "closed")
     again = saves.save()
-    assert again["outcome"] == "saved_link_only" and again["source"] == first["source"]
-    assert len(saves.sources()) == 1
+    assert again["outcome"] == "saved_link_only" and _same_page(again, first)
+    assert len(saves.sources()) == 1 and _steps(video).count("text") == 2
 
     video.behave(answers=ANSWERS)
     later = saves.save()
@@ -408,6 +415,60 @@ def test_a_failed_read_says_why_in_the_parts_and_a_good_read_replaces_it(saves, 
     assert "comment 0" in saves.discussion() and _steps(video) == ["text", "text", "comments"]
 
 
+@pytest.fixture
+def slow_comments(monkeypatch):
+    """Each comments job takes one second to read, so a second save meets it open."""
+    real = link_comments._Job._read
+
+    def slow(job, *args):
+        time.sleep(1.0)
+        return real(job, *args)
+
+    monkeypatch.setattr(link_comments._Job, "_read", slow)
+
+
+def test_a_repeat_save_of_a_video_without_captions_waits_for_its_comments_and_reads_no_video(saves, video, slow_comments):
+    """The reply said that saving again waits for the comments, but each repeat read the video again and said it once more."""
+    video.behave(answers={"text": text_answer(with_captions=False), "comments": comments_answer(3)})
+    first = saves.save()
+    assert first["parts"]["comments"]["state"] == "pending" and "that call waits" in first["parts"]["comments"]["next_step"]
+
+    again = saves.save()
+
+    assert (again["outcome"], again["reason"]) == ("saved_link_only", first["reason"]) and _same_page(again, first)
+    assert again["parts"]["comments"]["state"] == "present" and again["parts"]["captions"] == first["parts"]["captions"]
+    assert _steps(video) == ["text", "comments"] and len(saves.sources()) == 1
+
+
+def test_a_repeat_save_whose_wait_ends_first_reads_no_video_and_says_pending(saves, video, slow_comments, monkeypatch):
+    video.behave(answers={"text": text_answer(with_captions=False), "comments": comments_answer(3)})
+    first = saves.save()
+    monkeypatch.setattr(link_acquisition, "COMMENTS_WAIT_SECONDS", 0.2)
+
+    again = saves.save()
+
+    assert _same_page(again, first) and again["parts"]["comments"]["state"] == "pending"
+    assert _steps(video).count("text") == 1
+
+
+@pytest.mark.parametrize("lines", [100, 700, 1500])
+def test_a_page_read_says_that_captions_of_any_length_are_present(saves, video, lines):
+    """A long page is read in windows, whose text has no heading, so the reply said that the captions it held were missing."""
+    long = "\n".join(f"[{n // 60}:{n % 60:02}] sentence {n} about the height of the spring tides here" for n in range(lines))
+    answer = text_answer()
+    video.behave(answers={"text": {**answer, "captions": {**answer["captions"], "text": long}}, "comments": comments_answer(1)})
+    saves.save()
+    [source] = saves.sources()
+
+    page = saves.read(source.relative_to(saves.vault).as_posix())
+
+    assert ("window" in page) == (lines > 100) and "sentence 0 " in page["body"]
+    assert page["parts"]["captions"]["state"] == saves.parts()["captions"]["state"] == "present"
+    while (offset := (page.get("window") or {}).get("next_offset")) is not None:
+        page = saves.call("read_page", {"page": source.relative_to(saves.vault).as_posix(), "options": {"offset": offset}})
+        assert page["parts"]["captions"]["state"] == "present"
+
+
 def test_a_failed_read_leaves_the_record_of_an_open_comments_job_open(saves, video, monkeypatch):
     real = link_comments._Job._read
     reading, release = threading.Event(), threading.Event()
@@ -423,6 +484,8 @@ def test_a_failed_read_leaves_the_record_of_an_open_comments_job_open(saves, vid
         assert saves.save()["outcome"] == "saved_link_only" and reading.wait(30)
         video.behave(answers={"text": failure("extractor"), "comments": comments_answer(3)})
 
+        # A repeat save waits for that job. A job of another caller or process can still read the video meanwhile.
+        monkeypatch.setattr(link_acquisition, "_after_open_comments", lambda *_args, **_kwargs: None)
         assert saves.save()["outcome"] == "saved_link_only"
 
         record = link_acquisition._read(saves.vault, link_comments.record_id(ADDRESS))

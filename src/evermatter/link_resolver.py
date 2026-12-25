@@ -1,8 +1,9 @@
 """The yt-dlp code that two callers share: `evermatter save` on the person's device, and the `media-text` child.
 
 Only those two import this module, because it imports yt-dlp at load. The serving process never does: it starts
-`link_resolver_child` in its own process (`media_text`). No resolver message is printed, logged or stored, because
-those messages can embed signed addresses.
+`link_resolver_child` in its own process (`media_text`). A resolver's own message can embed a signed address or a login,
+so it is never printed, logged or stored as it came: the child passes on this module's codes, an error's type and its
+HTTP status.
 """
 
 from __future__ import annotations

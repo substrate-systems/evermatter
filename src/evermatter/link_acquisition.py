@@ -27,7 +27,7 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import urlsplit
 
 from . import (
@@ -68,6 +68,8 @@ _OPEN, _CLOSED = "open", "closed"  # nosemgrep: ep-word-set -- the two states of
 _STATES_A_VIDEO = frozenset({SAVED_TEXT_ONLY, SAVED_LINK_ONLY, ALREADY_SAVED})  # nosemgrep: ep-word-set -- the closed outcomes the spec fixes.
 #: The `kind` of the record that one video's comments job keeps (`link_comments`). A fetch's record has no `kind`.
 COMMENTS = "comments"
+
+_T = TypeVar("_T")
 
 #: How long one call waits for its job; a longer fetch is read later through the ref.
 WAIT_SECONDS = 25.0
@@ -298,9 +300,10 @@ def _write_while_open(
             return None
         latest.update(changes, updated_at=_now())
         _write(vault_root, latest)
-    if latest["state"] != _OPEN:
-        # A closed record is never written again, so its mutex file has nothing left to serialize; without
-        # this a mutex file would stay beside every record kept for `RETENTION_DAYS`.
+    if latest["state"] != _OPEN and latest.get("kind") != COMMENTS:
+        # A closed record of a fetch is never written again, so its mutex file has nothing left to serialize; without
+        # this a mutex file would stay beside every record kept for `RETENTION_DAYS`. A later save opens the record of a
+        # video's comments again, so that mutex file stays until the sweep takes it with its record.
         _drop_mutex(vault_root, job_id)
     return latest
 
@@ -734,6 +737,9 @@ def acquire(
             _ask_again(vault_root, address, title=title, principal=principal, scopes=scopes, source=found["source"])
         _wait_for_comments(vault_root, address, principal, deadline=comments_deadline)
         return _with_parts(vault_root, address.canonical, _reply_for(None, found, title=title))
+    found = _after_open_comments(vault_root, address, principal, link_only, deadline=comments_deadline)
+    if found is not None:
+        return _with_parts(vault_root, address.canonical, _reply_for(None, found, title=title))
     job_id = uuid.uuid4().hex
     record: dict[str, Any] = {
         "version": RECORD_VERSION, "id": job_id, "state": _OPEN, "phase": "queued", "created_at": _now(),
@@ -773,6 +779,38 @@ def _wait_for_comments(vault_root: Path, address: Address, principal: Any, *, de
     if raw_protection.is_owner(principal):
         acquirer_for(vault_root).wait(
             link_comments.record_id(address.canonical), max(0.0, deadline - time.monotonic()))
+
+
+def _after_open_comments(
+    vault_root: Path, address: Address, principal: Any, link_only: Mapping[str, str] | None, *, deadline: float,
+) -> dict[str, Any] | None:
+    """The result of a repeat save of a video without captions while its comments are read, or None when nothing reads them.
+
+    The reply of the first save says that saving the link again waits for the comments. So this call waits for them, and
+    it does not read the video from the site again: that read is minutes old at most.
+    """
+    from . import link_comments
+    from .governance import raw_protection
+
+    job_id = link_comments.record_id(address.canonical)
+    acquirer = acquirer_for(vault_root)
+    if not raw_protection.is_owner(principal) or not acquirer.running(job_id):
+        return None
+    if link_only is not None:
+        parts = link_comments.parts(vault_root, address.canonical, link_only["path"])
+        if parts is None or parts["comments"]["state"] == link_comments.PRESENT:
+            return None  # the job only checks what is there, so this save looks for captions that came later
+    acquirer.wait(job_id, max(0.0, deadline - time.monotonic()))
+    holding, later, _unready = _at_the_latest_revision(
+        vault_root, lambda: _earlier_save_check(vault_root, address.given, deadline=time.monotonic()))
+    if holding is not None:
+        return {"outcome": ALREADY_SAVED, "source": {"ref": holding["ref"], "path": holding["path"]}}
+    source = later or link_only
+    noted = (_read(vault_root, job_id) or {}).get("captions") or {}
+    if source is None or not noted.get("reason"):
+        return None
+    return {"outcome": SAVED_LINK_ONLY, "reason": noted["reason"], "fix": noted.get("next_step") or _LINK_ONLY_FIX,
+            "source": {"ref": source["ref"], "path": source["path"]}}
 
 
 def _ask_again(
@@ -815,21 +853,24 @@ def _with_parts(vault_root: Path, canonical: str, answer: dict[str, Any]) -> dic
     # The index may not hold the Source of this very save yet, so the answer names it itself.
     source_path = source["path"] if source else None
     return link_comments.with_parts(
-        answer, canonical, lambda: contextvars.copy_context().run(_parts_now, vault_root, canonical, source_path))
+        answer, canonical, lambda: _at_the_latest_revision(
+            vault_root, lambda: link_comments.parts(vault_root, canonical, source_path)))
 
 
-def _parts_now(vault_root: Path, canonical: str, source_path: str | None) -> dict[str, Any] | None:
-    """The parts at the store's latest revision, read in a copied context that the caller throws away.
+def _at_the_latest_revision(vault_root: Path, read: Callable[[], _T]) -> _T:
+    """What `read` gives at the store's latest revision, in a copied context that is thrown away.
 
     The call reads one revision, and it opened that one before it waited for the job. In it, what the job
     filed does not exist, so the reply would ask for comments that are there.
     """
-    from . import link_comments
     from .vault_store import read as store_read
 
-    store_read.leave_request_scope()
-    with store_read.request_snapshot(vault_root, catch_up=True, holder="save_source/parts"):
-        return link_comments.parts(vault_root, canonical, source_path)
+    def now() -> _T:
+        store_read.leave_request_scope()
+        with store_read.request_snapshot(vault_root, catch_up=True, holder="save_source/parts"):
+            return read()
+
+    return contextvars.copy_context().run(now)
 
 
 def _busy(why: str) -> dict[str, Any]:

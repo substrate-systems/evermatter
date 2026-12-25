@@ -218,7 +218,7 @@ def _answer(path: Path, max_bytes: int) -> dict[str, Any]:
         raise ReadFailed("malformed", "the answer is over its size limit")
     try:
         answer = json.loads(path.read_bytes())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):  # deep nesting ends in the last one
         raise ReadFailed("malformed", "the answer is not JSON") from None
     if not isinstance(answer, dict) or not isinstance(answer.get("ok"), bool):
         raise ReadFailed("malformed", "the answer has no outcome")

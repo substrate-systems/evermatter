@@ -10165,7 +10165,8 @@ def _with_video_parts(vault_root: Path, result: dict, *, frontmatter_only: bool)
     # This Source was already authorised and can still carry the original share link.
     return link_comments.with_parts(
         {}, item.address, lambda: link_comments.parts_for(
-            vault_root, item.address, [(frontmatter, result["body"])]
+            # A windowed read is a read of extracted text: its body is the text alone, without the heading.
+            vault_root, item.address, [(frontmatter, "window" in result or link_comments.has_text(result["body"]))]
         )
     ) | result
 
