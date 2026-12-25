@@ -660,6 +660,36 @@ def test_a_child_row_that_python_cannot_show_withholds_every_reply_of_its_collec
     ask(scenario)
 
 
+@pytest.mark.parametrize("storage", ["sqlite", "markdown-items"])
+@pytest.mark.parametrize("gap", ["required", "size"])
+def test_python_checks_the_child_rows_that_the_table_shows(ask, vault_root, monkeypatch, storage, gap):  # noqa: F811
+    """The stored row fits its schema and size limit. The table drops a required cell or adds enough nulls to exceed the limit."""
+    manifest = VOYAGES.replace("strategy: sqlite", f"strategy: {storage}")
+    if gap == "required":
+        manifest = manifest.replace("items: {type: object}", (
+            "items: {type: object, properties: {seal: {type: string, required: true}}}"), 1)
+        stops = [{"port": "Pier", "seal": "closed"}]
+    else:
+        # Each empty object becomes an object with four null cells. Together they exceed the query's 4,096 nodes.
+        stops = [{} for _ in range(820)]
+
+    async def scenario(client, asker):
+        if storage == "markdown-items":
+            monkeypatch.setattr(records, "require_store_storage", lambda _manifest: None)
+        await collection(client, LEGS, manifest, [{"voyage": "Early"}, {"voyage": "Late", "stops": stops}])
+        if storage == "markdown-items":
+            await written(vault_root)
+            await asyncio.to_thread(import_files, vault_root)
+        args = {"collection": VOYAGED, "sort_by": "voyage"}
+        oracle, served = await asker.both(args)
+        assert oracle.get("withheld") or (
+            oracle.get("truncated") and oracle.get("continuation") and [row["voyage"] for row in oracle["rows"]] == ["Early"]
+        ), oracle
+        assert (served.status, served.reason) == ("not_served", "page_unported"), list(oracle)
+
+    ask(scenario)
+
+
 def test_a_link_in_a_child_row_shows_only_where_it_names_something(ask, vault_root, monkeypatch):  # noqa: F811
     """Python leaves a link that names nothing out of a child row and says nothing of it. The engine must not show it."""
     monkeypatch.setattr(query_data, "INFERENCE_ROWS", 1)  # so that a link in a later row is read for the note alone
