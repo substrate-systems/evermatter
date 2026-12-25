@@ -1,0 +1,23 @@
+## Why
+
+A person tells an assistant things by showing them: a chat with a friend that holds a username, a photo of a label, a screenshot of an agreement. The assistant uses what it sees for the task and then drops it.
+
+- **Contact details are not named as lasting facts.** The per-turn rule names the people a person knows, but not how to reach them. An assistant uses a handle once and does not save it, so the person has to find it again.
+- **A pasted picture can be lost.** The client keeps it in a temporary folder. Nothing reminds the assistant to keep the file.
+- **A kept picture can still say too little.** The text read out of a picture does not say who is in it, why the person showed it, or what was agreed.
+
+The decision is what counts as said by the person, and where a reminder about a picture belongs. The hook, the served rules and the skill must agree on it.
+
+## What Changes
+
+- **Shown counts as said.** The capture rule covers what the person says or shows, also when it stands only in a picture.
+- **How to reach a known person is a lasting fact.** A username, number or address goes on that person's page. Names of strangers do not.
+- **A shared picture is kept with its meaning.** The assistant keeps the exact bytes as a Source. When a later session needs it, the assistant also saves who is in it, when, why the person showed it, what was decided or promised and what followed, linked to the picture, the people and the work.
+- **A reminder only for a prompt with a pasted picture.** At `balanced` and `maximal`, the prompt hook adds one text to such a prompt, also when the picture is the whole prompt. Other prompts do not carry it.
+
+Out of scope: a client that cannot hand over the file. There the assistant saves the meaning and says that the picture itself was not kept.
+
+## Impact
+
+- Spec: `agent-bootstrap-contract`.
+- Code: the prompt hook, the served capture rules, the skill texts and the generated plugin copies.
