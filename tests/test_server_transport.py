@@ -4,6 +4,7 @@ import asyncio
 import gc
 import json
 import os
+import threading
 from typing import Any
 
 import httpx
@@ -142,6 +143,19 @@ def test_the_server_freezes_its_startup_heap_before_it_serves(
     server.run(transport="stdio")
 
     assert frozen_when_serving and frozen_when_serving[0] > 0
+
+
+def test_the_server_watches_for_stops_while_it_serves(fake_mcp: _FakeMcp, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a server that stands still and leaves no line of it."""
+    def watchers() -> int:
+        return sum(thread.name == "runtime-pauses" for thread in threading.enumerate())
+
+    serving: list[int] = []
+    monkeypatch.setattr(fake_mcp, "run", lambda **_kwargs: serving.append(watchers()))
+
+    server.run(transport="stdio")
+
+    assert (serving, watchers()) == ([1], 0)
 
 
 @pytest.mark.parametrize("transport", ["http", "streamable-http"])

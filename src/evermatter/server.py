@@ -42,6 +42,7 @@ from . import (
     guards,
     multi_edit,
     record_page,
+    runtime_pauses,
     skills_extension,
 )
 from . import commands as commands_module
@@ -1946,6 +1947,7 @@ def run(
         log_dir if log_dir is not None else resolve_log_dir(),
         process="door" if read_door.in_door() else "server", queued=transport != "stdio",
     )
+    stop_watching = runtime_pauses.start()
 
     try:
         resolved_host = os.environ.get("EVERMATTER_HOST") or host or "127.0.0.1"
@@ -2023,6 +2025,7 @@ def run(
                 **worker_options,
             )
     finally:
+        stop_watching()
         if log_handler is not None:
             logging.getLogger().removeHandler(log_handler)
             log_handler.close()
