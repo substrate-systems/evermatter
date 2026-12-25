@@ -53,7 +53,8 @@ MARKS = (*"'’‘‛′‚＇，；＆&;#|[]^:/\\.-_ ´`ʼ＂¨¸", "\u00ad", "
 WORDS = ("Winch", "tide", "log", "39", "1", "000", "amp", "quot", "ropes", "Con", "untitled", "aaaaaaaaaaaaaaaaaaaa")
 #: A relation of the vault's own below the one that is lifted.
 REGISTRY = {"upsert": {"harbor.drawn_from": {
-    "parent": "derived_from", "description": "Was drawn from an invented chart.", "direction": "directed", "aliases": ["drawn_from"]}}}
+    "parent": "derived_from", "description": "Was drawn from an invented chart.", "aliases": ["drawn_from"],
+    "attributes": {"direction": "directed"}}}}
 
 
 def _registry_hash() -> str:

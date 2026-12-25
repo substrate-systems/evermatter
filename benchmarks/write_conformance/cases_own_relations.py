@@ -7,27 +7,31 @@ from __future__ import annotations
 
 from typing import Any
 
-from .cases import _ROSTER, READ, TIDE, Case, Step, _create, _edit, _observe, _read, _search
+from .cases import _ROSTER, READ, Case, Step, _create, _edit, _observe, _read, _search
 
 #: Relations that the engine knows as Python does: with a second name, below one that names where a claim comes from,
 #: below one that says no more than that two pages are related, with ends of its own, and the same from both sides.
 KNOWN: dict[str, dict[str, Any]] = {
     "harbor.leans_on": {"parent": "supports", "description": "Leans on another pier", "aliases": ["rests_upon"]},
     "harbor.drawn_after": {"parent": "derived_from", "description": "Was drawn after an older chart"},
-    "harbor.lies_near": {"parent": "relates_to", "description": "Lies in sight of another pier", "direction": "symmetric"},
+    "harbor.lies_near": {"parent": "relates_to", "description": "Lies in sight of another pier",
+                         "attributes": {"direction": "symmetric"}},
     "harbor.speaks_of": {"parent": "about_entity", "description": "Speaks of a cooperative",
-                         "endpoints": {"subject": ["role:compiled"], "object": ["entity:organization"]}},
+                         "attributes": {"endpoints": {"subject": ["role:compiled"], "object": ["entity:organization"]}}},
     "harbor.seen_beside": {"parent": "observed_in", "description": "Was seen beside another pier"},
 }
 #: Relations that Python alone judges: two that hold for some pages only, one that is no longer in use, one by which a
 #: note replaces another one, and one that no text of a page may state.
 OTHERS: dict[str, dict[str, Any]] = {
-    "harbor.of_harbor": {"parent": "supports", "description": "Holds in one project", "scope": {"projects": ["harbor"]}},
-    "harbor.of_insight": {"parent": "supports", "description": "Holds for one type", "scope": {"page_types": ["insight"]}},
+    "harbor.of_harbor": {"parent": "supports", "description": "Holds in one project",
+                          "attributes": {"scope": {"projects": ["harbor"]}}},
+    "harbor.of_insight": {"parent": "supports", "description": "Holds for one type",
+                           "attributes": {"scope": {"page_types": ["insight"]}}},
     "harbor.old_lean": {"parent": "supports", "description": "Leaned on a pier", "status": "deprecated",
                         "replaced_by": "harbor.leans_on"},
     "harbor.takes_over": {"parent": "supersedes", "description": "Takes the place of another pier"},
-    "harbor.in_a_link": {"parent": "supports", "description": "Stands in a plain link", "origins": ["wikilink"]},
+    "harbor.in_a_link": {"parent": "supports", "description": "Stands in a plain link",
+                         "attributes": {"origins": ["wikilink"]}},
 }
 
 
@@ -48,23 +52,25 @@ def _registered() -> list[Step]:
         **given, "arguments": {**values, "expected_hash": replies[0]["content_hash"]}}, READ)]
 
 
-_PIER, _GAUGE = "Leaning pier", "Tide gauge on the pier"
+# The chart is a page of this case alone: earlier cases leave more pages with the titles of the fixture.
+_PIER, _GAUGE, _CHART = "Leaning pier", "Tide gauge on the pier", "Chart of the pier channel"
 
 CASES: tuple[Case, ...] = (
     Case("create_note/own_relation", (
         *_registered(),
+        _create(_CHART, "Drawn from the quay.\n\n## Observations\n- [finding] The channel is two boats wide #harbor"),
         _create(_PIER, f"It leans.\n\n## Observations\n- [finding] Two posts are bent #harbor ^posts\n\n## Relations\n"
-                f"- harbor.leans_on [[{TIDE}]]\n- rests_upon [[{_ROSTER}]]\n- harbor.lies_near [[{_ROSTER}]]\n"
+                f"- harbor.leans_on [[{_CHART}]]\n- rests_upon [[{_ROSTER}]]\n- harbor.lies_near [[{_ROSTER}]]\n"
                 "- harbor.leans_on [[A pier nobody built]]", linked=True, detail="full"),
-        _create(_GAUGE, f"Read each day.\n\n- Rests Upon: [[{_PIER}]], and [[{TIDE}]]\n- harbor.drawn_after [[{_ROSTER}]]\n\n"
+        _create(_GAUGE, f"Read each day.\n\n- Rests Upon: [[{_PIER}]], and [[{_CHART}]]\n- harbor.drawn_after [[{_ROSTER}]]\n\n"
                 f"## Decision\n- category: decision\n- relations: rests_upon: [[{_PIER}#posts]]\n\nKeep the gauge",
                 linked=True, detail="full"),
         _observe(_PIER, "A third post is bent", detail="full"),
-        _observe(_PIER, "The tide bent it", links=[{"relation": "supports", "page": TIDE}]),
+        _observe(_PIER, "The tide bent it", links=[{"relation": "supports", "page": _CHART}]),
         _edit(_PIER, "replace_text", old_text="- rests_upon", new_text="- harbor.drawn_after", detail="full"),
         _edit(_PIER, "replace_text", old_text="- harbor.lies_near", new_text="- depends_on"),
         _edit(_GAUGE, "set_tags", tags=["quay"]),
         _edit(_GAUGE, "replace_text", old_text="Read each day", new_text="Read at noon", detail="full"),
-        _read(_PIER), _read(_PIER, "units"), _read(_GAUGE), _read(TIDE), _search("which pier leans on the tide"),
+        _read(_PIER), _read(_PIER, "units"), _read(_GAUGE), _read(_CHART), _search("which pier leans on the tide"),
     )),
 )
