@@ -19,6 +19,7 @@ use crate::search::pages::Pages;
 use crate::search::query::space;
 use crate::search::{calendar_day, graph, rank};
 use crate::sha256;
+use crate::search::unit_hit::{self, Address, Image};
 use crate::search::units::{self, Form, Relation, Unit, Vocabulary};
 
 /// `read_engine_recall_units._session`.
@@ -309,26 +310,15 @@ impl<'a> Session<'a> {
             return Ok(Vec::new());
         }
         let (hash, revision) = self.image(path)?;
+        let image = Image { path, hash: &hash, revision };
         // A page without a reference of its own goes by its path in Python.
         let parent = page.parent_ref.as_deref().ok_or(Reason::PageUnported)?;
         let texts = self.texts(path, &hash)?;
         let mut found: Vec<Candidate> = Vec::new();
         for unit in &page.units {
-            if page.units.iter().filter(|other| unit.anchor.is_some() && other.anchor == unit.anchor).count() > 1 {
-                // Two units with one name have no address each.
-                return Err(Reason::PageUnported);
-            }
-            let anchor = match &unit.anchor {
-                Some(anchor) => anchor.clone(),
-                None => {
-                    let bound = format!("{}\0{hash}\0{revision}", unit.fingerprint);
-                    format!("unit-{}", sha256::hex_digest(bound.as_bytes()))
-                }
-            };
-            let reference = format!("{parent}#{}", quoted(&anchor));
-            if unit.anchor.is_some() && self.shadowed(path, parent, &anchor, &reference)? {
+            let Some(Address { reference, anchor }) = unit_hit::address(self.reader, &page, unit, parent, &image)? else {
                 continue;
-            }
+            };
             let (rows, targets) = self.rows(unit)?;
             let (content, context) = texts.get(&unit.key).ok_or(Reason::PageUnported)?;
             found.push(Candidate {
@@ -379,28 +369,6 @@ impl<'a> Session<'a> {
             .query_map((path, hash, self.reader.parser_version()), |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))
             .map_err(lost)?;
         rows.collect::<Result<_, _>>().map_err(lost)
-    }
-
-    /// Whether an address belongs to a unit that held it before (`unit_anchors.shadowed_refs`).
-    fn shadowed(&self, path: &str, parent: &str, anchor: &str, reference: &str) -> Result<bool, Reason> {
-        let held: Option<(String, Option<String>, String)> = {
-            use rusqlite::OptionalExtension;
-            self.reader
-                .conn
-                .prepare_cached(
-                    "SELECT u.parent_path, u.parent_ref, u.anchor FROM store_unit_aliases a \
-                     JOIN store_unit_ids u ON u.id = a.unit_id WHERE a.old_ref IN (?, ?)",
-                )
-                .and_then(|mut statement| {
-                    statement
-                        .query_row(spellings(reference), |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-                        .optional()
-                })
-                .map_err(self.reader.fail(Reason::StoreError))?
-        };
-        Ok(held.is_some_and(|(held, by, name)| {
-            held != path || by.is_some_and(|by| rest(&by) != rest(parent)) || name != anchor
-        }))
     }
 
     /// The rows of a unit that say when it holds and what it replaces. A row that Python would report refuses.
@@ -710,19 +678,6 @@ fn own_time(context: &str) -> Result<String, Reason> {
     })
 }
 
-/// `urllib.parse.quote` with no safe character.
-fn quoted(anchor: &str) -> String {
-    let mut out = String::new();
-    for byte in anchor.bytes() {
-        if byte.is_ascii_alphanumeric() || b"_.-~".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
-
 /// A label that `canonicalize_category` accepts, in plain letters.
 fn is_label(written: &str) -> bool {
     let label = written.trim_matches(space);
@@ -738,16 +693,6 @@ fn is_tag(written: &str) -> bool {
         && !tag.is_empty()
         && tag.split('/').all(|part| part.starts_with(|c: char| c.is_ascii_alphanumeric()))
         && tag.chars().all(|c| c.is_ascii_alphanumeric() || "_-/".contains(c))
-}
-
-/// A reference without its scheme (`context_refs.stored`).
-fn rest(reference: &str) -> &str {
-    reference.split_once("://").map_or(reference, |(_, rest)| rest)
-}
-
-/// Both spellings of a reference.
-fn spellings(reference: &str) -> [String; 2] {
-    ["exomem", "evermatter"].map(|scheme| format!("{scheme}://{}", rest(reference)))
 }
 
 #[cfg(test)]
@@ -803,11 +748,5 @@ mod tests {
             assert_eq!(own_time(context).unwrap(), day, "{context}");
         }
         assert_eq!(own_time("\u{663} 2026-01-02"), Err(Reason::PageUnported));
-    }
-
-    /// Catches an address that no longer opens the unit: Python writes every byte outside the plain set as an escape.
-    #[test]
-    fn an_anchor_is_escaped_as_python_does() {
-        assert_eq!(quoted("who is-it_a.b~c/d é"), "who%20is-it_a.b~c%2Fd%20%C3%A9");
     }
 }
