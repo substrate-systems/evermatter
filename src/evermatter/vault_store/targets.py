@@ -404,9 +404,10 @@ def _unsettled(vault_root: Path, view: read.StoreSnapshot, operation: str, rels:
 
 def _first_visible(vault_root: Path, rels: Iterable[str]) -> str | None:
     """The first of ``rels`` that the caller may see, or None: a refusal names only that one."""
+    from .. import access
     from ..governance import egress
 
-    visible = egress.restricted_release_filter(vault_root)
+    visible = access.outside_excluded(vault_root, egress.restricted_release_filter(vault_root))
     return next((rel for rel in rels if visible is None or visible(rel)), None)
 
 

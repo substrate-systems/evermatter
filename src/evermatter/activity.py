@@ -17,7 +17,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from . import call_ledger
+from . import access, call_ledger
 
 #: At most this many events, newest first.
 EVENT_LIMIT = 20
@@ -311,7 +311,7 @@ def _count_saved_pages(vault_root: Path) -> int | None:
     read part of the tree is unknown."""
     from .find_corpus import NAVIGATION_BASENAMES, walk_md
     from .structured_collections import MANIFEST_FILENAME
-    from .vault import kb_root
+    from .vault import every_page, kb_root, relative_posix
 
     root = kb_root(vault_root)
     try:
@@ -322,5 +322,7 @@ def _count_saved_pages(vault_root: Path) -> int | None:
         return None
     errors: list[OSError] = []
     structure = NAVIGATION_BASENAMES | {MANIFEST_FILENAME}
-    count = sum(1 for page in walk_md(root, on_error=errors.append) if page.name not in structure)
+    opened = access.indexable_filter(vault_root)[1] or every_page  # A page of an `excluded` folder is counted nowhere.
+    count = sum(1 for page in walk_md(root, on_error=errors.append)
+                if page.name not in structure and opened(relative_posix(page, vault_root)))
     return None if errors else count

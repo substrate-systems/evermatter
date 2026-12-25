@@ -264,7 +264,7 @@ def get_frames(vault_root: Path, path: str, *, max_frames: int = 8,
         _fail("VIDEO_BUSY", "memory admission refused the frame read; retry later")
     try:
         target, relative = resolve_under_vault(vault_root, path)
-        if access.refuse_if_excluded(vault_root, relative):
+        if access.refuse_if_excluded(vault_root, relative) or egress.write_target_withheld(vault_root, relative):
             _fail("NOT_FOUND", "video does not exist")
         effective = max(1, min(max_frames, _tool_frames_cap()))
         request = _Request(path=relative, max_frames=effective, start_sec=start_sec,

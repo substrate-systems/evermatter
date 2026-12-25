@@ -1069,7 +1069,8 @@ def audit(
 def _without_replaced_sources(
     findings: list[AuditFinding], replaced: source_corrections.Silence,
 ) -> list[AuditFinding]:
-    """The findings on pages that still speak: nobody is asked to work on a Source that a receipt replaced.
+    """The findings on pages that still speak: nobody is asked to work on a Source that a receipt replaced, or on
+    a page in a closed folder.
 
     A group keeps its other members, and goes when fewer than two are left. A list in `meta` keeps its other entries
     too. A finding whose words or whose one named page would still be the replaced page goes.
@@ -1095,9 +1096,9 @@ _REPLACED_PAGE = object()
 
 
 def _meta_without(value: Any, replaced: source_corrections.Silence, left_out: set[str]) -> Any:
-    """`value` with each list entry that names a replaced page left out, and those pages added to `left_out`."""
+    """`value` with each list entry that names such a page left out, and those pages added to `left_out`."""
     if isinstance(value, str):
-        if not value.endswith(".md") or not replaced.covers(value):
+        if not replaced.names(value):
             return value
         left_out.add(value)
         return _REPLACED_PAGE
@@ -2683,24 +2684,9 @@ def purge_corrupt_semantic_recall_isolation_rows(
 def _check_semantic_recall_isolation(vault_root: Path) -> list[AuditFinding]:
     findings: list[AuditFinding] = []
     census = semantic_recall_isolation_census(vault_root)
-    indexable = access.indexable_filter(vault_root)[1]
-
-    def missing(path: str, component: str) -> AuditFinding:
-        return AuditFinding(
-            category="semantic_recall_isolation",
-            severity="warn",
-            path=path,
-            detail="missing Markdown remains in a semantic sidecar",
-            proposed_fix="Run `reconcile` to purge stale derived rows.",
-            meta={"component": component, "state": "missing"},
-        )
-
     for item in census.safe_dicts():
         request_budget.checkpoint()
         component = item["component"]
-        if indexable is not None and not indexable(item["path"]):
-            findings.append(missing(item["path"], component))
-            continue
         findings.append(
             AuditFinding(
                 category="semantic_recall_isolation",
@@ -2725,7 +2711,16 @@ def _check_semantic_recall_isolation(vault_root: Path) -> list[AuditFinding]:
         )
     for row in census.missing_rows:
         request_budget.checkpoint()
-        findings.append(missing(str(row.path), row.component))
+        findings.append(
+            AuditFinding(
+                category="semantic_recall_isolation",
+                severity="warn",
+                path=str(row.path),
+                detail="missing Markdown remains in a semantic sidecar",
+                proposed_fix="Run `reconcile` to purge stale derived rows.",
+                meta={"component": row.component, "state": "missing"},
+            )
+        )
     for component, remaining in census.truncation.items():
         request_budget.checkpoint()
         findings.append(
@@ -2939,7 +2934,7 @@ def _parse_all(
     append_only: bool = False,
     select: Callable[[str, bytes | None], bool] | None = None,
 ) -> audit_pages.HeldPages:
-    """Parse the admitted Markdown pages in the knowledge base. A page in an `excluded` folder is none, for any caller.
+    """Parse the admitted Markdown pages in the knowledge base.
 
     `select` runs before authorization: an unselected page is never admitted
     or parsed, so a check whose findings can come only from marked pages pays
@@ -2952,7 +2947,6 @@ def _parse_all(
     admitted = (
         egress.restricted_release_filter(vault_root) if keep is _AUDIT_RELEASE_DEFAULT else keep
     )
-    admitted = access.outside_excluded(vault_root, admitted)
     from . import find_corpus, semantic_contract
 
     pages = audit_pages.HeldPages()
@@ -8985,14 +8979,12 @@ def _entity_recurrence_resolution_entries(
     # enumerated rather than because of what the vault holds.
     from . import find_corpus
 
-    indexable = access.indexable_filter(vault_root)[1]
     for md_path in _walk_vault_md(vault_root):
         try:
             rel_path = find_corpus.page_relative_path(md_path, vault_root)
         except (OSError, ValueError):
             continue
-        if indexable is None or indexable(rel_path):
-            entries[rel_path] = None
+        entries[rel_path] = None
     for rel_path, title in titles:
         entries[str(rel_path)] = title
     return entries

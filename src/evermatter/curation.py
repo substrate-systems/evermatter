@@ -1475,16 +1475,17 @@ def step_schemas() -> dict[str, dict[str, list[str]]]:
     }
 
 
-def _absent_if_excluded(vault_root: Path, path: str) -> None:
-    """Raise for an `excluded` page what `PathGuard.capture` raises for an absent one."""
-    if access.refuse_if_excluded(vault_root, path):
+def _absent_for_caller(vault_root: Path, path: str) -> None:
+    """Raise for a page that this caller may not see what `PathGuard.capture` raises for an absent one."""
+    keep = _caller_view(vault_root)
+    if keep is not None and not keep(path):
         raise PathGuardError("PATH_GUARD_CHANGED", "guarded leaf must exist")
 
 
 def _guarded_text(vault_root: Path, path: str, *, stale: bool) -> tuple[str, str]:
     """Read a lexical vault path through the shared no-follow descriptor guard."""
     try:
-        _absent_if_excluded(vault_root, path)
+        _absent_for_caller(vault_root, path)
         PathGuard.capture(vault_root, path, leaf_policy="stable")
         source, _guard = read_guarded_text(vault_root, vault_root / path)
     except PathGuardError as error:
@@ -1504,7 +1505,7 @@ def _guarded_digest(vault_root: Path, path: str, *, stale: bool) -> str:
     A binary original has no text form, and for a text page this equals `text_content_hash` of its text.
     """
     try:
-        _absent_if_excluded(vault_root, path)
+        _absent_for_caller(vault_root, path)
         PathGuard.capture(vault_root, path, leaf_policy="stable")
         raw, _guard = read_guarded_bytes(vault_root, vault_root / path)
     except PathGuardError as error:

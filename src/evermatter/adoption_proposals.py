@@ -26,7 +26,15 @@ import json
 from pathlib import Path
 from typing import Any
 
-from . import capabilities, context_refs, guards, knowledge_packs, lifecycle_statuses, note_types
+from . import (
+    access,
+    capabilities,
+    context_refs,
+    guards,
+    knowledge_packs,
+    lifecycle_statuses,
+    note_types,
+)
 from . import get_page as get_page_module
 from . import relation_registry as relation_registry_module
 from . import review_state as review_state_module
@@ -540,7 +548,7 @@ def work_item(
     max_sources = max(0, min(int(max_sources), 50))
     max_chars_per_source = max(1, min(int(max_chars_per_source), 20_000))
     store = AdoptionRunStore(root)
-    run = _load_run(store, run_id)
+    run = _load_run(store, run_id, shown=True)
 
     outcomes = run.get("outcomes") or {}
     plan_items = {it["original_path"]: it for it in (run.get("plan") or {}).get("items") or []}
@@ -621,11 +629,11 @@ def work_item(
 # --------------------------------------------------------------------------- #
 # propose (writes ONLY proposals.json)
 # --------------------------------------------------------------------------- #
-def _load_run(store: AdoptionRunStore, run_id: str | None) -> dict:
+def _load_run(store: AdoptionRunStore, run_id: str | None, *, shown: bool = False) -> dict:
     from .adoption_run import AdoptionRunError
 
     try:
-        return store.load(run_id)
+        return store.shown(run_id) if shown else store.load(run_id)
     except AdoptionRunError as exc:
         raise AdoptionProposalError(exc.code, exc.reason) from exc
 
@@ -917,6 +925,8 @@ def build_queue(
         proposals = (store.load_proposals(rid).get("proposals")) or []
         items: list[dict] = []
         for proposal in proposals:
+            if access.names_excluded(root, proposal):
+                continue
             status = proposal.get("status")
             if status == "invalid":
                 filtered["invalid"] += 1

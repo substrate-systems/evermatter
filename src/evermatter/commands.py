@@ -7806,7 +7806,8 @@ def op_served_context(vault_root: Path, *, served_context_id: str | None = None)
     """
     from . import served_context
 
-    return served_context.read(vault_root, served_context_id=served_context_id)
+    # A retained row can be older than the closing of the folder that its reference is in.
+    return access_module.without_excluded(vault_root, served_context.read(vault_root, served_context_id=served_context_id))
 
 
 #: A search reply says one sentence when part of the index was not ready. The tokens are the
@@ -15767,7 +15768,7 @@ def op_maintain_memory(
                 "INVALID_ARGUMENTS: collections-cutover previews without arguments; the owner applies its "
                 "plan_id on the host with `evermatter collections cutover --plan-id`, the service stopped"
             )
-        return store_cutover.preview(vault_root)
+        return store_cutover.preview(vault_root, opened=access_module.indexable_filter(vault_root)[1])
     if mode == "audit":
         return op_audit(
             vault_root,

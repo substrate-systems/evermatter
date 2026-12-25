@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    access,
     context_catalogue,
     context_refs,
     entity_types,
@@ -231,10 +232,12 @@ def _count_together(
 
 
 def _count_basis(vault_root: Path) -> str:
-    """The registries a count depends on; a change to any of them recounts."""
+    """The registries and the access policy that a count depends on; a change to any of them recounts."""
     from . import homes
 
-    return json.dumps([registry_hashes(vault_root), homes.load(vault_root).content_hash])
+    return json.dumps([
+        registry_hashes(vault_root), homes.load(vault_root).content_hash, access.request_indexable_filter(vault_root)[0],
+    ])
 
 
 def _cached_counts(

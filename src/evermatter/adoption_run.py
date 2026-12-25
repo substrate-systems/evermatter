@@ -423,6 +423,29 @@ class AdoptionRunStore:
     def load(self, run_id: str | None) -> dict:
         return self._load(run_id, for_update=False)
 
+    def shown(self, run_id: str | None) -> dict:
+        """The run as a reply tells it: `load` without each file of a folder that closed after the run read it.
+
+        The steps of a run read `load`, because the closing of a folder does not change what they did and still owe.
+        """
+        run = self.load(run_id)
+        indexable = access.indexable_filter(self.vault_root)[1]
+        if indexable is None:
+            return run
+        source_root = run.get("source_root") or ""
+        if not indexable(source_root):
+            raise AdoptionRunError("RUN_NOT_FOUND", f"no adoption run {run_id!r}")
+        kept = access.without_excluded(self.vault_root, run)
+        if "scan_summary" in kept and access.protects_below(self.vault_root, source_root):
+            # The recorded totals and suggestions can count such files, so the folder is read again as it is now.
+            try:
+                scan = overview_module.overview(self.vault_root, path=source_root)
+            except overview_module.OverviewError:
+                scan = {}
+            kept["scan_summary"] = _scan_summary(scan) if scan else {}
+            kept["pack_suggestions"] = knowledge_packs.suggest_packs(scan, limit=6) if scan else []
+        return kept
+
     def load_for_update(self, run_id: str | None) -> dict:
         """Load a run that this step will change and save, so its changes can go to the journal."""
         return self._load(run_id, for_update=True)
@@ -658,6 +681,7 @@ class AdoptionRunStore:
         rows: list[dict] = []
         adopted: set[PurePosixPath] = set()
         complete = True
+        opened = access.indexable_filter(self.vault_root)[1]
         scope = _status_path(path) if path else None
         if path and scope is None:
             raise AdoptionRunError("IMPORT_PATH_OUTSIDE_VAULT", "status takes a vault-relative subtree")
@@ -680,6 +704,10 @@ class AdoptionRunStore:
             if not isinstance(run, dict):
                 complete = False
                 continue
+            if opened is not None:
+                if not opened(str(run.get("source_root") or "")):
+                    continue
+                run = access.without_excluded(self.vault_root, run)
             try:
                 rows.append(_compact_row(run))
             except (AttributeError, TypeError):
@@ -847,6 +875,18 @@ def _status_path(raw: object) -> PurePosixPath | None:
     if path.is_absolute() or PureWindowsPath(raw).anchor or normalized == ".." or normalized.startswith("../"):
         return None
     return path
+
+
+def _scan_summary(scan: dict) -> dict:
+    """What a run records of the scan of its folder."""
+    junk = scan.get("junk") or {}
+    return {
+        "totals": scan.get("totals", {}),
+        "kb": scan.get("kb", {}),
+        "junk_counts": junk.get("counts", {}),
+        "junk_paths": sorted({_clean(p) for p in (junk.get("zero_byte") or [])}),
+        "skipped": scan.get("skipped", {}),
+    }
 
 
 def _compact_row(run: dict) -> dict:
@@ -1874,14 +1914,7 @@ def start(
             scan = overview_module.overview(root, path=path, include_hidden=include_hidden)
         except overview_module.OverviewError as exc:
             raise AdoptionRunError(exc.code, exc.reason) from exc
-        junk = scan.get("junk") or {}
-        scan_summary = {
-            "totals": scan.get("totals", {}),
-            "kb": scan.get("kb", {}),
-            "junk_counts": junk.get("counts", {}),
-            "junk_paths": sorted({_clean(p) for p in (junk.get("zero_byte") or [])}),
-            "skipped": scan.get("skipped", {}),
-        }
+        scan_summary = _scan_summary(scan)
         pack_suggestions = knowledge_packs.suggest_packs(scan, limit=6)
 
     stage = _stage_at(root, _clean(path))
@@ -2057,7 +2090,7 @@ def status(root: Path, *, run_id: str | None = None, path: str = "", view: Statu
         return _filing_view(root, run_id, path)
     if not run_id:
         return {"mode": "adoption", "mutated": False, **store.listing(path=path)}
-    run = store.load(run_id)
+    run = store.shown(run_id)
     extra: dict = {}
     if run.get("phase") == "applying":
         pending = _pending(run)

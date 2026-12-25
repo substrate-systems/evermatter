@@ -39,8 +39,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, TypeVar
 
-from . import audit as audit_module
 from . import (
+    access,
     find_corpus,
     indexes,
     maintenance_jobs,
@@ -50,6 +50,7 @@ from . import (
     semantic_index,
     semantic_writes,
 )
+from . import audit as audit_module
 from .cli_ops import OpError
 from .kbdir import outside_managed_root
 from .vault import PlannedWrite, batch_atomic_write, content_hash, kb_root, read_guarded_text
@@ -1530,6 +1531,9 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
         vault_root, "reconcile_receipts", lambda: receipts.reconcile(vault_root, dry_run=dry_run), dry_run=dry_run
     )
 
+    # The run purges the rows of a page in an `excluded` folder like those of a missing page. Its report names none.
+    for name in report.as_dict().keys() & report.__dataclass_fields__.keys():
+        setattr(report, name, access.without_excluded(vault_root, getattr(report, name)))
     # A job's receipt reads the counts of what this run did; the full report stays the dispatcher's result.
     maintenance_jobs.note(summary=_job_summary(report))
     return report
