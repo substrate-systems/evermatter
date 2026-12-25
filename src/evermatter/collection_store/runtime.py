@@ -1413,6 +1413,9 @@ VIEWS_POLL_DEFER_SECONDS = 10.0
 #: or `VIEWS_POLL_DEFER_SECONDS`). This much always runs, so each tick that starts moves, and a request
 #: waits at most this long for a window.
 VIEWS_WINDOW_MIN_SECONDS = 0.25
+#: The same for the passes over a collection's history in a starved views tick, which nothing else ends early. Below
+#: the wait a save gives the store thread before it is queued (`write_intake`), and above one batch of a walk.
+STARVED_WALK_SECONDS = 1.0
 # Bound watcher metadata independently of collection size; overflow requests a later census.
 _VIEW_CHANGE_CAPACITY = 1024
 #: How often it retries a vault whose store it could not open.
@@ -5562,7 +5565,7 @@ class StoreServer:
             # holds use: no interactive waiter and no governed write feeds on them.
             return _mutate(self.root, method, *args, _holder_kind="background", **kwargs)
 
-    def _window_stop(self):
+    def _window_stop(self, minimum=None):
         """The stop test of one views window or lineage batch: `_aside`, but only once it has run its minimum.
 
         The clock starts at the first question, which a window asks at its entry, so a window that
@@ -5574,7 +5577,7 @@ class StoreServer:
             now = time.monotonic()
             if not opened:
                 opened.append(now)
-            return now - opened[0] >= VIEWS_WINDOW_MIN_SECONDS and self._aside()
+            return now - opened[0] >= (VIEWS_WINDOW_MIN_SECONDS if minimum is None else minimum) and self._aside()
 
         return stop
 
@@ -5741,6 +5744,8 @@ class StoreServer:
                                          # A window ends between its rows when the store is wanted, as the
                                          # handoff drain's windows do; a starved tick still finishes a path.
                                          stop=None if starved else self._window_stop(),
+                                         # A pass over a long history keeps its place, so it gives way even then.
+                                         pause=self._window_stop(STARVED_WALK_SECONDS if starved else None),
                                          missing_ready=writer.handle.census(self.root).missing_ready if views else None)
                     self._views_after = result["next_path"]
                     if self._views_after is None or self._aside() or self._stopping():

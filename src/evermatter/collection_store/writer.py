@@ -1936,7 +1936,8 @@ class CollectionWriter:
         return preserved
 
     def reconcile_views(self, *, limit=64, after=None, pending_only=False, paths=None, missing_ready=None,
-                        stop: Callable[[], bool] | None = None, defer_physical=False):
+                        stop: Callable[[], bool] | None = None, pause: Callable[[], bool] | None = None,
+                        defer_physical=False):
         """Recover one path window; inspect never writes or invokes this path.
 
         The window does not bound file bytes, preserved inputs or directory enumeration.
@@ -1949,6 +1950,8 @@ class CollectionWriter:
         while the promotion inventory pauses filesystem changes.
         ``stop`` leaves further optional work pending between complete recovery and publication units;
         filesystem calls and transaction finalization still finish.
+        ``pause`` ends the window inside a pass over a collection's history, whose length grows with the history
+        and which keeps its place.
         """
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 1024:
             raise ValueError("reconcile limit must be between 1 and 1024")
@@ -2023,9 +2026,16 @@ class CollectionWriter:
                     from . import history
 
                     if manifest.collection_id not in history_pages:
-                        context = history.PageContext(self.connection, self.root, manifest,
-                                                      cache=self.handle.release_cache)
-                        discovered = history.queue_pages(self, manifest, stopped=batch.stopped, limit=limit)
+                        try:
+                            context = history.PageContext(self.connection, self.root, manifest,
+                                                          cache=self.handle.release_cache, pause=pause)
+                            discovered = history.queue_pages(self, manifest, stopped=batch.stopped, limit=limit,
+                                                             pause=pause)
+                            context.window(history.main_path(manifest))
+                        except history.Paused:
+                            batch.pending = batch.cut = True
+                            break
+                        context.pause = None  # nothing below keeps a place to go on from
                         requested = {row["path"] for row in rows
                                      if row["kind"] == "history" and row["collection_id"] == manifest.collection_id}
                         if not discovered:
