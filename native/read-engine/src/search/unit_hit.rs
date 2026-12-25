@@ -119,6 +119,11 @@ pub(super) struct Found {
     page: Rc<Parent>,
 }
 
+/// A line end of `str.splitlines` other than "\n" and "\r", which the store's text never holds.
+fn splits(c: char) -> bool {
+    matches!(c, '\u{b}' | '\u{c}' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}')
+}
+
 /// A page and the bytes that the store holds of it.
 struct Parent {
     page: Page,
@@ -174,10 +179,16 @@ impl<'a> Units<'a> {
         let mut statement = self.reader.conn.prepare(&sql).map_err(lost)?;
         let mut rows = statement.query(rusqlite::params_from_iter(values)).map_err(lost)?;
         let (mut found, mut matched, mut prefix) = (Vec::new(), 0, wanted.max(LEAST));
+        // Python keeps one hit for each unit reference (`records` in find.py), and two copies of a page under one id
+        // give their units the same reference. Python then keeps the later one; the engine leaves such a list to it.
+        let mut references = HashSet::new();
         loop {
             while matched < prefix {
                 let Some(row) = rows.next().map_err(lost)? else { return Ok((found, true)) };
                 let Some(unit) = self.matching(row)? else { continue };
+                if !references.insert(unit.reference.clone()) {
+                    return Err(Reason::PageUnported);
+                }
                 matched += 1;
                 if self.shown(&unit)? {
                     found.push(unit);
@@ -272,12 +283,17 @@ impl<'a> Units<'a> {
             return Err(Reason::PageUnported);
         }
         let page = units::of_page(self.reader, self.units, path)?.ok_or(Reason::RowsOutdated)?;
-        let (hash, revision) = self
+        let (hash, revision, body): (String, i64, Vec<u8>) = self
             .reader
             .conn
-            .prepare_cached("SELECT sha256, revision FROM store_pages WHERE path = ?")
-            .and_then(|mut statement| statement.query_row([path], |row| Ok((row.get(0)?, row.get(1)?))))
+            .prepare_cached("SELECT sha256, revision, body FROM store_pages WHERE path = ?")
+            .and_then(|mut statement| statement.query_row([path], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))))
             .map_err(self.reader.fail(Reason::PageUnported))?;
+        // Python finds a unit again by its line, counted by "\n" alone (`semantic_units.materialize_structural_unit`),
+        // while the parser ends a line where `str.splitlines` does: on such a page it drops every unit hit.
+        if !std::str::from_utf8(&body).is_ok_and(|body| !body.contains(splits)) {
+            return Err(Reason::PageUnported);
+        }
         let parent = Rc::new(Parent { page, hash, revision, carried: self.carried(path)? });
         self.parents.borrow_mut().insert(path.to_owned(), Rc::clone(&parent));
         Ok(parent)
