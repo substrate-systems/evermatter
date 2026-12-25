@@ -233,7 +233,7 @@ def test_the_skill_that_fits_the_turn_survives_the_general_list(vault: Path, rep
     assert "items" not in skills and bool(named) is (size >= working_set.DEFAULT_BUDGET_CHARS)
     assert not {"Quote builder", "Ledger 00"} & {*named} and len(json.dumps(skills.get("names", {}))) <= 600
     assert str(61 + 12 + 5 - len({item["name"] for item in skills["turn_items"]}) - len(named)) in skills["note"]
-    # Full detail keeps the ordinary budget of the profiles, so this reply names the search alone.
+    # Full detail keeps the ordinary budget of the profiles, so a reply that holds them whole names the search alone.
     assert "search_memory(" in skills["note"] and "response_detail='full'" not in skills["note"]
     assert reply["next_action"]["state"] == "skill_check"
     assert read_next_action.SKILLS_LISTED in packet["next_action"]["say"]
@@ -241,6 +241,16 @@ def test_the_skill_that_fits_the_turn_survives_the_general_list(vault: Path, rep
     assert len(longest.replace(read_next_action.SKILLS_LISTED, recall_fit._SKILLS_SOME)) <= read_next_action.MAX_CHARS
     assert read_next_action.SKILLS_LISTED not in reply["next_action"]["say"] and "Only some" in reply["next_action"]["say"]
     assert reply["task_context"]["candidates"]
+
+
+def test_a_reply_below_the_default_size_names_both_ways_to_the_other_skills(vault: Path, reply_text) -> None:
+    """Catches a small reply that loses the call that lists every skill, which only the replies of the default size do."""
+    packet = _small()
+    packet["skills"] = _packet()["skills"]
+
+    note = json.loads(reply_text(packet, max_chars=working_set.DEFAULT_BUDGET_CHARS - 1000))["skills"]["note"]
+
+    assert "response_detail='full'" in note and "search_memory(" in note
 
 
 def test_the_step_to_the_skills_names_no_missing_ones_when_the_reply_holds_them_all(vault: Path, reply_text) -> None:
