@@ -193,7 +193,8 @@ mod tests {
         let on_a_full_disk = |start| {
             fs::write(&path, "").unwrap();
             let file = OpenOptions::new().append(true).open("/dev/full").unwrap();
-            let journal = Journal { path: path.clone(), file, request: "{}\n".into(), kept: BTreeMap::new(), start };
+            let request = "{}\n".into();
+            let journal = Journal { path: path.clone(), file, request, kept: BTreeMap::new(), start, noted: false };
             assert!(matches!(journal.begun(), Err(Refusal::Journal)));
             path.exists()
         };
