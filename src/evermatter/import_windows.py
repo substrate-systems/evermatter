@@ -11,7 +11,7 @@ from __future__ import annotations
 import shutil
 import sqlite3
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -97,6 +97,12 @@ class Window:
 def census(root: Path) -> list[Window]:
     """Every window of the cell in import ID order; raises OSError when the records cannot be listed."""
     runs = adoption_run.AdoptionRunStore(root).runs_by_stage()
+    sees = import_stage.caller_view(root)
+
+    def seen(import_id: str, members: Iterable[dict]) -> tuple[dict, ...]:
+        return tuple(member for member in members
+                     if sees is None or sees(f"{import_stage.STAGE_DIR}/{import_id}/{member['path']}"))
+
     windows = []
     for import_id in import_stage.window_ids(root):
         record = import_stage.window_record(root, import_id)
@@ -106,11 +112,12 @@ def census(root: Path) -> list[Window]:
         if record.kind == import_stage.WINDOW_LANDED:
             staged = {path for path, _size in import_stage.staged_files(root, import_id)}
             unfiled = adoption_run.unfiled_members(root, import_id, runs.get(import_id, ()))
-            members = tuple({**member, "staged": member["path"] in staged} for member in unfiled)
+            members = tuple({**member, "staged": member["path"] in staged} for member in seen(import_id, unfiled))
             done = adoption_run.filing_done(root, f"{import_stage.STAGE_DIR}/{import_id}", runs.get(import_id, ()))
             windows.append(Window(import_id, import_stage.WINDOW_LANDED, members, filing_done=done, **common))
         elif record.kind == import_stage.WINDOW_DISCARDED:
-            windows.append(Window(import_id, import_stage.WINDOW_DISCARDED, record.members, record.acknowledged, **common))
+            windows.append(Window(import_id, import_stage.WINDOW_DISCARDED, seen(import_id, record.members),
+                                  seen(import_id, record.acknowledged), **common))
         else:
             windows.append(Window(import_id, import_stage.WINDOW_UNREADABLE, problem=record.problem, **common))
     return windows

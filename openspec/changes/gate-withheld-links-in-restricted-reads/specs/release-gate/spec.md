@@ -483,6 +483,8 @@ A command that takes a path from a restricted caller SHALL answer a path that a 
 
 - **WHEN** a restricted caller imports a folder that holds a file that a rule or the access file hides from them, or names such a file for an import
 - **THEN** no scan, count, plan or copy holds that file, also when the file is hidden after the plan was made
+- **AND** a hidden chat export makes no transcripts, a hidden sidecar gives no caption, and a recording brings no hidden transcript for that caller
+- **AND** a run that another caller began MAY show the counts that it was scanned with
 - **AND** the import of the other files goes on, except that a run whose planned file is no longer there asks for a new scan
 
 #### Scenario: A guess sent beside the page that holds it

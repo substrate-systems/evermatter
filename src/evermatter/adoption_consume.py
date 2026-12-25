@@ -269,7 +269,7 @@ def residual(
         return None
     folder = f"{import_stage.STAGE_DIR}/{recorded_stage['stage']}"
     by_reason: dict[str, dict[str, int]] = {}
-    staged = import_stage.staged_files(root, recorded_stage["stage"])
+    staged = import_stage.seen_files(root, recorded_stage["stage"])
     for _path, size, reason in stage_reasons(recorded_stage["stage"], staged, (run, *earlier_pages), filed_statuses, known):
         entry = by_reason.setdefault(reason, {"files": 0, "bytes": 0})
         entry["files"] += 1

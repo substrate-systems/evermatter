@@ -941,13 +941,8 @@ def _judged_where_it_lies(
 
 
 def _importable(root: Path, scan_root: Path) -> Callable[[str], bool] | None:
-    """The originals under `scan_root` that this caller may see, or None when all are.
-
-    An import copies what it selects into a page that its caller can read, so a file that a rule withholds from the
-    caller has no row, no count and no place in a plan, like one in an `excluded` folder.
-    """
-    keep = egress.restricted_release_filter(root) if egress.caller_restricted(root) else None
-    return _judged_where_it_lies(root, scan_root, access.outside_excluded(root, keep))
+    """The originals under `scan_root` that this caller may see (`import_stage.caller_view`), or None when all are."""
+    return _judged_where_it_lies(root, scan_root, import_stage.caller_view(root))
 
 
 def walk_inventory(
@@ -1639,7 +1634,9 @@ def _collection_of(root: Path, source_root: str, label: str | None, stage: impor
             folder = _only_folder(listed or stage.members)
         else:
             try:
-                entries = [e for e in (root / source_root).iterdir() if not e.name.startswith(".")]
+                sees = import_stage.caller_view(root)
+                entries = [e for e in (root / source_root).iterdir()
+                           if not e.name.startswith(".") and (sees is None or sees(f"{source_root}/{e.name}"))]
             except OSError:
                 entries = []
             folder = entries[0].name if len(entries) == 1 and entries[0].is_dir() and not entries[0].is_symlink() else None
@@ -5081,7 +5078,8 @@ def finish(
         # Empty folders go only for a run that consumes; the residual is reported for any recorded stage.
         removed_folders = adoption_consume.remove_empty_folders(root, run) if run.get("consume", True) else 0
         stage_residual = _stage_residual(root, run, (run, *_earlier_pages(store, run)))
-        if stage_residual is not None:
+        # A folder that a hidden file keeps would show in this count.
+        if stage_residual is not None and not egress.caller_restricted(root):
             stage_residual["removed_empty_folders"] = removed_folders
         # The counts the last `apply` recorded from its own re-hash — never a fresh
         # re-hash at finish time, which could disagree with what was verified then.
@@ -5342,9 +5340,12 @@ def _unscanned(root: Path, store: AdoptionRunStore, page: dict) -> int:
     if len(parts) < 2 or parts[0] != IMPORT_STAGE_DIR:
         return 0
     inner = parts[2:]  # the folder that the scan covered inside the stage, when it did not cover the whole stage
+    importable = _importable(root, root / page["source_root"])
     files = [
         (path, size) for path, size in import_stage.staged_files(root, parts[1])
         if PurePosixPath(path).parts[:len(inner)] == inner
+        # A scan leaves out a file that this caller may not see, so a new scan would not classify it either.
+        and (importable is None or importable(f"{IMPORT_STAGE_DIR}/{parts[1]}/{path}"))
         and not any(_hidden(name) for name in PurePosixPath(path).parts[len(inner):]) and _recordable(path)
     ]
     pages = (page, *_earlier_pages(store, page))

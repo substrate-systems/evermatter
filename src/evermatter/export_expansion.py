@@ -269,7 +269,7 @@ def find_exports(root: Path, import_id: str, *, rewalk: bool = False) -> bool:
     found = _register(root, record, rewalk or journal_blocked or journal_size > record.rows_size)
     if record.sidecars is None:
         export_sidecars.open_pass(
-            root, record, listing=sorted(import_stage.staged_files(root, import_id)), skip=_derived_by(root, record)
+            root, record, listing=sorted(import_stage.seen_files(root, import_id)), skip=_derived_by(root, record)
         )
     return found
 
@@ -301,9 +301,10 @@ def expand(root: Path, import_id: str, *, keep_going: Callable[[], bool], rewalk
         worked = worked or record.sidecars is not None  # a stage with no JSON file keeps no pass, and the call changed nothing
         if not reading:
             return worked
+    seen = {path for path, _size in import_stage.seen_files(root, import_id)}
     for export, state in record.exports.items():
-        if state.get("state") != WORKING:
-            continue
+        if state.get("state") != WORKING or export not in seen:
+            continue  # an export that this caller may not see derives nothing for it
         worked = True
         if not _slice(root, record, export, state, keep_going):
             break
@@ -316,7 +317,7 @@ def _read_sidecars(root: Path, record: _Record, keep_going: Callable[[], bool]) 
     The pass is read first: the photos of a Takeout wait for it, and a stage that holds both a Takeout and an
     app export gives the Takeout the call's budget before the export. A full volume stops the call with the record's `stop`.
     """
-    listing = sorted(import_stage.staged_files(root, record.import_id))
+    listing = sorted(import_stage.seen_files(root, record.import_id))
     try:
         return export_sidecars.advance(root, record, listing=listing, skip=_derived_by(root, record), keep_going=keep_going)
     except OSError as error:
@@ -352,7 +353,7 @@ def _walk(root: Path, import_id: str, record: _Record) -> bool:
     base = root / import_stage.STAGE_DIR / import_id
     not_sent = _derived_by(root, record)
     found = False
-    for path, size in sorted(import_stage.staged_files(root, import_id)):
+    for path, size in sorted(import_stage.seen_files(root, import_id)):
         held = record.exports.get(path)
         if (
             (path in record.exports and (held or {}).get("format") is not None) or not_sent(path)

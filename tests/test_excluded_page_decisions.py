@@ -19,9 +19,9 @@ from _vault_backend import vault_backend as vault_backend
 from test_derived_identifier_egress import (
     KB,
     NOTES,
+    SCOPE_ID,
     WITHHELD_DIR,
     _call,
-    _govern,
     _materialize,
     _page,
     _principal,
@@ -245,7 +245,7 @@ def test_a_kept_revision_shows_beside_an_excluded_page_of_the_name_it_links(
 
 @pytest.mark.parametrize("hidden_when", ("before the scan", "after the plan"))
 def test_an_import_copies_no_file_that_its_caller_may_not_see(
-    tmp_path: Path, granted_writer: None, hidden_when: str
+    tmp_path: Path, granted_writer: None, hidden_by: str, hidden_when: str
 ) -> None:
     """The copy is a page that the caller can read, so a copied file would hand over its text."""
     draft, late = "Loose/Closed/draft.md", hidden_when == "after the plan"
@@ -261,7 +261,15 @@ def test_an_import_copies_no_file_that_its_caller_may_not_see(
     planned = step("adoption_studio", action="plan", run_id=run)
     if late:
         assert draft in _text(planned)
-        _govern(vault, "external", "Loose/Closed/**")
+        if hidden_by == "excluded":
+            (vault / KB / "_access.yaml").write_text("excluded:\n  - Loose/Closed\n", encoding="utf-8")
+        else:  # A rule of its own: the writer's boundary has pinned the scopes that the vault began with.
+            scope, rule = (f"{SCOPE_ID[:-1]}{end}" for end in "XY")
+            for folder, text in {
+                "scopes": f'id: {scope}\nname: Late\npaths: ["Loose/Closed/**"]\n',
+                "rules": f'id: {rule}\nscope_ids: ["{scope}"]\naudience: external\nceiling: 0\n',
+            }.items():
+                (vault / KB / "_Governance" / folder / "late.yaml").write_text(f"governance_version: 1\n{text}", encoding="utf-8")
     else:
         told.append(planned)
     plan = planned.get("plan_id") or planned["diagnostics"]["plan"]["plan_id"]
@@ -270,9 +278,21 @@ def test_an_import_copies_no_file_that_its_caller_may_not_see(
     made = {found for answer in told for found in re.findall(rf"{KB}/Sources/[^\"]*?\.md", _text(answer))}
     copies = [_text(_call(vault, _writer("external"), "read_memory", path=path)) for path in sorted(made)]
     assert "Marmalade" not in "".join([*copies, *map(_text, told)])
+    assert any("Plain words." in copy for copy in copies)
     if not late:
-        assert any("Plain words." in copy for copy in copies)
         assert draft not in "".join(map(_text, told[:-2]))
+
+
+def test_a_scan_of_a_folder_counts_and_quotes_no_hidden_page(tmp_path: Path) -> None:
+    files = {OPEN: _page("Open", "Plain notes.", type="insight"), "Loose/open.md": "# Open\n\n- [fact] Plain words.\n"}
+    hidden = {"Loose/Closed/draft.md": "# Draft\n\n- [marmalade] Marmalade.\n"}
+    told = [
+        _text(_call(_materialize(tmp_path / name / "vault", files | held, "external", "Loose/Closed/**"), _principal("external"),
+                    "adopt_vault", mode="scan-only", path="Loose"))
+        for name, held in (("there", hidden), ("gone", {}))
+    ]
+    assert told[0] == told[1]
+    assert "marmalade" not in told[0].casefold()
 
 
 
