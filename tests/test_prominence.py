@@ -29,6 +29,8 @@ def config(tmp_path, monkeypatch):
     monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
     monkeypatch.delenv("EVERMATTER_SURFACE", raising=False)
     monkeypatch.delenv("EVERMATTER_HOSTED_CELL", raising=False)
+    for hook in (capture_hook, retrieve_hook):  # a run of a hook in this process keeps its account flag
+        monkeypatch.setattr(hook, "_account_level", False)
     return path
 
 
