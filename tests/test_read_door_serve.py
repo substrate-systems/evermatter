@@ -514,19 +514,24 @@ def test_a_rehearsal_is_no_person_at_work(door, vault, monkeypatch):
     assert foreground_signal._path(vault, runtime, create=False).stat().st_mtime_ns == ended
 
 
-@pytest.mark.parametrize(("before", "says", "after"), [
-    ("unfinished", "kept", "warmed"), ("none", "unfinished", "unfinished"), (None, "kept", "warmed"),
-    ("warmed", "none", "warmed"), ("walks", "kept", "walks")])
-def test_a_rehearsal_goes_on_with_a_listing_that_was_not_finished_at_the_start(door, vault, monkeypatch, before, says, after):
-    """Catches a door that lists the whole vault for each read until it ends, because its engine was late at the start."""
+@pytest.mark.parametrize(("before", "says", "reads", "after"), [
+    ("unfinished", "kept", 1, "warmed"), ("none", "unfinished", 1, "unfinished"), (None, "kept", 1, "warmed"),
+    ("warmed", "none", 0, "warmed"), ("walks", "walks", 0, "walks"), ("walks", "none", 1, "none")])
+def test_a_rehearsal_goes_on_with_a_listing_that_was_not_finished_at_the_start(
+    door, vault, monkeypatch, before, says, reads, after,
+):
+    """Catches a door that lists the whole vault for each read until it ends, because its engine was late at the start or
+    the system refused it once. Also catches one that keeps callers waiting for read after read of its own."""
     assert door()[0] == "served"
     monkeypatch.setattr(DOOR, "listing", before)
     monkeypatch.setattr(vault_module, "resolve_vault", lambda: vault)
-    monkeypatch.setattr(read_engine_client, "client", lambda: SimpleNamespace(
-        hard_bound_ms=100, listing=lambda: says,
-        request=lambda *_asked, **_frame: read_engine_client.EngineReply("not_served", "refused")))
+    monkeypatch.setattr(read_engine_client, "client", lambda: SimpleNamespace(listing=lambda: says))
+    asked = []
+    monkeypatch.setattr(read_door_serve, "_rehearse", lambda _name, arguments: (
+        asked.append(arguments), read_door_serve.Pass("deadline")))
     read_door_serve.rehearse_again()
     assert DOOR.listing == after
+    assert sum(arguments is read_door_serve._NO_PAGE for arguments in asked) == reads
 
 
 def test_a_door_that_warms_up_records_no_release(ask, door, vault, monkeypatch):

@@ -682,15 +682,15 @@ def prime() -> str | None:
 
 def rehearse_again() -> None:
     """Rehearse each command once more. A machine that is short of memory puts away what a door that nobody asks holds,
-    and the next read would then wait for it. An engine that had not listed every folder at the start goes on with that,
-    because until then the door lists the vault for each read."""
+    and the next read would then wait for it. An engine that keeps no list of every folder yet goes on with that, because
+    until then the door lists the vault for each read. It gets one read for it, since a caller waits while it lists."""
     from .read_door_process import DOOR
 
     warmed = read_door.commands_in("on", "shadow")
     for name in warmed:
         _rehearse(name, _OPERATIONS[name][1])
-    if "read_memory" in warmed and DOOR.listing not in ("warmed", "walks"):
-        DOOR.listing = _list_folders(lambda: _rehearse("read_memory", _NO_PAGE)[1].reason)
+    if "read_memory" in warmed and DOOR.listing != "warmed":
+        DOOR.listing = _list_folders(lambda: _rehearse("read_memory", _NO_PAGE)[1].reason, reads=1)
 
 
 def _rehearse(name: str, arguments: dict[str, Any]) -> tuple[read_door.Attempt, Pass]:
@@ -711,13 +711,13 @@ def _rehearse(name: str, arguments: dict[str, Any]) -> tuple[read_door.Attempt, 
     raise AssertionError("a rehearsal ends as a pass")
 
 
-def _list_folders(read: Callable[[], str]) -> str | None:
+def _list_folders(read: Callable[[], str], *, reads: int = LISTING_READS) -> str | None:
     """Have the engine list the vault's folders, so that no caller waits for it. ``warmed`` once it keeps them all, else
     what the engine says of its listing: ``unfinished`` where the reads ran out first, or where a folder ends each walk.
     An engine that keeps none walks for each read, so it gets one at most. None when it could not be asked."""
     try:
         engine = read_engine_client.client()
-        for _ in range(LISTING_READS):
+        for _ in range(reads):
             if engine.listing() == "walks":
                 break
             if read() != "deadline":
