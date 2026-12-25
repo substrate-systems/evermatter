@@ -205,11 +205,61 @@ def _vocabulary(root: Path) -> dict[str, Any]:
     }
 
 
-#: Each vault's vocabulary with the basis that it was read from. Reading the registries costs far more than a search.
-_KEPT: dict[Path, tuple[tuple[Any, ...], dict[str, Any]]] = {}
+def _listing(root: Path) -> dict[str, Any]:
+    """How a complete list of units is cut, and what its categories and kinds mean (`unit_listing`,
+    `semantic_language_registry.unit_query_plan`). A label that no map names stands for itself."""
+    from . import category_counts, find, semantic_kinds, semantic_labels, semantic_language_registry, unit_listing
+    from .vault_store import rederive
+
+    language = semantic_language_registry.load_registry(root)
+    core_headings = semantic_language_registry._core_heading_aliases()  # noqa: SLF001
+    named = language._kind_labels()[1]  # noqa: SLF001
+    categories = {
+        label: language.resolve_category(label)
+        for label in sorted({
+            *language.core_categories, *language.core_category_aliases, *language.categories, *language.category_aliases,
+        })
+    }
+    kinds = {
+        label: language.resolve_kind(label)
+        for label in sorted({*language.core_kinds, *core_headings, *language.kinds, *language.kind_aliases, *named})
+    }
+
+    def spelled(spell: Callable[..., set[str]], keys: set[str]) -> dict[str, list[str]]:
+        found = {key: sorted(spell(language, frozenset({key}))) for key in sorted(keys)}
+        return {key: labels for key, labels in found.items() if labels != [key]}
+
+    return {
+        "page_cap": unit_listing.PAGE_CAP,
+        "undated": unit_listing.UNDATED,
+        "short_total": category_counts.SHORT_TOTAL,
+        "limit_pass": rederive.CATEGORY_LIMIT_PASS,
+        "excerpt": find._UNIT_EXCERPT_MAX,  # noqa: SLF001
+        "compact_kind": semantic_kinds.compact_kind(),
+        "invalid": language._has_error_findings(),  # noqa: SLF001
+        "scoped": [label for label, found in categories.items() if found.status == "scope_violation"],
+        "categories": {label: found.resolved or found.key for label, found in categories.items()},
+        "kinds": {label: found.resolved or found.key for label, found in kinds.items()},
+        "category_labels": spelled(
+            semantic_language_registry._category_labels,  # noqa: SLF001
+            {*language.core_categories, *language.categories,
+             *language.core_category_aliases.values(), *language.category_aliases.values()},
+        ),
+        "heading_labels": spelled(
+            semantic_language_registry._heading_labels,  # noqa: SLF001
+            {*language.core_kinds, *core_headings.values(), *language.kinds, *language.heading_aliases.values(),
+             *named.values()},
+        ),
+        "verdicts": dict(language._labels(semantic_labels.VERDICTS)[1]),  # noqa: SLF001
+    }
 
 
-def _kept_vocabulary(root: Path) -> tuple[list[dict[str, str | None]], dict[str, Any]]:
+#: Each vault's vocabulary and the part of it that a list of units reads, with the basis that both were read from.
+#: Reading the registries costs far more than a search.
+_KEPT: dict[Path, tuple[tuple[Any, ...], tuple[dict[str, Any], dict[str, Any]]]] = {}
+
+
+def _kept_vocabulary(root: Path) -> tuple[list[dict[str, str | None]], tuple[dict[str, Any], dict[str, Any]]]:
     """The overlays of the vault and what they say, read again only when an overlay's bytes or a setting changed."""
     from . import epistemic_graph, find, referent_runtime
 
@@ -219,7 +269,7 @@ def _kept_vocabulary(root: Path) -> tuple[list[dict[str, str | None]], dict[str,
         kept = _KEPT.get(root)
         if kept is not None and kept[0] == basis:
             return overlays, kept[1]
-        vocabulary = _vocabulary(root)
+        vocabulary = _vocabulary(root), _listing(root)
         if overlays == _overlays(root):
             _KEPT[root] = (basis, vocabulary)
             return overlays, vocabulary
@@ -642,8 +692,9 @@ def search_frame_state(vault_root: str | os.PathLike[str]) -> dict[str, Any]:
     from . import capabilities
 
     root = Path(vault_root)
-    overlays, vocabulary = _kept_vocabulary(root)
+    overlays, (vocabulary, listing) = _kept_vocabulary(root)
     return {
         "overlays": overlays, **vocabulary, **_constants(), **_settings(root),
         "paging": _paging(capabilities.current_active_surface()),
+        "listing": listing,
     }
