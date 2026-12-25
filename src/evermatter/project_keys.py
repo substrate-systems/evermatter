@@ -38,6 +38,7 @@ from .vault import (
     UnparseableFilenameStyleError,
     batch_atomic_write,
     corrected_title_name,
+    folder_lookalike_key,
     folder_variants,
     kb_root,
     read_bounded_guarded_bytes,
@@ -582,8 +583,8 @@ def project_parent_rel(vault_root: Path) -> str | None:
     return None if parent is None else parent.relative_to(vault_root).as_posix()
 
 
-def child_folder_names(vault_root: Path, directory: Path) -> list[str]:
-    """Names of the folders directly under `directory`; stored folders come from the store.
+def child_folder_names(vault_root: Path, directory: Path, spellings: Iterable[str]) -> list[str]:
+    """Names of the folders directly under `directory` that look like one of `spellings`; stored folders come from the store.
 
     A new key takes the spelling of such a folder and says so, so a folder that is hidden from a restricted caller is left out.
     """
@@ -592,7 +593,10 @@ def child_folder_names(vault_root: Path, directory: Path) -> list[str]:
 
     root = Path(vault_root).resolve()
     parent = directory.resolve().relative_to(root).as_posix()
-    return folders_seen(root, parent, store_directory.folder_names(root, parent))
+    wanted = {folder_lookalike_key(spelling) for spelling in spellings}
+    return folders_seen(root, parent, [
+        name for name in store_directory.folder_names(root, parent) if folder_lookalike_key(name) in wanted
+    ])
 
 
 def _title_case_slug(key: str, existing: Iterable[str] = ()) -> str:
@@ -752,7 +756,10 @@ def plan_project_keys(
     seen: set[str] = set()
     parent = project_folder_parent(root)
     known_folders = sorted(
-        set(proposed_folders.values()) | (set() if parent is None else set(child_folder_names(root, parent)))
+        set(proposed_folders.values()) | (set() if parent is None else set(child_folder_names(root, parent, [
+            *(_title_case_slug(key) for key in keys if type(key) is str), *(name for name in (folders or {}).values() if isinstance(name, str)),
+            *(item.folder for item in replay_introductions),
+        ])))
     )
     for raw in keys:
         if type(raw) is not str or not _SLUG_RE.fullmatch(raw):

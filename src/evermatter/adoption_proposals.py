@@ -157,8 +157,9 @@ def parse_adoption_review_ref(value: str) -> str:
 # --------------------------------------------------------------------------- #
 # identity + fingerprint (reuse review_state verbatim)
 # --------------------------------------------------------------------------- #
-def _proposal_id(kind: str, payload: dict) -> str:
-    raw = _canonical_json({"kind": kind, "payload": payload})
+def _proposal_id(kind: str, payload: dict, submitted_for: str | None = None) -> str:
+    """The id of a proposal. A restricted caller's proposals have ids of their own, so an equal one of somebody else tells them nothing."""
+    raw = _canonical_json({"kind": kind, "payload": payload} | ({"submitted_for": submitted_for} if submitted_for else {}))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 
@@ -252,7 +253,6 @@ def shown_to_caller(root: Path) -> Callable[[dict], bool]:
     full every page that it names. One that names no page does not say what it was written from, so it stays with the
     caller who submitted it. A proposal that names a page of a folder that `_access.yaml` closes is shown to nobody.
     """
-    from . import duplicates
     from .governance import egress
 
     if not egress.caller_restricted(root):
@@ -265,7 +265,7 @@ def shown_to_caller(root: Path) -> Callable[[dict], bool]:
         pages = set(_named_pages(proposal))
         if not pages:
             return proposal.get(_SUBMITTED_FOR) == viewer
-        return all(_page_exists(root, page) and not duplicates.withheld(root, page) for page in pages)
+        return all(_page_exists(root, page) for page in pages)
 
     return shown
 
@@ -324,7 +324,18 @@ def _is_governed_source(path: str) -> bool:
     )
 
 
+def _hidden_page(root: Path, path: str) -> bool:
+    """Whether `_access.yaml` closes the page, or this restricted caller may not read it in full. It then answers as one that is gone."""
+    from . import duplicates
+    from .governance import egress
+
+    clean = _clean(path)
+    return access.refuse_if_excluded(root, clean) or egress.caller_restricted(root) and duplicates.withheld(root, clean)
+
+
 def _page_exists(root: Path, path: str) -> bool:
+    if _hidden_page(Path(root), path):
+        return False
     try:
         get_page_module.get_page(Path(root), path=_clean(path))
     except get_page_module.GetError:
@@ -335,6 +346,8 @@ def _page_exists(root: Path, path: str) -> bool:
 
 
 def _page_frontmatter(root: Path, path: str) -> dict | None:
+    if _hidden_page(Path(root), path):
+        return None
     try:
         return get_page_module.get_page(Path(root), path=_clean(path)).frontmatter or {}
     except Exception:  # noqa: BLE001
@@ -406,7 +419,7 @@ def _validate_supersession_target(root: Path, old_path: Any, findings: list[dict
         )
     frontmatter = _page_frontmatter(root, clean)
     if frontmatter is None:
-        findings.append(_finding("OLD_NOT_FOUND", "old_path", f"{clean} does not exist"))
+        findings.append(_finding("OLD_NOT_FOUND", "old_path", "the page of `old_path` does not exist"))
     elif (
         lifecycle_statuses.Basis(root).classify(
             frontmatter.get("status"), path=clean, frontmatter=frontmatter
@@ -434,13 +447,14 @@ def _validate(root: Path, kind: str, payload: dict, run: dict) -> list[dict]:
         sources = [_clean(s) for s in (payload.get("sources") or [])]
         if not sources:
             findings.append(_finding("MISSING_SOURCES", "sources", "at least one source is required"))
-        for src in sources:
+        # The reply leaves out a row that names a closed path, so a finding gives the place and not the path.
+        for number, src in enumerate(sources, start=1):
             if not _is_governed_source(src):
                 findings.append(
-                    _finding("NOT_A_SOURCE", src, f"{src} is not a governed Source")
+                    _finding("NOT_A_SOURCE", f"sources[{number - 1}]", f"source {number} is not a governed Source")
                 )
             elif not _page_exists(root, src):
-                findings.append(_finding("SOURCES_NOT_FOUND", src, f"{src} does not exist"))
+                findings.append(_finding("SOURCES_NOT_FOUND", f"sources[{number - 1}]", f"source {number} does not exist"))
         _validate_content(payload.get("content"), findings)
 
     elif kind == "entity":
@@ -465,7 +479,7 @@ def _validate(root: Path, kind: str, payload: dict, run: dict) -> list[dict]:
             if not value:
                 findings.append(_finding("MISSING_ENDPOINT", endpoint, f"{endpoint} is required"))
             elif not _page_exists(root, value):
-                findings.append(_finding("ENDPOINT_NOT_FOUND", endpoint, f"{value} does not exist"))
+                findings.append(_finding("ENDPOINT_NOT_FOUND", endpoint, f"the page of `{endpoint}` does not exist"))
         _validate_relation_type(root, payload.get("relation_type"), findings)
 
     elif kind == "supersession":
@@ -488,10 +502,10 @@ def _validate(root: Path, kind: str, payload: dict, run: dict) -> list[dict]:
         subject = _clean(payload.get("subject_path"))
         duplicate = _clean(payload.get("duplicate_of"))
         if not subject or not _page_exists(root, subject):
-            findings.append(_finding("SUBJECT_NOT_FOUND", "subject_path", f"{subject} does not exist"))
+            findings.append(_finding("SUBJECT_NOT_FOUND", "subject_path", "the page of `subject_path` does not exist"))
         if not duplicate or not _page_exists(root, duplicate):
             findings.append(
-                _finding("DUPLICATE_NOT_FOUND", "duplicate_of", f"{duplicate} does not exist")
+                _finding("DUPLICATE_NOT_FOUND", "duplicate_of", "the page of `duplicate_of` does not exist")
             )
         if resolution == "relate":
             # Debt (K19): a producer default that writes one core key; a vault cannot remove a core key.
@@ -781,7 +795,6 @@ def propose(root: Path, *, run_id: str, proposals: list[dict]) -> dict:
     payload = store.load_proposals(run_id)
     existing = payload.get("proposals") or []
     by_id = {p.get("proposal_id"): p for p in existing}
-    shown = shown_to_caller(root)
     from .governance import egress
 
     submitted_for = _viewer() if egress.caller_restricted(root) else None
@@ -795,11 +808,9 @@ def propose(root: Path, *, run_id: str, proposals: list[dict]) -> dict:
         why = str(raw.get("why") or "").strip()
         submitted_bindings = raw.get("bindings") or {}
 
-        proposal_id = _proposal_id(kind, prop_payload)
+        proposal_id = _proposal_id(kind, prop_payload, submitted_for)
         # Idempotent dedup: an identical resubmission returns the existing record.
-        # One that this caller may not see is checked as a new one and changes no record.
-        unseen = proposal_id in by_id and not shown(by_id[proposal_id])
-        if proposal_id in by_id and not unseen:
+        if proposal_id in by_id:
             prior = by_id[proposal_id]
             results.append(
                 {
@@ -882,9 +893,8 @@ def propose(root: Path, *, run_id: str, proposals: list[dict]) -> dict:
         }
         if submitted_for is not None:
             record[_SUBMITTED_FOR] = submitted_for
-        if not unseen:
-            existing.append(record)
-            by_id[proposal_id] = record
+        existing.append(record)
+        by_id[proposal_id] = record
         results.append(
             {
                 "proposal_id": proposal_id,

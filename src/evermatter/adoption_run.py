@@ -65,6 +65,7 @@ from . import (
     request_budget,
     reserved_paths,
     source_taxonomy,
+    state_paths,
 )
 from . import adopt as adopt_module
 from . import overview as overview_module
@@ -693,6 +694,8 @@ class AdoptionRunStore:
         complete = True
         opened = access.indexable_filter(self.vault_root)[1]
         restricted = _restricted_view(self.vault_root) is not None
+        # The count of filed files would judge each page of the import, so a caller under rules gets none, as for the runs.
+        counted = not (restricted and _vault_has_rules(self.vault_root))
         scope = _status_path(path) if path else None
         if path and scope is None:
             raise AdoptionRunError("IMPORT_PATH_OUTSIDE_VAULT", "status takes a vault-relative subtree")
@@ -730,7 +733,7 @@ class AdoptionRunStore:
             except (AttributeError, TypeError):
                 # Legacy listings skip malformed rows; scoped counts still inspect their scope.
                 pass
-            if scope is None:
+            if scope is None or not counted:
                 continue
             if source_root is None:
                 complete = False
@@ -758,7 +761,7 @@ class AdoptionRunStore:
         rows.sort(key=lambda r: r.get("created") if isinstance(r.get("created"), str) else "", reverse=True)
         result = {"runs": rows}
         if scope is not None:
-            result.update(adopted_files=len(adopted) if complete else None, complete=complete)
+            result.update(adopted_files=len(adopted) if complete and counted else None, complete=complete and counted)
         return result
 
 
@@ -1451,7 +1454,8 @@ def _one_view(step: Callable[..., dict]) -> Callable[..., dict]:
             return step(*args, **kwargs)
         token = _CALL_VIEW.set({})
         try:
-            return step(*args, **kwargs)
+            with state_paths.resolution_scope():
+                return step(*args, **kwargs)
         finally:
             _CALL_VIEW.reset(token)
 
@@ -1490,30 +1494,49 @@ def _filed_out_of_sight(root: Path, source_root: str) -> Callable[[str], bool]:
     """Whether a file that has left its stage was filed as a page that this restricted caller may not read.
 
     A rule can hide a file by what is in it, such as a tag. Once the file is filed only its page can still say so. A page
-    that has moved or gone says nothing, so its file counts as hidden. A file that this caller's own scan listed was one
-    that they could see.
+    that has moved or gone says nothing, so its file counts as hidden while the vault has rules. A file that this caller's
+    own scan listed was one that they could see. The pages of one run are judged once, as one set, when a file of it is
+    asked for, so a call pays for the runs that it shows and not for the whole import.
     """
     stage_id = _stage_id_of(source_root)
     if stage_id is None:
         return lambda _path: False
-    viewer = _viewer()
-    keeps = access.outside_excluded(root, egress.restricted_release_filter(root))
+    from .vault_store import read as store_read
+
+    viewer, keeps = _viewer(), egress.restricted_release_filter(root)
+    if keeps is None:
+        return lambda _path: False
 
     @functools.cache
-    def filed() -> dict[str, str]:
+    def filed() -> dict[str, tuple[int, str]]:
+        """Each filed file with the number of the run that filed it last, and its page."""
         return {
-            path: outcome["target_path"] for run in AdoptionRunStore(root).runs_of_stage(stage_id)
-            if run.get(_SCANNED_FOR) != viewer for path, outcome in (run.get("outcomes") or {}).items()
+            path: (number, outcome["target_path"])
+            for number, run in enumerate(AdoptionRunStore(root).runs_of_stage(stage_id)) if run.get(_SCANNED_FOR) != viewer
+            for path, outcome in (run.get("outcomes") or {}).items()
             if isinstance(outcome, dict) and isinstance(outcome.get("target_path"), str)
         }
 
+    @functools.cache
+    def seen(number: int) -> frozenset[str]:
+        indexable = access.indexable_filter(root)[1]
+        pages = sorted({page for run, page in filed().values() if run == number and (indexable is None or indexable(page))})
+        shown = egress.admitted(keeps, pages, kept=True)
+        if _vault_has_rules(root):
+            return shown
+        # Only the mark in its name protects a file in a vault without rules, so a page that is gone hides nothing else.
+        return shown | {page for page in pages if page not in shown and not raw_protection.marked(page)
+                        and not os.path.lexists(root / page) and not store_read.holds_file(root, page)}
+
     def out_of_sight(path: str) -> bool:
-        if keeps is None or os.path.lexists(root / path):
-            return False
-        target = filed().get(path)
-        return target is not None and not keeps(target)
+        held = filed().get(path)
+        return held is not None and not os.path.lexists(root / path) and held[1] not in seen(held[0])
 
     return out_of_sight
+
+
+def _vault_has_rules(root: Path) -> bool:
+    return not egress.release_basis(root, reads_pages=False).policy.empty
 
 
 def _viewer() -> str:
@@ -1590,6 +1613,9 @@ def in_view(root: Path, run: dict, *, residual: bool = True) -> dict:
         seen["verify"] = {**run["verify"], **_verified(seen.get("outcomes") or {})}
     if run.get("finish") and run.get(_FINISHED_FOR) != audience:
         seen["finish"] = {"at": run["finish"].get("at"), **_finish_counts(root, seen, residual=residual)}
+    elif run.get("finish"):
+        # The report page counts every file, so only the owner may open it (`raw_protection.import_record`).
+        seen["finish"] = {**run["finish"], "manifest_path": None}
     return seen
 
 
@@ -2076,6 +2102,11 @@ def _refuse_pending_renames(root: Path, verb: str, *, run_id: str | None = None,
     """
     holds = rename_journal.pending(root, run_id=run_id, under=under)
     if holds:
+        if egress.caller_restricted(root):
+            # The renamed file can be hidden from this caller, and it has no page yet that could say so.
+            raise AdoptionRunError(
+                "RENAMES_PENDING", f"{verb} is refused: a filing of this import was interrupted. Call apply on the run "
+                "that filed it, or ask the owner of the vault to do so.")
         runs = ", ".join(sorted({hold.run_id for hold in holds}))
         # Only the receipt's manifest lets `apply` settle a renamed file; without it `apply` cannot, and the source stays the only copy.
         settled_by_apply = all(import_stage.read(root, hold.import_id) is not None for hold in holds)
@@ -5564,6 +5595,8 @@ def _write_run_manifest(
     verified_total: int,
     today: dt.date,
 ) -> str:
+    from .vault_store import read as store_read
+
     summary = {
         "run_id": run["run_id"],
         "run_ref": run["run_ref"],
@@ -5577,7 +5610,9 @@ def _write_run_manifest(
     writes, rel, _warnings = adopt_module.run_manifest_writes(
         root, run_id=run["run_id"], summary=summary, today=today
     )
-    batch_atomic_write(writes, vault_root=root)
+    # A restricted caller may not read the report, so it does not write one again either.
+    if not (egress.caller_restricted(root) and store_read.holds_file(root, rel)):
+        batch_atomic_write(writes, vault_root=root)
     return rel
 
 

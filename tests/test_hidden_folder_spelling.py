@@ -109,7 +109,7 @@ def test_no_advice_names_a_hidden_folder_and_no_guest_gets_it_for_a_project(way,
     with request_scope(caller):
         assert not vault_module.folder_split_warnings(vault, vault / NOTES / ASKED)
         # The folder of a new project is a place to write in, so for the owner a closed one still counts.
-        assert (CLOSED in project_keys.child_folder_names(vault, vault / NOTES)) is (who is None)
+        assert (CLOSED in project_keys.child_folder_names(vault, vault / NOTES, [ASKED])) is (who is None)
 
 
 def test_the_refusal_of_a_project_folder_names_no_closed_folder(tmp_path) -> None:
@@ -121,7 +121,7 @@ def test_the_refusal_of_a_project_folder_names_no_closed_folder(tmp_path) -> Non
     with request_scope(owner_principal(surface="library")):
         with pytest.raises(ValueError) as refused:
             project_keys.plan_project_keys(vault, ["beds"], folders={"beds": ASKED})
-        with pytest.raises(ValueError) as written:
+        with backend_writer(vault), pytest.raises(ValueError) as written:
             vault_module.batch_atomic_write(
                 [vault_module.PlannedWrite(vault / NOTES / CLOSED / "new.md", TEXT)], vault_root=vault)
     assert "choose another name" in str(refused.value) and "excluded" in str(written.value)

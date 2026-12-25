@@ -29,6 +29,7 @@ from evermatter import (
     rename_journal,
     state_paths,
 )
+from evermatter.governance.principal import RequestPrincipal, request_scope
 
 MiB = 1024 * 1024
 #: Sixteen MiB: far above the few MiB of imports and state that a run reads, and below any adoption ceiling a test sets.
@@ -537,6 +538,11 @@ def test_a_run_whose_renamed_file_waits_for_its_page_refuses_to_leave_it_and_app
     assert refused.value.code == "RENAMES_PENDING"
     assert run_id in refused.value.reason and "Call apply" in refused.value.reason
     assert "keep the source" in refused.value.reason
+    # The renamed file can be hidden from a guest, so the refusal gives them neither the run nor a count.
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp", resolved=True)):
+        with pytest.raises(adoption_run.AdoptionRunError) as told:
+            adoption_run._refuse_pending_renames(vault, verb, under=f"_Imports/{import_id}")
+    assert told.value.code == "RENAMES_PENDING" and run_id not in told.value.reason and "1 " not in told.value.reason
     assert rename_journal.is_held(vault, artifact)
 
     consume._apply(vault, run_id, plan_id)

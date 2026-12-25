@@ -11,6 +11,7 @@ import difflib
 import json
 import os
 import re
+import shutil
 import uuid
 from pathlib import Path
 
@@ -371,6 +372,22 @@ def test_a_guest_cannot_read_the_record_that_an_import_keeps_of_every_file(way: 
     assert rows.get("total_rows"), rows
 
 
+def test_a_guest_cannot_read_the_report_page_of_an_import_that_counts_every_file(tmp_path: Path) -> None:
+    vault = _stage(tmp_path, "rule", "some")
+    _to_the_end(vault, OWNER)
+    listed = json.dumps(_call(vault, OWNER, "browse_memory", path=f"{KB}/_Adoption"))
+    reports = [f"{KB}/_Adoption/{name}" for name in sorted(set(re.findall(r"[\w-]+-adoption-run-[\w-]+\.md", listed)))]
+    assert reports, listed
+    for report in reports:
+        absent = f"{report[:-3]}-none.md"
+        shown, missing = (json.dumps(_call(vault, GUEST, "read_memory", path=path)) for path in (report, absent))
+        assert shown.replace(report[:-3], "<report>") == missing.replace(absent[:-3], "<report>")
+        assert "Applied" in json.dumps(_call(vault, OWNER, "read_memory", path=report))
+    told = json.dumps([_call(vault, GUEST, "browse_memory", path=f"{KB}/_Adoption"),
+                       _call(vault, GUEST, "ask_memory", question="adoption run applied")])
+    assert "-adoption-run-" not in told
+
+
 TAGGED = "01ARZ3NDEKTSV4RRFFQ69G5FC1"
 READER = RequestPrincipal(audience_id="external", surface="mcp", resolved=True)
 
@@ -382,8 +399,7 @@ def test_a_file_stays_hidden_once_the_owner_has_filed_it(way: str, tmp_path: Pat
     def page(title: str, tag: str) -> bytes:
         return f"---\ntype: note\ntitle: {title}\ntags: [{tag}]\n---\n\n# {title}\n\nWords of {title}.\n".encode()
 
-    if way == "tag":
-        monkeypatch.delenv(connector_boundary.CONFIG_ENV)  # a client's limits need every scope to be known before the import
+    monkeypatch.delenv(connector_boundary.CONFIG_ENV)  # with it a caller without a client sees nothing at all
     told = []
     for absent in (False, True):
         ruled = "_Imports/*/box/marmot plan.md,Sources/**/*armot*" if way == "rule" else "Notes/Nowhere/**"
@@ -403,9 +419,57 @@ def test_a_file_stays_hidden_once_the_owner_has_filed_it(way: str, tmp_path: Pat
         _reset()
         run_id = _to_the_end(vault, None)[-1]["run_id"]
         replies = [*_reads(vault, READER, run_id), _studio(vault, READER, "status", run_id=run_id, view="full")]
-        assert "armot" not in json.dumps(replies)
+        assert "armot" not in json.dumps(replies) and "box/open.md" in json.dumps(replies)
         told.append(_plain(replies))
     _same(told)
+
+
+def _two_filed_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, list[str]]:
+    monkeypatch.delenv(connector_boundary.CONFIG_ENV)
+    vault = _materialize(tmp_path / "vault", {}, "external", "Notes/Nowhere/**")
+    members = {f"{folder}/{name}.md": f"# {name}\n\nWords of {name}.\n".encode() for folder, name in
+               (("one", "alder"), ("one", "birch"), ("two", "cedar"), ("two", "douglas"))}
+    assert stage_takeout(vault, members) == IMPORT_ID
+    _reset()
+    runs = []
+    for folder in ("one", "two"):
+        reply = _studio(vault, OWNER, "file", path=f"{STAGE}/{folder}")
+        runs.append(reply["run_id"])
+        while reply.get("continuation"):
+            reply = _studio(vault, OWNER, "file", continuation=reply["continuation"])
+    return vault, runs
+
+
+def test_a_call_of_a_guest_judges_the_filed_pages_of_the_runs_that_it_shows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault, (first, _second) = _two_filed_runs(tmp_path, monkeypatch)
+    judged: list[str] = []
+    admitted = adoption_run.egress.admitted
+
+    def counted(keep: object, paths: object, **options: object) -> frozenset[str]:
+        judged.extend(paths := list(paths))
+        return admitted(keep, paths, **options)
+
+    monkeypatch.setattr(adoption_run.egress, "admitted", counted)
+    status = _studio(vault, READER, "status", path=STAGE)
+    assert len(status["runs"]) == 2 and (status["adopted_files"], status["complete"]) == (None, False)
+    assert not judged
+    _studio(vault, READER, "status", run_id=first, view="full")
+    names = {name for name in ("alder", "birch", "cedar", "douglas") if any(name in path for path in judged)}
+    assert names == {"alder", "birch"} and len(judged) == len(set(judged))
+
+
+@pytest.mark.parametrize("ruled", (True, False))
+def test_a_filed_file_whose_page_is_gone_stays_in_the_import_of_a_vault_without_rules(
+    ruled: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, (first, _second) = _two_filed_runs(tmp_path, monkeypatch)
+    if not ruled:
+        shutil.rmtree(vault / KB / "_Governance")
+    (page,) = [path for path in (vault / KB / "Sources").rglob("*lder*.md")]
+    page.unlink()
+    _reset()
+    told = json.dumps(_studio(vault, READER, "status", run_id=first, view="full"))
+    assert "birch" in told and ("alder" in told) is not ruled
 
 
 def test_a_guest_hears_of_no_import_whose_whole_stage_is_hidden(tmp_path: Path) -> None:
