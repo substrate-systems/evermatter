@@ -1461,7 +1461,7 @@ While a caller's scope or its cell is at a kept cap, the caller's `save_notice` 
 
 ### Requirement: Keeping an input fails open within a bound
 
-The kept write SHALL have its own bound within the write budget. A refusal other than busy that a caller awaits SHALL have a bound of 5 s instead. A miss SHALL leave the input in its held claim. When that is not possible, the reply SHALL say `kept: unavailable` with "Evermatter could not keep your input this time", and the service SHALL count it and alert. Under load, misses SHALL stay under 0.1% of refused covered saves. A vault's first refused save SHALL create its intake store before that bound, waiting for a lock no longer than a busy answer's bound.
+The kept write SHALL have its own bound within the write budget; a refusal other than busy that a caller awaits SHALL have 5 s instead. A miss SHALL leave the input in a held claim. When that fails too, the reply SHALL say `kept: unavailable` with "Evermatter could not keep your input this time", and the service SHALL count it and alert. Under load, such misses SHALL stay under 0.1% of refused covered saves. A vault's first refused save SHALL first create its intake store.
 
 #### Scenario: A kept write that misses its bound says so
 
