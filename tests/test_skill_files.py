@@ -11,7 +11,7 @@ from _vault_backend import vault_backend as vault_backend
 from test_governance_egress import _external
 from test_working_set_withheld_twins import _withhold
 
-from evermatter import commands, skill_block, skill_files
+from evermatter import commands, list_directory, reserved_paths, skill_block, skill_files
 from evermatter.governance import principal
 from evermatter.writer_lease import invoke_command
 
@@ -81,6 +81,28 @@ def test_a_file_egress_withholds_is_neither_listed_nor_counted(vault: Path) -> N
     assert [file.path for file in outside.files] == ["references/checklist.md"]
     assert outside.omitted == 1
     assert SECRET in [file.ref for file in owner.files]
+
+
+@pytest.mark.parametrize("vault_backend", ["file"], indirect=True)
+def test_a_folder_that_changes_while_it_is_listed_says_so_and_is_no_folder_without_files(vault: Path, monkeypatch) -> None:
+    """Catches a skill that seems to have no files because a file moved during the listing. A folder that is withheld
+    from the caller still reads as one without files, so the mark tells nobody of it."""
+    def changed(*_args, **_options):
+        raise reserved_paths.ReservedPathLeafError("IDENTITY_CHANGED")
+
+    _skill_folder(vault)
+    folder = SKILL.rpartition("/")[0]
+    assert _files(vault).files
+    with monkeypatch.context() as moving:
+        moving.setattr(reserved_paths, "list_generic_tree", changed)
+        with pytest.raises(skill_files.FolderUnread):
+            _files(vault)
+        with (principal.request_scope(principal.owner_principal(surface="library")),
+              pytest.raises(list_directory.ListDirectoryError) as told):
+            list_directory.list_directory(vault, path=folder, recursive=True)
+    assert told.value.as_dict() == {"code": "NOT_FOUND", "reason": f"path does not exist: {folder}"}
+    _withhold(vault, SKILL, CHECKLIST, SCRIPT, ceiling=0)
+    assert _files(vault, _external()).files == ()
 
 
 @pytest.mark.parametrize("vault_backend", ["file"], indirect=True)

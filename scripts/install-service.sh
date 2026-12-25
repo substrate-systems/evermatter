@@ -34,6 +34,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 . "$SCRIPT_DIR/_service-common.sh"
+# When this script starts in the checkout, its doctor commands read the .env there, also from a release environment.
+export EVERMATTER_FOLDER_ENV="$REPO_ROOT"
 
 # The bind host and port may be named under any of their names in the process environment.
 BIND_HOST="$(evermatter_process_setting EVERMATTER_BIND_HOST)"
@@ -1112,6 +1114,10 @@ TRANSITION_SUCCEEDED=1
 # RENDERED_VAULT, not VAULT: it is the value service.env carries and doctor checked; the shell's read of the dotenv can differ.
 evermatter_sync_managed_manifest_vault "$VENV_PYTHON" "$RENDERED_VAULT" "http://127.0.0.1:${PORT}" \
     || echo "warning: could not check that the managed install manifest names $RENDERED_VAULT; run scripts/upgrade.sh to rewrite it" >&2
+
+# Only now, because the fetch can take minutes and the service was stopped until here. The launcher that was just
+# installed starts an engine that comes later.
+[[ "$MODE" != "release" ]] || evermatter_add_read_engine "$VENV_PYTHON"
 
 echo "Installed and verified '$SERVICE_ID' on $OS at ${BIND_HOST}:${PORT}."
 echo "  mode:       $MODE"

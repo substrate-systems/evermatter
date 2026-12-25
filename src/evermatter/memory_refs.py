@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeVar, overload
 from urllib.parse import unquote
 
 from . import (
+    access,
     call_spans,
     context_refs,
     foreground_priority,
@@ -796,7 +797,7 @@ class ReferenceIndex:
         stored = _store_identity_owners(self.vault_root, [normalized])
         if stored is not None:
             # A store commit is visible at its acknowledgement: no pending custody, no scan.
-            return _one_owner(normalized, list(stored[normalized]))
+            return _one_owner(self.vault_root, normalized, list(stored[normalized]))
         if not self.available():
             try:
                 self.rebuild_all()
@@ -809,7 +810,8 @@ class ReferenceIndex:
             rows = self._paths_for_id(normalized)
         if not rows:
             rows = self._scan_paths_for_id(normalized)
-        return _one_owner(normalized, _apply_pending_identity(self.vault_root, normalized, rows))
+        rows = _apply_pending_identity(self.vault_root, normalized, rows)
+        return _one_owner(self.vault_root, normalized, rows)
 
     def _paths_for_id(self, exomem_id: str) -> list[str]:
         conn = self._connect()
@@ -1611,11 +1613,11 @@ def resolve_identifier_read_only(vault_root: Path, value: str) -> str:
             raise ReferenceError("INVALID_REFERENCE", f"invalid memory reference: {raw!r}")
         stored = _store_identity_owners(Path(vault_root), [memory_id])
         if stored is not None:
-            return _one_owner(memory_id, list(stored[memory_id]))
+            return _one_owner(Path(vault_root), memory_id, list(stored[memory_id]))
         # The identity projection answers when it is current, and the scan only when it is not. Both
         # apply one membership rule, and pending custody applies to either answer.
         rows = paths_for_ids_read_only(Path(vault_root), [memory_id]).get(memory_id, ())
-        return _one_owner(memory_id, list(rows))
+        return _one_owner(Path(vault_root), memory_id, list(rows))
     return _path_of_reference(raw)
 
 
@@ -1638,7 +1640,7 @@ def identifier_resolver_read_only(
     def resolve(value: str) -> str:
         memory_id = parse_memory_ref(str(value or "").strip())
         if memory_id is not None and memory_id in owners:
-            return _one_owner(memory_id, list(owners[memory_id]))
+            return _one_owner(root, memory_id, list(owners[memory_id]))
         return resolve_identifier_read_only(root, value)
 
     return resolve
@@ -1758,7 +1760,7 @@ def write_refusal(vault_root: Path, rel: str) -> str | None:
 
     Call it while `governed_pages` is suspended: the ownership read scope it opened is still active.
     """
-    from . import access, recall_policy
+    from . import recall_policy
     from .collection_store import ownership
 
     reason = access.writable_reason(vault_root, rel)
@@ -2072,8 +2074,12 @@ def drift(vault_root: Path) -> list[dict[str, str]]:
 _T = TypeVar("_T")
 
 
-def _one_owner(exomem_id: str, rows: list[str]) -> str:
-    """The one page that holds ``exomem_id``, or the error that says why there is not one."""
+def _one_owner(vault_root: Path, exomem_id: str, rows: list[str]) -> str:
+    """The one page that holds ``exomem_id``, or the error that says why there is not one.
+
+    A page in an `excluded` folder of `_access.yaml` is absent, so it neither answers nor counts.
+    """
+    rows = [rel for rel in rows if not access.refuse_if_excluded(vault_root, rel)]
     if len(rows) > 1:
         # A COUNT, never the paths. Merging or duplicating identities is
         # what manufactures a collision, so a caller can manufacture one

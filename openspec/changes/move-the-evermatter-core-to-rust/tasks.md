@@ -18,6 +18,7 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] 2.7 The ancillary commands.
 - [ ] 2.8 The protocol, with a setting that brings the Python listener and its filter back until 2.9.
 - [ ] 2.9 Retirement of Python's core paths, after an explicit approval.
+  - Before it: the core computes the list of due items itself. Until then the worker computes it, and during a recall the engine asks the door's copy of it, never the worker (D1, D10).
 
 ## 3. Reads 1 (design D10)
 
@@ -30,17 +31,73 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [x] 3.4 Cost nothing while the switches are off.
   - Proof: `test_with_the_defaults_a_service_runs_and_writes_nothing_for_a_door` in `native/test_read_door_service.py` finds each process and each file in a service with a shadow, and none of them with the defaults.
 - [ ] 3.5 Replay recorded requests on a copy of the service's store, and judge both replies with the shadow's judge.
-- [ ] 3.6 Run the shadow on the installed service over one night and one restart, until `this_release.blocks_a_switch` holds nothing that result 3 of design D10 does not allow, and count every hand-back by its reason.
-- [ ] 3.7 Before the first switch: compare a sample of the replies that the door has served with the worker's, and count them as the shadow does, so that every later release is judged live too.
-- [ ] 3.8 Before the first switch: let a door that is `on` rest as the shadow does after repeated deadlines, so that a slow engine cannot make every read wait.
+- [ ] 3.6 Run the shadow on the installed service over one night and one restart, until `this_release.blocks_a_switch` holds nothing that result 3 of design D10 does not allow, count every hand-back by its reason, and explain each `worker_busy` read before the switch.
+- [x] 3.7 Before the first switch: compare a sample of the replies that the door has served with the worker's, and count them as the shadow does, so that every later release is judged live too.
+  - Proof: `tests/test_read_door_on.py` has an engine that is wrong, a store that moves between the two replies, and the limits in number, time and memory. `test_a_sample_of_what_the_door_served_is_compared_with_the_workers_reply` in `native/test_read_door_service.py` makes the real engine's reply wrong under the real service.
+- [x] 3.8 Before the first switch: let a door that is `on` rest as the shadow does after repeated deadlines, so that a slow engine cannot make every read wait.
+  - Proof: `tests/test_read_door_on.py` counts how often a silent engine is asked, and `test_an_engine_that_hangs_makes_three_reads_wait_and_no_more` in `native/test_read_door_service.py` stops the real engine under the real service.
+- [x] 3.13 Before the first switch: give a command back to the worker once a second read confirms that the door served a wrong reply, for the rest of the release or until its owner clears it.
+  - Proof: `tests/test_read_door_on.py` has the confirmed difference, the ones that a second read does not confirm, a hidden page beside a store that moves, the other command, a door that starts again, a store that cannot be read and the owner's way back. The native test of 3.7 does it with the real engine and socket, and kills the door in between.
+- [x] 3.14 Before the first switch: serve nothing while the launcher or the door is of a release that takes no sample, and let the owner withdraw a command without a restart.
+  - Proof: `tests/test_read_door_on.py` offers a read as the launcher of 0.259.0 does, and withdraws and clears a command. `tests/test_read_door_end.py` has a door that keeps no samples. `tests/test_unattended_install.py` refreshes a launcher that lacks the read door.
+- [x] 3.15 Take a withdrawal over to the next release: the command runs in the shadow there, although its switch says on, until that release's own comparisons forbid a switch no longer or its owner clears it.
+  - Proof: `tests/test_read_door_on.py` has two releases with one store: a command that comes back after enough equal replies, one with a wrong reply in the shadow, the owner's decision in both directions with a third release after it, and the way back to the release that was wrong.
 - [ ] 3.9 Turn the two commands on for the installed service, one at a time, each when it has the three results of design D10.
-- [ ] 3.10 Publish the engine with each release and keep it in a folder of its own beside the service, without making a release or an install depend on it (design D11).
-  - Proof: `test_the_read_engine_cannot_hold_up_or_fail_a_release`, `test_a_retry_publishes_the_engine_wheels_of_the_first_build` and `tests/test_read_engine_by_hand.py`. This stays open until a release has put the wheels on PyPI.
-- [ ] 3.11 The installers fetch the engine once its project exists on PyPI, with a check of who published it. Until then an operator adds it by hand (`docs/release.md`).
+- [x] 3.10 Publish the engine with each release and keep it in a folder of its own beside the service, without making a release or an install depend on it (design D11).
+  - Proof: `test_the_read_engine_cannot_hold_up_or_fail_a_release`, `test_a_retry_publishes_the_engine_wheels_of_the_first_build` and `tests/test_read_engine_install.py`. Release 0.259.0 has its wheels on PyPI.
+- [x] 3.11 Every install and upgrade on Linux fetches the engine of its own release from PyPI, with a check of who published it, and goes on without it when that fails (design D11).
+  - Proof: `tests/test_read_engine_install.py` with invented wheels and the real uv, also for an engine that comes after the upgrade; `test_an_engine_that_comes_later_starts_without_a_restart_of_the_service`, `test_a_staged_release_fetches_its_read_engine_and_goes_on_without_it`, and `test_every_release_path_fetches_the_read_engine_and_ends_well_without_it`.
 - [ ] 3.12 Take the lease credential from the door again: the worker states the owner of the collection store over the control link. Do this before `on` becomes anybody's default (design D10).
 
-## 4. Closure
+## 4. Reads 2, search (design D10)
 
-- [ ] 4.1 On the installed service, every command in `programme-public-warm` meets its row over one window, on Linux and on Windows.
+- [x] 4.1 Answer searches in the engine in both layouts, and refuse every search that it cannot rank as Python does.
+  - Proof: `native/test_search_parity.py` compares the replies, the records and the log rows with Python's.
+- [x] 4.2 Serve the owner's searches through the door: the release of every page that a reply names, the receipt, the log row, a time limit of their own, and no wait for a known refusal.
+  - Proof: `tests/test_read_door_search.py`. `native/test_read_door_search.py` gets the worker's own reply from the real service, and holds each known refusal against the engine's.
+- [x] 4.3 Compare searches in shadow, and show what callers would wait with the switch `on`.
+  - Proof: the same two files, and the scoreboard in both layouts.
+- [ ] 4.4 Run the shadow on the installed service, and check that the release's time limit fits (design D10, *The limit is a constant of the release*). If it does not, ship another one, and compare again from zero. Turn searches on when the command has the three results.
+- [ ] 4.5 Before 4.4 or 5.6 turns a command on: decide from one day of the shadow whether the copies and the rehearsals of every command get a place of their own in the door. They get one when more than one in a hundred of the callers' searches and recalls found the shared place taken: `timed` in the `slots` lines of `handed_back` for the two commands, against their `reads` under `this_release`, less those handed back as `surface` (design D10, *One search or recall at a time*).
+- [ ] 4.6 Before 4.4 or 5.6 turns a command on: let searches and recalls read the names of files that the store does not own.
+  The engine looks for the target of a link among the store's pages. When a file outside the managed folder alone has the
+  linked name, Python shows the title of that file in an excerpt and the engine shows the name as written. A recall can
+  also give another reason for a related page, or name a successor that Python leaves out. The page lookups of reads 4
+  hold the rule already. Tests: one search excerpt, one related page and one replaced lead of a recall.
+- [ ] 4.7 Before 4.4 or 5.6 turns a command on: hand a search or a recall back when the order of two rows with one
+  stored vector changes its reply. The engine orders such copies by path, and the worker orders them otherwise.
+
+## 5. Reads 3, recall (design D10)
+
+- [x] 5.1 Answer recalls in the engine, and refuse every recall that it cannot put together as Python does.
+  - Proof: `native/test_recall_parity.py`, `native/test_recall_day_parity.py` and the parity tests beside them compare the packets, the records and the log rows with Python's.
+- [x] 5.2 Keep a copy of the worker's recall state in the door, and pass every recall while the copy may be out of date.
+  - Proof: `tests/test_read_door_state.py`, and `test_what_is_due_since_a_moment_is_in_the_recall_right_after` in `native/test_read_door_recall.py`.
+- [x] 5.3 Serve the owner's recalls through the door, and tell a caller each thing once.
+  - Proof: `tests/test_read_door_recall.py`. `test_a_session_is_told_each_thing_once_with_and_without_the_door` in `native/test_read_door_recall.py` plays one session with the worker alone and with the door.
+- [x] 5.4 Compare recalls in shadow, and name each part that the shadow leaves out.
+  - Proof: the same two files, and the scoreboard in both layouts.
+- [ ] 5.5 Serve what the hook of a coding agent asks over REST: its recalls (`/api/recall_context`) and its searches (`/api/search_memory`). The door has routes for MCP calls alone, so both stay with Python until then, and the shadow counts them as `surface`. For a recall the engine needs nothing more, because it admits one over REST. The door needs the route, and a judge that reads REST replies: the judge of today reads MCP replies only, so each comparison would end as `unreadable`. For a search the engine has to follow too: it answers one only as the MCP surface does.
+- [ ] 5.6 Run the shadow on the installed service, and check the time limit as in 4.4. Turn recalls on when the command has the three results.
+- [ ] 5.7 Give the engine a timed series of its own in `latency-measurements.yml`, for page reads, records queries, searches and recalls, and run `native/test_recall_day_time.py` there. This comes before `on` is the default of any read command.
+- [ ] 5.8 After the first release with recalls: have the worker send the English word sets of `recall/anaphora.rs` and the due-word pattern of `recall/units/session.rs` in the frame. The engine repeats Python's lists there, so a changed list has two places.
+- [ ] 5.9 Before Python's core paths retire: port each form of the four commands that goes back to Python today, or take it out of the command by a decision of its own. The reason in the status stands in brackets.
+  - Every command: a request over REST (`surface`; 5.5 is for the hook's). A vault that Python reads from its files (`file_mode`), and one with governance state that the engine does not decide on (`governance`). A vault whose reserved paths the worker could not check (`held_fs`), a page with a shape, a field or a type that the engine does not render (`page_unported`), and a name that the engine does not resolve (`name_unresolved`).
+  - Page reads: a vault of the root layout (`vault_layout`). The parts `history` and `brief`, a next page (`more`), two options at once, and every option but `unit_ref`, `frontmatter_only`, `include_raw` and `offset` (`args_unported`). A unit with links (`unit_links`), and citations that the engine does not render (`citations`). A page that has an approval (`approval`), and one that another page replaced or whose receipt cannot be checked (`replaced`). Every read that ends in an error, whatever its reason.
+  - Records queries: every action but `query`, `find_title` and the list of collections, and a `detail` other than `full` (`args_unported`). The list of collections too, until the door can tell that the worker's count of waiting notes missed a save (`full_list`). The engine keeps its answer to that list for then; until then only the tests and the corpus use it. Storage or a schema that the engine does not read (`collection_shape`), and a row with a link whose text Python derives (`projected_links`).
+  - Searches: the pack of a `deep` search, which Python makes in the door. `deep` with `graph_enrich` (`graph_enrich_unported`), a question within `projects` (`projects_unported`), and a search that the reranker may order again (`reranker`). `people`, `filters`, a next page (`more`), a `limit` under one, and the options `mode`, `relations`, `categories`, `kinds`, `pending_write_refs` and `result_level` (`args_unported`). A search without words, which lists the newest pages, and a question with characters that Python may read in another way (`args_unported`). A small dataset whose values match (`dataset_values`), and a question that is too long to rank in time (`question_too_long`).
+  - Recalls: `anchor`, `pending_write_refs`, `include_timings`, `purpose`, a conversation or a `task_refresh` without a turn, and a continuity token that names methods (`args_unported`). A host whose model orders the leads, and a name inside a longer word of the turn (`not_ported`).
+  - Searches and recalls: a way to rank by vectors or by pictures that the engine does not carry (`vector_lane`, `image_lane`). The settings that leave them to Python (`surface`; `read_engine_settings.py` lists them).
+  - What the worker still tells or finds for a recall: the upkeep item (`upkeep_due`), the episode advice (`episode_due`), and the list of what is due.
+  - What the door hands back after the engine has answered: a refusal, which the worker words itself (`refused`), a reply that the release step changes in a place that the worker counts or cuts (`scrubbed`), one that names a page that may not leave (`withheld`) or that was replaced (`links_to_replaced`), and one that is too large (`reply_too_large`).
+  - This list is not complete. Before the task closes, every reason in `Reason` (`protocol.rs`) and every `Pass` of the door has a line here, or is named as one that passes by itself. `args_unported`, `not_ported` and `surface` each stand for many forms, so each place in the code that gives one of them needs its own line.
+- [x] 5.10 Before any command is turned on: bring a walk for the private files that a name change crossed forward by the log of name changes, in place of a third walk that holds every change back (design D10, *Serving*).
+- [ ] 5.11 Before any command is turned on: give the second look at a wrong served reply a place in the door that no copy and no rehearsal can take. Without a place it does not happen, and the command stays on until a later sample (design D10).
+- [ ] 5.12 Before any command is turned on: read the memory of the door's Python process on the installed service, after a day of the shadow, against its limit (`EVERMATTER_READ_DOOR_MEMORY_MB`). Raise the limit or keep less when the door comes near it (design D10).
+- [ ] 5.13 Before reads of records are turned on in a vault that is its own root folder: measure them there. The engine lists no folder of such a vault, so the door lists the whole vault for each read (design D10).
+
+## 6. Closure
+
+- [ ] 6.1 On the installed service, every command in `programme-public-warm` meets its row over one window, on Linux and on Windows.
   - Proof: a private report names the release and the window for each command.
-- [ ] 4.2 Archive this change with `openspec archive`. Run the strict gate before and after.
+- [ ] 6.2 Archive this change with `openspec archive`. Run the strict gate before and after.

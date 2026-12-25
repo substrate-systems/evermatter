@@ -43,7 +43,7 @@ from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_scope_sets import commit
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import commands, doctor, epistemic_graph, kbdir, sensitivity_classes
+from evermatter import commands, doctor, epistemic_graph, kbdir, memory_refs, sensitivity_classes
 from evermatter.governance import store
 from evermatter.governance.principal import request_scope
 from evermatter.vault_store import derivation, importer, projector, rederive, sensitivity_lineage, write
@@ -720,7 +720,7 @@ def test_the_naming_proof_needs_every_trigger(stored, writer):  # noqa: F811
     triggers = [name for (name,) in writer.connection.execute(
         "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'sensitivity_name_rule_%'",
     )]
-    assert len(triggers) == 3
+    assert len(triggers) == 4
     for name in triggers:
         with writer.handle.transaction() as tx:
             tx.execute(f"DROP TRIGGER {name}")
@@ -753,3 +753,83 @@ def test_a_removed_file_gets_its_trailing_paths_under_each_layout(monkeypatch, l
     monkeypatch.setattr(kbdir, "_BOUND", kbdir.Managed(layout))
     assert "scans/chart.png" in sensitivity_lineage._names_of_path(path)
     assert sensitivity_lineage._names_of_path("tcp/ip") == from_title
+
+
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_a_row_gives_its_class_to_each_page_of_its_own_collection_alone(served, writer, upgrade):  # noqa: F811
+    """Defect: collections give the page that shows their rows one file name, and each row named its page by it too. So
+    the class of one row withheld the page of every collection, and each such page kept a stored link to every row. By
+    its path alone, a row would not name a copy of its page, nor the page of a folder that the owner renamed."""
+    from test_collection_store_summary import sqlite_text
+    from test_collection_store_writer import CID, manifest_text
+
+    restrict_external(served, HEALTH)
+    log, scan = "7d3f0c52-1b7e-4c7a-9a55-2f6f3f1f0a11", "Knowledge Base/Sources/Clinic Scan.md"
+    page = "Knowledge Base/Records/Clinic Log/_collection.md"
+    commit(writer, {scan: note(f"title: Clinic Scan\ntype: source\nexomem_id: {memory_refs.new_id()}\n{HEALTH}\n")})
+    with request_scope(OWNER):
+        text = sqlite_text(manifest_text()).replace(CID, log).replace("title: Work", "title: Clinic Log")
+        writer.create_collection(page, text, why="log", scaffold=False)
+        held = writer.inspect_collection(log)["lifecycle_guards"]["expected_container_hash"]
+        writer.bulk_upsert_records(log, rows=[{"item": {"title": "Blood pressure", "count": 1}}], why="capture",
+                                   source=scan, expected_container_hash=held)
+        settle_lineage(served, writer)
+    copy, trashed = page.replace("Clinic Log", "Clinic Log copy"), page.replace("Records", "_trash/2026-12-01")
+    renamed = page.replace("Clinic Log", "Visit Log")
+
+    def refresh(*paths):
+        write.commit(writer, write.StoreChange(write.Origin.OUTSIDE_EDITOR, "outside refresh", refresh=paths))
+        settle_lineage(served, writer)
+
+    shown = [page, copy, trashed]
+    for path in shown:
+        (served / path).parent.mkdir(parents=True)
+        (served / path).write_text(text, encoding="utf-8")
+    refresh(*shown)
+
+    def pages():
+        """The class of the page that shows each collection."""
+        return dict(writer.connection.execute(
+            "SELECT i.key, s.class FROM sensitivity_items i LEFT JOIN sensitivity_support s USING(item_id) "
+            "WHERE i.key LIKE '%/_collection.md'",
+        ).fetchall())
+
+    others = dict.fromkeys(pages().keys() - {*shown})
+    assert len(others) > 2
+    if upgrade:
+        with writer.handle.transaction() as tx:
+            batch = sensitivity_lineage._Batch(tx)
+            for (row,) in tx.execute("SELECT DISTINCT stater FROM sensitivity_claims WHERE target = ? AND reverse = 1",
+                                     (page,)).fetchall():
+                held = [(key, 1) for (key,) in tx.execute(
+                    "SELECT lookup_key FROM sensitivity_claims WHERE stater = ? AND reverse = 1", (row,),
+                )]
+                sensitivity_lineage._add_claims(batch, row, {
+                    (key, 1): page for key in epistemic_graph.dependency_keys_for_page(page, None)
+                })
+                sensitivity_lineage._drop_claims(batch, row, held)
+            sensitivity_lineage._finish(batch)
+            tx.execute("DELETE FROM store_meta WHERE key = 'sensitivity_name_rule'")
+        assert pages() == dict.fromkeys([*others, *shown], "health"), "an earlier release left it so"
+        while not named(writer):
+            sensitivity_lineage.settle(served, writer, deadline=0.0)
+            now = pages()
+            assert {now[path] for path in shown} == {"health"}, "each of them holds the class at every step"
+        assert finish_upgrade(served, writer) == 0
+    assert pages() == {**others, **dict.fromkeys(shown, "health")}
+
+    (served / copy).parent.rename((served / renamed).parent)
+    refresh(copy, renamed)
+    assert pages() == {**others, **dict.fromkeys([page, trashed, renamed], "health")}
+    reads_as_fresh(served)
+
+
+def test_a_row_of_a_log_still_names_each_page_of_its_file_name():
+    """The text of a log carries no identity of its collection, so a copy of it keeps the classes by the file name."""
+    cid, folder = memory_refs.new_id(), "Knowledge Base/Records/Clinic Log"
+    log = sensitivity_lineage._shown_claims(cid, f"{folder}/Log.md", f"{folder}/_collection.md")
+    copy = sensitivity_lineage.page_names("Knowledge Base/Records/Clinic Log copy/Log.md", "Clinic Log", None, ())
+    assert copy & {key for key, _ in log}
+    summary = sensitivity_lineage._shown_claims(cid, f"{folder}/_collection.md", f"{folder}/_collection.md")
+    other = sensitivity_lineage.page_names("Knowledge Base/Records/Walks/_collection.md", "Walks", memory_refs.new_id(), ())
+    assert not other & {key for key, _ in summary}

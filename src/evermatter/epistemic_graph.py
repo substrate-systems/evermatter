@@ -2635,12 +2635,26 @@ def _dependency_records(
     body: str, candidates: semantic_units.SemanticUnitCandidates, frontmatter: Mapping[str, Any],
 ) -> list[tuple[str, str, bool]]:
     """Deduplicated authored link targets and their conservative lookup keys."""
-    notes = markdown_relations.interpret_markdown_relations(
-        candidates.note_relations,
-        relation_types=frozenset(item.kind for item in candidates.note_relations.candidates),
-        retain_unknown=True,
-    )
-    canonical_lines = {relation.line for relation in notes.relations if relation.canonical}
+    records: list[tuple[str, str, bool]] = []
+    for raw_target, body_link in _authored_targets(body, candidates, frontmatter).items():
+        keys = _dependency_lookup_keys(raw_target)
+        if not keys:
+            page, fragment = _split_target_fragment(raw_target)
+            if not page and fragment:
+                keys.add("")  # A local fragment has no external name to look up.
+        for lookup_key in sorted(keys):
+            records.append((lookup_key, raw_target, body_link))
+    return records
+
+
+def _authored_targets(
+    body: str,
+    candidates: semantic_units.SemanticUnitCandidates,
+    frontmatter: Mapping[str, Any],
+) -> dict[str, bool]:
+    """Each link target as written, and whether a body link outside the relation section has it."""
+    notes = _note_relations(candidates)
+    canonical_lines = {relation.line for relation in notes if relation.canonical}
     targets: dict[str, bool] = {}
     line, previous = 1, 0
     for match in vault_module.find_body_wikilinks(body):
@@ -2658,18 +2672,56 @@ def _dependency_records(
         ),
     ):
         targets.setdefault(raw, False)
-    records: list[tuple[str, str, bool]] = []
-    for raw_target, body_link in targets.items():
-        if not raw_target or raw_target.endswith("/"):
-            continue
-        keys = _dependency_lookup_keys(raw_target)
-        if not keys:
-            page, fragment = _split_target_fragment(raw_target)
-            if not page and fragment:
-                keys.add("")  # A local fragment has no external name to look up.
-        for lookup_key in sorted(keys):
-            records.append((lookup_key, raw_target, body_link))
-    return records
+    return {raw: body_link for raw, body_link in targets.items() if raw and not raw.endswith("/")}
+
+
+def _note_relations(
+    candidates: semantic_units.SemanticUnitCandidates,
+) -> list[markdown_relations.MarkdownRelation]:
+    """The page's own relation bullets.
+
+    The note grammar admits every grammar-valid row with a target; membership of a legacy row
+    without a colon is the selected interpretation's choice.
+    """
+    return markdown_relations.interpret_markdown_relations(
+        candidates.note_relations,
+        relation_types=frozenset(item.kind for item in candidates.note_relations.candidates),
+        retain_unknown=True,
+    ).relations
+
+
+def _unit_relation_label(relation: semantic_blocks.SemanticRelation) -> str:
+    """The label that a unit's relation is stored under, normalized so a reader can look it up."""
+    return relation_registry.normalize_relation(relation.raw.split(":", 1)[0])
+
+
+class AuthoredReferences(NamedTuple):
+    """What a page's body names, as written: each relation as `(label, target)`, and every link."""
+
+    relations: tuple[tuple[str, str], ...]
+    links: tuple[str, ...]
+
+
+def authored_references(rel: str, source: str) -> AuthoredReferences:
+    """The references that `page_graph_rows` stores for the body of the page `source` at `rel`.
+
+    It reads the text alone, through the parse and the rules of that derivation, and resolves no
+    target. A reader of a page whose graph rows are still to come sees here what they will name. It
+    raises where the parse does.
+    """
+    from . import semantic_contract
+
+    _, body, _ = vault_module.parse_frontmatter(vault_module.markdown_lf(source))
+    body, _ = semantic_contract.authored_body(body, rel)
+    candidates = semantic_units.scan_semantic_units(body, path=rel)
+    relations = [
+        (_unit_relation_label(relation), relation.target)
+        for unit in semantic_units.candidate_units(candidates) for relation in unit.relations
+    ]
+    relations.extend((relation.kind, relation.target) for relation in _note_relations(candidates))
+    return AuthoredReferences(
+        tuple(dict.fromkeys(relations)), tuple(_authored_targets(body, candidates, {})),
+    )
 
 
 def fragment_dependency_targets(
@@ -3897,8 +3949,10 @@ class EpistemicGraphIndex:
 
         return store_mode.store_mode_for_reads(self.vault_root) or self.path.exists()
 
-    def available(self) -> bool:
-        conn = self._open_read_snapshot()
+    def available(self, *, reader: Callable[[str], bool] | None = None) -> bool:
+        """Whether the graph can answer; `reader` is a restricted caller's view
+        (`_open_read_snapshot`)."""
+        conn = self._open_read_snapshot(reader=reader)
         if conn is None:
             return False
         conn.close()
@@ -11211,6 +11265,7 @@ class EpistemicGraphIndex:
         truncated: set[str] | None = None,
         admits: Callable[[str], bool] | None = None,
         governed: bool = False,
+        reader: Callable[[str], bool] | None = None,
     ) -> list[GraphNeighbor]:
         """Typed edges touching `seeds` in both directions, batched over SQL.
 
@@ -11261,6 +11316,11 @@ class EpistemicGraphIndex:
         pages wrote, so they keep the default; a reader that serves each edge
         with its origin asks for as many as it can serve.
 
+        `reader` is a restricted caller's release decision (`egress.visible_page_filter`), None
+        for the owner. It decides only whether the graph may be read (`_open_read_snapshot`): a
+        lag of pages it withholds is none. It filters no row: `keep` re-resolves the links, and the
+        caller drops a neighbour outside its view, as it does for a current graph.
+
         `governed` is for a restricted store caller (`graph_released.governed_reads`): every
         statement
         then takes only the rows that caller is released, so a withheld page's rows spend none of
@@ -11295,7 +11355,7 @@ class EpistemicGraphIndex:
             if rel not in seed_order:
                 seed_order[rel] = i
         seed_paths = list(seed_order)
-        conn = self._open_read_snapshot()
+        conn = self._open_read_snapshot(reader=reader)
         if conn is None:
             if refuse_unavailable:
                 raise GraphSnapshotUnavailable("the graph read snapshot is unavailable")
@@ -13964,6 +14024,7 @@ def graph_context(
     include_lag: bool = True,
     refuse_deadline: bool = False,
     governed: bool = False,
+    reader: Callable[[str], bool] | None = None,
 ) -> dict[str, Any]:
     """Return a bounded, read-only graph neighborhood for a path or query.
 
@@ -13981,6 +14042,9 @@ def graph_context(
     `governed` reads owned rows through the caller's bound store views, so a page the caller is not
     released
     spends no limit or count (`graph_released.governed_reads` binds them and says when to).
+    `reader` is a restricted caller's release decision (`egress.visible_page_filter`), `None` for
+    the owner: a graph that trails only by pages it withholds is current for that caller
+    (`EpistemicGraphIndex._open_read_snapshot`). It filters no row; `keep` does.
 
     A replaced Source is left out in the same way for every caller, and leaves the owner the owner.
     """
@@ -14001,7 +14065,7 @@ def graph_context(
 
     check_deadline()
     idx = EpistemicGraphIndex(vault_root)
-    conn = idx._open_read_snapshot()
+    conn = idx._open_read_snapshot(reader=reader)
     if conn is None:
         check_deadline()
         unavailable: dict[str, Any] = {
@@ -16391,10 +16455,7 @@ def _structural_edges_for_page(
                     "semantic_relation",
                     source_path=rel,
                     source_anchor=anchor,
-                    # Normalized so a reader can look candidates up by label.
-                    raw_relation=relation_registry.normalize_relation(
-                        relation.raw.split(":", 1)[0]
-                    ),
+                    raw_relation=_unit_relation_label(relation),
                     dst_page_key=dst_page_key,
                     target_kind=target_kind,
                     metadata={
@@ -16407,17 +16468,10 @@ def _structural_edges_for_page(
                     },
                 )
             )
-    # The note grammar admits every grammar-valid row with a target; membership
-    # of a legacy row without a colon is the selected interpretation's choice.
-    notes = markdown_relations.interpret_markdown_relations(
-        state.candidates.note_relations,
-        relation_types=frozenset(item.kind for item in state.candidates.note_relations.candidates),
-        retain_unknown=True,
-    )
     colon = {item.line: item.has_colon for item in state.candidates.note_relations.candidates}
     core_labels = core.keys | frozenset(core.aliases)
     canonical_lines: set[int] = set()
-    for relation in notes.relations:
+    for relation in _note_relations(state.candidates):
         destination = _relation_target(
             vault_root, relation.target, resolver, visible,
             source_path=rel, check=check, landing=landing, target_exists=target_exists,

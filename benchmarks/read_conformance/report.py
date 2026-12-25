@@ -110,8 +110,8 @@ def ratchet(board: dict[str, Any], baseline: dict[str, Any]) -> list[str]:
     """The reasons the run is worse than the baseline; empty when it holds.
 
     Any difference is one, whatever the baseline holds, and so is a case without a comparison that the baseline does not
-    name. So is an operation that the door serves and of which the engine answered no case: a baseline from such a run
-    names every case as not compared, and would pass an engine that refuses all.
+    name with that reason. So is an operation that the door serves and of which the engine answered no case: a baseline
+    from such a run names every case as not compared, and would pass an engine that refuses all.
     """
     failures = []
     if baseline["profile"] != board["source"]["profile"]:
@@ -121,9 +121,11 @@ def ratchet(board: dict[str, Any], baseline: dict[str, Any]) -> list[str]:
     for op, entry in board["by_op"].items():
         if entry["total"] and not (entry[MATCHED] or entry[DIFF] or entry[NOT_SERVED]):
             failures.append(f"the engine answered no {op} case: {', '.join(entry[UNCOMPARED])}")
-    named = {*baseline["must_match"], *baseline["not_compared"]}
-    failures += [f"{case_id} was not compared ({reason}), and the baseline does not name it"
-                 for case_id, (kind, reason) in outcomes.items() if kind == UNCOMPARED and case_id not in named]
+    stored = baseline["not_compared"]
+    failures += [f"{case_id} was not compared ({reason}), and the baseline "
+                 + (f"names it with {stored[case_id]}" if case_id in stored else "does not name it")
+                 for case_id, (kind, reason) in outcomes.items()
+                 if kind == UNCOMPARED and case_id not in baseline["must_match"] and stored.get(case_id) != reason]
     for case_id in baseline["must_match"]:
         kind, more = outcomes.get(case_id, ("not in the run", ""))
         if kind not in (MATCHED, DIFF):

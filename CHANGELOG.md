@@ -5,6 +5,197 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.261.0](https://github.com/substrate-systems/evermatter/compare/v0.260.0...v0.261.0) (2026-12-25)
+
+
+### What's new
+
+- **Large plans are no longer missing**
+
+  A plan with more than about eighty open items was missing when your assistant looked at your memory before an answer\. Now it sees up to 200 of them\.
+
+- **A save no longer hides unchanged pages**
+
+  Right after a save\, a recall could miss people\, projects and pages that had not changed\. It now knows them\.
+
+- **Lists with many saved views can be made**
+
+  Asking your assistant for a new list with fourteen or more saved views now makes the list\, instead of stopping with an error\.
+
+- **A replaced picture leaves its notes**
+
+  When you replace a picture\, the old one no longer shows up beside the notes that link to it\.
+
+- **Search says when a page was not ready**
+
+  When a page is not ready yet for search by meaning\, your assistant now learns that the results may miss it\, instead of getting a list that looks complete\.
+
+- **An edit sent twice is saved once**
+
+  When your assistant sends the same edit again because Evermatter was busy\, the edit is now saved once instead of twice\.
+
+- **Excluded pages stay out of histories**
+
+  When you ask how a conclusion changed over time\, a page that you have excluded no longer shows up as one of its earlier or later versions\.
+
+- **Finished plan items no longer show as open**
+
+  When you finish\, rename or drop an item of a plan\, your assistant\'s next look at your memory shows it as it is now\, and no longer with its old name or state\.
+
+- **A refused save keeps your text more reliably**
+
+  When a save is refused while your computer is busy\, Evermatter now tries longer to keep its text\. An empty folder no longer blocks new notes on a subject\.
+
+- **Folders you protected stay protected**
+
+  A page in a folder that you closed or made read\-only can no longer be edited\, moved or deleted\, and a closed page answers as if it does not exist\.
+
+- **Slow pictures now have a time limit**
+
+  A picture that takes too long to read no longer keeps other pictures waiting without end\. If only part of its text could be read\, its page and your search results say so\.
+
+- **Forgetting reaches chat recaps**
+
+  When you ask your assistant to forget something\, it can now also take it out of the recap of an earlier chat\. The old text no longer comes up\, and your assistant tells you that it stays stored\.
+
+- **Protected uploads confirm the save**
+
+  Sending a protected file straight to your memory now confirms that it was saved\, instead of showing a server error after saving it\.
+
+- **Wrong project names are caught before sending**
+
+  When you save a file under a project whose name Evermatter cannot use\, it now tells you the right spelling before the file is sent\.
+
+- **Pages from private sources stay private**
+
+  A page that names a private page as its source is now private as soon as you save it\, and it stays private when you move it or put it in the trash\.
+
+- **Statements stay findable after an update**
+
+  After an update\, search by meaning finds the statements in your older pages again\, without you having to save those pages first\.
+
+
+### Features
+
+* **media:** limit the reading of one picture and keep what was read ([#4449](https://github.com/substrate-systems/evermatter/issues/4449)) ([335d2b8](https://github.com/substrate-systems/evermatter/commit/335d2b817b809968caa222461de77630218ebd95))
+* **read:** let the read engine answer searches and recalls ([#4453](https://github.com/substrate-systems/evermatter/issues/4453)) ([a0b1e89](https://github.com/substrate-systems/evermatter/commit/a0b1e8925b52859b775e3720d46efd2d8fd1c7ba))
+* **recall:** find words inside records and pictures, switched off ([#4450](https://github.com/substrate-systems/evermatter/issues/4450)) ([c47d96e](https://github.com/substrate-systems/evermatter/commit/c47d96e2c17b0c2695a906d14211b57ac940dad9))
+
+
+### Bug Fixes
+
+* **access:** keep protected folders shut in every call that names a path ([#4440](https://github.com/substrate-systems/evermatter/issues/4440)) ([be343bf](https://github.com/substrate-systems/evermatter/commit/be343bfd493ab313a27834a285196596b72c72e4))
+* **ci:** wait out a rate limit when a shard installs an earlier release ([#4441](https://github.com/substrate-systems/evermatter/issues/4441)) ([dbd8337](https://github.com/substrate-systems/evermatter/commit/dbd83370101cdfaac0878f2cf33f6b519ad84b0b))
+* **governance:** refuse a restricted writer's change to the access file ([#4442](https://github.com/substrate-systems/evermatter/issues/4442)) ([63bf3c3](https://github.com/substrate-systems/evermatter/commit/63bf3c399b7de723c3cfcb580d80b8a12acab3a5))
+* **save:** keep the text of a refused save, and let no empty folder refuse one ([#4451](https://github.com/substrate-systems/evermatter/issues/4451)) ([ef0b6e1](https://github.com/substrate-systems/evermatter/commit/ef0b6e1fd41f0e1af11f13b332ac44ca9caeeea2))
+* **search:** renew statement vectors by themselves after a parser update ([#4445](https://github.com/substrate-systems/evermatter/issues/4445)) ([24f36aa](https://github.com/substrate-systems/evermatter/commit/24f36aaf72c4f0f7e0f6c40e2f6593dba8ed83c1))
+* **sources:** say how to leave a part out when a source cannot be deleted ([#4447](https://github.com/substrate-systems/evermatter/issues/4447)) ([570af35](https://github.com/substrate-systems/evermatter/commit/570af356a4beecc5378e11ba25022e49935313be))
+* **store:** keep pages that cite a private page private before indexing and in the trash ([#4420](https://github.com/substrate-systems/evermatter/issues/4420)) ([06a80c2](https://github.com/substrate-systems/evermatter/commit/06a80c2ae275a344ff6261db6ece2d5ce73abf41))
+* **upload:** answer a protected upload with its receipt, not a server error ([#4448](https://github.com/substrate-systems/evermatter/issues/4448)) ([e706e5c](https://github.com/substrate-systems/evermatter/commit/e706e5c1f1ee9f0e769e17ac4dd130ac1d58acbf))
+
+Acceptance unavailable: it is turned off.
+
+
+## [0.260.0](https://github.com/substrate-systems/evermatter/compare/v0.259.2...v0.260.0) (2026-12-24)
+
+
+### What's new
+
+- **A replaced point is listed once**
+
+  When a newer point in a note replaces an older one\, your assistant now sees that replacement once instead of twice\.
+
+- **The health check shows late memory**
+
+  The health check now shows how often a new chat or a message did not get its context from memory in time\.
+
+- **One recap per conversation**
+
+  Saving a recap twice in quick succession now updates the first page\. Before\, the earlier text could stay beside the new one\.
+
+
+### Features
+
+* **read:** read more pages in the engine, and use Python when it is wrong ([#4437](https://github.com/substrate-systems/evermatter/issues/4437)) ([a352700](https://github.com/substrate-systems/evermatter/commit/a352700aeb462ee45bd6c51e80a0fe68d6cd0519))
+
+Acceptance unavailable: it is turned off.
+
+
+## [0.259.2](https://github.com/substrate-systems/evermatter/compare/v0.259.1...v0.259.2) (2026-12-24)
+
+
+### What's new
+
+- **Memory answers beside failed saves**
+
+  Your assistant can now answer from your memory also when several earlier saves still need attention\.
+
+- **Private folders stay private after a slip**
+
+  If the file that keeps folders private has a mistake\, the rules from before it now stay in force and your assistant tells you\. Folder names also work with the main folder in front\.
+
+- **A refused save clears once it goes through**
+
+  When a refused change to a page or a plan item goes through on a later try\, it no longer shows as unsaved\. When in doubt\, it stays on the list\.
+
+- **A file that was not saved stays listed**
+
+  When a file could not be saved\, saving another file with the same title no longer takes it off the list of unsaved items\; saving that same file does\.
+
+- **Correcting a source no longer blocks other saves**
+
+  Finding the source that a correction names now happens before Evermatter starts to save\, so other saves do not have to wait for it\.
+
+- **Retracted records stop showing as due**
+
+  When you retract a record\, anything that was due only because of it leaves your due list right away\, instead of staying there for a while\.
+
+- **Saved items no longer listed as failed**
+
+  When a refused text save works on a second try\, its earlier failure now usually clears by itself even on a slow disk\, so the kept copy is not saved a second time\.
+
+- **A page you just saved is found next time**
+
+  What you saved a moment ago is now ready for the next question\, where Evermatter could sometimes answer without it before\.
+
+- **A slow search still answers**
+
+  When comparing your saved statements by meaning takes too long\, a search now stops there\: your assistant gets the word matches\, or is told to try again\, instead of waiting with no answer\.
+
+- **Edits right after an update do not hang**
+
+  An edit that you make while Evermatter is still starting up after an update is now taken at once and applied when it is ready\, instead of making you wait until it times out\.
+
+- **Your answer about a long page is kept**
+
+  When a save asks whether a long page should stay in one piece\, your answer is now recorded\, also in a new memory\, and the question does not come back\.
+
+- **Cite a kept Markdown file by its name**
+
+  You can now cite a Markdown file that you keep as evidence by its path or by the title that Evermatter shows\; before\, such a save was refused\.
+
+- **Finishing an inbox to\-do takes one step**
+
+  When a to\-do in the inbox cannot be marked done yet\, Evermatter now names everything it still needs in one answer instead of one thing at a time\.
+
+- **Repair only the wrong part of a refused edit**
+
+  A refused change to a page or a to\-do can now be finished by correcting only the part that was wrong\, without sending the whole change again\.
+
+- **Saves name the words they left out**
+
+  When a file or text is already saved\, saving it again now tells you which of your words\, such as a caption or a transcript\, were not added\, and an unsaved item stays listed until nothing is missing\.
+
+
+### Bug Fixes
+
+* **access:** read the access file as its author wrote it, and say when it cannot be read ([#4435](https://github.com/substrate-systems/evermatter/issues/4435)) ([1d0483b](https://github.com/substrate-systems/evermatter/commit/1d0483be8e7e74cf3e8a3a35a381856f30943584))
+* **saves:** let a recall answer beside unsettled saves ([#4436](https://github.com/substrate-systems/evermatter/issues/4436)) ([50c51ce](https://github.com/substrate-systems/evermatter/commit/50c51ce6b0dc360f3f837d09cfd4cd90a92d819d))
+* **saves:** repair refused saves in one step and list only saves that are really missing ([#4434](https://github.com/substrate-systems/evermatter/issues/4434)) ([c468ee8](https://github.com/substrate-systems/evermatter/commit/c468ee8ca4c5c708f3f295b7763f93a4c3f58e95))
+
+Acceptance unavailable: it is turned off.
+
+
 ## [0.259.1](https://github.com/substrate-systems/evermatter/compare/v0.259.0...v0.259.1) (2026-12-24)
 
 

@@ -138,6 +138,8 @@ $transitionIdentity = @{
     TargetPort = $targetPort
 }
 $doctorArgs = @("-m", "exomem", "doctor", "--profile", $Profile, "--vault", $resolvedVault)
+# A download can be slow or hang, so it happens while the service still serves.
+$pythonFetched = Save-EvermatterServicePython -Python $ServicePy
 $serviceState = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if ($serviceState -and $serviceState.Status -eq 'Running') {
     $workerBefore = Get-EvermatterServiceWorkerPid -ServiceName $ServiceName
@@ -182,6 +184,7 @@ Set-EvermatterProcessSetting -Name "EVERMATTER_STATE_ROOT" -Value $managedStateR
 Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "bound"
 
 # --- Upgrade --------------------------------------------------------------------
+if ($pythonFetched) { Move-EvermatterServiceVenv -Python $ServicePy }
 Install-EvermatterPackage -Python $ServicePy -Profile $Profile -PackageVersion $PackageVersion
 Repair-TorchCuda -Python $ServicePy -Profile $Profile -CudaTorch $CudaTorch
 
@@ -203,7 +206,15 @@ if ($migration.ExitCode -ne 0) {
 }
 Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "migrated"
 Write-Host "Preflight: evermatter doctor --profile $Profile..."
-& $ServicePy @doctorArgs
+# The doctor reads the .env of the service's own folder when this script starts there, also for a second service. The
+# setting goes back afterwards: a script that runs in an open session shares that session's environment.
+$folderBefore = $env:EVERMATTER_FOLDER_ENV
+$env:EVERMATTER_FOLDER_ENV = $serviceAppDirectory
+try {
+    & $ServicePy @doctorArgs
+} finally {
+    $env:EVERMATTER_FOLDER_ENV = $folderBefore
+}
 if ($LASTEXITCODE -ne 0) {
     throw "Doctor preflight failed for profile '$Profile'. The target is installed but the service remains stopped; fix the findings and re-run."
 }

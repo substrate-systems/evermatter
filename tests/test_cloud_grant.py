@@ -181,7 +181,8 @@ _NOW = int(time.time())
     pytest.param({"cell_id": OTHER_CELL}, id="another-cell"),
     pytest.param({"extra": "claim"}, id="an-extra-claim"),
     pytest.param({"iat": _NOW - 1000, "exp": _NOW - 100}, id="expired"),
-    pytest.param({"exp": _NOW + cloud_grant.GRANT_MAX_LIFETIME + 600}, id="lifetime-past-the-maximum"),
+    # Both ends are named, so the lifetime stays too long however late after the import this test runs.
+    pytest.param({"iat": _NOW, "exp": _NOW + cloud_grant.GRANT_MAX_LIFETIME + 1}, id="lifetime-past-the-maximum"),
     pytest.param({"tenant_id": "not-a-uuid"}, id="tenant-not-a-uuid"),
     pytest.param({"object_key": f"cells/{OTHER_CELL}/exports/{OPERATION_ID}.zip"}, id="another-cells-object-key"),
     pytest.param({"object_key": f"cells/{CELL}/../{OTHER_CELL}/exports/x.zip"}, id="a-traversing-object-key"),

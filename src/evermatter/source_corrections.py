@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, TypeVar
 
@@ -95,6 +95,65 @@ def _receipt_path(root: Path, reference: str) -> Path:
     return receipt_root(root) / f"{identity}.json"
 
 
+def _captured_source(root: Path, rel_path: str) -> tuple[str, dict[str, Any]] | None:
+    """Text and fields of the captured Source at `rel_path`; None for any other page and for one this caller may not read."""
+    try:
+        if not _authorizer(root)(rel_path):
+            return None
+        text, _guard = vault.read_guarded_text(root, root / rel_path)
+        metadata, _body, _marker = vault.parse_frontmatter(text)
+        if not note_types.Basis(root).selects(metadata.get("type"), note_types.captured_source):
+            return None
+    except (OSError, UnicodeError, ValueError):
+        return None
+    return text, metadata
+
+
+def leave_out_route(root: Path, rel_path: str) -> str | None:
+    """The sentence a refused delete adds for a captured Source: how to take a part of it out of later replies.
+
+    A person who wants something forgotten is served by a replacement without it: a replaced Source speaks in no
+    reply. The words stay stored, and the sentence has the assistant say so. None for any other page, for one this
+    caller may not read or correct, and for one whose words stand in a kept file, which a new text cannot change.
+    """
+    # A delete can name a recording of any size; only a page is read here.
+    if not rel_path.endswith(".md") or (captured := _captured_source(root, rel_path)) is None:
+        return None
+    text, metadata = captured
+    try:
+        replaced = has_correction(root, metadata)
+    except SourceCorrectionUnavailable:
+        return None
+    if replaced:
+        return (
+            "A later text has replaced it, and recall and search give that one. If the later text still holds the "
+            "part, correct that one: read_page on this page opens it. This text stays stored: tell the person that."
+        )
+    reference = memory_refs.ref_from_markdown(text)
+    if (
+        reference is None or metadata.get("evidence_file")
+        or access.writable_reason(root, rel_path) is not None or not can_record(root, reference)
+    ):
+        return None
+    from . import add
+
+    # The same reading that the correction itself makes, so a field that it learns to keep is named here too.
+    names = {"source_type": "source_kind", "why_captured": "why"}
+    kept = [names.get(name, name) for name, value in add.correction_carry(text).items() if value is not True]
+    fields = (
+        f"The new text keeps these fields of this page unless you pass them: {', '.join(kept)}. Pass each one that "
+        'holds the part, without it: "" or [] clears a field, but source_kind and domain need another value. '
+        if kept else ""
+    )
+    return (
+        "To take a part of it out of what later chats are given, call save_source with no files, a title and the "
+        "whole text as content without that part, and "
+        f'options.correction = {{"supersedes": "{reference}", "expected_hash": "<its content_hash from read_page>", '
+        '"reason": "<why, without naming the part>"}. '
+        f"{fields}The earlier text then leaves recall and search but stays stored: tell the person that."
+    )
+
+
 def correction_route(root: Path, rel_path: str) -> str | None:
     """The sentence an in-place edit's refusal adds for the captured Source at `rel_path`, or None for any other page.
 
@@ -103,15 +162,9 @@ def correction_route(root: Path, rel_path: str) -> str | None:
     media reprocessing first, because re-saving it would duplicate the recording as a text-only Source. A page the
     caller may not read gets None, so the refusal never names its ref.
     """
-    try:
-        if not _authorizer(root)(rel_path):
-            return None
-        text = (root / rel_path).read_text(encoding="utf-8")
-        metadata, _body, _marker = vault.parse_frontmatter(text)
-        if not note_types.Basis(root).selects(metadata.get("type"), note_types.captured_source):
-            return None
-    except (OSError, UnicodeError, ValueError):
+    if (captured := _captured_source(root, rel_path)) is None:
         return None
+    text, metadata = captured
     reference = memory_refs.ref_from_markdown(text)
     if reference is not None and not can_record(root, reference):
         sentence = _NOT_PERMITTED.split(": ", 1)[1]
@@ -287,7 +340,7 @@ class Silence:
         """Whether the page at `path` is a replaced Source, or a part or frame of one."""
         return path in self.pages or path.rpartition("/")[0] in self.folders or (
             self.root is not None and bool(self.unplaced)
-            and any(_identity_at(self.root, page) in self.unplaced for page in _page_and_owner(path))
+            and any(_identity_seen(self.root, page) in self.unplaced for page in _page_and_owner(path))
         )
 
     def covers_page(self, page: Any) -> bool:
@@ -331,7 +384,18 @@ _REPLACED: dict[Path, tuple[tuple[int, int, int], frozenset[str]]] = {}
 _SILENCE: dict[Path, Silence] = {}
 #: The id that a file held when `_identity_at` last read it, with the file's signature then.
 _HELD_IDS: dict[Path, tuple[tuple[int, int, int], str | None]] = {}
-_REQUEST: ContextVar[dict[Path, Silence] | None] = ContextVar("evermatter_replaced_sources", default=None)
+
+
+@dataclass(slots=True)
+class _Request:
+    """What one reply already asked."""
+
+    silences: dict[Path, Silence] = field(default_factory=dict)
+    #: The id at each page that `Silence.covers` had to look at: a graph query asks about one page for many rows.
+    identities: dict[tuple[Path, str], str | None] = field(default_factory=dict)
+
+
+_REQUEST: ContextVar[_Request | None] = ContextVar("evermatter_replaced_sources", default=None)
 
 
 @contextmanager
@@ -340,7 +404,7 @@ def one_request() -> Iterator[None]:
     if _REQUEST.get() is not None:
         yield
         return
-    token = _REQUEST.set({})
+    token = _REQUEST.set(_Request())
     try:
         yield
     finally:
@@ -373,6 +437,16 @@ def replaced_identities(root: Path) -> frozenset[str]:
     return replaced
 
 
+def receipts_stamp(root: Path) -> tuple[tuple[int, ...] | None, frozenset[str]]:
+    """What tells a reader that a Source was replaced since it looked: the folder of the receipts, and the ids that they
+    name. Only the ids tell of a receipt that landed within one tick of the file system's clock."""
+    try:
+        now = receipt_root(Path(root)).stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None, frozenset()
+    return (now.st_dev, now.st_ino, now.st_mtime_ns, now.st_ctime_ns), replaced_identities(root)
+
+
 def silence(root: Path) -> Silence:
     """The Sources of this vault that no reply may name or quote, because a successor replaced them.
 
@@ -381,7 +455,7 @@ def silence(root: Path) -> Silence:
     """
     root = Path(root)
     request = _REQUEST.get()
-    if request is not None and (held := request.get(root)) is not None:
+    if request is not None and (held := request.silences.get(root)) is not None:
         return held
     identities = replaced_identities(root)
     if not identities:
@@ -393,7 +467,7 @@ def silence(root: Path) -> Silence:
         if (answer.identities, answer.pages, answer.unplaced) != (identities, pages, unplaced):
             answer = _SILENCE[root] = Silence(identities, pages, _folders_of(pages), unplaced, root)
     if request is not None:
-        request[root] = answer
+        request.silences[root] = answer
     return answer
 
 
@@ -451,6 +525,17 @@ def _identity_at(root: Path, path: str) -> str | None:
     return identity
 
 
+def _identity_seen(root: Path, path: str) -> str | None:
+    """`_identity_at`, looked up once for each page of one request."""
+    request = _REQUEST.get()
+    if request is None:
+        return _identity_at(root, path)
+    key = root, path
+    if key not in request.identities:
+        request.identities[key] = _identity_at(root, path)
+    return request.identities[key]
+
+
 def _page_and_owner(path: str) -> tuple[str, ...]:
     """`path` where it is a page, and the page that owns it where its folder says that it is a part or frame of one."""
     from . import extraction_parts, scene_frames
@@ -464,32 +549,35 @@ def _page_and_owner(path: str) -> tuple[str, ...]:
     return (path,) if page.suffix == ".md" else ()
 
 
-def unanswered_receipts(root: Path) -> list[tuple[str, str, str]]:
-    """Each receipt for which no page speaks: its path, the replaced Source's ref and what is wrong.
+def unanswered_receipts(root: Path) -> list[tuple[str, str, bool]]:
+    """Each receipt that leads from a kept Source to no page: its path, the Source's ref and whether it can be read.
 
-    The receipt still silences its Source, so without this list nobody would learn that both pages are out of
-    every reply. A successor that no index can place just now is left out: that is no proof that it is gone.
+    The receipt still silences its Source, so without this list nobody would learn that the Source leads nowhere.
+    A receipt whose Source is gone too is left out, for nothing is missing then. So is a page that no index can
+    place just now: that is no proof that it is gone.
     """
     root = Path(root)
-    found: list[tuple[str, str, str]] = []
-    unseen: list[tuple[str, str, str]] = []
+    found: list[tuple[str, str, str | None]] = []
     for identity in sorted(replaced_identities(root)):
         reference = memory_refs.memory_ref(identity)
-        path = _receipt_path(root, reference).relative_to(root).as_posix()
         try:
             entry, _guard = _receipt(root, reference)
         except (OSError, ValueError, TypeError, KeyError):
-            found.append((path, reference, "the receipt cannot be read"))
+            found.append((identity, reference, None))
             continue
         successor = memory_refs.canonical_id(entry["new_ref"]) if entry is not None else None
         if entry is not None and successor and _identity_at(root, entry["new_path"]) != successor:
-            unseen.append((successor, path, reference))
-    owners, unplaced = _owners(root, frozenset(successor for successor, _path, _reference in unseen))
-    found.extend(
-        (path, reference, "the replacement is gone") for successor, path, reference in unseen
-        if not owners.get(successor) and successor not in unplaced
+            found.append((identity, reference, successor))
+    owners, unplaced = _owners(root, frozenset(page for row in found for page in (row[0], row[2]) if page))
+
+    def gone(identity: str) -> bool:
+        return not owners.get(identity) and identity not in unplaced
+
+    return sorted(
+        (_receipt_path(root, reference).relative_to(root).as_posix(), reference, successor is not None)
+        for identity, reference, successor in found
+        if not gone(identity) and (successor is None or gone(successor))
     )
-    return sorted(found)
 
 
 def _folders_of(pages: Iterable[str]) -> frozenset[str]:

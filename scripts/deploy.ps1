@@ -215,6 +215,9 @@ if ($DryRun) {
     exit 0
 }
 
+# A download can be slow or hang, so it happens while the service still serves.
+$pythonFetched = Save-EvermatterServicePython -Python $servicePython
+
 # --- 2. STATE-ROOT MAIN TRANSITION: stop/prove/install/migrate/doctor/start ---
 if (-not $resumingStoppedTransition) {
     $transitionReceipt = New-EvermatterTransitionReceipt @transitionIdentity `
@@ -259,7 +262,7 @@ Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "bound"
 # Deploying the lockfile instead would be worse, not better: it pins torch
 # 2.12.0, and this host runs an accelerated build the lock cannot express (see
 # the cu132 note in the gate below). Lock-exact would downgrade the GPU away.
-Update-EvermatterServicePython -Python $servicePython
+if ($pythonFetched) { Move-EvermatterServiceVenv -Python $servicePython }
 $packagesBefore = Get-PackageSnapshot -PythonPath $servicePython
 Write-Host "`nUpgrading Evermatter to $Version (extras: $Extras) ..." -ForegroundColor Cyan
 & uv pip install --python $servicePython "exomem[$Extras]==$Version" --compile-bytecode
@@ -304,10 +307,18 @@ if ($migration.ExitCode -ne 0) { Fail "offline state migration failed (exit $($m
 Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "migrated"
 
 Write-Host "Running doctor gate (profile: $Profile) ..." -ForegroundColor Cyan
-$doctor = Invoke-EvermatterNative -CommandArgs @(
-    $servicePython, "-m", "exomem", "doctor", "--profile", $Profile,
-    "--vault", $resolvedVault
-)
+# The doctor reads the .env of the service's own folder when this script starts there, also for a second service. The
+# setting goes back afterwards: a script that runs in an open session shares that session's environment.
+$folderBefore = $env:EVERMATTER_FOLDER_ENV
+$env:EVERMATTER_FOLDER_ENV = $serviceAppDirectory
+try {
+    $doctor = Invoke-EvermatterNative -CommandArgs @(
+        $servicePython, "-m", "exomem", "doctor", "--profile", $Profile,
+        "--vault", $resolvedVault
+    )
+} finally {
+    $env:EVERMATTER_FOLDER_ENV = $folderBefore
+}
 if ($doctor.ExitCode -ne 0) { Fail "doctor preflight failed for profile '$Profile'." }
 Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "doctor-passed"
 

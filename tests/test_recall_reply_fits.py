@@ -25,10 +25,12 @@ from evermatter import (
     disk_report,
     lexstore,
     prominence,
+    read_door,
     read_next_action,
     recall_fit,
     recall_summary,
     release_notes,
+    reply_judge,
     reporting_detail,
     served_context,
     serving_vault,
@@ -132,6 +134,8 @@ def _small(**changes: Any) -> dict[str, Any]:
 def reply_text(vault: Path, monkeypatch: pytest.MonkeyPatch):
     """The text that the connector's tool returns for a released packet, before the transport's reporting line."""
     monkeypatch.setattr(disk_report, "warning", lambda root: None)
+    # A refusal names the vault that the process serves, which an earlier test of this process may have bound.
+    monkeypatch.setattr(serving_vault, "_BOUND", [vault.resolve()])
     command = command_surface.resolve_command("activate_context", commands.PRODUCT_COMMANDS)
     bound = command_surface.bind_vault(command.leaf, vault, command=command)
 
@@ -505,6 +509,25 @@ def test_a_cut_reply_names_each_cut_block_and_says_so_in_words(vault: Path, repl
     assert "may still be in memory" in " ".join(reply["limits"])
 
 
+@pytest.mark.parametrize("size", SIZES)
+def test_a_cut_reply_leaves_a_mark_for_each_page_that_it_no_longer_names(vault: Path, reply_text, size: int) -> None:
+    """Without the marks the read door's shadow takes a page that only this cut left out for one that the engine shows
+    too much."""
+    packet = _packet()
+    whole = recall_summary.project(copy.deepcopy(packet))
+    marks: list[str] = []
+    token = read_door._LEFT.set(marks)
+    try:
+        reply = json.loads(reply_text(packet, max_chars=size))
+    finally:
+        read_door._LEFT.reset(token)
+
+    gone = reply_judge.only_named(whole, reply)
+    assert gone
+    assert {mark for mark in marks if mark.startswith(f"{read_door.CUT_OUT}:")} == {
+        read_door.mark({"kind": read_door.CUT_OUT, "name": name}) for name in gone}
+
+
 @pytest.mark.parametrize("disposition", ("off", "advisory", "silent"))
 def test_the_saving_policy_shortens_to_its_first_sentence_and_never_goes(vault: Path, reply_text, disposition: str) -> None:
     """The whole block or nothing: with no room for 3,000 characters a chat client was told nothing of what it may save."""
@@ -679,19 +702,19 @@ def test_a_notice_added_after_the_projection_counts_in_the_size(
     assert reply["service_notice"] == notice and reply["disk_warning"]
 
 
-def test_room_is_kept_for_the_save_notice_that_the_transport_adds(
+def test_a_fitted_recall_holds_its_save_notice(
     vault: Path, reply_text, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from evermatter import write_intake, write_intake_notice
+    from evermatter import write_intake_notice
 
-    notice = "Two saves still wait for you. " * 10
-    monkeypatch.setattr(write_intake, "drainer_for", lambda root: object())
-    monkeypatch.setattr(write_intake_notice, "save_notice", lambda root, who: notice)
+    counts = write_intake_notice.Counts(failed=2, unconfirmed=0, full=True, past_window=2, gather_past=True)
+    monkeypatch.setattr(write_intake_notice, "caller_counts", lambda root, who: counts)
 
-    reply = json.loads(reply_text(_packet(), max_chars=2500))
+    text = reply_text(_packet(), max_chars=2500)
 
-    sent = write_intake_notice.with_save_notice(reply, notice)
-    assert len(default_serializer(sent)) + _line(vault) <= 2500
+    assert len(text) + _line(vault) <= 2500
+    notice = json.loads(text)["save_notice"]
+    assert notice.startswith("2 saves failed; ") and notice.endswith(write_intake_notice.FULL_LINE)
 
 
 def test_an_update_notice_counts_as_told_only_when_the_reply_carries_it(

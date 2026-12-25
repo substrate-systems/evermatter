@@ -25,7 +25,11 @@ from typing import Any
 
 from anyio import CapacityLimiter, to_thread
 from anyio.lowlevel import RunVar
-from fastmcp import FastMCP
+
+from .fastmcp_env import server_import
+
+with server_import():  # fastmcp reads its settings once, here
+    from fastmcp import FastMCP
 from fastmcp.server.middleware.middleware import Middleware, MiddlewareContext
 from fastmcp.server.transforms import Transform
 from fastmcp.utilities.versions import dedupe_with_versions
@@ -349,6 +353,9 @@ class SaveNoticeMiddleware(Middleware):
         if mcp_selects_read_view():
             return result
         if write_intake.preparing_reference() or write_intake.drainer_for(self.vault_root) is None:
+            return result
+        if write_intake.recall_settled():
+            # The recall already holds its notice, in the form that its size left room for.
             return result
         # The tool bound its surface for its own call only, and the notice names a tool: bind the surface that this
         # server lists, or the notice names a command that the agent does not have.
@@ -702,6 +709,35 @@ class RefusalFloorMiddleware(Middleware):
 
         async with projection_timing.surface_refusal_floor():
             return await call_next(context)
+
+
+class StoppedReadMiddleware(Middleware):
+    """Answer a stopped read that comes from a check around the tool.
+
+    The dispatcher (`writer_lease._answers_stopped_reads`) and the tool answer their own. `ReadBudgetExhausted` is no `Exception`:
+    past this point it ends the task group that every request of the endpoint shares.
+    """
+
+    #: The server's surface. The build sets it once the surface is known.
+    surface_descriptor: capabilities.ActiveSurfaceDescriptor | None = None
+
+    async def on_request(self, context, call_next):
+        from . import request_budget
+
+        try:
+            return await call_next(context)
+        except request_budget.ReadBudgetExhausted as stopped:
+            from .command_surface import mcp_read_refusal
+            from .writer_lease import stopped_answer
+
+            if context.method != "tools/call":
+                raise stopped_answer(stopped, write=False) from stopped
+            tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
+            write = not (tool is not None and tool.annotations is not None and tool.annotations.read_only_hint)
+            return await mcp_read_refusal(
+                context, _extract_tool_args(context.message), stopped_answer(stopped, write=write),
+                self.surface_descriptor, write=write,
+            )
 
 
 @dataclass
@@ -1197,9 +1233,7 @@ def _record_ledger_row(
             pass
 
     if background:
-        from .governance.authorization_transport import submit_exact_observation
-
-        submit_exact_observation(record)
+        call_ledger.write_later(record)
     else:
         _emit_tool_diagnostics(record)
 
@@ -1420,6 +1454,8 @@ def build_server(
     # The SDK stamps this identity on every tool result; a flat query page leaves room for it.
     record_page.reserve_result_stamp(mcp._mcp_server.server_info_stamp)
     mcp.add_middleware(RefusalFloorMiddleware())
+    stopped_reads = StoppedReadMiddleware()
+    mcp.add_middleware(stopped_reads)
 
     upload_bridge = False
     if cloud:
@@ -1543,6 +1579,7 @@ def build_server(
             for exclusion in commands_module.cloud_surface_exclusions(upload_bridge=upload_bridge)
         ) if cloud else (),
     )
+    stopped_reads.surface_descriptor = surface_descriptor
     # Outside the name binding, so a refusal of the call's arguments before dispatch carries the reporting choice too.
     mcp.add_middleware(ReportingDetailMiddleware(runtime.vault_root))
     mcp.add_middleware(PublicCommandNameMiddleware(product_commands, runtime.vault_root))
@@ -1881,8 +1918,10 @@ def run(
     standby: bool = False,
 ) -> None:
     """CLI entry: configure logging, build the server, run it."""
-    from . import cuda_containment, read_door, service_standby
+    from . import cuda_containment, folder_settings, read_door, service_standby
 
+    if transport != "stdio":
+        folder_settings.serve_http()
     # First, before any model can initialize CUDA: a CUDA library can crash the process that loads it, and
     # this process serves requests. The service manager hides the devices of the workers it starts; this
     # covers a foreground or stdio serve too. The media child gets the deployment's list back.

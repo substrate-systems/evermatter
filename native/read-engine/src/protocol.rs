@@ -58,16 +58,71 @@ pub enum Reason {
     Replaced,
     /// The shipped note-type pack differs from the one the engine was built with.
     RegistrySkew,
-    /// Derived rows trail the stored pages in a way the port does not derive.
+    /// A page waits to be derived, and the reply depends on its derived rows.
     DerivationBehind,
+    /// The derived rows are of another parser, schema or admission rule than the worker's.
+    RowsOutdated,
+    /// A vocabulary or a convention changed, and the rows that were read by it are not derived again yet.
+    RegistryBehind,
+    /// The names that a link resolves by do not cover every page.
+    LinksBehind,
+    /// The graph holds a page of the reply in another text than the stored one, or not at all.
+    GraphBehind,
+    /// The units of a page are of another text than the stored one, or not whole.
+    UnitsBehind,
+    /// The vectors do not say up to which write they are current, or too many writes came after them.
+    VectorsBehind,
+    /// A committed write waits to be shown by a search or a recall.
+    PendingWrites,
+    /// Whether a committed write is still in custody is not known.
+    CustodyUnknown,
+    /// The recall's index or catalogue is not there, or no build of it has finished.
+    IndexMissing,
+    /// The index of anchors has not followed the pages, the project registry or a collection that it could not read.
+    IndexBehind,
+    /// The catalogue has not followed the pages, or the index that it takes its anchors from.
+    CatalogueBehind,
+    /// Pages wait for the catalogue to take them in, and it says which.
+    EntriesBehind,
+    /// The catalogue has no row of a page that the reply depends on.
+    EntryMissing,
+    /// A page of a skill waits for the catalogue.
+    SkillsBehind,
+    /// A new collection waits to be published.
+    CollectionPending,
     /// The name is not one the port resolves (a title, a stem, an ambiguous or unknown name).
     NameUnresolved,
     /// The citations of the page are ones that the port does not render, or are not ready.
     Citations,
+    /// The worker ranks by embeddings in a way that the engine does not carry.
+    VectorLane,
+    /// The worker ranks pictures by what they show.
+    ImageLane,
+    /// A record of a small dataset holds what the query asks for, or its index waits for Python.
+    DatasetValues,
+    /// The engine is still loading a model or the vectors that the request ranks by.
+    Warming,
+    /// What the request ranks by does not fit the memory that the worker granted.
+    MemoryGrant,
+    /// The worker may rerank this search.
+    Reranker,
+    /// A page's file does not hold the store's bytes yet, and Python names a hit by its file.
+    ProjectionBehind,
+    /// SQLite would rank by this question for longer than one look at the clock may take (`search::lexical`).
+    QuestionTooLong,
     /// The collection's storage or schema is one the port does not read.
     CollectionShape,
     /// A row that the reply depends on holds a link, whose text Python derives.
     ProjectedLinks,
+    /// The worker's upkeep pass has findings to deliver, which Python serves and records.
+    UpkeepDue,
+    EpisodeDue,
+    /// The due state covers an older commit than the last one that touched a page.
+    DueStateBehind,
+    /// The door did not say in time, or could not say, what is due on the pages that the recall reaches.
+    DueRowsLate,
+    /// The store holds a link of the unit that is read, or cannot say whether it does. Python shows those links.
+    UnitLinks,
 }
 
 impl Serialize for Reason {
@@ -96,6 +151,13 @@ impl Reason {
             Reason::Surface => "surface",
             Reason::ArgsUnported => "args_unported",
             Reason::FileMode => "file_mode",
+            Reason::VectorLane => "vector_lane",
+            Reason::ImageLane => "image_lane",
+            Reason::DatasetValues => "dataset_values",
+            Reason::Warming => "warming",
+            Reason::MemoryGrant => "memory_grant",
+            Reason::Reranker => "reranker",
+            Reason::ProjectionBehind => "projection_behind",
             Reason::VaultLayout => "vault_layout",
             Reason::HeldFs => "held_fs",
             Reason::Governance => "governance",
@@ -104,10 +166,31 @@ impl Reason {
             Reason::Replaced => "replaced",
             Reason::RegistrySkew => "registry_skew",
             Reason::DerivationBehind => "derivation_behind",
+            Reason::RowsOutdated => "rows_outdated",
+            Reason::RegistryBehind => "registry_behind",
+            Reason::LinksBehind => "links_behind",
+            Reason::GraphBehind => "graph_behind",
+            Reason::UnitsBehind => "units_behind",
+            Reason::VectorsBehind => "vectors_behind",
+            Reason::PendingWrites => "pending_writes",
+            Reason::CustodyUnknown => "custody_unknown",
+            Reason::IndexMissing => "index_missing",
+            Reason::IndexBehind => "index_behind",
+            Reason::CatalogueBehind => "catalogue_behind",
+            Reason::EntriesBehind => "entries_behind",
+            Reason::EntryMissing => "entry_missing",
+            Reason::SkillsBehind => "skills_behind",
+            Reason::CollectionPending => "collection_pending",
             Reason::NameUnresolved => "name_unresolved",
             Reason::Citations => "citations",
+            Reason::QuestionTooLong => "question_too_long",
             Reason::CollectionShape => "collection_shape",
             Reason::ProjectedLinks => "projected_links",
+            Reason::UpkeepDue => "upkeep_due",
+            Reason::EpisodeDue => "episode_due",
+            Reason::DueStateBehind => "due_state_behind",
+            Reason::DueRowsLate => "due_rows_late",
+            Reason::UnitLinks => "unit_links",
         }
     }
 
@@ -169,7 +252,7 @@ impl FileIdentity {
 }
 
 /// The store a request reads, as the worker pinned it when it granted the window.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct StoreRef {
     pub root: PathBuf,
     pub store_id: String,
@@ -180,8 +263,18 @@ pub struct StoreRef {
     pub files: BTreeMap<PathBuf, FileIdentity>,
 }
 
+/// Where a file lies, and which one it is: a file that is renamed to that path is another one.
+pub type Place = (PathBuf, Option<FileIdentity>);
+
+impl StoreRef {
+    /// The place of the file `name`. What is kept of its rows between requests is kept under it.
+    pub fn place(&self, name: &Path) -> Place {
+        (self.root.join(name), self.files.get(name).copied())
+    }
+}
+
 /// The files of a vault's read gate (`read_gate` in Python).
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct GateRef {
     pub lock: PathBuf,
     pub state: PathBuf,
@@ -261,6 +354,10 @@ struct WireRequest {
     store: WireStore,
     digests: Digests,
     state: Map<String, Value>,
+    #[serde(default)]
+    answers: bool,
+    #[serde(default)]
+    rehearsal: bool,
 }
 
 /// One read request.
@@ -275,15 +372,23 @@ pub struct Request {
     pub store: StoreRef,
     pub digests: Digests,
     pub state: Map<String, Value>,
+    /// Whether the client answers a question that the engine asks before it replies.
+    pub answers: bool,
+    /// Whether a door that starts up asks this for nobody. Then it is in no count.
+    pub rehearsal: bool,
 }
 
 /// One unit the reply serves, which the door re-decides before the reply leaves (plan D4).
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Record {
     pub path: String,
     pub unit: String,
     pub revision: i64,
+    /// The text to decide by, where the reply shows it otherwise.
     pub fragment: String,
+    /// The unit is raw content, such as a dataset's values: the door releases it at the full level or not at all.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -366,6 +471,8 @@ impl Request {
             },
             digests: wire.digests,
             state: wire.state,
+            answers: wire.answers,
+            rehearsal: wire.rehearsal,
         })
     }
 }

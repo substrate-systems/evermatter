@@ -2,6 +2,9 @@
 //! (`page_names._name_read` puts `title`, `id` and `ref` first), and serde_json's `Value` sorts its keys
 //! without the `preserve_order` feature, which would pull in another crate.
 
+use std::fmt;
+
+use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Error, Serialize, SerializeMap, SerializeSeq, Serializer};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,34 +65,78 @@ impl Serialize for J {
     }
 }
 
-/// `repr(float)` for a finite float: the shortest digits that read back, with Python's exponent rule.
-fn float_repr(value: f64) -> String {
-    let shortest = format!("{value:e}");
-    let (mantissa, exponent) = shortest
-        .split_once('e')
-        .expect("LowerExp writes an exponent");
-    let exponent: i32 = exponent.parse().expect("LowerExp writes a whole exponent");
-    if (-4..16).contains(&exponent) {
-        let plain = value.to_string();
-        return if plain.contains('.') {
-            plain
-        } else {
-            plain + ".0"
-        };
+/// Reads a JSON text with the order of its keys, so a frame carries an ordered value as a text.
+impl<'de> Deserialize<'de> for J {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<J, D::Error> {
+        struct Ordered;
+        impl<'de> Visitor<'de> for Ordered {
+            type Value = J;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a JSON value")
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<J, E> {
+                Ok(J::Null)
+            }
+            fn visit_bool<E: de::Error>(self, value: bool) -> Result<J, E> {
+                Ok(J::Bool(value))
+            }
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<J, E> {
+                Ok(J::Int(value))
+            }
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<J, E> {
+                i64::try_from(value).map(J::Int).map_err(E::custom)
+            }
+            fn visit_f64<E: de::Error>(self, value: f64) -> Result<J, E> {
+                Ok(J::Float(value))
+            }
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<J, E> {
+                Ok(J::str(value))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<J, A::Error> {
+                let mut items = Vec::new();
+                while let Some(item) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(J::Arr(items))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<J, A::Error> {
+                let mut entries = Vec::new();
+                while let Some(entry) = map.next_entry()? {
+                    entries.push(entry);
+                }
+                Ok(J::Obj(entries))
+            }
+        }
+        deserializer.deserialize_any(Ordered)
     }
-    let sign = if exponent < 0 { '-' } else { '+' };
-    format!("{mantissa}e{sign}{:02}", exponent.abs())
 }
 
-/// A finite float as pydantic-core writes it: `repr`, but with no zero before a one-digit negative exponent, and
-/// no exponent at all for the first one that `repr` uses.
-fn pydantic_float(value: f64) -> String {
-    let text = float_repr(value);
-    match text.split_once("e-0") {
-        Some((_, "5")) => value.to_string(),
-        Some((mantissa, exponent)) => format!("{mantissa}e-{exponent}"),
-        None => text,
+/// `repr(float)`: the shortest digits that read back, in exponent form below 1e-4 and from 1e16.
+fn float_repr(value: f64) -> String {
+    if value.is_nan() {
+        return "nan".into();
     }
+    if value.is_infinite() {
+        return if value > 0.0 { "inf" } else { "-inf" }.into();
+    }
+    let text = pydantic_float(value);
+    if let Some((digits, exponent)) = text.split_once("e-") {
+        return format!("{digits}e-{exponent:0>2}");
+    }
+    if value == 0.0 || value.abs() >= 1e-4 {
+        return text;
+    }
+    let (first, rest) = text.trim_start_matches(['-', '0', '.']).split_at(1);
+    let (sign, point) = (if value < 0.0 { "-" } else { "" }, if rest.is_empty() { "" } else { "." });
+    format!("{sign}{first}{point}{rest}e-05")
+}
+
+/// A float as pydantic-core and serde_json write it: `repr`, but with no zero before a one-digit negative exponent, and
+/// no exponent at all for the first one that `repr` uses. Of two shortest texts that are equally near they take the even
+/// one, as Python does. Rust's own `{}` takes the greater one.
+fn pydantic_float(value: f64) -> String {
+    serde_json::Value::from(value).to_string()
 }
 
 /// Python stops at this many digits when it converts a whole number (`sys.get_int_max_str_digits`).
@@ -308,6 +355,9 @@ mod tests {
             serde_json::to_string(&value).unwrap(),
             r#"{"title":"T","id":3,"a":1500.0,"inf":null}"#
         );
+        // A step that Python spelled is sent on as it was.
+        let text = r#"{"tool":"inspect_memory","args":{"operation":"media.image","all":[1,-2,0.5,true,null]}}"#;
+        assert_eq!(serde_json::to_string(&serde_json::from_str::<J>(text).unwrap()).unwrap(), text);
     }
 
     /// Catches a depth limit that the stack of an engine thread does not hold.
@@ -333,6 +383,32 @@ mod tests {
             (-0.0, "-0.0"),
         ] {
             assert_eq!(J::Float(value).mcp_text(), text);
+        }
+    }
+
+    /// Catches another last digit for a number that lies halfway between two texts. Python then finds another hash of the
+    /// row than the engine, and saves nothing more in that collection.
+    #[test]
+    fn a_float_has_the_text_that_python_gives_it() {
+        for (value, text) in [
+            (8_800_000_001.0 / 1024.0, "8593750.000976562"),
+            (65_537.0 / 131_072.0, "0.5000076293945312"),
+            (-129.0 / 2_097_152.0, "-6.151199340820312e-05"),
+            (2f64.powi(-25), "2.9802322387695312e-08"),
+            (2f64.powi(-24), "5.960464477539063e-08"),
+            (2f64.powi(-44), "5.684341886080802e-14"),
+            (2f64.powi(60), "1.152921504606847e+18"),
+            (1e-5, "1e-05"),
+            (0.0001, "0.0001"),
+            (1e15, "1000000000000000.0"),
+            (1e16, "1e+16"),
+            (1e23, "1e+23"),
+            (5e-324, "5e-324"),
+            (f64::MAX, "1.7976931348623157e+308"),
+            (0.0, "0.0"),
+            (f64::NEG_INFINITY, "-inf"),
+        ] {
+            assert_eq!(float_repr(value), text);
         }
     }
 

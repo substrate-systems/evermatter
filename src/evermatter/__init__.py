@@ -13,4 +13,9 @@ from .env_compat import refuse_program_entry_conflicts as _refuse_program_entry_
 _promote_legacy()
 _refuse_program_entry_conflicts()
 
-__version__ = "0.259.1"  # x-release-please-version
+# Every entry point imports this package first, so this runs before any program lookup.
+from . import program_lookup as _program_lookup  # noqa: E402
+
+_program_lookup.leave_out_working_directory()
+
+__version__ = "0.261.0"  # x-release-please-version

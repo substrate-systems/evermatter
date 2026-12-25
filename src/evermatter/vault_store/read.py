@@ -502,6 +502,19 @@ class StoreSnapshot:
             (name, f"$.{name}", value),
         ))
 
+    def pages_with_text(self, field: str, part: str, *, beside: str) -> list[tuple[str, str]]:
+        """Path and value of each page whose text in the frontmatter ``field`` holds ``part``, by path, from the metadata index.
+
+        Only pages that have the field ``beside`` as well.
+        """
+        name, other = (json.dumps(key, ensure_ascii=False) for key in (field, beside))
+        return self.connection.execute(
+            f"SELECT path, json_extract(frontmatter_json, ?) FROM {self._trusted('store_pages_meta')} "
+            "WHERE instr(frontmatter_json, ?) AND instr(json_extract(frontmatter_json, ?), ?) "
+            "AND json_extract(frontmatter_json, ?) IS NOT NULL ORDER BY path",
+            (f"$.{name}", part, f"$.{name}", part, f"$.{other}"),
+        ).fetchall()
+
     def projection_paths(self) -> Iterator[tuple[str | None, str | None]]:
         """Each queued page name and vacated disk name, either of which can be absent."""
         after = ""
@@ -2034,11 +2047,22 @@ def page_source(reader: Connection, vault_root: Path, rel: str) -> tuple[bytes, 
         ).fetchone()
         if row is not None:
             return bytes(row[0]), row[1]
+    try:
+        return file_source(vault_root, rel)
+    except OSError:
+        return None
+
+
+def file_source(vault_root: Path, rel: str) -> tuple[bytes, int] | None:
+    """The bytes and modification time of the file at ``rel``, or None when no file is there.
+
+    It raises the ``OSError`` of a file that is there and cannot be read, which ``page_source`` takes for no page.
+    """
     path = _as_path(vault_root) / rel
     try:
         raw = vault.read_disk_bytes_without_pinning(path)
         return raw, os.stat(path).st_mtime_ns
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
         return None
 
 

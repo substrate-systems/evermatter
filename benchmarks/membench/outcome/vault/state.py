@@ -185,6 +185,7 @@ SERVER_OWN: tuple[tuple[str, Callable[[str], bool]], ...] = (
                 ".deferred-index.sqlite",
                 ".lexical.sqlite",
                 ".dataset-values.sqlite",
+                ".record-words.sqlite",
                 "collections-derived.sqlite",
                 working_set_index.SIDECAR_NAME,
                 context_catalogue.SIDECAR_NAME,
