@@ -4,28 +4,36 @@
 #[cfg(not(unix))]
 compile_error!("the read engine serves over a Unix domain socket; Windows has no engine yet");
 
+mod ask;
 mod calendar;
 mod cells;
 mod citations;
+mod encoder;
 mod engine;
 mod evidence;
 mod filters;
 mod fold;
 mod frame;
 mod held;
+mod journal;
 mod json;
 mod links;
 mod list;
+mod listing;
 mod loose;
 mod operand;
 mod page;
 mod protocol;
 mod prove;
 mod read;
+mod recall;
 mod records;
+mod resident;
 mod rows;
+mod search;
 mod sha256;
 mod shown;
+mod silence;
 mod skill;
 mod skill_files;
 mod store;

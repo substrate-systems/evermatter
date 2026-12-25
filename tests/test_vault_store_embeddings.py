@@ -872,12 +872,15 @@ def test_the_store_drain_embeds_the_pages_that_the_file_mode_walk_embeds(vault):
     assert disagreements == {}
 
 
+@pytest.mark.parametrize("gap", ["the store cannot be read", "the only page waits for its vectors"])
 def test_find_reports_the_chunk_lane_degraded_when_the_store_cannot_say_what_to_trust(
-    stored, encoder, monkeypatch
+    stored, writer, encoder, monkeypatch, gap
 ):
-    """A store that cannot be read withholds every page's vectors, and the chunk lane then answers
-    with nothing: `find` must not report that as the lane searching and finding no match."""
+    """A store that cannot be read withholds every page's vectors, and one that was just written withholds
+    those of the new page. The chunk lane then answers with nothing: `find` must not report that as the lane
+    searching and finding no match."""
     catch_up(stored)
+    recall = {ALPHA, BETA}
 
     def lane(degraded: list[str]):
         return find_candidates.collect_candidates(
@@ -889,13 +892,17 @@ def test_find_reports_the_chunk_lane_degraded_when_the_store_cannot_say_what_to_
             keyword_match_paths=lambda *_a, **_k: [],
             outbound_wikilink_paths=lambda *_a, **_k: [],
             get_query_resolver=lambda *_a, **_k: None, record_degradation=lambda _lane: None,
-            degraded_out=degraded, failed_out=[], recall_paths={ALPHA, BETA}, capture_trace=True,
+            degraded_out=degraded, failed_out=[], recall_paths=recall, capture_trace=True,
         )
 
     readable = lane([])
     assert readable.lane_statuses["vector"]["status"] == "participated"
 
-    monkeypatch.setattr(vectors, "in_store_mode", unreadable_mode)
+    if gap == "the store cannot be read":
+        monkeypatch.setattr(vectors, "in_store_mode", unreadable_mode)
+    else:
+        commit(writer, HARBOUR)
+        recall = {ALPHA}
     degraded: list[str] = []
     unproved = lane(degraded)
 

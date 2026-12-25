@@ -578,7 +578,7 @@ The engine runs only once the service's owner has switched it on. That takes two
   alone leaves the launcher one release behind.
 
   When both are of 0.259.x, nothing holds `on` back: the engine's replies are served, and nobody compares them. So before
-  you roll the worker back to 0.259.x under such a launcher, set both commands to `shadow` and restart the service.
+  you roll the worker back to 0.259.x under such a launcher, set every command to `shadow` and restart the service.
 - **The settings.** They belong in [the service environment file](managed-service-upgrades.md#the-service-environment-file):
 
   ```ini
@@ -586,10 +586,25 @@ The engine runs only once the service's owner has switched it on. That takes two
   EVERMATTER_READ_ENGINE_MEMORY_MB=<the memory that the engine may use, in MiB>
   EVERMATTER_READ_DOOR_READ_MEMORY=shadow
   EVERMATTER_READ_DOOR_RECORD_MEMORY=shadow
+  EVERMATTER_READ_DOOR_ASK_MEMORY=shadow
+  EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT=shadow
   ```
+
+  The last four are for page reads, records queries, searches and recalls. A command without its line is off. The launcher
+  and the worker must both be of a release that has the command's setting.
 
   Without the memory grant no engine starts, and the status gives the reason `no_memory_grant`.
   `EVERMATTER_READ_DOOR_MEMORY_MB` limits the door and has a default.
+
+  For page reads and records queries alone a small grant is enough. For searches and recalls it has to hold the query
+  encoder for text, the one for pictures if the service searches pictures, the vectors of all pages and pictures, the
+  words of the pages, and 128 MiB for the requests themselves. The encoders take about the size of their model files.
+  The vectors and the words grow with the vault. Leave room above that sum, because the service ends an engine that
+  uses more than its grant (`memory`). `rss_bytes` in the engine's status says what it uses. The status names two
+  reasons for searches and recalls that go back to Python:
+
+  - `memory_grant`: a part that they need does not fit. Give the engine more memory and restart the service.
+  - `warming`: that part is still loading. This ends by itself, normally soon after a start.
 
 The launcher reads the settings only when it starts, so restart the service afterwards. Until then the status says
 `decided_at_service_start`. After that, no restart is needed: the launcher starts an engine that comes later, and
@@ -599,28 +614,40 @@ The service runs only the program in that folder and imports nothing from it. A 
 with the next try or upgrade.
 
 **On, and back.** In `shadow` the engine answers nobody, and the status counts how its replies compare with Python's.
-`blocks_a_switch` under `this_release` names what still forbids a switch.
+`blocks_a_switch` under `this_release` names what still forbids a switch. `if_on_ms` says how long callers would have
+waited at most with the command `on`, for each of four time limits, and `worker` in it how long they did wait. The time
+to write the receipt is not in it, because a copy writes none. The limit of this release is 2,000 ms (`budget_2000`) for
+searches and recalls, and 1,000 ms (`budget_1000`) for page reads and records queries. `means` names the limit of the
+command, and no setting changes it. Switch a command on only when, in `if_on_ms` under `this_release`, the `p95` of its
+limit is under one second and not above that of `worker`.
 
-1. *On.* Set `EVERMATTER_READ_DOOR_READ_MEMORY` or `EVERMATTER_READ_DOOR_RECORD_MEMORY` to `on` and restart the service.
-   Switch one command at a time.
+1. *On.* Set the command's own setting to `on` and restart the service. Switch one command at a time. What
+   `blocks_a_switch` names is a warning: the service serves a command that is `on` without that evidence, and the status
+   says so.
 2. *Off at once.* If you see a wrong reply, give the command back to Python with one call and no restart:
 
    ```bash
    curl -fsS --unix-socket "$socket" -d 'withdraw read_memory' http://localhost/internal/read-door
    ```
 
-   `$socket` is `read_door.socket` in the answer of `evermatter.service_upgrade --status`. The other command is
-   `record_memory`. The answer lists the command under `withdrawn`. This holds after a restart too, but only for the
-   running release. The service does the same by itself when it finds and confirms a wrong reply.
+   `$socket` is `read_door.socket` in the answer of `evermatter.service_upgrade --status`. The other commands
+   are `record_memory`, `ask_memory` and `activate_context`. The answer lists the command under `withdrawn`. This holds
+   after a restart too, for the rest of the release. The service does the same by itself when it finds and confirms a
+   wrong reply.
+
+   The next release starts with that command in the shadow, although its setting says `on`. It serves the command once
+   `blocks_a_switch` for that release is empty, or once you post the name (step 3). Until then the status names the
+   command, the release that gave it back and what still forbids it.
 
    A 503 means that the service did not keep this: a door that starts again would serve the command. The running door
-   has stopped serving it, or serves nothing yet. The status names the command under `withdrawn_unkept` as long as that
-   lasts. Repeat the call until it succeeds.
+   has stopped serving it, and the status names the command under `withdrawn_unkept` as long as that lasts. A door that
+   still starts serves nothing yet, and its status names no command. Repeat the call until it succeeds.
 3. *On again.* Post the name alone: `-d 'read_memory'`.
 4. *Off for good.* Set the command to `shadow` or `off`, or remove `EVERMATTER_READ_ENGINE`, and restart the service.
-5. *Delete what the comparison kept.* `.read-door-shadow.sqlite` in the vault's state folder holds the words and paths of
-   requests whose replies differed. Once both commands are `off` and the service has restarted, delete it with its `-wal`
-   and `-shm` files. That also clears every withdrawn command and every count.
+5. *Delete what the comparison kept.* `.read-door-shadow.sqlite` in the vault's state folder holds the requests whose
+   replies differed, without what looks like a credential. Of a turn, a conversation and the people of a search it holds
+   only the length. Once every command is `off` and the service has restarted, delete it with its `-wal` and `-shm` files.
+   That also clears every withdrawn command and every count.
 
 The `python-qualification-RUN-ATTEMPT` artifact and job summary identify the tag,
 source, exact producer artifact, wheel and sdist hashes, and qualification time.

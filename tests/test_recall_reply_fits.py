@@ -25,10 +25,12 @@ from evermatter import (
     disk_report,
     lexstore,
     prominence,
+    read_door,
     read_next_action,
     recall_fit,
     recall_summary,
     release_notes,
+    reply_judge,
     reporting_detail,
     served_context,
     serving_vault,
@@ -503,6 +505,25 @@ def test_a_cut_reply_names_each_cut_block_and_says_so_in_words(vault: Path, repl
     assert "skills" in reply["omitted"] and gone <= set(reply["omitted"])
     assert "cut " in reply["user_summary"].lower()
     assert "may still be in memory" in " ".join(reply["limits"])
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_a_cut_reply_leaves_a_mark_for_each_page_that_it_no_longer_names(vault: Path, reply_text, size: int) -> None:
+    """Without the marks the read door's shadow takes a page that only this cut left out for one that the engine shows
+    too much."""
+    packet = _packet()
+    whole = recall_summary.project(copy.deepcopy(packet))
+    marks: list[str] = []
+    token = read_door._LEFT.set(marks)
+    try:
+        reply = json.loads(reply_text(packet, max_chars=size))
+    finally:
+        read_door._LEFT.reset(token)
+
+    gone = reply_judge.only_named(whole, reply)
+    assert gone
+    assert {mark for mark in marks if mark.startswith(f"{read_door.CUT_OUT}:")} == {
+        read_door.mark({"kind": read_door.CUT_OUT, "name": name}) for name in gone}
 
 
 @pytest.mark.parametrize("disposition", ("off", "advisory", "silent"))
