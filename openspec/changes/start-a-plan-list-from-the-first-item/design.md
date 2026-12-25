@@ -35,7 +35,7 @@ The rule therefore also covers `waiting`, `cancelled` and a vault's own statuses
 
 **Code.** `_validate_lifecycle`, `validate_hierarchy` and `new_item_parent_refusal` in `planning.py` share one test for "in the inbox". `_tightens` counts a committed item that leaves the inbox as a tightening write, so that a vault's own kinds are judged by the vault's registry. The module already compares the shipped names `committed` and `inbox` (old debt under the vocabulary rule). The change adds no list and no further name, and the hierarchy rule reads `inbox` only through that one test.
 
-Three refusal texts become too strict: "candidate plans must be active, uncommitted, and inbox", "active, blocked, and completed plans require committed non-inbox intent", and the hint "once committed, … takes an active parent". An assistant that follows one of them still writes a valid item. They are served texts. `land-first-saves` corrects the second, and release B the other two.
+Three refusal texts become too strict: "candidate plans must be active, uncommitted, and inbox", "active, blocked, and completed plans require committed non-inbox intent", and the hint "once committed, … takes an active parent". An assistant that follows one of them still writes a valid item. They are served texts. `land-first-saves` corrects the first two, and release B the hint.
 
 With `land-first-saves` an inbox item that is set to `completed` is no longer refused, whatever its commitment is.
 
@@ -102,6 +102,6 @@ Alternatives:
 - **A wish saved as a promise.** The agenda then shows it, and "dropped" is one status change. The real-model check has a case for it.
 - **An older plan without date fields.** The agenda goes on saying that such a plan has no dates. The assistant does not change a plan that exists.
 - **Many agreed items.** The part shows three rows and rotates them by day. In a full vault a new promise is counted, and waits for its turn as a row.
-- **A rollback below the floor.** Every query of a plan with a committed inbox item, or with a completed item that is not committed, fails there until the service is upgraded again. Decision 4 orders the releases so that the ordinary rollback of B ends at A.
+- **A rollback below the floor.** Every query of a plan with a committed inbox item, or with a completed item that is not committed, fails there until the service is upgraded again. Decision 4 orders the releases so that the ordinary rollback of B ends at the floor.
 - **Two conversations at once.** Both can see no plan. The hint gives one fixed manifest path, so the second create is refused, and the assistant lists the plans again.
 - **Plans kept in files.** Such a vault has no agenda. The item is saved, and nothing shows it.

@@ -27,7 +27,7 @@ The agenda's rule and reply shape do not change: the item enters the existing pa
 
 ## Not in this change
 
-- No change to the defaults or the schema of `add_plan_item`. A call that succeeds today keeps its reply, byte for byte. Release B changes two refusal texts, because they would be false.
+- No change to the defaults or the schema of `add_plan_item`. A call that succeeds today keeps its reply, byte for byte. Release B changes one refusal text, because it would be false.
 - No rewrite of stored items. What is `uncommitted` today stays out of the agenda.
 - No new vocabulary value, manifest key or word list.
 
@@ -36,4 +36,3 @@ The agenda's rule and reply shape do not change: the item enters the existing pa
 - Release A: `planning.py` and `docs/release.md`.
 - Release B: `envelope.py`, `prominence.py`, `record_governance.py`, the refusal texts in `planning.py`, the scaffold's planning reference and skill, `docs/`, and the generated client packages.
 - Specs: `delegation-envelope` and `planning`.
-- Served texts are frozen until 31 December. Release B comes after that day. Release A may come before it.

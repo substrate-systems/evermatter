@@ -33,4 +33,4 @@ A person who starts with an empty store meets refusals on ordinary first saves: 
 - No stored row, collection or plan item changes. A vault overlay needs no edit: a unit that shares a symbol or name with a new shipped one keeps working under a warning.
 - A vault unit whose key the pack now ships (`year`, `month`, `week` or a currency's key) keeps its meaning, so the shipped unit of that key is out of reach there until the owner removes the row.
 - A unit that is a rate, such as `€/month`, is refused with the unit to send. Before, a shipped time unit could be read out of it.
-- Tool descriptions and refusal texts change, so a measurement that needs them fixed must end before the release that holds this change.
+- Tool descriptions and refusal texts change. No reply of a search or a recall changes.

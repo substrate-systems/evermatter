@@ -106,9 +106,10 @@ def _folded(names) -> set[str]:
 def _named(text: str) -> str:
     """`text` folded as a name is, or "" when folding would drop more than case, spaces and the marks of a name.
 
-    A dropped sign changes the meaning: `€/month` is a price for each month, and no month.
+    A dropped sign changes the meaning: `€/month` is a price for each month and no month, `metres²` is no length.
     """
-    return registry.token(text) if all(mark.isalnum() or mark.isspace() or mark in "-_.,'’()" for mark in text) else ""
+    kept = all(mark.isascii() and mark.isalnum() or mark.isspace() or mark in "-_.,'’()" for mark in text)
+    return registry.token(text) if kept else ""
 
 
 def _variant(symbol: str) -> str:
@@ -229,11 +230,11 @@ class _Adapter(registry.FixedPackAdapter):
                 continue
             entries[key] = entry
             of_vault.add(entry)
+            if key in shipped:
+                report(SHADOWED, key, f"{key} is also a shipped unit; this vault's own row keeps the key, so stored "
+                                      f"values keep their meaning; remove {key} to use the shipped unit")
             if entry.status != "active":
                 continue
-            if key in shipped:
-                report(SHADOWED, key, f"{key} is also a shipped unit; this vault's own row is used, so its stored "
-                                      "values keep their meaning")
             overlaps = {(registry.token(text) or text, other) for text, other in
                         of_pack.symbols(entry) | of_pack.variants(entry) | of_pack.names(entry) if other != key}
             for text, other in sorted(overlaps):
@@ -336,8 +337,8 @@ def resolve(vault_root: Path | None, named: object, declared: Unit | None = None
     if matches:
         raise UnitError("UNIT_AMBIGUOUS", f"unit {text!r} could mean several units: name one by its symbol",
                         tuple(sorted(found[key].symbol for key in matches)))
-    if compound := _compound(found, text):
-        raise UnitError("UNIT_UNKNOWN", compound)
+    if amount := _amount(found, text):
+        raise UnitError("UNIT_UNKNOWN", amount)
     near = _near(found, text, _named(text))
     # A symbol that would itself be refused as ambiguous is no way to write the unit, so its name stands alone.
     clear = {item.key for item in near if _answering(found, item.symbol)[0] == (item.key,)}
@@ -364,15 +365,23 @@ def _answering(found: Mapping[str, Unit], text: str) -> tuple[tuple[str, ...], t
     return tuple(sorted(symbols)), tuple(item.key for item in answering)
 
 
-def _compound(found: Mapping[str, Unit], text: str) -> str:
-    """What to send in place of a rate such as `€/month` or of a bare currency sign, or "" for any other text."""
+def _amount(found: Mapping[str, Unit], text: str) -> str:
+    """What to send in place of an amount of money for something, such as `€/month`, or "" for any other text.
+
+    Money is what no other unit converts to. A speed is a quantity of its own, so `km/h` never becomes `km`.
+    """
+    signs = [mark for mark in text if unicodedata.category(mark) == "Sc"]
     head, slash, _ = text.partition("/")
-    if slash and len(keys := _answering(found, head.strip())[1]) == 1:
-        return (f"unit {text!r} is a rate, and a field holds one unit: send the unit {found[keys[0]].symbol}, and say "
-                "in the field's name what it is for each, such as price_per_month")
-    if any(unicodedata.category(mark) == "Sc" for mark in text):
-        return (f"unit {text!r} names no single currency: send its three-letter code, such as USD, and say in the "
-                "field's name what the amount is for each, if anything")
+    for part in (*signs, *([head.strip()] if slash else ())):
+        symbols, answering = _answering(found, part)
+        if len(symbols) == len(answering) == 1:
+            only = found[answering[0]]
+            if sum(item.quantity == only.quantity for item in found.values()) == 1:
+                return (f"unit {text!r} is more than a unit: send the unit {only.symbol} alone; what the amount is for "
+                        "each goes into the field's name, such as price_per_month")
+    if signs:
+        return (f"unit {text!r} names no single currency: send its three-letter code, such as USD; what the amount is "
+                "for each, if anything, goes into the field's name")
     return ""
 
 

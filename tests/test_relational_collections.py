@@ -557,8 +557,10 @@ def test_the_refusal_of_an_unknown_unit_names_the_row_that_lands():
 
 
 @pytest.mark.parametrize(("text", "says"), [
-    ("€/month", "send the unit EUR"), ("EUR/month", "send the unit EUR"), ("km/day", "send the unit km"),
-    ("$/year", "three-letter code"), ("$", "three-letter code"), ("£/week", "send"), ("%month", "not a known unit"),
+    ("€/month", "send the unit EUR"), ("EUR/month", "send the unit EUR"), ("€ per month", "send the unit EUR"),
+    ("12€", "send the unit EUR"), ("km/day", "send the number alone"), ("mg/dL", "send the number alone"),
+    ("CUP/month", "send the number alone"), ("metres²", "not a known unit"), ("½ hour", "not a known unit"),
+    ("$/year", "three-letter code"), ("$", "three-letter code"), ("£/week", "three-letter code"), ("%month", "not a known unit"),
 ])
 def test_a_rate_or_a_bare_sign_is_never_read_as_the_word_that_is_left(text, says):
     # Defect: folding dropped the sign, so a price of 12.99 for each month was stored as 12.99 months.
@@ -566,6 +568,14 @@ def test_a_rate_or_a_bare_sign_is_never_read_as_the_word_that_is_left(text, says
         measurement_units.resolve(None, text)
 
     assert says in refused.value.reason and "month (mo)" not in refused.value.reason
+
+
+def test_a_deprecated_row_under_a_shipped_key_is_reported(tmp_path):
+    # Defect: a vault that had once added and removed `year` lost the shipped year without a word.
+    overlay(tmp_path, {"year": {**vault_unit("a", quantity="time"), "status": "deprecated"}})
+
+    [finding] = registry.load(measurement_units.SPEC, tmp_path).findings
+    assert (finding["path"], finding["severity"]) == ("entries.year", "warning") and "remove year" in finding["detail"]
 
 
 def test_a_vault_unit_answers_to_a_name_with_a_sign(tmp_path):
