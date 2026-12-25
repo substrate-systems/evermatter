@@ -23,8 +23,6 @@ const PREFIX: &str = "ul1.";
 
 /// The most values that one list of a filter names (`structured_filters.MAX_LIST_VALUES`), and the most characters of a
 /// category (`semantic_units.canonicalize_category`). Python words the refusal of more.
-const MOST_VALUES: usize = 64;
-const MOST_CHARS: usize = 64;
 /// The furthest place that a list's value may name. A list holds far fewer units, and the place, what follows it and
 /// the numbers of the first line then stay far inside an i64.
 const MOST_POSITION: i64 = 1 << 53;
@@ -61,6 +59,10 @@ pub(super) struct Vocabulary {
     heading_labels: HashMap<String, Vec<String>>,
     /// The verdict that each folded spelling names.
     pub verdicts: HashMap<String, String>,
+    /// The most values of a list filter (`structured_filters.MAX_LIST_VALUES`).
+    most_values: usize,
+    /// The most code points of a category label (`semantic_units.CATEGORY_MAX_CHARS`).
+    most_chars: usize,
 }
 
 /// The list that a request asks for.
@@ -83,7 +85,7 @@ pub(super) struct Asked {
 /// A label as `semantic_units.canonicalize_category` takes it. The class of a rare sign can differ in the worker, so only
 /// letters, decimal digits and spaces pass, and `units::label` refuses a character that folds otherwise there. Only
 /// ASCII passes: Python checks a label again after its NFKC form and case fold, which can refuse it or make it longer.
-fn label(written: &str) -> Option<String> {
+fn label(written: &str, most_chars: usize) -> Option<String> {
     let written = written.trim_matches(space);
     let letter = |c: char| c.general_category_group() == GeneralCategoryGroup::Letter;
     let plain = |c: char| {
@@ -95,7 +97,7 @@ fn label(written: &str) -> Option<String> {
     let valid = written.is_ascii()
         && written.starts_with(letter)
         && written.chars().all(plain)
-        && written.chars().count() <= MOST_CHARS;
+        && written.chars().count() <= most_chars;
     units::label(written).ok().filter(|label| valid && !label.is_empty())
 }
 
@@ -135,10 +137,13 @@ impl Vocabulary {
         }
         let values = |name: &str, known: &HashMap<String, String>| -> Result<Option<BTreeSet<String>>, Reason> {
             let Some(value) = named(name) else { return Ok(None) };
-            let values = value.as_array().filter(|values| (1..=MOST_VALUES).contains(&values.len()));
+            let values = value.as_array().filter(|values| (1..=self.most_values).contains(&values.len()));
             let mut found = BTreeSet::new();
             for value in values.ok_or(Reason::ArgsUnported)? {
-                let label = value.as_str().and_then(label).filter(|label| name != "categories" || !self.scoped.contains(label));
+                let label = value
+                    .as_str()
+                    .and_then(|written| label(written, self.most_chars))
+                    .filter(|label| name != "categories" || !self.scoped.contains(label));
                 let label = label.ok_or(Reason::ArgsUnported)?;
                 found.insert(known.get(&label).cloned().unwrap_or(label));
             }
@@ -160,7 +165,7 @@ impl Vocabulary {
         if cursor.as_ref().is_some_and(|cursor| cursor.position > MOST_POSITION) {
             return Err(Reason::ArgsUnported);
         }
-        let size = usize::try_from(limit.clamp(1, self.page_cap)).map_err(|_| Reason::BadFrame)?;
+        let size = usize::try_from(limit.clamp(1, self.page_cap.max(1))).map_err(|_| Reason::BadFrame)?;
         let query = query.to_owned();
         Ok(Some(Asked { request, query, limit, never_rerank, vault, size, cursor, categories, kinds, labels }))
     }

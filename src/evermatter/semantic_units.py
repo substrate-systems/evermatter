@@ -2131,8 +2131,12 @@ def _take_tags(value: str) -> tuple[str, tuple[str, ...]]:
     return remaining, tuple(reversed_tags)
 
 
+#: The most code points of a category label.
+CATEGORY_MAX_CHARS = 64
+
+
 def _is_valid_category(value: str) -> bool:
-    if not value or len(value) > 64 or not value[0].isalpha():
+    if not value or len(value) > CATEGORY_MAX_CHARS or not value[0].isalpha():
         return False
     return all(
         char.isalpha()

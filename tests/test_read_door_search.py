@@ -29,6 +29,7 @@ from evermatter import (
     read_door_search,
     read_door_serve,
     read_door_shadow,
+    read_engine_client,
     read_engine_search_state,
     reply_judge,
     source_corrections,
@@ -473,3 +474,22 @@ def test_the_two_logs_of_a_search_agree_but_for_the_scores_each_side_computes():
     assert read_door.mark(scored) == read_door.mark(row) and "vector_score" in scored["top_k"][0]["signals"]
     swapped = {**row, "top_k": row["top_k"][::-1]}
     assert read_door.mark(swapped) != read_door.mark(row)
+
+
+def test_a_unit_is_released_by_the_page_that_it_names():
+    """Catches a unit that leaves although no record names its page, whose log row names none."""
+    def answer(*hits: dict, logged: list, recorded: list) -> read_engine_client.EngineReply:
+        return read_engine_client.EngineReply(
+            status="served", reason=None, reply={"hits": list(hits)}, records=[{"path": path} for path in recorded],
+            intents=[{"kind": "query_log", "top_k": [{"path": path} for path in logged]}])
+
+    unit = {"result_type": "semantic_unit", "parent_path": "Notes/Tide.md"}
+    assert read_door_search.hits(answer(unit, unit, logged=[None, None], recorded=["Notes/Tide.md"])) == ["Notes/Tide.md"] * 2
+    assert read_door_search.hits(answer({"title": "Tide"}, logged=["Notes/Tide.md"], recorded=["Notes/Tide.md"])) == ["Notes/Tide.md"]
+    for unrecorded in (
+        answer(unit, logged=[None], recorded=["Notes/Moon.md"]), answer(unit, logged=[None], recorded=[]),
+        answer({"title": "Tide"}, logged=[None], recorded=["Notes/Tide.md"]), answer(unit, logged=[], recorded=["Notes/Tide.md"]),
+    ):
+        with pytest.raises(read_door_search.Pass) as passed:
+            read_door_search.hits(unrecorded)
+        assert passed.value.reason == "unrecorded"

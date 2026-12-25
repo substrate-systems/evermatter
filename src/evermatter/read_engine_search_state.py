@@ -208,7 +208,16 @@ def _vocabulary(root: Path) -> dict[str, Any]:
 def _listing(root: Path) -> dict[str, Any]:
     """How a complete list of units is cut, and what its categories and kinds mean (`unit_listing`,
     `semantic_language_registry.unit_query_plan`). A label that no map names stands for itself."""
-    from . import category_counts, find, semantic_kinds, semantic_labels, semantic_language_registry, unit_listing
+    from . import (
+        category_counts,
+        find,
+        semantic_kinds,
+        semantic_labels,
+        semantic_language_registry,
+        semantic_units,
+        structured_filters,
+        unit_listing,
+    )
     from .vault_store import rederive
 
     language = semantic_language_registry.load_registry(root)
@@ -251,6 +260,8 @@ def _listing(root: Path) -> dict[str, Any]:
              *named.values()},
         ),
         "verdicts": dict(language._labels(semantic_labels.VERDICTS)[1]),  # noqa: SLF001
+        "most_values": structured_filters.MAX_LIST_VALUES,
+        "most_chars": semantic_units.CATEGORY_MAX_CHARS,
     }
 
 
@@ -500,7 +511,13 @@ def _paging(_surface: Any) -> dict[str, Any]:
 
     def more(**fields: Any) -> list[str] | None:
         text = step(_SHOWN, more_may_match=True, continuation="", **fields)
-        return None if text is None else text.split(str(_SHOWN))
+        if text is None:
+            return None
+        parts = text.split(str(_SHOWN))
+        if len(parts) != 2:
+            # The engine puts the count in each place between the parts: the text must name it once.
+            raise ValueError("the text of the next page names its count more than once")
+        return parts
 
     listed = {"total": 1, "total_exact": True}
     return {

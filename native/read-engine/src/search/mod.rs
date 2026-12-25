@@ -160,7 +160,7 @@ impl Paging {
         let fields = self.fields(args, limit)?;
         let fields: Vec<(&str, J)> = fields.iter().map(|(name, value)| (name.as_str(), value.clone())).collect();
         let request = paging::ranked_request_digest(&fields, &[], false);
-        let size = usize::try_from(limit.clamp(1, self.depth)).map_err(|_| Reason::BadFrame)?;
+        let size = usize::try_from(limit.clamp(1, self.depth.max(1))).map_err(|_| Reason::BadFrame)?;
         let cursor = match args.get("more").and_then(Value::as_str) {
             None => None,
             Some(_) if gated => return Err(Reason::ArgsUnported),

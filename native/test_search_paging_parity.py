@@ -447,7 +447,7 @@ def test_every_page_of_a_list_of_units_has_pythons_bytes(service):
                     [], ["fact"] * 65, ["fact", 1], ["1 fact"], [""], ["x" * 65], "fact", ["yard rule"],
                     # Python checks a label again after its NFKC form and case fold.
                     ["\u0130x"], ["\u0140"], ["a\uff9e"], ["\u00df" * 33])),
-                # Python refuses a null under a name that it does not know.
+                # Python refuses a null under a name that it does not know, and under `temporal` for its type.
                 {**facts, "nope": None}, {"options": {"categories": ["fact"], "nope": None}},
                 {"options": {"categories": ["fact"], "temporal": None}},
                 # A forged place past any list: Python counts on, the engine would leave an i64.
