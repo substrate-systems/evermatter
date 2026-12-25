@@ -819,6 +819,7 @@ def test_a_restricted_writer_names_its_page_as_if_a_withheld_title_were_absent(
     assert Path(named["B"]["path"]).name == "Hidden Plan.md"
 
 
+@BY_RULE
 @pytest.mark.parametrize("door", sorted(_TITLE_DOORS))
 def test_the_owner_still_numbers_a_name_against_a_withheld_title(tmp_path: Path, door: str) -> None:
     base, withheld = _writer_fixture()
@@ -1087,7 +1088,7 @@ def test_a_restricted_previews_answer_alike_with_and_without_a_withheld_page(
 
 @pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_a_restricted_moves_review_carry_reads_over_its_view(
-    tmp_path: Path, audience: str
+    tmp_path: Path, audience: str, hidden_by: str
 ) -> None:
     """Whether a linking page's relation review carries across a move is
     decided over the mover's view: a relation a withheld page authors toward
@@ -1118,7 +1119,8 @@ def test_a_restricted_moves_review_carry_reads_over_its_view(
     restricted = {variant: signature(vault, _principal(audience)) for variant, vault in vaults.items()}
     assert restricted["A"] == restricted["B"]
     assert restricted["C"] == restricted["B"]
-    assert signature(vaults["A"], None) != signature(vaults["B"], None)
+    if hidden_by == "rule":  # A page that the access file excludes is absent for the owner too.
+        assert signature(vaults["A"], None) != signature(vaults["B"], None)
 
 
 @BY_RULE
@@ -1263,6 +1265,7 @@ def test_restricted_link_suggestions_fetch_once_whatever_is_withheld(
     assert len(fetched[0]) == 1, fetched
 
 
+@BY_RULE
 def test_the_owner_writer_still_resolves_over_every_page(tmp_path: Path) -> None:
     base, withheld = _writer_fixture()
     vault = _materialize(tmp_path / "vault", {**base, **withheld}, "external")
@@ -2326,7 +2329,7 @@ def test_relation_queue_totals_are_the_owners_under_a_governed_policy(
 
 
 @pytest.mark.parametrize("audience", ONE_AUDIENCE)
-def test_inbound_link_counts_follow_the_listed_links(tmp_path: Path, audience: str) -> None:
+def test_inbound_link_counts_follow_the_listed_links(tmp_path: Path, audience: str, hidden_by: str) -> None:
     base, withheld = _inbound_linker()
     # A hidden page with the file name of a visible one must not take that page's links by bare
     # name.
@@ -2354,7 +2357,8 @@ def test_inbound_link_counts_follow_the_listed_links(tmp_path: Path, audience: s
     owner = _call(
         vaults["A"], None, "connect_memory", operation="inbound-links", target=f"{NOTES}/lonely.md"
     )
-    assert owner["count"] == 1
+    # A page that the access file excludes is absent for the owner too.
+    assert owner["count"] == (1 if hidden_by == "rule" else 0)
 
 
 def _term_only_withheld() -> tuple[dict[str, str], dict[str, str]]:

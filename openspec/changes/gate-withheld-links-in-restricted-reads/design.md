@@ -15,7 +15,7 @@ For a restricted caller, an excluded page is a withheld page. The code that deci
 
 Two things are not part of this change:
 
-- **What the unrestricted owner reads.** The owner's answer can still name an excluded page.
+- **What the unrestricted owner reads.** A call that names an excluded page answers the owner as if the page were absent, which an earlier change did. A list or a map can still name it to the owner.
 - **The owner's writes** in a protected folder.
 
 ## Decisions
@@ -39,7 +39,7 @@ A few functions decide without either place, and ask `_access.yaml` themselves:
 - **Collections** decide the rows of a store and their plain files in one operation of their own, which holds the access rules beside the policy (`content_available`).
 - **A few checks that read no page**: the folders of a listing, a notice about a missing store, the target of a late advisory whose page is deleted, and the candidates for a duplicate.
 
-`tests/test_page_deciders.py` lists each function that calls the policy's decision, asks for the scopes of a path, takes a level from its path alone or reads a released view, with what gives it the exclusion. It fails on a function that the list does not name.
+`tests/test_page_deciders.py` lists each function that calls the policy's decision, asks for the scopes of a path, takes a level from its path alone or reads a released view, with what gives it the exclusion. It fails on a function that the list does not name. When it fails on a function that decides nothing for a caller, the author of the change adds one line with the reason, and nobody else waits.
 
 One check in the dispatcher, over the finished answer, was rejected. A title, a count and an error code no longer show which page they came from.
 
@@ -76,9 +76,9 @@ Verdicts and page cuts are kept between requests under a key that names all that
 
 For the unrestricted owner, and in a vault that excludes nothing, the keys are the same as before.
 
-### D5. The cost falls on a restricted caller of a vault that excludes something
+### D5. The cost falls on a restricted caller
 
-- **A search.** It is made anew for each request of a restricted caller, and each step of it decides each parent of the pages that it found once.
+- **A search.** It is made anew for each request of a restricted caller, in every vault, and each step of it decides each parent of the pages that it found once.
 - **A path.** The floors compare the path with the entries of the file. No page is read for it.
 - **The store.** SQLite calls Python for each page that a statement decides. A page cut decides every page, so it makes one call for each page of the vault. The cut is then kept across requests, and the next one is made after a commit, an edit of `_access.yaml` or a change of the caller's levels. The cut leaves out the excluded pages itself, so nothing filters it a second time.
 
