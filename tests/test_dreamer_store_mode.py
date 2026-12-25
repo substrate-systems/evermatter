@@ -270,6 +270,8 @@ def test_a_pending_derivation_holds_its_page(
 def test_a_failed_derivation_holds_only_its_own_page(
     stored, writer, seen_pages, monkeypatch  # noqa: F811
 ):
+    # A retry that comes due while the test runs would derive the page and end its hold.
+    monkeypatch.setattr(derivation, "RETRY_SECONDS", 300.0)
     run(stored)
     seen_pages.clear()
     with monkeypatch.context() as broken:
