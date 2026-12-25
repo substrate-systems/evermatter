@@ -36,6 +36,7 @@ from evermatter import (
     bootstrap_core,
     commands,
     context_views,
+    due_state,
     epistemic_graph,
     find,
     find_corpus,
@@ -245,6 +246,11 @@ UNMOVED = {
            *_of("maintain_memory", "mode", "convert-originals", "markdown-originals")),
     "record_memory action=find_title": "it looks up only a collection that indexes its titles",
 }
+#: The same for a vault with a store.
+UNMOVED_IN_A_STORE = {
+    "maintain_memory mode=path-variants": "a store refuses two names that differ in capital letters alone",
+    "review_memory mode=relation-queue": "it answers there only while no page has an id; test_closed_folders_in_replies.py asks it of such pages",
+}
 
 
 def _choices(command: commands.Command) -> dict[str, set[str]]:
@@ -313,9 +319,9 @@ def _questions() -> Iterator[tuple[str, str, dict[str, Any]]]:
 #: row is, how many steps an index or a log has taken and whether it has caught up, and how much was shown or decided before the folders were closed. A number of
 #: files or of pages is compared.
 _OWN = re.compile(
-    r'adr-\d{8}-[0-9a-f]{8}|"(?:bytes|size_bytes|state|age_seconds|generation|graph_generation|tail_seq|acquire_attempts)": [\d.]+'
+    r'adr-\d{8}-[0-9a-f]{8}|"(?:bytes|size_bytes|state|age_seconds|generation|graph_generation|tail_seq|acquire_attempts|commit_seq)": [\d.]+'
     r'|"(?:surfaced|cleared|ref_occurrences)": \d+|"rows": \d+, "state": "current"|"generation": "\d+"|"graph_status": "\w+"')
-_SHOWN_BEFORE = re.compile(r'"typed_relation_debt": \{[^}]*\}, ')
+_SHOWN_BEFORE = re.compile(r'"(?:typed_relation_debt|unregistered_relation)": \{[^}]*\}, ')
 
 
 def _plain(answer: str) -> str:
@@ -370,8 +376,9 @@ def _with_pictures(vaults: tuple[Path, Path]) -> None:
             assert store.mark(store.claim_next(), media_jobs.FAILED, f"no text in {picture.name}")
 
 
-def _seen_by_the_watcher(vault: Path) -> None:
-    """What the watcher of a running service does. Without it the map of the graph and the relation queue only answer "not yet"."""
+def _seen_by_the_service(vault: Path) -> None:
+    """What the watcher and the upkeep of a running service do. Without it the map of the graph and the relation queue only answer "not yet"."""
+    due_state.reconcile(vault)  # The items that wait for the person are counted from it.
     if store_mode.store_mode_for_reads(vault):
         return
     for scope, pages_of in (("vault", vault_module.walk_vault_md(vault)), ("kb", find_corpus.walk_md(vault / KB))):
@@ -390,7 +397,7 @@ def _set(vaults: tuple[Path, Path], rules: str, *, derived: bool) -> None:
             _regraph(vault)  # It empties the caches of the process, so the watchers look at both vaults after it.
     for vault in vaults:
         if derived:
-            _seen_by_the_watcher(vault)
+            _seen_by_the_service(vault)
         if derived or not store_mode.store_mode_for_reads(vault):
             lexstore.ensure_fresh(vault)  # Else a busy machine answers one vault before its word index has caught up.
 
@@ -414,5 +421,6 @@ def test_no_reading_mode_tells_a_closed_folder_from_none(
     _set(vaults, RULES, derived=True)
     faults += _faults("closed before the indexes were made", vaults, held)
     assert not faults, f"{len(faults)} answers\n" + "\n\n".join(faults)
-    assert not (blind := set(open_answers) - moved - set(UNMOVED)), f"ask what tells the open folder, or say why nothing does: {sorted(blind)}"
-    assert not (gone := set(UNMOVED) - set(open_answers)), f"no such reading mode: {sorted(gone)}"
+    unmoved = set(UNMOVED) | (set(UNMOVED_IN_A_STORE) if vault_backend == "store" else set())
+    assert not (blind := set(open_answers) - moved - unmoved), f"ask what tells the open folder, or say why nothing does: {sorted(blind)}"
+    assert not (gone := unmoved - set(open_answers)), f"no such reading mode: {sorted(gone)}"
