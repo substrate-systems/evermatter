@@ -128,6 +128,17 @@ def test_a_capture_that_is_not_silent_refuses_the_new_field_and_returns_the_prop
     assert "outside_claim" in declared(file_vault)
 
 
+def test_a_label_on_a_collection_without_the_field_is_kept_by_the_retry_that_the_refusal_carries(build, vault):
+    """The refusal offered no retry for a list, so the only way on was to save the row without its label."""
+    row = {"item": {"title": "second"}, "sensitivity": ["health"]}
+    refusal, = add_record(build, row)
+    retried, = add_record(build, {**row, **refusal["error"]["retry"]["arguments"]})
+
+    assert refusal["error"]["code"] == "SCHEMA_UNKNOWN_FIELD"
+    assert retried["operation"] == "append" and retried["sensitivity"]["classes"] == ["health"]
+    assert {row["title"]: row.get("sensitivity") for row in rows(vault)} == {"first": None, "second": ["health"]}
+
+
 def test_an_undeclared_field_is_refused_with_the_call_that_adds_it_under_silent_capture(build, vault):
     refusal, = add_record(build, {})
     retry = refusal["error"]["retry"]["arguments"]

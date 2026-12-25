@@ -27,9 +27,9 @@ PACK = "measurement-units.yaml"
 EXTRA_DIGITS = 2
 #: The most units an unknown unit's refusal offers as what the writer may have meant.
 NEAR_MATCHES = 3
-#: How a writer gets a unit that the vocabulary lacks; every refusal of an unknown unit ends with it.
-ADD_UNIT = (f"a unit the vocabulary lacks is added to the vault overlay _Schema/{PACK} with its symbol, quantity, "
-            "factor and offset")
+#: What a writer does with a unit that the vocabulary lacks; every refusal of an unknown unit ends with it.
+ADD_UNIT = ("send the number alone in a field whose name says what it counts, or add the unit to the vault overlay "
+            f"_Schema/{PACK} with its symbol, quantity, factor and offset")
 
 
 class UnitError(ValueError):

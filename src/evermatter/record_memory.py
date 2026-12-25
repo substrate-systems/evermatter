@@ -419,6 +419,8 @@ def record_memory(
             return title_lookup.unavailable("TITLE_LOOKUP_UNSUPPORTED")
         from .collection_store import timeline
 
+        if timeline.carried_by_row(action, values):
+            values = {**values, "effective_at": None}
         if timeline.given(values):
             # Resolve under the caller's authority first, as a retraction does: the refusal never confirms
             # that a withheld collection exists.
@@ -803,14 +805,19 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
     item, conversions = _converted(root, manifest, item)
     append = {**append, "item": item}
     records.validate_new_row(manifest, item, body=body)
+    # A file vault commits the collection before its row, so a label that the registry refuses is refused here.
+    records._registered_classes(root, manifest, item)
     if values["effective_at"] is not None:
         # The append would refuse these only after the create committed, leaving an empty collection. The draft
         # keeps a timeline exactly when it is a store collection.
         from .collection_store import timeline
 
-        if manifest.storage.strategy != structured_collections.SQLITE_STORAGE:
+        if manifest.storage.strategy == structured_collections.SQLITE_STORAGE:
+            timeline.stated(values["effective_at"], now=dt.datetime.now(dt.UTC))
+        elif timeline.carried_by_row("append", append):
+            append = {**append, "effective_at": None}
+        else:
             raise timeline.unavailable()
-        timeline.stated(values["effective_at"], now=dt.datetime.now(dt.UTC))
     first = None
     if manifest.storage.strategy == structured_collections.SQLITE_STORAGE:
         from .collection_store.writer import CollectionWriter
@@ -1322,7 +1329,8 @@ def _timeline_contract() -> dict[str, Any]:
         "why": "record a change on the day it happened even when you learn of it later, fix a wrong one, and ask "
                "which value a field held at a time or over a period",
         "applies_to": "store-routed Records collections; file-canonical, dataset and derived collections refuse "
-                      "effective_at, corrects and timeline with TIMELINE_UNAVAILABLE",
+                      "effective_at, corrects and timeline with TIMELINE_UNAVAILABLE, but for a new row whose own "
+                      "fields hold the same date",
         "effective_at": (
             "on append, update and bulk_upsert: a date (2026-03-07) or an RFC 3339 instant with its offset, no "
             "later than the write. The receipt's `timeline` block echoes it with its basis, each field's "
@@ -1872,7 +1880,7 @@ def value_refusal(
                 named_row = record_inputs.named_row(
                     bound["item_key"], collection_refs.row_reference(item_id, profile="records"))
         if not served:
-            if timeline.given(arguments):
+            if timeline.given(arguments) and not timeline.carried_by_row(action, arguments):
                 return None  # The facade's timeline refusal precedes every file-backed write.
             if expected is None and not snapshot_checks:
                 return None

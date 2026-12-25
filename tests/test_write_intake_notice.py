@@ -1701,6 +1701,31 @@ def _window_started(vault: Path, ref: str, seconds: float) -> None:
         conn.close()
 
 
+def _named_save(outcome: str) -> write_intake_notice.Named:
+    return write_intake_notice.Named(
+        ref="evermatter://queued-write/one", seq=1, outcome=outcome, command="remember", label="Fresh notes",
+        code="SCHEMA_ENUM", message="status is refused", remediation="Use a declared status.", held=None, told_at=None)
+
+
+def test_only_the_conversation_that_sent_a_named_save_is_told_to_report_it(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: each conversation of the registration was told to report a recent failure, also one that never sent the
+    save, so its answer said that a save was lost which its sender had long corrected. The sender still reports it, and
+    a save that is not confirmed needs the person's check wherever they are."""
+    sender = _login("login-a")
+    _window_started(vault, _keep_as(vault, sender, "Fresh notes"), 60)
+    told = "If you sent it, tell the person what failed and why. Otherwise leave it out of an answer about something else."
+    assert told in _notice_for(vault, sender).splitlines()
+
+    counts = write_intake_notice.Counts(failed=1, named=(_named_save(write_intake_notice.NOT_SAVED),))
+    recalled = write_intake_notice.recall_lines(counts, refusals=True, steps=True, names=True, listed=frozenset())
+    assert recalled[-1] == told
+
+    unconfirmed = replace(counts, failed=0, unconfirmed=1, named=(_named_save(write_intake_notice.NOT_CONFIRMED),))
+    assert write_intake_notice.lines(unconfirmed)[-2] == "Tell the person what failed and why."
+
+
 def _named_refs(notice: str | None) -> list[str]:
     """The saves whose title or reference the notice carries, by the titles these tests give them."""
     return [title for title in ("Fresh notes", "Stale notes", "Maybe lost notes") if notice and title in notice]
@@ -1841,7 +1866,8 @@ def test_a_save_not_confirmed_keeps_its_lead_beside_a_failure_past_its_window(
     assert lines[0].startswith("1 save failed, 1 save not confirmed; ") and write_intake.review_route() in lines[0]
     assert _named_refs(notice) == ["Maybe lost notes"]
     assert lines[1].startswith('Not confirmed: "Maybe lost notes".') and stale not in notice
-    assert lines[-2] == "Tell the person what failed and why." and lines[-1].startswith(f"Diagnostics: {unknown} ")
+    assert lines[-2] == "Tell the person what failed and why."
+    assert lines[-1].startswith(f"Diagnostics: {unknown} ")
     # The count line carries the offer once, and the named unconfirmed save adds none of its own.
     assert notice.count(write_intake_settle.DISMISSAL_GATHER) == 1
     assert "And " not in notice

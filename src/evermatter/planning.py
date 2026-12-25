@@ -2153,8 +2153,8 @@ def _status_needs(
     A refused value meets no rule. A refused status names no rule, so this names those that a planned and a
     committed status set, which the caller would meet next.
     """
-    # The candidate, planned, active, blocked and completed rules name shipped
-    # statuses, which are fixed; a vault status takes only its class rule below.
+    # The candidate, planned, active and blocked rules name shipped statuses,
+    # which are fixed; a vault status takes only its class rule below.
     status = values.get("status")
     lifecycle = values.get("lifecycle")
     commitment = None if "commitment" in refused else values.get("commitment")
@@ -2175,7 +2175,7 @@ def _status_needs(
 
     if "status" in refused:
         rules = [] if commitment in ("considering", "committed") else ["planned needs commitment considering or committed"]
-        rules += [] if commitment == "committed" else ["active, blocked, and completed need committed"]
+        rules += [] if commitment == "committed" else ["active and blocked need committed"]
         return rules + ([f"each needs {outside_inbox()}"] if horizon in (None, "inbox") else [])
     needs: list[str] = []
     if status == "candidate":
@@ -2184,9 +2184,10 @@ def _status_needs(
         needs += ["horizon inbox"] if horizon != "inbox" else []
     elif status == "planned":
         needs = lacking("considering", "committed", live=True)
+    # A finished item takes any commitment and horizon, as a cancelled one does: what was done needs no plan first.
     # nosemgrep: ep-word-membership -- shipped statuses, whose rules are fixed; a vault status takes its class rule below (old debt, C4)
-    elif status in {"active", "blocked", "completed"}:
-        needs = lacking("committed", live=status != "completed")
+    elif status in {"active", "blocked"}:
+        needs = lacking("committed", live=True)
     reasons = [f"status {status} needs " + " and ".join(needs)] if needs else []
     if lifecycle == "archived":
         unchanged = stored is not None and all(

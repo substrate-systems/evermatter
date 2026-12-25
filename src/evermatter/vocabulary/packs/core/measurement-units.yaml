@@ -12,13 +12,15 @@ registry: measurement-units
 # to the quantity's reference unit as `value × factor + offset`, written as exact rationals
 # ("1/1000", "5/9"). The reference unit of a quantity has factor 1 and offset 0. A vault adds
 # units in `_Schema/measurement-units.yaml`; stored values depend on symbol, quantity, factor
-# and offset, so none of them changes once an entry exists. Currency has no fixed factor and is
-# not a unit here.
+# and offset, so none of them changes once an entry exists. No fixed factor joins two currencies,
+# so each currency is a quantity of its own and nothing converts between them. The currencies are
+# the active codes of ISO 4217 without funds, metals and test codes. A retired code stays, because
+# stored rows name it. A sign such as $ stands for several currencies and is no spelling here.
 entries:
   kilogram:
     label: Kilogram
-    aliases: [kilograms, kilo, kilos, kgs]
-    attributes: {symbol: kg, quantity: mass, factor: "1", offset: "0"}
+    aliases: [kilograms, kilo, kilos]
+    attributes: {symbol: kg, spellings: [kgs], quantity: mass, factor: "1", offset: "0"}
   gram:
     label: Gram
     aliases: [grams, gramme, grammes]
@@ -183,3 +185,471 @@ entries:
     label: Bar
     aliases: [bars]
     attributes: {symbol: bar, quantity: pressure, factor: "100000", offset: "0"}
+  uae-dirham:
+    label: UAE Dirham
+    attributes: {symbol: AED, quantity: currency-aed, factor: "1", offset: "0"}
+  afghani:
+    label: Afghani
+    attributes: {symbol: AFN, quantity: currency-afn, factor: "1", offset: "0"}
+  lek:
+    label: Lek
+    attributes: {symbol: ALL, quantity: currency-all, factor: "1", offset: "0"}
+  armenian-dram:
+    label: Armenian Dram
+    attributes: {symbol: AMD, quantity: currency-amd, factor: "1", offset: "0"}
+  kwanza:
+    label: Kwanza
+    attributes: {symbol: AOA, quantity: currency-aoa, factor: "1", offset: "0"}
+  argentine-peso:
+    label: Argentine Peso
+    attributes: {symbol: ARS, quantity: currency-ars, factor: "1", offset: "0"}
+  australian-dollar:
+    label: Australian Dollar
+    attributes: {symbol: AUD, quantity: currency-aud, factor: "1", offset: "0"}
+  aruban-florin:
+    label: Aruban Florin
+    attributes: {symbol: AWG, quantity: currency-awg, factor: "1", offset: "0"}
+  azerbaijan-manat:
+    label: Azerbaijan Manat
+    attributes: {symbol: AZN, quantity: currency-azn, factor: "1", offset: "0"}
+  convertible-mark:
+    label: Convertible Mark
+    attributes: {symbol: BAM, quantity: currency-bam, factor: "1", offset: "0"}
+  barbados-dollar:
+    label: Barbados Dollar
+    attributes: {symbol: BBD, quantity: currency-bbd, factor: "1", offset: "0"}
+  taka:
+    label: Taka
+    attributes: {symbol: BDT, quantity: currency-bdt, factor: "1", offset: "0"}
+  bahraini-dinar:
+    label: Bahraini Dinar
+    attributes: {symbol: BHD, quantity: currency-bhd, factor: "1", offset: "0"}
+  burundi-franc:
+    label: Burundi Franc
+    attributes: {symbol: BIF, quantity: currency-bif, factor: "1", offset: "0"}
+  bermudian-dollar:
+    label: Bermudian Dollar
+    attributes: {symbol: BMD, quantity: currency-bmd, factor: "1", offset: "0"}
+  brunei-dollar:
+    label: Brunei Dollar
+    attributes: {symbol: BND, quantity: currency-bnd, factor: "1", offset: "0"}
+  boliviano:
+    label: Boliviano
+    attributes: {symbol: BOB, quantity: currency-bob, factor: "1", offset: "0"}
+  brazilian-real:
+    label: Brazilian Real
+    attributes: {symbol: BRL, quantity: currency-brl, factor: "1", offset: "0"}
+  bahamian-dollar:
+    label: Bahamian Dollar
+    attributes: {symbol: BSD, quantity: currency-bsd, factor: "1", offset: "0"}
+  ngultrum:
+    label: Ngultrum
+    attributes: {symbol: BTN, quantity: currency-btn, factor: "1", offset: "0"}
+  pula:
+    label: Pula
+    attributes: {symbol: BWP, quantity: currency-bwp, factor: "1", offset: "0"}
+  belarusian-ruble:
+    label: Belarusian Ruble
+    attributes: {symbol: BYN, quantity: currency-byn, factor: "1", offset: "0"}
+  belize-dollar:
+    label: Belize Dollar
+    attributes: {symbol: BZD, quantity: currency-bzd, factor: "1", offset: "0"}
+  canadian-dollar:
+    label: Canadian Dollar
+    attributes: {symbol: CAD, quantity: currency-cad, factor: "1", offset: "0"}
+  congolese-franc:
+    label: Congolese Franc
+    attributes: {symbol: CDF, quantity: currency-cdf, factor: "1", offset: "0"}
+  swiss-franc:
+    label: Swiss Franc
+    attributes: {symbol: CHF, quantity: currency-chf, factor: "1", offset: "0"}
+  chilean-peso:
+    label: Chilean Peso
+    attributes: {symbol: CLP, quantity: currency-clp, factor: "1", offset: "0"}
+  yuan-renminbi:
+    label: Yuan Renminbi
+    attributes: {symbol: CNY, quantity: currency-cny, factor: "1", offset: "0"}
+  colombian-peso:
+    label: Colombian Peso
+    attributes: {symbol: COP, quantity: currency-cop, factor: "1", offset: "0"}
+  costa-rican-colon:
+    label: Costa Rican Colon
+    attributes: {symbol: CRC, quantity: currency-crc, factor: "1", offset: "0"}
+  cuban-peso:
+    label: Cuban Peso
+    attributes: {symbol: CUP, quantity: currency-cup, factor: "1", offset: "0"}
+  cabo-verde-escudo:
+    label: Cabo Verde Escudo
+    attributes: {symbol: CVE, quantity: currency-cve, factor: "1", offset: "0"}
+  czech-koruna:
+    label: Czech Koruna
+    attributes: {symbol: CZK, quantity: currency-czk, factor: "1", offset: "0"}
+  djibouti-franc:
+    label: Djibouti Franc
+    attributes: {symbol: DJF, quantity: currency-djf, factor: "1", offset: "0"}
+  danish-krone:
+    label: Danish Krone
+    attributes: {symbol: DKK, quantity: currency-dkk, factor: "1", offset: "0"}
+  dominican-peso:
+    label: Dominican Peso
+    attributes: {symbol: DOP, quantity: currency-dop, factor: "1", offset: "0"}
+  algerian-dinar:
+    label: Algerian Dinar
+    attributes: {symbol: DZD, quantity: currency-dzd, factor: "1", offset: "0"}
+  egyptian-pound:
+    label: Egyptian Pound
+    attributes: {symbol: EGP, quantity: currency-egp, factor: "1", offset: "0"}
+  nakfa:
+    label: Nakfa
+    attributes: {symbol: ERN, quantity: currency-ern, factor: "1", offset: "0"}
+  ethiopian-birr:
+    label: Ethiopian Birr
+    attributes: {symbol: ETB, quantity: currency-etb, factor: "1", offset: "0"}
+  euro:
+    label: Euro
+    aliases: [euros]
+    attributes: {symbol: EUR, quantity: currency-eur, factor: "1", offset: "0"}
+  fiji-dollar:
+    label: Fiji Dollar
+    attributes: {symbol: FJD, quantity: currency-fjd, factor: "1", offset: "0"}
+  falkland-islands-pound:
+    label: Falkland Islands Pound
+    attributes: {symbol: FKP, quantity: currency-fkp, factor: "1", offset: "0"}
+  pound-sterling:
+    label: Pound Sterling
+    aliases: [pounds sterling, British pound, British pounds]
+    attributes: {symbol: GBP, quantity: currency-gbp, factor: "1", offset: "0"}
+  lari:
+    label: Lari
+    attributes: {symbol: GEL, quantity: currency-gel, factor: "1", offset: "0"}
+  ghana-cedi:
+    label: Ghana Cedi
+    attributes: {symbol: GHS, quantity: currency-ghs, factor: "1", offset: "0"}
+  gibraltar-pound:
+    label: Gibraltar Pound
+    attributes: {symbol: GIP, quantity: currency-gip, factor: "1", offset: "0"}
+  dalasi:
+    label: Dalasi
+    attributes: {symbol: GMD, quantity: currency-gmd, factor: "1", offset: "0"}
+  guinean-franc:
+    label: Guinean Franc
+    attributes: {symbol: GNF, quantity: currency-gnf, factor: "1", offset: "0"}
+  quetzal:
+    label: Quetzal
+    attributes: {symbol: GTQ, quantity: currency-gtq, factor: "1", offset: "0"}
+  guyana-dollar:
+    label: Guyana Dollar
+    attributes: {symbol: GYD, quantity: currency-gyd, factor: "1", offset: "0"}
+  hong-kong-dollar:
+    label: Hong Kong Dollar
+    attributes: {symbol: HKD, quantity: currency-hkd, factor: "1", offset: "0"}
+  lempira:
+    label: Lempira
+    attributes: {symbol: HNL, quantity: currency-hnl, factor: "1", offset: "0"}
+  gourde:
+    label: Gourde
+    attributes: {symbol: HTG, quantity: currency-htg, factor: "1", offset: "0"}
+  forint:
+    label: Forint
+    attributes: {symbol: HUF, quantity: currency-huf, factor: "1", offset: "0"}
+  rupiah:
+    label: Rupiah
+    attributes: {symbol: IDR, quantity: currency-idr, factor: "1", offset: "0"}
+  new-israeli-sheqel:
+    label: New Israeli Sheqel
+    attributes: {symbol: ILS, quantity: currency-ils, factor: "1", offset: "0"}
+  indian-rupee:
+    label: Indian Rupee
+    attributes: {symbol: INR, quantity: currency-inr, factor: "1", offset: "0"}
+  iraqi-dinar:
+    label: Iraqi Dinar
+    attributes: {symbol: IQD, quantity: currency-iqd, factor: "1", offset: "0"}
+  iranian-rial:
+    label: Iranian Rial
+    attributes: {symbol: IRR, quantity: currency-irr, factor: "1", offset: "0"}
+  iceland-krona:
+    label: Iceland Krona
+    attributes: {symbol: ISK, quantity: currency-isk, factor: "1", offset: "0"}
+  jamaican-dollar:
+    label: Jamaican Dollar
+    attributes: {symbol: JMD, quantity: currency-jmd, factor: "1", offset: "0"}
+  jordanian-dinar:
+    label: Jordanian Dinar
+    attributes: {symbol: JOD, quantity: currency-jod, factor: "1", offset: "0"}
+  yen:
+    label: Yen
+    attributes: {symbol: JPY, quantity: currency-jpy, factor: "1", offset: "0"}
+  kenyan-shilling:
+    label: Kenyan Shilling
+    attributes: {symbol: KES, quantity: currency-kes, factor: "1", offset: "0"}
+  som:
+    label: Som
+    attributes: {symbol: KGS, quantity: currency-kgs, factor: "1", offset: "0"}
+  riel:
+    label: Riel
+    attributes: {symbol: KHR, quantity: currency-khr, factor: "1", offset: "0"}
+  comorian-franc:
+    label: Comorian Franc
+    attributes: {symbol: KMF, quantity: currency-kmf, factor: "1", offset: "0"}
+  north-korean-won:
+    label: North Korean Won
+    attributes: {symbol: KPW, quantity: currency-kpw, factor: "1", offset: "0"}
+  won:
+    label: Won
+    attributes: {symbol: KRW, quantity: currency-krw, factor: "1", offset: "0"}
+  kuwaiti-dinar:
+    label: Kuwaiti Dinar
+    attributes: {symbol: KWD, quantity: currency-kwd, factor: "1", offset: "0"}
+  cayman-islands-dollar:
+    label: Cayman Islands Dollar
+    attributes: {symbol: KYD, quantity: currency-kyd, factor: "1", offset: "0"}
+  tenge:
+    label: Tenge
+    attributes: {symbol: KZT, quantity: currency-kzt, factor: "1", offset: "0"}
+  lao-kip:
+    label: Lao Kip
+    attributes: {symbol: LAK, quantity: currency-lak, factor: "1", offset: "0"}
+  lebanese-pound:
+    label: Lebanese Pound
+    attributes: {symbol: LBP, quantity: currency-lbp, factor: "1", offset: "0"}
+  sri-lanka-rupee:
+    label: Sri Lanka Rupee
+    attributes: {symbol: LKR, quantity: currency-lkr, factor: "1", offset: "0"}
+  liberian-dollar:
+    label: Liberian Dollar
+    attributes: {symbol: LRD, quantity: currency-lrd, factor: "1", offset: "0"}
+  loti:
+    label: Loti
+    attributes: {symbol: LSL, quantity: currency-lsl, factor: "1", offset: "0"}
+  libyan-dinar:
+    label: Libyan Dinar
+    attributes: {symbol: LYD, quantity: currency-lyd, factor: "1", offset: "0"}
+  moroccan-dirham:
+    label: Moroccan Dirham
+    attributes: {symbol: MAD, quantity: currency-mad, factor: "1", offset: "0"}
+  moldovan-leu:
+    label: Moldovan Leu
+    attributes: {symbol: MDL, quantity: currency-mdl, factor: "1", offset: "0"}
+  malagasy-ariary:
+    label: Malagasy Ariary
+    attributes: {symbol: MGA, quantity: currency-mga, factor: "1", offset: "0"}
+  denar:
+    label: Denar
+    attributes: {symbol: MKD, quantity: currency-mkd, factor: "1", offset: "0"}
+  kyat:
+    label: Kyat
+    attributes: {symbol: MMK, quantity: currency-mmk, factor: "1", offset: "0"}
+  tugrik:
+    label: Tugrik
+    attributes: {symbol: MNT, quantity: currency-mnt, factor: "1", offset: "0"}
+  pataca:
+    label: Pataca
+    attributes: {symbol: MOP, quantity: currency-mop, factor: "1", offset: "0"}
+  ouguiya:
+    label: Ouguiya
+    attributes: {symbol: MRU, quantity: currency-mru, factor: "1", offset: "0"}
+  mauritius-rupee:
+    label: Mauritius Rupee
+    attributes: {symbol: MUR, quantity: currency-mur, factor: "1", offset: "0"}
+  rufiyaa:
+    label: Rufiyaa
+    attributes: {symbol: MVR, quantity: currency-mvr, factor: "1", offset: "0"}
+  malawi-kwacha:
+    label: Malawi Kwacha
+    attributes: {symbol: MWK, quantity: currency-mwk, factor: "1", offset: "0"}
+  mexican-peso:
+    label: Mexican Peso
+    attributes: {symbol: MXN, quantity: currency-mxn, factor: "1", offset: "0"}
+  malaysian-ringgit:
+    label: Malaysian Ringgit
+    attributes: {symbol: MYR, quantity: currency-myr, factor: "1", offset: "0"}
+  mozambique-metical:
+    label: Mozambique Metical
+    attributes: {symbol: MZN, quantity: currency-mzn, factor: "1", offset: "0"}
+  namibia-dollar:
+    label: Namibia Dollar
+    attributes: {symbol: NAD, quantity: currency-nad, factor: "1", offset: "0"}
+  naira:
+    label: Naira
+    attributes: {symbol: NGN, quantity: currency-ngn, factor: "1", offset: "0"}
+  cordoba-oro:
+    label: Cordoba Oro
+    attributes: {symbol: NIO, quantity: currency-nio, factor: "1", offset: "0"}
+  norwegian-krone:
+    label: Norwegian Krone
+    attributes: {symbol: NOK, quantity: currency-nok, factor: "1", offset: "0"}
+  nepalese-rupee:
+    label: Nepalese Rupee
+    attributes: {symbol: NPR, quantity: currency-npr, factor: "1", offset: "0"}
+  new-zealand-dollar:
+    label: New Zealand Dollar
+    attributes: {symbol: NZD, quantity: currency-nzd, factor: "1", offset: "0"}
+  rial-omani:
+    label: Rial Omani
+    attributes: {symbol: OMR, quantity: currency-omr, factor: "1", offset: "0"}
+  balboa:
+    label: Balboa
+    attributes: {symbol: PAB, quantity: currency-pab, factor: "1", offset: "0"}
+  sol:
+    label: Sol
+    attributes: {symbol: PEN, quantity: currency-pen, factor: "1", offset: "0"}
+  kina:
+    label: Kina
+    attributes: {symbol: PGK, quantity: currency-pgk, factor: "1", offset: "0"}
+  philippine-peso:
+    label: Philippine Peso
+    attributes: {symbol: PHP, quantity: currency-php, factor: "1", offset: "0"}
+  pakistan-rupee:
+    label: Pakistan Rupee
+    attributes: {symbol: PKR, quantity: currency-pkr, factor: "1", offset: "0"}
+  zloty:
+    label: Zloty
+    attributes: {symbol: PLN, quantity: currency-pln, factor: "1", offset: "0"}
+  guarani:
+    label: Guarani
+    attributes: {symbol: PYG, quantity: currency-pyg, factor: "1", offset: "0"}
+  qatari-rial:
+    label: Qatari Rial
+    attributes: {symbol: QAR, quantity: currency-qar, factor: "1", offset: "0"}
+  romanian-leu:
+    label: Romanian Leu
+    attributes: {symbol: RON, quantity: currency-ron, factor: "1", offset: "0"}
+  serbian-dinar:
+    label: Serbian Dinar
+    attributes: {symbol: RSD, quantity: currency-rsd, factor: "1", offset: "0"}
+  russian-ruble:
+    label: Russian Ruble
+    attributes: {symbol: RUB, quantity: currency-rub, factor: "1", offset: "0"}
+  rwanda-franc:
+    label: Rwanda Franc
+    attributes: {symbol: RWF, quantity: currency-rwf, factor: "1", offset: "0"}
+  saudi-riyal:
+    label: Saudi Riyal
+    attributes: {symbol: SAR, quantity: currency-sar, factor: "1", offset: "0"}
+  solomon-islands-dollar:
+    label: Solomon Islands Dollar
+    attributes: {symbol: SBD, quantity: currency-sbd, factor: "1", offset: "0"}
+  seychelles-rupee:
+    label: Seychelles Rupee
+    attributes: {symbol: SCR, quantity: currency-scr, factor: "1", offset: "0"}
+  sudanese-pound:
+    label: Sudanese Pound
+    attributes: {symbol: SDG, quantity: currency-sdg, factor: "1", offset: "0"}
+  swedish-krona:
+    label: Swedish Krona
+    attributes: {symbol: SEK, quantity: currency-sek, factor: "1", offset: "0"}
+  singapore-dollar:
+    label: Singapore Dollar
+    attributes: {symbol: SGD, quantity: currency-sgd, factor: "1", offset: "0"}
+  saint-helena-pound:
+    label: Saint Helena Pound
+    attributes: {symbol: SHP, quantity: currency-shp, factor: "1", offset: "0"}
+  leone:
+    label: Leone
+    attributes: {symbol: SLE, quantity: currency-sle, factor: "1", offset: "0"}
+  somali-shilling:
+    label: Somali Shilling
+    attributes: {symbol: SOS, quantity: currency-sos, factor: "1", offset: "0"}
+  surinam-dollar:
+    label: Surinam Dollar
+    attributes: {symbol: SRD, quantity: currency-srd, factor: "1", offset: "0"}
+  south-sudanese-pound:
+    label: South Sudanese Pound
+    attributes: {symbol: SSP, quantity: currency-ssp, factor: "1", offset: "0"}
+  dobra:
+    label: Dobra
+    attributes: {symbol: STN, quantity: currency-stn, factor: "1", offset: "0"}
+  el-salvador-colon:
+    label: El Salvador Colon
+    attributes: {symbol: SVC, quantity: currency-svc, factor: "1", offset: "0"}
+  syrian-pound:
+    label: Syrian Pound
+    attributes: {symbol: SYP, quantity: currency-syp, factor: "1", offset: "0"}
+  lilangeni:
+    label: Lilangeni
+    attributes: {symbol: SZL, quantity: currency-szl, factor: "1", offset: "0"}
+  baht:
+    label: Baht
+    attributes: {symbol: THB, quantity: currency-thb, factor: "1", offset: "0"}
+  somoni:
+    label: Somoni
+    attributes: {symbol: TJS, quantity: currency-tjs, factor: "1", offset: "0"}
+  turkmenistan-new-manat:
+    label: Turkmenistan New Manat
+    attributes: {symbol: TMT, quantity: currency-tmt, factor: "1", offset: "0"}
+  tunisian-dinar:
+    label: Tunisian Dinar
+    attributes: {symbol: TND, quantity: currency-tnd, factor: "1", offset: "0"}
+  pa-anga:
+    label: Pa’anga
+    attributes: {symbol: TOP, quantity: currency-top, factor: "1", offset: "0"}
+  turkish-lira:
+    label: Turkish Lira
+    attributes: {symbol: TRY, quantity: currency-try, factor: "1", offset: "0"}
+  trinidad-and-tobago-dollar:
+    label: Trinidad and Tobago Dollar
+    attributes: {symbol: TTD, quantity: currency-ttd, factor: "1", offset: "0"}
+  new-taiwan-dollar:
+    label: New Taiwan Dollar
+    attributes: {symbol: TWD, quantity: currency-twd, factor: "1", offset: "0"}
+  tanzanian-shilling:
+    label: Tanzanian Shilling
+    attributes: {symbol: TZS, quantity: currency-tzs, factor: "1", offset: "0"}
+  hryvnia:
+    label: Hryvnia
+    attributes: {symbol: UAH, quantity: currency-uah, factor: "1", offset: "0"}
+  uganda-shilling:
+    label: Uganda Shilling
+    attributes: {symbol: UGX, quantity: currency-ugx, factor: "1", offset: "0"}
+  us-dollar:
+    label: US Dollar
+    aliases: [US dollars]
+    attributes: {symbol: USD, quantity: currency-usd, factor: "1", offset: "0"}
+  peso-uruguayo:
+    label: Peso Uruguayo
+    attributes: {symbol: UYU, quantity: currency-uyu, factor: "1", offset: "0"}
+  uzbekistan-sum:
+    label: Uzbekistan Sum
+    attributes: {symbol: UZS, quantity: currency-uzs, factor: "1", offset: "0"}
+  bolivar-soberano-ved:
+    label: Bolívar Soberano (VED)
+    attributes: {symbol: VED, quantity: currency-ved, factor: "1", offset: "0"}
+  bolivar-soberano-ves:
+    label: Bolívar Soberano (VES)
+    attributes: {symbol: VES, quantity: currency-ves, factor: "1", offset: "0"}
+  dong:
+    label: Dong
+    attributes: {symbol: VND, quantity: currency-vnd, factor: "1", offset: "0"}
+  vatu:
+    label: Vatu
+    attributes: {symbol: VUV, quantity: currency-vuv, factor: "1", offset: "0"}
+  tala:
+    label: Tala
+    attributes: {symbol: WST, quantity: currency-wst, factor: "1", offset: "0"}
+  cfa-franc-beac:
+    label: CFA Franc BEAC
+    attributes: {symbol: XAF, quantity: currency-xaf, factor: "1", offset: "0"}
+  east-caribbean-dollar:
+    label: East Caribbean Dollar
+    attributes: {symbol: XCD, quantity: currency-xcd, factor: "1", offset: "0"}
+  caribbean-guilder:
+    label: Caribbean Guilder
+    attributes: {symbol: XCG, quantity: currency-xcg, factor: "1", offset: "0"}
+  cfa-franc-bceao:
+    label: CFA Franc BCEAO
+    attributes: {symbol: XOF, quantity: currency-xof, factor: "1", offset: "0"}
+  cfp-franc:
+    label: CFP Franc
+    attributes: {symbol: XPF, quantity: currency-xpf, factor: "1", offset: "0"}
+  yemeni-rial:
+    label: Yemeni Rial
+    attributes: {symbol: YER, quantity: currency-yer, factor: "1", offset: "0"}
+  rand:
+    label: Rand
+    attributes: {symbol: ZAR, quantity: currency-zar, factor: "1", offset: "0"}
+  zambian-kwacha:
+    label: Zambian Kwacha
+    attributes: {symbol: ZMW, quantity: currency-zmw, factor: "1", offset: "0"}
+  zimbabwe-gold:
+    label: Zimbabwe Gold
+    attributes: {symbol: ZWG, quantity: currency-zwg, factor: "1", offset: "0"}

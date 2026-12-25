@@ -136,7 +136,7 @@ def test_an_unknown_unit_refuses_the_create_with_the_fix(served):
     error = refusal(served, action="append", collection=CHILD, why=WHY, new_collection={"natural_key": ["run"]},
                     item={"run": "r1", "length": {"value": 3, "unit": "furlongs"}})
 
-    assert error["code"] == "UNIT_UNKNOWN" and "vocabulary" in error["message"]
+    assert error["code"] == "UNIT_UNKNOWN" and "add the unit to the vault overlay" in error["message"]
 
 
 @pytest.mark.parametrize(("value", "source", "target", "stored"), [
@@ -500,6 +500,37 @@ def test_a_unit_field_that_new_fields_adds_reads_its_history_once_and_decodes_no
     assert [(question["field"], question["decoded"]) for question in questions] == [("mass", 0), ("mass", 0)]
     # The revise reuses the answer its validate pass read, since no write came between them.
     assert questions[0]["statements"] > 0 and questions[1]["statements"] == 0
+
+
+def test_a_first_row_keeps_its_money_in_its_own_currency():
+    """A price in a new collection was the refusal that a new store met most often."""
+    field = automatic_collection._field_type({"value": 12.5, "unit": "EUR"})
+
+    assert field == {"type": "number", "unit": "euro"}
+    assert measurement_units.resolve(None, "Pound Sterling").symbol == "GBP"
+    # A weight and a cup keep their names beside the codes KGS and CUP.
+    assert measurement_units.resolve(None, "kgs").key == "kilogram"
+    with pytest.raises(measurement_units.UnitError):
+        measurement_units.resolve(None, "cup")
+
+
+def test_no_amount_converts_between_two_currencies():
+    currencies = [unit for unit in measurement_units.units(None).values() if unit.quantity.startswith("currency-")]
+    euro, dollar = (measurement_units.resolve(None, code) for code in ("EUR", "USD"))
+
+    with pytest.raises(measurement_units.UnitError) as refused:
+        measurement_units.convert(10, dollar, euro)
+
+    assert refused.value.code == "UNIT_QUANTITY_MISMATCH"
+    assert len({unit.quantity for unit in currencies}) == len(currencies)
+    assert all(unit.quantity == f"currency-{unit.symbol.lower()}" for unit in currencies)
+
+
+def test_the_refusal_of_an_unknown_unit_names_the_row_that_lands():
+    with pytest.raises(measurement_units.UnitError) as refused:
+        measurement_units.resolve(None, "glass")
+
+    assert "send the number alone in a field whose name says what it counts" in refused.value.reason
 
 
 def test_a_case_variant_of_a_symbol_never_reaches_another_unit():

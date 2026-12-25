@@ -352,6 +352,15 @@ def _groups(counts: Counts) -> str:
     return ", ".join(groups)
 
 
+def _telling(what: str, named: Sequence[Named]) -> str:
+    """Who tells the person about the named saves. A recent save is named to every conversation of the registration,
+    also to one that never sent it, whose answer would otherwise report a save that its sender has long corrected.
+    A save that is not confirmed needs the person's check, so any conversation tells of it."""
+    if any(save.outcome == NOT_CONFIRMED for save in named):
+        return f"Tell the person {what}."
+    return f"If you sent it, tell the person {what}. Otherwise leave it out of an answer about something else."
+
+
 def _only_past(counts: Counts) -> bool:
     """Whether every save that the notice counts is past its naming window."""
     return 0 < counts.failed <= counts.past_window and not counts.unconfirmed and not counts.named
@@ -382,7 +391,7 @@ def lines(counts: Counts) -> list[str]:
         more = counts.failed + counts.unconfirmed - counts.past_window - len(counts.named)
         if more > 0:
             found.append(f"And {more} more; see review.")
-        found.append("Tell the person what failed and why.")
+        found.append(_telling("what failed and why", counts.named))
         # Codes and references are for the agent's tools and the person's review; they are not the answer.
         found.append("Diagnostics: " + "; ".join(_diagnostics(save) for save in counts.named))
     return [*found, FULL_LINE] if counts.full else found
@@ -412,7 +421,7 @@ def recall_lines(counts: Counts, *, refusals: bool, steps: bool, names: bool, li
     if (more := counts.failed + counts.unconfirmed - counts.past_window - len(told)) > 0:
         found.append(f"This reply does not name {more} of them.")
     if named:
-        found.append(f"Tell the person what failed{' and why' if refusals else ''}.")
+        found.append(_telling("what failed and why" if refusals else "what failed", named))
     return [*found, FULL_LINE] if counts.full else found
 
 
