@@ -162,7 +162,7 @@ When a sampled reply differs in a class that forbids a switch, both sides SHALL 
 
 ### Requirement: Only clean comparisons of another release or the owner bring a withdrawn command back
 
-A command that went back to Python, for a confirmed difference or by the service's owner, SHALL stay there for the rest of the release, or until the owner clears it. In the next release Python SHALL still answer it, although its switch says `on`, and the core SHALL answer copies of its reads only to compare. The core SHALL serve it again once that release's own comparisons hold no reason that forbids a switch, or once the owner clears it. A restart of the core's door SHALL NOT bring it back.
+A command that went back to Python, for a confirmed difference or by the owner, SHALL stay there until the release ends or the owner clears it. In the next release Python SHALL still answer it, although its switch says `on`, and the core SHALL answer copies of its reads to compare. The core SHALL serve it again once that release's comparisons hold no reason that forbids a switch and no undecided `governance` difference, or once the owner clears it. A restart of the door SHALL NOT bring it back.
 
 #### Scenario: The door starts again
 
@@ -177,7 +177,7 @@ A command that went back to Python, for a confirmed difference or by the service
 
 #### Scenario: The next release proves itself
 
-- **WHEN** the comparisons of the next release hold no reason that forbids a switch any more
+- **WHEN** the comparisons of the next release hold no reason that forbids a switch any more, and no undecided `governance` difference
 - **THEN** the core serves the command again, also after the core's door starts again, and its replies are compared as before
 
 #### Scenario: The owner brings the command back
