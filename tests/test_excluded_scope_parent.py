@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -141,9 +142,12 @@ def test_the_trash_shows_no_scene_that_an_excluded_video_withheld(tmp_path: Path
     for name in ("excluded", "missing"):
         vault = _vault(tmp_path / name, parents=name == "excluded", rules="" if late else RULES, scope="Notes/Sealed/**")
         (vault / KB / "_access.yaml").write_text(RULES, encoding="utf-8")
-        gone = _call(vault, owner_principal(surface="mcp"), "manage_memory_file", operation="delete", path=SCENE, confirm=True)
+        owner = owner_principal(surface="mcp")
+        gone = _call(vault, owner, "manage_memory_file", operation="delete", path=SCENE, confirm=True)
         assert "__error__" not in gone, gone
-        [copy] = [path.relative_to(vault).as_posix() for path in (vault / KB / "_trash").rglob("*scene-0001.jpg.md")]
+        listed = _text(_call(vault, owner, "browse_memory", path=f"{KB}/_trash"))
+        [entry] = set(re.findall(r'[0-9-]{10}/[^"]*scene-0001[.]jpg[.]md(?=[".])', listed))
+        copy = f"{KB}/_trash/{entry}"
         for command, asked in (
             ("read_memory", {"path": copy}), ("browse_memory", {"path": Path(copy).parent.as_posix()}),
             ("read_memory", {"path": SCENE}), ("find", {"query": "marmalade"}),
