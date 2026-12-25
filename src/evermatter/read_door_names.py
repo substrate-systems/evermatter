@@ -1,0 +1,371 @@
+"""Which files the reply to a lookup names (design D10 of ``move-the-evermatter-core-to-rust``).
+
+The engine sends a record for each file that its reply came from, and the door decides on each whether it may leave now. So
+a file that the reply names without a record would leave undecided. ``FORMS`` says of each field of a reply what its text
+names. A text in a field that no form has could name a file too. So the reply goes to the worker until the field is added here.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
+from functools import cache
+from typing import Any
+
+from . import held_operation
+
+
+@dataclass(frozen=True)
+class _Names:
+    """What the text in a field of a reply names, and the folder that it leaves out (``under``)."""
+
+    what: str
+    under: str = ""
+
+
+#: A file by its path, and a page as a link spells it.
+_FILE, _LINKED = _Names("file"), _Names("link")
+#: A file by its place below the folder of an overview.
+BELOW = _Names("below")
+#: The page that the caller asked for, by the caller's own word or by its path.
+_ASKED = _Names("asked")
+#: A place in a graph, by its key. The key of a page is its path after ``_PAGE``. That of a part of a page is a hash.
+_PLACE, _PAGE = _Names("place"), "file:"
+#: How a relation to suggest names a page that is not saved yet.
+_DRAFT = "draft:"
+#: No file: the field holds texts and numbers. They are a folder, a word of Evermatter's own or of the caller's, or words of
+#: the page that is named beside it, which leave with that page.
+_PLAIN = _Names("none")
+#: The same for a part whose fields are the owner's own, or that the worker itself sent with the request.
+_WHOLE = _Names("whole")
+
+
+@dataclass(frozen=True)
+class _ByFile:
+    """A part whose keys are files, and the form of what stands under each."""
+
+    form: Any
+
+
+def _plain(fields: str) -> dict[str, Any]:
+    return dict.fromkeys(fields.split(), _PLAIN)
+
+
+def _entry(entry: Any) -> dict[str, Any]:
+    """An entry of a listing. A folder has no record, and its entry says that it is one."""
+    folder = isinstance(entry, Mapping) and entry.get("type") == "directory"
+    return {**_plain("name type size_bytes updated frontmatter_type"), "path": _PLAIN if folder else _FILE}
+
+
+def _folder(entry: Any) -> dict[str, Any]:
+    """A folder of an overview, whose samples are named without it."""
+    path = entry.get("path") if isinstance(entry, Mapping) else None
+    return {**_plain("path depth files_direct files_recursive markdown binary frontmatter_pct wikilinks md_links"
+                     " children_omitted"),
+            # A pattern stands for two files or more, so it is a count over the folder.
+            "name_patterns": [_plain("pattern count")], "sample_names": [_Names(BELOW.what, f"{path}/" if path else "")]}
+
+
+def _absent(node: Any) -> bool:
+    """Whether this is the place in a graph of a page that a link names and the vault lacks."""
+    told = node.get("metadata") if isinstance(node, Mapping) else None
+    return isinstance(told, Mapping) and told.get("placeholder") is True
+
+
+def _told(metadata: Any) -> Any:
+    """What a graph tells of a place. A block of a page brings the fields that its author wrote."""
+    authored = isinstance(metadata, Mapping) and metadata.get("origin") == "semantic_block"
+    return _WHOLE if authored else _plain(
+        "origin page_type status scope entity_type entity_type_raw entity_family record_type unit_ref form category_raw"
+        " category_key category categories kind tags context parent_generation parent_source_hash parser_version placeholder"
+        " resolution")
+
+
+def _node(node: Any) -> dict[str, Any]:
+    """A place in a graph. That of a page which the vault lacks is no file."""
+    return {**_plain("kind anchor title text source_hash line_start line_end"), "node_key": _PLACE,
+            "path": _PLAIN if _absent(node) else _FILE, "metadata": _told}
+
+
+def _related(candidate: Any) -> dict[str, Any]:
+    """A relation to suggest."""
+    start = candidate.get("from") if isinstance(candidate, Mapping) else None
+    return {
+        "from": _PLAIN if isinstance(start, str) and start.startswith(_DRAFT) else _FILE, "to": _FILE,
+        # The relations to choose from are the registry's, as the worker sent them.
+        **_plain("relation_type method relation_label bullet when_none_is_stated"), "options": _WHOLE,
+        "evidence": {
+            "shared_source": _FILE, "source_path": _FILE,
+            # The target of a link, as the page beside it spells it. That of a match is a page.
+            **_plain("target field cosine relation_family authoring_units shared_questions shared_targets"),
+            "units": [_plain("unit_ref anchor raw_relation relation_type")],
+            "matches": [{
+                "target": _FILE,
+                **_plain("question unit_ref anchor relation other_unit_ref other_anchor other_relation")}],
+        },
+    }
+
+
+def _thrown(entry: Any) -> dict[str, Any]:
+    """What the trash says of one thing in it. A folder in it is of no single page, as in a listing."""
+    held = _PLAIN if isinstance(entry, Mapping) and entry.get("kind") == "directory" else _FILE
+    return {"trash_path": held, "original_path": held, "meta_path": _FILE, **_plain(
+        "trashed_at kind file_count inbound_link_count_at_trash force_orphan_used force_superseded_used allow_curated_used")}
+
+
+def _arguments(arguments: Any) -> dict[str, Any]:
+    """The arguments of a call that an upkeep item proposes. A tool that calls another holds that one's arguments in its own."""
+    return {"path": _FILE, "paths": [_FILE], "identifier": _FILE, "arguments": _arguments,
+            # Of an edit, only its kind and field.
+            "operation": _WHOLE,
+            **_plain("mode curation_action ref expected_fingerprint requested_relation item_id action review_item")}
+
+
+#: A folder, with or without its first page alone.
+_LISTING = {
+    # The cursor repeats the last entry, encoded.
+    **_plain("outcome path truncated next_cursor"),
+    "entries": [_entry],
+    # Names that Evermatter opens no file by.
+    "diagnostics": {"skipped_entries": [_plain("name path code")]},
+}
+#: The graph around a page. The words of a relation are those of the page at ``source_path``.
+_GRAPH = {
+    **_plain("available reason truncation included_relation_families unit_status unit_filter_status"),
+    "seeds": [_node],
+    "nodes": [_node],
+    "edges": [{
+        "src_key": _PLACE, "dst_key": _PLACE, "source_path": _FILE,
+        **_plain("edge_key relation_type raw_relation parent_relation registry_status registry_version registry_hash origin"
+                 " source_anchor resolver_source_kind relation_label matched_via requested_relation resolved_relation"),
+        "metadata": _plain(
+            "occurrence_key parent_generation parent_source_hash parser_version source_hash line raw raw_target canonical"
+            " has_colon name count target_kind target_resolution target_fragment fragment_resolution relation_family"
+            " replacement registry_findings registry_instance record_type unit_ref form kind category block_kind"
+            " as_of as_of_precision until until_precision history"),
+    }],
+    "warnings": [{**_plain("code count reasons"), "examples": [{"source_path": _FILE, **_plain("raw_relation source_anchor")}]}],
+    # A profile of the vault, as the worker sent it.
+    "profile": _WHOLE,
+    "registry": {
+        **_plain("core_version extension_hash profile_hash entity_type_fingerprint requested_relations resolved_relations"),
+        "relation_findings": [_plain("code relation replaced_by terminal_replacement")]},
+    "excluded": _plain("profile scope_violation unregistered"),
+}
+#: What stands around a page. The pages that its header names are words of its own.
+_CONTEXT = {
+    # A cut names the page that the context is of.
+    **_plain("available truncation"),
+    "seed": {"path": _FILE, **_plain("query ref unit_ref categories kinds")},
+    "documents": [{"path": _FILE, **_plain("title type status body ref body_truncated")}],
+    "claims": _ByFile(_plain("title type lede sections outline")),
+    "semantic_blocks": _ByFile([{
+        **_plain("type title level line end_line body id"), "metadata": _WHOLE, "relations": [_plain("kind target raw line")]}]),
+    "graph": _GRAPH,
+    "provenance": [{"path": _FILE, **_plain("sources evidence")}],
+    "supersession": [{"path": _FILE, **_plain("status supersedes superseded_by")}],
+    "history": _ByFile([_plain("date op summary")]),
+    "neighborhood": [{"path": _FILE, "referenced_by": [_FILE], **_plain("title type direction lede")}],
+}
+
+
+#: How to read Sources whole and how to go on (``source_coverage.compilation_guidance``).
+_GUIDANCE = {
+    **_plain("state truncated"),
+    "full_source_reads": [{"tool": _PLAIN, "args": {"path": _FILE, "include_raw": _PLAIN}}],
+    "preparation_route": {"tool": _PLAIN, "args": {"sources": [_FILE]}},
+}
+#: How much of a long list is shown.
+_EXTENT = _plain("total returned omitted truncated continuation")
+#: The commands whose replies differ by their operation, with the operation of a call that names none.
+_OPERATIONS = {  # nosemgrep: ep-word-dict -- the tools' own names and defaults
+    "connect_memory": "suggest-links", "manage_memory_file": "list", "schema_memory": None}
+#: The mode of ``review_memory`` that lists what the background worker proposes.
+_UPKEEP = "upkeep"
+#: The fields of each reply, by its command, or by the operation or the mode of the call (``_form``), with what each can name. A
+#: field in brackets holds a list of such. A field that is missing here passes only without a text (``named``), so a new
+#: field of the engine's goes to the worker until it is added.
+FORMS: dict[str, Any] = {  # nosemgrep: ep-word-set, ep-word-dict -- the replies' own closed field names
+    "browse_memory": {
+        **_LISTING,
+        # An overview. What it skipped are folders.
+        **_plain("scope_note root totals warnings"),
+        "kb": _plain("present path files"),
+        "skipped": _plain("dirs oversized_files"),
+        "tree": [_folder],
+        "junk": {"zero_byte": [BELOW], "sync_conflicts": [BELOW], "counts": _PLAIN},
+        "largest": [{"path": BELOW, "bytes": _PLAIN}],
+        "oldest_unmodified": [{"path": BELOW, "modified": _PLAIN}],
+    },
+    "query_dataset": {
+        # Every row leaves with the one file.
+        "path": _FILE,
+        **_plain("format total_rows total_matched returned columns truncated warnings dataset_card"),
+        "rows": _WHOLE,
+        "aggregate": _WHOLE,
+        "provenance": _plain("sha256 size record_kind record_path row_indices"),
+        "profile": {"path": _FILE, "columns": _WHOLE, **_plain("format total_rows")},
+    },
+    "inbound-links": {
+        "target": _ASKED,
+        "inbound": [{"path": _FILE, **_plain("line_number context raw_target origin")}],
+        "count": _PLAIN,
+        "derived_mentions": {
+            "mentions": [{"path": _FILE, **_plain("body_line origin")}],
+            "continuation": _FILE,
+            **_plain("status outcome"),
+        },
+    },
+    "resolve-entity": {
+        "candidates": [{"path": _FILE, **_plain("title entity_type entity_family matched_by ref")}],
+        **_plain("status omitted_candidate_count scope"),
+    },
+    "resolve-relation": {
+        # The registry of relations, as the worker sent it.
+        **dict.fromkeys(("core_vocabulary", "exact_matches", "candidates", "registry", "honest_outcomes"), _WHOLE),
+        **_plain("selected_relation proposed_relation recurrence_available"),
+        "extensions": _EXTENT,
+        "observations": _EXTENT,
+        "unregistered_pressure": [{
+            **_plain("raw_relation registry_status count"), "examples": [{"path": _FILE, "anchor": _PLAIN}]}],
+        "context": {"path": _ASKED, "target": _ASKED},
+    },
+    "suggest-links": [{"path": _FILE, **_plain("title type why excerpt")}],
+    "inspect_source_url": {
+        **_plain("user_summary state url count max_upload_bytes"),
+        "discussion": _WHOLE,
+        "sources": [{"path": _FILE, **_plain("ref title captured raw_protected keeps_original holds_content")}],
+        "same_bytes": {"path": _FILE, **_plain("state ref")},
+    },
+    "review_memory": {
+        # The tags of pages.
+        "summary": _WHOLE,
+        "findings": [{"path": _FILE, "tags": _WHOLE, **_plain("line_number row_text")}],
+        # A history.
+        "target_path": _FILE,
+        "timelines": [{
+            "chain_id": _FILE, "topic_anchor": _FILE, "span": _plain("from to n_versions"),
+            "versions": [{
+                "path": _FILE, **_plain("title status date"), "claims": _plain("title type lede sections outline"),
+                "transition": _plain("reason date")}]}],
+        # A cut of a timeline names it by its ``chain_id``.
+        **_plain("query truncation"),
+    },
+    "compile_source": {
+        **_plain("suggested_note_type suggested_title outline_scope candidate_status outline_markdown warnings"),
+        "suggested_sources": [_LINKED],
+        "suggested_connections": [_FILE],
+        "semantic_compilation": _GUIDANCE,
+        "source_excerpts": [{
+            "path": _LINKED, "semantic_compilation": _GUIDANCE,
+            **_plain("title excerpt excerpt_scope import_collection collection_folder source_kind domain")}],
+    },
+    # Python gives both operations one reply.
+    "context": _CONTEXT,
+    "graph-context": _CONTEXT,
+    "suggest-relations": {"candidates": [_related], **_plain("warnings model_suggestions_available mutated")},
+    "list": _LISTING,
+    "trash-list": {"entries": [_thrown], "count": _PLAIN, "orphan_sidecars": [_FILE], "orphan_files": [_FILE]},
+    # The files that wait for a decision.
+    held_operation.LIST_MODE: {
+        **_plain("kind outcome returned total truncated resolve_with"),
+        "items": [{
+            "path": _FILE,
+            **_plain("kind detected_at resolvable not_resolvable_because keep_mine_possible choices item_version"),
+            "file": _plain("exists sha256 size"), "store": _plain("revision sha256"),
+            "diagnostics": _plain("held_store_revision held_sha256")}],
+    },
+    # What the background worker proposes. Its text names pages by their titles and references.
+    _UPKEEP: {
+        **_plain("mode mutated setting status reason truncated families evidence_complete integrity"),
+        "waiting": _plain("reason since source recorded_at"),
+        "items": [{
+            **_plain("ref id family fingerprint kind label evidence_count why permission"),
+            "subject": _plain("ref title"), "evidence": [_plain("ref title spelling")],
+            "disposition": _plain("state delivered_before family"),
+            # The relations to choose from are the registry's, and the two other calls name the item alone.
+            "route": {"tool": _PLAIN, "args": _arguments, "choose": _WHOLE},
+            "context_route": _WHOLE, "dispose": _WHOLE}],
+    },
+    "inspect": {
+        **_plain("subject content_hash effective_digest total returned counts continuation count_source reason"),
+        # The entries of a registry have the fields that their vocabulary gives them.
+        **dict.fromkeys(("entries", "findings", "save"), _WHOLE),
+    },
+    "history": {
+        **_plain("subject content_hash"),
+        "versions": [{
+            "path": _FILE, "added": _WHOLE,
+            **_plain("version at operation why before_hash after_hash principal_kind principal")}],
+    },
+    "viewer_map": {
+        # What the map was drawn from, by names and hashes that the worker sent.
+        "snapshot": _WHOLE,
+        **_plain("state available reason observed_at counts ranking_complete"),
+        "nodes": [{
+            "node_key": _PLACE, "path": _FILE,
+            **_plain("kind title source_hash incoming_edges memory_ref page_type origin_date updated_date")}],
+        "edges": [{
+            "src_key": _PLACE, "dst_key": _PLACE, "source_path": _FILE, **_plain("edge_key relation_type"),
+            "relation_identity": _plain("instance definition_key")}],
+        "vocabulary": [_plain("instance definition_key description family direction presentation_role")],
+        "truncation": [_plain("stage reason limit")],
+    },
+}
+
+
+def _form(command: str, arguments: Mapping[str, Any]) -> Any:
+    """What the fields of the reply to this call name, or None for a reply that nobody declared yet."""
+    if command == "review_memory" and arguments.get("mode") in (held_operation.LIST_MODE, _UPKEEP):
+        return FORMS[arguments["mode"]]
+    return FORMS.get(arguments.get("operation", _OPERATIONS[command]) if command in _OPERATIONS else command)
+
+
+def unrecorded(command: str, arguments: Mapping[str, Any], reply: Any, records: list[dict[str, Any]]) -> bool:
+    """Whether this reply names a file without a record, or holds a text that no form knows. A reply without a form holds
+    nothing else."""
+    held = {record["path"] for record in records}
+    linked = set(map(_linked, held))
+    # A page that is not there is named by the caller's word alone.
+    said = {value for value in arguments.values() if isinstance(value, str)}
+    # The fragment of an overview's record says where the file lies below the folder.
+    below = cache(lambda: {json.loads(record["fragment"]) for record in records})
+    # A graph shows a page that the vault lacks as a place of its own.
+    absent = cache(lambda: {node["node_key"] for node in reply.get("graph", {}).get("nodes", ()) if _absent(node)})
+    decided: dict[str, Callable[[str], bool]] = {
+        _FILE.what: lambda name: name in held,
+        _LINKED.what: lambda name: _linked(name) in linked,
+        BELOW.what: lambda name: name in below(),
+        _ASKED.what: lambda name: name in said or _linked(name) in linked,
+        _PLACE.what: lambda key: not key.startswith(_PAGE) or key.removeprefix(_PAGE) in held or key in absent(),
+    }
+    return not all(names is not None and decided[names.what](names.under + text)
+                   for names, text in named(reply, _form(command, arguments)))
+
+
+def named(part: Any, form: Any) -> Iterator[tuple[_Names | None, str]]:
+    """Each file that this ``part`` of a reply names, and how. None stands for a text where ``form`` has no such field, or
+    where it has a list or an entry: nobody knows what that text names."""
+    if callable(form):
+        form = form(part)
+    if form == _WHOLE or part is None or isinstance(part, (bool, int, float)):
+        return
+    if isinstance(part, Mapping) and isinstance(form, _ByFile):
+        for file, value in part.items():
+            yield _FILE, file
+            yield from named(value, form.form)
+    elif isinstance(part, Mapping):
+        fields = form if isinstance(form, Mapping) else {}
+        for field, value in part.items():
+            yield from named(value, fields.get(field))
+    elif isinstance(part, list):
+        for value in part:
+            yield from named(value, form[0] if isinstance(form, list) else form if form == _PLAIN else None)
+    elif form != _PLAIN and part:
+        yield form if isinstance(form, _Names) else None, part
+
+
+def _linked(path: str) -> str:
+    """The path as a link spells it."""
+    return path.removesuffix(".md")

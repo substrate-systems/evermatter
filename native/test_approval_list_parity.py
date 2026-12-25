@@ -671,14 +671,14 @@ def test_a_page_whose_frontmatter_python_alone_judges_is_refused_or_reads_alike(
         "a vocabulary scope": (head + "registry_scope: tide\n---\n\n" + METHOD, "page_unported"),
     }
     pages = {f"{_FOLDER}/Odd {number}.md": (shape, {"text": text}) for number, (shape, (text, _)) in enumerate(shapes.items())}
-    # The list judges a page whose name a read by its path takes. A read refuses the first two names, so the list does too.
-    names = {"Ærlig vær": "page_unported", "Tide [new]": "page_unported", "Release 2.0": None, "Steps.v2-snapshot": None, "Tie up/SKILL": None}
+    # The list judges a page whose name a read by its path takes. A read refuses a name with brackets, so the list does too.
+    names = {"Ærlig vær": None, "Tide [new]": "page_unported", "Release 2.0": None, "Steps.v2-snapshot": None, "Tie up/SKILL": None}
     pages |= {f"{_FOLDER}/{name}.md": (f"file {name}", {}) for name in names}
     reasons = {shape: reason for shape, (_, reason) in shapes.items()} | {f"file {name}": reason for name, reason in names.items()}
     for shape, (number, rel) in _saved(bench, pages).items():
         _alone(bench, number, rel)
         bench.same(shape, reason=reasons[shape])
-    bench.report(answered=10, refused=3)
+    bench.report(answered=11, refused=2)
 
 
 def test_a_page_that_its_derivation_has_not_reached_reads_alike(bench, monkeypatch):

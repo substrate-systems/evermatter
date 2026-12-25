@@ -86,8 +86,11 @@ def store_mode_service(root, engine, layout: str = "nested") -> Iterator[Service
             shutil.rmtree(found.runtime_dir, ignore_errors=True)
 
 
-#: When a records query was answered, which its REST reply states.
-CLOCK = re.compile(r'generated_at[\\": ]+[0-9T:.-]+Z')
+#: When a records query was answered, which its REST reply states, and when the map was drawn.
+CLOCK = re.compile("|".join([
+    r'(?:generated|observed)_at[\\": ]+[0-9T:.-]+(?:Z|\+00:00)',
+    # Only a list for review that a kept pass answers says this, and a start of the worker drops the pass.
+    r',\s*\\*"as_of\\*":\s*\\*"[0-9T:.-]+Z\\*",\s*\\*"refreshing\\*":\s*(?:true|false)']))
 
 
 @pytest.fixture(scope="module")

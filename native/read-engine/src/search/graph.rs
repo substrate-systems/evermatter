@@ -146,7 +146,7 @@ struct Metadata {
 }
 
 /// Python's truth of a stored value.
-fn holds(value: &Value) -> bool {
+pub(crate) fn holds(value: &Value) -> bool {
     match value {
         Value::Null | Value::Bool(false) => false,
         Value::String(text) => !text.is_empty(),
@@ -215,7 +215,7 @@ impl Proposed<'_> {
 }
 
 /// A reference without its scheme (`context_refs.stored`).
-fn rest(reference: &str) -> &str {
+pub(crate) fn rest(reference: &str) -> &str {
     reference.split_once("://").map_or(reference, |(_, rest)| rest)
 }
 

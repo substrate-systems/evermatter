@@ -17,7 +17,6 @@ use crate::read::{self, Reader};
 use crate::resident::Resident;
 use crate::search::links::{Found, Links};
 use crate::search::pages::Pages;
-use crate::search::timed;
 use crate::search;
 use crate::store::{Control, Window, STORE_FILE};
 use crate::yaml::{self, Y};
@@ -75,8 +74,8 @@ pub fn admit(request: &Request, args: &Args, resident: &Arc<Resident>) -> Result
     Ok(Admitted { read, search, review, asked })
 }
 
-/// The search of `evolution.evolution`. It never reranks, and it asks for more hits than chains, because several hits
-/// can lie on one chain.
+/// The search of `evolution.evolution`. It never reranks, it looks for no values of datasets, and it asks for more hits
+/// than chains, because several hits can lie on one chain.
 fn topic(request: &Request, rules: &Rules, query: String, limit: Option<i64>, resident: &Arc<Resident>) -> Result<Asked, Reason> {
     let chains = limit.unwrap_or(rules.default_chains);
     let hits = if chains <= 0 {
@@ -84,13 +83,14 @@ fn topic(request: &Request, rules: &Rules, query: String, limit: Option<i64>, re
     } else {
         chains.saturating_mul(rules.per_chain).max(rules.least_hits).min(rules.most_hits)
     };
-    // While the release gate acts, `search_memory` ranks a larger pool than a review does.
-    if request.state.get("search").and_then(|search| search.get("release_gate")).is_none_or(|gate| !gate.is_null()) {
-        return Err(Reason::Governance);
-    }
     let args = json!({"query": query, "limit": hits, "options": {"rerank": false}});
-    let request = asking(request, args);
-    let admitted = Box::new(search::admit(&request, resident)?);
+    let mut request = asking(request, args);
+    // While the release gate acts, `search_memory` ranks a larger pool. `evolution.evolution` asks for no such pool.
+    if let Some(gate) = request.state.get_mut("search").and_then(|search| search.get_mut("release_gate")) {
+        *gate = Value::Null;
+    }
+    let mut admitted = Box::new(search::admit(&request, resident)?);
+    admitted.values = false;
     Ok(Asked::Topic { query, chains, request: Box::new(request), admitted })
 }
 
@@ -150,7 +150,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window, reside
     }
     let chains = Chains {
         loader: Loader::new(&reader, &control)?,
-        links: Links::new(&reader, pages.silence()?, pages.behind()?, pages.passages),
+        links: Links::new(&reader, pages.silence()?, pages.behind()?, pages.passages).with_files(),
         control: &control,
         pages: &pages,
         review,
@@ -170,17 +170,11 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window, reside
     Ok(served(request, reply, records.collect::<Vec<Record>>(), revision))
 }
 
-/// A hit of a search, and whether it shows a passage of its text.
-struct Hit {
-    path: String,
-    quotes: bool,
-}
-
-/// The hits of a search. `search_memory` joins datasets to them and moves a recording whose timed words it quotes, and
-/// the search of a review does neither. A dataset has a passage of no numbered part, and a recording that a note lists
-/// shows the time of its words. The log row names the path of each hit: a detailed hit does too, but it also states its
-/// place among the vectors, for which the search refuses where only that place is open.
-fn found(reply: &Reply) -> Result<Vec<Hit>, Reason> {
+/// The pages that a search hits. `search_memory` moves a recording or a transcript whose timed words it quotes, and the
+/// search of a review does not. Each hit that is moved shows the time of its words, and only a dataset has a passage of no
+/// numbered part. The log row names the path of each hit: a detailed hit does too, but it also states its place among the
+/// vectors, for which the search refuses where only that place is open.
+fn found(reply: &Reply) -> Result<Vec<String>, Reason> {
     let logged = reply.intents.first().and_then(|row| row.get("top_k"));
     let (Some(J::Arr(hits)), Some(J::Arr(rows))) = (reply.reply.get("hits"), logged) else {
         return Err(Reason::StoreError);
@@ -189,11 +183,9 @@ fn found(reply: &Reply) -> Result<Vec<Hit>, Reason> {
         return Err(Reason::StoreError);
     }
     let hit = |(hit, row): (&J, &J)| {
-        let quotes = hit.get("passage").is_some();
+        let numbered = hit.get("passage").is_some() == hit.get("matched_part").is_some();
         match row.get("path") {
-            Some(J::Str(path)) if hit.get("transcript_match_at").is_none() && quotes == hit.get("matched_part").is_some() => {
-                Ok(Hit { path: path.clone(), quotes })
-            }
+            Some(J::Str(path)) if numbered && hit.get("transcript_match_at").is_none() => Ok(path.clone()),
             _ => Err(Reason::PageUnported),
         }
     };
@@ -252,12 +244,11 @@ impl Chains<'_> {
     }
 
     /// `evolution`: a timeline for each chain that a hit lies on.
-    fn of_topic(&self, query: &str, hits: &[Hit], most: i64) -> Result<J, Reason> {
+    fn of_topic(&self, query: &str, hits: &[String], most: i64) -> Result<J, Reason> {
         let mut heads = HashSet::new();
         let mut chains = Vec::new();
-        for hit in hits {
-            let path = &hit.path;
-            let Some(start) = self.hit(hit)? else { continue };
+        for path in hits {
+            let Some(start) = self.hit(path)? else { continue };
             let Some(chain) = self.chain(start)? else { continue };
             if heads.insert(chain[chain.len() - 1].path.clone()) {
                 chains.push((path, chain));
@@ -280,15 +271,10 @@ impl Chains<'_> {
     }
 
     /// The page of a hit, or None for one whose front matter names no other version.
-    fn hit(&self, hit: &Hit) -> Result<Option<Rc<Version>>, Reason> {
-        let (state, path) = (self.loader.reader.state, hit.path.as_str());
-        let owned = read::served_path(path, state);
+    fn hit(&self, path: &str) -> Result<Option<Rc<Version>>, Reason> {
+        let owned = read::served_path(path, self.loader.reader.state);
         let text = if owned { self.loader.stored(path)? } else { self.loader.file(path)? };
         let text = text.ok_or(Reason::PageUnported)?;
-        // A quoted transcript, which `search_memory` can lift, has two timed lines or more.
-        if hit.quotes && timed::lines(&text.body.chars().collect::<Vec<char>>())?.len() > 1 {
-            return Err(Reason::PageUnported);
-        }
         if !text.front.as_deref().is_some_and(may_link) {
             return Ok(None);
         }

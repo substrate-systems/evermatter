@@ -485,6 +485,8 @@ def linked(why: str) -> dict:
 #: Each excuse there is: two replies that differ in nothing else, what the worker marked, and how the pair was asked.
 EXCUSES = {
     "clock": ({"rendered": "generated_at: 2026-01-02T03:04:05Z"}, {"rendered": "generated_at: 2026-01-02T03:04:09Z"}, [], {}),
+    "drawn": ({"nodes": [], "ranking_complete": True, "observed_at": "2026-01-02T03:04:05+00:00"},
+              {"nodes": [], "ranking_complete": True, "observed_at": "2026-01-02T03:04:09+00:00"}, [], {}),
     "volatile": ({**REPLY, "disk_warning": "The disk is almost full."}, REPLY, [], {}),
     "last-place": (scored(0.7123), scored(0.7124), [], {}),
     "notice": ({**REPLY, "save_notice": NAMED}, REPLY, [], {}),

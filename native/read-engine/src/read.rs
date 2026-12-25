@@ -38,7 +38,7 @@ use crate::store::{Control, Window, STORE_FILE};
 use crate::units::{self, Units};
 use crate::yaml::{self, Y};
 
-mod history;
+pub(crate) mod history;
 
 /// `page_ids.HEAD_CHARS`: a short id is 7 base32 characters, a dot and 4 more (`_ID_PATTERN`).
 pub const HEAD_CHARS: usize = 7;

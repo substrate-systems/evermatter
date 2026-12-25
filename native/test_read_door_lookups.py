@@ -1,5 +1,6 @@
 """The rare reads through the read door, in a real managed service: folders, datasets, connections, Sources by address,
-reviews of tags, of a page's history and of the worker's proposals, and notes prepared from their Sources.
+reviews of tags, of a page's history and of the worker's proposals, notes prepared from their Sources, the trash, vocabulary
+registries, and the map.
 
 Run it as the page-read parity test: ``PYTHONPATH=tests pytest -p conftest native/test_read_door_lookups.py``.
 """
@@ -7,9 +8,12 @@ Run it as the page-read parity test: ``PYTHONPATH=tests pytest -p conftest nativ
 from __future__ import annotations
 
 import json
+import os
+import re
 import sqlite3
+import time
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import closing, contextmanager
 
 import pytest
 import test_read_door_service as pages
@@ -24,7 +28,6 @@ from test_read_door_service import (
 from test_read_page_parity import built_engine  # noqa: F401 - the fixture is used by name
 
 from evermatter import access, dreamer_store, kbdir, read_door, reply_judge
-from evermatter.vault_store.read import _REBUILDING_NOTICE
 
 pytestmark = pytest.mark.timeout(1500, method="signal")
 
@@ -36,8 +39,8 @@ URL = "https://tools.example/gauges?page=2"
 
 @pytest.fixture(scope="module")
 def service(tmp_path_factory, built_engine):  # noqa: F811
-    """A service that holds two linked notes, one with a tag, an entity, a dataset, one under raw protection, and a Source
-    with an address."""
+    """A service that holds two linked notes, one with a tag, an entity, a dataset, one under raw protection, a Source
+    with an address, and a note in the trash."""
     with store_mode_service(tmp_path_factory.mktemp("door-lookups"), built_engine) as found:
         found.running(**SHADOW)
         found.owner = found.token()
@@ -45,6 +48,9 @@ def service(tmp_path_factory, built_engine):  # noqa: F811
             "entity_type": "organization", "name": MAKER, "summary": "An invented workshop that makes gauges."}}, found.owner)
         found.page = pages.created(found, "Retry policy", "Keep retries bounded #reliability")
         found.linked = pages.created(found, "Backoff policy", "Cap the wait as in [[Retry policy]] #reliability\n\nAgreed. <!-- team:quay -->")
+        worn = pages.created(found, "Worn policy", "Retry at once #reliability")
+        found.mcp("manage_memory", {
+            "operation": "files.delete", "arguments": {"path": worn["path"], "confirm": True}}, found.owner)
         found.table = uploaded(found, "levels.csv", "station,level,read_on\nHeron gauge,4.2,2026-01-04\nGrebe gauge,3.1,2026-02-11\n")
         found.protected = found.mcp("save_evidence", {
             "scope": "harbor", "category": "protected", "name": "depths.json", "description": "Invented depths of a harbor.",
@@ -102,7 +108,9 @@ def lookups(service) -> dict:
             "query_dataset", "served", lookup(service, "dataset.query", path=service.table, aggregate="sum:level")),
         "the columns of a dataset": (
             "query_dataset", "served", lookup(service, "dataset.query", path=service.table, aggregate="profile")),
-        "a dataset under raw protection": ("query_dataset", "served", lookup(service, "dataset.query", path=service.protected)),
+        # A protected file's name begins as Evermatter's own names do, and only Python decides on those.
+        "a dataset under raw protection": (
+            "query_dataset", "name_unresolved", lookup(service, "dataset.query", path=service.protected)),
         "no such dataset": ("query_dataset", "args_unported", lookup(service, "dataset.query", path=f"{notes}/none.csv")),
         "what links a page": ("connect_memory", "served", lookup(service, "connections.inbound_links", target="Retry policy")),
         "what links a page by its path": (
@@ -116,7 +124,23 @@ def lookups(service) -> dict:
         "links for a draft": ("connect_memory", "served", lookup(
             service, "connections.suggest_links", draft_title="Waiting", draft_body="Cap the wait before each retry.")),
         "the graph of a page": (
-            "connect_memory", "args_unported", lookup(service, "connections.graph_context", path=service.page["path"])),
+            "connect_memory", "served", lookup(service, "connections.graph_context", path=service.page["path"])),
+        "the context of a page": (
+            "connect_memory", "served", lookup(service, "connections.context", path=service.page["path"])),
+        # The relation queue can hold reviews of a compiled note, and Python adds those to the reply.
+        "relations to suggest": (
+            "connect_memory", "not_ported", lookup(service, "connections.suggest_relations", path=service.linked["path"])),
+        "relations for a draft": ("connect_memory", "served", lookup(
+            service, "connections.suggest_relations", draft_title="Waiting", draft_body="Wait as in [[Retry policy]].")),
+        "files": ("manage_memory_file", "served", lookup(service, "files.list", path=notes)),
+        "files of a tree": (
+            "manage_memory_file", "served", lookup(service, "files.list", path=folder_of(service.table), recursive=True)),
+        "the trash": ("manage_memory_file", "served", lookup(service, "files.trash")),
+        "held files": ("review_memory", "served", lookup(service, "review.held")),
+        "a registry": ("schema_memory", "served", lookup(service, "schema.inspect", subject="relations")),
+        "the versions of a registry": ("schema_memory", "served", lookup(service, "schema.history", subject="relations")),
+        "what queries can ask": ("schema_memory", "args_unported", lookup(service, "schema.inspect", subject="query-engine")),
+        "the map": ("viewer_map", "served", lookup(service, "graph.map")),
         "an address": ("inspect_source_url", "served", lookup(service, "sources.by_url", url=URL)),
         "no such address": ("inspect_source_url", "served", lookup(service, "sources.by_url", url="https://tools.example/saws")),
         "tags": ("review_memory", "served", lookup(service, "review.provenance", key="team")),
@@ -137,6 +161,11 @@ def lookups(service) -> dict:
 def answers(service) -> bool:
     """Whether the worker, which has just started, has read what the connections need."""
     return service.linked["path"] in lookup(service, "connections.inbound_links", target="Retry policy")().text
+
+
+def but_the_revision(reply: tuple) -> list[str]:
+    """What ``answered`` gives, without the store's revision that a map was drawn at, which each change of access moves."""
+    return [re.sub(r'\\*"snapshot\\*":\s*\{[^{}]*\}', "", str(part)) for part in reply]
 
 
 def ways(service) -> dict:
@@ -169,19 +198,26 @@ def test_a_shadowed_lookup_gets_the_workers_reply_and_is_compared(service):
     # The whole vault, which a start of the service changes.
     found = compared(service, "browse_memory", lookup(service, "files.overview", path=""), "same", "differs")
     assert found["differs"]["count"] == 0, found
+
+    def stranger_counted() -> bool:
+        """A busy door can miss a copy, so the stranger asks again."""
+        ways(service)["a stranger"][1]()
+        time.sleep(1.2)  # the manager asks the door for its counts once a second
+        return service.shadow("browse_memory")["not_an_owners_read"].get("not_owner", 0) >= 1
+
+    service.until(stranger_counted, 120)
     found = {command: service.shadow(command) for command in read_door.LOOKUPS}
     print("== status", json.dumps(found))
     assert [one["only_the_door_kept_back"] for one in found.values()] == [0] * len(found), found
-    assert found["browse_memory"]["not_an_owners_read"]["not_owner"] >= 1, found
     assert service.door()["ingress"]["served"] == 0
 
 
 def keys(part) -> Iterator[str]:
-    """Each field of a reply. A dataset's rows, and the values that are made of them, have the owner's own columns, and the
-    tags of a page have the owner's own keys."""
+    """Each field of a reply. A dataset's rows, and the values that are made of them, have the owner's own columns, the
+    tags of a page have the owner's own keys, and what is told of each page can stand under the page's path."""
     if isinstance(part, dict):
         for key, value in part.items():
-            yield key
+            yield from () if "/" in key else (key,)
             yield from () if key in ("rows", "aggregate", "tags", "summary") else keys(value)
     elif isinstance(part, list):
         for value in part:
@@ -191,9 +227,9 @@ def keys(part) -> Iterator[str]:
 def test_the_status_can_name_every_field_of_a_lookup(service):
     """Catches a judge that shows a difference in a lookup as an unknown field, so that nobody can say which it is."""
     service.running(**SHADOW)
-    unnamed = {name: [key for key in keys(said(call())) if reply_judge.name(key) == "*"]
-               for name, (way, call) in ways(service).items() if way == "served"}
-    assert unnamed == dict.fromkeys(unnamed, []) and unnamed
+    replies = {name: said(call()) for name, (way, call) in ways(service).items() if way == "served"}
+    unnamed = {name: sorted({key for key in keys(reply) if reply_judge.name(key) == "*"}) for name, reply in replies.items()}
+    assert replies and not (found := {name: some for name, some in unnamed.items() if some}), json.dumps(found)
 
 
 def test_a_lookup_that_the_engine_gives_wrongly_twice_is_a_difference_with_a_name(service):
@@ -215,13 +251,36 @@ def test_a_lookup_that_the_engine_gives_wrongly_twice_is_a_difference_with_a_nam
         assert found["blocks_a_switch"], found
 
 
+def receipts_of(service, call, expected: str) -> int:
+    """How many receipts one call leaves that goes the ``expected`` way. A call that a busy machine sent another way, as
+    ``in_time`` allows, leaves the worker's own, so it does not count.
+
+    The worker answers a sample of the served reads once more after the reply has left, twice when the replies differ,
+    and each answer leaves its own receipt, during this lookup or a later one. The pause between two samples of a command
+    is much longer than three calls, so those of three calls are fewer than three."""
+    left = []
+    for _attempt in range(60):
+        before = pages.receipt_count(service)
+        way = service.through(call)[1]
+        if way == expected:
+            left.append(pages.receipt_count(service) - before)
+            if len(left) == 3:
+                return sum(left) // 3
+            continue
+        pages.wake(service)
+        time.sleep(0.2)
+    raise AssertionError(f"it went {way!r} and not {expected!r}")
+
+
 def test_a_lookup_through_the_door_is_the_workers_reply(service):
     """Catches a name, an order, a count or a word of the outcome that only one of the two processes gives."""
     service.running()
     service.until(lambda: answers(service), 120)
-    receipts = pages.receipt_count(service)
-    replies(service)
-    left = pages.receipt_count(service) - receipts
+    left = {}
+    for name, (_, call) in ways(service).items():
+        receipts = pages.receipt_count(service)
+        call()
+        left[name] = pages.receipt_count(service) - receipts
     told = same_from_both(service, ways(service), ON, ready=lambda: answers(service))
     assert "Heron gauge" in told["a dataset"][2] and "Grebe gauge" not in told["rows of a dataset"][2]
     assert "Plover marker" in told["a dataset under raw protection"][2]
@@ -229,15 +288,17 @@ def test_a_lookup_through_the_door_is_the_workers_reply(service):
     assert service.source in told["an address"][2] and service.source.removesuffix(".md") in told["a note to prepare"][2]
     assert service.linked["path"] in told["tags"][2] and service.linked["path"] not in told["no such tag"][2]
     assert service.linked["path"] in told["links for a draft"][2]
+    for name in ("the graph of a page", "the context of a page", "the map"):
+        assert service.linked["path"] in told[name][2], name
+    assert service.page["path"] in told["relations for a draft"][2] and "Worn" in told["the trash"][2]
+    assert service.page["path"] in told["files"][2] and "part_of" in told["a registry"][2]
     service.running(**ON)
-    receipts = pages.receipt_count(service)
-    for name, (way, call) in ways(service).items():
-        assert pages.in_time(service, call)[1] == way, name
-    assert pages.receipt_count(service) - receipts == left, "the door leaves the receipts that the worker leaves"
+    kept = {name: receipts_of(service, call, way) for name, (way, call) in ways(service).items()}
+    assert kept == left, "the door leaves the receipts that the worker leaves"
     # The test before puts in differences on purpose, and the counts of a release outlive a start.
     wrong = {command: service.shadow(command)["this_release"]["differs"]["count"] for command in read_door.LOOKUPS}
     for name in ("a folder of files", "a dataset", "what links a page", "an address", "links for a draft", "tags",
-                 "a note to prepare"):
+                 "a note to prepare", "the context of a page", "files", "a registry", "the map"):
         command, _, call = lookups(service)[name]
         found = compared(service, command, call, "same", "differs")["this_release"]
         assert found["sampled"] >= 1 and found["differs"]["count"] == wrong[command], (
@@ -256,35 +317,108 @@ def test_what_the_owner_closes_leaves_every_lookup_at_once(service):
         "links for a draft": service.linked["path"],
         "tags": service.linked["path"],
         "a note to prepare": "Read the gauge at the lower edge",
+        "the context of a page": service.linked["path"],
+        "files": service.page["path"],
+        "the map": service.linked["path"],
     }
+    # What the rows of links decide. Of the links to a page and of an address, the last two tests ask what the worker says.
+    linked = ("what links a page", "the context of a page", "the map")
+    own = ("what links a page", "an address")
     before = {}
     for name, word in shown.items():
         found, way = pages.in_time(service, ways(service)[name][1])
         assert way == "served" and word in found.text, name
-        before[name] = result_of(found)
+        before[name] = but_the_revision(answered(ways(service)[name][1]))
     closed = sorted({folder_of(path).removeprefix("Knowledge Base/")
                      for path in (service.page["path"], service.linked["path"], service.table, service.source)})
     rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
     rules.write_text(f"excluded: {json.dumps(closed)}\n", encoding="utf-8")
     try:
+        named = []
         for name, word in shown.items():
             found, way = pages.in_time(service, ways(service)[name][1])
             assert way != "served", name
-            if name == "what links a page":
-                # Python's own rows of links follow a change of access only later, and its reply says so until then.
-                assert way == "governance" and (word not in found.text or _REBUILDING_NOTICE in found.text), found.text
-            else:
-                assert word not in found.text, name
+            if name in (*linked, *own):
+                assert way == "governance", name
+            elif word in found.text:
+                named.append(name)
+        # Python's own rows of links follow a change of access only later.
+        service.until(lambda: not any(
+            shown[name] in ways(service)[name][1]().text for name in linked if name not in own), 120)
     finally:
         rules.unlink()
 
-    def left(name: str) -> bool:
-        found, way = pages.in_time(service, ways(service)[name][1])
-        return way != "served" or result_of(found) != before[name]
+    def changed(name: str) -> str:
+        """The way of a lookup that the door does not serve, or where its reply leaves the one from before."""
+        call = ways(service)[name][1]
+        if (way := pages.in_time(service, call)[1]) != "served":
+            return f"went {way}"
+        for now, then in zip(but_the_revision(answered(call)), before[name], strict=True):
+            if now != then:
+                at = max(0, len(os.path.commonprefix([now, then])) - 100)
+                return f"now {now[at:at + 400]!r}, before {then[at:at + 400]!r}"
+        return ""
 
-    # The rows of links follow a change of access a moment later, and Python answers until then.
-    service.until(lambda: not left("what links a page"), 120)
-    assert not [name for name in shown if left(name)]
+    # The rows of the index follow a change of access a moment later.
+    late, deadline = dict.fromkeys(shown, ""), time.monotonic() + 120
+    while (late := {name: how for name in late if (how := changed(name))}) and time.monotonic() < deadline:
+        time.sleep(1)
+    if late:
+        pytest.fail(json.dumps(late, indent=1))
+    assert not named, named  # last, so that one of them hides nothing else of this test
+
+
+class WorkersOwnReply(AssertionError):
+    """The worker's reply is wrong. The door handed the call back, as it must."""
+
+
+@contextmanager
+def closed(service, path: str) -> Iterator[None]:
+    """The folder of ``path`` is excluded while this lasts."""
+    rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
+    rules.write_text(f"excluded: {json.dumps([folder_of(path).removeprefix('Knowledge Base/')])}\n", encoding="utf-8")
+    try:
+        yield
+    finally:
+        rules.unlink()
+
+
+@pytest.mark.xfail(raises=WorkersOwnReply, strict=True, reason="Python's own reply still names the page")
+def test_a_page_in_a_closed_folder_is_no_link_to_another(service):
+    """Catches a reply about the links to a page that names, for the owner too, a page of an excluded folder."""
+    service.running(**ON)
+    call = lookup(service, "connections.inbound_links", target="Retry policy")
+    service.until(lambda: answers(service) and pages.in_time(service, call)[1] == "served", 120)
+    with closed(service, service.linked["path"]):
+        found, way = pages.in_time(service, call)
+        assert way == "governance"
+        if service.linked["path"] in found.text:
+            raise WorkersOwnReply(found.text)
+
+
+@pytest.mark.xfail(raises=WorkersOwnReply, strict=True, reason="Python's own reply still names the Source")
+def test_a_source_in_a_closed_folder_is_told_of_as_if_it_was_never_saved(service):
+    """Catches a reply about a web address that differs, for the owner too, from the one for an address nobody saved."""
+    service.running(**ON)
+
+    def told(url: str, expected: str) -> dict:
+        found, way = pages.in_time(service, lookup(service, "sources.by_url", url=url))
+        assert way == expected, (url, way)
+        reply = said(found)
+        assert reply["url"] == url, reply
+        return {name: reply[name] for name in ("state", "count", "sources")} | {
+            "user_summary": reply["user_summary"].replace(url, "the address")}
+
+    # The tests before have opened the folder again, and the rows of the index follow a moment later.
+    address = lookup(service, "sources.by_url", url=URL)
+    service.until(lambda: [one["path"] for one in said(address())["sources"]] == [service.source], 120)
+    never = "https://tools.example/saws"
+    assert told(URL, "served")["sources"][0]["path"] == service.source
+    absent = told(never, "served")
+    with closed(service, service.source):
+        assert told(never, "governance") == absent
+        if (now := told(URL, "governance")) != absent:
+            raise WorkersOwnReply(now)
 
 
 #: One round of the proposer over the vault, and the number of its open proposals. The service's own proposer needs the file

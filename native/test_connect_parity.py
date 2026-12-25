@@ -45,6 +45,7 @@ from evermatter import (  # noqa: E402
     commands,
     init,
     memory_refs,
+    read_door_names,
     read_engine_client,
     read_engine_connect_state,
     read_engine_search_state,
@@ -66,6 +67,20 @@ def page(at: int | None, title: str, body: str = "", **front) -> str:
     fields = {"type": "insight", "title": title, **({} if at is None else {"exomem_id": page_id(at)}), **front}
     header = "".join(f"{name}: {json.dumps(value, ensure_ascii=False)}\n" for name, value in fields.items())
     return f"---\n{header}---\n\n# {title}\n\n{body}\n"
+
+
+def unplaced(args: dict, served) -> set[str]:
+    """The pages that this reply names although the vault lacks them, and that the door cannot tell from a page without a
+    record: the target of a call that spells it in another way, and the end of an edge whose place a cut left out."""
+    recorded = {record["path"] for record in served.records}
+    graph = served.reply.get("graph") or {}
+    placed = recorded | {node["path"] for node in graph.get("nodes", ())}
+    ends = {edge[end] for edge in graph.get("edges", ()) for end in ("src_key", "dst_key")}
+    pages = {key.removeprefix("file:") for key in ends if key.startswith("file:")}
+    target = {served.reply["target"]} if "target" in served.reply else set()
+    said = {value for value in args.values() if isinstance(value, str)}
+    spelled = {path.removesuffix(".md") for path in recorded}
+    return (pages - placed) | {name for name in target - said if name.removesuffix(".md") not in spelled}
 
 
 class Side:
@@ -115,6 +130,8 @@ class Side:
         served, oracle = await self.ask(args), await self.oracle(args)
         same_reply(oracle, served, str(args))
         assert json.dumps(served.reply) == json.dumps(oracle), (args, "every key comes in Python's order")
+        lacked = unplaced(args, served)
+        assert read_door_names.unrecorded("connect_memory", args, served.reply, served.records) is bool(lacked), (args, lacked)
         self.served += 1
         return oracle
 
@@ -480,7 +497,7 @@ def test_what_the_engine_leaves_to_python(side):
         await side.refused("args_unported", python_fails=True, operation="inbound-links")
         for args in ({"depth": 2}, {"path": 7}, {"nonsense": None}):
             await side.refused("args_unported", operation="inbound-links", **{"target": lamp, **args})
-        for operation in ("context", "graph-context", "suggest-relations", "create-entity", "accept-relation", "nonsense"):
+        for operation in ("context", "graph-context", "create-entity", "accept-relation", "nonsense"):
             await side.refused("not_ported", operation=operation, path=lamp)
         def other(caller: dict) -> dict:
             return {**caller, "is_owner": False}

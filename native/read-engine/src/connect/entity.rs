@@ -47,7 +47,7 @@ struct Type {
 }
 
 /// `entity_types.normalize_entity_token`.
-fn token(value: &str) -> String {
+pub(super) fn token(value: &str) -> String {
     let lower = value.to_lowercase();
     let words = lower.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit())).filter(|word| !word.is_empty());
     words.collect::<Vec<_>>().join("-")

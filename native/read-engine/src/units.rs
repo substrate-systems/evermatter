@@ -45,7 +45,7 @@ pub struct Vocabulary {
     relations: HashSet<String>,
     precisions: HashMap<String, Precision>,
     /// The precision of a date that states none.
-    precision: String,
+    pub(crate) precision: String,
     /// The governed rows, in the order in which a unit shows them.
     rows: Vec<String>,
     belief_rows: Vec<String>,
@@ -129,7 +129,7 @@ pub(crate) fn status_class<'a>(
 }
 
 /// `semantic_language_registry.normalize_label`. A label that folds here otherwise than in the worker refuses.
-fn label(written: &str) -> Result<String, Reason> {
+pub(crate) fn label(written: &str) -> Result<String, Reason> {
     let label = written.trim_matches(is_space).trim_end_matches(':').trim_matches(is_space);
     let folded = fold::label_key(label).ok_or(Reason::PageUnported)?;
     let parts: Vec<&str> =
@@ -217,7 +217,7 @@ pub(crate) enum Form {
 /// One unit, as the parser's rows and the vocabulary make it.
 pub(crate) struct Unit {
     /// The key of its occurrence on the page.
-    key: String,
+    pub(crate) key: String,
     pub(crate) form: Form,
     pub(crate) kind: String,
     /// Its heading as written, with the heading's level. None for an observation in one line.
@@ -401,12 +401,12 @@ pub struct Units<'a> {
     /// Where each line of the page's text ends, in bytes.
     breaks: Vec<usize>,
     pub(crate) units: Vec<Shown<'a>>,
-    addresses: Addresses,
+    pub(crate) addresses: Addresses,
 }
 
 /// The units that each address and each name of a page gives. A page can hold thousands of units that name each other.
 #[derive(Default)]
-struct Addresses {
+pub(crate) struct Addresses {
     /// By the address that a read shows, as stored.
     current: HashMap<String, Vec<usize>>,
     /// Those without a name by the address that an earlier release gave them: the fingerprint itself.
@@ -414,7 +414,7 @@ struct Addresses {
     /// By the address that the name makes, also when it is not the unit's own.
     named: HashMap<String, Vec<usize>>,
     /// By name and by the name of each block inside.
-    blocks: HashMap<String, Vec<usize>>,
+    pub(crate) blocks: HashMap<String, Vec<usize>>,
 }
 
 impl Addresses {
@@ -592,7 +592,7 @@ impl<'a> Units<'a> {
     }
 
     /// `semantic_units._resolve_exact_unit`.
-    fn found(&self, asked: &str) -> Found {
+    pub(crate) fn found(&self, asked: &str) -> Found {
         let asked = stored(asked);
         let parent = stored(&self.source.parent);
         let one = |found: Option<&Vec<usize>>| match found?.as_slice() {
@@ -789,7 +789,7 @@ impl<'a> Units<'a> {
 }
 
 /// What an address names on the page.
-enum Found {
+pub(crate) enum Found {
     Unit(usize),
     /// Two units that share it.
     Several,
@@ -850,7 +850,7 @@ impl Shown<'_> {
     }
 
     /// `SemanticUnit.to_dict`.
-    fn whole(&self, page: &Units) -> Result<J, Reason> {
+    pub(crate) fn whole(&self, page: &Units) -> Result<J, Reason> {
         let unit = &self.unit;
         let (title, level, text) = match &unit.heading {
             Some((title, level)) => (J::str(title), J::Int(*level), J::str(&self.content)),

@@ -29,7 +29,7 @@ for entry in (REPOSITORY, REPOSITORY / "native", REPOSITORY / "tests", REPOSITOR
 
 import conftest  # noqa: E402
 from read_conformance import drawn_audit  # noqa: E402
-from read_conformance.drawn import KINDS, Kind  # noqa: E402
+from read_conformance.drawn_reviews import KINDS, Kind  # noqa: E402
 from test_audit_contradictions_parity import against, near, plant  # noqa: E402
 from test_audit_dates_parity import (  # noqa: E402
     ago,

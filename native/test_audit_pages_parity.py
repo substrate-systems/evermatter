@@ -26,7 +26,7 @@ for entry in (REPOSITORY, REPOSITORY / "native", REPOSITORY / "tests", REPOSITOR
         sys.path.insert(0, str(entry))
 
 import conftest  # noqa: E402
-from read_conformance.drawn import KINDS  # noqa: E402
+from read_conformance.drawn_reviews import KINDS  # noqa: E402
 from test_audit_dates_parity import Audit, ago, header  # noqa: E402
 from test_drift_parity import page, put, shapes  # noqa: E402
 from test_read_page_parity import (  # noqa: E402

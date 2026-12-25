@@ -271,7 +271,7 @@ fn locate(from: &Snapshot, config: &Config, source: &str) -> Result<Option<Held>
     if source.trim_matches(space) != source || name.contains(['#', '[', ']', '\\']) || name.contains("://") || !words::portable(name) {
         return Err(Reason::NameUnresolved);
     }
-    let links = Links::new(from.reader, from.pages.silence()?, from.pages.behind()?, from.pages.passages);
+    let links = Links::new(from.reader, from.pages.silence()?, from.pages.behind()?, from.pages.passages).with_files();
     let path = match links.resolve(name)? {
         Found::One(page) => page.path,
         Found::Unsure(pages) if !pages.is_empty() => return Err(Reason::NameUnresolved),

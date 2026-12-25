@@ -32,6 +32,7 @@ from evermatter import (
     kbdir,
     list_directory,
     overview,
+    read_door_names,
     read_engine_browse_state,
     read_engine_client,
 )
@@ -96,8 +97,17 @@ class Shelf:
             raise AssertionError("the vault never came to rest")
         assert (served.status, served.reason, served.intents) == ("served", None, []), (args, oracle)
         assert json.dumps(served.reply) == json.dumps(oracle), args
+        assert read_door_names.unrecorded(self.command(args), args, served.reply, served.records) is self.undecided(oracle), args
         self.served += 1
         return oracle
+
+    def command(self, _args: dict) -> str:
+        """The command that a caller asks this of. The door knows by it what the reply names."""
+        return "browse_memory"
+
+    def undecided(self, _reply: dict) -> bool:
+        """Whether the reply names something that the engine has no record of, so that the door hands the call back."""
+        return False
 
     def refused(self, args: dict, reason: str, **frame) -> None:
         served = self.engine(args, **frame)

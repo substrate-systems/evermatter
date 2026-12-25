@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import itertools
 import json
 import os
+import time
 
 import pytest
 from test_browse_listing_pages import _deny_unrelated_folder_to_owner
@@ -21,6 +23,7 @@ from test_read_door_shadow import halves, mcp, shadow  # noqa: F401 - the fixtur
 from evermatter import (
     commands,
     read_door,
+    read_door_names,
     read_door_search,
     read_door_serve,
     read_door_shadow,
@@ -28,6 +31,11 @@ from evermatter import (
     read_engine_browse_state,
     read_engine_connect_state,
     read_engine_dataset_state,
+    read_engine_graph_context_state,
+    read_engine_lists_state,
+    read_engine_map_state,
+    read_engine_registry_reads_state,
+    read_engine_relation_suggest_state,
     read_engine_review_state,
     read_engine_search_state,
     read_engine_suggest_state,
@@ -60,6 +68,13 @@ def look(ask, vault, monkeypatch):  # noqa: F811
     monkeypatch.setattr(read_engine_suggest_state, "suggest_frame_state", lambda _root: {"of": "suggest"})
     monkeypatch.setattr(read_engine_review_state, "review_frame_state", lambda: {"of": "review"})
     monkeypatch.setattr(read_engine_upkeep_state, "upkeep_frame_state", lambda _root: {"sidecar": {"file": "worker.sqlite"}})
+    monkeypatch.setattr(read_engine_lists_state, "lists_frame_state", lambda: {"of": "lists"})
+    monkeypatch.setattr(read_engine_map_state, "map_frame_state", lambda _root: {"of": "map"})
+    monkeypatch.setattr(read_engine_graph_context_state, "graph_context_frame_state", lambda _root: {"of": "graph_context"})
+    monkeypatch.setattr(
+        read_engine_relation_suggest_state, "relation_suggest_frame_state", lambda _root: {"of": "relation_suggest"})
+    monkeypatch.setattr(
+        read_engine_registry_reads_state, "registry_reads_frame_state", lambda _root, subject: {"of": "registry_reads", "about": subject})
     monkeypatch.setattr(read_door_search, "frame_state", lambda _root: ({"of": "search"}, []))
     return ask
 
@@ -128,6 +143,72 @@ def proposed(*paths: str) -> dict:
             "integrity": {}, "truncated": False, "status": "available"}
 
 
+def graph(*nodes: dict, edges: tuple[dict, ...] = (), **more) -> dict:
+    """What stands around the page of the first of these places."""
+    return {"available": True, "seed": {"path": nodes[0]["path"], "query": None}, **more, "graph": {
+        "available": True, "reason": None, "seeds": [nodes[0]], "nodes": list(nodes), "edges": list(edges), "truncation": [],
+        "warnings": []}}
+
+
+def node(path: str, **metadata) -> dict:
+    return {"node_key": f"file:{path}", "kind": "file", "path": path, "anchor": None, "title": "Oak", "metadata": metadata}
+
+
+def related(to: str, start: str = PAGE, **evidence) -> dict:
+    """One relation to suggest."""
+    return {"candidates": [{"from": start, "to": to, "relation_type": "relates_to", "method": "shared_source", "evidence": evidence}],
+            "warnings": [], "model_suggestions_available": False, "mutated": False}
+
+
+def trash(*entries: dict, notes: tuple[str, ...] = (), files: tuple[str, ...] = ()) -> dict:
+    return {"entries": list(entries), "count": len(entries), "orphan_sidecars": list(notes), "orphan_files": list(files)}
+
+
+def thrown(kind: str = "file", original: str = PAGE) -> dict:
+    """What the trash says of one thing in it."""
+    return {"trash_path": f"{BIN}/oak.md", "meta_path": f"{BIN}/oak.md.json", "original_path": original, "trashed_at": "2026-02-01",
+            "kind": kind, "file_count": 1, "inbound_link_count_at_trash": 0, "force_orphan_used": False,
+            "force_superseded_used": False, "allow_curated_used": False}
+
+
+def waiting(*paths: str) -> dict:
+    """The files that wait for a decision."""
+    return {"kind": "held", "outcome": "Files wait.", "returned": len(paths), "total": len(paths), "truncated": False,
+            "resolve_with": "Ask.", "items": [{
+                "path": path, "kind": "edit", "detected_at": "2026-02-01", "file": {"exists": True, "sha256": "a", "size": 2},
+                "store": {"revision": 3, "sha256": "b"}, "resolvable": True, "keep_mine_possible": True, "choices": ["mine"],
+                "item_version": "c", "diagnostics": {"held_store_revision": 3, "held_sha256": "b"}} for path in paths]}
+
+
+def registry(**more) -> dict:
+    return {"subject": "relations", "content_hash": "a", "effective_digest": "b", "total": 1, "returned": 1, "counts": "available",
+            "entries": [{"key": "part_of", "status": "active", "origin": "core", "count": 2}], "findings": [], "save": {"verbs": []},
+            "continuation": None, "count_source": "graph authored edges", **more}
+
+
+def versions(*paths: str) -> dict:
+    return {"subject": "relations", "versions": [{"version": "v", "at": "2026-02-01", "path": path} for path in paths]}
+
+
+def edge(source: str, target: str) -> dict:
+    """A link from one page to another, as a graph and the map show it."""
+    return {"edge_key": "a", "src_key": f"file:{source}", "dst_key": f"file:{target}", "relation_type": "links_to", "source_path": source}
+
+
+def drawn(*paths: str, edges: tuple[dict, ...] = ()) -> dict:
+    """The map."""
+    return {"state": "complete", "available": True, "reason": None, "snapshot": {"registry_hash": "a"}, "observed_at": "2026-02-01",
+            "nodes": [{"node_key": f"file:{path}", "path": path, "title": "Oak", "incoming_edges": 1} for path in paths],
+            "edges": list(edges), "vocabulary": [], "counts": {"drawn_nodes": len(paths), "eligible_nodes": 7},
+            "ranking_complete": True, "truncation": []}
+
+
+BIN = "Knowledge Base/_trash/2026-02-01"
+BINNED = [{"path": f"{BIN}/oak.md"}, {"path": f"{BIN}/oak.md.json"}]
+FILES, TRASH, HELD = {"operation": "list", "path": SHELF}, {"operation": "trash-list"}, {"mode": "held"}
+GRAPH, CONTEXT = {"operation": "graph-context", "path": PAGE}, {"operation": "context", "path": PAGE}
+RELATIONS, MAP = {"operation": "suggest-relations", "path": PAGE}, {"max_nodes": 9}
+REGISTRY, VERSIONS = {"operation": "inspect", "subject": "relations"}, {"operation": "history", "subject": "relations"}
 BROWSE, OVERVIEW = {"path": SHELF, "mode": "list"}, {"path": SHELF}
 INBOUND = {"operation": "inbound-links", "target": "Oak"}
 ENTITY = {"operation": "resolve-entity", "name": "Oak"}
@@ -153,14 +234,19 @@ def test_the_public_read_tool_brings_a_lookup_by_its_operation(monkeypatch):
     assert {operation: asked(operation) for operation in (
         "files.folders", "files.overview", "dataset.query", "connections.inbound_links", "connections.resolve_entity",
         "connections.resolve_relation", "connections.suggest_links", "sources.by_url", "sources.compile",
-        "review.evolution", "review.provenance",
+        "review.evolution", "review.provenance", "review.held", "connections.context", "connections.graph_context",
+        "connections.suggest_relations", "files.list", "files.trash", "schema.inspect", "schema.history", "graph.map",
     )} == {
         "files.folders": "browse_memory", "files.overview": "browse_memory", "dataset.query": "query_dataset",
         "connections.inbound_links": "connect_memory", "connections.resolve_entity": "connect_memory",
         "connections.resolve_relation": "connect_memory", "connections.suggest_links": "connect_memory",
         "sources.by_url": "inspect_source_url", "sources.compile": "compile_source",
-        "review.evolution": "review_memory", "review.provenance": "review_memory"}
-    assert asked("files.list") is asked("plans.status") is asked("files") is asked(7) is asked(None) is None
+        "review.evolution": "review_memory", "review.provenance": "review_memory", "review.held": "review_memory",
+        "connections.context": "connect_memory", "connections.graph_context": "connect_memory",
+        "connections.suggest_relations": "connect_memory", "files.list": "manage_memory_file",
+        "files.trash": "manage_memory_file", "schema.inspect": "schema_memory", "schema.history": "schema_memory",
+        "graph.map": "viewer_map"}
+    assert asked("files.delete") is asked("plans.status") is asked("files") is asked(7) is asked(None) is None
     assert asked("files.folders", tool="read_page") == "read_memory", "a tool of one command needs no operation"
     assert asked(None, tool="list_review_items") == "review_memory", "the lists of a review have a tool of their own"
     assert asked(None, tool="decide_review_item") is None, "and what decides one of them writes"
@@ -178,7 +264,17 @@ def test_the_public_read_tool_brings_a_lookup_by_its_operation(monkeypatch):
     ("review_memory", CHANGED, history(PAGE), "review", {"search"}),
     ("review_memory", TAGS, tagged(PAGE), "review", set()),
     ("compile_source", NOTE, prepared([PAGE], [PAGE]), "suggest", {"search"}),
-], ids=["a folder", "a dataset", "links to a page", "links to suggest", "an address", "a history", "tags", "a note to prepare"])
+    ("connect_memory", CONTEXT, {"available": True, "documents": [{"path": PAGE}]}, "connect", {"search", "graph_context"}),
+    ("connect_memory", GRAPH, graph(node(PAGE)), "connect", {"search", "graph_context"}),
+    ("connect_memory", RELATIONS, related(PAGE), "connect", {"search", "relation_suggest"}),
+    ("review_memory", HELD, waiting(PAGE), "lists", {"browse"}),
+    ("manage_memory_file", FILES, listing((PAGE, "file")), "lists", {"browse"}),
+    ("manage_memory_file", TRASH, trash(files=(PAGE,)), "lists", {"browse"}),
+    ("schema_memory", REGISTRY, registry(), "registry_reads", set()),
+    ("schema_memory", VERSIONS, versions(PAGE), "registry_reads", set()),
+    ("viewer_map", MAP, drawn(PAGE), "map", {"search"}),
+], ids=["a folder", "a dataset", "links to a page", "links to suggest", "an address", "a history", "tags", "a note to prepare",
+        "a context", "a graph", "relations to suggest", "held files", "files", "the trash", "a registry", "its versions", "the map"])
 def test_the_engine_gets_the_commands_own_arguments_and_the_state_of_its_operation(
         look, command, arguments, reply, operation, beside):
     """Catches a lookup that goes to the engine as the public tool spells it, to another operation than the one that
@@ -190,6 +286,18 @@ def test_the_engine_gets_the_commands_own_arguments_and_the_state_of_its_operati
     parts = {name: part["of"] for name, part in frame["state"].items() if name != "read"}
     assert parts == {part: part for part in {operation, *beside}}
     assert "surface" in frame["state"]["read"]
+    if operation == "registry_reads":
+        assert frame["state"]["registry_reads"]["about"] == arguments["subject"]
+
+
+def test_files_are_listed_without_an_operation(look):
+    """Catches a call whose operation is the tool's own default, which the door leaves out of the frame: the engine would
+    not know a list from the trash."""
+    defaults = read_door_serve._defaults("manage_memory_file")
+    assert defaults["operation"] == "list"
+    way, reply, _ = look("manage_memory_file", {**defaults, "path": SHELF}, listing((PAGE, "file")), [{"path": PAGE}])
+    assert (way, reply) == ("served", listing((PAGE, "file")))
+    assert look.frames[-1]["args"] == FILES and look.frames[-1]["operation"] == "lists"
 
 
 @pytest.mark.parametrize("worked", [True, False], ids=["a file", "no file"])
@@ -219,9 +327,12 @@ def test_links_are_what_the_connections_are_asked_for_without_an_operation(look)
 
 
 def test_what_a_lookup_cannot_be_served_for_is_known_before_the_engine_works(look, monkeypatch):
-    """Catches a graph or a list for review that waits for the engine's refusal, and a vault that moved while its state was
+    """Catches a save, a contract or a list for review that waits for the engine's refusal, and a vault that moved while its state was
     read or whose store is away, which ends as a fault of the door."""
-    assert look("connect_memory", {"operation": "graph-context", "path": PAGE}, {})[0] == "args_unported"
+    assert look("connect_memory", {"operation": "accept-relation", "path": PAGE}, {})[0] == "not_a_read"
+    assert look("manage_memory_file", {"operation": "create", "path": PAGE}, {})[0] == "not_a_read"
+    assert look("schema_memory", {"operation": "inspect", "name": "plan"}, {})[0] == "args_unported", "a contract"
+    assert look("schema_memory", {"operation": "infer", "subject": "relations"}, {})[0] == "args_unported"
     assert look("review_memory", {"mode": "stale"}, {})[0] == "args_unported"
     assert look("review_memory", {}, {})[0] == "args_unported", "without a mode it lists what needs attention"
     assert look.frames == []
@@ -242,23 +353,38 @@ def test_what_a_lookup_cannot_be_served_for_is_known_before_the_engine_works(loo
     ("browse_memory", BROWSE, listing((f"{SHELF}/tools", "directory")), []),
     ("browse_memory", BROWSE, {**listing(), "diagnostics": {"skipped_entries": [{"name": "a", "path": f"{SHELF}/a", "code": "GONE"}]}}, []),
     ("browse_memory", OVERVIEW, overview(), below("oak.md", "tools/saw.md")),
-    ("connect_memory", INBOUND, {"target": PAGE, "inbound": [], "count": 0}, []),
-    ("connect_memory", {"operation": "resolve-relation", "query": "holds"},
+    ("connect_memory", INBOUND, {"target": "Oak", "inbound": [], "count": 0}, []),
+    ("connect_memory", {"operation": "resolve-relation", "query": "holds", "path": PAGE, "target": "Oak"},
      {"candidates": [{"key": "part_of"}], "context": {"path": PAGE, "target": "Oak"}}, []),
     ("inspect_source_url", URL, {"state": "none", "url": URL["url"], "sources": [], "count": 0}, []),
     ("connect_memory", LINKS, [], []),
-    ("review_memory", CHANGED, {"target_path": PAGE, "timelines": [], "truncation": []}, []),
+    ("review_memory", {"mode": "evolution", "query": "oak"}, {"query": "oak", "timelines": [], "truncation": []}, []),
     ("review_memory", TAGS, tagged(), []),
     ("review_memory", UPKEEP, proposed(), []),
+    ("connect_memory", GRAPH, graph(node(OTHER), node(f"{SHELF}/gone.md", placeholder=True), edges=(edge(OTHER, f"{SHELF}/gone.md"),)),
+     [{"path": OTHER}]),
+    ("connect_memory", GRAPH, graph(node(OTHER, origin="semantic_block", owner="Oak")), [{"path": OTHER}]),
+    ("connect_memory", {"operation": "suggest-relations", "draft_title": "Elm"}, related(OTHER, "draft:Elm"), [{"path": OTHER}]),
+    ("manage_memory_file", FILES, listing((f"{SHELF}/tools", "directory")), []),
+    ("manage_memory_file", TRASH, trash(), []),
+    ("manage_memory_file", TRASH, trash(thrown("directory")), BINNED[1:]),
+    ("manage_memory_file", TRASH, trash(thrown(original="")), BINNED),
+    ("review_memory", HELD, waiting(), []),
+    ("schema_memory", REGISTRY, registry(), []),
+    ("schema_memory", VERSIONS, versions(), []),
+    ("viewer_map", MAP, drawn(), []),
 ], ids=["a folder", "a file that no process could open", "an overview", "no link", "no page", "no Source", "no link to suggest",
-        "no history", "no tag", "no proposal"])
+        "no history", "no tag", "no proposal", "a link to nothing", "a field that an author gave a block", "a draft", "a folder of files",
+        "an empty trash", "a folder in the trash", "a file from nowhere", "no held file", "a registry", "no version", "an empty map"])
 def test_what_is_of_no_single_page_leaves_while_the_governance_stands(look, vault, command, arguments, reply, records):
     """Catches a folder, a count or "there is none" that the door hands back because no record stands for it, and one that
     it lets go under a policy which changed after the frame was built."""
     way, served, _ = look(command, arguments, reply, records)
     assert (way, served) == ("served", reply)
     deny = lambda: _deny_unrelated_folder_to_owner(vault)  # noqa: E731
-    assert look(command, arguments, reply, records, meanwhile=deny)[::2] == ("governance_moved", [])
+    # The trash holds the records of its files, and a policy lets none of them go.
+    said = "withheld" if records and arguments is TRASH else "governance_moved"
+    assert look(command, arguments, reply, records, meanwhile=deny)[::2] == (said, [])
 
 
 @pytest.mark.parametrize(("command", "arguments", "reply", "intents"), [
@@ -269,8 +395,12 @@ def test_what_is_of_no_single_page_leaves_while_the_governance_stands(look, vaul
     ("connect_memory", {**LINKS, "limit": 1}, suggested(OTHER), ()),
     ("review_memory", {"mode": "evolution", "query": "oak", "limit": 1}, history(OTHER), ()),
     ("compile_source", NOTE, prepared([OTHER], []), ()),
+    ("connect_memory", {"operation": "graph-context", "path": OTHER}, graph(node(OTHER)), ()),
+    ("schema_memory", REGISTRY, registry(), ()),
+    ("viewer_map", MAP, drawn(OTHER), ()),
 ], ids=["a count beside the listed rows", "a place in a ranking", "another page of the name", "a file after the cut",
-        "a better link", "a longer history", "a page that a note leaves out"])
+        "a better link", "a longer history", "a page that a note leaves out", "a graph that was cut", "a relation that is counted",
+        "a page that is not drawn"])
 def test_a_page_that_only_decided_a_reply_holds_it_back_once_it_is_withheld(
         look, vault, monkeypatch, command, arguments, reply, intents):
     """Catches a reply that a page decided which it does not show. No record names that page. The page that the reply shows
@@ -300,17 +430,135 @@ def test_a_page_that_only_decided_a_reply_holds_it_back_once_it_is_withheld(
     ("inspect_source_url", URL, {"state": "found", "sources": [], "same_bytes": {"path": OTHER}}, []),
     ("connect_memory", LINKS, suggested(PAGE, OTHER), [{"path": PAGE}]),
     ("review_memory", CHANGED, history(OTHER, PAGE), [{"path": PAGE}]),
+    ("review_memory", CHANGED, {**history(PAGE), "target_path": OTHER}, [{"path": PAGE}]),
+    ("review_memory", CHANGED, {"target_path": PAGE, "timelines": [], "truncation": []}, []),
+    ("review_memory", CHANGED, {"target_path": PAGE, "timelines": [{**history(PAGE)["timelines"][0], "chain_id": OTHER}]}, [{"path": PAGE}]),
+    ("review_memory", CHANGED, {"target_path": PAGE, "timelines": [{**history(PAGE)["timelines"][0], "topic_anchor": OTHER}]}, [{"path": PAGE}]),
     ("review_memory", TAGS, tagged(PAGE, OTHER), [{"path": PAGE}]),
     ("review_memory", UPKEEP, proposed(PAGE, OTHER), [{"path": PAGE}]),
+    ("connect_memory", INBOUND, {"target": OTHER, "inbound": [], "count": 0}, []),
+    ("connect_memory", INBOUND, {"target": "Oak", "derived_mentions": {"mentions": [], "continuation": OTHER}}, []),
+    ("connect_memory", {"operation": "resolve-relation", "query": "holds", "path": PAGE}, {"context": {"path": OTHER}}, []),
+    ("compile_source", NOTE, prepared([PAGE], [], semantic_compilation={"full_source_reads": [{"args": {"path": OTHER}}]}), [{"path": PAGE}]),
+    ("compile_source", NOTE, prepared([PAGE], [], semantic_compilation={"preparation_route": {"args": {"sources": [OTHER]}}}),
+     [{"path": PAGE}]),
     ("compile_source", NOTE, prepared([PAGE], [OTHER]), [{"path": PAGE}]),
     ("compile_source", NOTE, prepared([PAGE], [], suggested_sources=[OTHER.removesuffix(".md")]), [{"path": PAGE}]),
     ("compile_source", NOTE, prepared([OTHER], [PAGE], suggested_sources=[]), [{"path": PAGE}]),
+    ("connect_memory", CONTEXT, {"available": True, "documents": [{"path": PAGE}], "neighborhood": [{"path": OTHER}]}, [{"path": PAGE}]),
+    ("connect_memory", GRAPH, graph(node(PAGE), node(OTHER)), [{"path": PAGE}]),
+    ("connect_memory", GRAPH, graph(node(PAGE), edges=({"edge_key": "a", "source_path": OTHER},)), [{"path": PAGE}]),
+    ("connect_memory", RELATIONS, related(OTHER), [{"path": PAGE}]),
+    ("connect_memory", RELATIONS, related(PAGE, OTHER), [{"path": PAGE}]),
+    ("connect_memory", RELATIONS, related(PAGE, shared_source=OTHER), [{"path": PAGE}]),
+    ("review_memory", HELD, waiting(PAGE, OTHER), [{"path": PAGE}]),
+    ("manage_memory_file", FILES, listing((PAGE, "file"), (OTHER, "file")), [{"path": PAGE}]),
+    ("manage_memory_file", TRASH, trash(thrown()), BINNED),
+    ("manage_memory_file", TRASH, trash(thrown()), [{"path": PAGE}, BINNED[0]]),
+    ("manage_memory_file", TRASH, trash(thrown()), [{"path": PAGE}, BINNED[1]]),
+    ("manage_memory_file", TRASH, trash(notes=(OTHER,)), []),
+    ("manage_memory_file", TRASH, trash(files=(OTHER,)), []),
+    ("schema_memory", VERSIONS, versions(PAGE, OTHER), [{"path": PAGE}]),
+    ("viewer_map", MAP, drawn(PAGE, OTHER), [{"path": PAGE}]),
+    ("viewer_map", MAP, drawn(PAGE, edges=({"edge_key": "a", "source_path": OTHER},)), [{"path": PAGE}]),
+    ("viewer_map", MAP, drawn(PAGE, edges=(edge(PAGE, OTHER),)), [{"path": PAGE}]),
+    ("connect_memory", GRAPH, graph(node(PAGE), edges=(edge(PAGE, OTHER),)), [{"path": PAGE}]),
+    ("connect_memory", GRAPH, graph(node(PAGE), node(OTHER, placeholder=False)), [{"path": PAGE}]),
+    ("connect_memory", GRAPH, graph(node(PAGE, origin="file", owner="Oak")), [{"path": PAGE}]),
+    ("connect_memory", CONTEXT, graph(node(PAGE), claims={OTHER: {}}), [{"path": PAGE}]),
+    ("connect_memory", CONTEXT, graph(node(PAGE), semantic_blocks={OTHER: []}), [{"path": PAGE}]),
+    ("connect_memory", CONTEXT, graph(node(PAGE), history={OTHER: []}), [{"path": PAGE}]),
+    ("connect_memory", CONTEXT, graph(node(PAGE), neighborhood=[{"path": PAGE, "referenced_by": [OTHER]}]), [{"path": PAGE}]),
+    ("connect_memory", RELATIONS, related(PAGE, matches=[{"target": OTHER}]), [{"path": PAGE}]),
+    ("manage_memory_file", TRASH, trash(thrown("a kind to come")), BINNED[1:]),
 ], ids=["a file", "a sample", "a sample of another folder", "the largest", "the oldest", "an empty file", "a dataset", "a link",
-        "a mention", "an entity", "an example", "a Source", "the same bytes", "a link to suggest", "an earlier version", "a tag",
-        "a proposal", "a page to cite", "a Source of a note", "an excerpt"])
+        "a mention", "an entity", "an example", "a Source", "the same bytes", "a link to suggest", "an earlier version",
+        "the page of a history", "a page without a history", "the head of a chain", "the page that a topic was found by", "a tag", "a proposal",
+        "the page that is linked to", "where to go on", "the page of a relation", "a Source to read whole",
+        "a Source to prepare again", "a page to cite", "a Source of a note", "an excerpt", "a neighbour", "a place in a graph",
+        "what states an edge", "a relation", "the start of a relation", "a shared Source", "a held file", "a listed file",
+        "where a file was", "the note of a trashed file", "a trashed file", "a note alone", "a file alone", "a version",
+        "a page of the map", "what states an edge of the map", "the end of an edge of the map", "the end of an edge",
+        "a place that a page has", "a field that no author gave", "the claims of a page", "the blocks of a page",
+        "the history of a page", "what a neighbour is linked from", "what two pages answer", "a thing of an unknown kind"])
 def test_a_file_that_no_record_names_never_leaves(look, command, arguments, reply, records):
     """Catches a name that the engine shows and that nobody decided the release of."""
     assert look(command, arguments, reply, records)[::2] == ("unrecorded", [])
+
+
+#: A reply of each kind, with the arguments that it answers and its records.
+REPLIES = {
+    "a list": ("browse_memory", BROWSE, listing((PAGE, "file")), [{"path": PAGE}]),
+    "an overview": ("browse_memory", OVERVIEW, overview(tree=[
+        {"path": "", "depth": 0, "name_patterns": [{"pattern": "plank N.md", "count": 2}], "sample_names": ["oak.md"]},
+        {"path": "tools", "depth": 1, "sample_names": ["saw.md"]}]), below("oak.md", "tools/saw.md")),
+    "a dataset": ("query_dataset", {"path": TABLE}, {"path": TABLE, "provenance": {"size": 9}}, [{"path": TABLE, "whole": True}]),
+    "links to a page": ("connect_memory", INBOUND, {"target": PAGE, "inbound": [{"path": PAGE}], "derived_mentions": {
+        "mentions": [{"path": PAGE}]}}, [{"path": PAGE}]),
+    "an entity": ("connect_memory", ENTITY, {"candidates": [{"path": PAGE}]}, [{"path": PAGE}]),
+    "a relation": ("connect_memory", {"operation": "resolve-relation", "query": "holds"}, {"unregistered_pressure": [{
+        "raw_relation": "holds", "examples": [{"path": PAGE}]}], "extensions": {"total": 1}, "context": {"path": None}}, [{"path": PAGE}]),
+    "links to suggest": ("connect_memory", LINKS, suggested(PAGE), [{"path": PAGE}]),
+    "an address": ("inspect_source_url", URL, {"sources": [{"path": PAGE}], "same_bytes": {"path": PAGE}}, [{"path": PAGE}]),
+    "a history": ("review_memory", CHANGED, history(PAGE), [{"path": PAGE}]),
+    "tags": ("review_memory", TAGS, {"findings": tagged(PAGE)["findings"]}, [{"path": PAGE}]),
+    "a note to prepare": ("compile_source", NOTE, prepared([PAGE], [PAGE]), [{"path": PAGE}]),
+    "what stands around a page": ("connect_memory", CONTEXT, graph(
+        node(PAGE, origin="file"), edges=({**edge(PAGE, PAGE), "metadata": {"line": "- holds [[Oak]]"}},),
+        documents=[{"path": PAGE, "title": "Oak", "body": "Oak."}], claims={PAGE: {"title": "Oak", "sections": ["Use"]}},
+        semantic_blocks={PAGE: [{"type": "risk", "metadata": {"owner": "Oak"}, "relations": [{"kind": "holds", "target": "[[Oak]]"}]}]},
+        provenance=[{"path": PAGE, "sources": ["Oak"]}], supersession=[{"path": PAGE, "supersedes": ["Old oak"]}],
+        history={PAGE: [{"date": "2026-02-01", "op": "edit", "summary": "Oak."}]},
+        neighborhood=[{"path": PAGE, "title": "Oak", "referenced_by": [PAGE]}]), [{"path": PAGE}]),
+    "relations to suggest": ("connect_memory", RELATIONS, related(
+        PAGE, shared_source=PAGE, units=[{"anchor": "Oak"}], matches=[{"question": "Oak?", "target": PAGE}]), [{"path": PAGE}]),
+    "files": ("manage_memory_file", FILES, listing((PAGE, "file")), [{"path": PAGE}]),
+    "the trash": ("manage_memory_file", TRASH, trash(thrown(), notes=(PAGE,), files=(PAGE,)), [{"path": PAGE}, *BINNED]),
+    "held files": ("review_memory", HELD, waiting(PAGE), [{"path": PAGE}]),
+    "a registry": ("schema_memory", REGISTRY, registry(), []),
+    "its versions": ("schema_memory", VERSIONS, versions(PAGE), [{"path": PAGE}]),
+    "the map": ("viewer_map", MAP, {**drawn(PAGE, edges=({**edge(PAGE, PAGE), "relation_identity": {"instance": "core"}},)),
+                                    "vocabulary": [{"family": "link"}], "truncation": [{"stage": "nodes", "limit": 9}]}, [{"path": PAGE}]),
+}
+#: The parts of a reply whose fields are the owner's own, or came from the worker with the request.
+OPEN = {"tags": {"findings.tags"}, "what stands around a page": {"semantic_blocks.*.metadata"},
+        "a registry": {"entries", "findings", "save"}, "the map": {"snapshot"}}
+#: The parts of a context whose keys are pages.
+BY_PAGE = {"claims", "semantic_blocks", "history"}
+
+
+def with_a_field(part: object, value: object, closed: set[str], place: str = ""):
+    """A copy of this part of a reply for each entry in it, where that entry has one field more, which nobody declared."""
+    if isinstance(part, dict):
+        if place not in BY_PAGE:
+            yield {**part, "nobody_declared": value}
+        for field, held in part.items():
+            within = f"{place}.{'*' if place in BY_PAGE else field}".removeprefix(".")
+            if within not in closed:
+                yield from ({**part, field: more} for more in with_a_field(held, value, closed, within))
+    elif isinstance(part, list):
+        for at, held in enumerate(part):
+            yield from ([*part[:at], more, *part[at + 1:]] for more in with_a_field(held, value, closed, place))
+
+
+@pytest.mark.parametrize("kind", REPLIES)
+def test_a_text_in_a_field_that_nobody_declared_never_leaves(look, kind):
+    """Catches a field that the engine adds to a reply, that names a page, and that the door does not know. A number in such
+    a field names nothing, so the reply leaves."""
+    command, arguments, reply, records = REPLIES[kind]
+    assert look(command, arguments, reply, records)[0] == "served", "control"
+    for value in (OTHER, "Oak", [OTHER], {"path": OTHER}, [{"target": "Oak"}]):
+        more = list(with_a_field(reply, value, OPEN.get(kind, set())))
+        assert more and [look(command, arguments, one, records)[::2] for one in more] == [("unrecorded", [])] * len(more)
+    more = list(with_a_field(reply, 7, OPEN.get(kind, set())))
+    assert [look(command, arguments, one, records)[0] for one in more] == ["served"] * len(more)
+
+
+def test_a_reply_without_a_form_is_the_workers():
+    """Catches a lookup that the door offers before anybody said what its fields name."""
+    asked = "connect_memory", {"operation": "an-operation-to-come"}
+    assert read_door_names.unrecorded(*asked, {"note": "Oak"}, [{"path": PAGE}])
+    assert not read_door_names.unrecorded(*asked, {"count": 0, "notes": []}, [])
 
 
 def test_a_page_withheld_while_the_engine_looked_does_not_leave(look, vault):
@@ -408,8 +656,11 @@ def test_a_served_lookup_that_differs_is_given_back_only_when_it_differs_again(o
     monkeypatch.setenv(SWITCH + "BROWSE_MEMORY", "on")
     monkeypatch.setattr(DOOR, "routes", read_door.Routes({"read_page": "browse_memory"}))
 
+    waits = []
+
     def engine(attempt):
         attempt.command = "browse_memory"
+        waits.append(attempt.repeat)
         return mcp(RECOUNTED if len(on.in_door) < 2 else second)
 
     async def scenario():
@@ -422,6 +673,197 @@ def test_a_served_lookup_that_differs_is_given_back_only_when_it_differs_again(o
     found = asyncio.run(scenario())
     assert list(DOOR.status()["withdrawn"]) == withdrawn and len(on.in_door) == 2
     assert (found["same"]["count"], found["differs"]["count"]) == ((0, 1) if withdrawn else (1, 0)), found
+    assert waits == [False, True], "only the second look waits for a slot"
+
+
+def test_a_served_lookup_that_nobody_could_compare_again_stays_a_difference(on, monkeypatch):  # noqa: F811
+    """Catches a wrong reply that a caller has and that the status puts down to a file, because the worker had no answer
+    the second time."""
+    monkeypatch.setenv(SWITCH + "BROWSE_MEMORY", "on")
+    monkeypatch.setattr(DOOR, "routes", read_door.Routes({"read_page": "browse_memory"}))
+
+    def engine(attempt):
+        attempt.command = "browse_memory"
+        return mcp(FOUND)
+
+    async def scenario():
+        async with on:
+            on.engine = engine
+            on.worker = lambda: mcp(COUNTED) if len(on.in_worker) < 2 else b"no reply"
+            assert await on.read(gets=FOUND) == "served"
+            return await on.compared("browse_memory")
+
+    found = asyncio.run(scenario())
+    assert found["differs"]["count"] == 1 and found["not_compared"] == {} and len(on.in_door) == 2, found
+    assert {"governance", read_door_shadow.FILES_MOVED} < set(found["classes"]["differs"])
+    assert "governance" in found["blocks_a_switch"] and read_door_shadow.FILES_MOVED not in found["blocks_a_switch"]
+    assert list(DOOR.status()["withdrawn"]) == [], "one look proves nothing, as for a page read"
+
+
+def test_what_the_door_keeps_back_the_second_time_explains_no_wrong_reply(on, monkeypatch):  # noqa: F811
+    """Catches a wrong reply that a caller has and that leaves the status, because the door handed the second one back with
+    something that only it kept back. That says as little for the first reply as no second one."""
+    monkeypatch.setenv(SWITCH + "BROWSE_MEMORY", "on")
+    monkeypatch.setattr(DOOR, "routes", read_door.Routes({"read_page": "browse_memory"}))
+
+    def engine(attempt):
+        attempt.command = "browse_memory"
+        if len(on.in_door) < 2:
+            return mcp(RECOUNTED)
+        attempt.reason, attempt.kept_back = "withheld", {read_door.mark({"kind": "withheld", "path": PAGE}): "withheld $.records[]"}
+        return None
+
+    async def scenario():
+        async with on:
+            on.engine, on.worker = engine, lambda: mcp(COUNTED)
+            assert await on.read(gets=RECOUNTED) == "served"
+            return await on.compared("browse_memory")
+
+    found = asyncio.run(scenario())
+    assert len(on.in_door) == 2 and found["differs"]["count"] == 1, found
+    assert "$.reply.totals.files:value" in found["classes"]["differs"]
+
+
+def held(size: int, *names: str, **more: object) -> dict:
+    """An overview of a folder whose largest files, one or those of these ``names``, have this size."""
+    return overview(totals={"files": 2, "dirs": 1, "bytes": size},
+                    largest=[{"path": name, "bytes": size} for name in names or ("oak.md",)], **more)
+
+
+#: An overview with a folder that only the engine names.
+HIDDEN = [*COUNTED["tree"], {"path": "hidden", "depth": 1, "sample_names": []}]
+#: The largest files of a folder before and after they changed places, so that both replies say something new.
+THEN, NOW = ("oak.md", "saw.md"), ("saw.md", "oak.md")
+
+
+@pytest.mark.parametrize(("door", "worker", "moves", "counts", "withdrawn"), [
+    ([held(1), held(3)], [held(2), held(4)], False, {read_door_shadow.FILES_MOVED: 1}, False),
+    ([held(1), held(4)], [held(2), held(3)], False, {read_door_shadow.FILES_MOVED: 1}, False),
+    ([held(1), held(3)], [held(2), held(4)], True, {read_door_shadow.FILES_MOVED: 1}, False),
+    ([held(1), held(2)], [held(2), held(2)], False, {"same": 1}, False),
+    ([held(1), held(1)], [held(2), held(3)], False, {"differs": 1}, True),
+    ([held(1), held(3)], [held(2), held(2)], False, {"differs": 1}, True),
+    ([held(1, warnings=["x"]), held(3, warnings=["x"])], [held(2), held(4)], False, {"differs": 1}, True),
+    ([held(1, tree=HIDDEN), held(3, tree=HIDDEN)], [held(2), held(4)], False, {"differs": 1}, True),
+    ([held(1, *THEN, "unseen.md"), held(3, *NOW, "unseen.md")], [held(2, *THEN), held(4, *NOW)], False, {"differs": 1}, True),
+    ([held(1, *THEN, "unseen.md"), held(3, *NOW)], [held(2, *THEN), held(4, *NOW)], False,
+     {read_door_shadow.FILES_MOVED: 1}, False),
+    ([held(1), held(3)], [held(2), b"no reply"], False, {"differs": 1}, False),
+], ids=["written all the time", "the worker reads first", "beside commits", "written once", "an old size each time",
+        "a size of the engine's own", "a warning that is wrong each time", "a folder that only the engine names each time",
+        "a file that only the engine names each time, among files that change", "a file that only the engine names once",
+        "no worker the second time"])
+def test_a_folder_whose_files_change_all_the_time_is_not_compared(  # noqa: PLR0913
+        on, monkeypatch, door, worker, moves, counts, withdrawn):  # noqa: F811
+    """Catches a table in a folder that a device writes all the time and that takes every folder from the engine, or that
+    counts as an equal reply; and an engine whose own fault such a table excuses."""
+    commits = itertools.count()
+    monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("store", 0, next(commits) if moves else 0),))
+    monkeypatch.setenv(SWITCH + "BROWSE_MEMORY", "on")
+    monkeypatch.setattr(DOOR, "routes", read_door.Routes({"read_page": "browse_memory"}))
+
+    def engine(attempt):
+        attempt.command = "browse_memory"
+        return mcp(door[len(on.in_door) - 1])
+
+    def works():
+        reply = worker[len(on.in_worker) - 1]
+        return reply if isinstance(reply, bytes) else mcp(reply)
+
+    async def scenario():
+        async with on:
+            on.engine, on.worker = engine, works
+            assert await on.read(gets=door[0]) == "served"
+            return await on.compared("browse_memory")
+
+    found = asyncio.run(scenario())
+    assert {name: found[name]["count"] for name in ("same", "differs") if found[name]["count"]} | found["not_compared"] == counts
+    assert list(DOOR.status()["withdrawn"]) == (["browse_memory"] if withdrawn else [])
+    assert len(on.in_door) == len(on.in_worker) == 2
+
+
+def table(read: str, rows: int = 2) -> dict:
+    """A reply about a dataset that was read from the bytes ``read``."""
+    return {"path": TABLE, "total_rows": rows, "rows": [{"path": f"{read}.md"}], "provenance": {"sha256": read * 64}}
+
+
+@pytest.mark.parametrize(("door", "worker", "counts", "withdrawn"), [
+    ([table("1"), table("3")], [table("2"), table("4")], {read_door_shadow.FILES_MOVED: 1}, []),
+    ([table("1"), table("3")], [table("2"), table("3")], {"same": 1}, []),
+    ([table("1", 3), table("1", 3)], [table("1"), table("1")], {"differs": 1}, ["query_dataset"]),
+    ([table("1", 3), table("1")], [table("1"), table("1")], {"differs": 1}, []),
+    ([table("1"), table("1")], [table("2"), table("2")], {"differs": 1}, ["query_dataset"]),
+    ([table("1"), table("1")], [table("2"), table("3")], {read_door_shadow.FILES_MOVED: 1}, []),
+], ids=["written all the time", "written once", "a wrong count each time", "a wrong count once", "an old file each time",
+        "an old file while it is written"])
+def test_the_bytes_that_both_read_decide_about_a_dataset(on, monkeypatch, door, worker, counts, withdrawn):  # noqa: F811
+    """Catches a table that a device writes all the time and that takes every dataset from the engine, and an engine that is
+    wrong about the bytes it names and is excused by the saves of other pages. A save lies between any two reads here."""
+    commits = itertools.count()
+    monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("store", 0, next(commits)),))
+    monkeypatch.setenv(SWITCH + "QUERY_DATASET", "on")
+    monkeypatch.setattr(DOOR, "routes", read_door.Routes({"read_page": "query_dataset"}))
+
+    def engine(attempt):
+        attempt.command = "query_dataset"
+        return mcp(door[len(on.in_door) - 1])
+
+    async def scenario():
+        async with on:
+            on.engine, on.worker = engine, lambda: mcp(worker[len(on.in_worker) - 1])
+            assert await on.read(gets=door[0]) == "served"
+            return await on.compared("query_dataset")
+
+    found = asyncio.run(scenario())
+    assert {name: found[name]["count"] for name in ("same", "differs") if found[name]["count"]} | found["not_compared"] == counts
+    assert list(DOOR.status()["withdrawn"]) == withdrawn and len(on.in_door) == len(on.in_worker) == 2
+
+
+def test_only_the_second_look_of_a_comparison_waits_for_a_slot(look, monkeypatch):
+    """Catches a wrong lookup that nobody looks at again, because callers hold every slot at that moment; and a caller who
+    waits for a slot instead of getting the worker's answer."""
+    class Busy:
+        """The slot of the long reads, which another read gives back after a moment."""
+
+        def acquire(self, timeout: float) -> bool:
+            time.sleep(min(timeout, 0.05))
+            return timeout > 0.05
+
+        def release(self) -> None:
+            """Nobody else takes it."""
+
+    asked = ("browse_memory", BROWSE, listing((PAGE, "file")), [{"path": PAGE}])
+    monkeypatch.setattr(read_door_serve, "_long", Busy())
+    assert look(*asked)[0] == look(*asked, shadow=True)[0] == "slots"
+    began = time.monotonic()
+    assert look(*asked, shadow=True, repeat=True)[0] == "served"
+    assert look.attempts[-1].started - began >= 60 + 0.05, "the wait is no part of the time that the read has"
+    assert read_door_serve.REPEAT_SECONDS + read_door.budget_ms("browse_memory", copy=True) / 1000 < read_door.SETTLE_SECONDS
+    monkeypatch.setattr(read_door_serve, "REPEAT_SECONDS", 0.01)
+    assert look(*asked, shadow=True, repeat=True)[0] == "slots"
+
+
+def test_the_two_slots_of_a_second_look_share_one_wait(look, monkeypatch):
+    """Catches a second look that waits for the slot of the long reads and then as long again for the other one: the ingress
+    would give up on it before it ends."""
+    waits = []
+
+    class Slow:
+        """A slot that comes free after most of the wait."""
+
+        def acquire(self, timeout: float) -> bool:
+            waits.append(timeout)
+            time.sleep(timeout * 0.75)
+            return True
+
+        def release(self) -> None:
+            """Nobody else takes it."""
+
+    monkeypatch.setattr(read_door_serve, "REPEAT_SECONDS", 0.2)
+    monkeypatch.setattr(read_door_serve, "_long", Slow())
+    monkeypatch.setattr(read_door_serve, "_slots", Slow())
+    assert look("browse_memory", BROWSE, listing((PAGE, "file")), [{"path": PAGE}], shadow=True, repeat=True)[0] == "served"
+    assert len(waits) == 2 and 0 < waits[1] <= 0.25 * 0.2 + 0.001 < waits[0] <= 0.2
 
 
 def test_the_names_of_a_lookups_fields_are_known_and_the_owners_are_not():
@@ -435,6 +877,12 @@ def test_the_names_of_a_lookups_fields_are_known_and_the_owners_are_not():
             for value in part:
                 yield from keys(value)
 
-    replies = [overview(), listing((PAGE, "file")), suggested(PAGE), history(PAGE), prepared([PAGE], [PAGE]), tagged(PAGE), proposed(PAGE)]
+    replies = [overview(), listing((PAGE, "file")), suggested(PAGE), history(PAGE), prepared([PAGE], [PAGE]), tagged(PAGE), proposed(PAGE),
+               graph(node(PAGE, placeholder=True), edges=({"edge_key": "a", "source_path": PAGE},)), trash(thrown()),
+               related(PAGE, shared_source=OTHER), waiting(PAGE), registry(), versions(PAGE), drawn(PAGE)]
+    # What stands beside a result in every reply, and what a name with many meanings leaves out.
+    replies.append(dict.fromkeys((
+        "category", "entity_family", "entity_type", "key", "max_comments", "omitted_candidate_count", "reporting_detail",
+        "store", "vault_id")))
     assert {key for key in keys(replies) if reply_judge.name(key) == "*"} == {"shop"}, "the key of a tag is the owner's"
     assert reply_judge.name("blade_width") == "*"

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import sqlite3
 import sys
 from contextlib import closing
@@ -46,6 +47,7 @@ from evermatter import (  # noqa: E402
     find,
     init,
     kbdir,
+    read_door_names,
     read_engine_client,
     read_engine_search_state,
     read_engine_suggest_state,
@@ -209,6 +211,8 @@ class Compared:
 
     def released(self, shape: str, args: dict, oracle, reply) -> None:
         """The door releases each page that the reply shows by its record."""
+        command = "connect_memory" if "operation" in args else "compile_source"
+        assert not read_door_names.unrecorded(command, args, reply.reply, reply.records), shape
         held = [(record["path"], json.loads(record["fragment"])) for record in reply.records]
         if isinstance(oracle, list):
             shown = [(item["path"], item) for item in oracle]
@@ -337,6 +341,41 @@ def test_the_engine_suggests_links_exactly_as_python_does(vault_root, engine):  
                 assert reply.reason == "registry_skew", changed
 
     asyncio.run(scenario())
+
+
+def test_two_pages_of_nearly_one_score_stay_with_python(vault_root, engine, monkeypatch):  # noqa: F811
+    """The score of a page adds its place in the search and the logarithm of its links, which two libraries can round to
+    two numbers. The shipped weight brings no two pages so near, so this test takes the weight that does."""
+    draft, related = {"draft_title": "Bollard"}, read_engine_suggest_state._related
+
+    async def scenario():
+        async with serving() as client:
+            await filled(client, vault_root, {
+                f"{NOTES}/Iron post.md": page(
+                    "Iron post", "# Iron post\n\nA bollard. Each bollard holds a rope.\n", 1, updated="2025-03-01"),
+                f"{NOTES}/Quay edge.md": page(
+                    "Quay edge", f"# Quay edge\n\nThe stones end at a bollard.{' Below them lie the boats.' * 20}\n", 2),
+                **{f"{NOTES}/Deck {at}.md": page(f"Deck {at}", f"# Deck {at}\n\nPlanks to the bollard. [[Quay edge]]\n", 10 + at)
+                   for at in range(3)},
+            })
+            compared = Compared(asker(engine), vault_root)
+            found = await asyncio.to_thread(find.find, vault_root, query="Bollard")
+            links = {hit.path: hit.graph_in_degree for hit in found}
+            [first, *others], hub = links, max(links, key=links.get)
+            assert (first, links[first], hub) == (note("Iron post"), 0, note("Quay edge")), links
+            alike = (1 - 1 / (others.index(hub) + 2)) / math.log1p(links[hub])
+            orders = []
+            for shape, weight, reason in (("alike", alike, "page_unported"), ("links less", alike * 0.99, None),
+                                          ("links more", alike * 1.01, None)):
+                monkeypatch.setattr(corpus_aware, "HUB_WEIGHT", weight)
+                related.cache_clear()
+                orders.append(paths(await compared.links(shape, reason=reason, **draft)))
+            assert [order[0] for order in orders[1:]] == [first, hub]
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        related.cache_clear()
 
 
 def test_the_engine_prepares_a_note_exactly_as_python_does(vault_root, engine):  # noqa: F811

@@ -37,7 +37,7 @@ from test_read_page_parity import (  # noqa: E402
 from test_search_parity import serving, settled  # noqa: E402
 from test_suggest_parity import LINKS, engine_suggest, python_suggest  # noqa: E402
 
-from evermatter import init, kbdir, read_engine_client  # noqa: E402
+from evermatter import find, init, kbdir, read_engine_client  # noqa: E402
 from evermatter.collection_store import connection  # noqa: E402
 
 pytestmark = pytest.mark.timeout(400)
@@ -294,6 +294,9 @@ def answered(side: hunt.Side, pages: dict[str, str], args: dict, beside=None) ->
             await side.write(pages)
             if beside is not None:
                 beside()
+                # Python's index of links sees the files as they are now. In a service its file watcher does this.
+                find.evict_resolver_caches(side.root)
+                assert await asyncio.to_thread(find.await_query_resolver_build, side.root, 60) is not None
             return await asyncio.to_thread(asked, side, args)
 
     return asyncio.run(scenario())
@@ -310,6 +313,38 @@ def test_a_scaffold_on_a_source_with_a_doubled_ending_is_left_to_python(side):
     excerpt and citation from the other page. The two answers cited different Sources, and neither said so."""
     outcome, found, oracle = answered(side, twice_named(), {"sources": [at("Sources/Sessions/Rope log.md.md")]})
     assert oracle and "first coil" in json.dumps(oracle), "Python stands on the page with one ending"
+    assert outcome == "not_served:name_unresolved", f"{outcome}\n{found}"
+
+
+@pytest.mark.parametrize("asked_for", ["other pages to link", "a scaffold"])
+def test_a_name_that_a_file_beside_the_store_shares_is_left_to_python(side, asked_for):
+    """A Source and a file of a person's own in `Planning` have one name. Python takes that name for ambiguous: it suggests the
+    Source to a page that already links it so, and writes no scaffold on it. The engine took the name for the Source."""
+    source, linker = at("Sources/Sessions/Rope log.md"), at("Notes/Insights/Linker.md")
+    pages = {source: page("Hook log", "# Hook log\n\n## Capture\n\nBrass hook on the first coil.", "source"),
+             linker: page("Rope coil", "# Rope coil\n\nBrass hook [[Rope log]]")}
+    links = asked_for != "a scaffold"
+    args = {"operation": LINKS, "path": linker} if links else {"sources": ["Rope log", "Linker"]}
+
+    def beside() -> None:
+        own = side.root / at("Planning/Rope log.md")
+        own.parent.mkdir(parents=True, exist_ok=True)
+        own.write_text(page("Season plan", "# Season plan\n\nOutside words."), encoding="utf-8")
+
+    outcome, found, oracle = answered(side, pages, args, beside)
+    told = json.dumps(oracle)
+    assert "Hook log" in told if links else "first coil" not in told, "Python takes the name for ambiguous"
+    assert outcome == f"not_served:{'page_unported' if links else 'name_unresolved'}", f"{outcome}\n{found}"
+
+
+def test_a_linked_page_whose_name_ends_in_a_space_is_left_to_python(side):
+    """A page links `Rope log ` with a space at its end. Python looks for `Rope log`, finds no page of that name, and suggests
+    the linked one as another page to link. The engine left it out."""
+    linked, linker = at("Sources/Sessions/Rope log .md"), at("Notes/Insights/Linker.md")
+    pages = {linked: page("Hook log", "# Hook log\n\n## Capture\n\nBrass hook on the first coil.", "source"),
+             linker: page("Rope coil", "# Rope coil\n\nBrass hook [[Hook log]]")}
+    outcome, found, oracle = answered(side, pages, {"operation": LINKS, "path": linker})
+    assert oracle, "Python suggests the page"
     assert outcome == "not_served:name_unresolved", f"{outcome}\n{found}"
 
 

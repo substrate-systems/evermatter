@@ -412,7 +412,7 @@ fn there<T>(found: io::Result<T>) -> Result<Option<T>, Reason> {
 }
 
 /// What an open folder or file is now.
-fn stat(found: io::Result<Metadata>) -> Result<Stat, Reason> {
+pub(crate) fn stat(found: io::Result<Metadata>) -> Result<Stat, Reason> {
     found.map(|found| Stat::of(&found)).map_err(|_| UNSEEN)
 }
 
@@ -424,7 +424,7 @@ fn names(folder: &Root) -> Result<Vec<String>, Reason> {
 
 /// An open folder of the vault.
 pub struct Folder {
-    held: Root,
+    pub(crate) held: Root,
     pub stat: Stat,
 }
 

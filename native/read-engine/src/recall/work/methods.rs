@@ -74,7 +74,7 @@ impl Methods {
     }
 
     /// Whether a unit is a method (`semantic_units._rich_category` and `_selected_category`).
-    fn method(&self, unit: &Unit) -> Result<bool, Reason> {
+    pub(crate) fn method(&self, unit: &Unit) -> Result<bool, Reason> {
         if unit.form == Form::Compact {
             return self.any(unit.categories.iter().map(|(_, key)| key));
         }
@@ -247,7 +247,7 @@ pub fn read(conn: &Connection, rules: &Rules, path: &str, control: &Control) -> 
 
 /// The names that lead to no unit of this page: two units have one, or it still belongs to a unit that the page's
 /// address had before (`unit_anchors.shadowed_refs`).
-fn taken(conn: &Connection, page: &units::Page, reference: &str, path: &str) -> rusqlite::Result<HashSet<String>> {
+pub(crate) fn taken(conn: &Connection, page: &units::Page, reference: &str, path: &str) -> rusqlite::Result<HashSet<String>> {
     let mut met = HashSet::new();
     let mut taken = HashSet::new();
     for anchor in page.units.iter().filter_map(|unit| unit.anchor.as_ref()) {
@@ -285,7 +285,7 @@ fn rest(reference: &str) -> &str {
 }
 
 /// What the references of a page's units begin with (`semantic_units._effective_parent_ref`).
-fn reference(own: Option<&str>, path: &str) -> Result<String, Reason> {
+pub(crate) fn reference(own: Option<&str>, path: &str) -> Result<String, Reason> {
     let Some(own) = own else { return Ok(format!("{}#", vault(path))) };
     let own = rest(own);
     // Python writes an id in one way, whatever way the page has it.

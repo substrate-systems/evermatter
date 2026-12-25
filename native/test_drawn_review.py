@@ -1,6 +1,6 @@
 """Prove the drawers of the review modes on invented vaults: the engine answers what they draw, as Python does.
 
-The frame here is built from the table alone (``drawn.KINDS``), so an entry that names a wrong part fails. Python writes
+The frame here is built from the table alone (``drawn_reviews.KINDS``), so an entry that names a wrong part fails. Python writes
 when it first shows an item, so for each request it answers once before the two sides are compared.
 """
 
@@ -29,7 +29,7 @@ for entry in (REPOSITORY, REPOSITORY / "native", REPOSITORY / "tests", REPOSITOR
 import conftest  # noqa: E402
 import test_review_parity as reviews  # noqa: E402
 import test_upkeep_parity as listing  # noqa: E402
-from read_conformance import drawn  # noqa: E402
+from read_conformance import drawn_reviews  # noqa: E402
 from test_read_page_parity import (  # noqa: E402
     built_engine,  # noqa: F401
     coordinator_url,  # noqa: F401
@@ -69,7 +69,7 @@ SEED, COUNT = 9, 30
 class Side(listing.Side):
     """One vault, asked as an entry of the table says."""
 
-    kind: drawn.Kind
+    kind: drawn_reviews.Kind
 
     def python(self, args: dict) -> str:
         dreamer_store.clear_reader_memo()
@@ -120,7 +120,7 @@ def side(request, tmp_path, monkeypatch, coordinator_url, engine):  # noqa: F811
     dreamer_store.clear_reader_memo()
 
 
-def first(kind: drawn.Kind, seed: int, count: int, vault: Path, store: Path) -> list[dict]:
+def first(kind: drawn_reviews.Kind, seed: int, count: int, vault: Path, store: Path) -> list[dict]:
     return list(itertools.islice(kind.draw(random.Random(seed), vault, store), count))
 
 
@@ -134,7 +134,7 @@ def spelled(args: dict) -> str:
 
 @pytest.mark.parametrize("name", [QUEUE, UPKEEP])
 def test_a_seed_gives_the_same_requests_and_enough_of_them(name, tmp_path):
-    kind = drawn.KINDS[name]
+    kind = drawn_reviews.KINDS[name]
     store = tmp_path / "Plum shelf.sqlite"
 
     def filled(pages: int) -> None:
@@ -202,7 +202,7 @@ def decide(side: Side) -> None:
 
 
 def test_the_drawn_queue_requests_are_answered_as_python_answers_them(side):
-    side.kind = drawn.KINDS[QUEUE]
+    side.kind = drawn_reviews.KINDS[QUEUE]
 
     async def scenario():
         async with serving() as client:
@@ -237,7 +237,7 @@ def test_the_drawn_queue_requests_are_answered_as_python_answers_them(side):
 
 
 def test_the_drawn_upkeep_requests_are_answered_as_python_answers_them(side):
-    side.kind = drawn.KINDS[UPKEEP]
+    side.kind = drawn_reviews.KINDS[UPKEEP]
 
     async def scenario():
         async with serving():
@@ -270,7 +270,7 @@ def test_the_drawn_upkeep_requests_are_answered_as_python_answers_them(side):
 
 
 def test_a_page_that_the_engine_cannot_read_refuses_its_mode_alone(side):
-    side.kind = drawn.KINDS[QUEUE]
+    side.kind = drawn_reviews.KINDS[QUEUE]
 
     async def scenario():
         async with serving() as client:
@@ -288,7 +288,7 @@ def test_a_page_that_the_engine_cannot_read_refuses_its_mode_alone(side):
 
 
 def test_a_list_without_its_sidecar_is_refused_and_a_duplicate_that_nothing_supports_is_not_shown(side):
-    side.kind = drawn.KINDS[UPKEEP]
+    side.kind = drawn_reviews.KINDS[UPKEEP]
     duplicate = dreamer_families.DUPLICATE_FAMILY
 
     async def scenario():

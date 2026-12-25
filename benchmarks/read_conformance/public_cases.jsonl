@@ -116,14 +116,14 @@
 {"args": {"page": "Knowledge Base/Notes/Insights/No such page.md"}, "fixture": "nested", "id": "nested-read-missing-path", "op": "read", "principal": "owner"}
 {"args": {"page": "evermatter://memory/00000000-0000-4000-8000-0000000000ff"}, "fixture": "nested", "id": "nested-read-missing-ref", "op": "read", "principal": "owner"}
 {"args": {"page": "Knowledge Base/Notes/Insights/../../../../outside.md"}, "fixture": "nested", "id": "nested-read-traversal-inside-path", "op": "read", "principal": "owner"}
-{"args": {"arguments": {"path": "Insights/"}, "operation": "files.folders"}, "fixture": "shelf", "id": "browse-folder", "op": "browse", "principal": "owner"}
+{"args": {"arguments": {"path": "Insights"}, "operation": "files.folders"}, "fixture": "shelf", "id": "browse-folder", "op": "browse", "principal": "owner"}
 {"args": {"arguments": {"path": ""}, "operation": "files.folders"}, "fixture": "shelf", "id": "browse-top", "op": "browse", "principal": "owner"}
 {"args": {"arguments": {"path": "Evidence/workshop", "recursive": true}, "operation": "files.folders"}, "fixture": "shelf", "id": "browse-recursive", "op": "browse", "principal": "owner"}
-{"args": {"arguments": {"limit": 2, "path": "Insights/"}, "operation": "files.folders"}, "fixture": "shelf", "id": "browse-first-page", "op": "browse", "principal": "owner"}
+{"args": {"arguments": {"limit": 2, "path": "Insights"}, "operation": "files.folders"}, "fixture": "shelf", "id": "browse-first-page", "op": "browse", "principal": "owner"}
 {"args": {"arguments": {"path": "Insights/Nothing here"}, "operation": "files.folders"}, "fixture": "shelf", "id": "browse-no-folder", "op": "browse", "principal": "owner"}
 {"args": {"arguments": {"path": ""}, "operation": "files.overview"}, "fixture": "shelf", "id": "browse-overview", "op": "browse", "principal": "owner"}
 {"args": {"arguments": {"max_depth": 2, "path": "Evidence/workshop", "samples": 1}, "operation": "files.overview"}, "fixture": "shelf", "id": "browse-overview-folder", "op": "browse", "principal": "owner"}
-{"args": {"arguments": {"path": "Insights/"}, "operation": "files.folders"}, "fixture": "governed", "id": "browse-governed", "op": "browse", "principal": "owner"}
+{"args": {"arguments": {"path": "Insights"}, "operation": "files.folders"}, "fixture": "governed", "id": "browse-governed", "op": "browse", "principal": "owner"}
 {"args": {"arguments": {"path": "Evidence/workshop/exports/chisels.csv"}, "operation": "dataset.query"}, "fixture": "shelf", "id": "dataset-rows", "op": "dataset", "principal": "owner"}
 {"args": {"arguments": {"columns": ["width"], "descending": true, "filters": [{"column": "chisel", "op": "eq", "value": "paring"}], "path": "Evidence/workshop/exports/chisels.csv", "sort_by": "width"}, "operation": "dataset.query"}, "fixture": "shelf", "id": "dataset-filter", "op": "dataset", "principal": "owner"}
 {"args": {"arguments": {"date_column": "bought", "date_from": "2026-02-01", "path": "Evidence/workshop/exports/chisels.csv"}, "operation": "dataset.query"}, "fixture": "shelf", "id": "dataset-dates", "op": "dataset", "principal": "owner"}
@@ -153,6 +153,23 @@
 {"args": {"arguments": {"sources": ["Oak plane"]}, "operation": "sources.compile"}, "fixture": "shelf", "id": "suggest-note", "op": "suggest", "principal": "owner"}
 {"args": {"arguments": {"sources": ["Insights/Oak plane.md", "Smoothing order"], "suggested_title": "How to smooth a board"}, "operation": "sources.compile"}, "fixture": "shelf", "id": "suggest-note-titled", "op": "suggest", "principal": "owner"}
 {"args": {"arguments": {"sources": ["Birch saw"]}, "operation": "sources.compile"}, "fixture": "shelf", "id": "suggest-note-no-source", "op": "suggest", "principal": "owner"}
+{"args": {"arguments": {"path": "Insights/Oak plane.md"}, "operation": "connections.context"}, "fixture": "shelf", "id": "connect-context", "op": "connect", "principal": "owner"}
+{"args": {"arguments": {"path": "Insights/Smoothing order.md", "max_body_chars": 40, "max_nodes": 3}, "operation": "connections.context"}, "fixture": "shelf", "id": "connect-context-short", "op": "connect", "principal": "owner"}
+{"args": {"arguments": {"path": "Insights/Oak plane.md"}, "operation": "connections.graph_context"}, "fixture": "shelf", "id": "connect-graph", "op": "connect", "principal": "owner"}
+{"args": {"arguments": {"depth": 2, "path": "Insights/Sharpening day.md"}, "operation": "connections.graph_context"}, "fixture": "shelf", "id": "connect-graph-two-steps", "op": "connect", "principal": "owner"}
+{"args": {"arguments": {"path": "Insights/Nothing here.md"}, "operation": "connections.graph_context"}, "fixture": "shelf", "id": "connect-graph-no-page", "op": "connect", "principal": "owner"}
+{"args": {"arguments": {"path": "Insights/Smoothing order.md"}, "operation": "connections.suggest_relations"}, "fixture": "shelf", "id": "connect-suggest-relations", "op": "connect", "principal": "owner"}
+{"args": {"arguments": {"draft_body": "Scrape after the [[Oak plane]].", "draft_title": "Scraping"}, "operation": "connections.suggest_relations"}, "fixture": "shelf", "id": "connect-suggest-relations-draft", "op": "connect", "principal": "owner"}
+{"args": {"arguments": {"path": "Insights"}, "operation": "files.list"}, "fixture": "shelf", "id": "lists-files", "op": "lists", "principal": "owner"}
+{"args": {"arguments": {"path": "Evidence/workshop", "recursive": true}, "operation": "files.list"}, "fixture": "shelf", "id": "lists-files-recursive", "op": "lists", "principal": "owner"}
+{"args": {"arguments": {"path": "Insights/Nothing here"}, "operation": "files.list"}, "fixture": "shelf", "id": "lists-files-no-folder", "op": "lists", "principal": "owner"}
+{"args": {"arguments": {}, "operation": "files.trash"}, "fixture": "shelf", "id": "lists-trash", "op": "lists", "principal": "owner"}
+{"args": {"arguments": {}, "operation": "review.held"}, "fixture": "shelf", "id": "review-held", "op": "review", "principal": "owner"}
+{"args": {"arguments": {"limit": 5, "subject": "relations"}, "operation": "schema.inspect"}, "fixture": "shelf", "id": "registry-inspect", "op": "registry_reads", "principal": "owner"}
+{"args": {"arguments": {"subject": "entity-types"}, "operation": "schema.inspect"}, "fixture": "shelf", "id": "registry-inspect-types", "op": "registry_reads", "principal": "owner"}
+{"args": {"arguments": {"subject": "relations"}, "operation": "schema.history"}, "fixture": "shelf", "id": "registry-history", "op": "registry_reads", "principal": "owner"}
+{"args": {"arguments": {}, "operation": "graph.map"}, "fixture": "shelf", "id": "map-whole", "op": "map", "principal": "owner"}
+{"args": {"arguments": {"max_edges": 2, "max_nodes": 2}, "operation": "graph.map"}, "fixture": "shelf", "id": "map-few", "op": "map", "principal": "owner"}
 {"args": {"page": "Harbor tide log"}, "fixture": "file", "id": "file-mode-read", "op": "read", "principal": "owner"}
 {"args": {"collection": "Harbor deliveries"}, "fixture": "file", "id": "file-mode-records", "op": "records", "principal": "owner"}
 {"args": {"query": "harbor tide"}, "fixture": "file", "id": "file-mode-search", "op": "search", "principal": "owner"}

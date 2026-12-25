@@ -30,7 +30,7 @@ for entry in (REPOSITORY, REPOSITORY / "native", REPOSITORY / "tests", REPOSITOR
 import conftest  # noqa: E402
 import test_review_parity as reviews  # noqa: E402
 from read_conformance import drawn_curation  # noqa: E402
-from read_conformance.drawn import KINDS  # noqa: E402
+from read_conformance.drawn_reviews import KINDS  # noqa: E402
 from test_read_page_parity import (  # noqa: E402
     built_engine,  # noqa: F401
     coordinator_url,  # noqa: F401

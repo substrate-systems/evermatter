@@ -33,6 +33,7 @@ pub(crate) mod tokens;
 mod turn;
 mod units;
 mod work;
+pub(crate) use work::methods;
 
 pub(crate) use work::methods::quoted;
 

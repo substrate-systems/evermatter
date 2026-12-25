@@ -49,7 +49,7 @@ pub(super) fn logged(reader: &Reader, rules: &Rules, path: &str) -> Result<J, Re
     Ok(J::Arr(entries(&log, title)?))
 }
 
-fn entries(log: &str, title: &str) -> Result<Vec<J>, Reason> {
+pub(crate) fn entries(log: &str, title: &str) -> Result<Vec<J>, Reason> {
     // As Python opens a text file.
     let log = log.replace("\r\n", "\n").replace('\r', "\n");
     let entry = |(date, operation, from): (&str, &str, usize), to: usize| {

@@ -1,7 +1,7 @@
 # Read-path conformance scoreboard
 
 This package scores Evermatter's read operations (`read`, `records`, `recall`, `search`, and the lookups `browse`,
-`dataset`, `connect`, `address`, `review` and `suggest`) twice per case: once through Python, served in-process through the public MCP tool door (the oracle), and once through
+`dataset`, `connect`, `address`, `review`, `suggest`, `lists`, `registry_reads` and `map`) twice per case: once through Python, served in-process through the public MCP tool door (the oracle), and once through
 the Rust engine `evermatter-read`. It reports, per operation and per case, whether the engine's reply and
 write intents match Python's. Porting work picks one failing diff class at a time from the table.
 
@@ -168,6 +168,26 @@ rows, so run it only on a snapshot with its own state root, never on a live vaul
 The corpus rows are `{op, tool, args, ts}`. The runner refuses an `--out` inside a git work tree unless git
 ignores it. Every output holds real content (case arguments, replies, example diffs) and stays in the
 private directory. The private scoreboard has no committed baseline.
+
+## Draw lookups for a real store
+
+Few recorded calls are lookups. `drawn.py` draws them from a copy's store file: `KINDS` names, for each kind, the
+drawer, the engine's operation, the function of `evermatter.commands` that takes the same arguments, and the parts of the
+frame. The same seed gives the same requests, and a request carries only what the store holds. Keep what it draws
+as private as the copy.
+
+| Kind | Public call | Setting of its door |
+|---|---|---|
+| `links` | `connect_memory`, `suggest-links` | `EVERMATTER_READ_DOOR_CONNECT_MEMORY` |
+| `note` | `compile_source` | `EVERMATTER_READ_DOOR_COMPILE_SOURCE` |
+| `tags` | `review_memory`, `provenance` | `EVERMATTER_READ_DOOR_REVIEW_MEMORY` |
+| `history` | `review_memory`, `evolution` by `path` | `EVERMATTER_READ_DOOR_REVIEW_MEMORY` |
+| `topics` | `review_memory`, `evolution` by `query` | `EVERMATTER_READ_DOOR_REVIEW_MEMORY` |
+
+`drawn_reviews.py` has the same table for the audits, the lists of a review and the curations.
+
+A new kind is ready when a store at rest gives 1,000 different requests, and when Python answers each one twice with the
+same bytes. Folders, datasets, connections and web addresses have no drawer here yet.
 
 ## Limits to know
 

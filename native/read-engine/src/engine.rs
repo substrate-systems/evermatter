@@ -21,6 +21,8 @@ use crate::drift;
 use crate::frame::{decode_object, FrameError, Line, Next, MAX_REQUEST_BYTES};
 use crate::listing::KEPT;
 use crate::progress;
+use crate::lists;
+use crate::map;
 use crate::protocol::{Op, Reason, Reply, Request, Status, Timings, PROTOCOL_VERSION};
 use crate::read;
 use crate::recall;
@@ -278,8 +280,10 @@ impl Engine {
 /// An operation whose decisions before any store work are taken.
 enum Admitted {
     Browse(Box<browse::Admitted>),
+    Map(Box<map::Admitted>),
     Connect(Box<connect::Admitted>),
     Drift(Box<drift::Admitted>),
+    Lists(Box<lists::Admitted>),
     Read(Box<read::Admitted>),
     Records(Box<records::Admitted>),
     Reviews(Box<approvals::Admitted>),
@@ -292,6 +296,7 @@ enum Admitted {
     Review(review::Admitted),
     Audit(Box<crate::audit::Admitted>),
     Curation(Box<curation::Admitted>),
+    RegistryReads(Box<crate::registry_reads::Admitted>),
 }
 
 /// The decisions an operation takes before any store work: a request that is not the owner's, or not a
@@ -299,8 +304,10 @@ enum Admitted {
 fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Result<Admitted, Reason> {
     match request.op {
         Op::Browse => browse::admit(request).map(|admitted| Admitted::Browse(Box::new(admitted))),
+        Op::Map => map::admit(request).map(|admitted| Admitted::Map(Box::new(admitted))),
         Op::Connect => connect::admit(request, deadline).map(|admitted| Admitted::Connect(Box::new(admitted))),
         Op::Drift => drift::admit(request).map(|admitted| Admitted::Drift(Box::new(admitted))),
+        Op::Lists => lists::admit(request).map(|admitted| Admitted::Lists(Box::new(admitted))),
         Op::Read => read::admit(request, deadline).map(|admitted| Admitted::Read(Box::new(admitted))),
         Op::Records => records::admit(request).map(|admitted| Admitted::Records(Box::new(admitted))),
         Op::Reviews => approvals::admit(request, deadline).map(|admitted| Admitted::Reviews(Box::new(admitted))),
@@ -313,6 +320,9 @@ fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Resu
         Op::Review => review::admit(request, resident).map(Admitted::Review),
         Op::Audit => crate::audit::admit(request).map(|admitted| Admitted::Audit(Box::new(admitted))),
         Op::Curation => curation::admit(request).map(|admitted| Admitted::Curation(Box::new(admitted))),
+        Op::RegistryReads => {
+            crate::registry_reads::admit(request).map(|admitted| Admitted::RegistryReads(Box::new(admitted)))
+        }
     }
 }
 
@@ -327,8 +337,10 @@ fn run(
     window.check()?;
     match admitted {
         Admitted::Browse(admitted) => browse::serve(request, admitted, window),
+        Admitted::Map(admitted) => map::serve(request, admitted, window),
         Admitted::Connect(admitted) => connect::serve(request, admitted, window),
         Admitted::Drift(admitted) => drift::serve(request, admitted, window),
+        Admitted::Lists(admitted) => lists::serve(request, admitted, window),
         Admitted::Read(admitted) => read::serve(request, admitted, window),
         Admitted::Records(admitted) => records::serve(request, admitted, window),
         Admitted::Reviews(admitted) => approvals::serve(request, admitted, window),
@@ -341,6 +353,7 @@ fn run(
         Admitted::Review(admitted) => review::serve(request, admitted, window, resident),
         Admitted::Audit(admitted) => crate::audit::serve(request, admitted, window, resident),
         Admitted::Curation(admitted) => curation::serve(request, admitted, window),
+        Admitted::RegistryReads(admitted) => crate::registry_reads::serve(request, admitted, window),
     }
 }
 

@@ -222,9 +222,11 @@ pub enum Status {
 #[serde(rename_all = "snake_case")]
 pub enum Op {
     Browse,
+    Map,
     Connect,
     Progress,
     Drift,
+    Lists,
     Read,
     Dataset,
     Records,
@@ -237,6 +239,7 @@ pub enum Op {
     Review,
     Audit,
     Curation,
+    RegistryReads,
 }
 
 /// A device and inode pair. A file replaced by rename gets a new one, which is what the window checks.

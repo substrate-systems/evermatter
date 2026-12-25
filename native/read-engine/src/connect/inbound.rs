@@ -59,8 +59,8 @@ pub fn asked(given: &Given) -> Result<Asked, Reason> {
 
 /// One link, as the store keeps it.
 #[derive(Clone)]
-struct Link {
-    path: String,
+pub(super) struct Link {
+    pub(super) path: String,
     seq: i64,
     line: i64,
     context: String,
@@ -150,7 +150,7 @@ fn paths_of(reader: &Reader, sql: &str, key: &str) -> Result<Vec<String>, Reason
 }
 
 /// `vault.find_inbound_wikilinks`: the links to the target, then those to each path that it has left.
-fn inbound_links(reader: &Noting, config: &Config, target: &str) -> Result<Vec<Link>, Reason> {
+pub(super) fn inbound_links(reader: &Noting, config: &Config, target: &str) -> Result<Vec<Link>, Reason> {
     let mut lookups = vec![links_to(reader, target)?];
     for prior in priors(reader, config, target)? {
         lookups.push(links_to(reader, &prior)?);

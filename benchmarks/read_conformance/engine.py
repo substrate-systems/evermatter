@@ -32,7 +32,7 @@ from evermatter import (
     find_results,
     memory_refs,
     read_door,
-    read_door_lookups,
+    read_door_names,
     read_door_serve,
     read_door_state,
     read_engine_client,
@@ -47,6 +47,7 @@ from evermatter import vault as vault_module
 from evermatter.collection_store import connection, schema
 from evermatter.governance import principal
 from evermatter.read_door_process import DOOR
+from evermatter.vocabulary import instances, registry_specs
 
 # The surface that serves the public tools: which spelling a reply uses for its links depends on it.
 _PUBLIC = capabilities.ActiveSurfaceDescriptor(
@@ -81,7 +82,8 @@ def references(vault: Path, paths: list[str], reply: Any) -> dict[str, list[str]
 
     That is the index's reference, a collection's identity in the store, as a reference or by itself, the reference of a
     row of the collection, and each text of the reply with a link that Python resolves to the page. An overview names a
-    file by its place below the folder, or by its name beside the folder's place.
+    file by its place below the folder, or by its name beside the folder's place. A reply about a registry names the
+    owner's page of it by the registry's subject.
     """
     names = {path: [ref] if ref else [] for path, ref in memory_refs.ReferenceIndex(vault).refs_for_paths(paths).items()}
     with closing(sqlite3.connect(f"file:{connection.store_path(vault)}?mode=ro", uri=True, timeout=5)) as link:
@@ -98,10 +100,16 @@ def references(vault: Path, paths: list[str], reply: Any) -> dict[str, list[str]
             if unresolved is None and path in names:
                 names[path].append(text)
     if isinstance(reply, dict) and "tree" in reply:
-        for place in read_door_lookups._below(reply):  # noqa: SLF001
+        for told, name in read_door_names.named(reply, read_door_names.FORMS[read_door.FOLDER]):
+            place = f"{told.under}{name}" if told is not None and told.what == read_door_names.BELOW.what else None
             path = f"{reply['root']}/{place}".lstrip("/")
-            if path in names:
+            if place is not None and path in names:
                 names[path] += [place, place.rpartition("/")[2]]
+    subject = reply.get("subject") if isinstance(reply, dict) else None
+    if isinstance(subject, str) and (spec := registry_specs().get(subject)) is not None:
+        path = instances.selected_overlay(vault, spec)
+        if path in names:
+            names[path].append(subject)
     return names
 
 
@@ -283,7 +291,7 @@ class Engine:
         if op in _LOOKUPS:
             named = set(_words(leaf))
             answer = replace(answer, records=[record for record in answer.records if record["path"] not in named
-                                              and (record["fragment"] or record["whole"])])
+                                              and (record["fragment"] or record.get("whole"))])
         return _answered(answer, reply)
 
     def _asked(self, op: str, leaf: dict[str, Any]) -> Answer:

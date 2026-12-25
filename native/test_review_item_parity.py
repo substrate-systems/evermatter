@@ -29,7 +29,7 @@ for entry in (REPOSITORY, REPOSITORY / "native", REPOSITORY / "tests", REPOSITOR
 import conftest  # noqa: E402
 import test_review_parity as reviews  # noqa: E402
 import test_upkeep_parity as upkeeps  # noqa: E402
-from read_conformance import drawn as table  # noqa: E402
+from read_conformance import drawn_reviews as table  # noqa: E402
 from test_read_page_parity import (  # noqa: E402
     built_engine,  # noqa: F401
     coordinator_url,  # noqa: F401

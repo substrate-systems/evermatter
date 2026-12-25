@@ -95,7 +95,7 @@ pub struct State {
     policy: rank::Policy,
     pub ranking: rank::Config,
     pub graph: graph::Config,
-    units: units::Vocabulary,
+    pub(crate) units: units::Vocabulary,
     /// The worker's day, `YYYY-MM-DD`.
     pub today: String,
     /// The types of a captured Source (`note_types.captured_source`).
@@ -233,6 +233,8 @@ pub struct Admitted {
     pub vector: Option<Vec<f32>>,
     /// The same query among pictures; none until a search met one.
     pub pictured: Option<Vec<f32>>,
+    /// Whether the values of small datasets rank beside the pages. `search_memory` adds them, and `find.find` does not.
+    pub values: bool,
 }
 
 /// The owner's request, at one of these `doors`, over a vault whose vocabularies the engine reads as the worker does.
@@ -299,7 +301,7 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
     let vector = encoded(resident, search.vectors.as_ref().map(|vectors| &vectors.encoder), &query, Reason::VectorLane)?;
     let pictures = search.images.as_ref().and_then(|images| images.encoder.as_ref());
     let pictured = encoded(resident, pictures.filter(|_| resident.pictured()), &query, Reason::ImageLane)?;
-    Ok(Admitted { read, search, query, cue, vector, pictured })
+    Ok(Admitted { read, search, query, cue, vector, pictured, values: true })
 }
 
 /// The query's vector by one encoder; none while that encoder loads. An encoder that fails refuses as its `lane` does.
@@ -419,10 +421,10 @@ pub fn serve(
     window: &mut Window,
     resident: &Arc<Resident>,
 ) -> Result<Reply, Reason> {
-    let Admitted { read: state, search, query, cue, vector, pictured } = admitted;
+    let Admitted { read: state, search, query, cue, vector, pictured, values } = admitted;
     let control = window.control();
     // Python looks for the values of small datasets only when nothing filters the pages.
-    let valued = !query.filters.any();
+    let valued = *values && !query.filters.any();
     let held = snapshots(request, (state, search), valued, pictured.is_some(), window, resident)?;
     let revision = held.revision;
     let window = &*window;

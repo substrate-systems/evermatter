@@ -59,6 +59,9 @@ _OPERATIONS: dict[str, tuple[str, dict[str, Any]]] = {  # nosemgrep: ep-word-set
     "inspect_source_url": ("address", {"url": "https://evermatter.invalid/door-warm-up"}),
     "review_memory": ("review", {"mode": "evolution", "path": "evermatter-door-warm-up"}),
     "compile_source": ("suggest", {"sources": ["evermatter-door-warm-up"]}),
+    "manage_memory_file": ("lists", {"operation": "list", "path": "evermatter-door-warm-up"}),
+    "schema_memory": ("registry_reads", {"operation": "history", "subject": "relations"}),
+    "viewer_map": ("map", {"max_nodes": 1}),
 }
 #: A name that no page has. The engine has to list the vault's folders before it can say so.
 _NO_PAGE = {"path": "evermatter-door-warm-up"}
@@ -72,6 +75,9 @@ _slots = threading.BoundedSemaphore(read_door.SLOTS)
 #: A search, a recall or a lookup can hold a slot far longer than a page read does, so one slot is always left to the
 #: other reads.
 _long = threading.BoundedSemaphore(read_door.SLOTS - 1)
+#: How long the second look of a comparison waits for its slots. With the budget of a copy it has to end before the ingress
+#: stops waiting for the result (``read_door.SETTLE_SECONDS``).
+REPEAT_SECONDS = 3.0
 
 
 @dataclass(frozen=True)
@@ -175,14 +181,18 @@ def _slot(command: str, root: Path) -> Iterator[tuple[read_gate.Window, read_gat
     from . import foreground_signal
     from .read_door_process import DOOR
 
-    lease = None if DOOR.link is None else DOOR.link.lease
-    if lease is None:
-        raise Pass("no_lease")
+    attempt, asked = read_door.ATTEMPT.get(), time.monotonic()
+    repeat = attempt is not None and attempt.repeat
     with ExitStack() as held:
         for slots in (_slots,) if _asks(command) is None else (_long, _slots):
-            if not slots.acquire(blocking=False):
+            if not slots.acquire(timeout=max(0.0, asked + REPEAT_SECONDS - time.monotonic()) if repeat else 0.0):
                 raise Pass("slots")
             held.callback(slots.release)
+        if repeat:  # Nobody waits for this read, and its budget is for the read itself.
+            attempt.started += time.monotonic() - asked
+        lease = None if DOOR.link is None else DOOR.link.lease  # the newest one, after a wait
+        if lease is None:
+            raise Pass("no_lease")
         runtime_dir = runtime_state.worker_directory()
         opened = time.monotonic()
         DOOR.window_opened(opened)
@@ -254,6 +264,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
         ):
             with published_admission.deciding(own=True), nullcontext() if records else _page_view(root):
                 withheld = (_withheld(root, paths, whole=records) if asks is None
+                            else asks.withheld(root, answer, command.name, arguments) if command.name in read_door.LOOKUPS
                             else asks.withheld(root, answer))
                 replaced = [] if records or asks or withheld else _replaced(root, answer.reply, paths, held.corrections[1])
                 if withheld or replaced:
