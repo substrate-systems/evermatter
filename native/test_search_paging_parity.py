@@ -190,7 +190,7 @@ def test_every_page_of_a_search_has_pythons_bytes(service, monkeypatch):
             await call(client, "save_evidence", {
                 "scope": "quay", "category": "photos", "name": "gull-on-the-quay.jpg",
                 "text": "Invented placeholder for a gull photo.", "description": "A gull on the invented quay."})
-            await call(client, "create_note", {
+            watch = await call(client, "create_note", {
                 "title": "Gull watch", "type": "insight", "unlinked_reason": "standalone",
                 "content": "Gull watch notes.\n\n![[Evidence/quay/photos/gull-on-the-quay.jpg]]\n\n## Observations\n"
                            "- [finding] A gull sat on the quay"})
@@ -203,7 +203,8 @@ def test_every_page_of_a_search_has_pythons_bytes(service, monkeypatch):
                 await asyncio.to_thread(save, service.root, path, text)
             cards = [await filed(service.root, f"gulls-{name}.json", [{"bird": "gull", "seen": name}])
                      for name in ("dawn", "noon")]
-            await settled(service.root, [*pages, *cards])
+            # The note with the picture too: a pass of it that ends during the walks moves it up the ranking.
+            await settled(service.root, [watch["path"], *pages, *cards])
             await current(service.root)
             await python_search(client, {"query": "gull"})  # brings the index of dataset values up to date
 
@@ -247,7 +248,9 @@ def test_every_page_of_a_search_has_pythons_bytes(service, monkeypatch):
                 read_engine_search_state._paging.cache_clear()
                 try:
                     [whole] = await every_page(client, service, {"query": "gull", "limit": 5})
-                    assert whole["next_action"]["state"] == "narrow_search", whole
+                    # A page with a file to look at says so before it says to narrow the search.
+                    assert "continuation" not in whole and whole["more_may_match"], whole
+                    assert whole["next_action"]["state"] in {"narrow_search", "media_view"}, whole
                     *_, last = await every_page(client, service, {"query": "gull tally", "limit": 2})
                     assert last["offset"] and last["more_may_match"] and "continuation" not in last, last
                 finally:
