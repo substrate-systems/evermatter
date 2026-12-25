@@ -91,6 +91,36 @@ def own_words(layout: str) -> list[Case]:
     ]
 
 
+#: Words that break a line with a carriage return alone, for a page of their own that has no such mark yet. Python lets
+#: them in with a date or with a kind that takes several lines.
+RETURNS = {
+    "Cedar lid": ("The lid\ris waxed", {"as_of": "2026-03-04"}),
+    "Cedar box": ("Wax\rdries\rslowly\rhere", {"as_of": "2026-03-04", "until": "2026-03-09", "detail": "full"}),
+    "Cedar peg": ("The peg\r\nsits\rdeep", {"kind": "hypothesis"}),
+    "Cedar tray": ("A tray\r\r\rfor [[Cedar box]] #tools", {"kind": "decision", "as_of": "2026-03-04"}),
+    "Cedar foot": ("\u2013 õli \U0001f6f6\r\u0301kuivab", {"as_of": "2026-03-04"}),
+}
+
+
+def lone_returns(layout: str) -> list[Case]:
+    """Such words on pages with and without a section for them, then a second remark on two of the pages."""
+    def about(title: str, text: str, expect: str = SAVED, **more: Any) -> Step:
+        return Step("add_observation", {"note": place(layout, title), "category": "finding", "text": text,
+                                        "unlinked_reason": ALONE, **more}, expect)
+
+    bodies = dict.fromkeys(RETURNS, f"{OBSERVED}\n## After\n\nThe end.") | {
+        "Cedar peg": "The cedar is dry.\n\n## After\n", "Cedar nail": OBSERVED}
+    return [Case("lone returns", (
+        putting(lambda: [(place(layout, title), page(title, body)) for title, body in bodies.items()]),
+        Step("read_page", {"page": QUIET}, READ),
+        *(about(title, text, **more) for title, (text, more) in RETURNS.items()),
+        about("Cedar lid", "The lid is dry", as_of="2026-03-05"),
+        about("Cedar peg", "The peg is dry"),
+        about("Cedar nail", "The nail\ris bent", "INVALID_COMPACT_CONTENT"),
+        *(Step("read_page", {"page": place(layout, title), "part": "units"}, READ) for title in bodies),
+        *(Step("search_memory", {"query": words}, READ) for words in ("dries slowly here", "lid is waxed"))))]
+
+
 # -- the generator ----------------------------------------------------------------------------------------------------
 
 
@@ -246,7 +276,8 @@ def putting(pages: Callable[[], list[tuple[str, bytes]]]) -> Step:
 
 def registered(spec: str) -> tuple[str, list[str]]:
     seed, layout, calls, odd = spec.split(":")
-    cases = own_words(layout) if seed == "own" else drawn(seed, layout, int(calls), float(odd))
+    fixed = {"own": own_words, "returns": lone_returns}.get(seed)
+    cases = fixed(layout) if fixed else drawn(seed, layout, int(calls), float(odd))
     BY_ID.update({case.id: case for case in cases})
     return layout, [case.id for case in cases]
 
@@ -349,6 +380,21 @@ def test_a_remark_on_a_page_with_a_carriage_return_inside_a_line_goes_back_to_py
     last one that it knows."""
     python, engine = own["reference"]["lone return", 1], own["candidate"]["lone return", 1]
     assert (python["says"], engine["says"], engine["python_made"]) == (SAVED, SAVED, "page_unported")
+
+
+@pytest.mark.parametrize("layout", ["root", "nested"])
+def test_words_with_a_carriage_return_inside_a_line_are_saved_as_python_saves_them(shared: Path, layout: str) -> None:
+    """Catches an engine that ends at such words, or writes, splits or finds them in another way than Python. It has to
+    make most of these saves itself. What comes after on such a page is Python's, and so is a remark of one line."""
+    found, _ = compared(f"returns:{layout}:0:0", shared)
+    made = [step.python_made for step in found.steps if step.tool == "add_observation"]
+    print(layout, made)
+    first, later, refused = made[:len(RETURNS)], made[len(RETURNS):-1], made[-1]
+    assert first[0] is None and first.count(None) >= 3, made
+    assert later == ["page_unported"] * 2, made
+    assert refused is not None, "the engine saved words of two lines as a remark of one"
+    assert found.broken == []
+    assert {step.name: [f"{diff.cls} | {diff.example}" for diff in step.diffs] for step in found.steps if step.diffs} == {}
 
 
 def test_random_calls_are_saved_as_python_saves_them(shared: Path) -> None:

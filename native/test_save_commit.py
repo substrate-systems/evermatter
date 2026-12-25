@@ -190,11 +190,14 @@ FENCES = {
     authority.PENDING_CREATE: (an_export, "COLLECTION_STORE_EXPORT_PENDING"),
 }
 #: The rows that a save of Python asks for and that forbid nothing: what the store is, and how far its commits and its
-#: passes have come. The last two are the ends of the range that a read of all the other rows leaves out.
+#: passes have come. The two named "legacy" are the ends of the range that a read of all the other rows leaves out. The
+#: last three say which release derived the rows. The thread that saves a row asks for them between two calls, where it
+#: looks once a second for derived rows that are behind (`rederive.pending`), so not every run sees them.
 ASKED_TOO = {
     "commit_seq", "instance_id", "lease_epoch", "lineage", "schema_version", "store_head_hash", "store_id",
     "core.commits", "core.revisions", "vault_store_overlay_revision", "vault_store_registry_revision",
     "legacy-original:", "legacy-original;",
+    "vault_store_owner_schema", "vault_store_parser_version", "vault_store_admission_version",
 }
 
 

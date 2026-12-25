@@ -296,7 +296,8 @@ def follow_settled(
     The call or the sweep that ends the save's claim does this, once. Nobody waits for the advice on the page any more,
     so only what the advice stores is done. A sweep has no caller, and gives the save's as ``login``, the stored record
     of its principal. A call that died after its own `follow_saved` and before its terminal was stored is followed
-    twice, which leaves one line too many in a log.
+    twice, which leaves one line too many in a log. A process that dies after it ended the claim and before this ran
+    leaves the save without it: the save and its answer stay, and only the line in the log and the heat are lost.
     """
     from . import save_protocol, write_advice, write_intake, writer_lease
     from .governance.principal import request_scope

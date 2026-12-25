@@ -529,6 +529,36 @@ def test_the_core_answers_a_repeated_call_with_its_own_save(service: Service) ->
     assert (_made(service)["core"], _times(service, page, text)) == (before + 1, 1)
 
 
+def test_the_core_keeps_words_that_a_carriage_return_breaks(service: Service) -> None:
+    """Catches a core that ends at a carriage return without a line feed in the words of a remark, or that saves only the
+    words before it. The next remark on that page is Python's, and the one after that on another page the core's again."""
+    said, pages = "The invented rope was tarred {}.\rIt smells of tar.", {}
+
+    def tarred(number: str) -> dict:
+        pages[number] = created(service, f"Rope {number}", "The invented rope is green.")["path"]
+        return service.mcp("add_observation", {
+            "note": pages[number], "category": "finding", "text": said.format(number), "as_of": "2026-03-04",
+            "unlinked_reason": "An invented remark stands alone."}, service.owner)
+
+    def on_the_disk() -> bytes:
+        return (service.root / "vault" / pages[number]).read_bytes()
+
+    _on_core(service, service.pages[2])
+    number, reply = _by_the_core(service, "add_observation", tarred)
+    assert "error" not in reply, (reply, service.tail())
+    words = said.format(number).encode()
+    service.until(lambda: on_the_disk().count(words) == 1, 60)
+    before = _made(service)
+    _observe(service, pages[number], "The invented rope is dry.")
+    _until_none_waits(service)
+    assert not (_made(service) - before)["core"]
+    service.until(lambda: (on_the_disk().count(words), on_the_disk().count(b"rope is dry")) == (1, 1), 60)
+    # A reader may see the two lines with a line feed between them.
+    shown = service.mcp("read_page", {"page": pages[number]}, service.owner)["body"].replace("\r", "\n")
+    assert shown.count(words.decode().replace("\r", "\n")) == 1, shown
+    _on_core(service, service.pages[2])
+
+
 @pytest.mark.parametrize("stops", ["nowhere", "before", "after"])
 def test_a_queued_save_is_made_once_by_the_core(service: Service, stops: str) -> None:
     """Catches a queued save that is given up because its first turn met a busy store, and one that the service makes a
