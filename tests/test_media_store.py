@@ -430,6 +430,7 @@ def test_delete_preview_and_path_or_access_refusals_do_not_materialize(vault: Pa
         with pytest.raises(delete_directory.DeleteDirectoryError) as directory_catalog:
             delete_directory.delete_directory(vault, path=path.parent.relative_to(vault).as_posix(), confirm=True, recursive=True)
         assert directory_catalog.value.code == "GOVERNANCE_CATALOG_PUBLICATION_BLOCKED"
+    monkeypatch.setattr(egress, "caller_restricted", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(egress, "restricted_release_filter", lambda *_args, **_kwargs: lambda _path: False)
     with pytest.raises(delete_file.DeleteFileError) as withheld:
         delete_file.delete_file(vault, path=relative, confirm=True)
