@@ -55,7 +55,11 @@ CEILINGS = {
     # 1450 -> 1700 (1698 in use): the capture sentence states the rule for what the user says in
     # passing, because after a compaction the agent no longer holds the rule its recall served
     # (2026-11-27: an operational session saved none of the user's stated vision or people).
-    "mcp activation": (retrieve._MCP_ACTIVATION, 1700),
+    # 1700 -> 1760 (1750 in use): the capture sentence names what the user shows, also only in a picture, and how to
+    # reach the people they know, so a contact detail that a task uses once is kept too.
+    "mcp activation": (retrieve._MCP_ACTIVATION, 1760),
+    # Sent only with a prompt that carries a pasted picture.
+    "picture capture": (retrieve._PICTURE_CAPTURE, 600),
     # 159 in use before the refresh command, which is machine-specific and sent only to a session
     # whose hooks are older than its service, once.
     "stale hooks line": (retrieve._STALE_LINE, 170),

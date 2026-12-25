@@ -991,6 +991,26 @@ def test_a_raising_transport_requests_native_activation(
     assert checkpoint.MEMORY_CITATION_GUIDANCE in context
 
 
+@pytest.mark.parametrize("mode", ["mcp", "working_set"])
+@pytest.mark.parametrize(("level", "prompt", "asked"), [
+    ("balanced", "[Image #7]", True),
+    ("maximal", "[Image #3] [Image #4] what do you make of these?", True),
+    ("light", "[Image #7] what is this?", False),
+    ("maximal", "Which image should go on the cover?", False),
+])
+def test_a_pasted_picture_asks_for_its_bytes_and_its_meaning_once(
+    monkeypatch, capsys, tmp_path, mode, level, prompt, asked,
+) -> None:
+    """Catches a prompt that is only a picture and gets no line, a line at `light`, and a line without a picture."""
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", mode)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
+    _serve(monkeypatch, None)
+
+    context = _context(_run(monkeypatch, capsys, _event(prompt), tmp_path / "home"))
+
+    assert context.count(hook._PICTURE_CAPTURE) == int(asked)
+
+
 def test_a_malformed_response_is_not_usable(monkeypatch: pytest.MonkeyPatch) -> None:
     assert hook._parse_packet({"success": True, "data": [1, 2]}) is None
     assert hook._parse_packet({"success": False, "data": {}}) is None

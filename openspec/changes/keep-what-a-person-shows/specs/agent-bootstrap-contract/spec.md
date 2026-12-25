@@ -1,0 +1,52 @@
+## ADDED Requirements
+
+### Requirement: What the person shows counts as said
+
+The capture predicate for what the person says about themselves SHALL cover what they show, also when it stands only in a picture. How to reach a person they know SHALL count as lasting, also when the task uses it once, and SHALL go on that person's Entity when one resolves uniquely. A stranger's name or username SHALL NOT be saved as a contact.
+
+#### Scenario: A username that stands only in a picture is saved
+
+- **WHEN** under `silent` the person shows a chat in which a friend with a page of their own gives a username, and asks for a command that uses it
+- **THEN** the agent answers and saves the username on the friend's page in that turn, without being asked
+
+#### Scenario: Strangers in a picture get no page
+
+- **WHEN** the person shows a public thread and asks what it advises
+- **THEN** the agent saves none of the writers' usernames as a contact
+
+### Requirement: A picture the person shares is kept with its meaning
+
+When the person shares a picture and the client can hand over its file, the agent SHALL keep the picture's exact bytes as a Source in that turn, under `proactive_capture`, unless it shows a secret. When a later session would need what the picture means, the agent SHALL save that meaning too, as the next requirement states.
+
+#### Scenario: A joke picture gets no note
+
+- **WHEN** the person pastes a joke picture
+- **THEN** the agent writes no note, fact or plan from it
+
+#### Scenario: The client cannot hand over the file
+
+- **WHEN** the client shows the agent a picture but gives no file
+- **THEN** the agent saves what the picture means and says that the picture itself was not kept
+
+### Requirement: A picture's meaning names people, reason and outcome
+
+What a picture means SHALL be saved as who is in it, when, why the person showed it, what was decided or promised and what followed, as far as each is known. It SHALL link to the kept picture and to the people and the work it concerns. Text read out of the picture alone SHALL NOT count as its meaning.
+
+#### Scenario: A chat is pasted without a word
+
+- **WHEN** under `silent` the person pastes only a picture of a chat in which they promise a friend to bring something on a stated day
+- **THEN** the agent keeps the picture's bytes, and saves the promise with its day and the friend, linked to the picture
+
+### Requirement: The prompt hook asks for a pasted picture's bytes and meaning
+
+At `balanced` and `maximal`, the prompt hook SHALL add one text to a prompt that carries the client's mark for a pasted picture. The text SHALL ask for the exact bytes and for the meaning. The hook SHALL add it once for a prompt with several pictures, and also when the mark is the whole prompt. A prompt without the mark, and any prompt at `light` or `off`, SHALL NOT carry it.
+
+#### Scenario: The whole prompt is a picture
+
+- **WHEN** at `balanced` the person sends a pasted picture and no words
+- **THEN** the hook adds the picture text to that prompt
+
+#### Scenario: A prompt speaks of an image
+
+- **WHEN** the person asks which image should go on a cover and pastes none
+- **THEN** the hook does not add the picture text
