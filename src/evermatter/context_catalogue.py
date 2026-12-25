@@ -933,9 +933,13 @@ class ContextCatalogue:
 
     # -- writes ------------------------------------------------------------- #
 
-    def rebuild(self) -> dict[str, Any]:
-        """Fold every page and replace what is stored."""
-        return self._write(full=True)
+    def rebuild(self, *, freshness_stamp: str | None = None) -> dict[str, Any]:
+        """Fold every page and replace what is stored.
+
+        `freshness_stamp` is the vault's stamp from before this call. Without it the next reader cannot
+        know that the build is current, and walks the vault again to bring it forward.
+        """
+        return self._write(full=True, freshness_stamp=freshness_stamp)
 
     def update(
         self,
@@ -1385,7 +1389,7 @@ class _Fold:
         candidate = Path(path)
         if candidate.is_absolute():
             try:
-                return candidate.relative_to(self.root).as_posix()
+                return vault.relative_posix(candidate, self.root)
             except ValueError:
                 return candidate.as_posix()
         return candidate.as_posix()
@@ -1690,7 +1694,8 @@ class _Fold:
         }
         if self.full:
             updates["entry_tags_filled"] = "1"
-        if freshness_stamp is not None:
+        # A build that met a graph without its edges leaves the stamp out, so the next reader pulls them.
+        if freshness_stamp is not None and (not self.full or self.edge_state == EDGES_AVAILABLE):
             updates["freshness_key"] = freshness_stamp
         return updates
 
@@ -2144,7 +2149,7 @@ def ensure_unlisted(
             return WARMING, None, False
         with _inline_lock(root.absolute()):
             if not catalogue.built():
-                result = catalogue.rebuild()
+                result = catalogue.rebuild(freshness_stamp=freshness_stamp or None)
                 if result.get("unavailable"):
                     return UNAVAILABLE, None, False
         return READY, catalogue, index_stale
