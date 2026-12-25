@@ -594,7 +594,7 @@ The serving process SHALL sweep at start and every 30 s, in bounded batches; wit
 - **WHEN** a sweep reads how a dead save ended, and the same call is sent again
 - **AND** the sweep ends the claim before the call's own wait runs out
 - **THEN** the call waits for that end, and then saves or answers from what the intake holds for it
-- **AND** the sweep files no failed row for a save that the call makes
+- **AND** a call that saves leaves no open failed row for the dead save
 
 #### Scenario: A resend waits for a send that ends unknown
 
