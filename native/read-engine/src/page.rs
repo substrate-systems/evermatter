@@ -56,6 +56,21 @@ fn ascii(text: &str) -> String {
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 const TOKEN_CHUNK: usize = 24;
 
+/// `base64.urlsafe_b64encode`, without its padding.
+pub fn base64(bytes: &[u8]) -> String {
+    let mut encoded = String::new();
+    for group in bytes.chunks(3) {
+        let bits = group
+            .iter()
+            .enumerate()
+            .fold(0u32, |bits, (at, byte)| bits | u32::from(*byte) << (16 - 8 * at));
+        for at in 0..=group.len() {
+            encoded.push(char::from(BASE64[(bits >> (18 - 6 * at) & 63) as usize]));
+        }
+    }
+    encoded
+}
+
 /// `record_formats.mint_flat_continuation`.
 pub fn continuation(collection_id: &str, snapshot: &str, fingerprint: &str, offset: usize) -> String {
     let payload = J::obj([
@@ -67,17 +82,9 @@ pub fn continuation(collection_id: &str, snapshot: &str, fingerprint: &str, offs
     .canonical();
     let mut signed = b"exomem.record-continuation.v1\0".to_vec();
     signed.extend(payload.as_bytes());
-    let mut encoded = Vec::new();
-    for group in payload.as_bytes().chunks(3) {
-        let bits = group
-            .iter()
-            .enumerate()
-            .fold(0u32, |bits, (at, byte)| bits | u32::from(*byte) << (16 - 8 * at));
-        for at in 0..=group.len() {
-            encoded.push(BASE64[(bits >> (18 - 6 * at) & 63) as usize]);
-        }
-    }
+    let encoded = base64(payload.as_bytes());
     let chunks: Vec<&str> = encoded
+        .as_bytes()
         .chunks(TOKEN_CHUNK)
         .map(|chunk| std::str::from_utf8(chunk).expect("base64 is ASCII"))
         .collect();

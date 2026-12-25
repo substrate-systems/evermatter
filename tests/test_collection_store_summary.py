@@ -285,6 +285,27 @@ def test_summary_page_edit_is_held_and_rerendered_never_parsed(store):
     assert canonical(store) == before
 
 
+@pytest.mark.parametrize("profile", ["records", "planning"])
+@pytest.mark.parametrize("count", [12, 13, 14, 16, 32])
+def test_a_collection_is_created_with_as_many_saved_views_as_a_manifest_may_hold(store, profile, count):
+    """Defect: a new collection with 14 saved views or more names more than 16 paths in its receipt, the
+    receipt check refuses that, and the create ends in an internal error although the manifest is valid."""
+    views = "".join(f"  view{number}:\n    query:\n      columns: [title]\n" for number in range(count))
+    text = summary_text(manifest_text(profile)).replace("\n---\n", f"\nviews:\n{views}---\n")
+    receipt = store.create_collection(manifest_path(profile), text, why="create")
+    paths = receipt["affected_paths"]
+    assert mutation_terminal.valid_collection_receipt(receipt)
+    # The manifest and the rows' source, the overview, and a page for each view that has room beside it.
+    assert len(paths) == len(set(paths)) == 2 + min(1 + count, PAGE_CAP)
+    row = store.append_record(CID, item={"title": "First"}, why="observe")
+    assert mutation_terminal.valid_collection_receipt(row)
+
+    # One path more than a create can name stays an invalid receipt.
+    longest = [f"{paths[0]}{number}" for number in range(PAGE_CAP + 3)]
+    assert mutation_terminal.valid_collection_receipt({**receipt, "affected_paths": longest[:-1]})
+    assert not mutation_terminal.valid_collection_receipt({**receipt, "affected_paths": longest})
+
+
 def test_a_renamed_saved_view_retires_its_old_summary_page(store):
     """Defect: a saved view renamed in the manifest leaves its old summary page published and current, so
     the vault keeps a page for a view that no longer exists."""

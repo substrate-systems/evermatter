@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from evermatter import access
 from evermatter import provenance as provenance_module
 
 
@@ -60,6 +61,20 @@ def test_provenance_tag_shorthand(vault: Path) -> None:
     assert [f.as_dict() for f in via_tag] == [f.as_dict() for f in via_kv]
     key_only = provenance_module.scan_provenance(vault, tag="platform", path=rel)
     assert len(key_only) == 1
+
+
+def test_a_page_that_the_access_rules_exclude_gives_no_finding(vault: Path) -> None:
+    """Catches a row of an excluded page in a scan of the whole vault, which names no page."""
+    hidden = _make_page(vault, "hidden", "# P\n\n- Kelp <!-- platform:imdb -->\n")
+    shown = _make_page(vault, "shown", "# P\n\n- Reed <!-- platform:imdb -->\n")
+
+    def told() -> set[str]:
+        return {finding.path for finding in provenance_module.scan_provenance(vault, key="platform", value="imdb")}
+
+    assert {hidden, shown} <= told()
+    rules = f"excluded:\n  - {hidden.removeprefix('Knowledge Base/')}\n"
+    (vault / "Knowledge Base" / access.ACCESS_FILENAME).write_text(rules, encoding="utf-8")
+    assert shown in (after := told()) and hidden not in after
 
 
 def test_provenance_empty_result(vault: Path) -> None:

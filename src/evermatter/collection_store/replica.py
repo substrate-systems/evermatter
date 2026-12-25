@@ -740,16 +740,18 @@ class _Publisher:
     def preserve(self, foreign, leaf, parent, marker):
         """Keep foreign bytes aside, no-clobber; this seam retains every other authority check."""
         self.check(allow_diverged=True)
+        self.expect(self.leaf_relative(marker["foreign_leaf"]))
         self.filesystem.rename(foreign, self.parent, marker["foreign_leaf"], replace=False).require()
         self.forget(leaf, parent)
         self.check(allow_diverged=True)
         with self.file(marker["foreign_leaf"], required=True) as preserved:
+            # Before the hash, which lets other owners go on meanwhile: whatever file it is, the name is private.
+            self.record(marker["foreign_leaf"], preserved.identity)
             if (
                 not held_fs._same_file_identity(foreign.identity, preserved.identity)
                 or self.digest(preserved, allow_diverged=True) != marker["sha256"]
             ):
                 raise _Diverged("foreign preservation identity changed; all bytes retained")
-            self.record(marker["foreign_leaf"], preserved.identity)
         self.record(leaf, None, parent=parent)
         for directory in (self.parent, self.workspace):
             if directory is not None:
@@ -811,6 +813,11 @@ class _Publisher:
             else self.relative / leaf
         )
 
+    def expect(self, relative):
+        """Log a name that the next effect makes, before it does. The step can end before ``record``, and a walk for the
+        private files that this step crosses reads only the logged names again."""
+        reserved_paths._note_identity_changes(self.root, _DESCRIPTOR, (relative.as_posix(),))
+
     def record(self, leaf, identity, *, parent=None):
         reserved_paths._replace_published_owner_path(
             self.root, _DESCRIPTOR, self.leaf_relative(leaf, parent), identity
@@ -852,6 +859,7 @@ class _Publisher:
     def rename(self, file, leaf, *, parent=None, capture=False):
         parent = parent or self.parent
         self.check()
+        self.expect(self.leaf_relative(leaf, parent))
         result = self.filesystem.rename(file, parent, leaf, replace=False)
         if result.error is not None and result.error.code == "DESTINATION_EXISTS":
             unexpected = self.file(leaf, parent=parent)
@@ -880,6 +888,8 @@ class _Publisher:
     def open_workspace(self, pending, *, create=False):
         self.check()
         self.workspace_relative = self.relative / pending["workspace_leaf"]
+        if create:
+            self.expect(self.workspace_relative)
         result = self.filesystem.parent(
             self.workspace_relative.as_posix(), create=create, exclusive=create, access="mutate"
         )
@@ -1180,6 +1190,7 @@ class _Publisher:
             self.filesystem = filesystem
             self.kb_parent = kb_parent
             self.check()
+            self.expect(self.relative)
             with filesystem.parent(
                 self.relative.as_posix(), create=True, access="mutate"
             ).require() as parent:

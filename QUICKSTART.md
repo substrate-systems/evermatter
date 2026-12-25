@@ -66,7 +66,7 @@ Evermatter before a task and save what it learns. Re-running is safe: completed
 steps report `[skipped]`.
 
 Setup prefers one already-running authenticated service when `--mcp-url` or
-`EVERMATTER_BASE_URL` is configured, including cwd `.env`; Claude Code and Codex
+`EVERMATTER_BASE_URL` is configured, also in this checkout's `.env`; Claude Code and Codex
 then use the same `/mcp` core. With no service it registers stdio. Force that
 local fallback with `--stdio`. Existing registrations are preserved unless you
 confirm replacement or pass `--replace-client-registration`.
