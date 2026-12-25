@@ -294,21 +294,24 @@ def structurally_placed(
 
     A shared parse may cache this; the type predicate stays per caller.
     """
+    return placed_tier(vault_root, page) in tiers
+
+
+def placed_tier(vault_root: Path, page: Any) -> str | None:
+    """The access tier of a page that a graph may hold by its place, name and tags, or None for any other page."""
     if not is_managed_governed_path(vault_root, page.path):
-        return False
+        return None
     if page.path.name.casefold() in {"index.md", "log.md"}:
-        return False
-    if access.access_tier(vault_root, page.rel_path) not in tiers:
-        return False
+        return None
     stem = page.path.stem.lower()
     if any(stem.endswith(suffix) for suffix in BREADTH_SLUG_SUFFIXES):
-        return False
+        return None
     normalized_tags = {
         str(tag).strip().casefold().lstrip("#") for tag in page.tags
     }
     if BREADTH_TAGS & normalized_tags:
-        return False
-    return True
+        return None
+    return access.access_tier(vault_root, page.rel_path)
 
 
 def _measure_page(

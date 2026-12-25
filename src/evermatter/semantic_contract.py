@@ -1919,8 +1919,12 @@ def _parse_page_state(
     complete_authored_effects: bool = False,
     owner_type_basis: note_types.Basis | None = None,
     retain_candidates: bool = True,
+    parsed_header: _ParsedHeader | None = None,
 ) -> SemanticPageState:
     """Build detached semantic state from one already-read Markdown string.
+
+    ``parsed_header`` is the strict parse of this ``source`` by `_strict_page_header`, so that a page
+    whose identity was just read does not parse its YAML again.
 
     ``owner_type_basis`` is the owner-local note-type basis that the caller shares across the pages
     it parses, so that each page does not load the registry again.
@@ -1932,7 +1936,7 @@ def _parse_page_state(
     rel_path = _normalize_path(root, path)
     raw_source = source
     logical_source = raw_source.replace("\r\n", "\n").replace("\r", "\n")
-    frontmatter, body, _ = vault.parse_frontmatter(logical_source)
+    frontmatter, body, _ = parsed_header or vault.parse_frontmatter(logical_source)
     source_body_start = len(logical_source) - len(body)
     page_type_value = frontmatter.get("type")
     page_type = str(page_type_value) if page_type_value else None
@@ -2005,12 +2009,9 @@ def _parse_page_state(
         title=title,
         mtime=0.0,
     )
-    connectable_placed = activation.structurally_placed(
-        root, parsed, tiers=activation.CONNECTABLE_TIERS
-    )
-    writable_placed = (
-        connectable_placed and access.access_tier(root, rel_path) == access.TIER_READ_WRITE
-    )
+    placed_tier = activation.placed_tier(root, parsed)
+    connectable_placed = placed_tier in activation.CONNECTABLE_TIERS
+    writable_placed = placed_tier == access.TIER_READ_WRITE
     if owner_type_basis is None:
         owner_type_basis = note_types.Basis(root, owner_local=True)
     compiled = writable_placed and owner_type_basis.selects(
@@ -4808,11 +4809,14 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
     stored_entries: dict[str, tuple[str, str, int, int]] = {}
 
     def consume(rel: str, source: str, *, identity: bool, member: bool) -> None:
+        header = None
         if identity:
-            identities[rel] = StableIdentityEntry(rel, _strict_page_identity(rel, source))
+            stable_id, header = _strict_page_header(rel, source)
+            identities[rel] = StableIdentityEntry(rel, stable_id)
         if member:
             states[rel] = _parse_page_state(
                 root, rel, source,
+                parsed_header=header,
                 relation_registry=relation_definitions,
                 language_registry=language,
                 owner_type_basis=owner_type_basis,
@@ -6499,7 +6503,7 @@ def _build_corpus_context_uncached(
     # state shares the document held here, so the new structural state takes the same one when it is equal.
     replaced = resident_pages(root)
 
-    def consume(rel_path: str, source: str) -> None:
+    def consume(rel_path: str, source: str, header: _ParsedHeader | None = None) -> None:
         if capture_inventory.raw_path(root, rel_path):
             raw_inputs[rel_path] = capture_inventory.input_from_bytes(root, rel_path, source.encode("utf-8"))
         if rel_path in eligible:
@@ -6511,6 +6515,7 @@ def _build_corpus_context_uncached(
                 language_registry=language,
                 owner_type_basis=owner_type_basis,
                 retain_candidates=False,
+                parsed_header=header,
             )
             held = replaced.get(rel_path)
             if held is not None and held.source_hash == state.source_hash and held.document == state.document:
@@ -6623,8 +6628,20 @@ def _unreadable_identity_page(
     )
 
 
+#: What `vault.parse_frontmatter` returns for a page whose line breaks are all LF.
+_ParsedHeader = tuple[dict[str, Any], str, str | None]
+
+
 def _strict_page_identity(rel: str, source: str) -> str | None:
-    """The stable identity that the identity census reads from a page's text, by its strict parse.
+    """The identity of `_strict_page_header`, for a reader that needs no more of the page."""
+    return _strict_page_header(rel, source)[0]
+
+
+def _strict_page_header(rel: str, source: str) -> tuple[str | None, _ParsedHeader | None]:
+    """The stable identity that the identity census reads from a page's text, by its strict parse, and that parse.
+
+    A header that the strict parse accepts has no repeated key, so the lenient parse gives the same values. The
+    parse is None for a header that the strict parse refuses.
 
     Frontmatter that the strict parse refuses holds no identity when the lenient parse, which every
     read uses, finds no identity key either: reads resolve no reference to such a page, so it cannot
@@ -6637,16 +6654,16 @@ def _strict_page_identity(rel: str, source: str) -> str | None:
     # on raw bytes a CR-only page shows no frontmatter, so no identity.
     logical_source = source.replace("\r\n", "\n").replace("\r", "\n")
     try:
-        frontmatter, _, _ = vault.parse_frontmatter(logical_source, strict=True)
+        header = vault.parse_frontmatter(logical_source, strict=True)
     except vault.FrontmatterError as error:
         lenient, _, _ = vault.parse_frontmatter(logical_source)
         if not read_identity(lenient).present:
-            return None
+            return None, None
         raise activation_manifest.ActivationManifestError(
             error.code,
             f"could not safely inspect stable identity at {rel}: {error.reason}",
         ) from error
-    return read_identity(frontmatter).id
+    return read_identity(header[0]).id, header
 
 
 def _casefolded_name(item: os.DirEntry) -> str:
@@ -6656,18 +6673,19 @@ def _casefolded_name(item: os.DirEntry) -> str:
 def _build_identity_census(
     root: Path,
     *,
-    consume: Callable[[str, str], None] | None = None,
+    consume: Callable[[str, str, _ParsedHeader | None], None] | None = None,
 ) -> tuple[StableIdentityCensus, Mapping[str, str]]:
-    """Validate canonical KB pages and immediately consume each page's raw text."""
+    """Validate canonical KB pages and immediately consume each page's raw text and strictly parsed header."""
     request_budget.checkpoint()
     kb = vault.kb_root(root)
     entries: list[StableIdentityEntry] = []
     owned = _store_census_owns(root)
 
     def admit(rel: str, source: str, path: Path) -> None:
-        entries.append(StableIdentityEntry(rel, _strict_page_identity(rel, source)))
+        stable_id, header = _strict_page_header(rel, source)
+        entries.append(StableIdentityEntry(rel, stable_id))
         if consume is not None:
-            consume(rel, source)
+            consume(rel, source, header)
 
     def unreadable(rel: str, path: Path) -> activation_manifest.ActivationManifestError:
         return _unreadable_identity_page(root, rel, path)
