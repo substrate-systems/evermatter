@@ -5432,7 +5432,7 @@ class StoreServer:
     def _merge_tick(self):
         """Merge a full-text index that holds many old entries, one short step per tick.
 
-        The job is ``vault_store.text_merge``. It waits for every other derivation, because each derived page adds
+        The job is ``vault_store.text_merge``. It waits for the queue of pages to derive, because each derived page adds
         entries, and it rests after each step. A plain read decides first, so a tick with nothing to do opens no writer.
         """
         from ..governance import policy, principal

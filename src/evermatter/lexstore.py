@@ -13635,22 +13635,20 @@ class LexicalStore:
             statuses=exclude_statuses,
         )
         frequencies: dict[str, int] = {}
-        if kept_rows is not None:
+        if kept_rows is not None and not exclude_statuses:  # the kept rows hold no status
             pool = self._pool_rowids(
                 kept_rows, col, kept_rows,
                 exclude_navigation=exclude_navigation, exclude_raw_material=exclude_raw_material,
             )
-            if exclude_statuses:
-                # The kept rows hold no status; the status index answers this without a page row.
-                for (rowid,) in conn.execute(
-                    f"SELECT p.rowid FROM json_each(?) AS excluded CROSS JOIN {lexical_source(conn, 'pages')} p "
-                    "ON p.status = excluded.value", (json.dumps(exclude_statuses, ensure_ascii=False),),
-                ):
-                    pool.pop(rowid, None)
-            for token in dict.fromkeys(tokens):
-                hits = conn.execute("SELECT fts.rowid FROM fts WHERE fts MATCH ?", (f'"{token}"',))
-                frequencies[token] = sum(rowid in pool for (rowid,) in hits)
-            return frequencies, pages_in_scope
+            words = list(dict.fromkeys(tokens))
+            # One statement for all the words, so SQLite reads the pool once and no hit becomes a Python step.
+            counts = conn.execute(
+                "WITH pool AS MATERIALIZED (SELECT value FROM json_each(?)) "
+                "SELECT (SELECT COUNT(*) FROM fts WHERE fts MATCH word.value "
+                "AND +fts.rowid IN (SELECT value FROM pool)) FROM json_each(?) AS word ORDER BY word.key",
+                (json.dumps(list(pool)), json.dumps([f'"{word}"' for word in words], ensure_ascii=False)),
+            )
+            return dict(zip(words, (count for (count,) in counts), strict=True)), pages_in_scope
         for token in dict.fromkeys(tokens):
             # Tokens are runs of letters, numbers and marks — no FTS5 syntax
             # can hide in them, but quote anyway, exactly as `_bm25_query` does.
@@ -14590,8 +14588,7 @@ class LexicalStore:
                 )
         if pool is not None:
             with call_spans.span(call_spans.LexicalStage.MATCH):
-                ranked = self._ranked_in_pool(conn, match, pool, narrowing)
-            return [(path, -float(rank)) for path, _rowid, rank in (ranked if k < 0 else ranked[:k])]
+                return [(path, -float(rank)) for path, _rowid, rank in self._ranked_in_pool(conn, match, pool, narrowing, k)]
         params.append(k)
         with call_spans.span(call_spans.LexicalStage.MATCH):
             rows = conn.execute(
@@ -14620,22 +14617,23 @@ class LexicalStore:
 
     @staticmethod
     def _ranked_in_pool(
-        conn: sqlite3.Connection, match: str, pool: Mapping[int, str], narrowing: str | None,
-    ) -> list[tuple[str, int, float]]:
-        """`(path, row id, bm25)` for each row that `match` selects and `pool` names, best first.
+        conn: sqlite3.Connection, match: str, pool: Mapping[int, str], narrowing: str | None, limit: int = -1,
+    ) -> Iterator[tuple[str, int, float]]:
+        """`(path, row id, bm25)` of the best `limit` rows that `match` selects and `pool` names, best first.
 
-        The rank is the MATCH's bm25 over the whole catalogue, and ties order by path, whose binary
-        collation is Python's string order: the rows, scores and order of a join with the page rows.
-        `narrowing` is on `+fts.rowid`, so it moves no rank.
+        The rank is the MATCH's bm25 over the whole catalogue, and ties order by path: the rows, scores and
+        order of a join with the page rows. SQLite tests, ranks and limits the hits, because a Python step for
+        each hit makes searches that run at once wait for each other. The pool goes in as a list in path order,
+        so its place in the list orders the ties. `narrowing` is on `+fts.rowid`, so it moves no rank.
         """
         also = "" if narrowing is None else " AND +fts.rowid IN (SELECT rowid FROM fts WHERE fts MATCH ?)"
         rows = conn.execute(
-            "SELECT fts.rowid, bm25(fts) FROM fts WHERE fts MATCH ?" + also,
-            (match,) if narrowing is None else (match, narrowing),
+            "WITH pool AS MATERIALIZED (SELECT value, key FROM json_each(?)) "
+            "SELECT fts.rowid, bm25(fts) FROM fts CROSS JOIN pool ON pool.value = +fts.rowid "
+            f"WHERE fts MATCH ?{also} ORDER BY bm25(fts), pool.key LIMIT ?",
+            (json.dumps(sorted(pool, key=pool.__getitem__)), match, *(() if narrowing is None else (narrowing,)), limit),
         )
-        found = [(rank, pool[rowid], rowid) for rowid, rank in rows if rowid in pool]
-        found.sort()
-        return [(path, rowid, rank) for rank, path, rowid in found]
+        return ((pool[rowid], rowid, rank) for rowid, rank in rows)
 
     @staticmethod
     def _pool_matches(conn: sqlite3.Connection, match: str, pool: Mapping[int, str]) -> list[int]:

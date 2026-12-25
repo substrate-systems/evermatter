@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import logging
-import sqlite3
 import threading
 from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor
@@ -32,6 +31,7 @@ RANKING_ROWS = (
     "SELECT total(length(p.ranking_json) + length(p.eligibility_view_json)), total(length(q.ranking_json)) "
     "FROM json_each(?) k CROSS JOIN {pages} p ON p.path = k.value LEFT JOIN {pages} q ON q.path = p.emitted_parent_path"
 )
+#: The caller adds its own condition on the edge ``e``, so a reader fetches no edge that the search leaves out.
 GRAPH_EDGES = tuple(
     "SELECT total(length(e.metadata)), total(length(n.path)) FROM json_each(?) k "
     f"CROSS JOIN {{edges}} e ON e.{near} = k.value CROSS JOIN {{nodes}} n ON n.node_key = e.{far}"
@@ -80,7 +80,7 @@ def _read(pool: connection.ReaderPool, statements: tuple[str, ...], part: list[s
             }
             for statement in statements:
                 reader.execute(statement.format(**views), (json.dumps(part),)).fetchone()
-    except (sqlite3.Error, connection.CollectionStoreError) as error:
+    except Exception as error:  # noqa: BLE001 - nobody waits for this future, so only the log can name the failure
         _report(error)
     finally:
         _finished(1)

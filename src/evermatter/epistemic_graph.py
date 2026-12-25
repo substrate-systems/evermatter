@@ -11371,7 +11371,7 @@ class EpistemicGraphIndex:
                 return []
             keys = list(seed_rel_by_key)
             if isinstance(conn, store_read._Lend):
-                read_ahead.start(self.vault_root, keys, *read_ahead.GRAPH_EDGES)
+                read_ahead.start(self.vault_root, keys, *(f"{sql} WHERE NOT {derived_edge_sql('e')}" for sql in read_ahead.GRAPH_EDGES))
             key_placeholders = ",".join("?" for _ in keys)
             # `reads_placeholders=False` is safe only because every caller
             # drops a neighbour outside the reader's view before using it:

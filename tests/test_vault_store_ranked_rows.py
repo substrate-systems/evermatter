@@ -104,9 +104,28 @@ def test_the_kept_rows_count_a_word_s_pages_as_the_join_does(pages, writer, monk
     for options, (found, statements) in zip(variants, kept, strict=True):
         joined, joined_statements = counted(pages, **options)
         assert found == joined, options
-        assert len(statements) == 4 and not any("pages" in sql for sql in statements)
+        # The kept rows hold no status, so a cut by status counts over the join.
+        assert options["exclude_statuses"] or (len(statements) == 1 and "pages" not in statements[0])
         assert any("pages" in sql for sql in joined_statements)
     assert len({str(found) for found, _statements in kept}) > 4, "the exclusions change nothing and prove nothing"
+
+
+def test_no_hit_that_the_answer_leaves_out_becomes_a_python_step(pages):
+    """Defect: each hit was tested, ranked and counted in Python. Each such step gives up the interpreter lock and
+    waits for it again, so searches that ran at once waited for each other."""
+    with read.request_snapshot(pages), read.snapshot(pages) as view:
+        conn, store = view.connection, lexstore.get_store(pages)
+        pool = store._pool_rowids(store._stored_page_rows(conn), "in_kb", TEXTS)
+        taken = []
+        conn.row_factory = lambda _cursor, row: taken.append(row) or row
+        try:
+            best = list(store._ranked_in_pool(conn, '"sluic" OR "gate"', pool, None, 2))
+            assert len(best) == len(taken) == 2 < len(pool)
+            taken.clear()
+            found, _pages = store._document_frequency_query(conn, ["sluic", "gate"], "kb", pages_in_scope=1)
+        finally:
+            conn.row_factory = None
+    assert found["sluic"] == 5 and len(taken) == 2
 
 
 def test_a_saved_and_a_deleted_page_show_in_the_next_search(pages, writer):  # noqa: F811
