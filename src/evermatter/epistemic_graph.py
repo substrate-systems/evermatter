@@ -1301,6 +1301,11 @@ _PUBLICATION_MEMO_LOCK = threading.Lock()
 _PUBLICATION_REFUSALS: dict[str, tuple[str, float]] = {}
 PUBLICATION_RETRY_BACKOFF_SECONDS = 60.0
 
+#: The failure that the last full-marker convergence of each vault ended with, until one completes. The drain
+#: retries for as long as the marker stands, so a repeat of the same failure gives no second traceback; the
+#: drain still logs each attempt's outcome.
+_CONVERGENCE_FAILURES: dict[str, str] = {}
+
 
 def _publication_memo_key(vault_root: Path) -> str:
     return os.path.normcase(str(Path(vault_root).resolve(strict=False)))
@@ -15105,6 +15110,7 @@ def converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
 
 def _converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
     root = Path(vault_root)
+    memo_key = _publication_memo_key(root)
     checkpoint: graph_sync.GraphSyncCheckpoint | None = None
     try:
         from .writer_lease import active_manager
@@ -15199,11 +15205,14 @@ def _converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
         if checkpoint is None:
             return GraphDispatchResult("failed", "graph_rebuild_in_progress")
         return GraphDispatchResult("deferred", "graph_rebuild_in_progress", checkpoint)
-    except Exception:  # noqa: BLE001 - never retire the exact durable marker on failure
-        log.warning("full graph convergence failed; marker remains", exc_info=True)
+    except Exception as error:  # noqa: BLE001 - never retire the exact durable marker on failure
+        if _CONVERGENCE_FAILURES.get(memo_key) != repr(error):
+            _CONVERGENCE_FAILURES[memo_key] = repr(error)
+            log.warning("full graph convergence failed; marker remains", exc_info=True)
         if checkpoint is None:
             return GraphDispatchResult("failed", "graph_convergence_failed")
         return GraphDispatchResult("deferred", "graph_convergence_deferred", checkpoint)
+    _CONVERGENCE_FAILURES.pop(memo_key, None)
     deferred_index.retire_observed_graph_full_rebuild(root, details.token)
     return GraphDispatchResult("completed", code, checkpoint)
 

@@ -362,9 +362,9 @@ def _availability_pending(vault_root: Path) -> bool:
     "graph settled" three times in five seconds while every read answered
     `graph sidecar unavailable` -- for the remaining 120s, until the run failed.
 
-    Two states are deliberately not debt, because no amount of draining changes
-    them: a vault with no sidecar has nothing to repair yet, and a disabled
-    graph is an operator's decision. Both would otherwise poll forever.
+    Two states are not this debt: a vault with no sidecar has nothing to repair
+    here (`_sidecar_missing_debt` decides whether one is owed), and a disabled
+    graph is an operator's decision, which no amount of draining changes.
     """
     from . import epistemic_graph
 
@@ -380,17 +380,19 @@ def _availability_pending(vault_root: Path) -> bool:
 
 
 def _sidecar_missing_debt(vault_root: Path) -> bool:
-    """True when graph state stands, no sidecar exists and nobody is building one.
+    """True when no sidecar exists, one is owed and nobody is building it.
 
-    `_barrier_pending` and `_availability_pending` stay False without a sidecar,
-    because a fresh vault has nothing to repair yet. A first build that stopped
-    at shutdown, or a sidecar lost since, leaves the same files, and per-path
-    repair reads a missing sidecar as "not ready yet", so no receipt can repair
-    it, and the vault would stay at `recovery_required` until an unrelated write.
+    `_barrier_pending` and `_availability_pending` stay False without a sidecar.
+    A first build that stopped at shutdown, or a sidecar lost since, leaves no
+    other signal, and per-path repair reads a missing sidecar as "not ready
+    yet", so no receipt can repair it, and the vault would stay at
+    `recovery_required` until an unrelated write.
 
-    Three epochs count: a coherent one, a pre-floor one and a recoverable one.
-    The marker's convergence recovers the checkpoint of the last two before it
-    builds. A vault with no graph state at all is fresh and is not debt. The
+    Four epochs count: a coherent one, a pre-floor one, a recoverable one and no
+    graph state at all (`_first_build_owed`). The marker's convergence recovers
+    the checkpoint of the second and third before it builds. The debt ends with
+    the build: its publication creates the sidecar, also for a vault without
+    pages, so it is paid once and does not poll. The
     kill switches are the ones that stop new graph work, a flight already
     running is the rebuild this would ask for, and a store has no sidecar to
     miss (the dreamer reads this through `debt_pending`).
@@ -407,14 +409,27 @@ def _sidecar_missing_debt(vault_root: Path) -> bool:
             return False
         if graph_sync.rebuild_in_flight(vault_root):
             return False
-        return graph_sync.classify_epoch(vault_root).kind in {
-            "coherent",
-            "pre_floor",
-            "recoverable",
-        }
+        kind = graph_sync.classify_epoch(vault_root).kind
+        if kind == "legacy":
+            return _first_build_owed(vault_root)
+        return kind in {"coherent", "pre_floor", "recoverable"}
     except Exception:  # noqa: BLE001 - an unreadable epoch must not kill the worker
         log.debug("graph drain: sidecar debt unreadable", exc_info=True)
         return False
+
+
+def _first_build_owed(vault_root: Path) -> bool:
+    """Whether a vault with no graph state is owed its first graph by this process.
+
+    A new install on existing notes, a moved or restored vault and lost state all look like this, and
+    until a graph exists a recall cannot serve what it reads through one. Only a running drain builds
+    it, so without one the dreamer must not wait on it (`debt_pending`). A vault that serves read-only
+    keeps the state that it has.
+    """
+    from . import serving_vault
+
+    thread = _thread
+    return thread is not None and thread.is_alive() and not serving_vault.read_only(vault_root)
 
 
 #: Why the drain queued whole-vault debt, as its log line says it. Two branches
@@ -426,7 +441,7 @@ _FULL_REBUILD_CAUSES = {
     "barrier_external_epoch": "barrier holds an unpublished external epoch",
     "queue_stalled": "graph unreadable and its repair queue made no progress",
     "external_change_stalled": "graph unreadable behind an external change nobody repaired",
-    "sidecar_missing": "graph state stands and the graph sidecar does not exist",
+    "sidecar_missing": "the graph sidecar does not exist",
 }
 
 

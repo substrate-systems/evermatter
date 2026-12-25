@@ -43,8 +43,10 @@ def _no_standing_barrier(request: pytest.FixtureRequest, monkeypatch: pytest.Mon
 
     `_pending` is the union of queued receipts and a persisted barrier, so a
     test about the queue has to say the barrier is absent or it is quietly
-    testing both.
+    testing both. The bare folders used here also owe no first graph: that build
+    has its own tests (`test_first_graph_without_a_save.py`).
     """
+    monkeypatch.setattr(graph_drain, "_first_build_owed", lambda _root: False)
     if "real_barrier" not in request.fixturenames:
         monkeypatch.setattr(graph_drain, "_barrier_pending", lambda _root: False)
 
