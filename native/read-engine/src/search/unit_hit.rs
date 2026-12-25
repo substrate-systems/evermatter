@@ -192,7 +192,8 @@ impl<'a> Units<'a> {
 
     /// The unit that a row proposes, when its page means by its labels what the list asks for.
     fn matching(&self, row: &Row) -> Result<Option<Found>, Reason> {
-        let read = || -> rusqlite::Result<(String, String, i64, Option<String>, String, String, String)> {
+        type Columns = (String, String, i64, Option<String>, String, String, String);
+        let read = || -> rusqlite::Result<Columns> {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?))
         };
         let (occurrence, path, order, updated, category, content, hash) =
