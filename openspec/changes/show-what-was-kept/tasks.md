@@ -17,5 +17,5 @@
 
 ## 4. Delivery
 
-- [ ] 4.1 A user note for the list of saves.
+- [x] 4.1 A user note for the list of saves.
 - [ ] 4.2 After the release, read back each part through the connector alone, in a client without hooks.
