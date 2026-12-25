@@ -28,6 +28,40 @@ def stored_children(root: Path, rel: str) -> dict[str, Entry]:
     return Reader(root)._stored_entries(rel, None)
 
 
+def page_paths(root: Path, rel: str, *, below: bool = False) -> list[str]:
+    """The Markdown pages in the folder `rel`, or with `below` also in its folders, sorted by path.
+
+    In store mode these are the stored pages: a file that the store does not own is no page, and a page counts
+    before its file is written.
+    """
+    if mode.store_mode_for_reads(root):
+        with read.snapshot(root) as view:
+            found = [meta.path for meta in view.pages(f"{rel}/")]
+    else:
+        folder = root / rel
+        found = [path.relative_to(root).as_posix() for path in (folder.rglob("*.md") if below else folder.glob("*.md"))]
+    return sorted(
+        path for path in found if path.endswith(".md") and (below or "/" not in path[len(rel) + 1:])
+    )
+
+
+def folder_names(root: Path, rel: str) -> list[str]:
+    """The names of the folders in `rel`, sorted. In store mode a folder that only the disk has counts when no
+    stored folder looks like it, as one with only binaries does; a leftover twin of a stored folder does not."""
+    from .. import vault
+
+    try:
+        with os.scandir(root / rel) as entries:
+            on_disk = {entry.name for entry in entries if entry.is_dir()}
+    except OSError:
+        on_disk = set()
+    if not mode.store_mode_for_reads(root):
+        return sorted(on_disk)
+    stored = {name for name, child in stored_children(root, rel).items() if child.directory}
+    taken = {vault.folder_lookalike_key(name) for name in stored}
+    return sorted(stored | {name for name in on_disk if vault.folder_lookalike_key(name) not in taken})
+
+
 def unowned_disk_children(
     root: Path, directory: Path, held: Container[str], limit: int | None = None,
 ) -> Iterator[os.DirEntry]:

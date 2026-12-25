@@ -722,3 +722,17 @@ def test_the_check_takes_the_same_steps_on_a_larger_store_and_seeks_the_key_inde
     for statement in {s for s in statements if s.lstrip().upper().startswith("SELECT")}:
         plan = [detail for *_, detail in small.execute("EXPLAIN QUERY PLAN " + statement)]
         assert plan and not any(detail.startswith("SCAN") for detail in plan), (statement, plan)
+
+
+@pytest.mark.parametrize("left_over", ["empty", "with a stray file"])
+def test_a_folder_that_only_the_disk_has_is_no_split(served, writer, left_over):  # noqa: F811
+    """A merge can leave the emptied half of a split on disk. No page is there, so nothing is left to merge."""
+    write.commit(writer, put("Knowledge Base/Notes/Sea Trials/First.md", b"# First\n"))
+    emptied = served / "Knowledge Base/Notes/sea-trials"
+    emptied.mkdir(parents=True)
+    if left_over != "empty":
+        (emptied / "stray.txt").write_text("not a page")
+    asked = served / "Knowledge Base/Notes/Sea Trials"
+    assert vault_module.folder_split_warnings(served, asked) == []
+    write.commit(writer, put("Knowledge Base/Notes/sea-trials/Second.md", b"# Second\n"))
+    assert "'sea-trials'" in " ".join(vault_module.folder_split_warnings(served, asked))

@@ -2022,6 +2022,9 @@ def _supersede_targets(
 
     Checked before anything is created, so a refused call leaves no folder.
     """
+    from .vault_store import read as store_read
+
+    root = Path(vault_root).resolve()
     targets: dict[Path, str] = {}
     for pair in pairs:
         rel, expected = pair if isinstance(pair, tuple) and len(pair) == 2 else (None, None)
@@ -2031,7 +2034,8 @@ def _supersede_targets(
             or not isinstance(expected, str)
             or target.parent != folder_path.resolve()
             or target.suffix != ".md"
-            or not target.is_file()
+            or not target.is_relative_to(root)
+            or not store_read.holds_file(vault_root, target.relative_to(root).as_posix())
         ):
             raise AddError(
                 code="INVALID_SOURCE",

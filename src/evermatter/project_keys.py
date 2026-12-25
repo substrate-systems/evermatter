@@ -17,7 +17,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -576,13 +575,12 @@ def project_parent_rel(vault_root: Path) -> str | None:
     return None if parent is None else parent.relative_to(vault_root).as_posix()
 
 
-def child_folder_names(directory: Path) -> list[str]:
-    """Names of the folders already on disk directly under `directory`."""
-    try:
-        with os.scandir(directory) as entries:
-            return sorted(entry.name for entry in entries if entry.is_dir())
-    except OSError:
-        return []
+def child_folder_names(vault_root: Path, directory: Path) -> list[str]:
+    """Names of the folders directly under `directory`; stored folders come from the store."""
+    from .vault_store import directory as store_directory
+
+    root = Path(vault_root).resolve()
+    return store_directory.folder_names(root, directory.resolve().relative_to(root).as_posix())
 
 
 def _title_case_slug(key: str, existing: Iterable[str] = ()) -> str:
@@ -742,7 +740,7 @@ def plan_project_keys(
     seen: set[str] = set()
     parent = project_folder_parent(root)
     known_folders = sorted(
-        set(proposed_folders.values()) | (set() if parent is None else set(child_folder_names(parent)))
+        set(proposed_folders.values()) | (set() if parent is None else set(child_folder_names(root, parent)))
     )
     for raw in keys:
         if type(raw) is not str or not _SLUG_RE.fullmatch(raw):

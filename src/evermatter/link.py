@@ -59,6 +59,7 @@ from .vault import (
     escape_wikilinks_for_log,
     filename_adjusted_warning,
     kb_root,
+    name_twins,
     normalize_body_wikilinks,
     normalize_wikilink,
     parse_frontmatter,
@@ -271,6 +272,23 @@ def _validated_facets(
                 cleaned.append(value)
         out.append((name, facet.value, cleaned, facet.cardinality == "multi"))
     return out
+
+
+def _name_holder(vault_root: Path, rel: str, path: Path) -> str | None:
+    """The name in the entity folder that already takes `path`'s name, or None.
+
+    The store answers for a page that it serves: a saved entity takes its name before its file is written, and a
+    file that no entity owns takes none.
+    """
+    from .vault_store import directory as store_directory
+    from .vault_store import read as store_read
+
+    if store_read.serves(vault_root, rel):
+        names = store_directory.stored_children(vault_root, rel.rpartition("/")[0])
+        return path.name if path.name in names else next(iter(name_twins(names, path.name)), None)
+    if path.exists():
+        return path.name
+    return next(iter(sibling_name_variants(path.parent, path.name)), None)
 
 
 def _entity_exists_reason(vault_root: Path, rel_entity: str) -> str:
@@ -1120,11 +1138,7 @@ def link(
     # Windows and default macOS hold `Ada Lovelace.md` and `ada lovelace.md` as one file, so a
     # name that differs only by case or Unicode form is taken, not free.
     if rel_entity is not None:
-        occupant = (
-            entity_path.name
-            if entity_path.exists()
-            else next(iter(sibling_name_variants(folder, entity_path.name)), None)
-        )
+        occupant = _name_holder(vault_root, rel_entity, entity_path)
         if occupant is not None:
             reason = _entity_exists_reason(
                 vault_root,
