@@ -90,9 +90,11 @@ later decision. Write each page through the [agent write loop](writing.md#agent-
   open question as open, including whether something happened at all. Save settled values (times,
   prices, terms, contacts, limits) in full, never as a pointer to a working file.
 - **What the person says about themselves**: their aims, priorities, the people they know, their
-  belongings and their past. Save it in the turn they say it, even as an aside and whatever the
-  task, at its true strength; this class does not wait for a landing. Save just that statement, not
-  the task detail around it, and put a fact about a known person on that person's entity.
+  belongings and their past. Save it in the turn they say or show it, even as an aside or only in a
+  picture, and whatever the task, at its true strength; this class does not wait for a landing. Save
+  just that statement, not the task detail around it, and put a fact about a known person on that
+  person's entity. How to reach them (a handle, number or address) is such a fact, also when the task
+  only uses it once; names of strangers are not.
 
 Not a stepping-stone: mid-thought exploration, brainstorm tangents and incidental names. A write
 never mentions what stays unwritten. Capture at the landing, not during the flight. Do not wait to
