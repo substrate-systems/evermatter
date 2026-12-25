@@ -6474,6 +6474,22 @@ def _build_corpus_context_uncached(
     relation_definitions: relation_registry.RelationRegistry,
     language: semantic_language_registry.SemanticLanguageRegistry,
 ) -> SemanticCorpusContext:
+    """The corpus context from every page. The build reads the vault's mode once, not once for each page."""
+    from .vault_store import mode
+
+    with mode.read_mode_scope(root):
+        return _corpus_context_of_every_page(
+            root, candidate=candidate, relation_definitions=relation_definitions, language=language,
+        )
+
+
+def _corpus_context_of_every_page(
+    root: Path,
+    *,
+    candidate: SemanticPageState | None,
+    relation_definitions: relation_registry.RelationRegistry,
+    language: semantic_language_registry.SemanticLanguageRegistry,
+) -> SemanticCorpusContext:
     request_budget.checkpoint()
     from . import capture_inventory
 
@@ -7508,6 +7524,8 @@ def _relation_facts_from_rows(
 
     occurrences: Counter[tuple[str, str, str, str, str, str]] = Counter()
     facts: list[RelationFact] = []
+    # A vault repeats few relations over many rows. The registry stands in the value, so its id names it alone.
+    resolutions: dict[tuple, tuple[relation_registry.RelationRegistry, relation_registry.RelationResolution]] = {}
     retired = aliases.batch_link_targets(
         root, lambda: (raw["raw_target"] for raw in raw_facts if not raw.get("bound_target")),
     )
@@ -7553,15 +7571,19 @@ def _relation_facts_from_rows(
                 target_ref = target_unit.unit_ref
                 target_unit_fingerprint = target_unit.fingerprint
                 target_kind = target_unit.kind
-        resolution = _registry_resolution(
-            selected_registry,
-            raw["raw_relation"],
-            projects=state.projects,
-            page_type=state.page_type,
-            source_kind=raw["source_kind"],
-            target_kind=target_kind,
-            origin=raw["origin"],
-        )
+        scope = (id(selected_registry), raw["raw_relation"], state.projects, state.page_type, raw["source_kind"],
+                 target_kind, raw["origin"])
+        if scope not in resolutions:
+            resolutions[scope] = selected_registry, _registry_resolution(
+                selected_registry,
+                raw["raw_relation"],
+                projects=state.projects,
+                page_type=state.page_type,
+                source_kind=raw["source_kind"],
+                target_kind=target_kind,
+                origin=raw["origin"],
+            )
+        resolution = resolutions[scope][1]
         definition = resolution.definition
         if raw["reverse"]:
             logical_source = resolved_base or _target_parts(raw["raw_target"])[0]

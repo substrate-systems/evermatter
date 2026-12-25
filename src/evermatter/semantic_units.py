@@ -14,7 +14,7 @@ import json
 import re
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from decimal import Decimal
 from types import MappingProxyType
 from typing import Any, Literal, TypeVar
@@ -268,6 +268,9 @@ class SemanticUnit:
             # a hit omits what it has nothing to say about.
             **{key: getattr(self, key) for key in GOVERNED_UNIT_METADATA_KEYS},
         }
+
+
+_UNIT_FIELDS = tuple(item.name for item in fields(SemanticUnit))
 
 
 @dataclass(frozen=True, slots=True)
@@ -549,6 +552,11 @@ def occurrence_key(form: str, span: SourceSpan, source_hash: str) -> str:
     return "occurrence:" + hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
 
 
+def _emits_a_unit(item: Any) -> bool:
+    """The parser never emits a level-one or non-substantive rich unit."""
+    return item.heading.level > 1 and bool(item.heading.substantive_body)
+
+
 def structural_occurrences(candidates: SemanticUnitCandidates) -> tuple[StructuralOccurrence, ...]:
     """Project possible units once for the existing lexical, graph and vector owners."""
     rich = (
@@ -556,9 +564,7 @@ def structural_occurrences(candidates: SemanticUnitCandidates) -> tuple[Structur
             occurrence_key("rich", item.span, item.source_hash), "rich", item.span,
             item.source_hash, item.heading.body, item.category_raw, item.category_key,
             item.heading.title, item.heading.metadata.get("id"), item.heading.metadata,
-        ) for item in candidates.rich
-        # The parser never emits a level-one or non-substantive rich unit.
-        if item.heading.level > 1 and item.heading.substantive_body
+        ) for item in candidates.rich if _emits_a_unit(item)
     )
     compact = (
         StructuralOccurrence(
@@ -572,7 +578,11 @@ def structural_occurrences(candidates: SemanticUnitCandidates) -> tuple[Structur
 
 def candidate_occurrence_keys(candidates: SemanticUnitCandidates) -> frozenset[str]:
     """Keep the neutral sidecar identities without retaining their text."""
-    return frozenset(occurrence.key for occurrence in structural_occurrences(candidates))
+    return frozenset((
+        *(occurrence_key("rich", item.span, item.source_hash)
+          for item in candidates.rich if _emits_a_unit(item)),
+        *(occurrence_key(item.form, item.span, item.source_hash) for item in candidates.compact),
+    ))
 
 
 @dataclass(frozen=True, slots=True)
@@ -1304,9 +1314,14 @@ def fingerprint_semantic_unit(
     unit: SemanticUnit,
     *,
     occurrence: int | None = None,
+    signature: dict[str, Any] | None = None,
 ) -> str:
-    """Return the versioned authored-state fingerprint for one semantic unit."""
-    signature = _semantic_unit_signature(unit)
+    """Return the versioned authored-state fingerprint for one semantic unit.
+
+    A caller that already holds the unit's `_semantic_unit_signature` passes it on.
+    """
+    if signature is None:
+        signature = _semantic_unit_signature(unit)
     payload: dict[str, Any] = {
         "schema": _IDENTITY_SCHEMA,
         "signature": signature,
@@ -1757,6 +1772,18 @@ def _bind_identities(
     return bound
 
 
+def _with_plain_fields(unit: SemanticUnit, **changes: Any) -> SemanticUnit:
+    """`replace` for fields that `SemanticUnit.__post_init__` leaves as they are.
+
+    A build of the corpus binds every unit of the vault, and normalising the other fields a second time was a
+    large part of its time.
+    """
+    bound = object.__new__(SemanticUnit)
+    for name in _UNIT_FIELDS:
+        object.__setattr__(bound, name, changes[name] if name in changes else getattr(unit, name))
+    return bound
+
+
 def _bind_unit_identities(
     units: list[SemanticUnit],
     *,
@@ -1768,20 +1795,23 @@ def _bind_unit_identities(
     for unit in units:
         if unit.anchor:
             anchor_groups.setdefault(unit.anchor, []).append(unit)
+    signatures = [_semantic_unit_signature(unit) for unit in units]
     bindings = _bind_identities(
         [
             (
                 unit.anchor,
-                _stable_json(_semantic_unit_signature(unit)),
-                lambda occurrence, unit=unit: fingerprint_semantic_unit(unit, occurrence=occurrence),
+                _stable_json(signature),
+                lambda occurrence, unit=unit, signature=signature: fingerprint_semantic_unit(
+                    unit, occurrence=occurrence, signature=signature,
+                ),
             )
-            for unit in units
+            for unit, signature in zip(units, signatures, strict=True)
         ],
         parent_ref=parent_ref,
     )
     bound = [
-        replace(unit, parent_ref=parent_ref, unit_ref=unit_ref, fingerprint=fingerprint,
-                occurrence=occurrence)
+        _with_plain_fields(unit, parent_ref=parent_ref, unit_ref=unit_ref, fingerprint=fingerprint,
+                           occurrence=occurrence)
         for unit, (unit_ref, fingerprint, occurrence) in zip(units, bindings, strict=True)
     ]
 
