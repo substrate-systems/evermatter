@@ -26,7 +26,7 @@ When no live page holds a memory id and exactly one live page that the caller ma
 
 ### Requirement: A write with a merged id names the kept page
 
-A command that can write SHALL NOT follow a merge claim, in a preview as well. It SHALL refuse the merged page's memory id and its short id before any write and name the kept page to a caller who may see it. The one exception SHALL be `curation.revert`, which answers such an id with the undo call and changes nothing.
+A command that can write SHALL NOT follow a merge claim, in a preview as well. It SHALL refuse the merged page's memory id and its short id before any write and name the kept page to a caller who may see it. Two answers that change nothing SHALL accept such an id: the undo call from `curation.revert`, and the answer of `curation.merge` that the two are one page already.
 
 #### Scenario: An edit by the old id
 
@@ -42,6 +42,11 @@ A command that can write SHALL NOT follow a merge claim, in a preview as well. I
 
 - **WHEN** `curation.revert` gets the memory id of a merged page
 - **THEN** it returns the ready undo call and writes nothing
+
+#### Scenario: The two pages are one already
+
+- **WHEN** `curation.merge` gets the memory ids of a merged page and its kept page
+- **THEN** it says that they are one page and writes nothing
 
 ### Requirement: Both read engines follow a merged id
 

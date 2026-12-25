@@ -22,7 +22,7 @@ A merge SHALL keep one page and move the other to an `_archive` folder beside it
 
 ### Requirement: Only a merge writes the merge record
 
-The `merged_from` entry SHALL hold the merged page's id, title and paths, its archive path and archived hash, its prior status, `superseded_by` and classes, the operation, what the merge added to the kept page, and the changed anchors. Only a merge, its undo and the move that returns the merged page SHALL write it. Every other writer SHALL refuse a caller-supplied change to it with `LINEAGE_PROTECTED`. A vault overlay SHALL NOT declare the field.
+The `merged_from` entry SHALL hold the merged page's id and title, each path that it claimed, also by a relayout record, and its archive path. It SHALL hold all that the undo needs: the merge's call and time, the prior fields, the hashes of both pages, what was added, and the changed anchors. Only a merge and its undo SHALL write it. Every other writer SHALL refuse a caller-supplied change with `LINEAGE_PROTECTED`. A vault overlay SHALL NOT declare the field.
 
 #### Scenario: A forged entry
 
@@ -89,7 +89,7 @@ A link that led to the merged page SHALL lead to the kept page. Each path, file 
 
 ### Requirement: An old name keeps its links when a second person takes it
 
-A link by a merged name SHALL be tried against live file names first, then against the merge claims, then against live titles. A page that gets a merged name as its title SHALL NOT take a link that was written for the merged page. When a read or a new write gives a bare name that a merge claim and a live title both hold, the answer SHALL name both pages.
+A link by a merged name SHALL be tried against live file names first, then against the merge claims, then against live titles. Of two merge claims on one name, the older SHALL win. A page that gets a merged name as its title SHALL NOT take a link that was written for the merged page. When a read or a new write gives a bare name that a merge claim and a live title both hold, the answer SHALL name both pages.
 
 #### Scenario: A second person has the old name
 
@@ -97,9 +97,14 @@ A link by a merged name SHALL be tried against live file names first, then again
 - **THEN** a `[[Bryony]]` link from before still resolves to "Bryony Vale"
 - **AND** `read_page` with the name "Bryony" names both pages
 
+#### Scenario: The second person is merged too
+
+- **WHEN** the page of the second "Bryony" is later merged into "Bryony Hale"
+- **THEN** a `[[Bryony]]` link still resolves to "Bryony Vale"
+
 ### Requirement: A reference to a fact opens that fact
 
-After a merge, a reference to a fact through the merged page SHALL open the same fact on the kept page, in files and in the store. The `merged_from` entry SHALL map each anchor or derived reference that differs there, also for a fact that was skipped as a duplicate. When the kept page does not hold the fact, the reference SHALL open the page and say so. It SHALL NOT open another fact.
+After a merge, a reference to a fact through the merged page SHALL open the same fact on the kept page, in files and in the store. The `merged_from` entry SHALL map each anchor or derived reference that differs there, also for a fact that was skipped as a duplicate. When the kept page does not hold the fact, the reference SHALL open the page and say so. It SHALL NOT open another fact. After the undo it SHALL open the fact on the returned page.
 
 #### Scenario: Two facts with one anchor
 
@@ -127,38 +132,38 @@ When a kept page is merged into a third page, the third page SHALL take over eac
 - **THEN** the memory id of "Bryony" leads to "B. Vale"
 - **AND** only "B. Vale" claims it
 
-### Requirement: An undo brings the merged page back and claims no name twice
+### Requirement: Merges are undone in reverse order
 
-An undo SHALL bring the merged page back without the notice, with its prior fields, in the bytes that it had. When the archived page was edited since the merge, the edited text SHALL return, and the reply SHALL say so. An id that the merge gave SHALL stay. The kept page SHALL lose the entry, what the entry lists as added, and each entry that the returned page holds itself.
+An undo SHALL restore exactly what stood before the merge, apart from text written later. So only the latest merge that the kept page took part in, as kept or as merged page, SHALL be undone. The undo of an earlier one SHALL change nothing, name the later merges and give the undo call of the latest.
+
+#### Scenario: Two pages were merged into one
+
+- **WHEN** "Bryony" and then "B. Vale" were merged into "Bryony Vale", and the undo of the first merge is asked
+- **THEN** nothing changes, and the answer names the merge of "B. Vale" and holds its undo call
+
+#### Scenario: The later merge of a chain is undone
+
+- **WHEN** "Bryony" was merged into "Bryony Vale", that page into "B. Vale", and the later merge is undone
+- **THEN** the old addresses of "Bryony" lead to "Bryony Vale", and "B. Vale" claims neither page
+- **AND** the first merge can now be undone
+
+### Requirement: An undo brings the merged page back
+
+The merged page SHALL return with the bytes that it had before the merge. When the archived page was edited since, the edited text SHALL return without the notice and with its prior fields, and the reply SHALL say so. An id that the merge gave SHALL stay.
 
 #### Scenario: The archived page was edited
 
 - **WHEN** a line was added to the archived page "Bryony" after the merge, and the merge is undone
 - **THEN** "Bryony" is back with that line and without the notice, and the reply says that it was edited
 
-#### Scenario: The later of two merges is undone
+### Requirement: An added class stays on a page that changed
 
-- **WHEN** "Bryony" was merged into "Bryony Vale", that page into "B. Vale", and the later merge is undone
-- **THEN** the old addresses of "Bryony" lead to "Bryony Vale"
-- **AND** "B. Vale" claims neither page
+An undo SHALL remove the sensitivity classes that the merge added. They SHALL stay on the kept page when it was changed after the merge in any way. A class that the caller may not remove SHALL stay. The reply SHALL name each class that stays or goes.
 
-### Requirement: Merges are undone in reverse order
+#### Scenario: The kept page was changed
 
-When the kept page of a merge was itself merged later, the undo of the earlier merge SHALL change nothing until the later one is undone. The answer SHALL name the later merge and give the call that undoes it.
-
-#### Scenario: The earlier merge is undone first
-
-- **WHEN** "Bryony" was merged into "Bryony Vale", that page into "B. Vale", and the undo of the first merge is asked
-- **THEN** nothing changes, and the answer names the merge into "B. Vale" and holds its undo call
-
-### Requirement: An added class stays with the copied text
-
-An undo SHALL remove the sensitivity classes that the merge added, but SHALL leave them on the kept page while a copied line stays there. A move back by hand SHALL always leave them there, because the server does not know which text was copied by hand. A class that the caller may not remove SHALL stay. The reply SHALL name each class that stays.
-
-#### Scenario: A copied line stays
-
-- **WHEN** the merge added the class `health` to "Bryony Vale", a copied line was edited, and the merge is undone
-- **THEN** the line and the class stay on "Bryony Vale", and the reply names both
+- **WHEN** the merge added the class `health` to "Bryony Vale", a fact was added there, and the merge is undone
+- **THEN** the class stays on "Bryony Vale", and the reply says so
 
 #### Scenario: The caller may not remove a class
 
@@ -229,12 +234,12 @@ When the pages hold different values for one field, the kept page's value SHALL 
 
 ### Requirement: One call undoes a merge
 
-`curation.revert` SHALL undo a merge in one call. The merged page SHALL return to its old path or, when a file has taken that path, to a numbered name. The kept page SHALL also lose the block. A fact added to the kept page since the merge SHALL stay, and the reply SHALL list it. When the archived page itself is gone, the undo SHALL change nothing and say so.
+`curation.revert` SHALL undo a merge in one call. The merged page SHALL return to its old path or, when a file has taken that path, to a numbered name. The kept page SHALL lose the block. A fact added to the kept page since the merge SHALL stay, and the reply SHALL list it. When the archived page itself is gone, the undo SHALL change nothing and say so.
 
 #### Scenario: An undo two weeks later
 
 - **WHEN** a fact was added to "Bryony Vale" after the merge, and the merge is undone
-- **THEN** "Bryony" is back with its old bytes, and its old links and memory id lead to it
+- **THEN** "Bryony" is back with its old bytes, and its old links, memory id and fact references lead to it
 - **AND** "Bryony Vale" keeps the new fact, and the reply lists it
 
 ### Requirement: The merged page's old name finds its undo
@@ -248,7 +253,7 @@ When the pages hold different values for one field, the kept page's value SHALL 
 
 ### Requirement: Copied lines in use stay after an undo
 
-An undo SHALL leave a copied line on the kept page when the line was edited since the merge, on either page, or when a later fact replaces it or refers to it. The reply SHALL list each such line in plain words. Such a line SHALL NOT stop the undo.
+An undo SHALL leave a copied line on the kept page when the line was edited since the merge, or when a later fact replaces it or refers to it. The reply SHALL list each such line in plain words. Such a line SHALL NOT stop the undo.
 
 #### Scenario: A copied line was edited
 

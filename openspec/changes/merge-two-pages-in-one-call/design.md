@@ -8,12 +8,12 @@ One commit archives the merged page, sets its status and `superseded_by`, gives 
 
 | Key in `merged_from` | Holds |
 |---|---|
-| `id`, `title`, `path`, `paths` | the merged page's addresses; `paths` are its earlier paths |
-| `archived`, `hash` | the archive path, and the hash of the archived page as the merge wrote it |
+| `id`, `title`, `path`, `paths` | the merged page's addresses; `paths` are its earlier paths, also those from a relayout record |
+| `operation`, `by`, `at` | the merge, which call made it, and when |
+| `archived`, `hashes` | the archive path, and the hashes of both pages as the merge wrote them, the kept page without this field |
 | `prior` | the merged page's status, `superseded_by` and sensitivity classes before the merge |
 | `added` | what the merge put on the kept page outside its block (section 2); in part A, aliases and classes |
 | `anchors` | for each fact whose anchor or derived reference differs on the kept page: the old one, and the new one or nothing |
-| `operation` | the merge |
 
 **No link is rewritten**, neither by hand nor in one call. `files.move` rewrites links today; with `merged_into` it does not. An undo then depends on no other page. *Refused:* rewrite the links. That undo refuses when any rewritten page changed since (`repoint_links.restorations`). The cost:
 
@@ -30,13 +30,13 @@ One commit archives the merged page, sets its status and `superseded_by`, gives 
 | 4 | earlier file name | as today |
 | 5 | trailing path or file name, without regard to case (Obsidian's rule) | a live page, then a claim |
 
-Row 3 is the one exception to "a live page wins". Without it, a second person titled "Bryony" would silently take each old `[[Bryony]]` link of a page with another file name. For the same reason the file-name claim comes before live titles. When a new read or write gives a name that a claim and a live title both hold, both pages are named.
+Of two claims in one row, the older wins. In row 3 a claim wins, and the file-name claim comes before live titles too. Otherwise a second person titled "Bryony" would silently take old `[[Bryony]]` links. When a new read or write gives a name that a claim and a live title both hold, both pages are named.
 
-**Rows.** `page_lineage.prior_paths` also reads `merged_from`, and paths use the `prior_paths` rows that exist. The file name, the title, the lower-case base name and the id get a row each, with the keys `stem:`, `title:`, `base:` and `memory:`. No portable path holds a colon, so no key can meet a path. A live page that holds the id wins. The lookup of a short id, the form in page replies, reads only the identity table and will also read the `memory:` rows. The commit writes all rows itself. Otherwise the id would answer "not found" until the page is derived.
+**Rows.** Paths use the `prior_paths` rows that exist. The file name, the title, the lower-case base name and the id get a row each, with the keys `stem:`, `title:`, `base:` and `memory:`. No portable path holds a colon, so no key can meet a path. A live page that holds the id wins. The commit writes all rows itself. Otherwise the id would answer "not found" until the page is derived.
 
 **Facts.** A reference to a fact goes to the kept page and through `anchors`, in files and in the store, also for a fact that was skipped as a duplicate. A hand merge fills `anchors` by comparing the facts of the two pages. When the kept page does not hold the fact, the reference opens the page and says so. It never opens another fact.
 
-**Reads follow, writes do not.** A write with either id of the merged page is refused and names the kept page, as for prior paths today. An undo must not find edits that somebody meant for the other page. The one exception is the request for the undo itself (section 2).
+**Reads follow, writes do not.** A write with either id of the merged page is refused and names the kept page, as for prior paths today. An undo must not find edits that somebody meant for the other page. Two answers that change nothing accept the id: the undo call (section 2), and "they are one page" for a merge of the two.
 
 **Who can read.** A merge puts each page's name on the other. So every merge gives both pages the sensitivity classes of both, and the reply names each added class. If different people or connections could then read the two pages, the merge is refused. The check reads both pages as the commit would write them, at their new paths. A caller who may not see both gets the ordinary "not found" and no offer.
 
@@ -46,18 +46,16 @@ Row 3 is the one exception to "a live page wins". Without it, a second person ti
 
 **Name check.** It ignores a page outside the scanned corpus. The name index keeps such pages for the egress guard. A merged page is no recall anchor while the kept page is live.
 
-**The way back.** These rules hold for each undo, by hand or in one call:
+**The way back.** An undo restores exactly what stood before the merge, apart from text written later. So only the latest merge that the kept page took part in, as kept or as merged page, can be undone. For an earlier one the answer names the later ones and gives the undo call of the latest.
 
-- The merged page returns with its old bytes. The undo takes out the notice and restores `prior`. If the archived page no longer has the recorded hash, the edited text returns, and the reply says so. An id that the merge gave stays, because the answer "two people" binds it.
-- The kept page loses the entry, what `added` lists, and each entry that the returned page holds itself. So no name is claimed twice.
-- An added class stays on the kept page while a copied line stays there. When the caller may not remove a class, it stays too. The reply names it.
-- If the kept page was itself merged later, that merge is undone first. The refusal names it and gives its call.
+- If the archived page was edited, the edited text returns, without the notice and with `prior`, and the reply says so. An id that the merge gave stays, because the answer "two people" binds it.
+- An added class stays when the kept page was changed after the merge in any way, or when the caller may not remove it. The reply names each class that stays or goes.
 
-By hand, `files.move` brings the page back. The move preflight refuses a page from `_archive`, because the corpus does not hold it. It will judge such a page as one that enters the corpus, as recovery from the trash does. The server cannot tell which text was copied by hand, so that text and the added classes stay, and the reply says so.
+After a hand merge, `files.move` brings the page back. Its preflight refuses a page from `_archive` today. It will judge one as a page that enters the corpus, as recovery from the trash does. Text that was copied by hand stays, and the reply says so. For a page that `curation.merge` archived, `files.move` refuses and gives the ready `curation.revert` call.
+
+A kept page that is merged itself passes its entries on, with `anchors` brought up to date. No reference takes two steps.
 
 *Refused:* put the entry in `moved_from`. The undo of a move removes the newest entry there.
-
-A merged page that is merged again passes its entries to the next kept page, with `anchors` brought up to date. No reference takes two steps.
 
 ## 2. One call merges, one call undoes (part B)
 
@@ -84,9 +82,9 @@ The reply gives two values as the person knows them: "Two e-mail addresses are k
 
 A result above the page size limit is refused. The merge is one commit, so a crash leaves all of it or nothing.
 
-**Undo.** `curation.revert` undoes only a promotion today, so this is new work. It follows the rules of section 1. It builds the block again from the archived page and removes each line that still matches. A copied line stays when it was edited since, on either page, or when a later fact replaces it or refers to it. The reply lists those lines and the facts added since, in plain words. *Refused:* refuse the whole undo for one edited line. Ordinary use would take the undo away.
+**Undo.** `curation.revert` undoes only a promotion today, so this is new work. The sealed merge plan holds the block that it takes out. A copied line stays when it was edited since, or when a later fact replaces it or refers to it. The reply lists those lines and the facts added since, in plain words. *Refused:* refuse the whole undo for one edited line. Ordinary use would take the undo away.
 
-A later chat no longer has the undo call. `curation.revert` therefore also takes the merged page, by its old id, short id, name or path. It then changes nothing and returns the ready call.
+A later chat no longer has the undo call. `curation.revert` therefore also takes the merged page, by its old id, short id, name or path, and returns the ready call.
 
 If a file has taken the old path, the page returns under a numbered name. If the archived page itself is gone, the undo says so and changes nothing.
 
@@ -133,8 +131,8 @@ An item is served only when the caller may see both pages, and both are recorded
 | Path | reads `merged_from` when it derives rows | no change |
 | Name | the claim steps in the link order (`vault.py`) and in the prepared lookups of `select_wikilink`; "both pages" in `page_names.py` | the same steps in `shown.rs`; `read.rs::named` and `search/links.rs` hand over a name that a claim holds, in each form |
 | Memory id | `_one_owner` and the batch lookups | six lookups: `read.rs` (2), `links.rs`, `citations.rs`, `ordering.rs`, `method.rs` |
-| Short id | `page_names._owners_for_head`, `memory_refs.store_owners_by_prefix` | `ids_in` finds nothing, and the read is handed over |
-| Fact | files: reads `anchors`; store: the commit also writes them to `store_unit_aliases`, as the duplicate fold does | `units.rs` reads that table; a fact under a claimed id with no row there is handed over |
+| Short id, the form in page replies | `page_names._owners_for_head`, `memory_refs.store_owners_by_prefix`: they read only the identity table and will also read the `memory:` rows | `ids_in` finds nothing, and the read is handed over |
+| Fact | files: reads `anchors`; store: the merge also writes them to `store_unit_aliases`, which a read asks first, and the undo reverses those rows | `units.rs` reads that table; a fact under a claimed id with no row there is handed over |
 
 For a memory id with no row, `read.rs` answers "not found" itself; it may hand a claimed id to Python. The set lookups must read the claim rows, because a missing page there is silent.
 

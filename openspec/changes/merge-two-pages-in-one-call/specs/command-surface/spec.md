@@ -21,7 +21,7 @@ The check that refuses a name or alias SHALL count only live pages inside the sc
 
 ### Requirement: An archived page can move back
 
-`files.move` SHALL accept a source in an excluded folder of the vault and judge it as a page that enters the corpus. When a live page claims that page in `merged_from`, the same commit SHALL undo the merge by the undo rules of `page-merge`. The reply SHALL say that text copied by hand stays on the other page.
+`files.move` SHALL accept a source in an excluded folder of the vault and judge it as a page that enters the corpus. For a page that a hand merge archived, the same commit SHALL undo that merge by the rules of `page-merge`, and the reply SHALL say that text copied by hand stays. For a page that `curation.merge` archived, the move SHALL refuse and give the ready `curation.revert` call.
 
 #### Scenario: An archived page returns
 
@@ -33,3 +33,8 @@ The check that refuses a name or alias SHALL count only live pages inside the sc
 - **WHEN** "Bryony" was moved to `_archive` with `merged_into`, and `files.move` moves it back
 - **THEN** its links, its memory id and its short id lead to "Bryony" again, and no other page was changed for that
 - **AND** "Bryony Vale" holds no `merged_from` entry and no alias that the merge added
+
+#### Scenario: One call had merged the page
+
+- **WHEN** `files.move` gets a page that `curation.merge` archived
+- **THEN** it changes nothing, and the answer holds the `curation.revert` call for that merge
