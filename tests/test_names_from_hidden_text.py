@@ -46,6 +46,7 @@ from test_root_unique_names import root_vault as root_vault
 from test_structured_file_migration import FIRST_ID, _seed, _update_title
 
 from evermatter import (
+    access,
     adoption_proposals,
     adoption_run,
     curation,
@@ -253,7 +254,7 @@ def _import_answers(vault: Path, day: dt.date) -> list:
 
 @pytest.mark.parametrize("changed", [False, True], ids=["same-bytes", "changed-bytes"])
 def test_an_import_that_a_withheld_page_records_never_happened_for_a_restricted_caller(
-    tmp_path: Path, changed: bool
+    tmp_path: Path, changed: bool, hidden_by: str
 ) -> None:
     """The earlier Source and its note carry the original's path, so `already-imported` would tell of a withheld page."""
 
@@ -277,10 +278,13 @@ def test_an_import_that_a_withheld_page_records_never_happened_for_a_restricted_
 
     withheld = answers("withheld")
     assert withheld == answers("absent")
-    assert [row[0]["action"] for row in withheld[:2]] == ["copy-as-source"] * 2
+    # No import goes to a place that the access file closes, whether a file is there or not.
+    assert hidden_by == "excluded" or [row[0]["action"] for row in withheld[:2]] == ["copy-as-source"] * 2
 
 
-def test_an_import_plan_shows_a_restricted_caller_no_number_that_a_withheld_file_decides(tmp_path: Path) -> None:
+def test_an_import_plan_shows_a_restricted_caller_no_number_that_a_withheld_file_decides(
+    tmp_path: Path, hidden_by: str
+) -> None:
     """The plan names a Source and a note beside files of the folder that the caller may not see."""
     holders = ("Sources/Imported/2026-07-14-a.md", "Notes/Insights/A.md")
 
@@ -296,6 +300,8 @@ def test_an_import_plan_shows_a_restricted_caller_no_number_that_a_withheld_file
 
     withheld = answers("withheld")
     assert withheld == answers("absent")
+    if hidden_by == "excluded":
+        return  # No import goes to a place that the access file closes, whether a file is there or not.
     row, note_plan = withheld[0][:2]
     assert row["target_path"] == "Knowledge Base/Sources/Imported/2026-07-14-a.md"
     assert note_plan == {"target_path": "Knowledge Base/Notes/Insights/A.md", "name_number": None}
@@ -702,8 +708,9 @@ def test_a_step_on_a_withheld_page_answers_like_one_on_a_page_that_is_gone(root_
     assert withheld[0]["binding_health"] == "stale"
 
 
-def test_a_restricted_resume_leaves_the_run_open_for_the_owner(root_vault: Path) -> None:
-    """Catches a refusal that ends the approved run of an owner who may read the page."""
+def test_a_restricted_resume_leaves_the_run_open_for_the_owner(root_vault: Path, hidden_by: str) -> None:
+    """Catches a refusal that ends the approved run of an owner who may read the page. A page that the access file
+    excludes is gone for the owner too, so the run goes on when the page opens again."""
     with library_scope():
         pages = [_write(root_vault, title, note_type="insight") for title in ("Zebra quorum lantern", "Zebra harbour lantern")]
         plan = curation.propose(root_vault, {"version": 1, "title": "Correct", "steps": [
@@ -716,6 +723,8 @@ def test_a_restricted_resume_leaves_the_run_open_for_the_owner(root_vault: Path)
     with request_scope(RESTRICTED_WRITER):
         assert _refusal(lambda: curation.resume(root_vault, **run))[0] == "CURATION_BINDING_STALE"
         assert curation.status(root_vault, run_id=run["run_id"])["receipts"] == []
+    if hidden_by == "excluded":
+        access.access_config_path(root_vault).unlink()
     with library_scope():
         done = curation.resume(root_vault, **run)
         while done["phase"] == "executing":
