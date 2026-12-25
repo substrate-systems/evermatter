@@ -312,12 +312,13 @@ def test_a_refused_page_edit_is_redeemed_with_the_corrected_text(vault: Path, mo
     assert "Tamlin borrowed it." in _mcp_call(mcp, "read_page", {"page": "Ladder"})["body"]
 
 
-def test_a_superseded_record_key_edit_whose_keep_read_no_version_is_not_redeemed_over_the_later_save(
+def test_a_record_key_edit_whose_keep_read_no_version_is_not_redeemed_over_a_later_save(
     vault: Path, monkeypatch,
 ) -> None:
-    """Defect: the row's current id let a superseded edit with no recorded version overwrite the later save.
+    """Defect: the row's current id let a kept edit with no recorded version overwrite the later save.
 
-    A later save is known to have written the row, and no recorded version shows which values came after the keep.
+    The later save set another value, so the kept edit stays listed. That save is known to have written the row,
+    and no recorded version shows which values came after the keep.
     """
     setup_ledger_collection(vault)
     mcp = _mcp(monkeypatch)
@@ -332,7 +333,7 @@ def test_a_superseded_record_key_edit_whose_keep_read_no_version_is_not_redeemed
         ref = _keep_ledger_edit(mcp, record_key)
     newer = _mcp_call(mcp, "edit_record", _ledger_edit(added["id"], 50))
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
-        assert conn.execute("SELECT superseded_at IS NOT NULL FROM intake").fetchall() == [(1,)]
+        assert conn.execute("SELECT superseded_at IS NOT NULL FROM intake").fetchall() == [(0,)]
 
     error = _mcp_call(mcp, "manage_memory", _redeem(ref, {"record": newer["id"], "options": None}))["error"]
 

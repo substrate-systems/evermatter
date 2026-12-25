@@ -261,7 +261,7 @@ A busy answer SHALL delete the save's idempotency claim after it writes the kept
 
 ### Requirement: An identical resend settles its kept row
 
-A covered save that commits SHALL close a `kept` row of its own caller scope with the same command and argument digest as applied, and clear that row's arguments, found by one point lookup on that key, unless "A kept save closes only with its whole input" keeps it. A save to the same target with other arguments SHALL supersede the row instead, where "A later save to the same target supersedes a kept row" allows it. A resend that is refused again SHALL change only the row's attempt count.
+A covered save that commits SHALL close a `kept` row of its own caller scope with the same command and argument digest as applied, and clear that row's arguments, found by one point lookup on that key, unless "A kept save closes only with its whole input" keeps it. Another save to the same target SHALL supersede the row instead, where "A later save supersedes a kept row only when it holds everything" allows it. A resend that is refused again SHALL change only the row's attempt count.
 
 #### Scenario: A resend after a busy answer settles the row
 
@@ -270,12 +270,12 @@ A covered save that commits SHALL close a `kept` row of its own caller scope wit
 - **THEN** the row closes as applied with its arguments cleared
 - **AND** the next reply names no unsettled save for it
 
-#### Scenario: The same target with other content supersedes
+#### Scenario: A save that sets more to the same target supersedes
 
 - **WHEN** an `edit_record` that sets one field answered busy and its row is `kept`
-- **AND** a later `edit_record` to the same row that sets that field to another value commits
+- **AND** a later `edit_record` to the same row that sets that field to the same value and another field too commits
 - **THEN** the row is superseded and keeps its arguments
-- **AND** a later `edit_record` that sets only another field leaves it open
+- **AND** a later `edit_record` that sets that field to another value leaves it open
 
 ### Requirement: A landing that could not close its kept row closes it later
 
@@ -793,7 +793,7 @@ An `update` row SHALL record its resolved target and guard values. A redeem that
 - **WHEN** a redeem of a kept `edit_plan_item` was refused because the item changed
 - **THEN** the reply says that a new edit that makes the same change replaces the kept row
 - **AND** a new edit that sets only some of the kept fields leaves the row in `unsettled_writes`
-- **AND** a new edit that sets them all supersedes it
+- **AND** a new edit that sets them all to the kept values supersedes it
 
 #### Scenario: Overrides that name the same row in another form keep the guard
 
@@ -835,7 +835,7 @@ An `update` row SHALL record its resolved target and guard values. A redeem that
 
 ### Requirement: A collection-row redeem whose keep read no version is held to the version its call states
 
-Where the keep's read failed, a kept Records or Planning row edit records no version and may record no target. Its redeem SHALL read the kept call's target key at redeem time, and SHALL write nothing where that read fails. It SHALL hold the edit to the version that the kept call states, else, unless a later save superseded the row, to the one that the merged call states, and the leaf's guard SHALL refuse a stale one inside the commit. Otherwise it SHALL write nothing.
+Where the keep's read failed, a kept Records or Planning row edit records no version and may record no target. Its redeem SHALL read the kept call's target key at redeem time, and SHALL write nothing where that read fails. It SHALL hold the edit to the version that the kept call states, else, unless a later save wrote the row, to the one that the merged call states, and the leaf's guard SHALL refuse a stale one inside the commit. Otherwise it SHALL write nothing.
 
 #### Scenario: A filled row id lands when the keep read no version
 
@@ -864,10 +864,10 @@ Where the keep's read failed, a kept Records or Planning row edit records no ver
 - **AND** the agent redeems it with a corrected value
 - **THEN** the edit commits on that version while the row is unchanged, and writes nothing once another save changed it
 
-#### Scenario: A filled row id does not redeem a superseded row whose keep read no version
+#### Scenario: A filled row id does not redeem over a later save when the keep read no version
 
 - **WHEN** a kept `edit_record` named its row by its record id, and the keep recorded the row's target but could not read its version
-- **AND** a later save to that row superseded the kept row, and the agent redeems it with `record` set to the row's current versioned id
+- **AND** a later save wrote that row, and the agent redeems the kept row with `record` set to the row's current versioned id
 - **THEN** nothing is written, the later save's values stay, and the reply says that Evermatter could not verify the version of this kept save
 - **AND** the row stays kept
 
@@ -905,8 +905,8 @@ A redeem refused under the redeemed-edit version rule SHALL write nothing and le
 #### Scenario: A corrected place needs a dismissal
 
 - **WHEN** a kept `edit_note` that names its place by an old text or a heading is redeemed after the page changed
-- **THEN** the reply says that with a corrected old text or heading only a dismissal closes the row
-- **AND** where the memory takes no dismissal yet, it says that the row stays listed
+- **THEN** the reply says to dismiss the row where a corrected old text or heading leaves it listed
+- **AND** where the memory takes no dismissal yet, it says that the row can stay listed
 
 #### Scenario: A withheld field is named without its value
 
@@ -1021,7 +1021,7 @@ A settlement SHALL keep the row's kept-custody mark, setting and clearing none. 
 
 ### Requirement: A resend closes a settled row without arguments
 
-A crash or outcome-unknown row written without arguments SHALL take its target key from those arguments before they are dropped. The target lookup of a successful covered save SHALL also match a row without arguments that a `not_landed` settlement left, and SHALL supersede it. Where only a save that makes the row's whole change supersedes it, as for an `edit_note`, an `edit_record` or an `edit_plan_item`, the row holds no change to compare, so only the identical save SHALL supersede it.
+A crash or outcome-unknown row written without arguments SHALL take its target key from those arguments before they are dropped. The target lookup of a successful covered save SHALL also match a row without arguments that a `not_landed` settlement left, and SHALL supersede it. Such a row holds nothing to compare, so except where the target alone decides only the identical save SHALL supersede it.
 
 #### Scenario: A resend that lands closes a row without arguments
 
@@ -1043,12 +1043,12 @@ A crash or outcome-unknown row written without arguments SHALL take its target k
 
 ### Requirement: A later save to the same target supersedes a kept row
 
-A successful covered save SHALL look up its target key in its own scope with one point lookup on the intake's target index. A match SHALL mark the row superseded, unless the next two requirements keep it open: it leaves `unsettled_writes` and the notice, keeps its arguments, stays redeemable and stays in owner review as "a later save wrote the same target". An open kept row named in `unsettled_writes` SHALL say that a later save may already hold it and that the agent checks before it redeems.
+A successful covered save SHALL look up its target key in its own scope with one point lookup on the intake's target index. A match SHALL mark the row superseded, where the next requirement allows it: it leaves `unsettled_writes` and the notice, keeps its arguments, stays redeemable and stays in owner review as "a later save wrote the same target". An open kept row named in `unsettled_writes` SHALL say that a later save may already hold it and that the agent checks before it redeems.
 
 #### Scenario: A later row with the same natural key supersedes the kept row
 
 - **WHEN** an `add_record` was kept
-- **AND** a later `add_record` to the same collection and natural key that sets the same fields commits
+- **AND** a later `add_record` to the same collection and natural key that sets the same values commits
 - **THEN** the kept row is superseded and leaves `unsettled_writes`
 - **AND** owner review still lists it with its arguments
 
@@ -1058,23 +1058,23 @@ A successful covered save SHALL look up its target key in its own scope with one
 - **THEN** the kept row stays in `unsettled_writes`
 - **AND** its entry says that a later save may already hold it and to check before redeeming
 
-### Requirement: A shared target alone does not replace every kept row
+### Requirement: A later save supersedes a kept row only when it holds everything
 
-A kept save SHALL be superseded only by a later save that also makes its whole change, and in doubt its row SHALL stay open. The target alone SHALL supersede a row only where a later save of the same kind stands for the earlier one: a new page, Source, collection or entity of that name, a replacement of a page or a Source, an accepted relation or an episode. A public tool and its grouped command SHALL behave alike.
+A later save SHALL supersede a kept row only when it is the same command on the same target and sets each argument that the kept save sets to the same value. An argument that the refusal was about MAY hold another value and SHALL still be set. In doubt the row SHALL stay open. No tool, file route or list SHALL have an exception of its own. The target alone SHALL decide only where it takes one such save or a later one retires the earlier one.
 
 #### Scenario: An unrelated edit of the same page or plan item leaves the row listed
 
 - **WHEN** an `edit_note` that replaces one line of a page was kept
-- **AND** a later `edit_note` that changes another line of that page commits, even with the same new text
+- **AND** a later `edit_note` that changes another line of that page commits
 - **THEN** the kept row stays in `unsettled_writes` and the notice
 - **AND** an `edit_plan_item` that was kept with a new status stays there after a later edit of that item sets only its title
-- **AND** an `edit_record` that was kept with a new note stays there after a later edit of that row sets only its seller
 
-#### Scenario: An edit of a page does not close a refused page of that title
+#### Scenario: Another note or Source under the same title leaves the refused one listed
 
-- **WHEN** a `create_note` was kept, and a page of its title exists
-- **AND** an `edit_note` of that page commits
+- **WHEN** a `create_note` or a `save_source` was refused for an option and kept
+- **AND** one with the same title and another text commits
 - **THEN** the kept row stays in `unsettled_writes`
+- **AND** one with the same title and the same text supersedes it
 
 #### Scenario: A retraction closes only on a retraction
 
@@ -1083,39 +1083,73 @@ A kept save SHALL be superseded only by a later save that also makes its whole c
 - **THEN** the kept row stays in `unsettled_writes`
 - **AND** a later retraction of that row supersedes it
 
-#### Scenario: A refused fact stays listed until it lands
-
-- **WHEN** an `add_observation` was kept, refused for its label
-- **AND** another fact lands on that page, or only the page's tags change
-- **THEN** the kept row stays in `unsettled_writes` and the notice
-- **AND** the same text with a corrected label and the same other values supersedes it when it lands, also under another name of the page
-
-### Requirement: A value beside a fact counts as corrected only when it was refused
-
-A later observation SHALL make the kept change only with the same text and the same values beside it. A value MAY differ only where the refusal was about its field, and that field SHALL still be set. A category or kind MAY differ only where the refusal was about one of them. Where the refusal names no field, only the same values SHALL count.
-
 #### Scenario: Another date is another event
 
 - **WHEN** an `add_observation` with an `as_of` was refused for its kind and kept
 - **AND** the same text lands with another `as_of`
 - **THEN** the kept row stays in `unsettled_writes`
 - **AND** where the refusal was about the `as_of`, the same text with another date supersedes it
+- **AND** the `effective_at` of an `edit_record` follows the same rule
 
 #### Scenario: The same text in another category is a second statement
 
-- **WHEN** an `add_observation` was refused for its date and kept
-- **AND** the same text lands with a corrected date and another category
+- **WHEN** an `add_observation` was refused for its date or its kind and kept
+- **AND** the same text lands with that corrected and another category
 - **THEN** the kept row stays in `unsettled_writes`
+
+### Requirement: A corrected argument still says what was refused
+
+A kept row SHALL record the arguments that its refusals name, and SHALL NOT read them from the message. A corrected list SHALL NOT have fewer entries. A corrected text SHALL hold more than half of the kept text's lines that are not empty. A corrected place of a page edit SHALL come with the same new text. An `as_of` or a `kind` MAY be left out only as its refusal advises: the date stands in the text beside the kept words, or the kind does not exist.
+
+#### Scenario: A corrected status supersedes the kept edit
+
+- **WHEN** an `edit_plan_item` that set a status that does not exist was refused and kept
+- **AND** a later `edit_plan_item` to that item sets another status and the same other fields
+- **THEN** the kept row is superseded and leaves `unsettled_writes`
+- **AND** a later edit that removes the status leaves the row open
+
+#### Scenario: A refused list loses an entry
+
+- **WHEN** an `add_observation` was refused for one of its two tags and kept
+- **AND** the same text lands with only the other tag
+- **THEN** the kept row stays in `unsettled_writes`
+- **AND** the same text with the tag corrected supersedes it
+
+#### Scenario: A text is repaired
+
+- **WHEN** a `create_note` was refused because its text states no fact, and kept
+- **AND** the same text with a line added lands under the same title
+- **THEN** the kept row is superseded
+- **AND** a page of that title that shares no line with it leaves the kept row listed
+
+#### Scenario: A mistyped old text is corrected
+
+- **WHEN** an `edit_note` was refused because the page does not hold its old text, and kept
+- **AND** an `edit_note` with another old text and the same new text commits on that page
+- **THEN** the kept row is superseded
+- **AND** where that edit writes no text, the kept row stays listed
+
+#### Scenario: A date moves into the text
+
+- **WHEN** an `add_observation` was refused for an `as_of` that is no date, and kept
+- **AND** the same text with that date as it was written lands without an `as_of`
+- **THEN** the kept row is superseded
 
 ### Requirement: A later save replaces a kept file only with the same bytes
 
-A kept row that holds files SHALL be superseded only by a save of the same bytes, whatever its tool: it stored them, or found all its files stored already. Where it also carries the row's other arguments, the row SHALL close as applied and release its files, unless "A kept save closes only with its whole input" keeps it. A kept `save_evidence` or `upload_files` SHALL stay open without them.
+A kept row that holds files SHALL be superseded only by a save of the same bytes, whatever its tool: it stored them, or found all its files stored already. It SHALL also set the row's other arguments to the same values. The row SHALL then close as applied and release its files, unless "A kept save closes only with its whole input" keeps it.
 
 #### Scenario: The same file in a new upload supersedes the kept row
 
 - **WHEN** a `save_source` or a `save_evidence` with a file was kept
 - **AND** the same save with the same bytes under a new upload commits
 - **THEN** the kept row leaves `unsettled_writes`
+
+#### Scenario: The same file without its transcription
+
+- **WHEN** a `save_source` of a file with a transcription was kept
+- **AND** a save of the same bytes under that title commits without the transcription
+- **THEN** the kept row stays in `unsettled_writes` with its file
 
 #### Scenario: The vault holds the kept files already
 
@@ -1126,7 +1160,7 @@ A kept row that holds files SHALL be superseded only by a save of the same bytes
 
 ### Requirement: Only its bytes identify a kept file
 
-A later save SHALL count as holding a kept file only by its bytes, never by its link, id or name. A row whose file was never fetched SHALL follow the rule of its tool.
+A later save SHALL count as holding a kept file only by its bytes, never by its link, id or name. A row whose file was never fetched SHALL follow the rule for a row without files.
 
 #### Scenario: Another file under the same title leaves the kept file listed
 
@@ -1247,26 +1281,16 @@ A setting of the capture that no page keeps, such as speaker labels, SHALL NOT b
 - **WHEN** a kept file is redeemed and the vault holds its bytes, words and fields under another file name
 - **THEN** the row closes as applied
 
-### Requirement: A later row save makes a kept change when it sets and removes the same fields
+### Requirement: A page is found by every name
 
-A row save makes the change of a kept one when it sets every field that the kept save sets and removes every field that the kept save removes. Its body, `effective_at`, `corrects` and `references` count as fields. A field set to another value SHALL count as set, because it corrects the kept one. A field that the later save removes SHALL NOT count as set. A kept call whose changes are no object of fields SHALL stay open. A named field of a page counts as a field of a row does.
-
-#### Scenario: The same edit with a corrected value supersedes the kept row
-
-- **WHEN** an `edit_plan_item` that set a status that does not exist was kept
-- **AND** a later `edit_plan_item` to that item sets another status and commits
-- **THEN** the kept row is superseded and leaves `unsettled_writes`
-- **AND** a later edit that removes the field instead leaves the row open
-
-### Requirement: A later page edit makes a kept change when it is the same edit
-
-A page edit makes the change of a kept one only with the same old text or heading, new text, position and reach (one place or every place), alone or as the last of its parts. Only the value of a set field may differ. So an edit with a corrected old text or heading SHALL count as another edit. A page edit and an add to a page SHALL also match by the page's path, where the keep read it.
+A save that names a page, or a statement of one, SHALL also match a kept row by the page's path, where the keep read it. A page edit SHALL hold a kept one alone or as the last of its parts.
 
 #### Scenario: A page edit under another name of the page supersedes the kept row
 
 - **WHEN** an `edit_note` that names its page by title was kept
 - **AND** the same edit under the page's path or current id commits
 - **THEN** the kept row is superseded and leaves `unsettled_writes`
+- **AND** an edit, a removal or a replacement of a statement on that page does the same
 
 ### Requirement: Target keys come from results and arguments
 
@@ -1284,25 +1308,25 @@ A Records save's target key SHALL be the result's collection id with its item ke
 
 ### Requirement: An add refused before its collection existed is found by its title and natural key
 
-An add refused before its collection existed SHALL take as its target the title and the values of the natural key it declares. An add with another natural-key value SHALL NOT supersede it. With no such key it has no target.
+An add refused before its collection existed SHALL take as its target the title and the values of the natural key it declares. An add with another natural-key value SHALL NOT supersede it. With no such key it has no target. A recap that names no episode SHALL take its subject as its target.
 
 #### Scenario: Another first row leaves the refused one listed
 
 - **WHEN** an `add_record` with `new_collection` was refused and kept
 - **AND** an add with the same title and another natural-key value starts the collection
 - **THEN** the kept row stays in `unsettled_writes`
-- **AND** an add with the same natural-key values that sets all its fields supersedes it
+- **AND** an add with the same natural-key values that sets all its fields to the same values supersedes it
 
-### Requirement: A value or label corrected in another form makes the kept change
+### Requirement: A measured value may land under a name that adds its unit
 
-A measured field of the kept row SHALL also count as set when the later save sets a field that the kept row does not have, whose name continues the measured field's name, to the same number. The added part of the name, or the new value's unit, SHALL name the kept unit. A `supersede` of the same statement with the same text SHALL make the kept change with another `kind` or `category`, or with none.
+A measured field of the kept row SHALL also count as set when the later save sets a field that the kept row does not have to the same number, and that field's name is the measured field's name with the refused unit added and nothing else.
 
 #### Scenario: A measured value lands under a longer name
 
 - **WHEN** a first row with `price: {value: 900, unit: GBP}` was refused for its unit and kept
 - **AND** the same row lands with `price_gbp: 900`
 - **THEN** the kept row is superseded, and no reply names it
-- **AND** a row that lands without the number, or with it in `price_usd`, `price_limit` or a field of another name, leaves the kept row listed
+- **AND** a row that lands without the number, or with it in `price_usd`, `price_limit_gbp` or a field of another name, leaves the kept row listed
 
 #### Scenario: A statement lands without its refused kind
 

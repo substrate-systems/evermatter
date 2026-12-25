@@ -177,15 +177,16 @@ def changed(vault_root: Any, kept: Kept, current: Current | None, *, unverified:
     # A later save supersedes an open row by the target that its keep recorded, once: a row kept with no
     # target, or one already superseded, is replaced by no new edit. Most rows leave only with their whole
     # change (`write_intake_carried`), so the sentence names what closes every row. A page
-    # edit with a corrected old text or heading counts as another edit, and the first one is refused each time.
+    # edit with a corrected old text or heading replaces only a row that was refused for that place.
     replaceable = kept.target is not None and None not in kept.target and not kept.superseded
     corrected = replaceable and write_intake_carried.finds_its_place(kept.original)
     # A Cloud cell takes no dismissal until its gateway can confirm one.
-    ends = "dismiss this one" if write_intake_kept.person_parts_on() else "this one stays listed"
+    ends = (" and this one is still listed, dismiss it" if write_intake_kept.person_parts_on()
+            else ", this one can stay listed")
     error.kept_fate = (  # type: ignore[attr-defined]
         "This save stays kept; its reference is in `kept`."
         + (" A new edit that makes the same change replaces it." if replaceable else "")
-        + (f" If you corrected the old text or heading, {ends}." if corrected else ""))
+        + (f" If you corrected the old text or heading{ends}." if corrected else ""))
     error.kept_diagnostics = {  # type: ignore[attr-defined]
         "kept_state": "kept", "attempts": kept.attempts,
     }
@@ -205,8 +206,10 @@ class Kept:
     guard: Mapping[str, Any] | None
     #: The refused call's leaf fields, before the redeem's overrides.
     original: Mapping[str, Any]
-    #: A later save wrote the row's target after it was kept.
+    #: A later save replaced the row.
     superseded: bool
+    #: A later save wrote the row's target after it was kept, whether or not it replaced the row.
+    written_since: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -252,9 +255,9 @@ def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
     guards = kept.guard or _stated(custody, kept.original) or {}
     if not guards:
         # The keep recorded no version, so the merged call's own row id or guards hold the edit,
-        # as they hold a direct one: the leaf refuses a changed row inside the commit. A superseded
-        # row is known to have changed since, and no version shows which values came after the keep.
-        stated = None if kept.superseded else _stated(custody, leaf)
+        # as they hold a direct one: the leaf refuses a changed row inside the commit. A row that a
+        # later save wrote has changed since, and no version shows which values came after the keep.
+        stated = None if kept.written_since else _stated(custody, leaf)
         if stated is None:
             raise changed(vault_root, kept, _current(vault_root, custody, leaf, _fields(custody, kept.original)),
                           unverified=True)

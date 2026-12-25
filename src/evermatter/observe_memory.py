@@ -78,6 +78,11 @@ _REFUSED_ARGUMENTS: Mapping[str, str] = {
     "INVALID_SEMANTIC_DATE_ORDER": "as_of until",
     "INVALID_SEMANTIC_ANCHOR": "id",
     "DUPLICATE_SEMANTIC_ANCHOR": "id",
+    "SUPERSEDE_TARGET_NOT_FOUND": "unit span",
+    "SUPERSEDE_TARGET_AMBIGUOUS": "unit span",
+    "UNIT_NOT_FOUND": "unit span",
+    "STALE_UNIT_REFERENCE": "unit span",
+    "AMBIGUOUS_UNIT_REFERENCE": "unit span",
 }
 
 

@@ -16,6 +16,8 @@ from .kbdir import managed_relative
 PUBLIC_UNRESOLVED_LIMIT = 8
 PUBLIC_SOURCE_VALUE_BYTES = 256
 UNRESOLVED_CODE = "UNRESOLVED_SOURCE_CITATION"
+#: The argument and page field that `UNRESOLVED_CODE` is about.
+FIELD = "sources"
 UNRESOLVED_MESSAGE = "one or more explicit sources do not resolve to captured material"
 UNRESOLVED_REMEDIATION = (
     "Capture the original material as a governed Source or Evidence first, then retry the unchanged "
@@ -118,7 +120,7 @@ def claims_in(frontmatter: Mapping[str, Any], type_basis: note_types.Basis) -> t
     """Normalized explicit source values from the frontmatter of a parsed compiled page."""
     if not type_basis.selects(frontmatter.get("type"), note_types.compiled):
         return ()
-    raw = frontmatter.get("sources")
+    raw = frontmatter.get(FIELD)
     if raw is None or raw == "":
         return ()
     values = raw if isinstance(raw, list | tuple) else [raw]

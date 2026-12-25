@@ -619,7 +619,9 @@ def value_refusal(
     code = _public_error_code(refusal)
     kind = collection_refs.DeclaredValueError if by_declaration else OpError
     # The direct call's remediation for the same refusal: its own, else the code's (`OpError` fills it in).
-    return kind(code, _public_error_message(refusal, code), collection_remediation(refusal))
+    answer = kind(code, _public_error_message(refusal, code), collection_remediation(refusal))
+    answer.__cause__ = refusal  # as the direct call raises it, so the kept row reads the refused fields
+    return answer
 
 
 def _windowed_refusal(

@@ -86,6 +86,10 @@ def refusal(
     # The default remediation for MISSING_ARGUMENT sends a caller to a command line; this refusal says what to add.
     reply.remediation = None
     reply.writes = writes
+    # The fields whose value was refused, for the row that keeps the call (`write_intake_refused`). An unknown field is
+    # none of them: no save could hold it.
+    reply.refused_fields = tuple(sorted({
+        part for p in problems if p["type"] not in (_MISSING, _EXTRA) for part in p["loc"] if isinstance(part, str)}))
     return reply
 
 

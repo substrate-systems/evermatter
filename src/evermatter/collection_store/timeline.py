@@ -490,6 +490,10 @@ def unavailable() -> collections.CollectionError:
 
 #: The write arguments that state a timeline fact: closed tool-schema field names.
 ARGUMENTS = ("effective_at", "corrects")
+#: The one of them that a refusal of this module is about, by its code (`write_intake_refused`).
+# nosemgrep: ep-word-dict -- this module's own refusal codes, each with its closed tool-schema field name.
+REFUSED_ARGUMENT = {"EFFECTIVE_AT_INVALID": "effective_at", "EFFECTIVE_BEFORE_CURRENT": "effective_at",
+                    "TIMELINE_POINT_NOT_FOUND": "corrects"}
 #: The query argument that reads a field's timeline: a closed tool-schema field name.
 QUERY_ARGUMENT = "timeline"
 

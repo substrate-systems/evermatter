@@ -656,15 +656,14 @@ def test_a_kept_edit_whose_row_the_keep_could_not_read_offers_only_a_route_that_
     view = write_intake.read(vault, ref=ref)["queued_write"]
     listed = [(item["ref"], item["state"]) for item in write_intake.read(vault)["items"]]
     if stale:
-        # Only a keep that read the row's target recorded it, so only that row is superseded by the other save. With
-        # no recorded version, nothing tells a superseded row's values from the kept ones, so its redeem is
-        # unverified; elsewhere the leaf refuses the stale id.
-        superseded = unread == "version"
-        assert view["superseded"] is superseded
-        assert reply["error"]["code"] == ("KEPT_SAVE_TARGET_UNVERIFIED" if superseded
-                                          else "KEPT_SAVE_TARGET_CHANGED"), reply
-        # No new edit replaces a row already superseded, nor one whose keep recorded no target to match.
-        assert "replaces it" not in reply["error"]["message"]
+        # The other save set other values, so it does not replace the kept edit. Only a keep that read the row's target
+        # recorded it, so only that row knows of the other save. With no recorded version, nothing tells the newer
+        # values from the kept ones, so its redeem is unverified; elsewhere the leaf refuses the stale id.
+        found = unread == "version"
+        assert view["superseded"] is False
+        assert reply["error"]["code"] == ("KEPT_SAVE_TARGET_UNVERIFIED" if found else "KEPT_SAVE_TARGET_CHANGED"), reply
+        # No new edit replaces a row whose keep recorded no target to match.
+        assert ("replaces it" in reply["error"]["message"]) is found
         assert (row["status"], row["word_count"]) == ("draft", 99)
         assert view["state"] == "kept"
     else:

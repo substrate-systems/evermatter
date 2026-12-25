@@ -1062,7 +1062,7 @@ def test_a_kept_handed_over_file_closes_only_when_its_page_holds_its_words(
     ("save_source", {"note": "another reason"}, {}, {"raw_protection": True}, [], "kept"),
 ], ids=["whole", "other-text", "other-reason", "evidence-classes", "owner-only"], indirect=["cards"])
 def test_a_kept_hand_over_that_its_adoption_key_finds_closes_only_with_its_words(
-    vault: Path, cards: _Cards, kept: dict, landed: dict, options: dict, missing: list[str], state: str,
+    vault: Path, cards: _Cards, monkeypatch, kept: dict, landed: dict, options: dict, missing: list[str], state: str,
 ) -> None:
     """Defect: the redeem of a hand-over that had landed answered that nobody can tell whether it was saved."""
     cards.sent.update(sensitivity=kept.get("sensitivity", []), options=options)
@@ -1070,11 +1070,13 @@ def test_a_kept_hand_over_that_its_adoption_key_finds_closes_only_with_its_words
     # The key names the file by its id, so it finds only the page of that id.
     file_id = cards.call["files"][0]["file_id"]
     cards.sent["sensitivity"] = []
-    with _local_session("session-b"):
+    with _local_session("session-b"), monkeypatch.context() as patch:
+        if state == "applied":
+            # This save holds the whole row and would close it, so its settlement misses the row, as on a loaded vault.
+            patch.setattr(write_intake_kept, "_settle_resend", lambda *_args, **_kwargs: None)
         first = cards.land(1, adopt="card-1", file_id=file_id, **landed)["files"][0]
     assert first["outcome"] == "stored" and ("text" not in landed or first["transcription"]["state"] == "recorded")
-    # The later save took the row off the list, but not its input.
-    assert _kept_row(vault, ref)["state"] == "kept"
+    assert _open(vault, ref)
     stored = _vault_files(vault)
     assert ("text" in landed) is any(b"Card text." in data for data in stored.values())
 
@@ -1219,6 +1221,21 @@ def test_a_transcription_names_its_file_by_the_bytes_when_a_save_replaces_a_kept
     cards.land(1, text=text)
 
     assert _open(vault, ref) is (text != "Card text.")
+
+
+@_BOTH_LANES
+@pytest.mark.parametrize(("landed", "listed"), [
+    ({}, True), ({"text": "Card text."}, True), ({"text": "Card text.", "note": "The card of the spring visit."}, False),
+], ids=["bytes-alone", "without-its-note", "whole"])
+def test_a_later_save_of_the_same_bytes_replaces_a_kept_file_only_with_its_words(
+    vault: Path, cards: _Cards, landed: dict[str, str], listed: bool,
+) -> None:
+    """Defect: the same bytes alone closed a refused file save, so its transcription and its reason stood nowhere."""
+    ref = cards.keep(1, text="Card text.", note="The card of the spring visit.")
+
+    cards.land(1, **landed)
+
+    assert _open(vault, ref) is listed and len(_pinned_files(vault)) == int(listed)
 
 
 @pytest.mark.usefixtures("ready_intake")

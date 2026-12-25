@@ -33,6 +33,8 @@ Key = tuple[str, str | None]
 WHOLE = ""
 #: The collection part of an add that starts its own collection. A collection id is a UUID, so none begins so.
 FIRST_ROW = "new:"
+#: The collection part of a recap that names no episode, only its subject. The key of an episode begins with `ep-`.
+SUBJECT = "subject:"
 
 
 def key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
@@ -60,7 +62,9 @@ def _key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
     # even when the operation does not supply row values, as in a retraction.
     if custody.profile is None or for_resend and custody.binding == "collection":
         if values[0] is None:
-            return None
+            # A recap that names no episode has its subject as its target, apart from the recaps of a named episode.
+            subject = leaf.get(custody.names_itself) if custody.names_itself is not None else None
+            return (SUBJECT, vault.title_key(subject)) if isinstance(subject, str) and subject else None
         rest = values[1:]
         item = WHOLE if not rest else _text(rest[0]) if len(rest) == 1 else _text(list(rest))
         return _text(values[0]), item

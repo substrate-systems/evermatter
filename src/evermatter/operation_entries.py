@@ -105,9 +105,10 @@ class Custody:
     names_itself: str | None = None
     #: Whether the save can find an earlier copy of what it sends and write nothing: that copy can lack part of the input.
     finds_copies: bool = False
-    #: Whether a later save of this kind to the same target stands for this one: the target takes one such save, or each
-    #: replaces the one before it. Such a target alone closes a refused save. Any other target takes many saves, so a
-    #: later one closes the refused one only when it also makes its change (`write_intake_carried`).
+    #: Whether the target takes one such save, or a later one retires the one before it: once another save of this kind
+    #: landed on the target, the refused one can save nothing there any more. Such a target alone closes a refused
+    #: save. Any other target takes many saves, and there the later one must hold what the refused one would have saved
+    #: (`write_intake_carried`). Set it only where the writer refuses or retires (`stands_for_earlier`).
     replaces_earlier: bool = False
 
     def __post_init__(self) -> None:
@@ -119,10 +120,16 @@ class Custody:
             raise ValueError(f"only an append declares pins: {self.target}")
 
     @property
-    def names_only_its_container(self) -> bool:
-        """Whether two of these saves with the same target can add two different things, as two observations of a page
-        do. An add of a collection row names the row by its key, and an embed names the unit that it embeds."""
-        return self.effect == "append" and self.profile is None and len(self.target) == 1
+    def names_a_page(self) -> bool:
+        """Whether the target is a page or a statement of one, which answers to a title, a path and an id."""
+        return self.profile is None and self.target[0] == ("path",) and self.binding != "relation_review"
+
+    def stands_for_earlier(self, arguments: Mapping[str, Any]) -> bool:
+        """Whether a later save with the target of `arguments` stands for this one whatever it holds (`replaces_earlier`).
+
+        A save that is only named by its subject has no target that a later one could replace: a recap without its
+        episode starts another episode."""
+        return self.replaces_earlier and (self.names_itself is None or _value_at(arguments, self.target[0]) is not None)
 
     def pinned(self, arguments: Mapping[str, Any]) -> bool:
         """Whether `arguments` pin a version of the container this append adds to."""
@@ -1210,7 +1217,7 @@ _SAVES_NOW = _literal("validate_only", False, True)
 #: Within a command the first matching row wins. A preview (`validate_only`) saves nothing to keep.
 #: `edit_memory` rows hold the operation form, so its guard is a path into `operation`.
 SINGLETON_CUSTODY: Mapping[str, tuple[CustodyRow, ...]] = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its closed custody data.
-    "remember": (CustodyRow((_SAVES_NOW,), _custody("create", "title", replaces_earlier=True)),),
+    "remember": (CustodyRow((_SAVES_NOW,), _custody("create", "title")),),
     "edit_memory": (CustodyRow((_SAVES_NOW,), _custody(
         "update", "path", binding="page", guard=(_guard("operation.expected_hash", "content_hash"),),
     )),),
@@ -1224,9 +1231,9 @@ SINGLETON_CUSTODY: Mapping[str, tuple[CustodyRow, ...]] = MappingProxyType({  # 
             _literal("correction", None, True), _literal("raw_protection", True), _literal("adoption", None, True),
             _literal("import_identity", None, True), _literal("derivative", None, True),
             _literal("source_identity", None, True),
-        ), _custody("create", "title", "url", "source_identity", replaces_earlier=True)),
+        ), _custody("create", "title", "url", "source_identity")),
         CustodyRow((_literal("correction", None, True),), _custody(
-            "create", "title", "url", "source_identity", finds_copies=True, replaces_earlier=True)),
+            "create", "title", "url", "source_identity", finds_copies=True)),
         CustodyRow((), _custody("update", "correction.supersedes", binding="source_correction", replaces_earlier=True, guard=(
             _guard("correction.expected_hash", "as_sent", required=True),
         ))),
