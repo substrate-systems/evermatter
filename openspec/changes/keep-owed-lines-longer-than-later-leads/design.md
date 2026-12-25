@@ -19,7 +19,7 @@ The examples below use an invented person who never uses exclamation marks and g
 
 **Non-goals:**
 
-- Moving lines that were saved earlier, or what a save says about its reach. That is a change of its own, `say-where-a-standing-line-reaches`, and nothing here needs it.
+- Moving lines that were saved earlier, or what a save says about its reach. That is a change of its own, and nothing here needs it.
 - Lines with the trait `standing` (decisions and constraints). They have the rules block.
 - A project that touches no domain and names no workspace: no profile is served there, so none is owed.
 - A smaller size for the fields that no step cuts.

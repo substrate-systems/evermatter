@@ -18,7 +18,7 @@ The default connector reply has a fixed size. When it is too long, the fit drops
 
 The packet of either engine does not change, so REST, the CLI and `response_detail="full"` stay as they are. A default reply that already fits keeps its form, and gains the number of lines that this bound left out.
 
-What a save says about the reach of its lines is a separate change, `say-where-a-standing-line-reaches`. This one does not depend on it.
+What a save says about the reach of its lines is a separate change. This one does not depend on it.
 
 ## Capabilities
 
