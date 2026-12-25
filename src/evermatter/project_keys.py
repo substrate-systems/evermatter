@@ -20,7 +20,7 @@ import logging
 import re
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING
@@ -123,6 +123,9 @@ class ProjectRegistry:
     # `binding_findings` read that.
     project_to_repositories: dict[str, tuple[str, ...]] = field(default_factory=dict)
     project_to_workspaces: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # False when a registry is there and could not be read, so these are the built-in keys. A vault with no registry
+    # reads as True: it declares no project.
+    readable: bool = field(default=True, compare=False)
 
     @property
     def keys(self) -> tuple[str, ...]:
@@ -240,14 +243,15 @@ def _load_project_registry(path: Path, read_registry: Callable[[], bytes]) -> Pr
         log.warning(
             "project-keys.yaml unreadable (%s); using built-in fallback set", e
         )
-        return _fallback_registry()
+        # A guarded read reports a missing file as its own error, whose cause says so.
+        return replace(_fallback_registry(), readable=isinstance(e.__cause__, FileNotFoundError))
 
     registry = _registry_from_data(data)
     if registry is None:
         log.warning(
             "project-keys.yaml has no `projects:` mapping; using fallback"
         )
-        return _fallback_registry()
+        return replace(_fallback_registry(), readable=False)
     for finding in registry.binding_findings():
         # The owner sees the same findings in the audit (`project_binding`); a log line is for the operator.
         log.warning("project-keys.yaml: %s", finding)
@@ -271,6 +275,8 @@ class ProjectBindings:
     #: Each registered key's display name: the last segment of its registered folder. No default: a mappingproxy
     #: default is refused by dataclasses before Python 3.12, and `of` always passes it.
     labels: Mapping[str, str]
+    #: `ProjectRegistry.readable`: False when these are the built-in keys because the vault's registry could not be read.
+    readable: bool = True
 
     @classmethod
     def of(cls, registry: ProjectRegistry) -> ProjectBindings:
@@ -286,6 +292,7 @@ class ProjectBindings:
                 key: str(registry.folder_for(key) or key).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] or key
                 for key in registry.keys
             }),
+            readable=registry.readable,
         )
 
     def working_subjects(
