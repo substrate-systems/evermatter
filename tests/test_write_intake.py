@@ -9046,6 +9046,42 @@ def test_a_typed_edit_operation_is_stored_as_json_and_replayed(vault: Path, mana
     assert "1%, 10%, 50%, 100%" in (vault / page).read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("key", [{}, {"idempotency_key": "one-key"}], ids=["no key", "own key"])
+@pytest.mark.parametrize("claim", ["read", "unread"])
+def test_a_typed_edit_sent_again_is_answered_from_its_claim(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, claim: str, key: dict
+) -> None:
+    """Defect: the claim of an edit covers its normalised arguments, and the look at that claim took them as they came.
+    A saved edit that was sent again to a busy line met no claim and was queued as a second save, or was told that
+    its key belongs to another call."""
+    writer, _holder = managers
+    page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
+
+    def send(steps: str) -> dict:
+        operation = ReplaceStringOperation(kind="replace_string", old_string="1%, 5%, 25%, 100%", new_string=steps)
+        return _send(_command("edit_memory"), vault,
+                     {"path": page, "why": "A source corrected it.", "operation": operation, **key})
+
+    once = "1%, 5%, 25%, 100%, and then it stays"  # made twice, the page would say so twice
+    assert "queued_write" not in send(once)
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.5")
+    ahead = writer._capture_queue.enter_line()
+    try:
+        with _unread_claims(monkeypatch) if claim == "unread" else nullcontext():
+            answer = _answered(lambda: send(once))
+        if key and claim == "read":
+            assert _answered(lambda: send("another text"))["code"] == "IDEMPOTENCY_KEY_REUSED"
+    finally:
+        writer._capture_queue.leave(ahead)
+    if claim == "read":
+        assert answer["committed"] is True and "an identical save already landed" in answer["user_summary"], answer
+    else:
+        assert answer["state"] == "queued" and answer["committed"] is None, answer
+        _wait_for_state(vault, answer["queued_write"]["ref"], "applied")
+    _wait_for_drainer_recount(vault)
+    assert (vault / page).read_text(encoding="utf-8").count("and then it stays") == 1
+
+
 def test_the_same_explicit_identity_with_a_different_payload_lands_two_pages(
     vault: Path, managers, drainer
 ) -> None:

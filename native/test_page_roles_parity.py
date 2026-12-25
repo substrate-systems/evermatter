@@ -367,9 +367,28 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
                     assert oracle["source_resolution"]["selected_path"] == corrected["path"], (name, extra)
             same_reply(*await both(corrected["path"]), "the corrected source")
 
+            # A page that links the old one shows the link as stored, for the old title can hold what was taken back. A
+            # second correction keeps its title, as most do, and the title names the page that speaks.
+            note = "Knowledge Base/Notes/Insights/Where to moor.md"
+            link = f"[[{path.removesuffix('.md')}]]"
+            await asyncio.to_thread(save, vault_root, note, f"---\ntype: insight\ntitle: Where to moor\n---\n\nAs {link} says.\n")
+            now = (await both(corrected["path"]))[0]
+            last = await call(client, "save_source", {
+                "title": now["title"], "source_kind": "manual-documentation", "detail": "full",
+                "content": "Moor at the east quay.",
+                "options": {"correction": {
+                    "supersedes": now["ref"], "expected_hash": now["content_hash"], "reason": "the wrong quay again"}},
+            })
+            for rel in (note, last["path"]):
+                await derived(vault_root, rel)
+            shown = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": note})
+            assert shown.reply["body"] == f"As {link} says.\n", shown
+            named = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": now["title"]})
+            assert named.reply["path"] == last["path"], named
+
             # A receipt that cannot be read says no less.
-            receipt, = source_corrections.receipt_root(vault_root).glob("*.json")
-            await asyncio.to_thread(receipt.write_text, "not a receipt")
+            for receipt in source_corrections.receipt_root(vault_root).glob("*.json"):
+                await asyncio.to_thread(receipt.write_text, "not a receipt")
             early = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": path})
             assert (early.status, early.reason, early.reply) == ("not_served", "replaced", None)
 

@@ -28,6 +28,7 @@ def state(root: Path) -> dict[str, Any] | None:
     """
     from . import (
         date_precision,
+        entity_types,
         relation_registry,
         semantic_blocks,
         semantic_kinds,
@@ -44,6 +45,9 @@ def state(root: Path) -> dict[str, Any] | None:
             return None
         language = semantic_language_registry.load_registry(root)
         relations = relation_registry.load_registry(root)
+        # The engine uses no type. Without them Python cannot look for a unit's stored links and says so, and the engine
+        # would not.
+        entity_types.load_entity_types(root)
         statuses = _statuses(root)
     except (RegistryError, OSError, ValueError):
         return None

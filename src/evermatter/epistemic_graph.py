@@ -3949,8 +3949,10 @@ class EpistemicGraphIndex:
 
         return store_mode.store_mode_for_reads(self.vault_root) or self.path.exists()
 
-    def available(self) -> bool:
-        conn = self._open_read_snapshot()
+    def available(self, *, reader: Callable[[str], bool] | None = None) -> bool:
+        """Whether the graph can answer; `reader` is a restricted caller's view
+        (`_open_read_snapshot`)."""
+        conn = self._open_read_snapshot(reader=reader)
         if conn is None:
             return False
         conn.close()
@@ -11263,6 +11265,7 @@ class EpistemicGraphIndex:
         truncated: set[str] | None = None,
         admits: Callable[[str], bool] | None = None,
         governed: bool = False,
+        reader: Callable[[str], bool] | None = None,
     ) -> list[GraphNeighbor]:
         """Typed edges touching `seeds` in both directions, batched over SQL.
 
@@ -11313,6 +11316,11 @@ class EpistemicGraphIndex:
         pages wrote, so they keep the default; a reader that serves each edge
         with its origin asks for as many as it can serve.
 
+        `reader` is a restricted caller's release decision (`egress.visible_page_filter`), None
+        for the owner. It decides only whether the graph may be read (`_open_read_snapshot`): a
+        lag of pages it withholds is none. It filters no row: `keep` re-resolves the links, and the
+        caller drops a neighbour outside its view, as it does for a current graph.
+
         `governed` is for a restricted store caller (`graph_released.governed_reads`): every
         statement
         then takes only the rows that caller is released, so a withheld page's rows spend none of
@@ -11347,7 +11355,7 @@ class EpistemicGraphIndex:
             if rel not in seed_order:
                 seed_order[rel] = i
         seed_paths = list(seed_order)
-        conn = self._open_read_snapshot()
+        conn = self._open_read_snapshot(reader=reader)
         if conn is None:
             if refuse_unavailable:
                 raise GraphSnapshotUnavailable("the graph read snapshot is unavailable")
@@ -14016,6 +14024,7 @@ def graph_context(
     include_lag: bool = True,
     refuse_deadline: bool = False,
     governed: bool = False,
+    reader: Callable[[str], bool] | None = None,
 ) -> dict[str, Any]:
     """Return a bounded, read-only graph neighborhood for a path or query.
 
@@ -14033,6 +14042,9 @@ def graph_context(
     `governed` reads owned rows through the caller's bound store views, so a page the caller is not
     released
     spends no limit or count (`graph_released.governed_reads` binds them and says when to).
+    `reader` is a restricted caller's release decision (`egress.visible_page_filter`), `None` for
+    the owner: a graph that trails only by pages it withholds is current for that caller
+    (`EpistemicGraphIndex._open_read_snapshot`). It filters no row; `keep` does.
 
     A replaced Source is left out in the same way for every caller, and leaves the owner the owner.
     """
@@ -14053,7 +14065,7 @@ def graph_context(
 
     check_deadline()
     idx = EpistemicGraphIndex(vault_root)
-    conn = idx._open_read_snapshot()
+    conn = idx._open_read_snapshot(reader=reader)
     if conn is None:
         check_deadline()
         unavailable: dict[str, Any] = {

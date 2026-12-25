@@ -2110,6 +2110,7 @@ def fitted_recall(
         capture_carrier,
         cli_ops,
         episode_nudge,
+        read_door_serve,
         recall_fit,
         release_notes,
         reporting_detail,
@@ -2119,8 +2120,9 @@ def fitted_recall(
         write_intake,
         write_intake_recall,
     )
+    from .read_door import in_door, left_out
 
-    added = {key: reply[key] for key in appended}
+    whole, added = reply, {key: reply[key] for key in appended}
     pending = None
     try:
         app_id = gateway_app_id()
@@ -2159,6 +2161,9 @@ def fitted_recall(
     if "learning" in released and (fitted is None or "learning" in fitted.cut):
         working_set_learning.undelivered(vault_root, released)
     if fitted is None:
+        if in_door():
+            # A refusal is worded, logged and timed by the worker.
+            read_door_serve.hand_back("refused")
         served_context.restate(vault_root, row, None)
         wider = ({"max_chars": working_set.DEFAULT_BUDGET_CHARS} if size < working_set.DEFAULT_BUDGET_CHARS
                  else {"max_chars": working_set.MAX_BUDGET_CHARS, "response_detail": "full"})
@@ -2174,6 +2179,7 @@ def fitted_recall(
         reply.pop("vocabulary_delta", None)
     if fitted.cut:
         served_context.restate(vault_root, row, fitted.packet)
+        left_out(whole, reply)
     if pending is not None and "update_notice" in reply and not pending[1]():
         del reply["update_notice"]
     return notices.send(reply, form)

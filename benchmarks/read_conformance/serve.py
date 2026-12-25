@@ -127,6 +127,24 @@ class Door:
         identity = await asyncio.to_thread(reserved_paths.await_identity_catalogue_warm, self._vault, timeout)
         return {"warm_finished": not thread.is_alive(), "graph": graph, "identity": bool(identity)}
 
+    async def settle_recall(self, timeout: float = 60.0) -> None:
+        """Bring what a recall reads beside the store up to it, as a service that has run for a while has it.
+
+        The first recall of a vault makes the index that every later one reads, and maintenance makes the list of what
+        is due. An engine reads both and refuses to answer from one that is behind.
+        """
+        from evermatter import due_state, recall_summary
+
+        await asyncio.to_thread(due_state.reconcile, self._vault)
+        until = time.monotonic() + timeout
+        while True:
+            reply = (await self.call("recall_context", {"turn": "warm up", "response_detail": "full"})).reply
+            if recall_summary.expand(reply).get("map", {}).get("stale") is False:
+                return
+            if time.monotonic() > until:
+                raise SystemExit(f"recall's index did not come to rest: {reply.get('user_summary')}")
+            await asyncio.sleep(0.2)
+
     async def rest(self, timeout: float = 180.0) -> None:
         """Wait until the store owes nothing to the writes so far. A vault that keeps its pages in files has no such work."""
         from evermatter.collection_store import connection
