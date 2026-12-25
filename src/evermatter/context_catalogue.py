@@ -671,6 +671,14 @@ class ContextCatalogue:
         conn = self._connect()
         return [] if conn is None else [row[0] for row in conn.execute("SELECT entry_id FROM entries WHERE profile = 1")]
 
+    def paths_without_entry(self, paths: Iterable[str]) -> set[str]:
+        """Those of `paths` that no fold has stored yet, so nothing here knows their type or topics."""
+        wanted = set(paths)
+        conn = self._connect()
+        if conn is None or not wanted:
+            return wanted
+        return wanted - {str(row[0]) for row in _selected(conn, "SELECT path FROM entries", "path", sorted(wanted))}
+
     def paths_declaring(self, accepts: Callable[[str], bool]) -> set[str] | None:
         """The paths of the entries whose own `topics` declare a value that `accepts` takes; None when unreadable.
 

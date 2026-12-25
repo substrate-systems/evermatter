@@ -9801,7 +9801,7 @@ def read_memory_stored(
     Procedures: approval, when present, is approved, stale (owner) or unapproved; absent reads unapproved.
 
     Args:
-        path: Vault-relative path or KB shorthand.
+        path: Vault-relative path, KB shorthand or skill:// address.
         frontmatter_only: Only frontmatter.
         include_history: Edit/supersession history.
         links: Inbound/outbound wikilinks.
@@ -9831,6 +9831,14 @@ def read_memory_stored(
     if expand_embeds and (unit_ref is not None or frontmatter_only or include_raw or brief
                          or continuation is not None or offset is not None or context_views_module.in_view_namespace(path)):
         raise ValueError("INVALID_EMBED_READ_OPTIONS: expand_embeds requires a page body read")
+    # A skill's file may be named by the address its skill result gives. Only this read takes that spelling: it
+    # becomes the file's vault path here, before any part of the read, and `resolve_page`, which writes share, never
+    # sees it.
+    if path.strip().startswith("skill://"):
+        from . import skills_extension
+
+        with principal_module.declared_purpose_scope(purpose):
+            path = skills_extension.file_path(vault_root, path.strip())
     if brief:
         # A brief is a derived view over one subject, never a page: it takes none of a page's read options.
         if unit_ref is not None or frontmatter_only or include_history or links or include_raw or units or offset is not None:
@@ -11568,6 +11576,67 @@ def op_read_agenda(vault_root: Path) -> dict:
     from . import agenda_census
 
     return agenda_census.census(vault_root)
+
+
+def op_session_profile(
+    vault_root: Path,
+    repositories: _TouchedRepositories = None,
+    repository: str | None = None,
+    workspace: str | None = None,
+) -> dict:
+    """Read the whole profile of the product that a session's folder belongs to, for the session-start hook.
+
+    `state` is `ready`, `none`, `unavailable` or `off`. A failure is never `none`.
+
+    Args:
+        repositories: The repositories that the session touches, most recent first, at most four.
+        repository: The repository of the session's folder.
+        workspace: The session's folder, as its key or its absolute path.
+    """
+    from . import domain_profiles, project_binding
+    from .collection_store import ownership
+    from .vault_store import read as store_read
+
+    # Refused before any read, as recall refuses it.
+    touched = repository_identity_module.touched_repositories(repositories)
+    if workspace and (folder := project_binding.recall_folder(workspace)):
+        workspace, found_repository = folder
+        repository = repository or found_repository
+    unread = domain_profiles.session_reply(domain_profiles.SESSION_UNAVAILABLE)
+    with ExitStack() as scope:
+        # The deadline of recall: the door's own in a service, or the nearer one that the request already carries.
+        if request_budget_module.current() is not None:
+            if (seconds := request_budget_module.activation_budget_seconds()) is not None:
+                scope.enter_context(request_budget_module.capped(seconds))
+        elif readiness_module.runtime_managed():
+            scope.callback(request_budget_module.reset_current, request_budget_module.set_current(
+                request_budget_module.RequestBudget(seconds=request_budget_module.ACTIVATION_DOOR_BUDGET_SECONDS)
+            ))
+        with egress_module.disclosure_boundary(vault_root, "session_profile", join_existing=True) as collector:
+            try:
+                with (
+                    ownership.read_scope(vault_root, finalize=True),
+                    state_paths_module.resolution_scope(),
+                    working_set_runtime_module.defer_index_refreshes(),
+                    egress_module.proven_withheld_scope(),
+                    store_read.request_snapshot(Path(vault_root)),
+                    store_read.serving_answers(),
+                ):
+                    reply = unread
+                    with request_budget_module.optional_read("session_profile") as run:
+                        if run:
+                            try:
+                                caller = context_views_module.CallerView.current(Path(vault_root))
+                                compiled = domain_profiles.compile_session_profile(
+                                    Path(vault_root), caller, repository=repository, workspace=workspace,
+                                    repositories=touched,
+                                )
+                                reply = egress_module.guard_session_profile(vault_root, compiled, caller)
+                            except Exception:  # noqa: BLE001 - said as `unavailable`, never as `none`
+                                log.warning("session profile unavailable", exc_info=True)
+                    return _in_emitted_scheme(reply)
+            finally:
+                egress_module.emit_boundary_receipt(collector)
 
 
 def op_manage_faces(
@@ -19941,7 +20010,8 @@ _RC = frozenset({"rest", "cli"})
 # `get_video_frames` returns MCP image content blocks (a FastMCP ToolResult) —
 # meaningless through the REST/CLI JSON envelopes, so it is mcp-only.
 _M = frozenset({"mcp"})
-# `read_agenda` serves a script through the running service; no agent or registry CLI route offers it.
+# `read_agenda` serves a script and `session_profile` the session-start hook, both through the running service; no agent
+# or registry CLI route offers them.
 _R = frozenset({"rest"})
 _SPEC: tuple[tuple, ...] = (
     ("served_context", op_served_context, 2, False, False, None, _RC),
@@ -19997,6 +20067,7 @@ _SPEC: tuple[tuple, ...] = (
     ("memory_settings", memory_settings_module.op_memory_settings, 1, True, False, None, _M),
     # A leaf, as `record_memory` is: its rows take the content commands' projector and receipt outcome.
     ("read_agenda", op_read_agenda, 1, False, False, None, _R),
+    ("session_profile", op_session_profile, 1, False, False, None, _R),
 )
 
 
@@ -20530,6 +20601,17 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         _R,
         ("read_agenda",),
         {"public_title": "Read the whole agenda for a script", "surface": "service", "actions": (), "first_run_safe": True},
+    ),
+    (
+        "session_profile",
+        op_session_profile,
+        1,
+        False,
+        False,
+        None,
+        _R,
+        ("session_profile",),
+        {"public_title": "Read a session's whole product profile for the hook", "surface": "service", "actions": (), "first_run_safe": True},
     ),
     (
         "manage_memory_file",

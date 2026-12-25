@@ -4447,6 +4447,44 @@ def _package_skills_main(argv: list[str]) -> int:
     return 0
 
 
+def _install_antigravity(args: argparse.Namespace) -> int:
+    """`install-hook --client antigravity`: one plugin holds the hooks, the rule, the skills and the connection."""
+    from . import antigravity_plugin
+    from .env_compat import inherited_environment
+
+    try:
+        if args.check:
+            report = antigravity_plugin.check()
+        else:
+            route = antigravity_plugin.connection(
+                mcp_url=args.mcp_url, vault=args.vault, environ=dict(inherited_environment()), cwd=Path.cwd()
+            )
+            report = antigravity_plugin.install(route)
+    except (OSError, RuntimeError, ValueError) as e:
+        print(f"evermatter install-hook: {e}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(report))
+        return 0 if report["success"] else 1
+    if args.check:
+        said = f"[{'ok' if report['success'] else '!!'}] antigravity: {report['installed'] or 'no plugin'}"
+        print(said if report["success"] else f"{said}. {report['outcome']}")
+        for name in report["differs"][:10]:
+            print(f"  differs: {name}")
+        if not report["success"]:
+            print("Run `evermatter install-hook --client antigravity` to install this package's plugin.")
+        return 0 if report["success"] else 1
+    print(f"{report['outcome']} It connects to {report['connection']}.")
+    if report["server_answered"] is False:
+        print("That server did not answer now. Antigravity connects when it runs.")
+    print("Remove it with `agy plugin uninstall evermatter`.")
+    print(
+        "If Antigravity is open, close it now and start it again: until then it goes on with its old server. "
+        "Before a later change of the connection, close it first."
+    )
+    return 0
+
+
 def _install_hook_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="evermatter install-hook",
@@ -4457,15 +4495,28 @@ def _install_hook_main(argv: list[str]) -> int:
             "a UserPromptSubmit hook that reminds the agent to consult the KB before "
             "answering (read), plus structural PreCompact/SessionStart recovery. "
             "Claude also supports SessionEnd; pinned Codex 0.144.3 does not. "
+            "For Antigravity it installs one plugin with the connection, the "
+            "skills, the rule and the hooks. "
             "Language-agnostic and cheap (gated + cooldown). "
             "Re-running is idempotent."
         ),
     )
     parser.add_argument(
         "--client",
-        choices=("claude", "codex", "all"),
+        choices=("claude", "codex", "antigravity", "all"),
         default=None,
-        help="client hook config to wire/check (default: claude for install; both for --check)",
+        help=(
+            "client hook config to wire/check (default: claude for install; claude and codex for --check, "
+            "which `all` means too)"
+        ),
+    )
+    connection = parser.add_mutually_exclusive_group()
+    connection.add_argument(
+        "--mcp-url",
+        help="with --client antigravity: the server that the plugin connects to (default: the one your other clients use)",
+    )
+    connection.add_argument(
+        "--vault", help="with --client antigravity: the vault folder of a server that the plugin starts itself"
     )
     parser.add_argument(
         "--activation-mode",
@@ -4532,6 +4583,15 @@ def _install_hook_main(argv: list[str]) -> int:
         or args.refresh_max_activation_chars is not None
     ) and (args.check or args.uninstall or args.client == "all"):
         parser.error("checkpoint selection requires a single-client installation")
+    if args.client == "antigravity":
+        if args.uninstall:
+            parser.error("remove the plugin with `agy plugin uninstall evermatter`")
+        known = {"client", "check", "json", *(() if args.check else ("mcp_url", "vault"))}
+        if others := sorted(name for name, value in vars(args).items() if value and name not in known):
+            parser.error(f"--client antigravity takes no {', '.join('--' + name.replace('_', '-') for name in others)} here")
+        return _install_antigravity(args)
+    if args.mcp_url or args.vault:
+        parser.error("--mcp-url and --vault belong to --client antigravity")
 
     from . import install_hook as hook_module
 

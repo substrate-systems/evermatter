@@ -5587,6 +5587,31 @@ def page_text_bounds(
     }
 
 
+def guard_session_profile(vault_root: Path, compiled: Any, caller: Any, *, purpose: str | None = None) -> dict[str, Any]:
+    """Release a compiled session profile whole, or answer that it could not be read.
+
+    Every served line and every named page is decided again, on the policy as it is now and not as the compile read it.
+    The reply carries counts over all of its lines, so one lost release withholds the whole of it.
+    """
+    from .. import context_views, domain_profiles
+
+    if compiled.reply["state"] != domain_profiles.SESSION_READY:
+        return compiled.reply  # it names nothing of the vault
+    root = Path(vault_root)
+    with state_paths.outside_resolution_scope(), policy_module.outside_request_policy_snapshot():
+        now = context_views.CallerView.current(root, purpose=purpose)
+        released = (
+            (now.binding, now.domains_admitted, now.projects_admitted)
+            == (caller.binding, caller.domains_admitted, caller.projects_admitted)
+            and (not compiled.full_source or unrestricted_source_access(root, purpose=now.purpose))
+            and all(map(domain_profiles.session_pages(root, now), compiled.paths))
+            and all(verdict == UNIT_KEPT for verdict in classify_units(
+                root, copy.deepcopy(list(compiled.units)), purpose=now.purpose, whole_pages=True,
+            ))
+        )
+    return compiled.reply if released else domain_profiles.session_reply(domain_profiles.SESSION_UNAVAILABLE)
+
+
 def guard_working_set(
     vault_root: Path,
     packet: dict[str, Any],
@@ -9338,6 +9363,7 @@ _COMMAND_PROJECTOR_KIND: dict[str, str] = {
     "plan_memory": "structure",
     # The agenda census serves rows of the owner's collections, as the Records queries do.
     "read_agenda": "structure",
+    "session_profile": "structure",
     # The context packet has its own guard (`guard_working_set`, design D7) and
     # the dispatcher cross-check behind it. It is declared `structure` because
     # what it emits is refs and short provenance-bearing excerpts naming vault
@@ -9376,6 +9402,7 @@ _COMMAND_OUTCOME_ADAPTER: dict[str, str] = {
     "record_memory": "structure",
     "plan_memory": "structure",
     "read_agenda": "structure",
+    "session_profile": "structure",
     "inspect_captured_sources": "structure",
     "inspect_name_drift": "structure",
     "inspect_source_url": "structure",

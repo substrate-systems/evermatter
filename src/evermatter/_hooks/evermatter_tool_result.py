@@ -270,16 +270,19 @@ def _event(data: dict, client: str | None) -> tuple[str, object, object, bool, s
 
     Claude Code, Codex and Grok Build name these fields alike (snake_case or camelCase; Grok's result is under
     `toolResult` and `tool_response`). Antigravity differs: `toolCall` holds the name and arguments, `result` is a string and a
-    failed call carries an `error` string. A subagent runs in a conversation of its own, so Antigravity keys the
+    failed call carries an `error` string. A tool that it loads on demand is called through a tool of its own. A subagent runs in a conversation of its own, so Antigravity keys the
     state on `rootConversationId`: a save made there counts for the turn the person is in. A client without that
     field (before CLI 1.5.22 or App 2.38) leaves the key empty and records nothing.
     """
     if client == "antigravity":
         call = data.get("toolCall") if isinstance(data.get("toolCall"), dict) else {}
         error = data.get("error")
+        name, tool_input = _capture()._state_core().optional_sibling_module("evermatter_antigravity.py").called(
+            call.get("name"), call.get("args")
+        )
         return (
-            str(call.get("name") or ""),
-            call.get("args"),
+            name,
+            tool_input,
             data.get("result"),
             isinstance(error, str) and bool(error.strip()),
             str(data.get("rootConversationId") or ""),
@@ -359,6 +362,10 @@ def _run(args: argparse.Namespace) -> int:
         return 0  # never guess where data lives
     if os.environ.get("EVERMATTER_CAPTURE_NUDGE_DISABLE"):
         return 0
+    core = capture._state_core()
+    antigravity = core.optional_sibling_module("evermatter_antigravity.py") if args.client == "antigravity" else None
+    if antigravity is not None:
+        capture._account_level = antigravity.follow_connection(core, capture._hook_home())
     raw = sys.stdin.read(_MAX_INPUT_BYTES + 1)
     if not raw.strip() or len(raw) > _MAX_INPUT_BYTES:
         return 0
@@ -368,6 +375,8 @@ def _run(args: argparse.Namespace) -> int:
     tool_name, tool_input, response, client_error, session_id = _event(data, args.client)
     if not re.search(capture._KB_SERVER, tool_name, re.I):
         return 0
+    if antigravity is not None and antigravity.began_elsewhere(capture._hook_home(), session_id):
+        return 0
     payloads, errored = _grok_payloads(response) if args.client == "grok" else _payloads(response)
     errored = errored or client_error
     try:
@@ -376,7 +385,6 @@ def _run(args: argparse.Namespace) -> int:
         kept = None  # the cut text still says what it can
     if kept is not None:
         payloads = [kept]
-    core = capture._state_core()
     hook_home = capture._hook_home()
 
     mcp_mode = os.environ.get("EVERMATTER_RETRIEVE_INJECT", "").strip().lower() == "mcp"
@@ -384,6 +392,9 @@ def _run(args: argparse.Namespace) -> int:
     proven = _proven_level(tool_name, tool_input, payloads, args.account_level) if teaches else None
     if proven is not None:
         core.save_hook_cadence(hook_home, *proven, account=args.account_level)
+    if teaches and antigravity is not None:  # its plugin has no update of its own
+        for payload in payloads:
+            antigravity.note_release(core, hook_home, _unwrapped(payload))
 
     # At `off` the Stop hook returns before it reads the state, so a mark would only wait for the next take.
     # While no level is known the mark is kept: the level may be learned later in this turn.
