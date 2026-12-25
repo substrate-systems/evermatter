@@ -372,7 +372,8 @@ def test_a_reply_names_each_page_that_it_counts(side):
 
     assert asyncio.run(scenario()) == {
         "unprocessed-sources": {"Slip", "Other"}, "stale": {"Zinc", "Links"}, "activation": {"Anvil", "Zinc", "Links", "Other"},
-        "relation-debt": {"Anvil", "Zinc"}}
+        # The audit also names the registry by which it told a relation from a link.
+        "relation-debt": {"Anvil", "Zinc", "relation-registry"}}
 
 
 # --- Stale conclusions -----------------------------------------------------------------------
@@ -696,27 +697,30 @@ def test_headers_that_the_port_does_not_read_do_not_guess(side):
 @pytest.mark.parametrize("asked", [BACKLOG, STALE, DEBT, UNLINKED, PAIRS], ids=["backlog", "stale", "activation", "unlinked", "pairs"])
 def test_a_page_that_names_the_registry_of_its_words_stays_with_python(side, asked):
     """Python reads the status of such a page in the registry that it names, and an activation its relations too. The frame
-    has the vault's own, by which the audit judges each page that leads nowhere."""
+    has the vault's own, so the two lists of the audit's findings take no such page, with a status or without."""
+    audited = asked in (UNLINKED, PAIRS)
+
     async def scenario():
         async with serving() as client:
             await side.opened(client)
             make, name = (source, "Sources/Notes/Slip.md") if asked is BACKLOG else (page, "Shelf/Slip.md")
             days = {"captured": days_ago(50), "updated": days_ago(500)}
+            # Without a pair that some page asserts, neither side reads a page.
+            if asked is PAIRS:
+                await side.write({"Shelf/Rasp.md": page("Rasp", "x"), "Shelf/Awl.md": page("Awl", opposing("Rasp"))})
             await side.write({name: make("Slip", "The kiln cools slowly.", registry_scope="quay", **days)})
             if asked is DEBT:
                 counted = json.loads(await asyncio.to_thread(side.python, asked))["coverage"]
                 assert counted["definitions_unavailable_pages"] == 1, "control: Python measures no relation of the page"
+            if asked is DEBT or audited:
                 await side.refused(asked, "page_unported")
             else:
                 await side.same(asked)
             await side.write({name: make("Slip", "The kiln cools slowly.", registry_scope="quay", status="laid-up", **days)})
-            if asked is UNLINKED:
-                assert name in [item["path"].removeprefix(side.managed) for item in await side.items(asked)]
-            else:
-                await side.refused(asked, "page_unported")
+            await side.refused(asked, "page_unported")
 
     asyncio.run(scenario())
-    assert side.told["served"] == (0 if asked is DEBT else 2 if asked is UNLINKED else 1)
+    assert side.told["served"] == (0 if asked is DEBT or audited else 1)
 
 
 @pytest.mark.parametrize("asked", [BACKLOG, STALE, DEBT, UNLINKED, PAIRS], ids=["backlog", "stale", "activation", "unlinked", "pairs"])

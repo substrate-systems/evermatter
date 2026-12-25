@@ -26,8 +26,8 @@ pub struct Candidate {
     pub named: Vec<String>,
 }
 
-const WIKILINK: &str = "wikilink";
-const FRONTMATTER_SOURCES: &str = "frontmatter_sources";
+pub const WIKILINK: &str = "wikilink";
+pub const FRONTMATTER_SOURCES: &str = "frontmatter_sources";
 
 /// `_dedupe_candidates`, and the cut to `limit`: the first of the candidates that agree in from, to, relation and method.
 pub fn first_of_each(candidates: Vec<Candidate>, limit: i64) -> Vec<Candidate> {

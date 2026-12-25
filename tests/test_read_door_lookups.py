@@ -176,6 +176,13 @@ def reviewed(path: str, *related: str, **meta) -> dict:
                          "meta": {"signal_version": "v1", **meta}}]}
 
 
+def disputed(path: str, other: str) -> dict:
+    """The item of a page that contradicts another, after the owner let both sides of the pair stand."""
+    item = reviewed(path, other)
+    pair = {"category": "corpus_contradictions", "pair_ref": "evermatter://review/b2", "stance": "competing"}
+    return {**item, "categories": ["corpus_contradictions"], "reasons": [{**item["reasons"][0], **pair}]}
+
+
 def ranked(*items: dict) -> dict:
     """A list of findings that wait for a review."""
     return {"items": list(items), "summary": {"unfinished_experiments": len(items)}, "shown": len(items), "total": 3, "truncated": 1,
@@ -769,6 +776,7 @@ REPLIES = {
         metadata={"switched_off_skills": {"paths": [PAGE]}, "duplicates": {"content": {"spanning": {"verified": "re-hashed"}}}}),
         [{"path": PAGE}]),
     "an item": ("review_memory", ITEM, {**reviewed(PAGE, PAGE), "state_detail": {"action": "snooze"}}, [{"path": PAGE}]),
+    "an item of two pages that contradict": ("review_memory", ITEM, disputed(PAGE, PAGE), [{"path": PAGE}]),
     "an item of the worker": ("review_memory", ITEM, {"mode": "item", "mutated": False, "item": proposed(PAGE)["items"][0]},
                               [{"path": PAGE}]),
 }
@@ -1135,7 +1143,7 @@ def test_the_names_of_a_lookups_fields_are_known_and_the_owners_are_not():
     replies = [overview(), listing((PAGE, "file")), suggested(PAGE), history(PAGE), prepared([PAGE], [PAGE]), tagged(PAGE), proposed(PAGE),
                graph(node(PAGE, placeholder=True), edges=({"edge_key": "a", "source_path": PAGE},)), trash(thrown()),
                related(PAGE, shared_source=OTHER), waiting(PAGE), registry(), versions(PAGE), drawn(PAGE),
-               audited(finding(PAGE, PAGE), legacy=(finding(PAGE),)), ranked(reviewed(PAGE, PAGE)),
+               audited(finding(PAGE, PAGE), legacy=(finding(PAGE),)), ranked(reviewed(PAGE, PAGE), disputed(PAGE, PAGE)),
                # What a check tells, and what it counts, by the names that its form has.
                *(read_door_names._signal(read_door_names._FILE)(None), read_door_names.FORMS["audit"]["metadata"]),
                {"coverage": dict.fromkeys(read_engine_audit_state.served_categories())}]

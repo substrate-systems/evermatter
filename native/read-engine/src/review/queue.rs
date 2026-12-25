@@ -214,10 +214,10 @@ impl Finding {
 /// What the caller asks of the queue.
 #[derive(Debug, PartialEq)]
 pub struct Asked {
-    state: String,
-    limit: i64,
+    pub(super) state: String,
+    pub(super) limit: i64,
     /// The categories that the caller names, which show a quiet family too.
-    named: Option<BTreeSet<String>>,
+    pub(super) named: Option<BTreeSet<String>>,
 }
 
 impl Asked {
@@ -534,7 +534,7 @@ impl Named {
 }
 
 /// One record for each of these pages, with the revision that the reply read.
-fn records(reader: &Reader, pages: &BTreeSet<String>) -> Result<Vec<Record>, Reason> {
+pub(super) fn records(reader: &Reader, pages: &BTreeSet<String>) -> Result<Vec<Record>, Reason> {
     let mut revision = reader.conn.prepare_cached("SELECT revision FROM store_pages WHERE path = ?").map_err(reader.fail(Reason::StoreError))?;
     let record = |path: &String| {
         let found = rusqlite::OptionalExtension::optional(revision.query_row([path], |row| row.get(0)));

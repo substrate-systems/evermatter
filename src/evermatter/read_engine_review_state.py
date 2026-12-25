@@ -6,6 +6,7 @@ Each value comes from the constant or function that the worker's own review uses
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 
@@ -70,6 +71,52 @@ def _evolution() -> dict[str, Any]:
     }
 
 
+def _imports(root: Path) -> dict[str, Any]:
+    """Where the runs of the imports are, what a proposal of each kind is about, and what the owner decided on them."""
+    import datetime as dt
+
+    from . import adoption_proposals, adoption_run, attention, context_refs, read_engine_queue_state
+
+    compilation, entity, relation, reconciliation, supersession = adoption_proposals.PROPOSAL_KINDS
+
+    def kind(name: str, *paths: str, sources: str | None = None, named: tuple[str, str] | None = None) -> dict[str, Any]:
+        return {"name": name, "sources": sources, "named": named and list(named), "paths": list(paths)}
+
+    return {
+        "folder": adoption_run.RUNS_DIR,
+        "run": "run.json",
+        "journal": adoption_run._JOURNAL_FILE,  # noqa: SLF001
+        "proposals": "proposals.json",
+        "reference": f"{context_refs.SCHEME}://{context_refs.ADOPTION_RUN}",
+        "vault": f"{context_refs.SCHEME}://{context_refs.VAULT}",
+        "source": f"{context_refs.SCHEME}://{context_refs.SOURCE}",
+        "held": attention.HOLD_REVIEW_NAMESPACE,
+        "cancelled": "cancelled",
+        "invalid": "invalid",
+        "applied": "applied",
+        # `adoption_proposals._refs_for`.
+        "kinds": [
+            kind(compilation, sources="sources", named=("compilation/", "title")),
+            kind(entity, named=("Entities/", "name")),
+            kind(relation, "from", "to"),
+            kind(reconciliation, "subject_path", "duplicate_of"),
+            kind(supersession, "old_path"),
+        ],
+        # `op_review_memory`'s limit without one.
+        "default_limit": 25,
+        # `effective_state` counts days by the local clock where its caller names no day.
+        "today": dt.date.today().isoformat(),
+        "decisions": read_engine_queue_state._decisions(root),  # noqa: SLF001
+    }
+
+
 def review_frame_state() -> dict[str, Any]:
-    """The frame's ``state.review``, for the vault that the process is bound to."""
+    """The frame's ``state.review``, for the vault that the process is bound to. Two modes need one more
+    part: ``read_engine_relation_queue_state.review_frame_state`` adds that of `relation-queue`, and ``imports_frame_state``
+    that of `adoption`."""
     return {"walk": _walk(), "claims": _claims(), "evolution": _evolution()}
+
+
+def imports_frame_state(vault_root: Path) -> dict[str, Any]:
+    """The frame's ``state.review`` for the mode `adoption`, whose decisions only the vault's own path names."""
+    return {**review_frame_state(), "imports": _imports(Path(vault_root))}

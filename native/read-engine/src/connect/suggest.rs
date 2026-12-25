@@ -54,7 +54,7 @@ struct Eligible {
 /// The relations that can stand between two pages (`relation_options.ranked_options`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Menu {
+pub struct Menu {
     /// The most options of one candidate.
     most: usize,
     /// The role of each type of page. A type can have none.
@@ -248,7 +248,7 @@ fn path(reader: &Reader, admitted: &Admitted, named: &str) -> Result<String, Rea
 
 /// Refuses a page whose file is reached by a link or a mount, or has a second name. The store alone may have a page whose
 /// file is still to be written.
-fn plain(root: &Root, path: &str) -> Result<(), Reason> {
+pub fn plain(root: &Root, path: &str) -> Result<(), Reason> {
     match root.look(path) {
         Ok(found) if found.is_file() && found.nlink() == 1 => Ok(()),
         Err(error) if absent(&error) => Ok(()),
@@ -317,21 +317,21 @@ fn folded(written: &str) -> Result<String, Reason> {
 }
 
 /// The relations that fit between two pages, each asked for once.
-struct Menus<'a> {
-    reader: &'a Reader<'a>,
-    pages: &'a Pages<'a>,
-    menu: &'a Menu,
-    kinds: HashMap<String, Option<Kind>>,
-    held: HashMap<(Kind, Kind), Vec<J>>,
+pub struct Menus<'a> {
+    pub(crate) reader: &'a Reader<'a>,
+    pub(crate) pages: &'a Pages<'a>,
+    pub(crate) menu: &'a Menu,
+    pub(crate) kinds: HashMap<String, Option<Kind>>,
+    pub(crate) held: HashMap<(Kind, Kind), Vec<J>>,
 }
 
 /// What a page is for the ends of a relation: its role, with the entity type after a stroke. None for a page whose type
 /// no registry has.
-type Kind = Option<String>;
+pub(crate) type Kind = Option<String>;
 
 impl Menus<'_> {
     /// `relation_queue.RelationFit.options`.
-    fn between(&mut self, from: &str, to: &str) -> Result<Vec<J>, Reason> {
+    pub fn between(&mut self, from: &str, to: &str) -> Result<Vec<J>, Reason> {
         let (Some(subject), Some(object)) = (self.kind(from)?, self.kind(to)?) else { return Ok(Vec::new()) };
         self.untied(from)?;
         let key = (subject, object);

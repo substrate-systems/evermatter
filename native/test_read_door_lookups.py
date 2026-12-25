@@ -672,10 +672,11 @@ def test_an_audit_through_the_doors_flow_is_the_workers_reply(side, monkeypatch)
     """Catches a report that lacks the coverage which the worker adds under a budget, a check without its files, one of
     them in a folder beside the store, a page that no form knows, and a call that waits for the engine although it cannot
     answer it."""
-    monkeypatch.delenv("EVERMATTER_DISABLE_ORIGINAL_FIXITY", raising=False)
     kept, lost = (side.path(f"Sources/Notes/Gauge {name}") for name in ("manual.md", "drawing.pdf"))
 
     def scenario(flow: Flow) -> None:
+        # Only now, so that the service made no table of the originals when it started.
+        monkeypatch.delenv("EVERMATTER_DISABLE_ORIGINAL_FIXITY", raising=False)
         flow.both(audit_of("original_fixity"), "index_missing")
         with closing(original_fixity._connect(side.root)) as originals, originals:
             original_fixity._set_meta(originals, pass_at=time.time(), walk_at=time.time())

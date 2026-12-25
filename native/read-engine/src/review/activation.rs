@@ -28,7 +28,7 @@ const LINK: &str = r"\[\[([^\]|\n]+)(?:\|[^\]\n]+)?\]\]";
 pub struct Rules {
     /// The types of the pages that the scan measures, and the lifecycle class of one that counts.
     types: HashSet<String>,
-    live: String,
+    pub(super) live: String,
     listings: HashSet<String>,
     suffixes: Vec<String>,
     tags: Vec<String>,
@@ -54,19 +54,19 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
 
 /// The nine counters, in the order of the reply.
 #[derive(Default)]
-struct Coverage {
-    eligible: i64,
-    connected: i64,
-    typed: i64,
-    generic: i64,
-    disconnected: i64,
-    candidates: i64,
-    provenance: i64,
-    unregistered: i64,
+pub(super) struct Coverage {
+    pub(super) eligible: i64,
+    pub(super) connected: i64,
+    pub(super) typed: i64,
+    pub(super) generic: i64,
+    pub(super) disconnected: i64,
+    pub(super) candidates: i64,
+    pub(super) provenance: i64,
+    pub(super) unregistered: i64,
 }
 
 impl Coverage {
-    fn shown(&self) -> J {
+    pub(super) fn shown(&self) -> J {
         J::obj([
             ("eligible_pages", J::Int(self.eligible)),
             ("connected_pages", J::Int(self.connected)),
@@ -92,15 +92,15 @@ enum Debt {
 }
 
 /// `activation.measure_document`.
-struct Measure {
-    typed: i64,
-    body: i64,
-    front: i64,
-    assertions: i64,
-    provenance: i64,
-    connected: bool,
+pub(super) struct Measure {
+    pub(super) typed: i64,
+    pub(super) body: i64,
+    pub(super) front: i64,
+    pub(super) assertions: i64,
+    pub(super) provenance: i64,
+    pub(super) connected: bool,
     /// Each label that no registry has, with where it stands.
-    unregistered: Vec<(String, String)>,
+    pub(super) unregistered: Vec<(String, String)>,
 }
 
 fn scan(checked: &Checked<Rules>) -> Result<Found, Reason> {
@@ -169,7 +169,7 @@ fn scan(checked: &Checked<Rules>) -> Result<Found, Reason> {
 }
 
 /// `is_eligible_governed_page`.
-fn eligible(checked: &Checked<Rules>, page: &Page) -> Result<bool, Reason> {
+pub(super) fn eligible(checked: &Checked<Rules>, page: &Page) -> Result<bool, Reason> {
     let rules = checked.rules;
     if !page.typed(&rules.types)? || checked.page_rules.class_of(page)? != rules.live {
         return Ok(false);
@@ -196,7 +196,7 @@ struct Stored {
 }
 
 #[derive(Deserialize)]
-struct Structure {
+pub(super) struct Structure {
     rich: Vec<Section>,
     notes: Vec<Relation>,
 }
@@ -220,7 +220,7 @@ struct Relation {
     canonical: bool,
 }
 
-fn measure(checked: &Checked<Rules>, page: &Page, front: &Y, body: &str) -> Result<Measure, Reason> {
+pub(super) fn measure(checked: &Checked<Rules>, page: &Page, front: &Y, body: &str) -> Result<Measure, Reason> {
     let (rules, relations) = (checked.rules, &checked.search.graph);
     let (units, stored) = structure(checked, page)?;
     let mut registered: Vec<String> = Vec::new();
@@ -282,7 +282,7 @@ fn measure(checked: &Checked<Rules>, page: &Page, front: &Y, body: &str) -> Resu
 }
 
 /// The units of a page and its stored relations, from a reading of the text that the store holds now.
-fn structure(checked: &Checked<Rules>, page: &Page) -> Result<(Vec<Unit>, Structure), Reason> {
+pub(super) fn structure(checked: &Checked<Rules>, page: &Page) -> Result<(Vec<Unit>, Structure), Reason> {
     let reader = checked.loader.reader;
     let (text, sha256): (Option<String>, String) = reader
         .conn

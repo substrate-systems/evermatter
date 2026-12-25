@@ -710,8 +710,8 @@ def test_the_pages_that_lead_nowhere_are_those_that_python_finds(side):
         "Shelf/Zinc.md": note("Zinc"), "Shelf/Loud.md": note("Loud", type="  INSIGHT "), "Entities/Concepts/Moss.md": entity("Moss", kind="concept"),
         "Shelf/In code.md": note("In code", "`[[Shelf/Zinc]]`\n\n```\n[[Shelf/Zinc]]\n```\n\n[A page](Zinc.md)\n"),
         "Shelf/No target.md": note("No target", "## Relations\n\n- supports\n- supports:\n"), "Shelf/Sources.md": note("Sources", sources=["[[Shelf/Zinc]]"]),
-        # A status that no registry has, or that is no text, leaves a page live, also where the page names a registry of its own.
-        "Shelf/Hatching.md": note("Hatching", status="hatching"), "Shelf/Seven.md": note("Seven", status=7), "Shelf/Scoped.md": note("Scoped", status="hatching", registry_scope="quay"),
+        # A status that no registry has, or that is no text, leaves a page live.
+        "Shelf/Hatching.md": note("Hatching", status="hatching"), "Shelf/Seven.md": note("Seven", status=7),
         # A tag counts as it is written, and only in a list. The names of the listings do too.
         "Shelf/Tag text.md": note("Tag text", tags="hub"), "Shelf/Marked.md": note("Marked", tags=["#hub", " hub", 7, None, "hubs"]), "Shelf/Deep/INDEX.md": note("Listing"),
         "Shelf/Hub page.md": note("Hub page"), "Shelf/A.md.md": note("Twice named"), "Shelf/Empty.md": note("Empty", ""),
@@ -742,6 +742,10 @@ def test_the_pages_that_lead_nowhere_are_those_that_python_finds(side):
             missed = {side.path(name) for name in owing} - {finding["path"] for finding in found}
             assert not missed, missed
             assert all(finding["meta"]["signal_version"] and set(finding["meta"].values()) >= {0} for finding in found), found
+            # Python reads the status of such a page in the registry that it names, which the frame does not have.
+            await side.write({"Shelf/Scoped.md": note("Scoped", status="hatching", registry_scope="quay")})
+            await side.refused({"categories": [debt]}, "page_unported")
+            await side.write({"Shelf/Scoped.md": note("Scoped", status="archived")})
             # A word of the vault's own registry is a relation, by each of its spellings.
             await side.write({"_Schema/relation-registry.yaml": OWN_RELATIONS, "Shelf/Zinc.md": note("Zinc", "## Relations\n\n`one\n- garden.grows_near [[Shelf/Linked]]\ntwo`\n")})
             assert len(await side.both(debt)) == len(found) - 1

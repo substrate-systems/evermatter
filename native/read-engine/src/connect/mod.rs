@@ -16,7 +16,10 @@ mod relation;
 mod structural;
 mod suggest;
 
+pub(crate) use candidates::{Candidate, FRONTMATTER_SOURCES, WIKILINK};
 pub(crate) use relation::authored;
+pub(crate) use structural::{Authored, Config as Graph, View, LIFT, SHARED_QUESTION, SHARED_SOURCES, SHARED_TARGET};
+pub(crate) use suggest::{plain, Menu, Menus};
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;

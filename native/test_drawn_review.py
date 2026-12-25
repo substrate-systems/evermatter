@@ -49,6 +49,7 @@ from evermatter import (  # noqa: E402
     dreamer_store,
     init,
     read_engine_client,
+    read_engine_queue_state,
     review_state,
     upkeep,
 )
@@ -64,7 +65,7 @@ for _name, _held in vars(conftest).items():
 QUEUE, UPKEEP = "review_queue", "review_upkeep"
 # With these seeds the drawn requests ask each mode for each state.
 SEED, COUNT = 9, 30
-QUEUED = 847, 50
+QUEUED = 17246, 50
 
 
 class Side(listing.Side):
@@ -273,8 +274,10 @@ def test_the_drawn_upkeep_requests_are_answered_as_python_answers_them(side):
 # --- The refusals ----------------------------------------------------------------------------
 
 
-def test_a_page_that_the_engine_cannot_read_refuses_its_mode_alone(side):
+def test_a_page_that_the_engine_cannot_read_refuses_the_modes_that_read_it(side):
     side.kind = drawn_reviews.KINDS[QUEUE]
+    # The audit behind two of the lists takes no page that names a registry of its own, and nor does an activation.
+    reading = {"activation", *read_engine_queue_state.AUDITED}
 
     async def scenario():
         async with serving() as client:
@@ -284,7 +287,7 @@ def test_a_page_that_the_engine_cannot_read_refuses_its_mode_alone(side):
             for args in side.requests(*QUEUED):
                 await asyncio.to_thread(side.python, args)
                 served = await asyncio.to_thread(side.ask, args)
-                told[args["mode"] == "activation", served.reason or served.status] += 1
+                told[args["mode"] in reading, served.reason or served.status] += 1
             return told
 
     told = asyncio.run(scenario())

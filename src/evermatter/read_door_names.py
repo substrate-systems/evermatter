@@ -262,7 +262,8 @@ _ITEM = {
     "path": _FILE,
     **_plain("severity categories proposed_fix disposition first_surfaced_at item_id ref target_ref related_refs fingerprint"
              " state id"),
-    "reasons": [{"related_paths": [_FILE], "meta": _signal(_FILE), **_plain("category detail decision")}],
+    # A contradiction also has the reference of its pair and the stance that the owner took on it.
+    "reasons": [{"related_paths": [_FILE], "meta": _signal(_FILE), **_plain("category detail decision pair_ref stance")}],
     "state_detail": _plain("action until why updated_at"),
 }
 #: An item that the background worker proposes. Its text names pages by their titles and references.

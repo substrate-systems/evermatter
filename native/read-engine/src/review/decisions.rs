@@ -218,7 +218,7 @@ impl<'a> Ledger<'a> {
     }
 }
 
-fn short(text: &str, digits: usize) -> String {
+pub fn short(text: &str, digits: usize) -> String {
     let mut hash = sha256::hex_digest(text.as_bytes());
     hash.truncate(digits);
     hash

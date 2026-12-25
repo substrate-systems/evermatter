@@ -16,6 +16,8 @@ from . import (
     drawn_compilation,
     drawn_contradictions,
     drawn_curation,
+    drawn_relation_queue,
+    drawn_review_imports,
     drawn_review_item,
     drawn_review_queue,
     drawn_review_upkeep,
@@ -50,6 +52,11 @@ KINDS |= {
     "review_queue": Kind(drawn_review_queue.draw, "review", "op_review_memory", {
         **_SEARCH, "review": (_QUEUE, "review_state_part"), "queue": (_QUEUE, "queue_state_part"),
         "audit": (_QUEUE, "audit_state_part")}),
+    "relation_queue": Kind(drawn_relation_queue.draw, "review", "op_review_memory", {
+        **_SEARCH, "review": ("evermatter.read_engine_relation_queue_state", "review_frame_state")}),
+    # What the imports propose, for which only the vault's own path names the owner's decisions.
+    "review_imports": Kind(drawn_review_imports.draw, "review", "op_review_memory", {
+        "review": ("evermatter.read_engine_review_state", "imports_frame_state")}),
     "review_upkeep": Kind(drawn_review_upkeep.draw, "review", "op_review_memory", _UPKEEP),
     "review_upkeep_duplicates": Kind(drawn_upkeep_duplicates.draw, "review", "op_review_memory", _UPKEEP),
 }

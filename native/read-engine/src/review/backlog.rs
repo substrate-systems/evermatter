@@ -66,7 +66,7 @@ pub struct Page {
     pub path: String,
     pub front: Map<String, Value>,
     /// The text of a page that the store does not own.
-    text: Option<Rc<Text>>,
+    pub(super) text: Option<Rc<Text>>,
 }
 
 impl Page {
@@ -86,7 +86,7 @@ pub struct Corpus {
     pub pages: Vec<Page>,
     /// The pages that hold a part of the text of a Source, which most checks leave out.
     pub parts: Vec<Page>,
-    at: HashMap<String, usize>,
+    pub(super) at: HashMap<String, usize>,
 }
 
 impl Corpus {

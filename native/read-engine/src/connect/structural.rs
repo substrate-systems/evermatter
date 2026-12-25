@@ -24,9 +24,9 @@ use crate::sha256;
 use super::candidates::Candidate;
 
 pub const SHARED_SOURCES: &str = "shared_sources";
-const LIFT: &str = "unit_relation_lift";
-const SHARED_QUESTION: &str = "shared_open_question";
-const SHARED_TARGET: &str = "shared_resolution_target";
+pub const LIFT: &str = "unit_relation_lift";
+pub const SHARED_QUESTION: &str = "shared_open_question";
+pub const SHARED_TARGET: &str = "shared_resolution_target";
 
 /// What the makers look for (`read_engine_relation_suggest_state._graph`).
 #[derive(Debug, Deserialize)]
@@ -44,7 +44,7 @@ pub struct Config {
     pub field: String,
     pub sources: String,
     /// Every spelling of that relation, and of those that answer or settle their target.
-    source_labels: Vec<String>,
+    pub source_labels: Vec<String>,
     settling_labels: Vec<String>,
     /// Each way to write a relation, and each relation by its key.
     spellings: HashMap<String, Spelling>,
@@ -109,6 +109,11 @@ impl Config {
         self.spellings.get(label).ok_or(Reason::RegistrySkew)
     }
 
+    /// The relation of a page to its Sources, or one that extends it.
+    fn states_sources(&self, key: &str) -> bool {
+        key == self.sources || self.meaning(key).and_then(|meaning| meaning.parent.as_ref()) == Some(&self.sources)
+    }
+
     fn meaning(&self, key: &str) -> Option<&Meaning> {
         self.meanings.get(key)
     }
@@ -142,10 +147,11 @@ struct Row {
     source: String,
     anchor: Option<String>,
     metadata: Option<String>,
+    origin: String,
 }
 
 const COLUMNS: &str = "e.src_key, e.dst_key, e.dst_page_key, e.relation_type, e.raw_relation, e.registry_status, \
-                       e.source_path, e.source_anchor, e.metadata";
+                       e.source_path, e.source_anchor, e.metadata, e.origin";
 
 /// What `GraphView.edge` reads of an edge that means what its page says.
 #[derive(Default, Deserialize)]
@@ -165,6 +171,57 @@ struct Metadata {
     target_resolution: Option<String>,
 }
 
+/// The relations of pages themselves, read once (`_authored_relations`).
+#[derive(Default)]
+pub struct Authored {
+    /// By the page that wrote it: the node that a relation leads to, what it means and where it was written.
+    served: HashMap<String, HashSet<(Option<String>, String, String)>>,
+    /// The page, the node and the relation as written, of each line in a page's own list of relations.
+    written: HashSet<(String, String, String)>,
+}
+
+impl Authored {
+    /// Whether the page has a line in its list of relations that names this node by this spelling.
+    pub fn writes(&self, page: &str, node: &str, spelling: &str) -> bool {
+        self.written.contains(&(page.to_owned(), node.to_owned(), spelling.to_owned()))
+    }
+
+    /// Whether a line in the page's list of relations names this node as its Source.
+    pub fn names_source(&self, page: &str, node: &str, config: &Config) -> bool {
+        self.served.get(page).into_iter().flatten().any(|(to, means, origin)| {
+            to.as_deref() == Some(node) && *origin == config.of_page && config.states_sources(means)
+        })
+    }
+
+    /// Whether a relation of the page leads to this node and means this.
+    pub fn means(&self, page: &str, node: Option<&str>, relation: &str) -> bool {
+        self.served.get(page).into_iter().flatten().any(|(to, means, _)| to.as_deref() == node && means == relation)
+    }
+}
+
+/// What one maker found for a page.
+#[derive(Default)]
+pub struct Made {
+    /// Each candidate, with the relation as the first unit wrote it where units state it.
+    pub found: Vec<(Candidate, Option<String>)>,
+    /// Every page that a row led to, also where `found` leaves it out.
+    pub reached: Vec<String>,
+    /// A limit left something out.
+    pub cut: bool,
+}
+
+/// What the pages say about each other themselves, and the relation that says no more than that.
+struct Known<'k> {
+    authored: &'k Authored,
+    generic: &'k str,
+}
+
+impl Known<'_> {
+    fn relates(&self, from: &str, other: &str) -> bool {
+        self.authored.means(from, Some(&format!("file:{other}")), self.generic)
+    }
+}
+
 /// An edge that Python serves.
 struct Edge {
     row: Row,
@@ -177,7 +234,7 @@ struct Edge {
 }
 
 /// A page with what the references of its units are made of.
-struct Held {
+pub(crate) struct Held {
     page: units::Page,
     reference: String,
     taken: HashSet<String>,
@@ -210,7 +267,7 @@ pub struct View<'a> {
     pub pages: &'a Pages<'a>,
     pub config: &'a Config,
     vocabulary: &'a units::Vocabulary,
-    held: HashMap<String, Option<Rc<Held>>>,
+    pub(crate) held: HashMap<String, Option<Rc<Held>>>,
 }
 
 impl<'a> View<'a> {
@@ -286,6 +343,7 @@ impl<'a> View<'a> {
                 source: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
                 anchor: row.get(7)?,
                 metadata: row.get(8)?,
+                origin: row.get(9)?,
             })
         };
         self.reader
@@ -373,12 +431,12 @@ impl<'a> View<'a> {
     }
 
     /// The relations that units name, of the pages, labels and targets that are given (`_unit_relation_rows`).
-    fn of_units(&mut self, source: Option<&str>, labels: Option<&[String]>, targets: Option<&BTreeSet<String>>) -> Result<Vec<Edge>, Reason> {
+    fn of_units(&mut self, sources: Option<&[String]>, labels: Option<&[String]>, targets: Option<&BTreeSet<String>>) -> Result<Vec<Edge>, Reason> {
         let mut filter = "e.origin = ? AND e.registry_status = ? AND e.src_key <> ('file:' || e.source_path)".to_owned();
         let mut values = vec![self.config.of_unit.clone(), self.config.candidate.clone()];
-        if let Some(source) = source {
-            filter += " AND e.source_path = ?";
-            values.push(source.to_owned());
+        if let Some(sources) = sources {
+            filter += &format!(" AND e.source_path IN ({})", marks(sources.len()));
+            values.extend(sources.iter().cloned());
         }
         if let Some(labels) = labels {
             filter += &format!(" AND e.raw_relation IN ({})", marks(labels.len()));
@@ -393,6 +451,21 @@ impl<'a> View<'a> {
             found.extend(self.edge(row)?.filter(|edge| edge.means.is_some()));
         }
         Ok(found)
+    }
+
+    /// `_authored_relations`: what the pages `from` relate as pages, not as the units on them.
+    pub fn authored(&mut self, from: &[String]) -> Result<Authored, Reason> {
+        let mut authored = Authored::default();
+        let filter = format!("e.source_path IN ({}) AND e.src_key = ('file:' || e.source_path)", marks(from.len()));
+        for row in self.rows(&filter, from.to_vec())? {
+            if row.origin == self.config.of_page {
+                authored.written.extend(row.dst_page.clone().map(|to| (row.source.clone(), to, row.raw.clone())));
+            }
+            if let Some(Edge { row, means: Some(means), .. }) = self.edge(row)? {
+                authored.served.entry(row.source).or_default().insert((row.dst_page, means, row.origin));
+            }
+        }
+        Ok(authored)
     }
 
     fn settles(&self, edge: &Edge) -> bool {
@@ -461,10 +534,7 @@ impl<'a> View<'a> {
     /// The two ends of an edge that states the relation to a Source, or one that extends it.
     fn stating_sources(&mut self, row: Row) -> Result<Option<(String, String)>, Reason> {
         let Some(edge) = self.edge(row)? else { return Ok(None) };
-        let states = edge.means.as_deref().is_some_and(|key| {
-            let parent = self.config.meaning(key).and_then(|meaning| meaning.parent.as_ref());
-            key == self.config.sources || parent == Some(&self.config.sources)
-        });
+        let states = edge.means.as_deref().is_some_and(|key| self.config.states_sources(key));
         match (states, edge.part) {
             (false, _) => Ok(None),
             (true, true) => Err(Reason::PageUnported),
@@ -472,37 +542,56 @@ impl<'a> View<'a> {
         }
     }
 
+    /// The three makers of `structural` for many pages, whose units are read once. A page that relates itself to the other by
+    /// `generic` shares nothing with it that a reader does not know.
+    pub fn structural_of_many(&mut self, from: &[String], authored: &Authored, generic: &str) -> Result<Vec<(String, Made)>, Reason> {
+        let known = Known { authored, generic };
+        let units = self.of_units(Some(from), None, None)?;
+        let mut of: BTreeMap<&str, Vec<&Edge>> = BTreeMap::new();
+        for edge in &units {
+            of.entry(&edge.row.source).or_default().push(edge);
+        }
+        let mut made = Vec::new();
+        for (page, units) in of {
+            made.push((page.to_owned(), self.lifted(page, &units, authored)?));
+        }
+        made.extend(self.shared_questions(from, Some(&known))?);
+        let mine: Vec<&Edge> = units.iter().filter(|edge| self.settles(edge)).collect();
+        made.extend(self.shared_targets(&mine, Some(&known))?);
+        Ok(made)
+    }
+
     /// `_structural_candidates`: what the page's units say about other pages, and what they share with units there.
     pub fn structural(&mut self, from: &str) -> Result<Vec<Candidate>, Reason> {
-        let mut found = self.lifted(from)?;
-        found.extend(self.shared_questions(from)?);
-        found.extend(self.shared_targets(from)?);
+        let own = [from.to_owned()];
+        let mut made = Vec::new();
+        let units = self.of_units(Some(&own), None, None)?;
+        if !units.is_empty() {
+            let authored = self.authored(&own)?;
+            made.push(self.lifted(from, &units.iter().collect::<Vec<_>>(), &authored)?);
+        }
+        made.extend(self.shared_questions(&own, None)?.into_iter().map(|(_, made)| made));
+        let units = self.of_units(Some(&own), Some(&self.config.settling_labels), None)?;
+        let mine: Vec<&Edge> = units.iter().filter(|edge| self.settles(edge)).collect();
+        made.extend(self.shared_targets(&mine, None)?.into_iter().map(|(_, made)| made));
+        let mut found: Vec<Candidate> = made.into_iter().flat_map(|made| made.found).map(|(candidate, _)| candidate).collect();
         let mut seen = HashSet::new();
         found.retain(|candidate| seen.insert((candidate.to.clone(), candidate.relation.clone())));
         Ok(found)
     }
 
     /// `_unit_relation_lift_candidates`: the relations that the author gave a unit, and not the page.
-    fn lifted(&mut self, from: &str) -> Result<Vec<Candidate>, Reason> {
+    /// `units` are the relations of the units on the page `from`, in the order of their rows.
+    fn lifted(&mut self, from: &str, units: &[&Edge], authored: &Authored) -> Result<Made, Reason> {
         let config = self.config;
-        let units = self.of_units(Some(from), None, None)?;
-        if units.is_empty() {
-            return Ok(Vec::new());
-        }
         let own = format!("file:{from}");
-        let mut authored = HashSet::new();
-        for row in self.rows("e.source_path = ? AND e.src_key = ?", vec![from.to_owned(), own.clone()])? {
-            if let Some(Edge { row, means: Some(means), .. }) = self.edge(row)? {
-                authored.insert((row.dst_page, means));
-            }
-        }
         let mut rows = Vec::new();
-        for edge in units {
+        for &edge in units {
             let means = edge.means.clone().unwrap_or_default();
             let Some((label, spelling)) = config.read(&edge.row.raw)? else { continue };
             let meaning = config.meaning(&means).ok_or(Reason::RegistrySkew)?;
             let to = edge.row.dst_page.clone().ok_or(Reason::PageUnported)?;
-            if to == own || authored.contains(&(Some(to.clone()), means.clone())) {
+            if to == own || authored.means(from, Some(&to), &means) {
                 continue;
             }
             // Whether a relation holds between these pages is asked only where it could become a candidate.
@@ -516,13 +605,16 @@ impl<'a> View<'a> {
             return Err(Reason::PageUnported);
         }
         rows.sort_by(|one, next| {
-            let place = |row: &(String, Edge, String, String, bool)| {
+            let place = |row: &(String, &Edge, String, String, bool)| {
                 (row.0.clone(), row.1.row.raw.clone(), written(row.1.row.anchor.as_deref()))
             };
             place(one).cmp(&place(next))
         });
+        let mut made = Made { cut: rows.len() > config.rows, ..Made::default() };
         rows.truncate(config.rows);
-        let mut grouped: BTreeMap<(String, String), (String, Vec<[String; 2]>, Vec<(Option<String>, String)>)> = BTreeMap::new();
+        // The family, how the first unit spells the relation, and then each unit.
+        type Lifted = (String, String, Vec<[String; 2]>, Vec<(Option<String>, String)>);
+        let mut grouped: BTreeMap<(String, String), Lifted> = BTreeMap::new();
         for (to, edge, means, label, lifts) in rows {
             let meaning = config.meaning(&means).ok_or(Reason::RegistrySkew)?;
             let to = page_of(&to).ok_or(Reason::PageUnported)?;
@@ -530,12 +622,14 @@ impl<'a> View<'a> {
                 continue;
             }
             let reference = self.reference_of(from, edge.unit.as_deref())?;
-            let entry = grouped.entry((to.to_owned(), label.clone())).or_insert((meaning.family.clone(), Vec::new(), Vec::new()));
-            entry.1.push([label, means]);
-            entry.2.push((edge.row.anchor, reference));
+            made.reached.push(to.to_owned());
+            let first = || (meaning.family.clone(), edge.row.raw.clone(), Vec::new(), Vec::new());
+            let entry = grouped.entry((to.to_owned(), label.clone())).or_insert_with(first);
+            entry.2.push([label, means]);
+            entry.3.push((edge.row.anchor.clone(), reference));
         }
-        let mut found = Vec::new();
-        for ((to, label), (family, spelled, places)) in grouped.into_iter().take(config.candidates) {
+        made.cut |= grouped.len() > config.candidates;
+        for ((to, label), (family, raw, spelled, places)) in grouped.into_iter().take(config.candidates) {
             let mut units: Vec<_> = spelled.into_iter().zip(places).collect();
             units.sort_by_key(|(_, (anchor, reference))| (anchor.clone().unwrap_or_default(), reference.clone()));
             let count = units.len();
@@ -553,13 +647,14 @@ impl<'a> View<'a> {
                 ("authoring_units", J::Int(count as i64)),
                 ("units", J::Arr(shown.collect())),
             ]);
-            found.push(Candidate { from: from.to_owned(), to, relation: Some(label), method: LIFT, evidence, named: Vec::new() });
+            let candidate = Candidate { from: from.to_owned(), to, relation: Some(label), method: LIFT, evidence, named: Vec::new() };
+            made.found.push((candidate, Some(raw)));
         }
-        Ok(found)
+        Ok(made)
     }
 
-    /// The units that are questions, of one page or with one of these texts (`_question_units`).
-    fn questions(&mut self, page: Option<&str>, asked: Option<&BTreeSet<String>>) -> Result<Vec<Question>, Reason> {
+    /// The units that are questions, of these pages or with one of these texts (`_question_units`).
+    pub fn questions(&mut self, pages: Option<&[String]>, asked: Option<&BTreeSet<String>>) -> Result<Vec<Question>, Reason> {
         let Questions { category_labels, kind_labels, .. } = &self.config.questions;
         let has = self.reader.has_table("graph_unit_categories")?;
         let categories = marks(category_labels.len());
@@ -575,9 +670,9 @@ impl<'a> View<'a> {
             values.extend(category_labels.iter().cloned());
         }
         sql += ")";
-        if let Some(page) = page {
-            sql += " AND path = ?";
-            values.push(page.to_owned());
+        if let Some(pages) = pages {
+            sql += &format!(" AND path IN ({})", marks(pages.len()));
+            values.extend(pages.iter().cloned());
         }
         if let Some(asked) = asked {
             sql += &format!(" AND {norm} IN ({})", marks(asked.len()));
@@ -609,18 +704,21 @@ impl<'a> View<'a> {
     }
 
     /// `_shared_open_question_candidates`.
-    fn shared_questions(&mut self, from: &str) -> Result<Vec<Candidate>, Reason> {
+    fn shared_questions(&mut self, from: &[String], known: Option<&Known>) -> Result<Vec<(String, Made)>, Reason> {
         let mut mine = self.questions(Some(from), None)?;
         mine.retain(|question| !question.text.is_empty());
         if mine.is_empty() {
             return Ok(Vec::new());
         }
         let theirs = self.questions(None, Some(&mine.iter().map(|question| question.text.clone()).collect()))?;
-        let mut matches = Vec::new();
+        let mut matches: BTreeMap<String, Vec<Match>> = BTreeMap::new();
         for own in &mine {
-            for other in theirs.iter().filter(|other| other.path != from && other.text == own.text) {
-                self.on_time()?;
-                let reference = self.reference_of(from, Some(&own.key))?;
+            self.on_time()?;
+            for other in theirs.iter().filter(|other| other.path != own.path && other.text == own.text) {
+                if known.is_some_and(|known| known.relates(&own.path, &other.path)) {
+                    continue;
+                }
+                let reference = self.reference_of(&own.path, Some(&own.key))?;
                 let named = self.reference_of(&other.path, Some(&other.key))?;
                 let shown = J::obj([
                     ("question", J::str(&own.text)),
@@ -629,34 +727,41 @@ impl<'a> View<'a> {
                     ("other_unit_ref", J::str(&named)),
                     ("other_anchor", text(other.anchor.as_deref())),
                 ]);
-                matches.push(Match {
-                    other: other.path.clone(), shared: own.text.clone(), cut: named.clone(), order: own.text.clone(), named, reference,
+                // The rows of one page are cut in the order of the other unit, and those of a batch in the order of its own.
+                let cut = if known.is_some() { &reference } else { &named }.clone();
+                matches.entry(own.path.clone()).or_default().push(Match {
+                    other: other.path.clone(), shared: own.text.clone(), cut, order: own.text.clone(), named, reference,
                     shown, target: None,
                 });
             }
         }
-        Ok(self.of_matches(from, SHARED_QUESTION, "shared_questions", matches))
+        Ok(self.each(SHARED_QUESTION, "shared_questions", matches))
     }
 
     /// `_shared_resolution_target_candidates`: two pages whose units answer or settle the same thing.
-    fn shared_targets(&mut self, from: &str) -> Result<Vec<Candidate>, Reason> {
-        let labels = &self.config.settling_labels;
-        let mut mine = self.of_units(Some(from), Some(labels), None)?;
-        mine.retain(|edge| self.settles(edge));
+    /// `mine` are the relations that settle something, of the pages that are asked for.
+    fn shared_targets(&mut self, mine: &[&Edge], known: Option<&Known>) -> Result<Vec<(String, Made)>, Reason> {
         if mine.is_empty() {
             return Ok(Vec::new());
         }
         let targets: Option<BTreeSet<String>> = mine.iter().map(|edge| edge.row.dst_page.clone()).collect();
-        let mut theirs = self.of_units(None, Some(labels), Some(&targets.ok_or(Reason::PageUnported)?))?;
-        theirs.retain(|edge| edge.row.source != from && self.settles(edge));
-        // Which unit of its page a relation leads to is looked up again in Python.
-        if !theirs.is_empty() && mine.iter().chain(&theirs).any(|edge| edge.part) {
-            return Err(Reason::PageUnported);
-        }
-        let mut matches = Vec::new();
-        for own in &mine {
-            for other in theirs.iter().filter(|other| other.row.dst == own.row.dst) {
-                self.on_time()?;
+        let mut theirs = self.of_units(None, Some(&self.config.settling_labels), Some(&targets.ok_or(Reason::PageUnported)?))?;
+        theirs.retain(|edge| self.settles(edge));
+        let mut matches: BTreeMap<String, Vec<Match>> = BTreeMap::new();
+        for own in mine {
+            self.on_time()?;
+            let from = &own.row.source;
+            for other in theirs.iter().filter(|other| other.row.source != *from && other.row.dst_page == own.row.dst_page) {
+                if known.is_some_and(|known| known.relates(from, &other.row.source)) {
+                    continue;
+                }
+                // Which unit of its page a relation leads to is looked up again in Python.
+                if own.part || other.part {
+                    return Err(Reason::PageUnported);
+                }
+                if other.row.dst != own.row.dst {
+                    continue;
+                }
                 let target = self.node_page(&own.row.dst)?.ok_or(Reason::PageUnported)?;
                 let reference = self.reference_of(from, own.unit.as_deref())?;
                 let named = self.reference_of(&other.row.source, other.unit.as_deref())?;
@@ -669,23 +774,36 @@ impl<'a> View<'a> {
                     ("other_anchor", text(other.row.anchor.as_deref())),
                     ("other_unit_ref", J::str(&named)),
                 ]);
-                matches.push(Match {
+                matches.entry(from.clone()).or_default().push(Match {
                     other: other.row.source.clone(), shared: own.row.dst.clone(), cut: written(other.row.anchor.as_deref()),
                     order: target.clone(), named, reference, shown, target: Some(target),
                 });
             }
         }
-        Ok(self.of_matches(from, SHARED_TARGET, "shared_targets", matches))
+        Ok(self.each(SHARED_TARGET, "shared_targets", matches))
+    }
+
+    fn each(&self, method: &'static str, counted: &'static str, matches: BTreeMap<String, Vec<Match>>) -> Vec<(String, Made)> {
+        matches
+            .into_iter()
+            .map(|(from, matches)| {
+                let made = self.of_matches(&from, method, counted, matches);
+                (from, made)
+            })
+            .collect()
     }
 
     /// One candidate for each other page, with how much the two share and the first of it.
-    fn of_matches(&self, from: &str, method: &'static str, counted: &'static str, mut matches: Vec<Match>) -> Vec<Candidate> {
+    fn of_matches(&self, from: &str, method: &'static str, counted: &'static str, mut matches: Vec<Match>) -> Made {
         matches.sort_by(|one, next| (&one.other, &one.shared, &one.cut).cmp(&(&next.other, &next.shared, &next.cut)));
+        let mut made = Made { cut: matches.len() > self.config.rows, ..Made::default() };
         matches.truncate(self.config.rows);
         let mut grouped: BTreeMap<String, Vec<Match>> = BTreeMap::new();
         for held in matches {
             grouped.entry(held.other.clone()).or_default().push(held);
         }
+        made.cut |= grouped.len() > self.config.candidates;
+        made.reached = grouped.keys().cloned().collect();
         let candidate = |(to, mut held): (String, Vec<Match>)| {
             let count = held.len();
             held.sort_by(|one, next| (&one.order, &one.named, &one.reference).cmp(&(&next.order, &next.named, &next.reference)));
@@ -693,9 +811,10 @@ impl<'a> View<'a> {
             held.truncate(self.config.matches);
             let shown = held.into_iter().map(|held| held.shown).collect();
             let evidence = J::obj([(counted, J::Int(count as i64)), ("matches", J::Arr(shown))]);
-            Candidate { from: from.to_owned(), to, relation: None, method, evidence, named: named.into_iter().collect() }
+            (Candidate { from: from.to_owned(), to, relation: None, method, evidence, named: named.into_iter().collect() }, None)
         };
-        grouped.into_iter().take(self.config.candidates).map(candidate).collect()
+        made.found = grouped.into_iter().take(self.config.candidates).map(candidate).collect();
+        made
     }
 
     /// The pages that a relation with a meaning of its own joins to `page`, in either direction (`_specific_pairs`).
@@ -717,7 +836,7 @@ impl<'a> View<'a> {
 }
 
 /// A unit that asks something.
-struct Question {
+pub struct Question {
     path: String,
     /// The question as Python compares it.
     text: String,

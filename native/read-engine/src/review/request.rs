@@ -12,7 +12,9 @@ use crate::read;
 use crate::resident::Resident;
 use crate::store::Window;
 
-use super::{activation, audited, backlog, claims, context, dispositions, evolution, item, page, provenance, stale, upkeep};
+use super::{
+    activation, audited, backlog, claims, context, dispositions, evolution, imports, item, page, provenance, relations, stale, upkeep,
+};
 
 /// The doors that a review comes in by.
 pub const DOORS: [&str; 1] = ["mcp"];
@@ -24,6 +26,12 @@ pub struct State {
     pub walk: page::Walk,
     pub claims: claims::Rules,
     pub evolution: evolution::Rules,
+    /// What the queue of relations reads (`read_engine_relation_queue_state`). Only a request for it carries the part.
+    #[serde(default)]
+    pub relations: Option<relations::Part>,
+    /// What the list of the imports reads (`read_engine_review_state.imports_frame_state`), carried as the one before.
+    #[serde(default)]
+    pub imports: Option<imports::Rules>,
 }
 
 impl State {
@@ -43,6 +51,8 @@ pub enum Admitted {
     Dispositions(Box<dispositions::Admitted>),
     Item(Box<item::Admitted>),
     Context(Box<context::Admitted>),
+    Relations(Box<relations::Admitted>),
+    Imports(Box<imports::Admitted>),
 }
 
 /// The decisions that a review takes before its window opens. Each other mode stays with Python.
@@ -58,7 +68,9 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
         Some("relation-debt") => audited::admit(request, &args, "relation_debt").map(|admitted| Admitted::Audited(Box::new(admitted))),
         Some("contradiction") => audited::admit(request, &args, "contradiction").map(|admitted| Admitted::Audited(Box::new(admitted))),
         Some("dispositions") => dispositions::admit(request, &args).map(|admitted| Admitted::Dispositions(Box::new(admitted))),
+        Some("adoption") => imports::admit(request, &args).map(|admitted| Admitted::Imports(Box::new(admitted))),
         Some("item") => item::admit(request, &args).map(|admitted| Admitted::Item(Box::new(admitted))),
+        Some("relation-queue") => relations::admit(request, &args).map(|admitted| Admitted::Relations(Box::new(admitted))),
         // `op_review_item_context` has no mode, so the frame gives it one.
         Some("item-context") => context::admit(request, &args).map(|admitted| Admitted::Context(Box::new(admitted))),
         _ => Err(Reason::ArgsUnported),
@@ -77,6 +89,8 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window, reside
         Admitted::Dispositions(admitted) => dispositions::serve(request, admitted, window),
         Admitted::Item(admitted) => item::serve(request, admitted, window),
         Admitted::Context(admitted) => context::serve(request, admitted, window),
+        Admitted::Relations(admitted) => relations::serve(request, admitted, window),
+        Admitted::Imports(admitted) => imports::serve(request, admitted, window),
     }
 }
 
