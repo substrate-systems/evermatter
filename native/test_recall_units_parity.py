@@ -200,6 +200,8 @@ VIEWS = {
     **page("Glaze firing schedule", "type: insight\nstatus: active\nupdated: 2026-08-04\n", (
         "The glaze firing schedule of the kiln. See [[Studio equipment log]], [[Studio habits]] and [[Closed studio]].\n\n"
         "- [preference] A slow candle suits thick glaze (2026-03-01) ^candle\n"
+        # The title gives both sentences the words of the turn, and the newer one says none of them itself.
+        "- [preference] The studio window stays open (2026-05-01) ^window\n"
         "- [finding] The kiln cools in nine hours ^hours\n"
     )),
     # Two pages say the turn's words, so neither carries the turn alone.
@@ -235,6 +237,8 @@ def test_the_positions_and_the_next_move_are_python_s(vault_root, engine, tmp_pa
     views = [packet["positions"] for packet in served]
     assert any(any("review_due" in item for item in block["items"]) for block in views), views
     assert any(block["overflow_refs"] for block in views) and views[2]["state"] == "empty", views
+    first = [item["ref"].rpartition("#")[2] for item in views[0]["items"]]
+    assert first.index("candle") < first.index("window"), first
     assert len({packet.get("next_action", {}).get("state") for packet in served}) > 1, [
         packet.get("next_action") for packet in served]
     assert [packet.get("initiator") for packet in served][1:3] == [None, "studio-agent"], served[0].get("initiator")

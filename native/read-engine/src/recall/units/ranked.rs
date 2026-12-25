@@ -23,7 +23,8 @@ pub struct Filled<'l, T> {
     pub omitted: i64,
 }
 
-/// `ranked`: the units that share the most words with the turn first, then the newest, then the later on its page.
+/// `ranked`: the units that share the most words with the turn first, then those whose own text shares the most, then
+/// the newest, then the later on its page.
 pub fn ranked(
     units: &mut [Asked],
     said: &HashSet<String>,
@@ -34,10 +35,13 @@ pub fn ranked(
     let mut keys = Vec::with_capacity(units.len());
     for unit in units.iter() {
         let line = unit.line;
-        let own = if with_title { format!("{}\n{}", line.title, line.text) } else { line.text.clone() };
-        let shared = language.content_stems(&own)?.intersection(said).count();
+        let own = language.content_stems(&line.text)?.intersection(said).count();
+        let shared = match with_title {
+            true => language.content_stems(&format!("{}\n{}", line.title, line.text))?.intersection(said).count(),
+            false => own,
+        };
         let day = if line.date.is_empty() { page_dates.get(&line.path).map_or("", String::as_str) } else { &line.date };
-        keys.push((unit.place, (Reverse(shared), descending(day), Reverse(unit.place))));
+        keys.push((unit.place, (Reverse(shared), Reverse(own), descending(day), Reverse(unit.place))));
     }
     let key = |place: usize| keys.iter().find(|(own, _)| *own == place).map(|(_, key)| key);
     units.sort_by(|one, other| key(one.place).cmp(&key(other.place)));

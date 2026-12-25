@@ -367,6 +367,24 @@ def test_the_position_that_answers_the_turn_outranks_a_hub_of_newer_unrelated_on
     assert hook._format_positions_block(block).splitlines()[-1] == positions.overflow_line(block["overflow_refs"], block["omitted"])
 
 
+@pytest.mark.parametrize(("asked_for", "beside_it"), [("2025-01-10", "2026-04-20"), ("2026-04-20", "2025-01-10")])
+def test_the_sentence_that_was_asked_for_goes_before_a_newer_one_under_the_same_title(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, asked_for: str, beside_it: str
+) -> None:
+    """A title that holds every word of the turn gave them to each sentence of its page, so the newest one won."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    _page(
+        vault, "glaze-firing-schedule", "updated: 2026-04-30\n",
+        body=f"- [preference] For glaze firing hold at cone six ({asked_for}) ^cone-hold\n"
+        f"- [preference] I prefer oak frames ({beside_it}) ^oak-frames\n",
+    )
+    _ready(vault)
+
+    block = _activate(vault, turn="Glaze firing schedule?", max_chars=8000)["positions"]
+
+    assert [item["ref"].rpartition("#")[2] for item in block["items"]] == ["cone-hold", "oak-frames"], block
+
+
 def test_a_turn_without_leads_reports_an_empty_block_not_an_unavailable_one(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
