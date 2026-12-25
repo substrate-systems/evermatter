@@ -15718,14 +15718,11 @@ def op_maintain_memory(
     from . import due_state as due_state_module
 
     if mode in ("fix", "backfill-ids", "rewrite-identity", "rollback-identity"):  # nosemgrep: ep-word-membership -- closed maintain_memory mode literals that the tool schema fixes.
-        from .vault_store.mode import store_mode_for_reads
-
         _require_job_plan_arguments(mode, dry_run, plan_id, why)
-        if store_mode_for_reads(vault_root):
-            # These plans count or hash every page, including pages that the caller may not see.
-            refusal = egress_module.owner_only_aggregate(vault_root)
-            if refusal is not None:
-                return refusal
+        # These plans count or hash every page, including pages that the caller may not see.
+        refusal = egress_module.owner_only_aggregate(vault_root)
+        if refusal is not None:
+            return refusal
     if mode == "fix":
         from . import maintenance_jobs as maintenance_jobs_module
 
