@@ -1324,13 +1324,13 @@ jobs:
   # Engineering-practices quality check (https://github.com/Artexis10/engineering-practices):
   # fails on dead code and banned patterns a pull request adds. It informs review and is
   # deliberately outside the required CI gate below. It needs no test job, so it answers beside lint.
-  quality-gate:
+  quality:
     if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.scope.result == 'success' }}
     needs: [scope]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
-      group: quality-gate-${{ github.workflow }}-${{ github.event.pull_request.number }}
+      group: quality-${{ github.workflow }}-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     permissions:
       contents: read
@@ -1343,15 +1343,15 @@ jobs:
         with:
           part: gate
 
-  # Posts the Quality report from the results of `quality-gate`.
-  quality:
+  # Posts the Quality report from the results of `quality`.
+  quality-report:
     if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.scope.result == 'success' }}
     # The test jobs named in .github/quality.yml, so their runtime is known.
-    needs: [scope, quality-gate, timing-tests, core-tests, recall-structural-reference, harness-tests, windows-held-filesystem, tui, product-e2e]
+    needs: [scope, quality, timing-tests, core-tests, recall-structural-reference, harness-tests, windows-held-filesystem, tui, product-e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
-      group: quality-${{ github.workflow }}-${{ github.event.pull_request.number }}
+      group: quality-report-${{ github.workflow }}-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     permissions:
       contents: read
