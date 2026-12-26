@@ -148,10 +148,17 @@ A cell backup SHALL carry the vault store database and the cell's coordinator da
 - **WHEN** the operator enables store backup checks and a store-mode cell finishes a backup
 - **THEN** the Job checks the exact snapshot for the state manifest, store, coordinator, any captured derived database and their non-empty write-ahead logs
 - **AND** if the listing fails or omits a required file, the Job reports failure before pruning or reporting a restore point
-- **AND** file-mode backups need no store listing
+- **AND** a file-mode cell that keeps its collections in the store passes the same check
+- **AND** a cell with neither pages nor collections in a store needs no store listing
+
+#### Scenario: A volume without a store-mode row lost its store or its log
+
+- **WHEN** the state manifest names a store that is missing or unreadable, or the vault's replica holds a store claim that the store neither holds nor has since left
+- **THEN** the backup and the restore SHALL refuse the volume and never read it as file mode
+- **AND** a conversion killed before its commit, with its store and claim present, passes as file mode
 
 #### Scenario: A restore cannot establish the recorded store
 
 - **WHEN** store backup checks are enabled and the incoming state manifest or mode row indicates a store
-- **THEN** the restore requires both records to agree and the store and coordinator to exist
+- **THEN** the restore requires the store and coordinator to exist and refuses a store-mode row that the manifest does not name
 - **AND** a failure reports `RESTORE_STORE_INCOMPLETE` and leaves the cell stopped

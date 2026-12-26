@@ -150,6 +150,7 @@ def run(vault_root: Path, *, host_root: Path, key: str | None) -> str | None:
     Every refusal keeps the vault in the mode it had and is the attempt's outcome code. None means no key
     was ever acted on.
     """
+    _finish_interrupted(vault_root, host_root)
     try:
         record = read_record(vault_root)
     except RecordUnreadable:
@@ -198,7 +199,7 @@ def _act(vault_root: Path, host_root: Path, key: Key) -> str:
             if (shortfall := space_shortfall(vault_root)) is not None:
                 return shortfall
             return _migrate(vault_root, key)
-        if mode.state(vault_root) == mode.FILE_MODE:
+        if not active:
             return ALREADY_FILE
         return _rollback(vault_root, host_root, key)
     except OpError as error:
@@ -311,21 +312,26 @@ def _finish_interrupted(vault_root: Path, host_root: Path) -> None:
     The leftover store id fails the backup check, and without a backup no restore point can admit a retry.
     A failure here keeps the cell serving its files, as it did before, and the next start tries again.
     """
-    from . import cell_lease
-    from .collection_store import admission
-    from .vault_store import rollback
-
     left = _unfinished(vault_root)
     if left is None:
         return
     try:
-        cell_lease.embed("init", vault_root, operator=True)
-        if left == "unpublished":
-            admission.store_mode_route(vault_root, "cell-init", lambda session, token, writer: None)
-            return
-        # The store holds no page here, so the route clears the records and writes no export.
-        rollback.apply_route(vault_root, export_to=host_root / "store-rollback" / "interrupted",
-                             why="cell-init clears an interrupted mode change", rebuild=False)
+        from . import cell_lease, cloud_cell
+        from .collection_store import admission
+        from .governance.principal import OWNER_AUDIENCE, RequestPrincipal, request_scope
+        from .vault_store import rollback
+
+        principal = RequestPrincipal(audience_id=OWNER_AUDIENCE, surface="cell-init",
+                                     issuer_family=f"cloud-cell:{cloud_cell.configured_cell_id()}")
+        with request_scope(principal):
+            cell_lease.embed("init", vault_root, operator=True)
+            if left == "unpublished":
+                admission.store_mode_route(vault_root, "cell-init", lambda session, token, writer: None)
+                return
+            # The store holds no page here, so the route clears the records and writes no export. It keeps the
+            # collections, whose only current rows may already live in this store.
+            rollback.apply_route(vault_root, export_to=host_root / "store-rollback" / "interrupted",
+                                 why="cell-init clears an interrupted mode change", rebuild=False)
     except Exception as error:  # noqa: BLE001 - the vault serves from its files in either case
         log.warning("cell-init could not clear an interrupted mode change (%s)",
                     getattr(error, "code", type(error).__name__))
@@ -344,16 +350,14 @@ def run_in_cell(vault_root: Path, *, host_root: Path, key: str | None) -> dict[s
     from .governance.principal import OWNER_AUDIENCE, RequestPrincipal, request_scope
     from .vault_store import cli_fence, mode
 
-    if not (key and key.strip()) and not mode.store_mode_active(vault_root) and _unfinished(vault_root) is None:
+    if not (key and key.strip()) and not mode.store_mode_active(vault_root):
         # Nothing acts and no store opens, so the start needs no owner identity (nor the cell id it names).
         run(vault_root, host_root=host_root, key=key)
         return readiness_block(vault_root)
     principal = RequestPrincipal(audience_id=OWNER_AUDIENCE, surface="cell-init",
                                  issuer_family=f"cloud-cell:{cloud_cell.configured_cell_id()}")
     with request_scope(principal):
-        _finish_interrupted(vault_root, host_root)
         run(vault_root, host_root=host_root, key=key)
-        _finish_interrupted(vault_root, host_root)  # a failed attempt can leave its records behind too
         if mode.store_mode_active(vault_root):
             cell_lease.embed("init", vault_root, operator=True)
             try:

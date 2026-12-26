@@ -5,6 +5,8 @@ from __future__ import annotations
 import importlib
 import multiprocessing
 import os
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -13,8 +15,8 @@ from test_cell_store import CELL_RELEASED, FIRST, SECOND, cell, step  # noqa: F4
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 
-from evermatter import cell_backup_store, cell_store, state_migration
-from evermatter.collection_store import capability
+from evermatter import cell_backup_store, cell_lease, cell_store, state_migration
+from evermatter.collection_store import authority, capability, connection
 from evermatter.vault_store import availability, marker, migrate, mode, rollback
 
 pytestmark = pytest.mark.timeout(110)
@@ -73,22 +75,55 @@ def _backs_up_and_retries(root, host, report, monkeypatch):
     assert mode.state(root) == mode.FILE_MODE
     assert marker.read_replica(root).state != marker.STORE
     availability.require_servable(root)
-    assert cell_backup_store.members(root.parent, root) == {}
+    _keeps_collections(root)
     retried = step(root, host, f"migrate:{report['retry_after']}:{SECOND}", monkeypatch)
     assert retried == {"mode": mode.STORE_MODE, "last_outcome": cell_store.MIGRATED}
     assert cell_backup_store.members(root.parent, root)
+
+
+def _store(root):
+    return connection.store_path(root)
+
+
+def _rows(root):
+    """Every row of the collections in the store, and the marker that routes them there."""
+    with closing(sqlite3.connect(f"{_store(root).as_uri()}?mode=ro", uri=True)) as reader:
+        tables = ("items", "item_versions", "collections", "txns")
+        found = {name: reader.execute(f"SELECT * FROM {name} ORDER BY 1, 2").fetchall() for name in tables}  # noqa: S608
+    assert found["item_versions"]
+    return found, authority.read_marker(root)
+
+
+def _keeps_collections(root):
+    """A cell on files backs up the store that holds its collections."""
+    required = cell_backup_store.members(root.parent, root)
+    assert {str(_store(root)), str(_store(root).parent / cell_lease.DATABASE_NAME)} <= required.keys()
+
+
+def _checks_as_files(root):
+    """A clone of the killed cell restores, and its snapshot must still hold the store and its log."""
+    required = cell_backup_store.members(root.parent, root)
+    assert str(_store(root)) in required
+    cell_backup_store.check_restore(root.parent, root)
+    away = _store(root).with_name("away")
+    _store(root).rename(away)
+    with pytest.raises(cell_backup_store.IncompleteStore):
+        cell_backup_store.check_restore(root.parent, root)
+    away.rename(_store(root))
 
 
 @pytest.mark.parametrize("point", POINTS)
 def test_a_conversion_killed_before_its_commit_still_backs_up_and_retries(placed, monkeypatch, point):
     """Defect: the killed attempt's store id refuses every backup, so no restore point can admit the retry."""
     root, host = placed
+    before = _rows(root)
     _killed(POINTS[point], root, host, f"migrate:{FIRST}")
     assert mode.state(root) == mode.INTERRUPTED_ACTIVATION
-    with pytest.raises(cell_backup_store.IncompleteStore):
-        cell_backup_store.members(root.parent, root)
+    _checks_as_files(root)
     # The Secret keeps the consumed key when the container restarts in the same pod.
-    _backs_up_and_retries(root, host, step(root, host, f"migrate:{FIRST}", monkeypatch), monkeypatch)
+    report = step(root, host, f"migrate:{FIRST}", monkeypatch)
+    assert _rows(root) == before, "the clean-up took rows that only the store holds"
+    _backs_up_and_retries(root, host, report, monkeypatch)
 
 
 @pytest.mark.parametrize("last", [(marker, "clear"), (rollback, "_drop_id")], ids=["before", "after"])
@@ -98,3 +133,49 @@ def test_a_killed_clean_up_finishes_at_the_next_start(placed, monkeypatch, last)
     _killed(POINTS["publication"], root, host, f"migrate:{FIRST}")
     _killed(last, root, host, None)
     _backs_up_and_retries(root, host, step(root, host, None, monkeypatch), monkeypatch)
+
+
+def test_a_store_that_lost_its_log_is_not_an_interrupted_conversion(placed):
+    """Defect: a restore without the write-ahead log passes as file mode and the committed pages are gone."""
+    root, host = placed
+    _killed((migrate, "_install"), root, host, f"migrate:{FIRST}")
+    log = _store(root).with_name(_store(root).name + "-wal")
+    assert log.stat().st_size
+    assert str(log) in cell_backup_store.members(root.parent, root)
+    for leftover in (log, log.with_name(log.name.replace("-wal", "-shm"))):
+        leftover.unlink(missing_ok=True)
+    with pytest.raises(cell_backup_store.IncompleteStore):
+        cell_backup_store.check_restore(root.parent, root)
+
+
+def test_the_replica_convicts_a_moved_vault_that_lost_its_store_and_manifest(placed, monkeypatch):
+    """Defect: a volume that lost its whole state passes as a vault that never moved."""
+    root, host = placed
+    assert step(root, host, f"migrate:{FIRST}", monkeypatch)["mode"] == mode.STORE_MODE
+    assert cell_backup_store.members(root.parent, root)
+    for path in _store(root).parent.glob(_store(root).name + "*"):
+        path.unlink()
+    (_store(root).parent / state_migration.MANIFEST_NAME).unlink()
+    with pytest.raises(cell_backup_store.IncompleteStore):
+        cell_backup_store.members(root.parent, root)
+
+
+def test_a_rolled_back_cell_still_backs_up(placed, monkeypatch):
+    root, host = placed
+    step(root, host, f"migrate:{FIRST}", monkeypatch)
+    assert step(root, host, f"rollback:{SECOND}", monkeypatch)["mode"] == mode.FILE_MODE
+    _keeps_collections(root)
+
+
+@pytest.mark.parametrize("damage", ["missing", "unreadable"])
+def test_a_cell_on_files_needs_its_collection_store(placed, damage):
+    """Defect: a snapshot without the only current rows passes, because the pages are still files."""
+    root, _host = placed
+    assert mode.state(root) == mode.FILE_MODE
+    assert str(_store(root)) in cell_backup_store.members(root.parent, root)
+    for path in _store(root).parent.glob(_store(root).name + "*"):
+        path.unlink()
+    if damage == "unreadable":
+        _store(root).write_bytes(b"not a database" * 512)
+    with pytest.raises(cell_backup_store.IncompleteStore):
+        cell_backup_store.check_restore(root.parent, root)
