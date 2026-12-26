@@ -10,7 +10,7 @@ python - "$T/large" "$T/smoke" "$large" "$smoke" <<'E'
 import base64, lzma, re, sys
 large, small = (open(path, errors="replace").read().splitlines() for path in sys.argv[1:3])
 def keep(lines, deep, code):
-    kept = [l[:400] for l in lines if re.match(r"[ASEXP] |HOST|BUILT|WARMED|PROJ|DIRECT|FAILED|\d+ (passed|failed)|E  ", l)
+    kept = [l[:400] for l in lines if re.match(r"[ASEXPL] |HOST|BUILT|WARMED|PROJ|DIRECT|FAILED|\d+ (passed|failed)|E  ", l)
             or (l.startswith(".") and len(l) - len(l.lstrip(".")) <= deep)]
     return kept + ([] if code in ("0", "skipped") else ["TAIL", *(l[:300] for l in lines[-60:])])
 for deep in (12, 7, 5, 4, 3, 2, 0):

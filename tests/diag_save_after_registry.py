@@ -8,8 +8,10 @@ import dataclasses
 import gc
 import io
 import json
+import logging
 import os
 import pstats
+import re
 import sys
 import threading
 import time
@@ -102,6 +104,20 @@ class Trees:
                 print(f"{'.' * len(key)}{key[-1]} {calls} {wall:.2f}/{cpu:.2f}")
 
 
+class Lines(logging.Handler):
+    """The corpus's own log lines, with the thread and the time, as a live log has them."""
+
+    def __init__(self, thread):
+        super().__init__(logging.INFO)
+        self.thread, self.rows = thread, []
+
+    def emit(self, record):
+        text = record.getMessage()
+        if text.startswith(("semantic corpus", "semantic store corpus", "store corpus", "background rebuild")):
+            where = "store" if threading.current_thread().name == self.thread else threading.current_thread().name[-12:]
+            self.rows.append((time.monotonic(), where, text.replace("semantic corpus ", "")))
+
+
 def instrument():
     trees = Trees()
     for owner, name, label, event in (
@@ -115,7 +131,11 @@ def instrument():
         (semantic_contract, "advance_corpus_to_audit_point", "advance", False),
         (semantic_contract, "_store_resident_entry", None, False),
         (semantic_contract, "_store_corpus_warming", "refuse_warming", False),
-        (semantic_contract, "build_corpus_context", "corpus_lookup", False),
+        (semantic_contract, "build_corpus_context_with_census", "corpus_and_enrichment", False),
+        (semantic_contract, "_build_corpus_context_with_census", "corpus_lookup", False),
+        (semantic_contract, "_reparse_page_document", "parse_page_again", False),
+        (semantic_contract, "_derive_relation_facts", None, False),
+        (semantic_contract, "warm_writer_enrichment", None, True),
         (semantic_contract, "collect_store_corpus", "BUILD", True),
         (derive, "derive_paths", None, False), (rederive, "settle", "registry_pass", True),
     ):
@@ -127,6 +147,10 @@ class Bench:
     def __init__(self, root, trees):
         self.root, self.trees, self.count, self.relations = root, trees, 0, 0
         self.thread = runtime._server(root).thread.name
+        self.lines = Lines(self.thread)
+        logger = logging.getLogger("evermatter")
+        logger.addHandler(self.lines)
+        logger.setLevel(logging.INFO)
 
     def resident(self):
         root = self.root
@@ -189,7 +213,15 @@ class Bench:
 
     def timeline(self, zero):
         """Each whole read of the vault and the pass since `zero`: start, end, thread time and result."""
-        for label in ("BUILD", "READ_EVERY_PAGE"):
+        shown = {}
+        for at, where, text in self.lines.rows:
+            if at >= zero - 0.05:
+                key = (where, re.sub(r"[\d.]+", "#", text))
+                shown.setdefault(key, []).append((at - zero, text))
+        for (where, _), rows in list(shown.items())[:12]:
+            print(f"L x{len(rows)} {where} at {' '.join(f'{at:.1f}' for at, _ in rows[:6])}|{rows[-1][1][:230]}")
+        self.lines.rows.clear()
+        for label in ("BUILD", "READ_EVERY_PAGE", "warm_writer_enrichment"):
             rows = [e for e in self.trees.events if e[0] == label and e[1] >= zero - 0.05]
             print(f"E {label} x{len(rows)} " + " ".join(
                 f"[{b - zero:.1f}-{e - zero:.1f} cpu {c:.1f} {r}]" for _l, b, e, c, r in rows[:14]), flush=True)
@@ -200,7 +232,7 @@ class Bench:
         held = [e for e in self.trees.events if e[0] == "ATTEMPT" and e[1] >= zero - 0.05]
         print(f"E store thread held by saves {sum(e[2] - e[1] for e in held):.1f} s, cpu {sum(e[3] for e in held):.1f}", flush=True)
 
-    def scene(self, name, save=None, *, busy=0):
+    def scene(self, name, save=None, *, busy=0, wait=False):
         assert self.settled() is not None, "the vault did not settle before the scene"
         print(f"S {name}", flush=True)
         self.trees.events.clear()
@@ -208,6 +240,9 @@ class Bench:
             zero = time.monotonic()
             self.delta()
             print(f"A delta|{time.monotonic() - zero:.2f} s")
+            if wait:
+                print(f"A corpus and rows current after {self.settled()}", flush=True)
+                assert find.await_recall_resolver_warm(300)
             if save is not None:
                 self.attempts(name, save, zero=zero)
             landed = time.monotonic() - zero
@@ -228,7 +263,7 @@ def test_saves(stored, monkeypatch):
     with store_thread(root, startup_seconds=300):
         began = time.monotonic()
         puts = [write.PagePut(PLAIN, (front("Plain") + "The tide rose 0 times.\n").encode())]
-        puts += [write.PagePut(person_rel(i), person(i)) for i in range(400)]
+        puts += [write.PagePut(person_rel(i), person(i)) for i in range(min(400, PAGES))]
         puts += [write.PagePut(base_rel(i), base_page(i, PAGES)) for i in range(PAGES)]
         for start in range(0, len(puts), 100):
             commit(root, puts=tuple(puts[start:start + 100]))
@@ -296,6 +331,20 @@ def run_scenes(root, monkeypatch):
     bench.scene("edit", bench.edit)
     bench.scene("remember", bench.remember)
     bench.scene("observe", bench.observe)
+
+    # The cost that stays when the save comes after the corpus is current, and where it can go instead.
+    bench.scene("edit after the corpus is current", bench.edit, wait=True)
+    publish = semantic_contract.publish_store_corpus
+
+    def publish_then_enrich(vault_root):
+        done = publish(vault_root)
+        if done:
+            semantic_contract.warm_writer_enrichment(vault_root)
+        return done
+
+    with monkeypatch.context() as patch:
+        patch.setattr(semantic_contract, "publish_store_corpus", publish_then_enrich)
+        bench.scene("edit after the builder also enriched", bench.edit, wait=True)
 
     build = vault_module.WikilinkResolver._build
 
