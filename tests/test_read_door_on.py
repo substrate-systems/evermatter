@@ -1679,7 +1679,11 @@ def test_the_sample_rests_with_the_shadow_when_memory_is_short_or_the_door_is_la
             assert on.door.status()["shadow"]["resting"]["reason"] == "memory"
             on.door._shadow_rests["read_memory"].until = 0.0
             assert await on.read() == "served"
-            assert (await on.compared())["same"]["count"] == 1 and on.door._shadow_rests["read_memory"].reason is None
+            counted = await on.compared()
+            assert counted["same"]["count"] == 1 and on.door._shadow_rests["read_memory"].reason is None
+            assert counted["sampled"] == counted["population"] == 2
+            assert counted["not_wholly_compared"] == {"count": 1, "share": 0.5}
+            assert not counted["handed_back"] and not DOOR.shadow.handed_back()
 
             async def silent(*_):
                 await out_of_time()
@@ -1709,9 +1713,13 @@ def test_a_worker_that_does_not_answer_and_a_door_that_forgot_the_reply_end_the_
             assert await on.read() == "served"
             assert (await on.compared())["not_compared"] == {"worker_unfinished": 1}
             on.worker = lambda: mcp(REPLY)
-            monkeypatch.setattr(DOOR, "held", lambda _copy: None)  # another door than the one that served it
+            with monkeypatch.context() as lost:
+                lost.setattr(DOOR, "held", lambda _copy: None)  # another door than the one that served it
+                assert await on.read() == "served"
+                assert (await on.compared())["sampled"] == 1
             assert await on.read() == "served"
-            assert (await on.compared())["sampled"] == 1
+            found = await on.compared()
+            assert found["sampled"] == found["population"] == 3 and found["not_wholly_compared"]["count"] == 2
 
     asyncio.run(scenario())
-    assert on.door.status()["samples"] == {"door_not_ready": 1, "kept": 1}
+    assert on.door.status()["samples"] == {"door_not_ready": 1, "kept": 2}

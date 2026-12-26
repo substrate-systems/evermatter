@@ -1189,7 +1189,7 @@ class Shadow:
                         " UNION ALL SELECT command, reason, count, 0, NULL FROM judged_tallies"
                         " WHERE reason != '' AND class = '' AND NOT canary AND release = :release AND judge = :judge"
                         ") GROUP BY command, reason", {"release": __version__, "judge": JUDGE})
-                    if reason not in (*read_door.OUTSIDE, SAMPLED))
+                    if reason not in (*read_door.OUTSIDE, SAMPLED) and not reason.startswith(read_door.MISSED_SAMPLE))
             return self._handed_back
 
     def _of(self, reader: str, chosen: str, *values: str) -> dict[str, Any]:
@@ -1216,7 +1216,7 @@ class Shadow:
                 else:
                     classes[verdict][cls] += count
                 continue
-            ended[reason] += count
+            ended[SAMPLED if reason.startswith(read_door.MISSED_SAMPLE) else reason] += count
             if reason in read_door.OUTSIDE:
                 continue
             if not whole:
@@ -1255,7 +1255,7 @@ class Shadow:
                 *([f"classes of differences that nobody has explained: {len(others)}"] if others else []), *more]
         read = [f"the engine would have answered {answered} of {reads} reads by {reader}"] if reads or not sampled else []
         if sampled:
-            read.append(f"the worker also answered {sampled} of the reads that the door had served")
+            read.append(f"the door selected {sampled} served reads for comparison")
         # A sample holds only replies that the door served, so its reads would show the waits too short.
         # Copies share one place in the door. The caller of a page read or a records query never waits for that one.
         timed = rows("reason IS NULL, worker_ms, door_ms, timings",
@@ -1278,14 +1278,14 @@ class Shadow:
             # Of those handed back: how often the engine sent what only this door kept back. Each forbids a switch.
             ONLY_THE_DOOR: verdicts[ONLY_THE_DOOR],
             "not_an_owners_read": outside,
-            # The replies that the door served and that were read again for a comparison. ``reads`` leaves them out.
+            # Include every selected reply, even if it was lost before the worker could answer.
             "sampled": sampled,
             "compared": judged,
             "judge": JUDGE,
             "population": population,
-            "not_wholly_compared": _part(uncompared.total(), population),
-            "same": _part(verdicts["same"], population),
-            "differs": _part(verdicts["differs"], population),
+            "not_wholly_compared": _share(uncompared.total(), population),
+            "same": _share(verdicts["same"], population),
+            "differs": _share(verdicts["differs"], population),
             read_door.COLD_TITLES: {"count": cold},
             "not_compared": {verdict: count for verdict, count in sorted(verdicts.items()) if verdict not in JUDGED},
             # In how many of the compared recalls nobody compared this part.
@@ -1366,6 +1366,11 @@ def forbidding(verdict: str, classes: Iterable[str]) -> list[str]:
         return []
     return [cls for cls in classes if cls not in _EXCUSES and not cls.startswith(_NOT_COMPARED)
             and reply_judge.blocks(cls)]
+
+
+def _share(count: int, population: int) -> dict[str, Any]:
+    """Rounding at four places can make a failing share look like a pass."""
+    return {"count": count, "share": count / population if population else None}
 
 
 def _part(count: int, whole: int) -> dict[str, Any]:

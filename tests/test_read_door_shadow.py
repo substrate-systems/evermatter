@@ -715,10 +715,10 @@ def test_the_status_counts_every_owners_read_and_says_why_each_was_handed_back(s
     assert pages["handed_back"] == {
         "resting": {"count": 4, "share": 0.3636}, "args_unported": {"count": 2, "share": 0.1818}}
     assert pages["not_an_owners_read"] == {"not_owner": 1}
-    assert pages["compared"] == 2 and pages["same"] == pages["differs"] == {"count": 1, "share": 0.0909}
+    assert pages["compared"] == 2 and pages["same"] == pages["differs"] == {"count": 1, "share": 1 / 11}
     assert pages["python_cold_titles"] == {"count": 1}
     assert pages["not_compared"] == {"store_moved": 1, "worker_failed": 1}
-    assert pages["population"] == 11 and pages["not_wholly_compared"] == {"count": 9, "share": 0.8182}
+    assert pages["population"] == 11 and pages["not_wholly_compared"] == {"count": 9, "share": 9 / 11}
     assert pages["blocks_a_switch"] == [
         "truth", "$.reply.status:value",
         "not known yet: 2 of the 1000 comparisons that a switch needs",
@@ -1048,11 +1048,11 @@ def test_a_sample_of_the_served_replies_counts_for_a_switch_and_in_no_share_of_t
         assert [line["reason"] for line in handed_back] == ["deadline"]
         assert (found["same"]["count"], found["compared"], found["not_compared"]) == (4, 5, {"store_moved": 1})
         assert found["blocks_a_switch"][:2] == ["truth", "$.reply.body:value"]
-        assert found["not_wholly_compared"] == {"count": 2, "share": 0.2857}
+        assert found["not_wholly_compared"] == {"count": 2, "share": 2 / 7}
         assert found["blocks_a_switch"][-1].startswith("too_many_not_compared: 2 of 7 reads")
         assert found["summary"].startswith(
-            "the engine would have answered 1 of 2 reads by the owner; the worker also answered 5 of the reads that the door "
-            "had served; 4 of 7 reads are wholly equal")
+            "the engine would have answered 1 of 2 reads by the owner; the door selected 5 served reads for comparison; "
+            "4 of 7 reads are wholly equal")
 
 
 def test_a_commit_since_the_worker_was_asked_counts_as_one_between_the_two_reads():

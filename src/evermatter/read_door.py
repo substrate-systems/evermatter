@@ -62,6 +62,8 @@ SHADOW_HEADER = b"x-evermatter-internal-shadow"
 #: On a request, the id under which the door is to keep its reply for a comparison with the worker's. On the reply, the
 #: same id when the door keeps it, or ``memory`` when this machine is too short of that.
 SAMPLE_HEADER = b"x-evermatter-internal-sample"
+#: A selected reply that the door lost before comparison. The next copy carries the count with the other missed reads.
+MISSED_SAMPLE = "sample_missed:"
 #: On every request that the ingress offers: it compares some of the replies that the door serves. The ingress runs in the
 #: launcher, and an upgrade replaces only the worker and the door. So an ingress without this may be an older one, under
 #: which a wrong reply would go on unseen, and the door serves nothing for it.
