@@ -798,7 +798,7 @@ def _memberships_for_path(
     if path.suffix.casefold() != ".md":
         try:
             return _file_membership(candidate, lambda unproven: membership.evaluate_path_only(
-                vault_root, rel, candidate, unproven=unproven
+                vault_root, rel, candidate, unproven=unproven, undecided_page_names_all=True,
             ).require_classified())
         except membership.MembershipUnresolved as exc:
             raise GovernanceError(

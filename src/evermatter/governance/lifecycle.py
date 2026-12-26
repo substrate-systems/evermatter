@@ -437,7 +437,7 @@ def _scope_ids(
     source = Path(vault_root) / item.source_path
     if not item.source_path.lower().endswith(".md"):
         return membership.evaluate_path_only(
-            vault_root, item.source_path, policy
+            vault_root, item.source_path, policy, undecided_page_names_all=True,
         ).require_classified()
     try:
         from ..vault_store import read

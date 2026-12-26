@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from evermatter import artifact_recovery, preserve
-from evermatter.governance import egress, membership, policy, principal
+from evermatter.governance import egress, membership, policy, principal, tool
 
 SCOPE = "01ARZ3NDEKTSV4RRFFQ69G5FC0"
 RULE = "01ARZ3NDEKTSV4RRFFQ69G5FC1"
@@ -179,6 +179,8 @@ def test_an_unreadable_page_keeps_its_file_from_a_limited_caller(vault, guest, s
         assert egress.release_level_for_path_only(vault, saved.path, principal=guest) < egress.RELEASE_FLOOR
         assert egress.release_level_for_path_only(
             vault, saved.path, principal=principal.owner_principal()) == egress.LEVEL_FULL
+        counted = tool._memberships_for_path(vault, vault / saved.path, policy.load(vault))
+        assert counted.scope_ids == {SCOPE}
 
 
 def test_a_path_outside_the_vault_has_no_decision(vault):

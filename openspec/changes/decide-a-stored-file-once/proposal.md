@@ -17,10 +17,10 @@ None.
 
 ### Modified Capabilities
 
-- `governance-kernel`: the decision that releases a stored original also uses its page. The scope set of the original itself stays as it is.
+- `governance-kernel`: a decision about a stored original also uses its page. The scope set of the original itself stays as it is.
 
 ## Impact
 
 `membership.py`, `egress.py` and the video and audio reads. No stored data, setting or policy format changes. To share a file, a rule or a grant opens each scope that names the file or its page.
 
-A dataset card, which can lie in another folder, counts as the page of its data file when a scope selects by project, tag, type or class.
+A dataset card, which can lie in another folder, counts as the page of its data file when the place of the data file leaves a scope open.

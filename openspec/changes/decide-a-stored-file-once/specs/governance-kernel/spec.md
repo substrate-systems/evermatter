@@ -2,7 +2,7 @@
 
 ### Requirement: A stored original is decided with its page
 
-Query-time membership gives a stored original its own scope set. A decision that releases its bytes SHALL also use the set of the page that describes it and, for a picture of a scene, the sets of its video. A rule, a denial and a read view SHALL each hold for every set. For a restricted caller, an original whose page cannot be decided SHALL be withheld, and a Markdown original SHALL get the lower of its levels as an original and as a page.
+Query-time membership gives a stored original its own scope set. A decision about the original SHALL also use the set of the page that describes it and, for a picture of a scene, the sets of its video. A rule, a denial and a read view SHALL each hold for every set. For a restricted caller, an original whose page cannot be decided SHALL be withheld, and a Markdown original SHALL get the lower of its levels as an original and as a page.
 
 #### Scenario: The page carries a restricting tag
 
@@ -29,6 +29,7 @@ Query-time membership gives a stored original its own scope set. A decision that
 
 - **WHEN** every scope selects by path or reference and the page of an original cannot be read
 - **THEN** the unrestricted owner still gets the original
+- **AND** the preview of a policy change completes and counts the original under every scope
 
 #### Scenario: A scope set of the original stays its own
 
@@ -38,11 +39,11 @@ Query-time membership gives a stored original its own scope set. A decision that
 
 ### Requirement: A dataset card is the page of its data file where a scope needs it
 
-A dataset card can lie in another folder than its data file. When a scope selects by project, tag, type or class, the card SHALL be the page of its data file. When every scope selects by path or reference, the card and the data file SHALL each be decided by their own place.
+A dataset card can lie in another folder than its data file. When the place of the data file leaves open whether a scope selects it by project, tag, type or class, the card SHALL be the page of its data file. Otherwise the card and the data file SHALL each be decided by their own place.
 
 #### Scenario: A scope selects by tag
 
-- **WHEN** a scope withheld from a caller selects the dataset card by its tag
+- **WHEN** a scope withheld from a caller selects the dataset card by its tag, and names no place
 - **THEN** the caller gets no data file
 
 #### Scenario: Every scope selects by place
