@@ -931,11 +931,11 @@ def governance_digest(vault_root: str | os.PathLike[str]) -> str:
     import hashlib
 
     from . import access, layout
-    from .governance import lifecycle, policy
+    from .governance import connector_boundary, lifecycle, policy
 
     root = Path(vault_root)
     # The stamps come first, so a file that changes after them no longer matches at the release.
-    stamps = access.policy_file_stamp(root), policy.files_stamp(root)
+    stamps = access.policy_file_stamp(root), policy.files_stamp(root), connector_boundary.release_stamp(root)
     fingerprint, _rules, blocked = access._policy_state(root)  # noqa: SLF001
     parts = (stamps, layout.fold_selector_identity(policy.load(root).fingerprint), fingerprint, blocked,
              access.unread_rules(root), sorted(lifecycle.tombstoned_paths(root)))

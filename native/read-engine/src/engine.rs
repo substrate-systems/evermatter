@@ -21,7 +21,7 @@ use crate::recall;
 use crate::records;
 use crate::resident::Resident;
 use crate::review::approvals;
-use crate::save::{Saves, CONFIRM};
+use crate::save::{Saves, CONFIRM, MAY_WRITE};
 use crate::search;
 use crate::store::{Store, Window};
 
@@ -113,7 +113,7 @@ impl Engine {
                 let _ = line.send(&json_bytes(&self.refuse(id, Reason::HandshakeRequired)));
                 return;
             }
-            if op == ask::ANSWER || op == CONFIRM {
+            if op == ask::ANSWER || op == CONFIRM || op == MAY_WRITE {
                 // It came after its question's time. The request or the save has had its reply.
                 continue;
             }

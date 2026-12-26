@@ -4307,7 +4307,7 @@ class StoreServer:
 
         Heat, the ledger row and the anchors of new units need the request, so the door hands those on itself.
         """
-        from .. import due_state, semantic_drain, semantic_writes, working_set_runtime
+        from .. import due_state, due_state_queue, semantic_drain, semantic_writes, working_set_runtime
         from ..vault_store import derivation, foreign_commits
         from ..vault_store import ownership as vault_ownership
         from .preview import preview_store
@@ -4322,13 +4322,15 @@ class StoreServer:
             paths, governed, rows, points = owed
             pages = [path for path in paths if vault_ownership.is_markdown(path)]
             try:
+                batch = due_state_queue.Batch(points)
                 # Every page of a commit is refreshed. Python counts, reviews and observes only the one that the save was for.
                 due_state.refresh_after_writes(
-                    self.root, [due_state.PageWrite(path) for path in pages], points=points, governed=governed)
-                semantic_writes.follow_observations(self.root, tuple(dict.fromkeys(governed)), points=points)
+                    self.root, [due_state.PageWrite(path) for path in pages], points=batch, governed=governed)
+                semantic_writes.follow_observations(self.root, tuple(dict.fromkeys(governed)), points=batch)
                 # Off the S1 arm the step reads the rows here, where no request has bound the store.
                 with nullcontext() if not rows or worker_writes_enabled() else preview_store(self.root, self.runtime):
-                    due_state.refresh_after_rows(self.root, rows, points=points)
+                    due_state.refresh_after_rows(self.root, rows, points=batch)
+                batch.submit(self.root)
             finally:
                 foreign_commits.offered(self.root)
             self.runtime._note_commit()

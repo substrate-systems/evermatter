@@ -83,8 +83,10 @@ def _hashes(value: Any) -> Iterator[str]:
             yield from _hashes(each)
 
 
-def _read_result(token: str, raw: bytes) -> Save:
+def _read_result(token: str, raw: bytes) -> Save | None:
     result = json.loads(raw.decode("utf-8"))
+    if result.get("by") == "python":
+        return None
     reply = result.get("terminal", result)
     path, leaf, revision = reply.get("path"), reply.get("leaf_result") or {}, result.get("revision")
     wrote = {path for intent in result.get("intents", ()) for path in intent.get("wrote", ())} or {path} - {None}
@@ -149,13 +151,13 @@ def read(conn: sqlite3.Connection, order: Order) -> Found:
         if found.outcomes.get(token) != save_settle.SAVED:
             found.unread.append(("outcome_not_saved", token))
             continue
-        if raw == save_settle.BY_PYTHON.encode():
-            found.by_python += is_due
-            continue
         try:
             save = _read_result(token, raw)
         except _DAMAGED:
             found.unread.append(("result_unreadable", token))
+            continue
+        if save is None:
+            found.by_python += is_due
             continue
         if is_due:
             save = _with_journal(order, save, found.unread)

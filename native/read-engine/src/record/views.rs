@@ -58,14 +58,18 @@ fn slug(name: &str) -> Option<String> {
     (name.chars().all(is_plain) && (1..=MAX_SLUG).contains(&slug.len())).then_some(slug)
 }
 
+pub(super) fn history(manifest: &str) -> String {
+    let folder = manifest.rsplit_once('/').expect("a manifest in a collection folder").0;
+    format!("{folder}/_history.md")
+}
+
 /// Queue the pages of `target` for the state that its next generation holds, and its history.
 pub fn queue(tx: &Connection, vault: &Path, target: &Target) -> Result<(), Refusal> {
     let id = &target.found.id;
     for page in &target.pages {
         pending(tx, vault, page, id, "summary", target.found.revision + 1)?;
     }
-    let folder = target.found.path.rsplit_once('/').ok_or_else(|| back(CollectionShape))?.0;
-    pending(tx, vault, &format!("{folder}/_history.md"), id, "history", 0)
+    pending(tx, vault, &history(&target.found.path), id, "history", 0)
 }
 
 fn pending(tx: &Connection, vault: &Path, page: &str, id: &str, kind: &str, version: i64) -> Result<(), Refusal> {

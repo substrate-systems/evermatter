@@ -15,6 +15,7 @@ pub mod lease;
 mod lineage;
 mod names;
 mod original;
+mod permission;
 pub mod plan;
 #[cfg(test)]
 mod proof;
@@ -44,6 +45,7 @@ use lease::{Grant, Leases};
 use plan::Plan;
 use token::Token;
 use txn::Ask;
+pub use permission::MAY_WRITE;
 pub use txn::CONFIRM;
 
 /// The `store_meta` rows of each core commit, written in the save's own transaction. Python reads them in
@@ -545,8 +547,9 @@ impl Saves {
                     governance: request.digests.governance.as_deref(),
                     ask,
                 };
+                let admitted = permission::Admitted::ask(&order, *plan, deadline)?;
                 let _turn = self.turn();
-                let saved = txn::commit(&order, *plan, &mut reply.timings)?;
+                let saved = txn::commit(&order, admitted, &mut reply.timings)?;
                 reply.status = Status::Saved;
                 (reply.terminal, reply.intents, reply.revision) = (saved.terminal, saved.intents, Some(saved.revision));
             }

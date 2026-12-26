@@ -21,6 +21,7 @@ use super::derived::{self, Known};
 use super::journal::{self, Journal};
 use super::lease::{Grant, Leases};
 use super::original::Stages;
+use super::permission::Admitted;
 use super::plan::{Committed, Plan, Turn, Write};
 use super::token::Token;
 use super::{now_ns, rows, Command, Refusal, Timings};
@@ -43,7 +44,7 @@ const KEPT_ROWS: [(&str, i64); 2] = [(rows::OUTCOME, 6_000), (rows::RESULT, 600)
 /// The operation of the frame that asks the worker, and of the one that answers.
 pub const CONFIRM: &str = "confirm";
 
-/// Ask the worker one question inside the transaction. None when it does not answer until then, or is gone.
+/// Ask the worker about the plan or the commit. None when it does not answer until then, or is gone.
 pub type Ask<'a> = dyn Fn(&Value, Instant) -> Option<Map<String, Value>> + 'a;
 
 /// Who asks for the save, and under which right.
@@ -95,7 +96,8 @@ pub fn reached(_: &'static str) {}
 pub use super::proof::reached;
 
 /// Commit `plan` once under the order's token, or refuse it with nothing written.
-pub fn commit(order: &Order, mut plan: Plan, timings: &mut Timings) -> Result<Saved, Refusal> {
+pub(super) fn commit(order: &Order, admitted: Admitted, timings: &mut Timings) -> Result<Saved, Refusal> {
+    let mut plan = admitted.take();
     let grant = order.leases.covering(order.store)?;
     let _gate = hold_gate_under(order.store, Some(grant.fencing_token))?;
     let mut store = open(order.store)?;
@@ -158,7 +160,8 @@ fn turn(
     // The journal is behind when the plan is another one, or when a page that every save shares has moved.
     let mut moved = Point::of(&tx)? != order.planned_at;
     if moved {
-        plan = anew(order.again, &tx, &stop, began + HOLD)?;
+        let next = anew(order.again, &tx, &stop, began + HOLD)?;
+        plan = Admitted::ask(order, next, began + HOLD)?.take();
         known = plan.derived.take().map(Known::of);
         journal.anew()?;
         stages.fill(&plan)?;
@@ -177,7 +180,7 @@ fn turn(
     let now = order.turn_ns.unwrap_or_else(now_ns);
     let moves = !plan.writes.is_empty() || plan.relations.is_some();
     let turn = Turn { revision: revision + i64::from(moves), at_ns: now };
-    let records = plan.records.take().map_or(Ok(J::Null), |stage| stage(&tx, &turn))?;
+    let records = plan.records.take().map_or(Ok(J::Null), |stage| stage.run(&tx, &turn))?;
     if moves {
         canonical::write(&tx, &plan, &images, &stamp(&tx, &turn)?, known.as_ref().map(Known::unicode))?;
         reached("pages");
@@ -346,15 +349,14 @@ fn stamp(tx: &Connection, turn: &Turn) -> Result<Stamp, Refusal> {
 
 /// Have the worker confirm what this process cannot see, as Python's writer asks inside its own transaction: that no
 /// other machine took the lease (`validate_fencing_token`), and that the policy is still the one that the command
-/// decided under (`recheck_selected`). A lease that no coordinator gives cannot go to another machine, so a save under
-/// one, whose decision rests on no policy, has nothing to ask, unless it has `files` (`Stages::moves`).
+/// decided under (`recheck_selected`). Even a local lease needs the policy check.
 ///
 /// The worker gives the files their names once it has confirmed the save, and says how much of them it placed. Every
 /// other writer waits meanwhile, so the question names what is left of the turn's time. A worker that does not say that
 /// it placed nothing may have placed something, also when its answer never came.
 fn confirmed(order: &Order, grant: &Grant, files: &[Value], until: Instant) -> Result<(), Refusal> {
-    if !grant.coordinated && order.governance.is_none() && files.is_empty() {
-        return Ok(());
+    if order.governance.is_none() {
+        return Err(Reason::Governance.into());
     }
     let question = json!({
         "id": order.id, "op": CONFIRM, "token": order.token.as_str(), "fencing_token": grant.fencing_token,
@@ -420,7 +422,42 @@ fn forget(tx: &Connection, now: i64) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::edge::text::Body;
+    use crate::model::PageRef;
     use crate::protocol::GateRef;
+
+    #[test]
+    fn a_plan_needs_every_target_under_its_own_policy() {
+        let store: StoreRef = serde_json::from_value(json!({
+            "root": "/s", "store_id": "a", "instance_id": "b", "gate": {"lock": "/g", "state": "/h"}, "files": {},
+        })).unwrap();
+        let token = Token::try_from("0188c4a0b0007abc8def012345678901".to_owned()).unwrap();
+        let leases = Leases::default();
+        let check = |writes: Vec<Write>, change: Value| {
+            let ask = |question: &Value, _: Instant| {
+                assert_eq!(question["targets"], json!([
+                    {"kind": "page", "path": "Notes/Log.md"}, {"kind": "folder", "path": "Notes"},
+                ]));
+                let mut answer = question.as_object()?.clone();
+                answer.insert("allowed".into(), question["targets"].clone());
+                answer.extend(change.as_object()?.clone());
+                Some(answer)
+            };
+            let order = Order {
+                id: "s1", token: &token, command: Command::AddObservation, args: &Value::Null, store: &store, leases: &leases,
+                turn_ns: None, planned_at: Point { pages: 1, collections: None }, again: &|_| Err(Refusal::Conflict),
+                governance: Some("p"), ask: &ask,
+            };
+            Admitted::ask(&order, canonical::tests::plan(writes), Instant::now() + HOLD).map(|_| ())
+        };
+        let pages = || vec![Write::Create { page: PageRef::new("Notes/Log.md").unwrap(), body: Body::whole("text") }];
+        let refused = Err(Reason::Governance.into());
+        assert_eq!(check(Vec::new(), json!({})), refused);
+        assert_eq!(check(pages(), json!({"allowed": [{"kind": "page", "path": "Notes/Log.md"}]})), refused);
+        assert_eq!(check(pages(), json!({"governance": "q"})), refused);
+        assert_eq!(check(pages(), json!({"token": "another"})), refused);
+        assert_eq!(check(pages(), json!({})), Ok(()));
+    }
 
     /// A second plan that reads on keeps every other writer out, and a limit that outlives it stops the commit.
     #[test]
@@ -484,6 +521,8 @@ mod tests {
                 turn_ns: None, planned_at: Point { pages: 1, collections: None }, again: &|_| Err(Refusal::Conflict),
                 governance: Some("p"), ask: &ask,
             };
+            let unsigned = Order { governance: None, ..order };
+            assert_eq!(confirmed(&unsigned, &grant, &[], Instant::now() + HOLD), Err(Reason::Governance.into()));
             confirmed(&order, &grant, files, Instant::now() + HOLD)
         };
         let (file, unsettled) = ([json!({})], Err(Refusal::FilesUnsettled));

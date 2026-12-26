@@ -290,9 +290,10 @@ def _follow_rows(conn: Connection, followed: _Followed) -> None:
     if mixed is not None and mixed[0] > followed.seen.commits:
         for (transition,) in conn.execute(
                 "SELECT transition_id FROM txns WHERE txn_id > ? ORDER BY txn_id", (followed.txn,)).fetchall():
-            # Tokens rise with time, so a new result is among the last. A row that this process saved has none.
+            # Both writers can leave results. This process already followed its own rows.
             result = conn.execute(
                 "SELECT value FROM store_meta WHERE key > ? AND key < ? "
+                "AND json_extract(value, '$.by') IS NOT 'python' "
                 "AND json_extract(value, '$.terminal.leaf_result.audit_correlation') = ? ORDER BY key DESC LIMIT 1",
                 (RESULT, RESULT + "~", transition)).fetchone()
             for intent in json.loads(result[0])["intents"] if result else []:
@@ -305,10 +306,11 @@ def _governed(conn: Connection, seen: _Seen, now: _Seen) -> list[str]:
 
     The audit log names every page of a commit, such as its log, and says nothing of saves: two saves of one page look like
     one there. So the core's results tell. A commit that nobody marked left none, and whoever made it counted it.
+    The pages come in the order of their commits, in which Python observes them.
     """
     from ..save_settle import RESULT
 
-    found: list[str] = []
+    found: list[tuple[int, str]] = []
     # Every commit of the core that writes a page moves the revision, and leaves one result at the revision that it made.
     # One that writes none can stand at the revision of another commit, so its result does not end the search.
     left = now.revisions - seen.revisions if now.file == seen.file else 0
@@ -318,17 +320,19 @@ def _governed(conn: Connection, seen: _Seen, now: _Seen) -> list[str]:
                 "SELECT value FROM store_meta WHERE key > ? AND key < ? ORDER BY key DESC", (RESULT, RESULT + "~")):
             try:
                 result = json.loads(kept)
+                if result.get("by") == "python":
+                    continue
                 pages = next((intent for intent in result["intents"] if intent.get("wrote")), None)
-                if pages is None or result["revision"] <= seen.revision:
+                if pages is None or (revision := result["revision"]) <= seen.revision:
                     continue
             except (ValueError, LookupError, TypeError, AttributeError):
                 continue  # a value that the core did not write may not stop every answer
             if (page := pages.get("governed")) is not None:
-                found.append(page)
+                found.append((revision, page))
             left -= 1
             if not left:
                 break
-    return found
+    return [page for _revision, page in sorted(found)]
 
 
 def _drop(root: Path) -> None:

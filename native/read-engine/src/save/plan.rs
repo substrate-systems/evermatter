@@ -107,7 +107,29 @@ pub struct Turn {
 
 /// Rows that another module writes inside the turn. It must not begin, commit or wait, and an error rolls everything
 /// back. What it returns goes to `finish`.
-pub type Stage = Box<dyn FnOnce(&Connection, &Turn) -> Result<J, Refusal> + Send>;
+pub type SaveRows = Box<dyn FnOnce(&Connection, &Turn) -> Result<J, Refusal> + Send>;
+
+pub enum Stage {
+    Rows(Rows, SaveRows),
+    /// A note can recheck routing advice but cannot use that check to write rows.
+    Routing(crate::note::routing::Basis),
+}
+
+impl Stage {
+    pub fn run(self, store: &Connection, turn: &Turn) -> Result<J, Refusal> {
+        match self {
+            Self::Rows(_, save) => save(store, turn),
+            Self::Routing(basis) => Ok(J::Bool(basis.stands(store)?)),
+        }
+    }
+}
+
+/// A stage cannot write rows without naming their policy path and the projections it changes.
+pub struct Rows {
+    pub manifest: String,
+    pub source: String,
+    pub pages: Vec<String>,
+}
 
 pub struct Plan {
     /// The operation's name as the audit rows state it, such as `edit_memory`.

@@ -288,7 +288,7 @@ class Core:
         """The service's own answer to the core that asks for the names of its files."""
         from evermatter import save_place, save_protocol
 
-        return save_protocol._confirmed(question, lambda _token: None, partial(save_place.place, self.vault, []))
+        return save_protocol._confirmed(question, lambda _token: question["governance"], partial(save_place.place, self.vault, []))
 
 
 def register_core(vault: Path, core: Core) -> None:
@@ -299,6 +299,7 @@ def register_core(vault: Path, core: Core) -> None:
     from evermatter.collection_store import connection
 
     save_route._OPEN = tuple(save_route.commands())  # the commands that a release still keeps in the service too
+    os.environ["EVERMATTER_SAVE_AUDIT"] = "on"
 
     # The proof is about caches. Its two processes write in turn, so the damage that the check prevents cannot occur.
     connection.wal_reset_fixed = lambda *_version: True

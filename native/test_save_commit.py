@@ -44,7 +44,7 @@ from test_store_save_settling import (  # noqa: E402, F401
 from test_store_second_writer import _note, arranged, refusal, serve  # noqa: E402
 from write_conformance import planned  # noqa: E402
 
-from evermatter import save_protocol, semantic_units, state_paths  # noqa: E402
+from evermatter import save_protocol, save_settle, semantic_units, state_paths  # noqa: E402
 from evermatter.collection_store import authority, connection  # noqa: E402
 
 pytestmark = pytest.mark.timeout(600)
@@ -167,6 +167,49 @@ def in_store(root: Path, sql: str, *arguments: Any) -> list[tuple]:
     file = root / "state" / state_paths.vault_state_key(root / "vault") / connection.STORE_FILENAME
     with closing(sqlite3.connect(file)) as store, store:
         return store.execute(sql, arguments).fetchall()
+
+
+def _saved_tokens(root: Path) -> tuple[set[str], set[str]]:
+    """Compare two quiescent test files within retention. No settlement may run on a mismatched copy."""
+    (file,) = root.rglob("idempotency-*.sqlite")
+    with closing(sqlite3.connect(f"{file.as_uri()}?mode=ro", uri=True)) as claims:
+        completed = {token for token, in claims.execute(
+            "SELECT core_token FROM mutations WHERE state = 'completed' AND core_token IS NOT NULL")}
+    saved = {token for token, in in_store(root, """
+        SELECT substr(o.key, ?) FROM store_meta o JOIN store_meta r ON r.key = ? || substr(o.key, ?)
+        WHERE o.key GLOB ? AND o.value = ? AND json_extract(r.value, '$.by') IS NOT 'python'
+        """, len(save_settle.OUTCOME) + 1, save_settle.RESULT, len(save_settle.OUTCOME) + 1,
+        save_settle.OUTCOME + "*", save_settle.SAVED)}
+    return completed, saved
+
+
+def test_restoring_only_one_file_breaks_the_save_token_pair(template):  # noqa: F811
+    """Use the actual claim and the engine's result, then mix the two snapshots in both directions."""
+    with arranged(template) as (root, url):
+        before_claims, before_saves = _saved_tokens(root)
+        token = save_protocol.new_token()
+        with serve(root, url) as running:
+            said = running.ask("core", "none", token, {"path": ROSTER, "mutated": True}, *OBSERVE)
+            assert "revision" in said
+            landed_once(running, token, OBSERVE, running.ask("call", *OBSERVE))
+        claims, saved = _saved_tokens(root)
+        assert claims - before_claims == saved - before_saves == {token}
+        assert token in saved - before_claims and token in claims - before_saves
+
+
+def test_a_remark_has_pythons_units_before_any_repair(template):  # noqa: F811
+    """Read the core's derived rows immediately. A later Python drain could hide a missing unit."""
+    units = "SELECT form, category_raw, category_key, kind, content FROM semantic_units WHERE parent_path = ? ORDER BY 1,2,3,4,5"
+    with arranged(template) as (root, url), serve(root, url) as python:
+        assert refusal(python.ask("call", *OBSERVE)) is None
+        assert python.ask("settle")
+        expected = python.ask("rows", units, ROSTER)
+        assert OBSERVE[1]["text"] in str(expected)
+    with arranged(template) as (root, url), serve(root, url) as engine:
+        said = engine.ask("core", "none", save_protocol.new_token(), None, *OBSERVE)
+        assert "revision" in said
+        assert engine.ask("rows", "SELECT path FROM store_derivation_queue WHERE path = ?", ROSTER) == []
+        assert engine.ask("rows", units, ROSTER) == expected
 
 
 def an_export(root: Path) -> str:

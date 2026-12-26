@@ -39,7 +39,8 @@ pub struct Grant {
     pub follows: bool,
     /// Whether a coordinator outside this machine gives the worker its lease. Another machine can then take it while the
     /// worker still counts on it, so each save asks the worker again before its commit.
-    pub coordinated: bool,
+    #[serde(rename = "coordinated")]
+    pub _coordinated: bool,
     /// On `CLOCK_BOOTTIME`, in nanoseconds: an absolute time, so a frame that waited in a socket grants nothing more. The
     /// clock counts while the machine sleeps, and a lease of a coordinator runs out meanwhile.
     pub expires_ns: u64,

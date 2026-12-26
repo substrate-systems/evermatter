@@ -166,6 +166,7 @@ class _Door:
 
         connection.WriterConnection.transaction = timed
         save_route._OPEN = tuple(save_route.commands())  # the commands that a release still keeps in the service too
+        os.environ["EVERMATTER_SAVE_AUDIT"] = "on"
         self.setting = lambda command, value: os.environ.update({f"{save_route.SETTING_PREFIX}{command.upper()}": value})
         for command in _COMMANDS:
             self.setting(command, "on")

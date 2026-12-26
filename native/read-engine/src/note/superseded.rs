@@ -30,7 +30,7 @@ use crate::edge::text::prepared::Prepared;
 use crate::edge::text::{superseded, SharedEdit};
 use crate::json::J;
 use crate::protocol::Reason::{ArgsUnported, NameUnresolved, PageUnported, RegistrySkew, VaultLayout};
-use crate::save::plan::{Plan, Write};
+use crate::save::plan::{Plan, Stage, Write};
 use crate::save::terminal::committed;
 use crate::save::{Given, Refusal, Request};
 use crate::sha256::hex_digest;
@@ -178,7 +178,7 @@ impl Save<'_> {
             landings: Vec::new(),
             entities: rules.entities.clone(),
             meta: Vec::new(),
-            records: Some(Box::new(move |store, _| Ok(J::Bool(basis.stands(store)?)))),
+            records: Some(Stage::Routing(basis)),
             derived: Some(vault.inputs.clone()),
             collection_free: true,
             governed: Some(draft.side.path.clone()),

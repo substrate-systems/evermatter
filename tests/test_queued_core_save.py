@@ -67,6 +67,7 @@ class _Core:
 
 def _beside(core: _Core, monkeypatch: pytest.MonkeyPatch) -> _Core:
     """The service's saves go to ``core``."""
+    monkeypatch.setenv("EVERMATTER_SAVE_AUDIT", "on")
     route = SimpleNamespace(client=core, grant=lambda _manager: {}, state=lambda _owners, _asked: {}, heard=lambda _reason: None)
     monkeypatch.setattr(connection, "wal_reset_fixed", lambda *_: True)
     monkeypatch.setattr(save_route, "_route", lambda _root: route)
@@ -109,13 +110,15 @@ def test_a_save_of_the_core_is_not_told_as_failed_when_a_later_step_of_the_servi
         raise OSError("no space is left")
 
     core = _beside(_Core("never"), monkeypatch)
+    core.terminal = mutation_terminal.committed_terminal(
+        core.terminal["leaf_result"], request_id="first", receipt_id=None, idempotency_key=None)
     monkeypatch.setattr(working_set_heat, "begin_commit", full)
     monkeypatch.setenv(f"{save_route.SETTING_PREFIX}ADD_OBSERVATION", "on")
 
-    with pytest.raises(OpError) as told:
-        _send(_command("observe_memory"), vault, CALL)
-
-    assert (told.value.code, len(core.saved)) == ("MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN", 1)
+    call = {**CALL, "idempotency_key": "the-same-save"}
+    first, repeat = [_send(_command("observe_memory"), vault, call) for _ in range(2)]
+    assert first["path"] == repeat["path"] == PAGE
+    assert repeat["replayed"] and len(core.saved) == 1
 
 
 class _Silent(_Core):

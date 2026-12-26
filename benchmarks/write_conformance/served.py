@@ -371,6 +371,7 @@ class Served(Python):
         save_protocol.new_token = _real_token(save_protocol.new_token)
         save_route._route, save_route.BUDGET_MS = lambda _root: route, _BUDGET_MS
         save_route._OPEN = tuple(save_route.commands())  # the commands that a release still keeps in the service too
+        os.environ["EVERMATTER_SAVE_AUDIT"] = "on"
         for command in save_protocol.COMMANDS:
             os.environ[f"{save_route.SETTING_PREFIX}{command.upper()}"] = "on"
 

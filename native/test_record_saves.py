@@ -70,7 +70,7 @@ from evermatter.collection_store import (
     views,
     writer,
 )
-from evermatter.governance.principal import owner_principal
+from evermatter.governance.principal import owner_principal, request_scope
 
 pytestmark = pytest.mark.timeout(900)
 
@@ -684,11 +684,12 @@ def asked(
     confirm: Callable[[int], str | None] = lambda _fencing_token: "g", state: dict[str, Any] | None = None,
 ) -> save_protocol.SaveReply:
     """Ask the engine for a save under the policy `g`."""
-    return client.save(
-        command, args, token=save_protocol.new_token(), budget_ms=5000, store=store[1](),
-        state=state or stated(vault_root, command), confirm=confirm,
-        principal=read_engine_client.principal_frame(vault_root, owner_principal(surface="mcp")),
-        given=given or save_protocol.Given.here(request_id=str(uuid.uuid4()), receipt_id=None), digests={"governance": "g"})
+    with request_scope(owner_principal(surface="mcp")):
+        return client.save(
+            command, args, token=save_protocol.new_token(), budget_ms=5000, store=store[1](), write_root=vault_root,
+            state=state or stated(vault_root, command), confirm=confirm,
+            principal=read_engine_client.principal_frame(vault_root, owner_principal(surface="mcp")),
+            given=given or save_protocol.Given.here(request_id=str(uuid.uuid4()), receipt_id=None), digests={"governance": "g"})
 
 
 def test_a_save_lands_only_where_the_worker_confirms_it_inside_the_transaction(vault_root, store, client, grant, tmp_path):  # noqa: F811
@@ -953,5 +954,62 @@ def test_python_goes_on_from_a_row_that_the_engine_saved(vault_root, store, clie
                 {"status": "waiting"}, {"status": "cancelled"}, {"changes": {"priority": "low"}}, {"changes": {"priority": "high"}}])
             (item,) = (await call(server, "query_plan_items", {"collection": "Harbor plan"}))["rows"]
             assert (item["status"], item["priority"]) == ("cancelled", "high")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("command", ["add_record", "edit_record", "change_records", "add_plan_item", "edit_plan_item"])
+def test_a_readable_collection_can_refuse_a_write(vault_root, store, client, grant, tmp_path, command):  # noqa: F811
+    """A read releases the manifest and the row. The same owner must still get Python's refusal on a write."""
+    from evermatter import access
+
+    (tmp_path / "journal").mkdir()
+
+    async def run() -> None:
+        async with Client(server_module.build_server(require_auth=False)) as server:
+            await collection(server, WORKS, VESSELS, [{"vessel": "Heron", "crew": 1}])
+            await plans(server)
+            await call(server, "add_plan_item", plan("first", "Dredge the basin").args)
+            row = await row_id(server, "Harbor works", "Heron")
+            item = await row_id(server, "Harbor plan", "Dredge the basin")
+            args = {
+                "add_record": add("more", item={"vessel": "Brent"}).args,
+                "edit_record": edit("more", "Heron", record=row, changes={"crew": 2}).args,
+                "change_records": change("less", "retract", item_id=row).args,
+                "add_plan_item": plan("more", "Repair the pier").args,
+                "edit_plan_item": replan("later", "Dredge the basin", plan_item=item, status="waiting").args,
+            }[command]
+            rules = access.access_config_path(vault_root)
+            rules.write_text("readonly: [Records, Planning]\n", encoding="utf-8")
+            refused = await server.call_tool(tool(command), args, raise_on_error=False)
+            assert "COLLECTION_NOT_FOUND" in str(refused.structured_content), refused
+            assert await asyncio.to_thread(grant) is None
+            before = await asyncio.to_thread(asked, vault_root, client, store, command, args)
+            assert (before.status, before.reason) == (save_protocol.REFUSED, "governance"), before
+            rules.unlink()
+            assert await asyncio.to_thread(grant) is None
+            after = await asyncio.to_thread(asked, vault_root, client, store, command, args)
+            assert after.status == save_protocol.SAVED, after
+
+    asyncio.run(run())
+
+
+def test_a_capture_folder_gives_the_row_back_to_python(vault_root, store, client, grant, tmp_path, monkeypatch):  # noqa: F811
+    """A read releases this collection in full. Only Python can check the proposed membership of its new row."""
+    from evermatter.governance import connector_boundary
+
+    (tmp_path / "journal").mkdir()
+
+    async def run() -> None:
+        async with Client(server_module.build_server(require_auth=False)) as server:
+            await collection(server, WORKS, VESSELS, [{"vessel": "Heron", "crew": 1}])
+            boundary = connector_boundary.Snapshot("held", frozenset(), (), (RECORDS,))
+            monkeypatch.setattr(connector_boundary, "snapshot", lambda *_a, **_kw: boundary)
+            args = add("more", item={"vessel": "Brent"}).args
+            assert await asyncio.to_thread(grant) is None
+            reply = await asyncio.to_thread(asked, vault_root, client, store, "add_record", args)
+            assert (reply.status, reply.reason) == (save_protocol.REFUSED, "governance"), reply
+            await call(server, "add_record", args)
+            assert await row_id(server, "Harbor works", "Brent")
 
     asyncio.run(run())

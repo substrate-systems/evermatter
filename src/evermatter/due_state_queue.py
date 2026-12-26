@@ -199,6 +199,22 @@ def lost(vault_root: Path | str) -> bool:
     return projection is not None and projection.lost
 
 
+class Batch:
+    """All deltas from one snapshot. A round may end after any item, so only the whole batch can cover its points."""
+
+    def __init__(self, points: Points) -> None:
+        self.points = points
+        self.steps: list[Callable[[], Any]] = []
+
+    def submit(self, root: Path) -> None:
+        if self.steps:
+            offer(root, self.apply, points=self.points)
+
+    def apply(self) -> None:
+        for step in self.steps:
+            step()
+
+
 def offer(
     vault_root: Path | str,
     apply: Callable[[], Any],
@@ -215,6 +231,9 @@ def offer(
     projection = _held(vault_root)
     if projection is None or draining(vault_root) is not None:
         return False
+    if isinstance(points, Batch):
+        points.steps.append(apply)
+        return True
     from . import write_advice
 
     if not merge and points is None:

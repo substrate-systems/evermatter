@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::lease::{Grant, Leases};
+use super::permission::{Admitted, MAY_WRITE};
 use super::plan::{Base, Bytes, Plan, Write};
 use super::token::Token;
 use super::txn::{self, Order, Point};
@@ -137,10 +138,20 @@ fn answer(said: &Value) {
     answers.write_all(format!("{said}\n").as_bytes()).expect("the parent reads the answers");
 }
 
-/// Have the parent place the files of a save, as the worker does. Of anything else it is not asked.
+/// Python already admitted the plan in this transaction fixture. The parent still has to place its files.
 fn placed(question: &Value, until: Instant) -> Option<Map<String, Value>> {
+    if question["op"] == MAY_WRITE {
+        let mut reply = question.as_object()?.clone();
+        reply.insert("allowed".into(), question["targets"].clone());
+        return Some(reply);
+    }
     if question["moves"].as_array().is_none_or(Vec::is_empty) {
-        return None;
+        if POINT.get().is_some_and(|point| point == "unconfirmed") {
+            return None;
+        }
+        let mut reply = question.as_object()?.clone();
+        reply.insert("holds".into(), Value::Bool(true));
+        return Some(reply);
     }
     answer(question);
     let mut said = String::new();
@@ -308,11 +319,12 @@ fn commit_a_plan() {
             Some(anew) => Ok(plan(serde_json::from_value(anew.clone()).expect("a plan"))),
             None => Err(Refusal::Conflict),
         },
-        governance: None,
+        governance: Some("proof"),
         ask: &placed,
     };
     let mut timings = Timings::default();
-    match txn::commit(&order, plan(proof), &mut timings) {
+    let admitted = Admitted::ask(&order, plan(proof), Instant::now() + txn::HOLD);
+    match admitted.and_then(|plan| txn::commit(&order, plan, &mut timings)) {
         Ok(saved) => answer(&json!({"revision": saved.revision, "timings": timings})),
         Err(refusal) => answer(&json!({"refused": refusal.as_str()})),
     }

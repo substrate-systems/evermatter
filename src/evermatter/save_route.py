@@ -36,6 +36,7 @@ from . import (
     mode,
     public_surface,
     read_engine_client,
+    save_audit,
     save_door,
     save_place,
     save_protocol,
@@ -144,19 +145,27 @@ _LOCK = threading.Lock()
 _ROUTES: dict[Path, Route] = {}
 
 
-def state(command: str) -> str:
-    """``on`` or ``off`` for this public command, or ``refused``: on, but with a SQLite that can damage a store that
-    two processes write."""
+def _setting(command: str) -> dict[str, str]:
+    """Check the serving process too. Its audit setting can differ from the one that wrote the config."""
     if command not in _OPEN:
-        return "off"
+        return {"state": "off", "reason": "not_open"}
     config = mode.read_config_if_valid()
     switches = None if config is None else config.get(CONFIG_KEY, {})
     if not isinstance(switches, Mapping):  # what cannot be read may say ``off``
-        return "off"
+        return {"state": "off"}
     value = switches.get(command, os.environ.get(f"{SETTING_PREFIX}{command.upper()}", ""))
     if str(value).strip().lower() != "on":
-        return "off"
-    return "on" if connection.wal_reset_fixed() else "refused"
+        return {"state": "off"}
+    if not connection.wal_reset_fixed():
+        return {"state": "refused", "reason": "sqlite_version"}
+    if not save_audit.enabled():
+        return {"state": "refused", "reason": "audit_off"}
+    return {"state": "on"}
+
+
+def state(command: str) -> str:
+    """A command requested on stays with Python if the audit or SQLite cannot support it."""
+    return _setting(command)["state"]
 
 
 def is_on(command: str) -> bool:
@@ -176,6 +185,10 @@ def switch(chosen: Iterable[str], value: str) -> Path:
     """
     if value == "on":
         connection.check_second_writer_sqlite()
+        if not save_audit.enabled():
+            raise connection.CollectionStoreUnavailable(
+                "audit_off", f"Enable the daily audit with {save_audit.SETTING}=on in the local service and this shell first.",
+            )
     config = mode.read_config()
     switches = config.get(CONFIG_KEY)
     config[CONFIG_KEY] = {**(switches if isinstance(switches, dict) else {}), **dict.fromkeys(chosen, value)}
@@ -386,13 +399,17 @@ def run(
                 raise _Passed("args_unported")
             terminal = _save(manager, root, public, wire, token, key=key, public_key=public_key,
                              file=None if filed is None else filed.state)
-            if filed is not None:
-                filed.follow(terminal)
-            elif public == "save_source":
-                _advise_text(root, wire, terminal)
-            return terminal["leaf_result"], terminal
         except _Passed as passed:
             metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "python", "reason": str(passed)})
+        else:
+            try:
+                if filed is not None:
+                    filed.follow(terminal)
+                elif public == "save_source":
+                    _advise_text(root, wire, terminal)
+            except save_protocol.FAILED as error:
+                logger.warning("Could not finish advice for a committed save (%s).", type(error).__name__)
+            return terminal["leaf_result"], terminal
         # A claim that holds the token needs a commit that says `saved` for it. Any other claim keeps what is bound for
         # it: over that, a commit would speak for a token that nothing names, and its caller would hear that nothing was
         # saved.
@@ -552,14 +569,14 @@ def _request(
         raise _Passed("wide_boundary")
     route = _route(root)
     store = route.grant(manager)
+    # A change after either gate must invalidate the save, even when it precedes the state read.
+    digests = {"governance": read_engine_client.governance_digest(root)}
     if refusal := _python_refuses(root, _PORTED[public]):
         raise _Passed(refusal)
     if access.indexable_filter(root)[1] is not None:
         # No name, title or link leads to a page in an excluded folder, and the core reads them over every page of the
         # store. The engine reads nothing from such a vault either.
         raise _Passed("excluded_pages")
-    # Read before the state, so that a policy that changes while the state is read is another one at the commit.
-    digests = {"governance": read_engine_client.governance_digest(root)}
     try:
         stands = save_state_records.watch(root) if "record" in _PORTED[public] else None  # and before the state too
         state = _state(route, public, call=wire)
@@ -582,7 +599,8 @@ def _request(
     except Exception:
         manager.idempotency.core_refused(key)
         raise
-    return route, {"principal": who_frame, "given": given, "store": store, "digests": digests, "state": state}, stands
+    return route, {"principal": who_frame, "given": given, "store": store, "digests": digests, "state": state,
+                   "write_root": root}, stands
 
 
 def committed(vault_root: Path | None) -> None:
@@ -611,12 +629,7 @@ def status() -> dict[str, Any]:
         kept, as_of = json.loads(path.read_text(encoding="utf-8")), int(path.stat().st_mtime)
     except (OSError, ValueError):
         pass
-    shown: dict[str, dict[str, Any]] = {command: {"state": state(command)} for command in commands()}
-    for command, found in shown.items():
-        if found["state"] == "refused":
-            found["reason"] = "sqlite_version"
-        elif command not in _OPEN:
-            found["reason"] = "not_open"
+    shown: dict[str, dict[str, Any]] = {command: _setting(command) for command in commands()}
     if as_of is not None:
         for found in shown.values():
             found.update(core=0, python={}, turn_ms=None)

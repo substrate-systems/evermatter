@@ -24,7 +24,7 @@ use crate::note::{back, require};
 use crate::protocol::Reason::{ArgsUnported, CollectionShape, NameUnresolved, RegistrySkew, StoreClosed, StoreError};
 use crate::read::canonical_uuid;
 use crate::records::{from_value, header_text, Kind, Spec, State, PENDING_CREATE};
-use crate::save::plan::{Plan, Turn};
+use crate::save::plan::{Plan, Rows, Turn};
 use crate::save::terminal::dashed;
 use crate::save::{Decision, Refusal, Request};
 use crate::sha256::hex_digest;
@@ -425,8 +425,13 @@ impl Draft {
     }
 
     fn plan(self, request: &Request) -> Plan {
-        let (manifest, id) = (self.manifest.clone(), J::str(&self.id));
-        let mut plan = planned(request, "append", &manifest, true, Box::new(move |tx, turn| self.commit(tx, turn)));
+        let id = J::str(&self.id);
+        let rows = Rows {
+            manifest: self.manifest.clone(),
+            source: self.source.clone(),
+            pages: vec![self.summary(), super::views::history(&self.manifest)],
+        };
+        let mut plan = planned(request, "append", rows, true, Box::new(move |tx, turn| self.commit(tx, turn)));
         made(&mut plan, id);
         plan
     }
@@ -807,7 +812,7 @@ mod proof {
         }
         let turn = Turn { revision: 0, at_ns: call["given"]["at_ns"].as_i64().expect("a clock") };
         let tx = store.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let records = plan.records.expect("a row")(&tx, &turn)?;
+        let records = plan.records.expect("a row").run(&tx, &turn)?;
         tx.commit()?;
         let terminal = (plan.finish)(&Committed { revision: 0, records });
         Ok(J::obj([("terminal", terminal), ("intents", J::Arr(plan.intents))]))

@@ -480,3 +480,19 @@ def test_a_create_that_waits_for_its_marker_says_so_as_python_does(service: Serv
     assert _made(service) == before
     assert told(core, "Slow checks") == told(python, "Lame checks")
     service.until(lambda: rows("Lame checks"), 60)
+
+
+def test_a_first_row_cannot_make_a_collection_in_a_protected_folder(service: Service) -> None:
+    from evermatter import access
+
+    _on_core(service)
+    rules = access.access_config_path(vault_of(service))
+    rules.write_text("readonly: [Records]\n", encoding="utf-8")
+    try:
+        args = new("closed", "Closed register", ["buoy"], {"buoy": "east"}).args
+        before = _made(service)
+        reply = service.mcp("add_record", args, service.owner)
+        assert "error" in reply, reply
+        assert _made(service) - before == Counter(governance=1)
+    finally:
+        rules.unlink()

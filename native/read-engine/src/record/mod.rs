@@ -44,7 +44,7 @@ use crate::note::{back, require};
 use crate::protocol::Reason::{ArgsUnported, BadFrame, CollectionShape, RegistrySkew};
 use crate::records::{self, Collection, Kept, State};
 use crate::rows::{Layout, Stored};
-use crate::save::plan::{Plan, Stage, Turn};
+use crate::save::plan::{Plan, Rows, SaveRows, Stage, Turn};
 use crate::save::{terminal, Decision, Refusal, Request};
 use crate::store::Control;
 use crate::yaml::Y;
@@ -243,10 +243,17 @@ fn is_kept_by_python(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
 }
 
 impl Target {
+    fn rows(&self) -> Rows {
+        let mut pages = self.pages.clone();
+        pages.push(views::history(&self.found.path));
+        Rows { manifest: self.found.path.clone(), source: self.found.source.clone(), pages }
+    }
+
     fn load(
         store: &Connection, control: &Control, found: Collection, profile: Profile, unicode: Unicode,
     ) -> Result<Target, Refusal> {
         require(found.kept == Kept::Summary && matches!(found.stored, Stored::Native(_)), CollectionShape)?;
+        require(found.path.contains('/'), CollectionShape)?;
         let (manifest_version, audit_head, governance, manifest): (i64, Option<String>, String, String) = store.query_row(
             "SELECT c.manifest_version,c.audit_head,m.governance_json,m.manifest_text FROM collections c \
              JOIN collection_manifests m ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version \
@@ -339,9 +346,10 @@ impl Asker {
     }
 }
 
-/// The plan of a save in the collection at `path`, whose rows and whose result `stage` makes. `is_advised` says that
+/// The plan of a save in the collection that `rows` names, whose rows and whose result `stage` makes. `is_advised` says that
 /// Python would give advice beside it.
-fn planned(request: &Request, operation: &str, path: &str, is_advised: bool, stage: Stage) -> Plan {
+fn planned(request: &Request, operation: &str, rows: Rows, is_advised: bool, stage: SaveRows) -> Plan {
+    let saved = J::obj([("row_saved", J::str(&rows.manifest))]);
     let given = request.given.clone();
     let skipped = || J::obj([("advice_skipped", J::Arr(ADVICE_SKIPPED.iter().map(|name| J::str(*name)).collect()))]);
     Plan {
@@ -352,11 +360,11 @@ fn planned(request: &Request, operation: &str, path: &str, is_advised: bool, sta
         landings: Vec::new(),
         entities: "[]".to_owned(),
         meta: Vec::new(),
-        records: Some(stage),
+        records: Some(Stage::Rows(rows, stage)),
         derived: None,
         collection_free: false,
         governed: None,
-        intents: is_advised.then(skipped).into_iter().chain([J::obj([("row_saved", J::str(path))])]).collect(),
+        intents: is_advised.then(skipped).into_iter().chain([saved]).collect(),
         finish: Box::new(move |committed| {
             let leaf = &committed.records;
             let list = |name| leaf.get(name).cloned().unwrap_or_else(|| J::Arr(Vec::new()));
@@ -369,8 +377,12 @@ fn planned(request: &Request, operation: &str, path: &str, is_advised: bool, sta
 
 impl Save {
     fn plan(self, request: &Request) -> Plan {
-        let (asker, operation, path) = (Asker::of(request), self.operation, self.target.found.path.clone());
-        planned(request, operation, &path, true, Box::new(move |tx, turn| self.commit(tx, turn, &asker)))
+        let asker = Asker::of(request);
+        let mut rows = self.target.rows();
+        if let Some((held, _)) = &self.held {
+            rows.pages.push(held.page.clone());
+        }
+        planned(request, self.operation, rows, true, Box::new(move |tx, turn| self.commit(tx, turn, &asker)))
     }
 
     /// Store the version and its link in the chain, and give the result that the caller of the leaf gets

@@ -646,7 +646,7 @@ def test_a_save_that_is_sent_again_behind_a_queue_is_still_one_save(built_engine
     whether the key already has a save before it queues the call as a new one, with the engine and without it."""
     on = {f"{save_route.SETTING_PREFIX}{command.upper()}": writer for command in save_route.commands()}
     with store_mode_service(tmp_path / "service", built_engine, layout="root") as service:
-        service.running(**on, EVERMATTER_BUSY_INTAKE_AFTER_SECONDS="2")
+        service.running(**on, EVERMATTER_SAVE_AUDIT="on", EVERMATTER_BUSY_INTAKE_AFTER_SECONDS="2")
         service.owner = service.token()
         winch, pump = (created(service, f"{name} care", f"The invented {name.lower()} is green.")["path"] for name in ("Winch", "Pump"))
 
@@ -678,7 +678,7 @@ def test_two_writers_and_an_engine_that_dies_leave_each_save_once(built_engine, 
         (packages / "engine_soon.py").write_text(SOON)
         (packages / "z_engine_soon.pth").write_text("import engine_soon\n")
         # A caller waits for its save, in place of an answer that it is queued.
-        service.running(**on, EVERMATTER_BUSY_INTAKE_AFTER_SECONDS="600")
+        service.running(**on, EVERMATTER_SAVE_AUDIT="on", EVERMATTER_BUSY_INTAKE_AFTER_SECONDS="600")
         service.owner = service.token()
         service.environment["MARKS"] = str(tmp_path / "marks.json")
         pages = [created(service, f"{name} care", f"The invented {name.lower()} is green. Tally at first.")["path"]

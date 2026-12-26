@@ -500,7 +500,8 @@ def test_a_result_that_lost_its_outcome_and_an_outcome_that_lost_its_result_are_
     assert (made["state"], made["saves_unread"]) == (save_audit.INCOMPLETE, {"outcome_not_saved": 1, "result_missing": 1})
 
 
-def test_a_save_that_python_made_after_the_core_had_failed_misses_no_result(stored, writer, clock):  # noqa: F811
+@pytest.mark.parametrize("with_reply", [False, True])
+def test_a_save_that_python_made_after_the_core_had_failed_misses_no_result(stored, writer, clock, with_reply):  # noqa: F811
     """Catches a finding every night about a sound save. A core whose commit fails, on a full disk for example, leaves its
     journal behind, and Python then makes the save, which turns its outcome to `saved` with no result of the core."""
     core_save(stored, writer, "edit_note", BETA, body("Beta", "The keeper logs the wind."))
@@ -512,6 +513,8 @@ def test_a_save_that_python_made_after_the_core_had_failed_misses_no_result(stor
     spoil(writer, ("INSERT INTO store_meta(key, value) VALUES (?, ?)", (save_settle.OUTCOME + token, save_settle.CANCELLED)))
     with save_settle.serving(token):
         commit(writer, "a save of Python", ALPHA, body("Alpha", "The keeper logs the tide."))
+    if with_reply:
+        set_result(writer, token, json.dumps({"by": "python", "terminal": {"path": ALPHA}, "intents": []}))
     derivation.drain(stored, writer)
 
     made = night(stored)

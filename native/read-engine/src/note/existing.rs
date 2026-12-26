@@ -9,7 +9,6 @@ use super::names::waiting;
 use super::page::{self, check, fingerprint, note_type, stored, Side};
 use super::relations::{relating, stored_edges, unit_at, Added, Edge, Others, Relations};
 use super::review::{self, Previewed, Reviews, Standing, Transition, Version};
-use super::routing::Basis;
 use super::rules::Rules;
 use super::stated::{rows, stated, Row};
 use super::terminal::{self, name, Note, Route};
@@ -378,8 +377,7 @@ impl Sides<'_> {
         let known = answer(&Route::Known(route.as_ref()))?;
         // The turn does not wait for a new comparison. It only looks whether the rows still stand.
         let moved = if basis.is_empty() { J::Null } else { answer(&Route::Moved)? };
-        let stage = |basis: Basis| -> Stage { Box::new(move |store, _| Ok(J::Bool(basis.stands(store)?))) };
-        let records = (!basis.is_empty()).then(|| stage(basis));
+        let records = (!basis.is_empty()).then_some(Stage::Routing(basis));
         let mut reads = Vec::new();
         let change = edit.relations.map(|change| {
             reads.extend(change.reads);

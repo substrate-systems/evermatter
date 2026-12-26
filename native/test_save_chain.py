@@ -99,6 +99,7 @@ def core_dies(request, monkeypatch, once, kind) -> None:
     monkeypatch.delenv(planned.BINARY, raising=False)
     if CALLS[kind][0] not in READS:
         monkeypatch.setenv(planned.BINARY, request.getfixturevalue("save_binary"))
+    monkeypatch.setenv("EVERMATTER_SAVE_AUDIT", "on")
     for command in save_route.commands():
         monkeypatch.setenv(f"{save_route.SETTING_PREFIX}{command.upper()}", "on")
 

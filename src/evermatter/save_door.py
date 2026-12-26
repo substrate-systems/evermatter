@@ -251,10 +251,23 @@ def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
     the core's too, and is not repeated here. The caches and queues that follow the store itself follow the commit
     without it (`vault_store.foreign_commits`).
     """
+    from . import save_protocol, writer_lease
+
+    writer_lease.mark_active_mutation_committed()
+    try:
+        return _follow(vault_root, reply)
+    except save_protocol.FAILED as error:
+        # A missing answer still needs settlement. A failed side effect cannot undo a known commit.
+        if reply.terminal is None or "leaf_result" not in reply.terminal:
+            raise
+        logger.warning("Could not follow a committed save (%s). Returning its stored answer.", type(error).__name__)
+        return reply.terminal
+
+
+def _follow(vault_root: Path, reply: SaveReply) -> dict[str, Any]:
     from . import episode_memory, query_log, working_set_heat, writer_lease
     from .vault_store import batch
 
-    writer_lease.mark_active_mutation_committed()
     root = Path(vault_root).resolve()
     said: dict[str, Any] = {name: value for intent in reply.intents for name, value in intent.items()}
     terminal, wrote = dict(reply.terminal or {}), said["wrote"]

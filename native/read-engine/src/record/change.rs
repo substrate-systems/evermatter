@@ -86,7 +86,7 @@ fn retract(request: &Request, store: &Connection, call: Retract) -> Result<Plan,
         ("item_key", J::str(&row.key)), ("expected_container_hash", J::str(&target.found.snapshot)),
         ("expected_item_version", J::Str(version(target, &row))), ("why", J::str(&call.why)),
     ]);
-    let (asker, path) = (Asker::of(request), target.found.path.clone());
+    let (asker, rows) = (Asker::of(request), target.rows());
     let retraction = Retraction {
         request_hash: chain::request("retract", &named.selector, arguments),
         transition: transition(request.given.ids().take()?),
@@ -96,7 +96,7 @@ fn retract(request: &Request, store: &Connection, call: Retract) -> Result<Plan,
         row,
     };
     // Python gives no advice about a row that is gone.
-    Ok(planned(request, "retract", &path, false, Box::new(move |tx, turn| retraction.commit(tx, turn, &asker))))
+    Ok(planned(request, "retract", rows, false, Box::new(move |tx, turn| retraction.commit(tx, turn, &asker))))
 }
 
 fn version(target: &Target, row: &Present) -> String {

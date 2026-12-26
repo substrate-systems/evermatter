@@ -252,10 +252,16 @@ def save(sock, frame):
     if when == "before" or when == "late":
         made = None
     else:
-        send(sock, {"id": frame["id"], "op": "confirm", "token": token, "fencing_token": granted.get("fence", 1)})
-        said = receive(sock)
-        if not said["holds"] or said["governance"] != frame["digests"]["governance"]:
-            return send(sock, {**own, "status": "refused", "reason": "lease_lost"})
+        if frame["digests"]["governance"]:
+            targets = [{"kind": "page", "path": "p.md"}]
+            send(sock, {**own, "op": "may_write", "targets": targets, "governance": frame["digests"]["governance"]})
+            if receive(sock)["allowed"] != targets:
+                return send(sock, refused)
+            send(sock, {**own, "op": "confirm", "fencing_token": granted.get("fence", 1),
+                        "governance": frame["digests"]["governance"], "moves": []})
+            said = receive(sock)
+            if not said["holds"] or said["governance"] != frame["digests"]["governance"]:
+                return send(sock, {**own, "status": "refused", "reason": "lease_lost"})
         made = commit(token, call, hold=when == "hold")
         if not made:
             return send(sock, refused)
@@ -850,3 +856,18 @@ def test_a_call_is_saved_once_and_told_the_truth_in_every_order_of_events(stored
     # A run that never reached one of these compared nothing.
     for reached in ("core saved", "python saved", "settled saved", "settled cancelled", "twice", "swept", "kept out", f"told: {PENDING}", "died: leaf after", "end: saved"):
         assert worker.seen[reached], (reached, rounds, worker.seen)
+
+
+def test_an_exclusion_that_arrives_after_the_filter_invalidates_the_save(monkeypatch):
+    """The core reads all pages. An exclusion added after the filter cannot be the policy it commits under."""
+    from evermatter import access
+
+    policy = ["open"]
+
+    def exclude(_root):
+        policy.append("closed")
+        return "open", None
+
+    monkeypatch.setattr(access, "indexable_filter", exclude)
+    _route, frame, _stands = _request(monkeypatch, Asked(), owner_principal(surface="mcp"), policy)
+    assert frame["digests"]["governance"] == "open"

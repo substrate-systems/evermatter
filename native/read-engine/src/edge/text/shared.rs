@@ -15,6 +15,8 @@ const LOG_SEPARATOR: &str = "\n---\n";
 pub const LOG_ROTATE_BYTES: usize = 128 * 1024;
 /// `indexes.RECENT_ACTIVITY_CAP`.
 pub const RECENT_CAP: usize = 50;
+/// `vault.LOG_ROTATE_ENTRIES`. One recent-activity window stays and the next fills.
+const LOG_ROTATE_ENTRIES: usize = 2 * RECENT_CAP;
 /// How much of a dropped line the log names.
 const TRIM_CHARS: usize = 120;
 
@@ -63,8 +65,13 @@ pub fn apply(edits: &[SharedEdit], old: &[u8], trim: &mut Option<String>) -> Res
             }
         };
         text = cut(&text, &cuts)?;
-        if matches!(edit, SharedEdit::Log { .. }) && text.len() > LOG_ROTATE_BYTES {
-            return Err(Refusal::LogRotation);
+        if matches!(edit, SharedEdit::Log { .. }) {
+            let (_, entries) = text.split_once(LOG_SEPARATOR).ok_or(Refusal::EdgeCheck)?;
+            if text.len() > LOG_ROTATE_BYTES
+                || entries.lines().filter(|line| line.starts_with("## [")).nth(LOG_ROTATE_ENTRIES).is_some()
+            {
+                return Err(Refusal::LogRotation);
+            }
         }
     }
     Ok(Body(text.into_bytes()))
@@ -242,6 +249,15 @@ mod tests {
         assert_eq!(edited("# Log\n", edit()), Err(Refusal::EdgeCheck), "no place for the entry");
         assert_eq!(edited("# Log\r\n\r\n---\r\n", edit()), Err(Refusal::EdgeCheck));
         let full = format!("# Log\n\n---\n{}", "x".repeat(LOG_ROTATE_BYTES));
+        assert_eq!(edited(&full, edit()), Err(Refusal::LogRotation));
+    }
+
+    #[test]
+    fn a_dense_log_goes_back_to_python_only_when_the_next_entry_overflows() {
+        let edit = || SharedEdit::Log { heading: "## [d] note | B".into(), text: "short".into(), names_trim: false };
+        let log = format!("# Log\n---\n{}", "## [d] note | A\n\n".repeat(2 * RECENT_CAP - 1));
+        let full = edited(&log, edit()).unwrap();
+        assert!(full.len() < LOG_ROTATE_BYTES);
         assert_eq!(edited(&full, edit()), Err(Refusal::LogRotation));
     }
 

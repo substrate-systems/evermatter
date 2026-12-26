@@ -141,7 +141,7 @@ fn planned(capture: &Path) -> Result<J, Refusal> {
     let mut store = Connection::open(capture.with_extension("sqlite"))?;
     let request = request(&call);
     let answer = |made: Plan, store: &Connection| -> Result<J, Refusal> {
-        let records = made.records.map_or(Ok(J::Null), |stage| stage(store, &Turn { revision: 0, at_ns: 0 }))?;
+        let records = made.records.map_or(Ok(J::Null), |stage| stage.run(store, &Turn { revision: 0, at_ns: 0 }))?;
         Ok((made.finish)(&Committed { revision: 0, records }))
     };
     let decide = |store: &Connection| match request.command {

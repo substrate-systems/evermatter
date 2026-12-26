@@ -14,7 +14,7 @@ use crate::edge::text::prepared::Prepared;
 use crate::edge::text::SharedEdit;
 use crate::json::J;
 use crate::protocol::Reason::VaultLayout;
-use crate::save::plan::{Plan, Write};
+use crate::save::plan::{Plan, Stage, Write};
 use crate::save::{Refusal, Request};
 use crate::source::keeps_links;
 
@@ -109,7 +109,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         landings: Vec::new(),
         entities,
         meta: Vec::new(),
-        records: Some(Box::new(move |store, _| Ok(J::Bool(basis.stands(store)?)))),
+        records: Some(Stage::Routing(basis)),
         derived: Some(vault.inputs.clone()),
         collection_free: true,
         governed: Some(side.path.clone()),

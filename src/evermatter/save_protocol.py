@@ -170,9 +170,11 @@ class SaveClient(read_engine_client.ReadEngineClient):
         state: dict[str, Any] | None = None,
         confirm: Callable[[int], str | None] | None = None,
         place: Place | None = None,
+        write_root: Path | None = None,
     ) -> SaveReply:
         """Ask for one save. The caller has written ``token`` into the save's claim before this.
 
+        The core asks about the targets under ``write_root`` before it stages anything and again if it replans.
         The core asks ``confirm`` inside its transaction, right before the commit, with the grant's fencing token. It
         returns ``digests.governance`` as it is now, and raises when this process does not hold the lease any more. The
         same question names the files of the save that wait for their names, and ``place`` gives them these.
@@ -204,8 +206,17 @@ class SaveClient(read_engine_client.ReadEngineClient):
             return SaveReply(REFUSED, reason)
         try:
             answer = connection.call(frame, deadline, body=body)
+            admitted = []
+            for _ in range(2):  # the plan and at most one replan
+                if answer.get("op") != "may_write":
+                    break
+                decision = _permission(write_root, frame, answer)
+                admitted = decision["allowed"] if decision["allowed"] == answer.get("targets") else []
+                answer = connection.call(decision, deadline)
             if answer.get("op") == "confirm":
-                answer = connection.call(_confirmed(answer, confirm, place), deadline)
+                # An older engine can ask to place files without ever asking about its plan.
+                held = _covers(frame, admitted, answer)
+                answer = connection.call(_confirmed(answer, confirm if held else None, place), deadline)
             reply = _read(answer, token)
         except (EngineFailure, OSError) as failure:
             reason = getattr(failure, "reason", "engine_exit")
@@ -269,6 +280,34 @@ class SaveClient(read_engine_client.ReadEngineClient):
         connection, self._grant = self._grant, None
         if connection is not None:
             connection.close()
+
+
+def _permission(root: Path | None, frame: dict[str, Any], question: dict[str, Any]) -> dict[str, Any]:
+    """Bind the answer to this call. No assumed access on a failed check or an incomplete question."""
+    answer = {"op": "may_write", "id": frame["id"], "token": frame["token"],
+              "governance": frame["digests"]["governance"], "allowed": []}
+    targets = question.get("targets")
+    if (root is not None and answer["governance"] and isinstance(targets, list) and targets
+            and all(question.get(key) == value for key, value in answer.items() if key != "allowed")):
+        try:
+            from . import save_targets
+
+            answer["allowed"] = save_targets.allowed(root, targets)
+        except FAILED as error:
+            logger.info("Python must check the save targets (%s)", type(error).__name__)
+    return answer
+
+
+def _covers(frame: dict[str, Any], admitted: list[dict[str, str]], question: dict[str, Any]) -> bool:
+    """Only the last admitted plan can name files, and it has to name exactly those originals."""
+    if (not admitted or question.get("governance") != frame["digests"]["governance"]
+            or any(question.get(key) != frame[key] for key in ("id", "token"))):
+        return False
+    expected = sorted(target["path"] for target in admitted if target["kind"] == "original")
+    moves = question.get("moves")
+    return (isinstance(moves, list)
+            and all(isinstance(move, dict) and isinstance(move.get("to"), str) for move in moves)
+            and sorted(move["to"] for move in moves) == expected)
 
 
 def _confirmed(

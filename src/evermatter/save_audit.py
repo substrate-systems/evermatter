@@ -114,7 +114,8 @@ MEMORY_BYTES = 1 << 30
 
 
 def enabled() -> bool:
-    return os.environ.get(SETTING, "").strip().lower() == "on"
+    """Whether this service can run the daily audit that saves by the core require."""
+    return os.environ.get(SETTING, "").strip().lower() == "on" and not cloud_cell.cloud_mode_enabled()
 
 
 # --- one audit --------------------------------------------------------------------------------
@@ -622,7 +623,7 @@ _thread: threading.Thread | None = None
 def start(vault_root: Path) -> threading.Thread | None:
     """Start the audit's thread when the setting is on. Idempotent: a second call returns the live one."""
     global _thread
-    if not enabled() or cloud_cell.cloud_mode_enabled():
+    if not enabled():
         return None
     with _LOCK:
         if _thread is not None and _thread.is_alive():

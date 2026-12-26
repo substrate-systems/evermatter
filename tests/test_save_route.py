@@ -22,6 +22,7 @@ from evermatter import (
     public_surface,
     read_engine_client,
     resource_status,
+    save_audit,
     save_protocol,
     save_route,
     semantic_contract,
@@ -50,6 +51,7 @@ def state_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def sound_sqlite(monkeypatch: pytest.MonkeyPatch) -> None:
     """The tests' own interpreter may bundle one that the route refuses."""
     monkeypatch.setattr(connection, "wal_reset_fixed", lambda *_: True)
+    monkeypatch.setenv(save_audit.SETTING, "on")
 
 
 @pytest.fixture
@@ -134,6 +136,30 @@ def test_no_command_is_on_with_a_sqlite_that_two_writers_can_damage(
     assert cli.main(["save-core", "on", "add_observation"]) == 1
     assert "3.51.3" in capsys.readouterr().err
     assert _states() == ["off", "refused"]
+
+
+def test_saves_stay_in_python_without_the_audit(
+    state_dir: Path, sound_sqlite: None, monkeypatch: pytest.MonkeyPatch, capsys,
+) -> None:
+    command = "add_observation"
+    monkeypatch.setenv(f"{save_route.SETTING_PREFIX}{command.upper()}", "on")
+    monkeypatch.delenv(save_audit.SETTING)
+    assert not save_route.is_on(command)
+    assert cli.main(["save-core", "on", command]) == 1
+    assert save_audit.SETTING in capsys.readouterr().err
+    assert save_route.CONFIG_KEY not in mode.read_config()
+
+    monkeypatch.setenv(save_audit.SETTING, "on")
+    assert cli.main(["save-core", "on", command]) == 0
+    assert save_route.is_on(command)
+    # A config file outlives the process that switched the command on.
+    monkeypatch.setenv(save_audit.SETTING, "off")
+    assert save_route.status()["commands"][command] == {"state": "refused", "reason": "audit_off"}
+    monkeypatch.setenv(save_audit.SETTING, "on")
+    monkeypatch.setattr(save_audit.cloud_cell, "cloud_mode_enabled", lambda: True)
+    assert not save_route.is_on(command)
+    assert cli.main(["save-core", "off"]) == 0
+    assert save_route.state(command) == "off"
 
 
 @pytest.mark.parametrize(("tool", "wire"), [
@@ -421,7 +447,10 @@ def test_the_files_of_a_save_are_held_once_around_both_writers(
                      "only python": ["held", "python", "let go"]}[by]
 
 
-def test_a_text_holds_no_file_and_is_compared_after_its_commit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("available", [True, False])
+def test_a_text_holds_no_file_and_is_compared_after_its_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, available: bool,
+) -> None:
     """Catches a text that the core stored beside one that the person has already, with no word of it."""
     steps: list[object] = []
 
@@ -431,6 +460,8 @@ def test_a_text_holds_no_file_and_is_compared_after_its_commit(tmp_path: Path, m
 
     def compared(_root: Path, **draft: str) -> list[str]:
         steps.append(draft)
+        if not available:
+            raise OSError("comparison failed after the commit")
         return ["near to another"]
 
     monkeypatch.setattr(save_route, "is_on", lambda command: command == "save_source")
@@ -444,5 +475,6 @@ def test_a_text_holds_no_file_and_is_compared_after_its_commit(tmp_path: Path, m
         None, command, (tmp_path,), {"title": "Boats", "content": "Nine boats."}, key=None, public_key=None)
 
     assert steps == [("core", None), {"self_path": "Sources/boats.md", "title": "Boats", "body": "Nine boats."}]
-    assert answer["source"]["warnings"] == ["a name was cut", "near to another"]
-    assert terminal is not None and terminal["warnings_count"] == 2
+    expected = ["a name was cut", "near to another"] if available else ["a name was cut"]
+    assert answer["source"]["warnings"] == expected
+    assert terminal is not None and terminal["warnings_count"] == len(expected)

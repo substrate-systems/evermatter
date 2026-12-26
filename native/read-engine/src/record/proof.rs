@@ -49,7 +49,7 @@ fn saved(capture: &Path) -> Result<J, Refusal> {
             .expect("the change of another writer");
     }
     let tx = store.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let records = plan.records.expect("a row")(&tx, &turn)?;
+    let records = plan.records.expect("a row").run(&tx, &turn)?;
     tx.commit()?;
     let terminal = (plan.finish)(&Committed { revision: 0, records });
     Ok(J::obj([("terminal", terminal), ("intents", J::Arr(plan.intents))]))

@@ -79,6 +79,7 @@ def _worker(root: Path, layout: str | None) -> None:
         runtime_state.gate_directory = lambda: root / "runtime"
         read_engine_client.availability = lambda **_of: read_engine_client.Availability(None)
         os.environ["EVERMATTER_SAVE_CORE_ADD_OBSERVATION"] = "on"
+        os.environ["EVERMATTER_SAVE_AUDIT"] = "on"
         _arm()
     asyncio.run(_serve(root, layout, harness))
 

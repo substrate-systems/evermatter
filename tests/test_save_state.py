@@ -583,6 +583,35 @@ def test_only_a_folder_that_python_lists_is_a_folder_of_sources(door):
     assert set(door.now("source")["on_disk"]) & {*names} == found & {*names}
 
 
+def test_a_remark_names_the_page_inputs_of_its_state(door, monkeypatch):
+    """A rule read from another page must invalidate a plan when that page changes, even on a cache hit."""
+    seen = set()
+    file_mark, page, bodies = save_state._file, read.StoreSnapshot.page, read.StoreSnapshot.iter_bodies
+
+    def marked(root, view, path):
+        seen.add(path)
+        return file_mark(root, view, path)
+
+    def looked_up(view, rel):
+        seen.add(rel)
+        return page(view, rel)
+
+    def looked_up_many(view, rels):
+        paths = tuple(rels)
+        seen.update(paths)
+        yield from bodies(view, paths)
+
+    monkeypatch.setattr(save_state, "_file", marked)
+    monkeypatch.setattr(read.StoreSnapshot, "page", looked_up)
+    monkeypatch.setattr(read.StoreSnapshot, "iter_bodies", looked_up_many)
+    with request_scope(owner_principal(surface="mcp")), read.snapshot(door.root) as view:
+        state = door.kept.at(view, save_route._PORTED["add_observation"])
+    trail = state["inputs"]["trail"]
+    assert seen, "the trace did not see the registry marks"
+    assert not {path for path in seen if not path.startswith(tuple(trail["read_from"]))
+                or path.startswith(tuple(trail["not_from"]))}, sorted(seen)
+
+
 def test_a_remark_reads_no_index_page_after_another_save(door, monkeypatch):
     """Catches each remark in a large vault paying for what only a new page needs: the rows and counts of its indexes."""
     read_again = []

@@ -35,7 +35,7 @@ pytestmark = pytest.mark.timeout(900)
 #: The commands that are on. A busy service answers a save as queued after two seconds and makes it later; here each
 #: caller waits for its save, so that a test counts the saves that it has sent.
 ON = {**{f"{save_route.SETTING_PREFIX}{command.upper()}": "on" for command in save_route.commands()},
-      "EVERMATTER_BUSY_INTAKE_AFTER_SECONDS": "600"}
+      "EVERMATTER_SAVE_AUDIT": "on", "EVERMATTER_BUSY_INTAKE_AFTER_SECONDS": "600"}
 #: A worker of this service fails its core at the next save that finds the file ``fault``, which names the point:
 #: ``gone`` once the save is sent and before the core reads it, ``slow`` at the same point but only stopped, and
 #: ``lost`` between the core's commit and its reply. The worker kills itself ``before`` it sends a save, or ``after``
@@ -278,7 +278,8 @@ def _on_core(service: Service, page: str, **settings: str) -> None:
 
 
 def _switch(service: Service, *said: str) -> None:
-    subprocess.run([service.python, "-m", "evermatter", "save-core", *said], env=service.environment, check=True)
+    subprocess.run([service.python, "-m", "evermatter", "save-core", *said],
+                   env={**service.environment, **service.settings}, check=True)
 
 
 def _by_the_core(service: Service, command: str, save: Callable[[str], Any]) -> tuple[str, Any]:
@@ -838,3 +839,26 @@ def test_what_changes_beside_the_store_in_a_save_gives_the_row_to_python(
     service.until(by_core, 60)
     service.until(lambda: sorted(row["buoy"] for row in service.mcp(
         "query_records", {"collection": title, "limit": 100}, service.owner)["rows"]) == sorted(saved), 60)
+
+
+def test_a_protected_original_is_not_its_writable_page(service: Service) -> None:
+    """Only the text file is protected. Compare Python's refusal to the switched route and check both paths."""
+    root = service.root / "vault"
+    folder = kbdir.managed_root(root) / "Evidence/Harbor watch/Lamp logs"
+    rules = kbdir.managed_root(root) / access.ACCESS_FILENAME
+    args = {"scope": "Harbor watch", "category": "Lamp logs", "name": "order.txt", "text": "Six coils.\n"}
+    _on_core(service, service.pages[0])
+    rules.write_text("readonly: ['Evidence/Harbor watch/Lamp logs/order.txt']\n", encoding="utf-8")
+    try:
+        _switch(service, "off", "save_evidence")
+        python = service.mcp("save_evidence", args, service.owner)
+        assert python["error"]["code"] == "READONLY_PROTECTED", python
+        _switch(service, "on", "save_evidence")
+        before = _made(service, "save_evidence")
+        reply = service.mcp("save_evidence", args, service.owner)
+        assert reply["error"]["code"] == python["error"]["code"], reply
+        assert _made(service, "save_evidence") - before == Counter(governance=1)
+        assert not (folder / "order.txt").exists() and not (folder / "order.txt.md").exists()
+    finally:
+        rules.unlink()
+        _switch(service, "on", "save_evidence")

@@ -180,6 +180,25 @@ def test_a_commit_that_nobody_marked_drops_the_caches(followed, writer, monkeypa
     assert len(dropped) == 1, "one unmarked commit empties the caches once"
 
 
+def test_python_results_do_not_spend_the_cores_revision_or_repeat_its_rows(followed, writer):  # noqa: F811
+    with writer.handle.transaction() as tx:
+        seen = SimpleNamespace(file=1, revision=0, revisions=0, commits=-1)
+        now = SimpleNamespace(file=1, revisions=1)
+        pending = SimpleNamespace(seen=seen, rows=[], txn=connection.pin_commit(tx))
+        transition = "0" * 24
+        save_row(tx, "Records/Tides/_collection.md", transition)
+        for token, name, by in (("x", "Tide", "core"), ("y", "Wind", "python")):
+            path = PAGE.format(name)
+            result = {"revision": 1, "by": by, "intents": [{"wrote": [path], "governed": path}]}
+            if by == "python":
+                result["terminal"] = {"leaf_result": {"audit_correlation": transition}}
+                result["intents"].append({"row_saved": "Records/Wind/_collection.md"})
+            tx.execute("INSERT INTO store_meta(key, value) VALUES (?, ?)", (save_settle.RESULT + token, json.dumps(result)))
+        assert foreign_commits._governed(tx, seen, now) == [PAGE.format("Tide")]
+        foreign_commits._follow_rows(tx, pending)
+        assert pending.rows == [("Records/Tides/_collection.md", transition)]
+
+
 def test_a_records_commit_of_the_core_is_no_unmarked_one(followed, writer, monkeypatch):  # noqa: F811
     """It raises the core's count and leaves the revision. Taken for a missing one, each saved row costs a walk."""
     root, dropped = followed
@@ -217,25 +236,36 @@ def test_a_followed_commit_reaches_the_due_state_queue_with_its_point(followed, 
     observation is not offered stays out of the count that asks for its record. The core stops before it answers here, so
     only the store says that it saved a row. The point covers that row, and no later start would find its due item."""
     root, _dropped = followed
-    observed = []
-    monkeypatch.setattr(
-        due_state, "apply_observation_write_delta", lambda _root, **delta: observed.append((delta["path"], delta["terms"])))
+    observed, during = [], []
+    # Force publication between separate items, even on a fast drainer.
+    monkeypatch.setattr(due_state_queue, "ROUND_ITEMS", 1)
+
+    def observe(*delta):
+        during.append(projection.reaches)
+        observed.append(delta)
+
+    monkeypatch.setattr(due_state, "apply_observation_write_delta", lambda _root, **delta: observe(delta["path"], delta["terms"]))
     row = ("Records/Tides/_collection.md", "0" * 24)
-    monkeypatch.setattr(due_state, "apply_saved_row", due_state._queued(lambda _root, *saved: observed.append(saved)))
+    monkeypatch.setattr(due_state, "apply_saved_row", due_state._queued(lambda _root, *saved: observe(*saved)))
     due_state.reconcile(root)  # without a projection the drainer applies nothing
     due_state_queue.start(root)
+    projection = due_state_queue._held(root)
     try:
+        with projection.lock:
+            assert projection.lock.wait_for(lambda: projection.publishes and not projection.lost, timeout=60)
+            before = projection.reaches
         with another_process(monkeypatch, marked=True):
             save_pages(writer, PAGE.format("Tide table"), governed=PAGE.format("Tide table"))
             with writer.handle.transaction() as tx:
                 save_row(tx, *row)
         answer(root)
         store_thread_looks(root)
-        projection = due_state_queue._held(root)
         with projection.lock:
-            assert projection.lock.wait_for(lambda: projection.done == 3, timeout=30), "one was not offered"
+            assert projection.lock.wait_for(lambda: projection.done == projection.next_seq, timeout=30)
         assert observed == [(PAGE.format("Tide table"), ["Tide table"]), row]
+        assert during == [before, before], "a restart would skip work the projection had not applied"
         assert projection.covered.audit == rows(root, "SELECT max(seq) FROM store_audit")[0][0]
+        assert projection.covered.txn > before.txn
         assert projection.unstamped == 0
     finally:
         due_state_queue.stop(root)
