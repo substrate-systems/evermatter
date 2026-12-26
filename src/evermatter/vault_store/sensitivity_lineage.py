@@ -615,16 +615,23 @@ def _spread(batch: _Batch, cls: str, seeds: set[int]) -> None:
     """Start at a newly classified item or at all the direct citers of a removed name."""
     if not seeds:
         return
-    gained = batch.tx.execute(
+    # One row of JSON, and not one row for each citer: each step of a statement gives the interpreter away, and a busy
+    # reader would keep it from a save that holds the vault boundary.
+    lacking = batch.tx.execute(
         "WITH RECURSIVE up(id) AS (SELECT value FROM json_each(?1) UNION SELECT e.citer FROM sensitivity_edges e "
         "JOIN up ON e.target = up.id WHERE NOT EXISTS (SELECT 1 FROM sensitivity_support s "
         "WHERE s.item_id = e.citer AND s.class = ?2)) "
-        "INSERT OR IGNORE INTO sensitivity_support(item_id, class, basis) "
-        f"SELECT id, ?2, '{CITED}' FROM up WHERE NOT EXISTS (SELECT 1 FROM sensitivity_support s "
-        "WHERE s.item_id = up.id AND s.class = ?2) RETURNING item_id",
+        "SELECT json_group_array(id) FROM up WHERE NOT EXISTS (SELECT 1 FROM sensitivity_support s "
+        "WHERE s.item_id = up.id AND s.class = ?2)",
         (json.dumps(sorted(seeds)), cls),
-    )
-    batch.changed.update(citer for (citer,) in gained)
+    ).fetchone()[0]
+    gained = json.loads(lacking)
+    if gained:
+        batch.tx.execute(
+            f"INSERT INTO sensitivity_support(item_id, class, basis) SELECT value, ?2, '{CITED}' FROM json_each(?1)",
+            (lacking, cls),
+        )
+        batch.changed.update(gained)
 
 
 def _take(batch: _Batch, items: Iterable[int], classes: Iterable[str]) -> None:
@@ -1663,6 +1670,10 @@ def _has_assessments(conn: sqlite3.Connection) -> bool:
     ).fetchone() is not None
 
 
+#: The items of Records rows and of their history companions; every other changed item moves the pages stamp.
+_ROW_ITEM = f"substr(key, 1, {len(ROW_KEY)}) = '{ROW_KEY}' OR substr(key, 1, {len(HISTORY_KEY)}) = '{HISTORY_KEY}'"
+
+
 def _finish(batch: _Batch, *, row_collections: Iterable[str] = ()) -> None:
     """Raise the generation of each changed item, queue its scope-set row, and move the stamp that names it.
 
@@ -1687,21 +1698,21 @@ def _finish(batch: _Batch, *, row_collections: Iterable[str] = ()) -> None:
             )
     # Every item whose classes moved moves its stamp, one that this batch derived too: a registry pass or a dependent
     # refresh derives a page again with the same bytes and other classes, and only the stamp tells a kept verdict.
-    keys = [key for (key,) in tx.execute(
-        "SELECT key FROM sensitivity_items WHERE item_id IN (SELECT value FROM json_each(?))",
-        (json.dumps(sorted(batch.changed)),),
-    )] if batch.changed else []
+    stamps = set()
+    if batch.changed:
+        others, found = tx.execute(
+            f"SELECT MAX(NOT ({_ROW_ITEM})), json_group_array(key) FILTER (WHERE {_ROW_ITEM}) FROM sensitivity_items "
+            "WHERE item_id IN (SELECT value FROM json_each(?))", (changed,),
+        ).fetchone()
+        if others:
+            stamps.add(PAGES_STAMP)
+        if row_keys := [key.removeprefix(ROW_KEY).removeprefix(HISTORY_KEY) for key in json.loads(found)]:
+            stamps.update(ROWS_STAMP + cid for (cid,) in tx.execute(
+                "SELECT DISTINCT r.collection_id FROM json_each(?) j CROSS JOIN item_rows r ON r.row_id = j.value",
+                (json.dumps(row_keys),),
+            ))
     # History readers can keep a withheld version while its lineage is owed, even when no class will change.
-    stamps = {ROWS_STAMP + cid for cid in row_collections}
-    row_keys = [key.removeprefix(ROW_KEY).removeprefix(HISTORY_KEY) for key in keys
-                if key.startswith((ROW_KEY, HISTORY_KEY))]
-    if len(row_keys) < len(keys):
-        stamps.add(PAGES_STAMP)
-    if row_keys:
-        stamps.update(ROWS_STAMP + cid for (cid,) in tx.execute(
-            "SELECT DISTINCT r.collection_id FROM json_each(?) j CROSS JOIN item_rows r ON r.row_id = j.value",
-            (json.dumps(row_keys),),
-        ))
+    stamps.update(ROWS_STAMP + cid for cid in row_collections)
     for stamp in sorted(stamps):
         tx.execute(
             "INSERT INTO store_meta(key, value) VALUES (?, '1') "

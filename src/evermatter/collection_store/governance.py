@@ -1515,6 +1515,8 @@ class ReleaseCache:
         self.accounted = conn.total_changes
         self.unmanaged = False
         self.free = False
+        #: The changes of the open transaction that `lineage_step` counted.
+        self.lineage_changes = 0
 
     def _stamp(self):
         return (self.conn.total_changes, self.conn.execute("PRAGMA data_version").fetchone()[0],
@@ -1530,7 +1532,7 @@ class ReleaseCache:
             if stamp[0] != self.accounted or stamp[1:] != self.observed[1:] or self.unmanaged:
                 self.unmanaged = True
                 self.last_drop = self.last_whole_drop = self._moved(stamp, f"in {self.owner or 'an unnamed transaction'}")
-                self.clear()
+                self.clear(events=not self._events_unmoved(stamp))
         else:
             changed = self._stamp() != self.observed
             if changed or self.unmanaged:
@@ -1545,10 +1547,29 @@ class ReleaseCache:
         return ("other connection" if stamp[1] != self.observed[1] else
                 "schema change" if stamp[2] != self.observed[2] else f"unrecorded write {where}")
 
-    def clear(self):
+    def _events_unmoved(self, stamp):
+        """Whether the open transaction is accounted for but for its lineage steps, so each proven event holds."""
+        return (stamp[0] == self.accounted + self.lineage_changes
+                and self.history_before is not None and stamp[1:] == self.history_before.versions)
+
+    @contextmanager
+    def lineage_step(self):
+        """Count the writes inside as changes of class lineage alone, never of a collection, a row or an event.
+
+        They stay unaccounted for every kept decision, state and window: classes may reach rows of any collection. But
+        the events that are proven already stay proven, so a save does not verify its collection's whole history again.
+        The names are trusted as those of `account` are.
+        """
+        before = self.conn.total_changes
+        yield
+        self.lineage_changes += self.conn.total_changes - before
+
+    def clear(self, *, events=True):
+        """Drop everything kept; without ``events``, everything but the proofs of the committed events."""
         self.discard_history()
         self.inspections.clear()
-        self.history.clear()
+        if events:
+            self.history.clear()
         self.states.clear()
         self.contracts.clear()
         self.memberships.clear()
@@ -1656,6 +1677,7 @@ class ReleaseCache:
         self.owner = owner
         self.replacements = {}
         self.accounted = self.conn.total_changes
+        self.lineage_changes = 0
         self.prepared = {}
         # Proofs, windows and the sweep are immutable values. Copy only their bounded indexes, before
         # a write can replace a prefix, withdraw a row or advance discovery past an uncommitted event.
@@ -1796,7 +1818,8 @@ class ReleaseCache:
         elif changed or self.unmanaged:
             self.discard_history()
             self.inspections.clear()
-            self.history.clear()
+            if not (committed and self._events_unmoved(self.prepared_stamp)):
+                self.history.clear()
             self.states.clear()
             self.contracts.clear()
             self.memberships.clear()
