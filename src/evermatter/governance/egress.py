@@ -7678,6 +7678,19 @@ def _iter_reference_targets(value: Any) -> Iterable[str]:
             yield from _iter_reference_targets(item)
 
 
+def _iter_texts(value: Any) -> Iterable[str]:
+    """Every text that a reply holds, in no order."""
+    pending = [value]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, Mapping):
+            pending.extend(value.values())
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            pending.extend(value)
+        elif isinstance(value, str):
+            yield value
+
+
 def _resolve_reference_targets(vault_root: Path, targets: Iterable[str]) -> set[str]:
     """Map directory-carrying references onto the vault paths they name.
 
@@ -14552,6 +14565,13 @@ def _as_key(key: str) -> dict[str, str]:
     return {"key_path": key}
 
 
+def _pages_before_fragment(address: str) -> Iterable[str]:
+    """Each part of `address` that a fragment can follow, the longest first, because a name can hold a `#` too."""
+    while "#" in address:
+        address = address.rpartition("#")[0]
+        yield address
+
+
 def _entry_candidate_paths(
     entry: Any, directory: str | None = None, *,
     reference_markup: Callable[[str, str | None], list[str]] | None = None,
@@ -14611,8 +14631,11 @@ def _entry_candidate_paths(
             # page it names, not only the literal (which names no file).
             if not full.lower().endswith(".md") and not (is_itself is not None and is_itself(full, _names_own_item(place))):
                 target = full.split("#", 1)[0].split("|", 1)[0].rstrip()
-                # An address names no file, and a target that already has the ending needs no second one.
-                if target and context_refs.parse_ref(target) is None and not target.lower().endswith(".md"):
+                # An address names no file, and a target that already has the ending needs no second one. The name of a
+                # page can hold the sign of a fragment, and then the part before it names no page of this entry.
+                if (target and context_refs.parse_ref(target) is None and not target.lower().endswith(".md")
+                        and not (is_itself is not None and any(
+                            page.lower().endswith(".md") and is_itself(page, False) for page in _pages_before_fragment(full)))):
                     found.append(f"{target}.md")
             return
         bare = _bare_name(value)
@@ -14956,17 +14979,8 @@ def filter_withheld_entries(
     # Resolve the clipped bundle's explicit names once, through the existing index.
     resolved_markup: dict[str, tuple[str, ...]] = {}
     if explicit_reference_markup:
-        pending = [payload]
-        names: set[str] = set()
-        while pending:
-            value = pending.pop()
-            if isinstance(value, Mapping):
-                pending.extend(value.values())
-            elif isinstance(value, (list, tuple, set, frozenset)):
-                pending.extend(value)
-            elif isinstance(value, str):
-                names.update(target for target in _markup_targets(value) if _path_like(target) is None)
-        resolved_markup = _resolved_prose_names(vault_root, names)
+        resolved_markup = _resolved_prose_names(vault_root, {
+            target for text in _iter_texts(payload) for target in _markup_targets(text) if _path_like(target) is None})
 
     def _reference_markup(text: str, directory: str | None) -> list[str]:
         found = []
@@ -15245,6 +15259,22 @@ def filter_withheld_entries(
     #: A reply that names the statement it read or wrote proves it by the hash of its page, and by nothing else.
     proven_by_hash = isinstance(payload, Mapping) and not {"unit_ref", "removed_unit_ref"}.isdisjoint(payload)
 
+    @functools.cache
+    def _id_owners() -> Mapping[str, tuple[str, ...]]:
+        """The pages that hold each id which this reply names, by one lookup, because a lookup can read every page."""
+        named = {
+            memory_refs.parse_memory_ref(token.strip("[]").split("|", 1)[0].split("#", 1)[0])
+            for text in _iter_texts(payload) for token in context_refs.ARTIFACT_REFERENCE_TOKEN.findall(text)
+        }
+        return memory_refs.paths_for_ids_read_only(vault_root, named - {None})
+
+    def _statement_page(value: str) -> tuple[str, ...]:
+        """The page of a statement whose address is a path and a fragment.
+
+        A name can hold the sign that starts the fragment, so the longest part that names a file is the page.
+        """
+        return next(filter(None, map(_resolve_vault_item, _pages_before_fragment(value))), ())
+
     def _permits_address(value: str) -> bool:
         """Whether `value` is the memory address of a page, or of a statement on it, that this caller may see.
 
@@ -15254,15 +15284,14 @@ def filter_withheld_entries(
         """
         if proven_by_hash or _resolve_vault_item(value):
             return False
-        page = value.split("#", 1)[0]
-        if page not in addressed:
-            if memory_id := memory_refs.parse_memory_ref(page):
-                pages = memory_refs.paths_for_ids_read_only(vault_root, [memory_id]).get(memory_id, ())
-            else:  # A page with no id has its path for an address, and a statement on it that path and a fragment.
-                pages = _resolve_vault_item(page) if page != value else ()
-            addressed[page] = any(
+        memory_id = memory_refs.parse_memory_ref(value.split("#", 1)[0])
+        address = memory_id or value
+        if address not in addressed:
+            # A page with no id has its path for an address.
+            pages = _id_owners().get(memory_id, ()) if memory_id else _statement_page(value)
+            addressed[address] = any(
                 _independent_content_permits(vault_root, path, who) and _permitted(path) for path in pages)
-        return addressed[page]
+        return addressed[address]
 
     def _decided_paths(entry: Any, directory: str | None, location) -> list[str] | None:
         raw_diff = primary_paths and len(location) == 2 and location[0] == "pages"

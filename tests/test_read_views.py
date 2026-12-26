@@ -858,17 +858,20 @@ def test_a_search_under_the_view_returns_the_statements_of_inside_pages_only(vau
     assert (nothing["hits"], nothing["user_summary"]) == ([], "Found no matches.")
 
 
-@pytest.mark.parametrize("identity", ["no-id", "shared-id"])
-def test_a_statement_hit_stays_whether_or_not_a_withheld_page_shares_its_address(vault, warm_managed_cell, identity):
+@pytest.mark.parametrize(("identity", "name"), [
+    ("no-id", "harbour-tides"), ("shared-id", "harbour-tides"), ("no-id", "harbour#1-tides"), ("no-id", "harbour#1#2-tides")])
+def test_a_statement_hit_stays_whether_or_not_a_withheld_page_shares_its_address(vault, warm_managed_cell, identity, name):
     """The address of a statement on a page with no id is a path, and one id can stand in two pages. The release check
-    dropped both hits after the search had counted them, and the second only while the outside page was there."""
+    dropped both hits after the search had counted them, and the second only while the outside page was there. The name of
+    a page can hold the sign that starts the statement's part of the address, and the outside page the name before it."""
     _declare(vault)
     scope = vault / SCOPES / "memory.yaml"
     scope.write_text(scope.read_text(encoding="utf-8").replace(
         'paths: ["Notes/Insights/**"]', "tags: [harbour]"), encoding="utf-8")
     held = "" if identity == "no-id" else "exomem_id: 33333333-3333-4333-8333-333333333333\n"
-    inside = "Knowledge Base/Notes/Insights/harbour-tides.md"
-    outside = "Knowledge Base/Notes/Patterns/harbour-tides-outside.md"
+    inside = f"Knowledge Base/Notes/Insights/{name}.md"
+    outside = (f"Knowledge Base/Notes/Insights/{name.partition('#')[0]}.md" if "#" in name
+               else "Knowledge Base/Notes/Patterns/harbour-tides-outside.md")
     for path, kind, tag in ((inside, "insight", "harbour"), (outside, "pattern", "quarry")):
         (vault / path).write_text(
             f"---\ntype: {kind}\ntitle: {Path(path).stem}\nstatus: active\ntags: [{tag}]\n{held}---\n\n"
@@ -923,3 +926,28 @@ def test_a_page_with_a_number_sign_in_its_name_is_no_statement_of_another_page(v
         reply = egress.postfilter(
             "ask_memory", {"hits": [{"path": path} for path in (inside, outside, statement)]}, vault)
     assert [hit["path"] for hit in reply["hits"]] == [inside, statement]
+
+
+def test_the_addresses_of_one_reply_are_looked_up_together(vault, monkeypatch):
+    """Each lookup of an id can read every page of the vault, so a lookup for each hit grows with the hits."""
+    from evermatter import memory_refs
+
+    _declare(vault)
+    ids = [f"{number:08d}-1111-4111-8111-111111111111" for number in range(12)]
+    for number, identity in enumerate(ids):
+        (vault / f"Knowledge Base/Notes/Insights/tide-{number}.md").write_text(
+            f"---\ntype: insight\nstatus: active\nexomem_id: {identity}\n---\n\n# Tide {number}\n\n{TEXT}", encoding="utf-8")
+    lookups = []
+    find = memory_refs.paths_for_ids_read_only
+    monkeypatch.setattr(memory_refs, "paths_for_ids_read_only",
+                        lambda root, asked, **options: lookups.append(set(asked)) or find(root, asked, **options))
+    counts = {}
+    for size in (2, 12):
+        hits = [{"path": f"Knowledge Base/Notes/Insights/tide-{number}.md",
+                 "unit_ref": f"{memory_refs.memory_ref(ids[number])}#crew"} for number in range(size)]
+        with principal.request_scope(principal.owner_principal(surface="mcp").with_read_view(VIEW)):
+            reply = egress.postfilter("ask_memory", {"hits": hits}, vault)
+        assert len(reply["hits"]) == size
+        counts[size] = len(lookups)
+        lookups.clear()
+    assert counts[2] == counts[12] == 1, counts
