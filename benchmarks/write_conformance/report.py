@@ -33,6 +33,26 @@ from .score import (
 SCHEMA = 2
 
 
+def _served(steps: list[Scored]) -> dict[str, dict[str, int]]:
+    """Count a routed save under its own command. Keep reads and other unrouted calls with the case they prepare."""
+    groups: dict[str, list[Scored]] = {}
+    for step in steps:
+        if step.at != OPENING:
+            groups.setdefault(step.command, [])
+            groups.setdefault(step.command if step.python_made == READS else step.tool, []).append(step)
+    result = {}
+    for command, group in groups.items():
+        own = [step for step in group if step.python_made is None]
+        result[command] = {
+            "engine": len(own), "matched": sum(not step.diffs for step in own), "different": sum(bool(step.diffs) for step in own),
+            "uncompared": sum(step.verdict == UNCOMPARED for step in group),
+            "handed_back": sum(step.python_made not in (None, READS) for step in group),
+            "preparation": sum(step.python_made == READS for step in group),
+            "other_differences": sum(bool(step.python_made and step.diffs) for step in group),
+        }
+    return result
+
+
 def build(runs: list[Run], source: dict[str, Any]) -> dict[str, Any]:
     steps = [step for run in runs for step in run.steps]
     declared: Counter[Any] = sum((run.declared for run in runs), Counter())
@@ -74,6 +94,7 @@ def build(runs: list[Run], source: dict[str, Any]) -> dict[str, Any]:
             minted.setdefault(tool, set()).update(sites)
     return {
         "schema": SCHEMA, "source": source,
+        "by_save": _served(steps) if source["candidate"] == "served" else {},
         "steps": len(steps), **_counts(steps), "layouts": layouts,
         "kept": len(kept(runs)), "commands": commands, "silent": {case: max(silence(case, run.layout) for run in runs) for case in silent},
         "uncompared_reasons": dict(sorted(reasons.items())),
@@ -82,6 +103,7 @@ def build(runs: list[Run], source: dict[str, Any]) -> dict[str, Any]:
         "broken": [line for run in runs for line in run.broken],
         "normalised": {"|".join(entry): {"reason": why.reason, "used": declared[entry]}
                        for entry, why in entries(source["candidate"]).items()},
+        "title_waits": [f"{at.case}#{at.step} {run.layout}" for run in runs for at in run.title_waits],
         "not_read": NOT_READ, "titles_waited": sum(step.titles_waited for step in steps),
         "titles_behind": sum(step.titles_waited and not step.python_made for step in steps) if source["candidate"] == "served" else 0,
         "audits": {f"{run.layout} {run.fixture}": run.audit for run in runs if run.audit},
@@ -126,6 +148,12 @@ def markdown(board: dict[str, Any]) -> str:
     for command, row in board["commands"].items():
         lines.append(f"| {command} | {row['cases']} | {row['silent']} | {row['steps']} | {row['matched']} | {row['different']} "
                      f"| {row['uncompared']} | {row['carried']} |")
+    if board["by_save"]:
+        lines += ["", "| routed command | engine | matched | different | handed back | preparation | differences outside engine |",
+                  "|---|---:|---:|---:|---:|---:|---:|"]
+        for command, row in board["by_save"].items():
+            lines.append(f"| {command} | {row['engine']} | {row['matched']} | {row['different']} | {row['handed_back']} "
+                         f"| {row['preparation']} | {row['other_differences']} |")
     if board["silent"]:
         lines += ["", "| Case that compares none of the candidate's own saves | why |", "|---|---|"]
         lines += [f"| {case} | {why or '**not said**'} |" for case, why in board["silent"].items()]
@@ -146,6 +174,8 @@ def markdown(board: dict[str, Any]) -> str:
     lines += [f"| `{name.replace('|', ' / ')}` | {entry['reason']} | {entry['used'] or 'never'} |"
               for name, entry in board["normalised"].items()]
     lines += [f"| file `{name}` | {reason} | not read |" for name, reason in board["not_read"].items()]
+    if board["title_waits"]:
+        lines += ["", "Reads with equal title targets where only one twin waited for the index: " + ", ".join(board["title_waits"])]
     if board["titles_waited"]:
         lines += ["", f"Before {board['titles_waited']} of the saves Python's title index stood behind the store, and Python "
                       "waited for it. Without the wait Python warns `title_check_unavailable` and takes the file name "

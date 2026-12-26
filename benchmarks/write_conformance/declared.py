@@ -32,8 +32,11 @@ NOT_READ: dict[str, str] = {
 
 
 # Values that differ between two correct saves of the same request: the store's own, and those in the files beside it.
+ROLE_PAGES = ("state:.artifact-role-state.sqlite", "rows", "pages|*")
 NORMALISED: dict[Field, Declared] = {
     **DECLARED,
+    Field(*ROLE_PAGES, "payload.generation.1"): Declared("the filesystem assigns each copy its own inode", True),
+    Field(*ROLE_PAGES, "payload.generation.4"): Declared("the kernel stamps the change time of each copy", True),
     Field("state:.context-catalogue.sqlite", "catalogue_meta", "freshness_key", "value"): Declared(
         "contains store_meta.revision_token", True),
     Field("state:.working-set.sqlite", "index_meta", "freshness_key", "value"): Declared(
