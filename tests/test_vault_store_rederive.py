@@ -1191,7 +1191,8 @@ def _settle_and_die(environment, root, nth):
     seen = []
 
     def trace(statement):
-        if statement.startswith("INSERT INTO store_meta"):
+        # A batch writes its cursor once, after its rows.
+        if statement.startswith("INSERT INTO store_meta") and rederive.PASS in statement:
             seen.append(statement)
             if len(seen) == nth:
                 kill_self()
