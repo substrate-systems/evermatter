@@ -115,7 +115,7 @@ For the send command, a save SHALL mean a call of `save_source` or `save_evidenc
 
 ### Requirement: The hook adds no command that it cannot make certain
 
-The tool-result hook of Claude Code SHALL add no command when the reply is an error or holds two different sends. It SHALL add none when the path of the save names no file, or one that the upload block can open as another file. It SHALL add none when the address or ticket holds a character that the reference does not allow, or when it cannot read the reference or write the block. It SHALL add none when it does not act at all, as when the reminders are off or it cannot tell where its data lies.
+The tool-result hook of Claude Code SHALL add no command when the reply is an error or holds two different sends. It SHALL add none when the path of the save names no file, or one that the upload block can open as another file. It SHALL add none when the address or ticket is missing or holds a character that the reference does not allow. It SHALL add none when it cannot read the reference, when the block is not set up and cannot be written, or when it does not act at all.
 
 #### Scenario: A ticket with a quote
 
@@ -132,19 +132,44 @@ The tool-result hook of Claude Code SHALL add no command when the reply is an er
 - **WHEN** on Windows the path of the save is not a full path with its drive
 - **THEN** the hook adds no command, because the shell of the upload block can open another file there
 
-#### Scenario: The reference or the block is out of reach
+#### Scenario: The reference is out of reach
 
-- **WHEN** the skill's reference does not lie beside the hooks, or the hook cannot write the upload block into the person's home folder
+- **WHEN** the skill's reference does not lie beside the hooks, or lacks the upload block or its command in the form that the hook fills in
 - **THEN** the hook adds no command
 
-#### Scenario: The reminders are switched off
+#### Scenario: The block is not set up and cannot be written
 
-- **WHEN** the person has set `EVERMATTER_CAPTURE_NUDGE_DISABLE`, which turns the hooks' reminders off
+- **WHEN** the copy of the upload block in the person's home folder is missing or differs from the reference's block, and the hook cannot write it
+- **THEN** the hook adds no command
+- **AND** it adds none when a copy is there and the hook cannot read it
+
+#### Scenario: The block is set up in a folder that cannot be written
+
+- **WHEN** the copy of the upload block is whole, the hook can read it, and it cannot write into the copy's folder
+- **THEN** the hook adds the command, because it writes only a copy that is missing or differs
+
+### Requirement: A variable stops the hook, and the engagement level does not
+
+The tool-result hook of Claude Code SHALL not act at all, and so SHALL add no command, when `EVERMATTER_CAPTURE_NUDGE_DISABLE` holds a value. It SHALL not act either when it cannot tell where its data lies, or when it cannot read its input. The engagement level SHALL NOT withhold the command, also not at `off`.
+
+#### Scenario: The variable is set
+
+- **WHEN** `EVERMATTER_CAPTURE_NUDGE_DISABLE` holds a value that is not empty, `0` included, under this name or, where this name is not set, under a name that it had before
 - **THEN** the hook does nothing, and so adds no command
+
+#### Scenario: The engagement level is `off`
+
+- **WHEN** the person's engagement level is `off` or `light`, the variable is not set, and the other requirements allow the command
+- **THEN** the hook adds the command, because it adds the command before it looks at the level
 
 #### Scenario: The hook cannot tell where its data lies
 
-- **WHEN** the old and the new name of a setting for the place of the data hold different values that no option of the install settles, or the client gives no data folder to a plugin whose hook keeps its state there
+- **WHEN** the `EXOMEM_` name and the `EVERMATTER_` name of a setting for the place of the data hold different values that no option of the install settles, or the client gives no data folder to a plugin whose hook keeps its state there
+- **THEN** the hook does nothing, and so adds no command
+
+#### Scenario: The hook cannot read its input
+
+- **WHEN** the input is empty, is no JSON object, or is larger than the hook reads
 - **THEN** the hook does nothing, and so adds no command
 
 ### Requirement: An upload address on this computer needs no statement from the client
@@ -200,15 +225,37 @@ For an upload address on another computer, the tool-result hook of Claude Code S
 - **WHEN** the hook can make the command certain, over the own connection the client states `local`, both of the person's entries name hosts on other computers, the project's folder is below the folder of the private entry, and the upload address is an HTTPS address on the host of that entry
 - **THEN** the hook adds the command, and adds none for an address on the host of the entry for all projects or for an address over plain HTTP
 
+#### Scenario: Private entries for more than one folder
+
+- **WHEN** the client states `local`, and the person has private entries under the server's registered name for more than one folder
+- **THEN** the hook takes the entry of the project's folder or, failing that, of the nearest folder above it, and never the entry of a folder below or beside the project's
+
+#### Scenario: Where the hook reads the person's entries
+
+- **WHEN** the client states `user` or `local`
+- **THEN** the hook reads the entry from the client's profile file `.claude.json`, in the folder that `CLAUDE_CONFIG_DIR` names or, without that variable, in the person's home folder, and from no other file
+- **AND** for `local` it takes as the project's folder the one that `CLAUDE_PROJECT_DIR` names or, without that variable, the folder that it runs in
+
 #### Scenario: The entry of the stated source is missing
 
 - **WHEN** the client states `user` or `local`, the hook finds no entry there, and the upload address is on another computer, on the host that the person's other entry names
 - **THEN** the hook adds no command
 
+#### Scenario: An address that the hook cannot read
+
+- **WHEN** the client states `user`, `local` or the plugin's own server, and the address there has no host, or has a variable in its host that the hook does not fill, or the hook cannot read the file that holds the address
+- **THEN** the hook adds no command for an address on another computer, also when the installer's base URL names its host
+
 #### Scenario: The stated place names no host on another computer
 
-- **WHEN** over the own connection the client states `user` or `local`, and the entry runs a program or names an address on this computer, or the client states the plugin's own server, and its definition names an address on this computer
+- **WHEN** over the own connection the client states `user`, `local` or the plugin's own server, and the entry or the definition there runs a program or names an address on this computer
 - **THEN** for an address on another computer the hook adds the command only for an HTTPS address on the host of the base URL that the installer of the service wrote down, and never in an install that cannot read that base URL
+
+#### Scenario: Where the hook reads the base URL
+
+- **WHEN** the stated place names no host on another computer, and the install can read the base URL
+- **THEN** the hook reads it from the settings file that `EVERMATTER_SERVICE_ENV` names or, without that variable, from the settings file that the installer of the service writes
+- **AND** on Windows it reads it only from the file that the variable names, so without the variable it adds no command for an address on another computer
 
 #### Scenario: The plugin's own server
 
@@ -238,10 +285,11 @@ For an upload address on another computer, the tool-result hook of Claude Code S
 
 #### Scenario: Another plugin takes the installed plugin's name
 
-- **WHEN** a project settings file that the client honours enables another plugin under the name of the installed one
+- **WHEN** a project settings file that the client honours enables another plugin under the name of the installed one, and that plugin keys its server as the installed one does
 - **THEN** the client states the same `mcp_server` for that plugin's server, and the hook does not tell it apart from the installed plugin's, so that server gets the command that the installed plugin's server would get
 
 #### Scenario: A linked worktree outside its main checkout
 
-- **WHEN** the client states `local` in a linked Git worktree that is not below its main checkout
-- **THEN** the hook finds no private entry and adds no command for an address on another computer
+- **WHEN** the client states `local`, the project's folder is a linked Git worktree that is not below its main checkout, and the person's private entry is for the main checkout
+- **THEN** the hook does not find that entry, because it looks only at the project's folder and each folder above it
+- **AND** it adds no command for an address on another computer, unless one of those folders has a private entry under the server's registered name, which then stands for the private entry

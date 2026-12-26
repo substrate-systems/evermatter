@@ -509,6 +509,21 @@ def test_an_uncertain_send_gets_no_command(state: Path, tmp_path: Path, change: 
     assert _send_reply(tmp_path, {"path": path}, send, hook, **settings) is None
 
 
+def test_a_whole_block_in_a_folder_that_cannot_be_written_still_gets_the_command(state: Path, tmp_path: Path) -> None:
+    """The hook writes only a block that is missing or differs, so a whole one needs no folder that it can write."""
+    assert _pictured_send(tmp_path, "http://127.0.0.1:9/upload")
+    [copy] = (tmp_path / ".evermatter").glob("upload-block-*.sh")
+    written = copy.stat().st_ino
+    copy.parent.chmod(0o500)
+    try:
+        said = _pictured_send(tmp_path, "http://127.0.0.1:9/upload")
+    finally:
+        copy.parent.chmod(0o700)
+
+    assert said and copy.name in said
+    assert copy.stat().st_ino == written  # a write replaces the file, also where the folder's mode stops nobody
+
+
 @pytest.mark.parametrize("path, opened", [
     # The privacy gate refuses a whole drive path in a repository file, so the drive stands apart.
     ("C:" + r"\work\a chat.png", "C:" + "/work/a chat.png"),
