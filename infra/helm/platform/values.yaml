@@ -202,7 +202,8 @@ cellctl:
   # Identity system -> the cells whose owner enabled captured-Source erasure for it
   # (erase-captured-source), e.g. {"<identity system>": ["<cell id>"]}. Add a cell
   # only when its owner enables erasure. A change restarts only the cells it names.
-  # There is no fleet default: every cell not named here keeps erasure off.
+  # There is no fleet default: every cell not named here keeps erasure off. A cell that already moved into the vault
+  # store refuses every erasure, so take it back to files first.
   sourceErasureCellIds: {}
   # The cells where the operator enabled face search (add-face-search), e.g. ["<cell id>"].
   # Faces stay unavailable in every other cell, whatever its owner chooses. A change

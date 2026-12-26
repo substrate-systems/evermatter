@@ -276,3 +276,16 @@ async def test_a_cell_that_served_and_then_lost_its_pod_keeps_its_saves(cell_db,
     assert (fleet.notes(CELL)[HOLD_ANNOTATION], fleet.statefulset(CELL)["spec"]["replicas"]) == ("upgrade", 1)
     assert await connection.fetchval("SELECT last_error_code FROM exomem_cloud_cells WHERE cell_id = $1",
                                      CELL) == "UPGRADE_READINESS_TIMEOUT"
+
+
+async def test_an_update_after_a_failed_restore_point_does_not_try_the_move_again(cell_db, connection):
+    """Defect: the operator has not repaired the backups, and the next image update carries the action again."""
+    fleet = await Fleet(cell_db, connection, (CELL,), traffic=IDLE).settle()
+    await fleet.sql("""UPDATE exomem_cloud_cells SET custody_observation = jsonb_set(custody_observation,
+        '{store_move}', $1::text::jsonb) WHERE cell_id = $2""",
+                    json.dumps({"action": "migrate", "state": "failed", "error": "BACKUP_FAILED",
+                                "at": NIGHT.isoformat()}), CELL)
+    await fleet.update(CELL)
+    await fleet.run(NIGHT)
+    assert UPGRADE_TARGET_ANNOTATION in fleet.notes(CELL), "the update itself goes on"
+    assert fleet.moving() == []

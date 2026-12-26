@@ -1485,20 +1485,36 @@ since. The hold keeps its image, so a new release does not reach the cell, and e
 way out that works:
 
 1. Repair the pod's start. The hold then ends by itself.
-2. When the image cannot start, give the hold a repaired image. The next pass applies it:
+2. When the image cannot start, give the hold a repaired image. Use the digest of a signed release, because admission
+   refuses any other image:
 
    ```bash
-   kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE to exo-cell-ID or evm-cell-ID}" annotate --overwrite statefulset cell "exomem.io/upgrade-target=${REPAIRED_IMAGE:?set REPAIRED_IMAGE to the digest reference}"
+   kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE to exo-cell-ID or evm-cell-ID}" annotate --overwrite statefulset cell "exomem.io/upgrade-target=${REPAIRED_IMAGE:?set REPAIRED_IMAGE to the digest of a signed release}"
    ```
 
-3. When no image can start, return to the restore point. The cell loses every save made since the move. Remove the mark,
-   and the next pass restores the point:
+   Read the target and the image until both show the repaired one. When the target reads as before, a pass wrote it back:
+   set it again.
 
    ```bash
-   kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE to exo-cell-ID or evm-cell-ID}" annotate statefulset cell exomem.io/store-served-
+   kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE}" get statefulset cell -o json | jq -r '.metadata.annotations["exomem.io/upgrade-target"], .spec.template.spec.containers[0].image'
    ```
 
-Clear the pause only when the pod is Ready, because each pass with a lost pod pauses the rollout again.
+   Then delete the broken pod. Kubernetes does not replace a pod that never became Ready:
+
+   ```bash
+   kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE}" delete pod cell-0
+   ```
+
+3. Go on only when the new pod runs the repaired image and also fails. Then return to the restore point. The cell loses
+   every save made since the move. Remove the mark, read that it is gone, and the next pass restores the point:
+
+   ```bash
+   kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE}" annotate statefulset cell exomem.io/store-served-
+   kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE}" get statefulset cell -o json | jq '.metadata.annotations["exomem.io/store-served"]'
+   ```
+
+Clear the pause only when the pod is Ready, because each pass with a lost pod pauses the rollout again. After way 2, first
+release the repaired image to the cells. Else the cell's next window takes it back to the broken image.
 
 To take a moved cell back to files with everything it saved, put it in `cellctl.storeMigrationRollbackCellIds`. The
 rollback runs in the same way as a move. Take the cell off `cellctl.storeMigrationCellIds` in the same change. Else the
