@@ -268,8 +268,16 @@ pathlib.Path(os.environ['TEST_MARKER']).write_text(
 
 
 @pytest.mark.skipif(not Path("/dev/shm").is_dir(), reason="tmpfs is unavailable")
-def test_ansible_secret_runner_k3s_etcd_restore_flag_adds_exactly_one_input(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    "flag,restore_json",
+    [
+        ("--k3s-etcd-restore", '{"k3s_etcd_restore": true}'),
+        # The flannel backend switch and its rollback: the passthrough refuses -e.
+        ("--k3s-flannel-backend-change", '{"k3s_flannel_backend_change": true}'),
+    ],
+)
+def test_ansible_secret_runner_window_flag_adds_exactly_one_input(
+    tmp_path: Path, flag: str, restore_json: str
 ) -> None:
     fake_sops = tmp_path / "sops"
     fake_ansible = tmp_path / "ansible-playbook"
@@ -307,7 +315,7 @@ pathlib.Path(os.environ["TEST_MARKER"]).write_text(json.dumps({"args": sys.argv[
                 str(inventory),
                 "--vars",
                 str(encrypted),
-                *(["--k3s-etcd-restore"] if restore else []),
+                *([flag] if restore else []),
             ],
             capture_output=True,
             text=True,
@@ -323,7 +331,6 @@ pathlib.Path(os.environ["TEST_MARKER"]).write_text(json.dumps({"args": sys.argv[
         assert result.returncode == 0, result.stderr
         return json.loads(marker.read_text(encoding="utf-8"))["args"]
 
-    restore_json = '{"k3s_etcd_restore": true}'
     restore_args = run_with(True, tmp_path / "restore.json")
     assert restore_args.count("--extra-vars") == 2
     assert restore_args.count(restore_json) == 1

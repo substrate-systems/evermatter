@@ -67,7 +67,8 @@
 
 # Read on every run, so a run that failed after the configuration changed, or
 # lost its notification, still recreates the device. Absent before K3s first
-# starts flannel; K3s then creates it from the configuration.
+# starts flannel; K3s then creates it from the configuration. cat prints the
+# device's MTU first when the device exists, even when subnet.env is missing.
 - name: Read the running flannel device and subnet MTU
   ansible.builtin.command:
     argv: [/usr/bin/cat, "/sys/class/net/{{ k3s_flannel_device }}/mtu", /run/flannel/subnet.env]
@@ -102,7 +103,7 @@
     - k3s_flannel_mtu is not none
     - >-
       k3s_flannel_leftover.results | selectattr('stat.exists') | list | length > 0
-      or (k3s_flannel_running.rc == 0
+      or ((k3s_flannel_running.stdout_lines | first | default('')) | int(-1) >= 0
           and (k3s_flannel_running.stdout_lines[0] != k3s_flannel_pod_mtu | string
                or ('FLANNEL_MTU=' ~ k3s_flannel_pod_mtu) not in k3s_flannel_running.stdout_lines))
 
