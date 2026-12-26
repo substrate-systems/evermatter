@@ -776,6 +776,17 @@ def _path_only_outcome(
             directory=lambda: _is_directory(vault_root, rel_path),
         ))
 
+    def described(outcome: MembershipOutcome, companion: companions.BoundCompanion | None) -> MembershipOutcome:
+        if not resolve_bytes or proposed_companion is not None:
+            return outcome
+        try:
+            named = _describing_scopes(vault_root, rel_path, policy, companion, unproven)
+        except MembershipUnresolved as error:
+            unproven_page = isinstance(error, ClassesUnproven) and not isinstance(error, PlaceUnproven)
+            return MembershipOutcome(
+                "unresolved", outcome.scope_ids, _LINEAGE_UNPROVEN if unproven_page else "companion_unsafe")
+        return replace(outcome, scope_ids=outcome.scope_ids | named) if named else outcome
+
     if resolve_bytes:
         matched, undecided = _binary_selectors(rel_path, policy, assigned)
     else:
@@ -839,7 +850,7 @@ def _path_only_outcome(
         cached = _PATH_MEMO.get(memo_key) if proposed_companion is None and dependency is None else None
         if cached is not None:
             _PATH_MEMO.move_to_end(memo_key)
-            return cached
+            return described(cached, companion)
         matched |= _match_companion(undecided, companion)
         result = classified(matched)
         if proposed_companion is None and dependency is None:
@@ -847,8 +858,8 @@ def _path_only_outcome(
             _PATH_MEMO.move_to_end(memo_key)
             while len(_PATH_MEMO) > _MEMO_MAX:
                 _PATH_MEMO.popitem(last=False)
-        return result
-    return classified(matched)
+        return described(result, companion)
+    return described(classified(matched), None)
 
 
 def _read_parent_path(root: Path, path: str) -> ParsedPage:
@@ -897,6 +908,46 @@ def _require_open_parent(parent: str) -> None:
     withheld = _PARENT_WITHHELD.get()
     if withheld is not None and withheld(parent):
         raise MembershipUnresolved("parent page is unavailable")
+
+
+def _describing_scopes(
+    root: Path, rel_path: str, policy: Policy, companion: companions.BoundCompanion | None,
+    unproven: frozenset[str] | None,
+) -> frozenset[str]:
+    """The scopes that name the page that describes a stored original: its file is part of that item.
+
+    They only add to the original's own. The residual scope names no item, and a scope that serves a read
+    view admits what it names, so the original takes neither from its page.
+    """
+    if companion is not None:
+        page_path = next((proof.path for proof in companion.identities if proof.role == "companion"), None)
+    else:
+        page_path = _describing_page(root, rel_path, policy)
+    if page_path is None or page_path == rel_path:
+        return frozenset()
+    named = _page_membership(
+        _read_parent_path(root, page_path), policy, _registry_assignment(root, page_path, policy), unproven=unproven)
+    return frozenset(
+        scope_id for scope_id in named
+        if scope_id not in policy.scopes or not (
+            policy.scopes[scope_id].residual or policy.scopes[scope_id].serves_view is not None))
+
+
+def _describing_page(root: Path, rel_path: str, policy: Policy) -> str | None:
+    """The page beside an original, when a scope of a policy without other selectors could name the page alone."""
+    if not any(
+        scope.refs or _path_ref_matches(scope, candidate) and not _path_ref_matches(scope, rel_path)
+        for scope in policy.scopes.values() for candidate in (f"{rel_path}.md", f"{rel_path[:-3]}-notes.md")
+    ):
+        return None
+    try:
+        page = originals.original_state(root, rel_path).sidecar_path.relative_to(Path(root).resolve()).as_posix()
+        reserved_paths.inspect_generic_path(root, page)
+    except reserved_paths.ReservedPathLeafError as error:
+        if error.code == "MISSING":
+            return None
+        raise MembershipUnresolved("the page of the original is unavailable") from error
+    return page
 
 
 def _require_open_companion(companion: companions.BoundCompanion, rel_path: str) -> None:

@@ -25,6 +25,7 @@ import json
 import logging
 import mimetypes
 import os
+import posixpath
 import re
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -7567,6 +7568,22 @@ def op_get_video_frames(
                                 max_side=max_side)
 
 
+def _released_frame_source(vault_root: Path, path: str) -> str:
+    """The stored spelling of the original at `path`, decided for frames: the reader opens what was decided.
+
+    A withheld original reads as a missing one, with the reader's own text for the path as typed.
+    """
+    from . import originals
+
+    try:
+        stored = posixpath.normpath(originals.resolve_original_path(vault_root, path)[1])
+    except vault.VaultPathError:
+        stored = path  # The reader refuses it too, and says why.
+    if not egress_module.release_allows_frames(vault_root, stored):
+        raise ValueError(f"NOT_FOUND: {vault.missing_path_reason(path)}")
+    return stored
+
+
 def _video_frames_result(
     vault_root: Path,
     path: str,
@@ -7580,9 +7597,8 @@ def _video_frames_result(
     """The video read's tool result: one metadata block, then one JPEG block per frame in time order."""
     # Local reads gate before extraction. Cloud's preparation handshake supplies
     # the exact retained source proof before the worker decodes anything.
-    if not cloud_cell_module.cloud_mode_enabled() and not egress_module.release_allows_frames(vault_root, path):
-        # `get_frames`' own absent text, so a withheld video reads as a missing one.
-        raise ValueError(f"NOT_FOUND: {vault.missing_path_reason(path)}")
+    if not cloud_cell_module.cloud_mode_enabled():
+        path = _released_frame_source(vault_root, path)
     video_frames_module = _video_frames_module()
     try:
         result = video_frames_module.get_frames(
@@ -13140,8 +13156,7 @@ def _audio_result(vault_root: Path, path: str, *, start_sec: float | None,
         # The surface already withholds this action on a Cloud cell; a direct call gets the same reason.
         raise ValueError(f"AUDIO_UNAVAILABLE: {CLOUD_WITHHELD_ACTIONS[('read_media', 'audio')][0]}")
     # The frame release gate: audio, like frames, is a direct representation of the original (D5).
-    if not egress_module.release_allows_frames(vault_root, path):
-        raise ValueError(f"NOT_FOUND: {vault.missing_path_reason(path)}")
+    path = _released_frame_source(vault_root, path)
     try:
         read = audio_read.read_audio(vault_root, path, start_sec=start_sec, end_sec=end_sec)
     except audio_read.AudioReadError as error:

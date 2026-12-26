@@ -2622,13 +2622,27 @@ def _guard_pass_for(vault_root: Path) -> _GuardPass | None:
     return current
 
 
+def _stored_spelling(path: str) -> bool:
+    """Whether `path` is written as the vault stores a path. A folder may end in one slash."""
+    parts = PurePosixPath(path)
+    return (not parts.is_absolute() and ".." not in parts.parts and "\\" not in path
+            and path in (parts.as_posix(), f"{parts.as_posix()}/"))
+
+
 def _held_as_page(vault_root: Path, path: str, who: RequestPrincipal,
                   artifact_copy: reserved_paths.GenericFileCopy | None) -> bool:
     """Whether a held copy is a file that this restricted caller could also ask for as a page.
 
     Such a file has two decisions, as an original and as a page, and the narrower one is the answer.
     """
-    return artifact_copy is not None and _is_markdown_path(path) and caller_restricted(vault_root, principal=who)
+    if artifact_copy is None or not _is_markdown_path(path) or not caller_restricted(vault_root, principal=who):
+        return False
+    from ..collection_store.connection import CollectionStoreError
+
+    try:
+        return not _file_policy_empty(vault_root, policy_module.load(vault_root), rel_path=path)
+    except CollectionStoreError:
+        return True  # The file cannot be placed, so nothing exempts it.
 
 
 def _held_bytes(artifact_copy: reserved_paths.GenericFileCopy, length: int) -> bytes:
@@ -2657,7 +2671,10 @@ def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
     """Apply `_access.yaml`, current container dependencies and content floors to a real path.
 
     A held Markdown file is judged as an original and as the page that it also is; both must pass.
+    Rules name an item by its stored path, so a restricted caller gets no answer for another spelling of it.
     """
+    if not _stored_spelling(path) and caller_restricted(vault_root, principal=who):
+        return False
     if _held_as_page(vault_root, path, who, artifact_copy):
         text = _held_page_text(artifact_copy)
         if text is None or not _content_permits(vault_root, path, who, snapshot=text, on_unavailable=on_unavailable):
@@ -10532,6 +10549,7 @@ def _binary_boundary(
             purpose=purpose,
             receipt_decision=decision,
             artifact_copy=artifact_copy,
+            require_unstripped=True,
         )
         return level is not None and level >= minimum_level and not refused
     with disclosure_boundary(vault_root, boundary_name) as collector:
@@ -10542,6 +10560,7 @@ def _binary_boundary(
             purpose=purpose,
             receipt_decision=decision,
             artifact_copy=artifact_copy,
+            require_unstripped=True,
         )
         allowed = level is not None and level >= minimum_level and not refused
         emit_boundary_receipt(collector)

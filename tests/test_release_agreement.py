@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import tempfile
 from pathlib import Path
@@ -102,6 +103,57 @@ def test_a_page_too_long_to_decide_is_not_handed_out(vault, guest, monkeypatch):
     assert _held(vault, path, principal.owner_principal()) == PLAIN
 
 
-def test_a_file_that_is_no_page_follows_the_page_beside_it(vault, guest):
-    path = _saved(vault, MARKED, "kiln.bin").path
-    assert _held(vault, path, guest) == MARKED
+def _tag_page(vault: Path, saved, tag: str) -> None:
+    page = vault / saved.sidecar_path
+    text = page.read_text(encoding="utf-8")
+    assert "\ntags:" in text
+    head, _, rest = text.partition("\ntags:")
+    held = ""
+    if "\nbinary_sha256:" not in text:  # Extraction records these for a media file; a hold needs them.
+        data = (vault / saved.path).read_bytes()
+        held = (f"original_filename: {Path(saved.path).name}\n"
+                f"binary_sha256: {hashlib.sha256(data).hexdigest()}\nbinary_size: {len(data)}\n")
+    page.write_text(f"{head}\ntags: [{tag}]\n{held}{rest.partition(chr(10))[2]}", encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", ["clay.bin", "clay.pdf", "clay.png", "clay.txt", "clay.md"])
+def test_a_stored_file_is_handed_out_only_to_a_caller_who_may_read_its_page(vault, guest, name):
+    data = PROSE.encode()
+    for tag, readable in (("garden", True), ("kiln", False)):
+        saved = _saved(vault, data, f"{tag}-{name}")
+        _tag_page(vault, saved, tag)
+        assert _page(vault, saved.sidecar_path, guest) is readable
+        assert _held(vault, saved.path, guest) == (data if readable else None)
+        if not name.endswith(".md"):
+            with principal.request_scope(guest):
+                assert egress.release_allows_download(vault, saved.path, principal=guest) is readable
+        assert _held(vault, saved.path, principal.owner_principal()) == data
+
+
+@pytest.mark.parametrize("typed", ["{}", "./{}", "{folder}//{rest}", "{folder}/./{rest}", "{folder}/Evidence/../{rest}"])
+def test_every_spelling_of_a_path_gets_the_answer_of_its_file(vault, guest, monkeypatch, typed):
+    from evermatter import commands
+
+    governance = vault / "Knowledge Base/_Governance/scopes/kiln.yaml"
+    governance.write_text(governance.read_text(encoding="utf-8").replace("tags: [kiln]", 'paths: ["Evidence/work/**"]'),
+                          encoding="utf-8")
+    saved = {name: _saved(vault, b"\x00" * 64, name).path for name in ("kiln.mp4", "kiln.wav")}
+    opened = []
+
+    def reader(root, path, **options):
+        opened.append(path)
+        raise ValueError("opened")
+
+    monkeypatch.setattr(commands._video_frames_module(), "get_frames", reader)
+    monkeypatch.setattr("evermatter.audio_read.read_audio", reader)
+    for name, media in (("kiln.mp4", "video"), ("kiln.wav", "audio")):
+        folder, _, rest = saved[name].partition("/")
+        path = typed.format(saved[name], folder=folder, rest=rest)
+        with principal.request_scope(guest):
+            assert not egress.release_allows_frames(vault, path)
+            with pytest.raises(ValueError, match="^NOT_FOUND"):
+                commands.op_read_media(vault, media=media, path=path)
+        assert opened == []
+        with principal.request_scope(principal.owner_principal()), pytest.raises(ValueError, match="^opened"):
+            commands.op_read_media(vault, media=media, path=path)
+        assert opened.pop() == saved[name]
