@@ -2424,12 +2424,12 @@ def refuse_redeem_without_a_file(files: Any, result: Mapping[str, Any]) -> None:
     """Refuse a redeemed Source whose every file failed, from inside its call and before any commit.
 
     A refusal leaves no recorded answer under the redeem's key, so the same redeem runs again and fetches the files.
-    A row that an earlier redeem may have saved in part gets no such second run: it could store a protected file twice.
+    A save whose files a repeat would not find again (a protected one) gets no such second run, and neither does a row
+    that an earlier redeem saved in part: a repeat could store a file twice.
     """
     redeem = _REDEEM.get()
-    if redeem is None or redeem.commit_reached or redeem.after_a_part or not all_source_files_failed(
-        "capture_source", {"files": files}, result,
-    ):
+    if (redeem is None or redeem.commit_reached or redeem.after_a_part or not redeem.finds_copies
+            or not all_source_files_failed("capture_source", {"files": files}, result)):
         return
     refusal = no_source_file_stored(result, commit_reached=False)
     raise OpError(refusal.pop("code"), refusal.pop("message"), refusal.pop("remediation"), details=refusal)

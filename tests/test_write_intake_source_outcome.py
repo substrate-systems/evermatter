@@ -195,6 +195,29 @@ def test_a_failed_redeem_after_a_part_was_stored_never_stores_that_part_twice(
     assert originals() == stored
 
 
+def test_a_protected_save_reset_to_kept_after_a_part_was_stored_is_not_offered_to_run_again(
+    vault, source_schema, managers, monkeypatch,
+):
+    """Defect of a first repair: a refused override returned the row to kept, which hid that a part was stored."""
+    ref = _kept_source(vault, source_schema, managers[1], monkeypatch, "fresh", "expired", raw_protection=True)
+    _answering(monkeypatch, 200)
+    assert _redeem(vault, ref, {"files": [{
+        "file_id": "fresh", "file_name": "fresh.txt", "download_url": "https://files.example/fresh"}]}
+    )["redeemed"]["state"] == "failed"
+    with pytest.raises((OpError, ValueError)):
+        _redeem(vault, ref, {"no_such_field": True})
+    assert write_intake.read(vault, ref)["queued_write"]["state"] == "kept"
+
+    for status in (403, 200):
+        _answering(monkeypatch, status)
+        with pytest.raises(OpError) as refused:
+            _redeem(vault, ref)
+        assert refused.value.code != write_intake.NO_FILE_STORED
+
+    assert len([path for path in (vault / "Knowledge Base").rglob("*")
+                if path.is_file() and path.read_bytes() == b"figures\n"]) == 1
+
+
 @pytest.mark.parametrize("code", ["ADOPTION_REPLAY_UNVERIFIABLE", "IMPORT_RECEIPT_UNAVAILABLE"])
 def test_a_file_whose_earlier_copy_could_not_be_checked_is_no_proof_that_nothing_is_stored(code):
     failed = {"files": [{"outcome": "failed", "code": "SAFE_FETCH_FAILED"}], "summary": {"stored": 0, "failed": 1}}
