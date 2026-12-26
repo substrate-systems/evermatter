@@ -1,0 +1,4 @@
+cd "$W"; export PYTHONPATH=src
+python -m pytest -v -p no:cacheprovider -n 4 --dist load --timeout 900 tests/test_sidecar_repair.py tests/test_sidecar_wal_bound.py tests/test_vault_store_embeddings.py tests/test_vault_store_read_surface.py tests/test_vault_store_read_write.py tests/test_vault_store_readers.py tests/test_vault_store_visibility_parity.py tests/test_write_intake_settle.py tests/test_write_intake_late_settle.py tests/test_sensitivity_lineage_pages_without_graph_rows.py tests/test_governance_lifecycle_windows.py tests/test_record_word_index.py tests/test_record_word_reply.py tests/test_write_overlap_vectors.py tests/test_vault_store_graph_readers.py tests/test_vault_store_migration.py  > $T/new.txt 2>&1
+echo "PASSED $(grep -c ' PASSED ' $T/new.txt) FAILED $(grep -c ' FAILED ' $T/new.txt)"
+grep -E '^E  |^FAILED|^ERROR|node down|[0-9]+ passed|[0-9]+ failed' $T/new.txt | cut -c1-230 | tail -80
