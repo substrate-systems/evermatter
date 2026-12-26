@@ -437,6 +437,12 @@ def register_health_routes(
 
             payload["traffic"] = {**payload.get("traffic", {}), **cell_traffic.readiness_fields()}
             cell_traffic_module.schedule_flush(cell_traffic)
+            # A child can exit while the worker's cached proof is still good.
+            from . import cell_read_engine
+
+            if not cell_read_engine.ready():
+                payload["status"] = "not_ready"
+                payload["read_engine"] = "unavailable"
         payload["proof_age_seconds"] = round(age, 3)
         status_code = 200 if payload["status"] == "ready" else 503
         return JSONResponse(

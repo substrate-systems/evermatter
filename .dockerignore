@@ -12,6 +12,19 @@
 !uv.lock
 !README.md
 !LICENSE
+# Only the read engine's locked sources and the notice generator enter the cell build.
+!native/
+native/*
+!native/about.hbs
+!native/about.toml
+!native/notices.sh
+!native/read-engine/
+native/read-engine/*
+!native/read-engine/Cargo.toml
+!native/read-engine/Cargo.lock
+!native/read-engine/pyproject.toml
+!native/read-engine/src/
+!native/read-engine/src/**
 # The image build checks (stages `ml`, `cuda` and `cloud`) bind-mount the samples and scripts below.
 !tests/
 tests/*

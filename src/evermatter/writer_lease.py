@@ -7457,6 +7457,23 @@ class LeaseManager:
         if runtime is not None:
             read_gate.publish(runtime.root, runtime.door_state())
 
+    def publish_cell_gate(self) -> None:
+        """The HTTP lifespan starts after the worker took its lease and opened the store."""
+        with self._lock:
+            self._publish_door()
+
+    def cell_lease_current(self, lease: read_gate.Lease) -> bool:
+        """Never wait behind a writer transition that is itself waiting for this read."""
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
+            runtime = self._collection_store
+            served = runtime.door_state() if runtime is not None else None
+            return (served is not None and served[2] == lease.fencing_token
+                    and (not self.config.enabled or self._grant_fresh()))
+        finally:
+            self._lock.release()
+
     def door_lease(self, slots: int):
         """A read door's lease on the served store (``read_gate``): ``slots`` windows that expire no later than
         this grant stays fresh. None while no admitted store is served or no grant is fresh. The control socket's
