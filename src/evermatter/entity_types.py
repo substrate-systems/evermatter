@@ -145,6 +145,8 @@ class EntityTypeDefinition:
     core: bool = True
     #: A page of this type may carry the owner's self mark (`page_fields.IDENTITY_ROLE`).
     self_identity: bool = False
+    #: A type takes life dates unless it opts out. This attribute is not inherited.
+    life_span: bool = True
     #: The H2 sections, lower-cased and in priority order, that hold a page's conclusion.
     claim_sections: tuple[str, ...] = ()
     #: `(field, allowed values)` for fields of `optional_frontmatter` that accept a closed set.
@@ -170,6 +172,9 @@ def _pack_definitions() -> tuple[EntityTypeDefinition, ...]:
     out: list[EntityTypeDefinition] = []
     for entry in vocabulary_registry.pack_entries("entity-types.yaml"):
         attributes = entry.attributes
+        life_span = attributes.get("life_span", True)
+        if not isinstance(life_span, bool):
+            raise RuntimeError(f"shipped entity type {entry.key!r}: life_span must be true or false")
         out.append(
             EntityTypeDefinition(
                 id=entry.key,
@@ -180,6 +185,7 @@ def _pack_definitions() -> tuple[EntityTypeDefinition, ...]:
                 optional_frontmatter=tuple(attributes.get("optional_frontmatter") or ()),
                 cue_nouns=tuple(attributes.get("cue_nouns") or ()),
                 self_identity=attributes.get("self_identity") is True,
+                life_span=life_span,
                 claim_sections=tuple(attributes.get("claim_sections") or ()),
                 frontmatter_values=_values_tuple(attributes.get("frontmatter_values")),
                 traits=tuple(attributes.get("traits") or ()),
@@ -332,6 +338,13 @@ class EntityTypeRegistry:
         """Whether a page of the entity type `value` (id, alias or folder) may hold the mark."""
         definition = self.resolve(value)
         return definition is not None and definition.self_identity
+
+    def has_life_span(self, value: str) -> bool:
+        """Check the named type itself. An unregistered type takes life dates."""
+        definition = self.resolve(value)
+        if definition is None:
+            definition = self.extensions.get(_normalized(value))
+        return definition is None or definition.life_span
 
     @property
     def self_identity_ids(self) -> tuple[str, ...]:
@@ -645,6 +658,7 @@ def _parse_extension_data(
         "status",
         "replaced_by",
         "self_identity",
+        "life_span",
     }
     core_token_owners: dict[str, str] = {}
     for definition in core.core.values():
@@ -834,6 +848,16 @@ def _parse_extension_data(
                     entity_type=type_id,
                 )
             )
+        life_span = raw_value.get("life_span", True)
+        if not isinstance(life_span, bool):
+            local.append(
+                _finding(
+                    "invalid_life_span",
+                    f"{span}.life_span",
+                    "must be true or false",
+                    entity_type=type_id,
+                )
+            )
 
         if local:
             findings.extend(local)
@@ -851,6 +875,7 @@ def _parse_extension_data(
             replaced_by=replaced_by,
             core=False,
             self_identity=self_identity,
+            life_span=life_span,
             claim_sections=tuple(dict.fromkeys(claim_sections)),
             frontmatter_values=frontmatter_values,
         )
@@ -1160,6 +1185,8 @@ class _Adapter:
                 attributes["cue_nouns"] = list(definition.cue_nouns)
             if definition.self_identity:
                 attributes["self_identity"] = True
+            if not definition.life_span:
+                attributes["life_span"] = False
             if definition.claim_sections:
                 attributes["claim_sections"] = list(definition.claim_sections)
             if definition.frontmatter_values:
@@ -1226,7 +1253,7 @@ class _Adapter:
             raw["capture_guidance"] = entry.guidance
             for name in _OVERLAY_ATTRIBUTES:
                 if name in entry.attributes:
-                    raw[name] = _plain_attribute(entry.attributes[name])
+                    raw[name] = _plain_attribute(name, entry.attributes[name])
             raw["status"] = entry.status
             if entry.replaced_by:
                 raw["replaced_by"] = entry.replaced_by
@@ -1240,7 +1267,7 @@ class _Adapter:
         }
         for name in _OVERLAY_ATTRIBUTES:
             if name in entry.attributes:
-                row[name] = _plain_attribute(entry.attributes[name])
+                row[name] = _plain_attribute(name, entry.attributes[name])
         if entry.parent:
             row["parent"] = entry.parent
         row["status"] = entry.status
@@ -1271,11 +1298,15 @@ def _put_self_identity(row: dict[str, Any], entry: vocabulary_registry.Entry) ->
     else:
         row.pop("self_identity", None)
 #: The attributes a vault row may carry besides its immutable `folder`; `traits` is pack-only.
-_OVERLAY_ATTRIBUTES = ("cue_nouns", "optional_frontmatter", "claim_sections", "frontmatter_values")
+_OVERLAY_ATTRIBUTES = (
+    "cue_nouns", "optional_frontmatter", "claim_sections", "frontmatter_values", "life_span",
+)
 
 
-def _plain_attribute(value: Any) -> Any:
-    """An attribute as plain YAML: a list, or for `frontmatter_values` a map of lists."""
+def _plain_attribute(name: str, value: Any) -> Any:
+    """Convert frozen containers to plain YAML and preserve scalars for validation."""
+    if name == "life_span":
+        return value
     if isinstance(value, Mapping):
         return {str(name): list(values or ()) for name, values in value.items()}
     return list(value or ())
@@ -1302,6 +1333,7 @@ SPEC = vocabulary_registry.RegistrySpec(
             "cue_nouns",
             "optional_frontmatter",
             "self_identity",
+            "life_span",
             "claim_sections",
             "frontmatter_values",
         }

@@ -753,7 +753,13 @@ class SearchResponse(TypedDict):
     results: list[SearchResult]
 
 
-class FetchResponse(TypedDict):
+class _LifeDateRead(TypedDict, total=False):
+    life_dates: dict[str, str]
+    age: str
+    life_date_warning: str
+
+
+class FetchResponse(_LifeDateRead):
     id: str
     title: str
     text: str
@@ -761,7 +767,7 @@ class FetchResponse(TypedDict):
     metadata: NotRequired[dict[str, str]]
 
 
-class GetResponse(TypedDict):
+class GetResponse(_LifeDateRead):
     path: str
     frontmatter: dict[str, Any]
     body: NotRequired[str]
@@ -1205,12 +1211,25 @@ def op_bootstrap(
             "resolution_required": workflow_resolution_required,
             "status": workflow_public_status,
         }
+    from . import life_dates, page_fields
     from .vocabulary.contract import selected_admission_refusal
 
     entity_registry_refusal = selected_admission_refusal(vault_root, entity_types_module.SPEC)
     entity_type_registry = entity_types_module.load_entity_types(
         None if entity_registry_refusal else vault_root
     )
+    date_fields = page_fields.admitted_life_date_fields(vault_root)
+    date_rule = life_dates.bootstrap_rule(date_fields)
+    life_date_names = set(date_fields.values())
+    entity_facets = {
+        definition.id: facets
+        for definition in entity_type_registry.active_definitions
+        if (facets := {
+            facet.name: f"{facet.cardinality} {facet.value}"
+            for facet in entity_type_registry.facets_for(definition.id)
+            if facet.name not in life_date_names
+        })
+    }
     entity_recurrence_available = listed("review_memory")
     if entity_recurrence_available:
         ordinary_mode = (
@@ -1911,18 +1930,9 @@ def op_bootstrap(
         "entity_registry": entity_registry_refusal or {
             # The live types are in `vocabulary` (by use); a compact payload lists
             # here only what that block does not carry: declared facets.
-            **({
-                "facets": {
-                    definition.id: {
-                        facet.name: f"{facet.cardinality} {facet.value}"
-                        for facet in entity_type_registry.facets_for(definition.id)
-                    }
-                    for definition in entity_type_registry.active_definitions
-                    if entity_type_registry.facets_for(definition.id)
-                }
-            } if vocabulary_projection is not None and profile == "compact"
-            and any(entity_type_registry.facets_for(item) for item in entity_type_registry.active_ids)
-            else {}),
+            **({"life_dates": date_rule} if date_rule else {}),
+            **({"facets": entity_facets} if vocabulary_projection is not None and profile == "compact"
+               and entity_facets else {}),
             **({} if vocabulary_projection is not None and profile == "compact" else {"types": [
                 {
                     **({
@@ -1939,13 +1949,7 @@ def op_bootstrap(
                         "label": definition.label,
                         "capture_guidance": definition.capture_guidance,
                     }),
-                    # Only a type with vault-declared facets carries this key.
-                    **({
-                        "facets": {
-                            facet.name: f"{facet.cardinality} {facet.value}"
-                            for facet in entity_type_registry.facets_for(definition.id)
-                        }
-                    } if entity_type_registry.facets_for(definition.id) else {}),
+                    **({"facets": entity_facets[definition.id]} if definition.id in entity_facets else {}),
                 }
                 for definition in entity_type_registry.active_definitions
             ]}),
@@ -3887,6 +3891,42 @@ def _frontmatter_metadata(path: str, frontmatter: dict[str, Any]) -> dict[str, s
     return _string_metadata(**items)
 
 
+def _released_life_dates(
+    vault_root: Path, path: str, released: Mapping[str, Any], original: Mapping[str, Any],
+) -> _LifeDateRead:
+    from . import life_dates, page_fields
+    from .vocabulary.registry import RegistryError
+
+    if page_fields.SHIPPED_LIFE_DATE_FIELDS.isdisjoint(released) or not (
+        note_types.Basis(vault_root).selects(released.get("type"), note_types.entity_role)
+    ):
+        return {}
+    fields = page_fields.life_date_fields(vault_root)
+    if not any(field in released for field in fields.values()):
+        return {}
+    today = life_dates.owner_day(vault_root)
+    try:
+        dates = life_dates.check_page(vault_root, path, released, fields, today)
+    except life_dates.LifeDateError as error:
+        return {"life_date_warning": str(error)}
+    except RegistryError:
+        return {"life_date_warning": "The page's entity type registry is unavailable. Recheck its registry binding."}
+    if not dates:
+        return {}
+    out: _LifeDateRead = {"life_dates": {fields[bound]: value.display for bound, value in dates.items()}}
+    birth = dates.get(page_fields.LIFE_DATE_START)
+    # An age needs every life date that the page holds. A death that is withheld, retired in the registry or
+    # held as a list cannot count as living.
+    if birth is not None and all(
+        field in out["life_dates"] and original[field] == released.get(field)
+        for field in page_fields.SHIPPED_LIFE_DATE_FIELDS.intersection(original)
+    ):
+        age = life_dates.age(birth, dates.get(page_fields.LIFE_DATE_END), today)
+        if age is not None:
+            out["age"] = age
+    return out
+
+
 def _title_from_page(path: str, frontmatter: dict[str, Any], body: str = "") -> str:
     return vault.resolve_display_title(frontmatter, body, path)
 
@@ -4077,6 +4117,7 @@ def op_fetch(
         "text": text_out,
         "url": _citation_url(page.path),
         "metadata": metadata,
+        **_released_life_dates(vault_root, page.path, released_frontmatter, page.frontmatter),
     }
     return _attach_memory_ref(vault_root, out, page.path, snapshot_ref=snapshot_ref)
 
@@ -5267,6 +5308,7 @@ def op_get(
             vault_root, result, ref=out["ref"],
             full_release=out.get("release_level", egress_module.LEVEL_FULL) == egress_module.LEVEL_FULL,
         ))
+    out.update(_released_life_dates(vault_root, result.path, out.get("frontmatter") or {}, result.frontmatter))
     return out
 
 
@@ -5974,8 +6016,9 @@ def op_link(
             different identity; the fingerprint comes from the preparation
             or refusal for this exact name.
         facets: Values for facets the registry declares for this type: a
-            string for a single facet, a list for a multi one. Undeclared
-            names are refused.
+            string for a single facet, a list for a multi one. A type with a
+            life span also takes the life dates. Other undeclared names are
+            refused.
         aliases: Other names the entity answers to, in any script, written to
             its `aliases`. Give the native-script spelling of a name written
             in another script (a Japanese name for an English-titled page) so
@@ -6667,6 +6710,35 @@ def _authorize_dataset_path(vault_root: Path, rel_path: str) -> bool:
     return False
 
 
+def _refuse_bad_life_date_form(vault_root: Path, frontmatter: Mapping[str, Any]) -> None:
+    from . import life_dates, page_fields
+
+    if page_fields.SHIPPED_LIFE_DATE_FIELDS.isdisjoint(frontmatter) or not (
+        note_types.Basis(vault_root).selects(frontmatter.get("type"), note_types.entity_role)
+    ):
+        return
+    try:
+        life_dates.check_forms(frontmatter, page_fields.life_date_fields(vault_root))
+    except life_dates.LifeDateError as error:
+        raise ValueError(f"{life_dates.INVALID_LIFE_DATE}: {error}") from error
+
+
+def _refuse_unreadable_life_date(vault_root: Path, content: str) -> None:
+    # The YAML constructor may refuse an impossible day before the write contract sees it.
+    # Read the submitted scalars as text to name that field in the refusal.
+    import yaml
+
+    match = vault._FM_PATTERN.match(content)
+    if not match:
+        return
+    try:
+        frontmatter = yaml.load(match.group(1), Loader=yaml.BaseLoader)  # noqa: S506 - scalars stay strings
+    except yaml.YAMLError:
+        return
+    if isinstance(frontmatter, dict):
+        _refuse_bad_life_date_form(vault_root, frontmatter)
+
+
 def op_create_file(
     vault_root: Path,
     path: str,
@@ -6771,7 +6843,17 @@ def op_create_file(
             relation_review_reason=relation_review_reason,
         )
     except create_file_module.CreateFileError as e:
+        if (
+            frontmatter is None and isinstance(e.__cause__, vault.FrontmatterError)
+            and e.__cause__.code == "INVALID_FRONTMATTER"
+        ):
+            _refuse_unreadable_life_date(vault_root, content)
         raise ValueError(_leaf_error_message(e)) from e
+    except ValueError:
+        # A structured value may fail while the YAML writer renders the candidate.
+        if frontmatter is not None:
+            _refuse_bad_life_date_form(vault_root, frontmatter)
+        raise
     return result.as_dict()
 
 
@@ -14713,7 +14795,7 @@ def op_connect_memory(
         identity_decision: create-entity only. When the name already denotes
             active entities, `{outcome: "distinct", candidate_fingerprint}` from
             the preparation or refusal commits a separate identity.
-        facets: create-entity only. Registry-declared facet values.
+        facets: create-entity only. Registry-declared facet values, and life dates.
         entity_family: Registry family: resolve-entity matches its leaf types;
             context and graph-context keep only its entity neighbours.
         registry_scope: create-entity instance selector; public or a canonical private Scope ID.

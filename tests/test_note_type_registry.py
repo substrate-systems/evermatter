@@ -519,3 +519,23 @@ def test_a_line_category_asked_for_as_a_page_type_is_sent_to_its_line(vault: Pat
     # The type list alone sent an agent to the owner's own profile page for a fact about another person.
     assert "connections.resolve_entity" in plain and "connections.create_entity" in plain
     assert "profile" not in plain
+    assert "stated ages in birth_date" in plain
+
+
+def test_an_entity_type_asked_for_as_a_page_type_is_sent_to_the_entity(vault: Path) -> None:
+    """Defect: create_note with note_type 'person' got the page-type list, and agents wrote the owner's `profile` page.
+
+    The refusal is the only text such an agent reads, so it also says where a birthday, an age or a death goes.
+    """
+    from evermatter import note_types
+
+    basis = note_types.Basis(vault)
+    person = note_types.write_refusal(basis, "person", basis.resolve("person").note_type)
+    assert person is not None and "profile" not in person
+    assert "entity_type: 'person'" in person and "facets" in person
+    assert "stated ages in birth_date" in person and "deaths in death_date" in person
+    library = note_types.write_refusal(basis, "library", basis.resolve("library").note_type)
+    assert library is not None and "entity_type: 'library'" in library
+    assert "birth_date" not in library
+    unknown = note_types.write_refusal(basis, "spaceship", basis.resolve("spaceship").note_type)
+    assert unknown is not None and "is not supported. Valid:" in unknown
