@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
 
 from evermatter import audit, commands, entity_types, life_dates, page_fields, vault as vault_module
+from evermatter import read_engine_client, temporal, time_zone_setting
 from evermatter.cli_ops import OpError
+from evermatter.governance import egress, principal
 from evermatter.vocabulary import registry
 
 
@@ -235,9 +237,86 @@ def test_declared_facet_keeps_working_on_an_opted_out_type(vault: Path) -> None:
 
     page = commands.op_link(
         vault, entity_type="concept", name="Rin Fallow", summary="A fictional entity.",
-        facets={"birth_date": "2011~", "death_date": "../2026-03-01"},
+        facets={"birth_date": "2011~", "death_date": "2026-03-01"},
     )
     assert _front(vault / page["path"])["birth_date"] == "2011~"
+    assert commands.op_read_memory(vault, path=page["path"])["age"] == "about 14"
     entity_types.save_registry(vault, proposal, expected_hash=saved["content_hash"], observed_ids=())
     report = audit.audit(vault, categories=["frontmatter_compliance"])
     assert any("birth_date" in finding.detail and "no longer needed" in finding.detail for finding in report.findings)
+
+
+def _read_entity(vault: Path, reader: str, path: str = _PERSON) -> dict:
+    if reader == "fetch":
+        return commands.op_fetch(vault, id=path)
+    return commands.op_read_memory(vault, path=path, frontmatter_only=reader == "header")
+
+
+@pytest.mark.parametrize("reader", ["full", "header", "fetch"])
+def test_readers_change_age_at_the_owners_midnight_without_a_write(
+    vault: Path, reader: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = _page(vault, _PERSON, {**_FRONT, "birth_date": date(1990, 6, 15)})
+    before_bytes = page.read_bytes()
+    with principal.request_scope(principal.owner_principal()):
+        time_zone_setting.set_zone(vault, "Pacific/Auckland")
+    monkeypatch.setattr(temporal, "now", lambda: datetime(2026, 6, 14, 11, 59, tzinfo=UTC))
+    before = _read_entity(vault, reader)
+    monkeypatch.setattr(temporal, "now", lambda: datetime(2026, 6, 14, 12, 0, tzinfo=UTC))
+    after = _read_entity(vault, reader)
+    assert before["age"] == "35"
+    assert after["age"] == "36"
+    assert before["life_dates"] == after["life_dates"] == {"birth_date": "1990-06-15"}
+    assert before.get("content_hash") == after.get("content_hash")
+    assert page.read_bytes() == before_bytes
+
+
+@pytest.mark.parametrize("reader", ["full", "header", "fetch"])
+def test_restricted_reader_sees_neither_the_date_nor_the_age(vault: Path, reader: str) -> None:
+    _page(vault, _PERSON, {**_FRONT, "birth_date": "2011~"})
+    scope_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    audience = principal.normalize_audience(subject="fictional-reader", issuer="https://issuer.example")
+    governance = vault / "Knowledge Base" / "_Governance"
+    for folder in ("scopes", "rules"):
+        (governance / folder).mkdir(parents=True, exist_ok=True)
+    (governance / "scopes" / "people.yaml").write_text(
+        f"governance_version: 1\nid: {scope_id}\nname: People\n"
+        'paths: ["Entities/People/**"]\n', encoding="utf-8",
+    )
+    (governance / "rules" / "people.yaml").write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\n"
+        f'scope_ids: ["{scope_id}"]\naudience: "{audience}"\nceiling: {egress.LEVEL_EXCERPT}\n',
+        encoding="utf-8",
+    )
+    with principal.request_scope(principal.RequestPrincipal(audience_id=audience, surface="mcp", resolved=True)):
+        reply = _read_entity(vault, reader)
+    assert "life_dates" not in reply
+    assert "birth_date" not in reply.get("frontmatter", {})
+    assert "birth_date" not in reply.get("metadata", {})
+    assert "age" not in reply
+    assert "life_date_warning" not in reply
+
+
+def test_read_reports_an_old_invalid_date_and_keeps_non_entity_keys(vault: Path) -> None:
+    person = _page(vault, _PERSON, {**_FRONT, "birth_date": "spring 2011"})
+    invalid = _read_entity(vault, "full")
+    assert "age" not in invalid
+    assert "birth_date has an invalid date." in invalid["life_date_warning"]
+    person.write_text(person.read_text(encoding="utf-8").replace("spring 2011", "2011-02-30"), encoding="utf-8")
+    unparsed = _read_entity(vault, "full")
+    assert "age" not in unparsed
+    assert "life_date_warning" not in unparsed
+
+    note = "Knowledge Base/Loose note.md"
+    _page(vault, note, {"title": "Loose note", "birth_date": "12/05/1990"})
+    ordinary = _read_entity(vault, "full", note)
+    assert ordinary["frontmatter"]["birth_date"] == "12/05/1990"
+    assert "age" not in ordinary
+    assert "life_date_warning" not in ordinary
+
+
+def test_engine_frame_leaves_both_life_date_fields_to_python(vault: Path) -> None:
+    fields = {"birth_date", "death_date"}
+    state = read_engine_client.read_frame_state(vault)
+    assert fields <= set(state["refuse_keys"])
+    assert fields <= set(state["refuse_header_keys"])

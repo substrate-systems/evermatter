@@ -753,7 +753,13 @@ class SearchResponse(TypedDict):
     results: list[SearchResult]
 
 
-class FetchResponse(TypedDict):
+class _LifeDateRead(TypedDict, total=False):
+    life_dates: dict[str, str]
+    age: str
+    life_date_warning: str
+
+
+class FetchResponse(_LifeDateRead):
     id: str
     title: str
     text: str
@@ -761,7 +767,7 @@ class FetchResponse(TypedDict):
     metadata: NotRequired[dict[str, str]]
 
 
-class GetResponse(TypedDict):
+class GetResponse(_LifeDateRead):
     path: str
     frontmatter: dict[str, Any]
     body: NotRequired[str]
@@ -3887,6 +3893,39 @@ def _frontmatter_metadata(path: str, frontmatter: dict[str, Any]) -> dict[str, s
     return _string_metadata(**items)
 
 
+def _released_life_dates(
+    vault_root: Path, path: str, released: Mapping[str, Any], original: Mapping[str, Any],
+) -> _LifeDateRead:
+    from . import life_dates, page_fields
+    from .vocabulary.registry import RegistryError
+
+    if page_fields.SHIPPED_LIFE_DATE_FIELDS.isdisjoint(released) or not (
+        note_types.Basis(vault_root).selects(released.get("type"), note_types.entity_role)
+    ):
+        return {}
+    fields = page_fields.life_date_fields(vault_root)
+    if not any(field in released for field in fields.values()):
+        return {}
+    today = life_dates.owner_day(vault_root)
+    try:
+        dates = life_dates.check_page(vault_root, path, released, fields, today)
+    except life_dates.LifeDateError as error:
+        return {"life_date_warning": str(error)}
+    except RegistryError:
+        return {"life_date_warning": "The page's entity type registry is unavailable. Recheck its registry binding."}
+    out: _LifeDateRead = {"life_dates": {fields[bound]: value.display for bound, value in dates.items()}}
+    birth = dates.get(page_fields.LIFE_DATE_START)
+    # An age needs the original values of both dates. In particular a withheld death cannot count as living.
+    if birth is not None and all(
+        (field in original) == (field in released) and original.get(field) == released.get(field)
+        for field in fields.values()
+    ):
+        age = life_dates.age(birth, dates.get(page_fields.LIFE_DATE_END), today)
+        if age is not None:
+            out["age"] = age
+    return out
+
+
 def _title_from_page(path: str, frontmatter: dict[str, Any], body: str = "") -> str:
     return vault.resolve_display_title(frontmatter, body, path)
 
@@ -4077,6 +4116,7 @@ def op_fetch(
         "text": text_out,
         "url": _citation_url(page.path),
         "metadata": metadata,
+        **_released_life_dates(vault_root, page.path, released_frontmatter, page.frontmatter),
     }
     return _attach_memory_ref(vault_root, out, page.path, snapshot_ref=snapshot_ref)
 
@@ -5267,6 +5307,7 @@ def op_get(
             vault_root, result, ref=out["ref"],
             full_release=out.get("release_level", egress_module.LEVEL_FULL) == egress_module.LEVEL_FULL,
         ))
+    out.update(_released_life_dates(vault_root, result.path, out.get("frontmatter") or {}, result.frontmatter))
     return out
 
 

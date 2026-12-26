@@ -97,8 +97,11 @@ def parse_field(value: object, field: str, bound: str) -> LifeDate:
 
 def owner_day(root: Path) -> date:
     from . import agenda, temporal
+    from .governance import principal
 
-    return agenda.local_day(root, temporal.now()).today
+    # Read only the owner's clock preference. Page checks keep the caller's principal.
+    with principal.request_scope(principal.owner_principal()):
+        return agenda.local_day(root, temporal.now()).today
 
 
 def check_page(
