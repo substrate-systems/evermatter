@@ -620,7 +620,7 @@ When the import finishes, the command SHALL end by reporting the bytes it staged
 
 ### Requirement: A Taken Name Gets The Next Free Name And No Page Is Replaced
 
-At plan time the system SHALL give each item a page name, and for an artifact an artifact name, that no file in the target folder holds and no earlier item of the plan holds, comparing names without letter case. A name that is taken SHALL get the suffix `-2`, then `-3`, and so on, and adoption SHALL NOT replace or edit a page that exists.
+At plan time the system SHALL give each item a page name, and for an artifact an artifact name, that no file in the target folder holds and no earlier item of the plan holds, comparing names without letter case. A name that is taken SHALL get the suffix `-2`, then `-3`, and so on, and adoption SHALL NOT replace or edit a page that exists. In a plan that a restricted caller makes, each such name SHALL instead take a suffix from an identity that the plan mints, whether or not the name is taken. The plan SHALL record the identity of a note that takes such a name, and the apply SHALL write the note under the planned name with that identity, whoever applies the plan.
 
 #### Scenario: A planned name is already a page
 
@@ -632,6 +632,13 @@ At plan time the system SHALL give each item a page name, and for an artifact an
 
 - **WHEN** two selected notes carry the same title
 - **THEN** the first plans the plain name and the second plans the name with the `-2` suffix
+
+#### Scenario: A restricted caller plans an import and the owner applies it
+
+- **GIVEN** a restricted caller made a plan that imports a file as a note
+- **WHEN** the owner applies the plan
+- **THEN** the page of the file and the note have the names that the plan shows, each with a suffix from an identity
+- **AND** the names are the same whether or not a page withheld from the restricted caller holds the plain name
 
 ### Requirement: A Name The Vault Cannot Keep Is Refused As An Unsafe Path
 

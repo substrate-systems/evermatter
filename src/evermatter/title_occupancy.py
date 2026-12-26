@@ -139,9 +139,11 @@ def restricted_name_suffix(vault_root: Path, identity: str) -> str:
     """
     from .governance import egress
 
-    if egress.caller_restricted(Path(vault_root)):
-        return f" ({identity.replace('-', '')[-16:]})"
-    return ""
+    return _identity_suffix(identity) if egress.caller_restricted(Path(vault_root)) else ""
+
+
+def _identity_suffix(identity: str) -> str:
+    return f" ({identity.replace('-', '')[-16:]})"
 
 
 class TitleCheck:
@@ -155,7 +157,9 @@ class TitleCheck:
     layout, over every page that a bare link resolves over, owned or not (`name_held`), so that no bare
     link that reaches another page reaches this one or becomes ambiguous. `planned` says that an import
     plan freezes the name with the page's identity: a restricted caller's name then takes its suffix in every
-    layout and style, so the plan shows no number that a withheld file of the folder decides.
+    layout and style, so the plan shows no number that a withheld file of the folder decides. A plan records the
+    identity only for such a name, so the leaf that applies it (`planned` and `frozen`) derives the name with the
+    suffix, whoever applies it.
 
     The answer comes from the first source that has one, and never from a new vault scan:
     1. `resolver`, a callable for the writer snapshot that this write builds anyway for its own links.
@@ -195,7 +199,8 @@ class TitleCheck:
         self._derived = derived and (title is None or title_filename(title) is not None)
         self._planned = planned
         # Kept when frozen: an import plan fixed this page's identity beside its name, so the leaf that applies the plan
-        # derives the same restricted suffix from it. A leaf that dropped it would land off the planned name.
+        # derives the same suffix from it. A leaf that dropped it would land off the planned name.
+        self._recorded = planned and frozen
         self._identity = identity
         self._source = resolver or (page_index_source(self._root) if self.vault_wide else None)
         self._asked = False
@@ -285,7 +290,7 @@ class TitleCheck:
         """Use the new identity so a withheld page cannot choose the writer's suffix."""
         if self._identity is None or not (self.vault_wide or self._planned):
             return ""
-        return restricted_name_suffix(self._root, self._identity)
+        return _identity_suffix(self._identity) if self._recorded else restricted_name_suffix(self._root, self._identity)
 
     def unique_page_path(
         self,
