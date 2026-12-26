@@ -11,7 +11,7 @@ use rusqlite::OptionalExtension;
 use crate::fold;
 use crate::protocol::Reason;
 use crate::read::Reader;
-use crate::shown::without_suffix;
+use crate::shown::{explicit_markdown_stem, without_suffix};
 use crate::silence::Silence;
 
 use super::behind::Behind;
@@ -145,7 +145,7 @@ impl<'a> Links<'a> {
     /// `vault._normalize_wikilink`: the one page that a link's page part names, by path, stem, then title.
     pub fn resolve(&self, page: &str) -> Result<Found, Reason> {
         let page = page.trim_end_matches(space);
-        let key = page.strip_suffix(".md").unwrap_or(page).trim_matches(space).trim_matches('/');
+        let key = explicit_markdown_stem(page).unwrap_or(page).trim_matches(space).trim_matches('/');
         if key.is_empty() {
             return Ok(Found::Nothing);
         }
@@ -190,20 +190,28 @@ impl<'a> Links<'a> {
         // Obsidian's own rule comes last, however the case of a name is written. It takes one more `.md` for the ending.
         let name = without_suffix(key.trim_matches(space));
         let near = self.alike(name.rsplit('/').next().unwrap_or(name))?;
-        if near.is_empty() {
-            return Ok(if slashed { Found::Unsure(near) } else { Found::Nothing });
-        }
         // Python asks before this rule whether a row of a collection had this path.
-        if slashed && self.retired(key)? {
+        if slashed && (near.is_empty() || self.retired(key)?) {
             return Ok(Found::Unsure(near));
         }
-        Ok(match ending(&near, name) {
+        let found = match ending(&near, name) {
             None => Found::Unsure(near),
             Some(named) => match named.as_slice() {
                 [path] => Found::One(self.titled((*path).clone())?),
                 _ => Found::Nothing,
             },
-        })
+        };
+        if matches!(found, Found::Nothing) && explicit_markdown_stem(page).is_some() {
+            if self.behind.named(self.reader, page)? {
+                return Err(Reason::DerivationBehind);
+            }
+            let key = fold::title_key(page).ok_or(Reason::PageUnported)?;
+            let mut titled = self.pages("title_key", &key)?;
+            if titled.len() == 1 {
+                return Ok(Found::One(titled.pop().expect("one page")));
+            }
+        }
+        Ok(found)
     }
 
     /// Whether a row of a collection left this path, by which a link still names it (`aliases.retired_spellings`).

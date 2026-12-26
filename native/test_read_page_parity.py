@@ -323,7 +323,13 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
             await asyncio.to_thread(save, vault_root, marked, "---\ntype: insight\n---\n\nSee [[Odd scalars]].\n")
             bare = f"{INSIGHTS}/bare-page.md"
             await asyncio.to_thread(save, vault_root, bare, "# A page with no header\n\nSee [[Odd scalars]].\n")
-            for rel in (path, odd, marked, bare):
+            titled = f"{INSIGHTS}/shoal-map.md"
+            await asyncio.to_thread(save, vault_root, titled, "---\ntitle: Harbour notes.md\n---\n\n# Shoal map\n")
+            named = f"{INSIGHTS}/chart-index.md"
+            await asyncio.to_thread(
+                save, vault_root, named, f"# Chart index\n\nSee [[{titled.removesuffix('.md')}]].\n",
+            )
+            for rel in (path, odd, marked, bare, titled, named):
                 await derived(vault_root, rel)
 
             read = await python_read(client, {"page": path}, current=vault_root)
@@ -335,6 +341,7 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
                 "ref": {"page": read["ref"]},
                 "short id": {"page": read["id"]},
                 "page without an id, with odd scalars": {"page": odd},
+                "page links to a title ending in .md": {"page": named},
                 "ref no page holds": {"page": missing},
                 "part text, stated": {"page": path, "part": "text"},
                 "title": {"page": "Retry policy"},

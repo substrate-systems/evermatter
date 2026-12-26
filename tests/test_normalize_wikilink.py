@@ -639,3 +639,39 @@ def test_unresolved_body_links_pass_through_with_warning(vault: Path) -> None:
     assert "[[Knowledge Base/Notes/Insights/does-not-exist-yet]]" in new_body
     assert len(warnings) == 1
     assert "does-not-exist-yet" in warnings[0]
+
+
+def test_a_title_ending_in_md_is_a_last_lookup(vault: Path):
+    from evermatter import commands
+
+    folder = vault / "Knowledge Base/Notes/Insights"
+    target = folder / "shoal-map.md"
+    target.write_text(
+        "---\ntitle: Harbour notes.md\ntype: insight\nstatus: active\n---\n\n# Shoal map\n\n"
+        "## Observations\n\n- [finding] The evening tide covers the shoal.\n",
+        encoding="utf-8",
+    )
+    canonical = target.relative_to(vault).as_posix().removesuffix(".md")
+    text = "The chart is in [[Harbour notes.md]]."
+    assert normalize_body_wikilinks(text, vault) == (f"The chart is in [[{canonical}]].", [])
+    assert normalize_wikilink("[[Harbour notes.md]]", vault, strict=True) == (canonical, None)
+    saved = commands.op_note(
+        vault, title="Chart index",
+        content=f"{text}\n\n## Observations\n\n- [finding] The chart is current.", note_type="insight",
+    )
+    note = vault / saved["path"]
+    assert f"[[{canonical}]]" in note.read_text(encoding="utf-8")
+    answer = commands.op_observe_memory(
+        vault, path=saved["path"], operation="add", category="finding", content="Compare [[Harbour notes.md]] at dusk.",
+    )
+    assert not answer.get("warnings")
+    assert note.read_text(encoding="utf-8").count(f"[[{canonical}]]") == 2
+
+
+def test_an_existing_stem_wins_over_a_title_ending_in_md(vault: Path):
+    folder = vault / "Knowledge Base/Notes/Insights"
+    first = folder / "Harbour notes.md"
+    first.write_text("# Harbour log\n", encoding="utf-8")
+    (folder / "shoal-map.md").write_text("---\ntitle: Harbour notes.md\n---\n\n# Shoal map\n", encoding="utf-8")
+    canonical = first.relative_to(vault).as_posix().removesuffix(".md")
+    assert normalize_wikilink("[[Harbour notes.md]]", vault, strict=True) == (canonical, None)

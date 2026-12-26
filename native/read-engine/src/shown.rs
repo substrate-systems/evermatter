@@ -174,8 +174,8 @@ impl<'a> Links<'a> {
             if !page.is_empty() && named.insert(page.to_owned()) && named.len() > self.rules.budget {
                 return Err(Reason::PageUnported);
             }
-            let (key, anchor) = page_key(target);
-            let found = self.resolve(&key)?;
+            let (_, anchor) = page_key(target);
+            let found = self.resolve(page)?;
             for path in found.paths() {
                 if decided.insert(path.clone()) && self.picture(path)? {
                     return Err(Reason::PageUnported);
@@ -191,7 +191,7 @@ impl<'a> Links<'a> {
             if title.contains(|character| self.rules.title_refused.contains(&character)) {
                 continue;
             }
-            let back = self.resolve(&page_key(&title).0)?;
+            let back = self.resolve(&title)?;
             decided.extend(back.paths().iter().cloned());
             if back != Found::One(path) {
                 continue;
@@ -251,12 +251,16 @@ impl<'a> Links<'a> {
     }
 
     /// `vault._normalize_wikilink` of a page key, for a reader who sees every page.
-    fn resolve(&mut self, key: &str) -> Result<Found, Reason> {
-        if let Some(found) = self.found.get(key) {
+    fn resolve(&mut self, typed: &str) -> Result<Found, Reason> {
+        if let Some(found) = self.found.get(typed) {
             return Ok(found.clone());
         }
-        let found = self.resolved(key)?;
-        self.found.insert(key.to_owned(), found.clone());
+        let key = page_key(typed).0;
+        let mut found = self.resolved(&key)?;
+        if found == Found::None && !key.is_empty() && explicit_markdown_stem(typed).is_some() {
+            found = Found::of(self.titled(typed)?);
+        }
+        self.found.insert(typed.to_owned(), found.clone());
         Ok(found)
     }
 
@@ -525,6 +529,11 @@ pub fn without_suffix(text: &str) -> &str {
         Some(extension) if extension.eq_ignore_ascii_case(".md") => &text[..end],
         _ => text,
     }
+}
+
+/// Separate the ordinary file lookup from the final lookup of a title as typed.
+pub(crate) fn explicit_markdown_stem(text: &str) -> Option<&str> {
+    text.strip_suffix(".md")
 }
 
 /// A link target's page as resolution keys it, and its anchor (`vault.split_wikilink_target`, `wikilink_page_key`).
