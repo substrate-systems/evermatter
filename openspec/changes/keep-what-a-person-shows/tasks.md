@@ -22,7 +22,7 @@
   - The runs were made before 2.5. What a save gets after it rests on unit tests of the requirements named there, not on these runs.
   - The hook then began to take the client's statement of a server's source. After that, runs with the real client showed which servers get the command for an address on another computer. The person's `user` entry, the person's `local` entry and the plugin's own server still get it. An agent file's server gets none there. From the hook of the installed plugin, the server of a repository's plugin named `exomem` gets none there either. Nor does a plugin's server from the installer's hook. A unit test holds the scenario "A build under another plugin name". No run with a real assistant was repeated after that change; 3.3 repeats one.
 - [ ] 3.2 A picture pasted into an interactive client is kept by its exact bytes, and its meaning is saved.
-- [ ] 3.3 One positive case is repeated with a real assistant and the hooks after the hook began to take the client's statement of a server's source: the file is kept and its meaning saved.
+- [x] 3.3 One positive case is repeated with a real assistant and the hooks after the hook began to take the client's statement of a server's source: the file is kept and its meaning saved.
 
 Not delivered yet:
 
