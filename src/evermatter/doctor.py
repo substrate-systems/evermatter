@@ -2992,7 +2992,8 @@ _LOOPBACK_SERVICE_HINT = (
     "For a local-only shared service, no public hostname or GitHub OAuth app is "
     "needed (#482): leave EVERMATTER_BASE_URL unset, set EVERMATTER_REST_API_KEY, and run "
     "`evermatter --transport http --host 127.0.0.1 --port 8765`, then point each MCP "
-    "client at that URL instead of launching its own stdio server."
+    "client at that URL, with the key as its bearer token, instead of launching its own "
+    "stdio server."
 )
 
 def _check_runtime_processes() -> DoctorCheck | None:

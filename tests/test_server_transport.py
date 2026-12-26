@@ -9,7 +9,10 @@ from typing import Any
 
 import httpx
 import pytest
+import uvicorn
 from sse_starlette.sse import AppStatus
+from starlette.responses import PlainTextResponse
+from starlette.testclient import TestClient
 
 from evermatter import logging_config, server
 from evermatter.server_assets import register_oauth_metadata_route
@@ -198,6 +201,63 @@ def test_remote_http_runs_stateless(
         "uvicorn_config": {"reset_contextvars": True, "timeout_graceful_shutdown": 2, "log_config": None},
     }
     assert [m.cls for m in middleware] == [server.AccessLogMiddleware, server.PrimeMcpSSEMiddleware]
+
+
+@pytest.fixture
+def local_client(fake_mcp: _FakeMcp, monkeypatch: pytest.MonkeyPatch):
+    """A client of the app that `server.run` serves on this machine without sign-in."""
+    mcp = server.EvermatterFastMCP("local-test")
+
+    @mcp.tool
+    def material() -> str:
+        return "fixture material"
+
+    @mcp.custom_route("/upload", methods=["GET"])
+    async def beside_mcp(_request) -> PlainTextResponse:
+        return PlainTextResponse("fixture page")
+
+    served = []
+
+    async def serve(self: uvicorn.Server, sockets: Any = None) -> None:
+        served.append(self.config.app)
+
+    monkeypatch.setattr(server, "build_server", lambda **_kwargs: mcp)
+    monkeypatch.setattr(uvicorn.Server, "serve", serve)
+    monkeypatch.delenv("EVERMATTER_HOST", raising=False)
+    monkeypatch.delenv("EVERMATTER_BASE_URL", raising=False)
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "test-only-key")
+    server.run(transport="http", host="127.0.0.1", port=9876)
+    with TestClient(served[0], base_url="http://127.0.0.1:9876") as client:
+        yield client
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        pytest.param({"host": "127.0.0.1:9876"}, 200, id="address"),
+        pytest.param({"host": "[::1]:9876"}, 200, id="ipv6-address"),
+        pytest.param({"host": "localhost:9876"}, 200, id="name"),
+        pytest.param({"host": "127.0.0.1:9876", "origin": "http://localhost:9876"}, 200, id="own-page"),
+        pytest.param({"host": "other.example:9876"}, 421, id="other-name"),
+        pytest.param({"host": "127.0.0.1.other.example"}, 421, id="other-name-that-starts-like-the-address"),
+        pytest.param({"host": "other.example:9876", "origin": "http://other.example:9876"}, 421, id="other-name-and-page"),
+        pytest.param({"host": "127.0.0.1:9876", "origin": "https://other.example"}, 403, id="other-page"),
+        pytest.param({"host": "127.0.0.1:9876", "origin": "null"}, 403, id="page-without-an-address"),
+    ],
+)
+def test_without_sign_in_every_address_answers_only_this_machines_own_names(
+    local_client: TestClient, headers: dict[str, str], status: int
+) -> None:
+    called = local_client.post(
+        "/mcp",
+        headers={"accept": "application/json, text/event-stream", **headers},
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "material", "arguments": {}}},
+    )
+    assert called.status_code == status, called.text
+    assert ("fixture material" in called.text) is (status == 200)
+    page = local_client.get("/upload", headers=headers)
+    assert page.status_code == status, page.text
+    assert ("fixture page" in page.text) is (status == 200)
 
 
 def test_a_foreground_serve_hides_the_gpu_from_its_own_process_and_keeps_the_list_for_the_media_child(
