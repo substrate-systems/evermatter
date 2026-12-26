@@ -980,15 +980,15 @@ def test_a_stored_field_edit_with_or_without_its_place_is_applied():
 
     from evermatter.relayout.pointers import PointerEdit
 
-    raw = b"---\ntype: note\nsources:\n  - a.b: Notes/One.md\n    a:\n      b: Notes/Two.md\n---\n\nText.\n"
-    edits = [PointerEdit("Notes/Page.md", "sources.0.a.b", "Notes/One.md", "One.md", locator=("sources", 0, "a.b")),
-             PointerEdit("Notes/Page.md", "sources.0.a.b", "Notes/Two.md", "Two.md", locator=("sources", 0, "a", "b"))]
+    raw = b"---\ntype: note\nsources:\n  - tide.table: Notes/One.md\n    tide:\n      table: Notes/Two.md\n---\n\nText.\n"
+    edits = [PointerEdit("Notes/Page.md", "sources.0.tide.table", "Notes/One.md", "One.md", locator=("sources", 0, "tide.table")),
+             PointerEdit("Notes/Page.md", "sources.0.tide.table", "Notes/Two.md", "Two.md", locator=("sources", 0, "tide", "table"))]
     stored = [PointerEdit(**value) for value in json.loads(json.dumps([asdict(edit) for edit in edits]))]
     assert stored == edits
     moved = repoint.page_bytes("Notes/Page.md", raw, links=[], pointers=stored)
     assert moved.replace(b'"', b"") == raw.replace(b"Notes/", b"")
 
-    single = raw.replace(b"    a:\n      b: Notes/Two.md\n", b"")
-    earlier = PointerEdit(page="Notes/Page.md", field="sources.0.a.b", old="Notes/One.md", new="One.md", target_path=None)
+    single = raw.replace(b"    tide:\n      table: Notes/Two.md\n", b"")
+    earlier = PointerEdit(page="Notes/Page.md", field="sources.0.tide.table", old="Notes/One.md", new="One.md", target_path=None)
     moved = repoint.page_bytes("Notes/Page.md", single, links=[], pointers=[earlier])
     assert moved.replace(b'"', b"") == single.replace(b"Notes/", b"")

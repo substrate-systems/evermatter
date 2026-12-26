@@ -2529,7 +2529,7 @@ def test_a_relayout_and_its_revert_keep_relations_that_name_a_path(vault, tmp_pa
         f"{insights}/Plain.md": note("Plain", front=(
             f"sources:\n  - {insights}/Tide.md\n  - '{insights}/Tide'\n  - Notes/Insights/Tide.md\n  - {insights}/Missing.md\n"
             f"  - https://example.com/tide\n  - '{insights}/Tide.md#Crew'\n  - 'Notes/Insights/Tide#Crew'\n"
-            f"  - a.b: {insights}/Tide.md\n    a:\n      b: {insights}/Plain.md\nevidence: {chart}\n"
+            f"  - tide.table: {insights}/Tide.md\n    tide:\n      table: {insights}/Plain.md\nevidence: {chart}\n"
         )),
         f"{insights}/Chart.md": note(
             "Chart", f"See [[{chart}]].\n\n## Relations\n\n- supports [[{chart}]]", f"evidence:\n  - '[[{chart}]]'\n",
@@ -2554,7 +2554,7 @@ def test_a_relayout_and_its_revert_keep_relations_that_name_a_path(vault, tmp_pa
     assert plain["sources"] == [
         tide, tide.removesuffix(".md"), tide, f"{insights}/Missing.md", "https://example.com/tide",
         f"{tide}#Crew", f"{tide.removesuffix('.md')}#Crew",
-        {"a.b": tide, "a": {"b": moved[f"{insights}/Plain.md"]}},
+        {"tide.table": tide, "tide": {"table": moved[f"{insights}/Plain.md"]}},
     ]
 
     back = plan(vault, "nested")
