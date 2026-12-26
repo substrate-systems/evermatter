@@ -2622,7 +2622,7 @@ def _guard_pass_for(vault_root: Path) -> _GuardPass | None:
     return current
 
 
-def _stored_spelling(path: str) -> bool:
+def stored_spelling(path: str) -> bool:
     """Whether `path` is written as the vault stores a path. A folder may end in one slash."""
     parts = PurePosixPath(path)
     return (not parts.is_absolute() and ".." not in parts.parts and "\\" not in path
@@ -2673,7 +2673,7 @@ def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
     A held Markdown file is judged as an original and as the page that it also is; both must pass.
     Rules name an item by its stored path, so a restricted caller gets no answer for another spelling of it.
     """
-    if not _stored_spelling(path) and caller_restricted(vault_root, principal=who):
+    if not stored_spelling(path) and caller_restricted(vault_root, principal=who):
         return False
     if _held_as_page(vault_root, path, who, artifact_copy):
         text = _held_page_text(artifact_copy)
