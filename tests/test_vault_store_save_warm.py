@@ -22,7 +22,15 @@ from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection, preview, runtime
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance.principal import library_scope
-from evermatter.vault_store import migrate, read, rederive, sensitivity_lineage, write
+from evermatter.vault_store import (
+    derivation,
+    migrate,
+    projector,
+    read,
+    rederive,
+    sensitivity_lineage,
+    write,
+)
 
 ALPHA = "Knowledge Base/Notes/Alpha.md"
 BETA = "Knowledge Base/Notes/Beta.md"
@@ -56,6 +64,64 @@ def store(tmp_path, monkeypatch, corpus_cache_on):
             yield root, writer
         finally:
             preview._BOUND.reset(token)
+
+
+def test_edit_after_a_missed_corpus_advance_reads_only_changed_pages(store, monkeypatch):
+    root, writer = store
+    previous = "Knowledge Base/Notes/Previous.md"
+    assert semantic_contract.publish_store_corpus(root)
+    semantic_contract.warm_writer_enrichment(root)
+    monkeypatch.setattr(runtime, "on_store_thread", lambda path: path == root)
+    warm_requests = []
+    monkeypatch.setattr(runtime, "request_corpus_warm", warm_requests.append)
+    advance = semantic_contract.advance_corpus_to_audit_point
+
+    def decline_once(path, *, for_reader=False, named=()):
+        assert path == root and not for_reader
+        monkeypatch.setattr(semantic_contract, "advance_corpus_to_audit_point", advance)
+        return False
+
+    # Another writer's commit leaves durable intents, not a local cache notification.
+    with monkeypatch.context() as other_writer:
+        other_writer.setattr(derivation, "committed", lambda *args: None)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Save another page",
+            puts=(write.PagePut(previous, b"# Previous\n\nThe tide turned.\n"),),
+        ))
+    monkeypatch.setattr(semantic_contract, "advance_corpus_to_audit_point", decline_once)
+    assert derivation.drain(root, writer, walk_names=False).batches == 1
+    assert warm_requests == [root]
+    assert not projector.drain(root, writer)
+    assert (root / previous).is_file()
+    assert not semantic_contract.corpus_is_resident(root)
+
+    page, bodies, sources = read.StoreSnapshot.page, read.StoreSnapshot.bodies, read.StoreSnapshot.page_sources
+    opened = set()
+
+    def record_page(view, rel):
+        result = page(view, rel)
+        if result is not None:
+            opened.add(rel)
+        return result
+
+    def record_bodies(view, rels):
+        result = bodies(view, rels)
+        opened.update(result)
+        return result
+
+    def record_sources(view):
+        for source in sources(view):
+            opened.add(source.meta.path)
+            yield source
+
+    monkeypatch.setattr(read.StoreSnapshot, "page", record_page)
+    monkeypatch.setattr(read.StoreSnapshot, "bodies", record_bodies)
+    monkeypatch.setattr(read.StoreSnapshot, "page_sources", record_sources)
+    edit.edit(root, path=ALPHA, new_body="# Alpha\n\nAdded detail.", why="Add detail")
+    assert b"Added detail." in writer.connection.execute(
+        "SELECT body FROM store_pages WHERE path = ?", (ALPHA,),
+    ).fetchone()[0]
+    assert {rel for rel in opened if rel.endswith(".md")} == {ALPHA, previous}
 
 
 @pytest.mark.parametrize("stale", [False, True])

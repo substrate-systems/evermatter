@@ -2962,11 +2962,11 @@ def _advance_unowned_files(
     with _corpus_update_turn(root):
         with _CORPUS_CONTEXT_CACHE_LOCK:
             if _CORPUS_CONTEXT_CACHE.get(cache_key) is not entry:
-                return declined("census_moved")
+                return declined("entry_replaced")
         # The configuration and the capture inventory's store witness read one store state.
         with read.snapshot(root) as view, read.pinned(root, view):
             if _config_census(root) != _stored_config_census(entry[0]):
-                return declined("census_moved")
+                return declined("config_moved")
             try:
                 context = _reconcile_markdown_delta(
                     root, entry[1], changed,
@@ -2980,7 +2980,7 @@ def _advance_unowned_files(
         advanced = (walked, context)
         with _CORPUS_CONTEXT_CACHE_LOCK:
             if _CORPUS_CONTEXT_CACHE.get(cache_key) is not entry:
-                return declined("census_moved")
+                return declined("entry_replaced")
             _CORPUS_CONTEXT_CACHE[cache_key] = advanced
             # A store-mode vault keeps no caption (`advance_corpus_for_store_commit`).
             _drop_corpus_caption_locked(cache_key)
@@ -5173,7 +5173,7 @@ def advance_corpus_to_audit_point(
                 # it fires on every read until a build lands, so it stays out of the INFO log.
                 return False
             if (found := _moved_unowned_pages(root, walked[0])) is None:
-                return declined("census_moved")
+                return declined("unowned_census_unusable")
             moved = (*committed, *found)
         with _corpus_update_turn(root, hook=not for_reader):
             with _CORPUS_CONTEXT_CACHE_LOCK:
@@ -5199,7 +5199,7 @@ def advance_corpus_to_audit_point(
                     or _without_commit_point(config)
                     != _without_commit_point(_stored_config_census(entry[0]))
                 ):
-                    return declined("too_many_audit_rows" if named is None else "census_moved")
+                    return declined("too_many_audit_rows" if named is None else "config_moved")
                 delta = set(named[1])
                 delta.update(moved)
                 if len(delta) > limit:
@@ -5251,7 +5251,7 @@ def advance_corpus_to_audit_point(
                 # (`_store_resident_entry`).
                 _drop_corpus_caption_locked(cache_key)
             return True
-    return declined("census_moved")
+    return declined("attempts_exhausted")
 
 
 def _moved_unowned_pages(root: Path, census: tuple) -> tuple[str, ...] | None:
@@ -5570,7 +5570,7 @@ def _rereading(cache_key: tuple[str, str]) -> dict[str, str]:
 
 
 def require_store_corpus_for_save(root: Path) -> None:
-    """Check before a semantic save reads its target or builds a one-use resolver.
+    """Catch up a bounded page change before the save reads its target or builds a resolver.
 
     The shared resolver also serves callers that never need a semantic preflight. Only
     the store worker with a background publisher would refuse this save later anyway.
@@ -5578,7 +5578,8 @@ def require_store_corpus_for_save(root: Path) -> None:
     from .collection_store import runtime
 
     if (runtime.worker_writes_enabled() and corpus_context_cache_enabled() and runtime.on_store_thread(root)
-            and _store_census_owns(root) is not None and not corpus_is_resident(root)):
+            and _store_census_owns(root) is not None and not corpus_is_resident(root)
+            and not advance_corpus_to_audit_point(root, for_reader=True)):
         raise _store_corpus_warming(root)
 
 

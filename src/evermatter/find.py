@@ -11321,6 +11321,7 @@ def _writer_resolver_snapshot(
     allow_disk: bool,
 ):
     from . import semantic_contract
+    from .collection_store import runtime
     from .vault import WikilinkResolver
 
     root = Path(vault_root)
@@ -11378,7 +11379,13 @@ def _writer_resolver_snapshot(
             return None
         request_budget.checkpoint()
         measured["disk"] = 1
-        return WikilinkResolver(root)
+        started = time.perf_counter()
+        resolver = WikilinkResolver(root)
+        seconds = time.perf_counter() - started
+        if runtime.on_store_thread(root):
+            pages = sum(len(candidates) for candidates in resolver.candidates_by_key.values())
+            log.info("writer resolver vault read pages=%d seconds=%.3f", pages, seconds)
+        return resolver
 
 
 def _patch_broad_resolver(
