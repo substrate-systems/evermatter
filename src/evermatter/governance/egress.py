@@ -2776,6 +2776,7 @@ def _page_local_path(vault_root: Path, rel_path: str, *, withheld: bool) -> bool
     """Whether a verdict for this path can depend on the page's own bytes alone.
 
     Markdown only: a binary is classified from companions, which are other pages.
+    So is a captured Markdown file that has a page beside it.
     A RAW-marked path reads a live authorization session and its companion. A
     bound collection writer decides from its own operation. A path in a
     collection's placement layer is decided from the store's database while a
@@ -2786,7 +2787,8 @@ def _page_local_path(vault_root: Path, rel_path: str, *, withheld: bool) -> bool
     read error the same way they refuse a restricted page, and a refusal that a
     retry could lift must not outlast the retry.
     """
-    if not _is_markdown_path(rel_path) or not _receipt_ordinary_path(vault_root, rel_path):
+    if (not _is_markdown_path(rel_path) or not _receipt_ordinary_path(vault_root, rel_path)
+            or membership_module.has_page_beside(vault_root, rel_path)):
         return False
     if withheld:
         from ..vault_store import read
@@ -5107,7 +5109,9 @@ class _HeldRead:
         named = [(index, _unit_page_path(unit)) for index, unit in enumerate(self.units) if self.held.versions[index]]
         named = [(index, path) for index, path in named if path]
         # One batched read of the store's page metadata, so no later live decision's stat asks the store a query of its own.
-        read.prime_page_metadata(self.root, [path for _, path in named])
+        read.prime_page_metadata(self.root, [path for _, path in named] + [
+            place for _, path in named if membership_module.is_captured_text(path)
+            for place in membership_module.page_places(path)])
         ordinary = [(index, path) for index, path in named if _page_local_path(self.root, path, withheld=False)]
         # One batched stat for the units about to be probed; a page with no stat is decided live, as one whose stat raised was.
         stats = find_corpus.page_stats([self.root / path for _, path in ordinary], self.root)
@@ -10535,9 +10539,7 @@ def _release_level_for_path_only_snapshot(
 
 def _captured_page_permits(vault_root: Path, rel_path: str, who: RequestPrincipal, *, purpose: str | None) -> bool:
     """`_page_beside_permits` for a read of a page. Only the folders of captured material hold a Markdown original."""
-    from .. import source_closure
-
-    return not source_closure._eligible_path(rel_path) or _page_beside_permits(  # noqa: SLF001
+    return not membership_module.has_page_beside(vault_root, rel_path) or _page_beside_permits(
         vault_root, rel_path, who, minimum_level=LEVEL_FULL, purpose=purpose, proven=True)
 
 

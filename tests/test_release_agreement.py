@@ -348,6 +348,7 @@ def test_a_picture_of_a_scene_is_held_when_the_labels_of_its_video_are_damaged(v
     ("Evidence/work/exports/plan.md", "plan.md.md"),
     ("Sources/Other/plan.md", "plan-notes.md"),
     ("Sources/Other/plan.md", "plan.md.md"),
+    ("evidence/work/exports/plan.md", "plan-notes.md"),
 ])
 def test_a_markdown_file_follows_a_page_beside_it_in_each_place_a_page_may_have(vault, guest, path, beside, page):
     stored = f"Knowledge Base/{path}"
@@ -376,3 +377,10 @@ def test_a_file_whose_page_would_have_too_long_a_name_has_none(vault, guest):
     (vault / stored).write_bytes(PLAIN)
     _select(vault, 'paths: ["Notes/**"]')
     assert _download(vault, stored, guest)
+
+
+@pytest.mark.parametrize("name", ["plan.md", "plan-notes.md", "Plan.MD", "a.b.md"])
+@pytest.mark.parametrize("protected", [False, True])
+def test_each_name_of_a_page_leads_back_to_its_markdown_file(name, protected):
+    page = preserve.sidecar_page(Path("Sources") / name, protected=protected).as_posix()
+    assert f"sources/{name}".lower() in [found.lower() for found in preserve.markdown_originals(page)]

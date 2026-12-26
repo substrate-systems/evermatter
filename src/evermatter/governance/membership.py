@@ -973,6 +973,31 @@ def _describing_scopes(
                       for page in shown), own)
 
 
+def is_captured_text(rel_path: str) -> bool:
+    """Whether a path is a Markdown file among captured material, where it can be an original with a page of its own."""
+    return rel_path.lower().endswith(".md") and vault.in_append_only_tree(rel_path) is not None
+
+
+def page_places(rel_path: str) -> tuple[str, ...]:
+    """Every path at which a page that describes an original may be.
+
+    A page keeps its name when it moves with its file, so each name that a capture ever gave a page counts in every folder.
+    """
+    from .. import preserve
+
+    named = (preserve.sidecar_page(Path(rel_path), protected=form).as_posix() for form in (False, True))
+    return tuple(dict.fromkeys((*originals.companion_paths(rel_path), *named)))
+
+
+def has_page_beside(root: Path, rel_path: str) -> bool:
+    """Whether a captured Markdown file may be decided with a page beside it, so not by its own bytes alone."""
+    from ..vault_store import read
+
+    return is_captured_text(rel_path) and any(
+        read.page_exists(root, place) if read.serves(root, place) else _may_be_there(Path(root) / place)
+        for place in page_places(rel_path))
+
+
 def describing_pages(
     root: Path, rel_path: str, companion: companions.BoundCompanion | None = None, *, proven: bool = False,
 ) -> tuple[ParsedPage, ...]:
@@ -981,10 +1006,8 @@ def describing_pages(
     Every place where a page of the original may be counts, so a page that names no original is found too. Raises
     `MembershipUnresolved` when one of them cannot be read. `proven` says that the caller has already read the original.
     """
-    from .. import source_closure
-
     # Outside the folders of captured material a Markdown file is a note, and so is a page beside it that names no file.
-    note = rel_path.lower().endswith(".md") and not source_closure._eligible_path(rel_path)  # noqa: SLF001
+    note = rel_path.lower().endswith(".md") and not is_captured_text(rel_path)
     bound = [] if companion is None else [proof.path for proof in companion.identities if proof.role == "companion"]
     found = []
     for path in dict.fromkeys((*bound, *_describing_paths(root, rel_path, proven=proven or companion is not None))):
@@ -1031,11 +1054,8 @@ def _page_bytes(root: Path, page: ParsedPage) -> bytes:
 def _describing_paths(root: Path, rel_path: str, *, proven: bool) -> tuple[str, ...]:
     """Where a page that may describe an original is now. `proven` says that the caller has already read the original.
 
-    A folder has none, and neither has a file in a reserved place, such as a rule: no page there can be read. A page
-    keeps its name when it moves with its file, so each name that a capture ever gave a page counts in every folder.
+    A folder has none, and neither has a file in a reserved place, such as a rule: no page there can be read.
     """
-    from .. import preserve
-
     disposition = reserved_paths.classify_logical(rel_path).disposition
     if disposition is reserved_paths.PathDisposition.RESERVED:
         return ()
@@ -1044,9 +1064,7 @@ def _describing_paths(root: Path, rel_path: str, *, proven: bool) -> tuple[str, 
     try:
         if not proven:
             _require_usable_file(root, rel_path)
-        named = (preserve.sidecar_page(Path(rel_path), protected=form).as_posix() for form in (False, True))
-        places = dict.fromkeys((*originals.companion_paths(rel_path), *named))
-        found = tuple(path for path in places if _page_is_there(root, path))
+        found = tuple(path for path in page_places(rel_path) if _page_is_there(root, path))
     except reserved_paths.ReservedPathLeafError as error:
         if _is_folder(root, rel_path):
             return ()
@@ -1086,19 +1104,19 @@ def _page_is_there(root: Path, path: str) -> bool:
     try:
         reserved_paths.inspect_generic_path(root, path)
     except reserved_paths.ReservedPathLeafError as error:
-        if error.code == "MISSING" or _is_too_long(Path(root) / path):
+        if error.code == "MISSING" or not _may_be_there(Path(root) / path):
             return False
         raise
     return True
 
 
-def _is_too_long(path: Path) -> bool:
-    """Whether the disk can hold no file at `path`, because a name in it is too long."""
+def _may_be_there(path: Path) -> bool:
+    """Whether the disk has something at `path` or cannot say. A name that is too long for the disk names nothing."""
     try:
         path.lstat()
     except OSError as error:
-        return error.errno == errno.ENAMETOOLONG
-    return False
+        return error.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG)
+    return True
 
 
 def _require_open_companion(companion: companions.BoundCompanion, rel_path: str) -> None:

@@ -10,6 +10,8 @@ each save decided every page again. This memo keeps a page's verdict while every
 - An entry names the hash of the page's stored bytes and of each other page whose bytes its decision
   reads (`page_admission.scope_parents`). A verdict is used only while every one of those hashes is
   the current one in the request's pinned store snapshot.
+- A captured Markdown file with no page beside it names each place where one may be, so a page that
+  comes there ends the entry. With one, it is never kept: that page has inputs of its own.
 - A page whose decision reads anything else is never kept: a page that the store does not hold, a
   container claim, a bridge, a collection-relevant path, a parent with parents of its own, and a RAW
   release that reads its companion's or its original's bytes. Each request decides those again.
@@ -27,7 +29,7 @@ from collections.abc import Callable, Hashable
 from pathlib import Path
 
 from .. import find_corpus
-from . import page_admission, raw_protection
+from . import membership, page_admission, raw_protection
 from .principal import RequestPrincipal
 
 #: Verdicts kept under one key. The bound sits above the 50,000-page case, so the load target never evicts.
@@ -119,7 +121,8 @@ def _dependencies(root: Path, paths: list[str], who: RequestPrincipal) -> dict[s
         if raw_protection.marked(path) and raw_protection.permits(root, path, who, resolve_bytes=False) is None:
             continue
         claims[path] = parents
-    named = list(dict.fromkeys(parent for parents in claims.values() for parent in parents))
+    places = {path: membership.page_places(path) for path in (*simple, *claims) if membership.is_captured_text(path)}
+    named = list(dict.fromkeys(parent for group in (claims, places) for parents in group.values() for parent in parents))
     current: dict[str, str] = {}
     leaves: set[str] = set()
     if named:
@@ -133,6 +136,11 @@ def _dependencies(root: Path, paths: list[str], who: RequestPrincipal) -> dict[s
         # A parent's absence is a fact of the store only where the store answers for that path.
         if all(read.serves(root, parent) and (parent not in current or parent in leaves) for parent in parents):
             found[path] = tuple((parent, current.get(parent)) for parent in parents)
+    for path, beside in places.items():
+        if any(place in current for place in beside):
+            found.pop(path, None)
+        elif path in found:
+            found[path] = (*found[path], *((place, None) for place in beside))
     return found
 
 

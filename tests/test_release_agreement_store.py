@@ -8,7 +8,7 @@ from _vault_backend import vault_backend as vault_backend
 from test_derived_identifier_egress import _materialize
 
 from evermatter import commands
-from evermatter.governance import egress, principal
+from evermatter.governance import egress, page_admission, principal
 from evermatter.vault_store import read
 
 GUEST = "external"
@@ -48,9 +48,9 @@ def test_a_captured_markdown_file_is_read_and_found_only_with_its_page(tmp_path,
     note, other = "Knowledge Base/Notes/clay.md", "Knowledge Base/Notes/clay-notes.md"
     field = f"evidence_file: {stored}\n" if pointer else ""
     vault = _materialize(tmp_path / "vault", {
-        stored: "---\ntype: source\ntitle: Clay\n---\n# Clay\n\nThe glazing trial.\n",
+        stored: "---\ntype: source\ntitle: Clay\n---\n# Clay\n\n- [fact] The glazing trial. ^kiln-a\n",
         page: f"---\ntype: source\n{field}---\nAbout the file.\n",
-        note: "---\ntype: insight\ntitle: Kiln\n---\n# Kiln\n\nThe glazing plan.\n",
+        note: f"---\ntype: insight\ntitle: Kiln\n---\n# Kiln\n\nThe glazing plan.\n\n![[{folder}/clay#^kiln-a]]\n",
         other: "---\ntitle: Withheld\n---\nA note of its own.\n",
     }, GUEST, "**/clay-notes.md")
     guest = principal.RequestPrincipal(audience_id=GUEST, surface="mcp", resolved=True)
@@ -68,7 +68,20 @@ def test_a_captured_markdown_file_is_read_and_found_only_with_its_page(tmp_path,
         with principal.request_scope(who), read.request_snapshot(vault, holder="test"):
             return str(commands.op_find(vault, query="glazing", mode="keyword"))
 
+    def shown(who) -> str:
+        with principal.request_scope(who), read.request_snapshot(vault, holder="test"):
+            return str(commands.read_memory_stored(vault, note, expand_embeds=True)["embeds"])
+
+    def simple() -> set[str]:
+        with principal.request_scope(owner), read.request_snapshot(vault, holder="test"):
+            return set(page_admission.proven_simple(vault, [stored, page, note]))
+
     assert "glazing trial" in text(stored, owner) and stored in found(owner)
+    if vault_backend == "store":  # Only the store expands an embedded unit.
+        assert "glazing trial" in shown(owner) and "glazing trial" not in shown(guest)
+    assert simple() == ({page, note} if vault_backend == "store" else set())
+    with principal.request_scope(guest), read.request_snapshot(vault, holder="test"):
+        assert egress.full_release_among(vault, [stored, note]) == {note}
     assert text(page, guest) == text(stored, guest) == ""
     assert stored not in found(guest) and "glazing trial" not in found(guest)
     assert "glazing plan" in text(note, guest) and note in found(guest)

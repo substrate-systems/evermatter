@@ -383,7 +383,10 @@ def proven_simple(root: Path, paths: list[str]) -> dict[str, str]:
 
 
 def _facts(root: Path, memo: dict, unique_paths: dict[str, None]) -> dict:
-    """The request's facts by path: `(sha256, subject text, size)` for a proven simple page, else None."""
+    """The request's facts by path: `(sha256, subject text, size)` for a proven simple page, else None.
+
+    A simple page also has no page beside it that may describe it.
+    """
     from ..vault_store import read
 
     facts = memo.setdefault((__name__, "facts"), {})
@@ -409,6 +412,12 @@ def _facts(root: Path, memo: dict, unique_paths: dict[str, None]) -> dict:
                     ):
                         if version == FACTS_VERSION and simple and pages[path]:
                             facts[path] = (sha256, raw, size)  # decoded only on a miss of the scope-set memo
+                # A captured file with a page beside it is decided with that page, so its own facts prove no answer.
+                beside = {path: membership.page_places(path) for path in wanted
+                          if facts[path] is not None and membership.is_captured_text(path)}
+                if beside:
+                    held = snapshot.page_hashes(dict.fromkeys(place for places in beside.values() for place in places))
+                    facts.update({path: None for path, places in beside.items() if any(place in held for place in places)})
     return facts
 
 

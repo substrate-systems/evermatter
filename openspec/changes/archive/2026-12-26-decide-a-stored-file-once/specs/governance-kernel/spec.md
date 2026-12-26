@@ -22,8 +22,19 @@ Query-time membership gives a stored original its own scope set. A decision abou
 
 #### Scenario: A page may describe the file
 
-- **WHEN** a page beside a file is damaged, declares no shipped type or declares the type of a capture, and a scope withheld from the caller names that page
+- **WHEN** a page beside a file is damaged, declares no shipped type or declares the type of a capture, the file is captured material or no Markdown file, and a scope withheld from the caller names that page
 - **THEN** the caller does not get the file
+
+#### Scenario: A Markdown note has another note beside it
+
+- **WHEN** a Markdown file lies outside the captured material, and a readable page beside it has no field of a stored original
+- **THEN** every answer about the file is the one without that page
+
+#### Scenario: A captured Markdown file is read as a page
+
+- **WHEN** a page describes a captured Markdown file, and a restricted caller gets that page below full disclosure
+- **THEN** no read, search or embedded passage gives the caller text of the file
+- **AND** the unrestricted owner still reads it
 
 #### Scenario: A read view shows the page
 
