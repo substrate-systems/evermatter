@@ -113,6 +113,7 @@ def _registry(root: Path) -> dict[str, Any]:
 def reclass_frame_state(vault_root: str | os.PathLike[str]) -> dict[str, Any]:
     """The frame's ``state.reclass``."""
     from . import (
+        access,
         file_watcher,
         lexstore,
         original_pool,
@@ -125,6 +126,7 @@ def reclass_frame_state(vault_root: str | os.PathLike[str]) -> dict[str, Any]:
     from .governance import raw_protection
 
     root = Path(vault_root)
+    _fingerprint, tiers, _closed = access.unbounded_policy_state(root)
     return {
         "operation": reclassify_source._PREVIEW_CALL["operation"],  # noqa: SLF001
         # A watched vault of files previews in jobs, which stay Python's.
@@ -138,6 +140,7 @@ def reclass_frame_state(vault_root: str | os.PathLike[str]) -> dict[str, Any]:
             "originals_apart": original_pool.enabled(root) or originals.binding_for(root) is not None,
             "notes_suffix": preserve.MARKDOWN_NOTES_SUFFIX,
             "protected": raw_protection.PREFIX,
+            "shuts": bool(tiers["readonly"]),
         },
         "limits": {
             "pages": reclassification_preview._INLINE_CANDIDATES,  # noqa: SLF001

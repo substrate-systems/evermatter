@@ -26,6 +26,7 @@ from test_read_engine import PATIENT, built_engine, engine, release, runtime_dir
 from test_read_page_parity import SURFACE, owner_frame, same_reply, vault_root  # noqa: F401
 
 from evermatter import (
+    access,
     capabilities,
     commands,
     read_engine_client,
@@ -452,9 +453,17 @@ def test_a_move_that_only_python_can_tell(root, engine):  # noqa: F811
         await asker.same("only a record of an origin has the path", single, **to)
         frame = await asyncio.to_thread(frame_of, root)
         ours = frame["state"]["reclass"]
-        for reason, change in (("index_missing", {"searchable": False}), ("page_unported", {"originals_apart": True})):
+        for reason, change in (
+            ("index_missing", {"searchable": False}), ("page_unported", {"originals_apart": True}), ("page_unported", {"shuts": True}),
+        ):
             state = {**frame["state"], "reclass": {**ours, "moves": {**ours["moves"], **change}}}
             assert (await asker.reply(single, {"state": state}, **to)).reason == reason
+        # Python refuses a move out of a protected folder and into one, and names the rule.
+        assert ours["moves"]["shuts"] is False
+        rules = access.access_config_path(root)
+        rules.write_text("readonly: [Sources/Books]\n", encoding="utf-8")
+        assert read_engine_reclass_state.reclass_frame_state(root)["moves"]["shuts"] is True
+        rules.unlink()
 
     run(scenario)
 

@@ -29,6 +29,7 @@ from test_note_classify import _Asked, _everything, _patiently, _save, needs_eng
 from test_read_page_parity import save, store_vault
 
 from evermatter import (
+    access,
     init,
     kbdir,
     path_mentions,
@@ -339,6 +340,12 @@ def test_each_other_call_goes_back_by_name_and_writes_nothing(harbor, asked: _Mo
     expect("a tree of another tool", "vault_layout", lamp, to, state=closed)
     apart = {**state, "move": {**state["move"], "originals_apart": True}}
     expect("files apart", "page_unported", lamp, to, state=apart)
+    placed = asked.state([lamp, to])
+    places = placed["inputs"]["places"]
+    shut = {**places["kinds"][places["paths"][lamp]], "tier": access.TIER_READONLY}
+    places = {**places, "kinds": [*places["kinds"], shut], "paths": {**places["paths"], lamp: len(places["kinds"])}}
+    protected = {**placed, "inputs": {**placed["inputs"], "places": places}}
+    expect("out of a protected folder", "page_unported", lamp, to, state=protected)
     blind = {**state, "move": {**state["move"], "searchable": False}}
     expect("a catalogue that finds no path", "index_missing", lamp, to, state=blind)
     with patch.object(read_engine_client, "principal_frame", lambda root, who, frame=read_engine_client.principal_frame: {

@@ -35,7 +35,7 @@ use crate::note::terminal::texts;
 use crate::note::{back, intents, require, Vault};
 use crate::protocol::Reason::{ArgsUnported, Citations, Governance, PageUnported, VaultLayout};
 use crate::read::plain_text;
-use crate::save::derived::DEPENDENTS;
+use crate::save::derived::{DEPENDENTS, READONLY};
 use crate::save::plan::{Plan, Write};
 use crate::save::terminal::committed;
 use crate::save::{Decision, Refusal, Request};
@@ -133,6 +133,8 @@ pub fn decide(request: &Request, store: &Connection) -> Result<Decision, Refusal
     settled(store, inputs, rules)?;
     let root = Path::new(&rules.vault);
     let from = place::source(store, inputs, &asked.old_path)?;
+    // Python refuses to take a page out of a protected folder too. The commit asks it for each page that the move writes.
+    require(inputs.place(store, &from)?.tier != READONLY, PageUnported)?;
     let to = place::destination(store, inputs, &stated, root, &asked.new_path, &from)?;
     for path in [&from, &to] {
         place::alone(store, &stated, root, path)?;

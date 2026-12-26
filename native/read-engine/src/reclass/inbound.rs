@@ -41,6 +41,8 @@ pub struct Moves {
     notes_suffix: String,
     /// What a part of the path of protected bytes starts with.
     protected: String,
+    /// Whether the owner protects a folder. Python then says which move it refuses, and in what words.
+    shuts: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -209,7 +211,7 @@ impl Moves {
         limits: Limits,
     ) -> Result<Outcome, Reason> {
         self.is_alone(reader, old)?;
-        if !read::served_path(new, reader.state) {
+        if self.shuts || !read::served_path(new, reader.state) {
             return Err(PageUnported);
         }
         let below = old.strip_prefix(&reader.state.vault.managed_prefix).unwrap_or(old);
