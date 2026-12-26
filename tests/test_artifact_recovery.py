@@ -59,7 +59,7 @@ def test_retained_copy_refuses_canonical_alias_changes(vault, tmp_path, alias):
 def test_browser_recovers_preserved_original_after_external_removal(vault, monkeypatch, tmp_path):
     from test_upload_endpoint import _client
 
-    from evermatter import artifact_recovery, commands
+    from evermatter import artifact_recovery, commands, upload_tokens
     from evermatter.governance.principal import owner_principal, request_scope
 
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
@@ -131,7 +131,7 @@ def test_browser_recovers_preserved_original_after_external_removal(vault, monke
     # The uploader's spelling of the type is kept, and a media type has no letter case.
     spelled = client.post(
         "/upload", files={"file": ("memo.wav", original, "Audio/WAV")}, data={"title": "A memo", "source_kind": "session"},
-        headers={"authorization": "Bearer transport-secret"},
+        headers={"authorization": "Bearer " + upload_tokens.mint("transport-secret", scope=upload_tokens.upload_scope("source"))},
     )
     assert spelled.status_code == 201, spelled.text
     with request_scope(owner_principal(surface="mcp")):
