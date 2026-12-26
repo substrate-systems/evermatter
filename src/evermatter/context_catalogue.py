@@ -29,6 +29,7 @@ import logging
 import secrets
 import sqlite3
 import threading
+import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import closing, nullcontext
 from dataclasses import dataclass, field
@@ -1006,6 +1007,45 @@ class ContextCatalogue:
             prove=prove,
         )
 
+    def pull_edges(self) -> bool:
+        """Bring the membership edges alone to the graph; False while the graph still has none to give.
+
+        A fold that met a graph without its edges has brought the pages forward and owes only these. This reads the
+        graph and the stored rows, and no page.
+        """
+        foreground_priority.check_cancelled()
+        conn = self._connect()
+        if conn is None:
+            return False
+        for _attempt in range(WRITE_ATTEMPTS):
+            token = sidecar_store.read_meta_token(conn)
+            asked = time.monotonic()
+            graph_token = _graph_token(self.vault_root)  # before the edges, as in `_Fold._read_edges`
+            state, edges = _membership_edges(self.vault_root)
+            _rest_after(self.vault_root, state, asked)
+            if state != EDGES_AVAILABLE:
+                return False
+            sources = {str(entry_id) for (entry_id,) in conn.execute("SELECT entry_id FROM entries WHERE entry_id = path")}
+            changes = _edge_changes(conn, edges, sources, yielding=True)
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                if sidecar_store.read_meta_token(conn) != token:
+                    conn.rollback()  # a fold committed other entries while this read the graph
+                    continue
+                if _write_edges(conn, changes):
+                    sidecar_store.bump_meta(conn, "generation")
+                conn.executemany(
+                    "INSERT OR REPLACE INTO catalogue_meta (key, value) VALUES (?, ?)",
+                    [("graph_state", state), ("graph_token", graph_token)],
+                )
+                conn.commit()
+            except sqlite3.Error:
+                conn.rollback()
+                log.warning("context catalogue edge write failed", exc_info=True)
+                return False
+            return True
+        return False
+
     def _write(
         self,
         *,
@@ -1375,6 +1415,13 @@ class _Fold:
             self._pull_edges()
 
     def _pull_edges(self) -> None:
+        asked = time.monotonic()
+        try:
+            self._ask_graph()
+        finally:
+            _rest_after(self.root, self.edge_state, asked)
+
+    def _ask_graph(self) -> None:
         token = _graph_token(self.root, self.prove)
         if token == GRAPH_UNPROVEN:
             # Another reader's proof, or the background proof a managed request started, is running: keep the stored edges and pull at the next fold.
@@ -1407,15 +1454,7 @@ class _Fold:
         paths = {entry_id: row.path for entry_id, row in self.stored.items() if entry_id not in dropped}
         paths.update((entry_id, entry.path) for entry_id, entry in self.new.items())
         sources = {entry_id for entry_id, path in paths.items() if entry_id == path}
-        desired = {(src, dst) for src, dst in self.edges if src in sources}
-        stored = {
-            (str(src), str(dst))
-            for src, dst in _selected(
-                self.conn, "SELECT entry_id, target_path FROM membership_edges", "entry_id", None, yielding=self.paced
-            )
-            if str(src) not in dropped
-        }
-        self.edge_changes = (sorted(stored - desired), sorted(desired - stored))
+        self.edge_changes = _edge_changes(self.conn, self.edges, sources, dropped, yielding=self.paced)
 
     def _relative(self, path: str | Path) -> str:
         candidate = Path(path)
@@ -1708,12 +1747,7 @@ class _Fold:
         return True
 
     def _commit_edges(self, conn: sqlite3.Connection) -> bool:
-        deleted, inserted = self.edge_changes
-        if not deleted and not inserted:
-            return False
-        conn.executemany("DELETE FROM membership_edges WHERE entry_id = ? AND target_path = ?", deleted)
-        conn.executemany("INSERT INTO membership_edges (entry_id, target_path) VALUES (?, ?)", inserted)
-        return True
+        return _write_edges(conn, self.edge_changes)
 
     def _meta_updates(self, freshness_stamp: str | None, log_entry: str) -> dict[str, str]:
         updates = {
@@ -1727,9 +1761,8 @@ class _Fold:
         }
         if self.full:
             updates["entry_tags_filled"] = "1"
-        # A first build that met a graph without its edges owes them. A managed runtime pulls them in a later pass;
-        # elsewhere the build leaves its state out, so that the next reader does.
-        if freshness_stamp is not None and (not self.full or self.edge_state == EDGES_AVAILABLE or _managed()):
+        # The stamp is the pages' alone. Edges that the graph did not have yet stay owed by `graph_state`.
+        if freshness_stamp is not None:
             updates |= {"freshness_key": freshness_stamp, "freshness_entry": log_entry}
         return updates
 
@@ -1936,6 +1969,35 @@ def _membership_edges(vault_root: Path, prove: bool | str = True) -> tuple[str, 
         log.debug("context catalogue: membership edges unavailable", exc_info=True)
         return "temporarily_unavailable", []
     return result.status, list(result.edges)
+
+
+_EdgeChanges = tuple[list[tuple[str, str]], list[tuple[str, str]]]
+
+
+def _edge_changes(
+    conn: sqlite3.Connection, edges: Iterable[tuple[str, str]], sources: Collection[str], dropped: Collection[str] = (),
+    *, yielding: bool = False,
+) -> _EdgeChanges:
+    """The edge rows to delete and to insert, so that the entries `sources` hold the graph's `edges`.
+
+    The rows of a `dropped` entry go with it, so they are in neither list.
+    """
+    desired = {(src, dst) for src, dst in edges if src in sources}
+    stored = {
+        (str(src), str(dst))
+        for src, dst in _selected(
+            conn, "SELECT entry_id, target_path FROM membership_edges", "entry_id", None, yielding=yielding
+        )
+        if str(src) not in dropped
+    }
+    return sorted(stored - desired), sorted(desired - stored)
+
+
+def _write_edges(conn: sqlite3.Connection, changes: _EdgeChanges) -> bool:
+    deleted, inserted = changes
+    conn.executemany("DELETE FROM membership_edges WHERE entry_id = ? AND target_path = ?", deleted)
+    conn.executemany("INSERT INTO membership_edges (entry_id, target_path) VALUES (?, ?)", inserted)
+    return bool(deleted or inserted)
 
 
 def _stored(conn: sqlite3.Connection, ids: list[str] | None = None, *, yielding: bool = False) -> list[_Stored]:
@@ -2160,7 +2222,9 @@ def ensure_unlisted(
     (`FOLD_MODES`). A reader that can serve the rows it has, and has another
     thread to bring them forward, passes `defer`: any movement of the vault
     then answers unlisted with no fold and no scheduling. The scheduled pass
-    itself passes `background`.
+    itself passes `background`. Membership edges that the graph did not have at
+    the last fold are no movement of the vault: every mode asks for them
+    (`_pull_owed_edges`), and the rows count as current meanwhile.
 
     `abstains_on_lag` says the reader answers warming while the catalogue is
     behind by unlisted work, so a background build scheduled for that lag
@@ -2203,6 +2267,7 @@ def ensure_unlisted(
             freshness_stamp and catalogue.freshness_stamp() == freshness_stamp
             and not catalogue.pending() and catalogue.tags_filled() and _rules_hold(root, catalogue)
         ):
+            _pull_owed_edges(root, catalogue, fold)
             return READY, catalogue, index_stale
         with _inline_lock(root.absolute()):
             result = catalogue.update(freshness_stamp=freshness_stamp or None, fill_tags=True)
@@ -2210,7 +2275,54 @@ def ensure_unlisted(
     if index_stale and abstains_on_lag and working_set_runtime.fold_after_held_index(root):
         return READY, catalogue, True  # its reader needs that index build too, and a fold before it would not mirror it
     unlisted = _advance(root, catalogue, index, freshness_stamp, fold, visible, registry_visible, cold=abstains_on_lag)
+    if not unlisted:  # else the pass that brings the pages forward asks the graph too
+        _pull_owed_edges(root, catalogue, fold)
     return READY, catalogue, unlisted or index_stale
+
+
+#: The share of its time that a vault may spend on asking a graph that has no edges to give yet: one part in this many.
+#: The question can be a proof of the whole graph, so its cost decides how long the next one waits.
+EDGE_REST_FACTOR = 20
+#: The longest wait between two such questions, in seconds.
+EDGE_REST_MAX_SECONDS = 300.0
+#: When each vault may next ask, on the monotonic clock. A graph that gave its edges has no entry.
+_EDGE_RESTS: dict[Path, float] = {}
+
+
+def _rest_after(vault_root: Path, edge_state: str, asked: float) -> None:
+    """Record what the graph answered to a question put at `asked`, for `_pull_owed_edges`."""
+    key = Path(vault_root).absolute()
+    if edge_state == EDGES_AVAILABLE:
+        _EDGE_RESTS.pop(key, None)
+        return
+    now = time.monotonic()
+    _EDGE_RESTS[key] = now + min((now - asked) * EDGE_REST_FACTOR, EDGE_REST_MAX_SECONDS)
+
+
+def _pull_owed_edges(root: Path, catalogue: ContextCatalogue, fold: str) -> None:
+    """Fetch the membership edges that the last fold could not, for a catalogue whose pages are current.
+
+    Nothing else would: the vault has not moved, so no fold is due. A managed request leaves the question to the
+    background slot in every mode, `defer` too, since a graph that becomes ready moves no page.
+    """
+    from . import epistemic_graph
+
+    if (
+        catalogue.graph_state() == EDGES_AVAILABLE
+        or time.monotonic() < _EDGE_RESTS.get(root.absolute(), 0.0)
+        or not epistemic_graph.graph_enabled()
+    ):
+        return
+    if _managed() and fold != FOLD_BACKGROUND:
+        def pull() -> None:
+            with closing(ContextCatalogue(root)) as own:
+                own.pull_edges()
+
+        working_set_runtime._schedule_build(root, job=pull, label="context catalogue edges")
+        return
+    with _inline_lock(root.absolute()):
+        # In the catalogue's own scope, as `fold_paths`: the caller's may hide pages, and every caller shares the rows.
+        contextvars.Context().run(catalogue.pull_edges)
 
 
 def _advance(

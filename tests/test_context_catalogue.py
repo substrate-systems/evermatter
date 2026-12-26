@@ -16,6 +16,8 @@ import time
 from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from conftest import _drain_background_threads
@@ -355,32 +357,99 @@ def test_ensure_builds_inline_when_unmanaged_and_in_the_background_when_managed(
     assert state == cc.READY and catalogue is not None and catalogue.built() and not stale
 
 
-@pytest.mark.parametrize("graph", [True, False])
-def test_the_reader_after_a_first_build_walks_the_vault_only_for_a_graph_that_was_missing(
-    vault: Path, monkeypatch: pytest.MonkeyPatch, graph: bool
-) -> None:
-    """The first build of a catalogue keeps the vault's stamp, so the next start does not fold the vault again."""
+def _late_graph(vault: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[list[bool], list[threading.Thread]]:
+    """A graph that gives no edges until the first list is emptied, and the thread of each question put to it."""
     _seed(vault)
-    if graph:
-        _graph(vault)
-    else:
-        monkeypatch.setattr(cc, "_membership_edges", lambda *_args: (cc.EDGES_WARMING, []))
-    walks: list[str] = []
-    update = cc.ContextCatalogue.update
-    monkeypatch.setattr(
-        cc.ContextCatalogue, "update", lambda self, *args, **named: walks.append("update") or update(self, *args, **named)
-    )
+    _graph(vault)
+    warming, asked = [True], []
+    pull, token = cc._membership_edges, cc._graph_token
 
-    first = cc.ensure(vault, freshness_stamp="one")[1]
-    assert first is not None and first.built() and walks == []
-    cc.ensure(vault, freshness_stamp="one")
-    assert walks == ([] if graph else ["update"])
+    def edges(*args: Any) -> tuple[str, list[tuple[str, str]]]:
+        asked.append(threading.current_thread())
+        return (cc.EDGES_WARMING, []) if warming else pull(*args)
 
-    page = _page(vault, "mooring-lines", "topics: [harbour]\nsummary: Rewritten after the build.\n")
-    walks.clear()
-    held = cc.ensure(vault, freshness_stamp="two")[1]
-    assert held is not None and walks == ["update"]
-    assert next(entry for entry in held.entries() if entry.path == page).description == "Rewritten after the build."
+    monkeypatch.setattr(cc, "_membership_edges", edges)
+    monkeypatch.setattr(cc, "_graph_token", lambda *args: "" if warming else token(*args))
+    return warming, asked
+
+
+@pytest.mark.parametrize("fold", cc.FOLD_MODES)
+@pytest.mark.parametrize("managed", [False, True], ids=["unmanaged", "managed"])
+def test_a_graph_that_is_ready_late_brings_its_edges_with_no_walk_of_the_pages(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, managed: bool, fold: str
+) -> None:
+    """Catches a page that stays out of the topic it inherits until the vault moves again."""
+    warming, asked = _late_graph(vault, monkeypatch)
+    monkeypatch.setattr(cc, "EDGE_REST_FACTOR", 0)
+    first = cc.ensure_unlisted(vault, freshness_stamp="one", fold=cc.FOLD_BACKGROUND)[1]
+    assert first is not None and first.built() and first.freshness_stamp() == "one", "the pages are folded"
+    folds = []
+    monkeypatch.setattr(cc.ContextCatalogue, "_write", lambda *_args, **_named: folds.append("fold") or {})
+    monkeypatch.setattr(working_set_runtime, "warm_coalesce_seconds", lambda: 0.0)
+    monkeypatch.setattr(cc, "_managed", lambda: managed)
+
+    def ensure() -> cc.ContextCatalogue:
+        catalogue = cc.ensure_unlisted(vault, freshness_stamp="one", fold=fold)[1]
+        working_set_runtime.join_builds(vault)
+        assert catalogue is not None
+        return catalogue
+
+    asked.clear()
+    before = ensure().generation()
+    assert ensure().graph_state() == cc.EDGES_WARMING and len(asked) == 2
+    warming.clear()
+    catalogue = ensure()
+
+    assert catalogue.graph_state() == cc.EDGES_AVAILABLE and catalogue.generation() > before
+    assert catalogue.membership_edges()[f"{INSIGHTS}/dock-roster.md"] == (f"{INSIGHTS}/mooring-lines.md",)
+    ensure()
+    assert len(asked) == 3 and folds == [], "one question brings the edges, and none follows it"
+    on_request = [thread is threading.current_thread() for thread in asked]
+    assert on_request == [not managed or fold == cc.FOLD_BACKGROUND] * 3, "no managed request reads the graph itself"
+
+
+def test_a_graph_that_stays_unready_is_asked_for_a_small_share_of_the_time(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a proof of the whole graph in front of every recall while a large graph is still being built."""
+    warming, asked = _late_graph(vault, monkeypatch)
+    clock = [1000.0]
+    monkeypatch.setattr(cc, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    edges = cc._membership_edges
+    monkeypatch.setattr(cc, "_membership_edges", lambda *args: clock.__setitem__(0, clock[0] + 2.0) or edges(*args))
+
+    for _recall in range(5):
+        cc.ensure_unlisted(vault, freshness_stamp="one")
+    assert len(asked) == 1, "the first build asked, for two seconds"
+    clock[0] += 2.0 * cc.EDGE_REST_FACTOR
+    for _recall in range(5):
+        cc.ensure_unlisted(vault, freshness_stamp="one")
+    assert len(asked) == 2
+    warming.clear()
+    clock[0] += cc.EDGE_REST_MAX_SECONDS
+    catalogue = cc.ensure_unlisted(vault, freshness_stamp="one")[1]
+    assert catalogue is not None and catalogue.graph_state() == cc.EDGES_AVAILABLE
+
+
+def test_a_fold_beside_the_late_edges_loses_neither_rows_nor_edges(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches edges compared with entries that another writer replaced before they were stored."""
+    warming, _asked = _late_graph(vault, monkeypatch)
+    catalogue = cc.ContextCatalogue(vault)
+    catalogue.rebuild(freshness_stamp="one")
+    warming.clear()
+    page = _page(vault, "mooring-lines", "topics: [harbour]\nsummary: Folded in between.\n")
+    late = cc._membership_edges
+    between = [cc.ContextCatalogue(vault)]
+
+    def edges(*args: Any) -> tuple[str, list[tuple[str, str]]]:
+        if between:
+            between.pop().update([page])
+        return late(*args)
+
+    monkeypatch.setattr(cc, "_membership_edges", edges)
+    assert catalogue.pull_edges() is True
+    assert catalogue.membership_edges()[f"{INSIGHTS}/dock-roster.md"] == (page,)
+    assert next(entry for entry in catalogue.entries() if entry.path == page).description == "Folded in between."
 
 
 def test_stopping_the_runtime_abandons_a_running_catalogue_pass(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
