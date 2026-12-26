@@ -15325,6 +15325,35 @@ def _standing_marker_owns_the_pass(
     ) is not None and _caller_can_carry_pending(vault_root, mutation_coordinator)
 
 
+def _first_build_is_owed_here(
+    vault_root: Path,
+    mutation_coordinator: mutation_lock.VaultMutationCoordinator,
+) -> bool:
+    """Whether this request itself must pay the marker of a first build that a stopped server left.
+
+    Only a drain raises that marker, so without one the request would have built the graph. A command, and a
+    server with neither a drain nor a watcher's periodic pass, has nobody else who pays it. The request pays it
+    as one without graph input pays any marker (`index_sync.upsert_after_write`), before its own dispatch, so
+    no second pass is registered behind a standing marker. Custody and a background caller leave it, as there.
+    """
+    from . import file_watcher, graph_drain
+    from .writer_lease import active_derived_batch_custody
+
+    try:
+        details = deferred_index.graph_full_rebuild_details(vault_root)
+    except deferred_index.GraphFullRebuildStateUnavailable:
+        return False
+    return (
+        details is not None
+        and details.first_build
+        and _caller_has_pending_boundary(vault_root, mutation_coordinator)
+        and not graph_sync.standalone_join_is_waived()
+        and not active_derived_batch_custody(vault_root)
+        and not graph_drain.running()
+        and not file_watcher.reconciling(vault_root)
+    )
+
+
 def _failure_left_to_the_queue(
     vault_root: Path,
     error: BaseException,
@@ -15724,6 +15753,14 @@ def upsert_after_write(
             if startup_pending:
                 return GraphDispatchResult("failed", "graph_startup_source_unproved", required)
         if required is not None and not index.available():
+            if _first_build_is_owed_here(vault_root, mutation_coordinator):
+                paid = converge_full_graph_marker(vault_root)
+                if paid.outcome != "completed" and paid.whole_vault_attempted:
+                    # As after a failed build that a save registered: the debt stays, as an ordinary marker.
+                    deferred_index.mark_graph_full_rebuild(vault_root, generation=required.generation)
+                acknowledged = graph_sync.acknowledged_checkpoint(vault_root)
+                if acknowledged and acknowledged.covers(required):
+                    return GraphDispatchResult("completed", "graph_rebuild_completed", required)
             predecessor_state = index._graph_sync_predecessor_state(required)
             unreadable = predecessor_state == "graph_sync_predecessor_unreadable"
             covered_gap = predecessor_state == "graph_sync_gap_covered_by_receipts"
