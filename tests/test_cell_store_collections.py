@@ -245,6 +245,7 @@ def test_only_a_lease_that_a_live_process_can_hold_stops_the_page_saves(cell, mo
     twin.write_text("# Twin\n")
     step(root, host, f"migrate:{FIRST}", monkeypatch)
     twin.unlink()
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", "30")
     with closing(sqlite3.connect(cell_lease.database_path(root))) as db, db:
         assert db.execute("UPDATE leases SET holder = 'another process', expires_at = ?",
                           (time.time() + ends_in,)).rowcount == 1
