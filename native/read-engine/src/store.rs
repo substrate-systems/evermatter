@@ -24,9 +24,10 @@ use crate::protocol::{FileIdentity, Reason, StoreRef};
 /// The worker's collection store, which holds the store identity (`connection.STORE_FILENAME` in Python).
 /// The integration test reads that constant and fails when the two disagree.
 pub const STORE_FILE: &str = "collections.sqlite";
-/// The one store that this engine reads and writes, `schema.SCHEMA_VERSION` as a text. A test compares the two. A store
-/// with another number may hold what the engine does not know, so Python answers there.
-pub const STORE_SCHEMA: &str = "25";
+/// The stores that this engine reads and writes, each a `schema.SCHEMA_VERSION` as a text. A test looks for Python's own.
+/// A store with another number may hold what the engine does not know, so Python answers there. From 26 on the store keeps
+/// the history of each collection's shape (`record::keeps_shapes`).
+pub const STORE_SCHEMAS: [&str; 2] = ["25", "26"];
 /// The table of the custody mark file that holds a row once the worker has seen custody
 /// (`session_emission.CUSTODY_TABLE`).
 const CUSTODY_TABLE: &str = "custody";
@@ -370,7 +371,7 @@ impl Store {
         if store_id != store.store_id || instance_id != store.instance_id {
             return Err(Reason::IdentityMismatch);
         }
-        if schema.as_deref() != Some(STORE_SCHEMA) {
+        if !schema.is_some_and(|schema| STORE_SCHEMAS.contains(&schema.as_str())) {
             return Err(Reason::StoreSchema);
         }
         window.commit_seq = commit_seq;

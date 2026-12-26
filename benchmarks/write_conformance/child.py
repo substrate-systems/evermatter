@@ -175,7 +175,9 @@ async def _quiet(camera: Any, store: Path, vault: Path, order: Order, seconds: f
         await asyncio.sleep(_LOOK_SECONDS)
 
 
-def _titles_at_hand(vault: Path, bring_up: bool = True, left: Any = None) -> tuple[bool, Any]:
+def _titles_at_hand(
+    vault: Path, bring_up: bool = True, left: Any = None, *, targets: dict[str, tuple[str, ...]] | None = None,
+) -> tuple[bool, Any]:
     """Bring Python's title index up to the store before a step. Returns whether the step before had left it behind.
 
     Every commit leaves the index behind, and its next reader builds it again. A save that comes before that reader
@@ -191,9 +193,15 @@ def _titles_at_hand(vault: Path, bring_up: bool = True, left: Any = None) -> tup
     # A build that the last step started may end before or after this look.
     if not find.await_recall_resolver_warm(CALL_SECONDS):
         raise NotQuiet("a build of the link or title index still runs")
-    behind, state = find.borrow_query_resolver(vault, schedule_rebuild=False) is None, read.scope_triple(vault, "vault")
-    if behind and bring_up and find.await_query_resolver_build(vault, CALL_SECONDS) is None:
-        raise NotQuiet("Python's title index did not come up to the store, so a save would be judged without it")
+    resolver = find.borrow_query_resolver(vault, schedule_rebuild=False)
+    behind, state = resolver is None, read.scope_triple(vault, "vault")
+    if behind and bring_up:
+        resolver = find.await_query_resolver_build(vault, CALL_SECONDS)
+        if resolver is None:
+            raise NotQuiet("Python's title index did not come up to the store, so a save would be judged without it")
+    if targets is not None:
+        # Buckets are immutable. Take the map that the read will use, before another commit can replace it.
+        targets.update(resolver.titles)
     return behind and state != left, None if bring_up else state
 
 
@@ -487,7 +495,8 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
             at = candidates.At(case.id, number)
             spent("other")
             paused += number % PAUSE_EVERY == 0
-            titles_behind, left = await asyncio.to_thread(_titles_at_hand, vault, step.tool not in cores, left)
+            targets = {} if step.expect == READ and not arguments.real else None
+            titles_behind, left = await asyncio.to_thread(_titles_at_hand, vault, step.tool not in cores, left, targets=targets)
             spent("title index")
             view.ready()
             sources.step(f"{case.id}#{number}")
@@ -531,8 +540,9 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
                 "reply": outcome.reply, "claims": says == SAVED and not removes, "changed": moved, "seconds": seconds,
                 "minted": sorted({mint.site.split("<")[0] for mint in minted}),
                 "mints": [(mint.site, mint.value.hex()) for mint in minted],
+                "routed": candidate.routed.get(at) if arguments.served else None,
                 "python_made": candidate.by(at) if arguments.served else None, "titles_behind": titles_behind,
-                "titles_moved": titles_moved,
+                "titles_moved": titles_moved, "titles": targets,
                 "advice_left_out": sorted(left_out),
             })
             if arguments.history is not None and says != step.expect:

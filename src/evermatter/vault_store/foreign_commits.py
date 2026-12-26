@@ -68,8 +68,8 @@ class _Followed:
     owes: bool = False
     #: The page of each save of the core that Python's own save hands to the due state, once for each save (`_governed`).
     governed: list[str] = field(default_factory=list)
-    #: Rows of the core whose due-state step is owed: each one's collection and transition.
-    rows: list[tuple[str, str]] = field(default_factory=list)
+    #: Rows of the core whose due-state step is owed.
+    rows: list[SavedRow] = field(default_factory=list)
     #: The last records transaction whose row these caches know.
     txn: int = 0
     #: How many of the core's commits handed their paths on. The start check covers what an earlier run left.
@@ -182,6 +182,12 @@ def _accounted(followed: _Followed, now: _Seen) -> bool:
     return counted + sum(made in own for made in range(seen.revision + 1, now.revision + 1)) == moved
 
 
+class SavedRow(NamedTuple):
+    collection: str
+    transition: str
+    manifest_written: bool
+
+
 class Owed(NamedTuple):
     """What the core's commits leave to the store thread."""
 
@@ -190,7 +196,7 @@ class Owed(NamedTuple):
     #: The page that each save counts as, one for each save that has one.
     governed: tuple[str, ...]
     #: The rows whose due-state step the caller does.
-    rows: tuple[tuple[str, str], ...]
+    rows: tuple[SavedRow, ...]
     #: The store's point pair at a snapshot whose commits they all come from. A later one would cover a commit still owed.
     points: Points
 
@@ -295,9 +301,14 @@ def _follow_rows(conn: Connection, followed: _Followed) -> None:
                 "SELECT value FROM store_meta WHERE key > ? AND key < ? "
                 "AND json_extract(value, '$.terminal.leaf_result.audit_correlation') = ? ORDER BY key DESC LIMIT 1",
                 (RESULT, RESULT + "~", transition)).fetchone()
-            for intent in json.loads(result[0])["intents"] if result else []:
+            if result is None:
+                continue
+            saved = json.loads(result[0])
+            added_fields = saved["terminal"]["leaf_result"].get("added_fields")
+            for intent in saved["intents"]:
                 if "row_saved" in intent:
-                    followed.rows.append((intent["row_saved"], transition))
+                    followed.rows.append(SavedRow(
+                        intent["row_saved"], transition, bool(added_fields or intent.get("collection_made"))))
 
 
 def _governed(conn: Connection, seen: _Seen, now: _Seen) -> list[str]:

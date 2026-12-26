@@ -154,6 +154,9 @@ pub fn record(request: &Request, store: &Connection) -> Result<Decision, Refusal
         made(&mut plan, J::Null);
         return Ok(Decision::Commit(Box::new(plan)));
     }
+    if super::keeps_shapes(store)? {
+        return Err(Refusal::ShapeHistory);
+    }
     // A path or a page that is retired may hide what is there from the caller.
     let retired = request.state.get("records").and_then(|records| records.get("tombstones"));
     require(retired.and_then(Value::as_array).is_some_and(Vec::is_empty), NameUnresolved)?;
@@ -433,6 +436,9 @@ impl Draft {
 
     /// Store the collection, its first row and the intent, and give the answer of the call (`_created_reply`).
     fn commit(self, tx: &Connection, turn: &Turn) -> Result<J, Refusal> {
+        if super::keeps_shapes(tx)? {
+            return Err(Refusal::Conflict);
+        }
         self.is_free(tx).and_then(|()| self.has_room(tx, turn.at_ns)).map_err(|_| Refusal::Conflict)?;
         let taken = "SELECT m.manifest_text FROM collections c JOIN collection_manifests m \
                      ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version LIMIT ?";

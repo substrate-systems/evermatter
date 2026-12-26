@@ -221,7 +221,11 @@ def test_a_followed_commit_reaches_the_due_state_queue_with_its_point(followed, 
     monkeypatch.setattr(
         due_state, "apply_observation_write_delta", lambda _root, **delta: observed.append((delta["path"], delta["terms"])))
     row = ("Records/Tides/_collection.md", "0" * 24)
-    monkeypatch.setattr(due_state, "apply_saved_row", due_state._queued(lambda _root, *saved: observed.append(saved)))
+    monkeypatch.setattr(
+        due_state, "apply_saved_row",
+        due_state._queued(lambda _root, collection, transition, manifest_written: observed.append(
+            (collection, transition) if not manifest_written else None)),
+    )
     due_state.reconcile(root)  # without a projection the drainer applies nothing
     due_state_queue.start(root)
     try:
@@ -416,8 +420,13 @@ def test_a_page_that_the_core_created_has_its_question_whose_it_is_opened(follow
     waits until the daily rotation reaches the page, and never comes where that is off."""
     root, _dropped = followed
     tide = PAGE.format("Tide table")
+    due_state.reconcile(root)
     with another_process(monkeypatch, marked=True):
         write.commit(writer, put(tide, identified("Tide table").replace(b"---\n", b"---\nproject: harbour\n", 1)))
+    # A store turn can finish the page delta before the request worker asks the question.
+    due_state.refresh_after_writes(root, [due_state.PageWrite(tide)], governed=(tide,))
+    assert tide not in due_state.load(root)["categories"].get("ownership_review", {})
+    writes = due_state.emission_ledger(root)["writes"]
     reply = save_protocol.SaveReply(
         save_protocol.SAVED, None, terminal={"path": tide, "leaf_result": {}},
         intents=[{"wrote": [tide], "created": [tide] if created else [], "advice_skipped": ["ownership"]}])
@@ -429,6 +438,8 @@ def test_a_page_that_the_core_created_has_its_question_whose_it_is_opened(follow
     contextvars.copy_context().run(follow)
     page_id = memory_refs.read_identity(find_corpus.parse_page(root / tide, 0, root).frontmatter).id
     assert list(ownership_rotation.asked(root)) == ([page_id] if created else [])
+    assert (tide in due_state.load(root)["categories"].get("ownership_review", {})) is created
+    assert due_state.emission_ledger(root)["writes"] == writes
 
 
 @pytest.mark.parametrize("linked", [
