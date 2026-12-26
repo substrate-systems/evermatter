@@ -1,11 +1,14 @@
 """Role support is represented, current, and relative to the reader."""
 
+import sqlite3
+import threading
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 from test_artifact_role_review import ORIGIN, method, pending
 
-from evermatter import audit, due_state, find, semantic_contract
+from evermatter import artifact_role_state, audit, due_state, find, semantic_contract
 
 FAMILIES = ["artifact_role_promotion", "transient_state_review"]
 DEST = "Knowledge Base/Notes/Custom/method.md"
@@ -707,3 +710,20 @@ def test_stored_role_support_rechecks_status_definitions_without_reconcile(tmp_p
         hidden, unknown = artifact_role_state.served(tmp_path, egress.release_walk_filter(tmp_path))
     assert hidden == [] and unknown == dict.fromkeys(FAMILIES, "unknown")
     assert (tmp_path / ORIGIN).read_bytes() == original
+
+
+def test_a_rebuild_waits_for_another_writer_of_the_role_store(tmp_path):
+    """A lock of a moment ended the whole rebuild of what is due, so follow-ups stayed stale on a busy machine."""
+    write(tmp_path, method())
+    due_state.reconcile(tmp_path)
+    other = sqlite3.connect(artifact_role_state.store_path(tmp_path), isolation_level=None, check_same_thread=False)
+    with closing(other):
+        other.execute("BEGIN EXCLUSIVE")
+        release = threading.Timer(0.5, other.execute, ("COMMIT",))
+        release.start()
+        try:
+            rebuilt = due_state.reconcile(tmp_path)
+        finally:
+            release.join()
+
+    assert rebuilt["role_state"]["has_origins"]
