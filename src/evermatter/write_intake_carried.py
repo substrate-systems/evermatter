@@ -73,7 +73,7 @@ def carries(landed_custody: Custody, landed: Mapping[str, Any], kept_custody: Cu
 
 
 def holds_beside(landed: Mapping[str, Any], beside: Iterable[tuple[str, Any]], custody: Custody,
-                 refused: frozenset[str], known: frozenset[str]) -> bool:
+                 known: frozenset[str]) -> bool:
     """Whether the `landed` call holds the values `beside` a kept call: the ones that its command has no argument for.
 
     Such a value was sent, so it is in the later save too, under its own name; a text can stand in any text there.
@@ -87,8 +87,7 @@ def holds_beside(landed: Mapping[str, Any], beside: Iterable[tuple[str, Any]], c
     def stands(name: str, value: Any) -> bool:
         if value is None or value is False or value in ("", [], {}) or name in _ACCOUNT | versions:
             return True
-        # An unsupported kind is in no save (`_corrected`).
-        if (name, value) in given or name == "kind" and name in refused:
+        if (name, value) in given:
             return True
         if isinstance(value, Mapping):
             return all(stands(str(part), each) for part, each in value.items())
@@ -121,6 +120,9 @@ def finds_its_place(call: Mapping[str, Any]) -> bool:
 
 def _holds(kept: Mapping[Key, Any], landed: Mapping[Key, Any], refused: frozenset[str]) -> bool:
     """The rule: `landed` sets each value of `kept`, and another value only where the refusal was about it."""
+    if PLACES & (landed.keys() - kept.keys()):
+        # The kept edit named no place. The same value at any place can be another edit, as for a corrected place.
+        return False
     dated = ("content", "as_of") if "as_of" in refused and _dates_its_text(kept, landed) else ()
     other = [key for key, value in kept.items() if not (
         key in landed and landed[key] == value or _measured_again(key, kept, landed) or key in dated)]

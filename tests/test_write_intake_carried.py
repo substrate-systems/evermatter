@@ -340,7 +340,7 @@ def test_a_new_body_for_a_page_named_by_its_title_is_kept_and_lands_by_its_redee
     saved = client.land("manage_memory", _redeem(ref, {"note": page}))
     assert saved["redeemed"] == {"ref": ref, "state": "applied"}
     assert not _open(client.vault, ref)
-    assert "The shed is damp." in client.land("read_page", {"page": "Ladder"})["content"]
+    assert "The shed is damp." in client.land("read_page", {"page": "Ladder"})["body"]
 
 
 def test_only_the_same_new_body_under_the_page_id_closes_the_refused_one(client: _Client) -> None:

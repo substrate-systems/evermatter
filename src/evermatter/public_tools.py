@@ -48,13 +48,14 @@ Reading = tuple[str, dict[str, Any], dict[str, Any]]
 
 
 class Refusal(Exception):
-    """A wire call that no grouped command can take, with the values that would work."""
+    """A wire call that no grouped command can take, with the values that would work and the fields that it lacks."""
 
-    def __init__(self, code: str, message: str, candidates: tuple[str, ...] = ()) -> None:
+    def __init__(self, code: str, message: str, candidates: tuple[str, ...] = (), missing: tuple[str, ...] = ()) -> None:
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
         self.candidates = candidates
+        self.missing = missing
 
 
 class Context:
@@ -711,7 +712,7 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
         raise Refusal("INVALID_ARGUMENT", f"{', '.join(sorted(stray))} does not apply to {action}.")
     missing = [key for key in _EDIT_ACTION_FIELDS[action][1] if wire.get(key) is None]
     if missing:
-        raise Refusal("MISSING_ARGUMENT", f"{action} needs {', '.join(missing)}.")
+        raise Refusal("MISSING_ARGUMENT", f"{action} needs {', '.join(missing)}.", missing=tuple(missing))
     if action == "remove_observation" and wire.get("preview"):
         raise Refusal("INVALID_ARGUMENT", "remove_observation has no preview.")
     if action in _CLAIM_ACTIONS:
@@ -720,6 +721,7 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
             raise Refusal(
                 "INVALID_ARGUMENT",
                 f"{action} names its claim once, as `unit` or an exact `span`; this call gives {given}.",
+                missing=("unit",) if given == "neither" else (),
             )
         if action == "assess_observation" and all(
             wire.get(key) is None for key in ("verdict", "check_by", "links")
@@ -729,11 +731,11 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
                 "assess_observation needs a verdict, a check_by, or links.",
             )
     if action == "replace_text":
-        paired = [wire.get(key) is not None for key in ("old_text", "new_text")]
-        if wire.get("edits") is not None and any(paired):
+        absent = tuple(key for key in ("old_text", "new_text") if wire.get(key) is None)
+        if wire.get("edits") is not None and len(absent) < 2:
             raise Refusal("INVALID_ARGUMENT", "replace_text takes old_text and new_text, or edits, not both.")
-        if wire.get("edits") is None and not all(paired):
-            raise Refusal("MISSING_ARGUMENT", "replace_text needs old_text and new_text, or edits.")
+        if wire.get("edits") is None and absent:
+            raise Refusal("MISSING_ARGUMENT", "replace_text needs old_text and new_text, or edits.", missing=absent)
     if action == "replace_body" and not _is_id(wire["note"]):
         raise Refusal("MISSING_ARGUMENT", "replace_body needs the page id that read_page returned in `note`.")
     if action == "set_fields" and len(wire["fields"]) != 1:

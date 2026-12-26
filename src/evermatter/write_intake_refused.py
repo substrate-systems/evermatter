@@ -50,6 +50,11 @@ def arguments(error: BaseException, tool: str | None = None) -> frozenset[str]:
     return frozenset(names)
 
 
+def missing(error: BaseException) -> frozenset[str]:
+    """The fields that the typed tool of the refused call needs and did not get, as the tool spells them."""
+    return frozenset(name for each in _chain(error) for name in _texts(getattr(each, "missing_fields", None)))
+
+
 def of_code(code: object) -> frozenset[str]:
     """What a refusal with `code` was about, where the code alone says it."""
     if not isinstance(code, str):

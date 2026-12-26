@@ -90,6 +90,8 @@ def refusal(
     # none of them: no save could hold it.
     reply.refused_fields = tuple(sorted({
         part for p in problems if p["type"] not in (_MISSING, _EXTRA) for part in p["loc"] if isinstance(part, str)}))
+    reply.missing_fields = tuple(sorted({
+        p["loc"][-1] for p in problems if p["type"] == _MISSING and isinstance(p["loc"][-1], str)}))
     return reply
 
 

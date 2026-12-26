@@ -1050,7 +1050,8 @@ def _kept(error: Exception, intake_id: str, row: _Taken, overrides: Any) -> Exce
             error, write_intake_kept.Keeping(intake_id, attempts=row.attempts + 1), fill=row.fill,
             overrides=overrides,
             places=write_intake_kept.place_slots(
-                merge(row.arguments, overrides or {}), row.tool, write_intake_refused.arguments(error, row.tool)),
+                merge(row.arguments, overrides or {}), row.tool, write_intake_refused.arguments(error, row.tool),
+                write_intake_refused.missing(error)),
         )
     return error
 

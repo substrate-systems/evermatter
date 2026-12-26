@@ -268,9 +268,10 @@ class PublicSurface:
                     command_name, leaf = tool.translate(wire, _CONTEXT)
                 except Refusal as refusal:
                     selected = _selected_call(tool, wire, commands, translate=False)
-                    raise OpError(refusal.code, f"{name}: {refusal.message}",
-                                  details={"candidates": list(refusal.candidates)} if refusal.candidates else None,
-                                  ) from None
+                    refused = OpError(refusal.code, f"{name}: {refusal.message}",
+                                      details={"candidates": list(refusal.candidates)} if refusal.candidates else None)
+                    refused.missing_fields = refusal.missing
+                    raise refused from None
                 command = resolve_command(command_name, commands)
                 if command is None:
                     raise OpError("INVALID_OPERATION", f"{name} is not available on this server.")

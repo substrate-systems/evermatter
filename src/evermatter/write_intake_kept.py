@@ -1037,8 +1037,10 @@ def fill_sentence(fill: str) -> str:
             "reply gives it, and so does a query of the collection.")
 
 
-def place_slots(arguments: Mapping[str, Any], tool: str | None, refused: Collection[str]) -> dict[str, Any]:
-    """The overrides that a redeem leaves to fill where the kept call `arguments` was refused for the place it names.
+def place_slots(arguments: Mapping[str, Any], tool: str | None, refused: Collection[str],
+                missing: Collection[str] = ()) -> dict[str, Any]:
+    """The overrides that a redeem leaves to fill where the kept call `arguments` was refused for the place it names,
+    or for a place among the `missing` arguments of its tool.
 
     A later edit with a corrected place is another edit for `write_intake_carried`, so only this redeem closes the row.
     Each slot stands under the name that the stored call uses, in its `operation` where the call has one.
@@ -1047,15 +1049,22 @@ def place_slots(arguments: Mapping[str, Any], tool: str | None, refused: Collect
     from .write_intake_carried import PLACES
 
     routes = TOOLS[tool].routes if tool in TOOLS else ()
-    names = {spelled for leaf in PLACES.intersection(refused) for spelled in (
-        leaf, *(names[leaf] for route in routes for names in (route.inverse, route.spelled) if leaf in names))}
+
+    def spelled(places: Collection[str]) -> set[str]:
+        return {name for leaf in places for name in (
+            leaf, *(names[leaf] for route in routes for names in (route.inverse, route.spelled) if leaf in names))}
+
+    lacking = spelled(PLACES).intersection(missing)
+    names = spelled(PLACES.intersection(refused)) | lacking
     if not names:
         return {}
-    slots: dict[str, Any] = {name: PLACE_SLOT for name in arguments if name in names}
+    edits = arguments.get("edits")
+    top = arguments if isinstance(edits, list) else (*arguments, *sorted(lacking))
+    slots: dict[str, Any] = {name: PLACE_SLOT for name in top if name in names}
     if isinstance(operation := arguments.get("operation"), Mapping):
         slots |= {"operation": within} if (within := place_slots(operation, tool, refused)) else {}
-    if isinstance(edits := arguments.get("edits"), list) and any(
-            isinstance(edit, Mapping) and names.intersection(edit) for edit in edits):
+    if isinstance(edits, list) and (lacking or any(
+            isinstance(edit, Mapping) and names.intersection(edit) for edit in edits)):
         slots["edits"] = f"<all the edits, with {PLACE_SLOT[1:-1]}>"  # an override replaces a list whole
     return slots
 
@@ -1407,7 +1416,7 @@ def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: Ba
     a fault without a code, a committed or unknown outcome, a login the service could not verify
     (an authority refusal), a refusal that wrote a held candidate, a busy answer whose leaf wrote nothing. Returns the refusal to answer
     with in place of `error`, if any."""
-    from . import cli_ops, write_intake
+    from . import cli_ops, write_intake, write_intake_refused
 
     if getattr(error, "kept", None) is not None or not isinstance(error, Exception):
         return None
@@ -1429,7 +1438,8 @@ def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: Ba
         captured = replace(captured, resend_claim=_resend_claim(resend))
         attempt = captured.attempted(refusal, error=error)
         kept = keep_with_files(Path(vault_root), attempt)
-        mark(error, kept, fill=captured.fill, places=place_slots(captured.arguments, captured.tool, attempt.refused))
+        mark(error, kept, fill=captured.fill, places=place_slots(
+            captured.arguments, captured.tool, attempt.refused, write_intake_refused.missing(error)))
 
 
 def _resend_claim(resend: Callable[[], str | None] | None) -> str | None:
@@ -1771,7 +1781,7 @@ def _stands_for(conn: sqlite3.Connection, vault_root: Path, row: sqlite3.Row, cu
     refused = (write_intake_refused.of_code(row["error_code"]) if row["refused_arguments"] is None
                else frozenset(json.loads(row["refused_arguments"])))
     return (write_intake_carried.carries(custody, leaf, kept_custody, kept_leaf, refused)
-            and write_intake_carried.holds_beside(leaf, beside, kept_custody, refused, _field_names()))
+            and write_intake_carried.holds_beside(leaf, beside, kept_custody, _field_names()))
 
 
 def _left_out(surface: Any, arguments: Mapping[str, Any], leaf: Mapping[str, Any]) -> list[tuple[str, Any]]:

@@ -154,4 +154,4 @@ def test_a_value_that_the_command_has_no_argument_for_stands_in_the_later_save(n
     """Defect: a value under a name that the command does not take was dropped, and the row that held it closed."""
     known = frozenset({"tags", "heading", "replace_all", "as_of", "expected_hash", "options"})
 
-    assert write_intake_carried.holds_beside(_LANDED, [(name, value)], _CUSTODY, frozenset(), known) is stands
+    assert write_intake_carried.holds_beside(_LANDED, [(name, value)], _CUSTODY, known) is stands
