@@ -55,7 +55,10 @@ pub struct Rules {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     pub reference: String,
+    /// The unit as its author wrote it: its sentence, then its tags and its `(context)`.
     pub text: String,
+    /// Its sentence alone.
+    pub sentence: String,
     /// The title of its page.
     pub title: String,
     /// The day that its author gave it, or nothing.
@@ -330,16 +333,21 @@ impl<'a> Session<'a> {
                 continue;
             }
             let (rows, targets) = self.rows(unit)?;
-            let (content, context) = texts.get(&unit.key).ok_or(Reason::PageUnported)?;
+            let (content, tags, context) = texts.get(&unit.key).ok_or(Reason::PageUnported)?;
+            let tags: &[String] = if unit.form == Form::Compact { tags } else { &[] };
+            let date = match rows.as_of {
+                Some(day) => day,
+                None => own_time(context.as_deref().unwrap_or_default())?,
+            };
+            // A context that says only the unit's date is not said again beside that date.
+            let said = context.as_deref().filter(|context| *context != date);
             found.push(Candidate {
                 line: Line {
                     reference,
-                    text: content.trim_matches(space).to_owned(),
+                    text: authored(content, tags, said).trim_matches(space).to_owned(),
+                    sentence: content.trim_matches(space).to_owned(),
                     title: self.pages.page(path)?.title.clone(),
-                    date: match rows.as_of {
-                        Some(day) => day,
-                        None => own_time(context.as_deref().unwrap_or_default())?,
-                    },
+                    date,
                     kind: unit.kind.clone(),
                     categories: self.categories(unit)?,
                     check_by: rows.check_by,
@@ -364,21 +372,29 @@ impl<'a> Session<'a> {
             .map_err(self.reader.fail(Reason::PageUnported))
     }
 
-    /// The text and the context of each unit, by the key of its occurrence.
-    fn texts(&self, path: &str, hash: &str) -> Result<HashMap<String, (String, Option<String>)>, Reason> {
+    /// The sentence, the tags and the context of each unit, by the key of its occurrence.
+    fn texts(&self, path: &str, hash: &str) -> Result<HashMap<String, Words>, Reason> {
         let lost = |error| self.reader.fail(Reason::StoreError)(error);
         let mut statement = self
             .reader
             .conn
             .prepare_cached(
-                "SELECT unit_ref, content, context FROM semantic_units \
+                "SELECT unit_ref, content, tags_json, context FROM semantic_units \
                  WHERE parent_path = ? AND parent_source_hash = ? AND parser_version = ?",
             )
             .map_err(lost)?;
         let rows = statement
-            .query_map((path, hash, self.reader.parser_version()), |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))
+            .query_map((path, hash, self.reader.parser_version()), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get(3)?))
+            })
             .map_err(lost)?;
-        rows.collect::<Result<_, _>>().map_err(lost)
+        let mut texts = HashMap::new();
+        for row in rows {
+            let (key, content, tags, context) = row.map_err(lost)?;
+            let tags: Vec<String> = serde_json::from_str(&tags).map_err(|_| Reason::PageUnported)?;
+            texts.insert(key, (content, tags, context));
+        }
+        Ok(texts)
     }
 
     /// Whether an address belongs to a unit that held it before (`unit_anchors.shadowed_refs`).
@@ -599,6 +615,29 @@ impl Rules {
     }
 }
 
+/// A unit's sentence, the tags of an observation in one line and its context.
+type Words = (String, Vec<String>, Option<String>);
+
+/// `session_units.authored_text`: a unit's sentence with the tags and the `(context)` that the parser takes off its
+/// end, so that a rule keeps the exception in its brackets. A unit without a sentence has no text, whatever stands
+/// after it.
+fn authored(content: &str, tags: &[String], context: Option<&str>) -> String {
+    if content.is_empty() {
+        return String::new();
+    }
+    let mut text = content.to_owned();
+    for tag in tags {
+        text.push_str(" #");
+        text.push_str(tag);
+    }
+    if let Some(context) = context.filter(|context| !context.is_empty()) {
+        text.push_str(" (");
+        text.push_str(context);
+        text.push(')');
+    }
+    text
+}
+
 /// `session_units.current`: a unit in force, with the date of its review when that has passed.
 pub enum Standing {
     Gone,
@@ -760,6 +799,7 @@ mod tests {
         Line {
             reference: format!("ref#{text}"),
             text: text.to_owned(),
+            sentence: text.to_owned(),
             title: String::new(),
             date: String::new(),
             kind: None,
@@ -786,6 +826,22 @@ mod tests {
         let read: Vec<_> = served.lines.iter().map(|(line, due)| (line.text.as_str(), due.as_deref())).collect();
         assert_eq!(read, [("four", Some("2026-01-01")), ("five", None)]);
         assert_eq!((served.omitted, served.expired), (1, 1));
+    }
+
+    #[test]
+    fn a_unit_is_served_with_what_its_author_wrote_after_its_sentence() {
+        let tags = ["kiln".to_owned(), "glaze".to_owned()];
+        let rule = "Fire on weekdays only";
+        for (content, tags, context, text) in [
+            (rule, &tags[..0], Some("except a commission"), "Fire on weekdays only (except a commission)"),
+            (rule, &tags[..], Some("2026-03-01"), "Fire on weekdays only #kiln #glaze (2026-03-01)"),
+            (rule, &tags[..1], None, "Fire on weekdays only #kiln"),
+            (rule, &tags[..0], Some(""), "Fire on weekdays only"),
+            // A unit without a sentence is not served, so nothing stands in for one.
+            ("", &tags[..], Some("except a commission"), ""),
+        ] {
+            assert_eq!(authored(content, tags, context), text);
+        }
     }
 
     /// Catches a rule dated by the day on which something else is due, or by digits that are no day.

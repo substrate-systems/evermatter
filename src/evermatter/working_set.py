@@ -416,6 +416,8 @@ class LaneItem:
     unit_candidate: Any = field(default=None, compare=False, repr=False)
     #: The unit's categories, primary first, as a session block serves them on its line.
     categories: tuple[str, ...] = ()
+    #: The unit's sentence alone, where `text` also holds the tags and the `(context)` written after it.
+    sentence: str = ""
 
 
 class LaneResult(NamedTuple):

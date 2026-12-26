@@ -114,6 +114,31 @@ def test_a_settling_rule_reaches_the_agent_with_the_rule_it_replaced(vault: Path
     assert undated["replaced"] is None
 
 
+def test_a_rule_reaches_the_agent_with_its_exception(vault: Path, maps: pytest.MonkeyPatch) -> None:
+    """A rule written with its exception in brackets at the end reached the agent as a rule without one."""
+    rule = "The kiln fires glaze loads on weekdays only (except a commission due on a Monday)"
+    _schedule(vault, f"Glaze firing schedule for the kiln.\n\n- [constraint] {rule} ^weekdays\n")
+    _ready(vault)
+
+    packet = _activate(vault, turn=TURN, max_chars=8000)
+
+    [item] = packet["standing_rules"]["items"]
+    assert item["text"] == rule
+    assert "date" not in item
+
+
+def test_the_words_of_an_exception_are_not_the_rules_own_words(vault: Path, maps: pytest.MonkeyPatch) -> None:
+    """Whether a rule shares the turn's words is read from its sentence, as before its brackets were served."""
+    rule = "Bisque loads candle overnight (except before a glaze firing schedule change)"
+    _schedule(vault, f"Glaze firing schedule for the kiln.\n\n- [decision] {rule} ^bisque\n")
+    _ready(vault)
+
+    packet = _activate(vault, turn=TURN, max_chars=8000)
+
+    [item] = packet["standing_rules"]["items"]
+    assert (item["text"], item["shares_turn_terms"]) == (rule, False)
+
+
 def test_a_deadline_that_cuts_task_discovery_still_serves_the_slices_rule(vault: Path, maps: pytest.MonkeyPatch) -> None:
     """A slow turn lost the task context to the deadline, and with it every recorded decision of the page it reached."""
     _schedule(vault)
@@ -614,4 +639,34 @@ def test_admit_returns_its_pairs_only_to_a_caller_that_asks(vault: Path) -> None
     assert isinstance(plain, tuple) and len(plain) == 2
     assert [(path, successor.rpartition("#")[2], earlier.ref.rpartition("#")[2]) for path, successor, earlier in detailed.pairs] == [
         (page, "weekends", "weekdays"),
+    ]
+
+
+def test_admit_hands_every_block_a_line_as_it_was_written(vault: Path) -> None:
+    """The stance, the profiles, the positions and the rules take their text here: the brackets and the tags after a
+    sentence are part of it, and a date that the line carries beside its text is not said twice."""
+    page = _schedule(
+        vault,
+        "Glaze firing schedule for the kiln.\n\n"
+        "- [constraint] Fire glaze loads on weekdays only (except a commission due on a Monday) ^excepted\n"
+        "- [constraint] Candle bisque loads overnight (2026-03-01) ^dated\n"
+        "- [decision] Vent the kiln room first #safety (2026-03-02, unless the door stands open) ^both\n",
+    )
+    _ready(vault)
+    from evermatter import context_views
+
+    with principal.request_scope(OWNER):
+        caller = context_views.CallerView.current(vault, principal=OWNER)
+        items, _basis = session_units.admit(vault, caller, {page}, lambda _page: True)
+
+    assert [(item.text, item.sentence, item.updated) for item in items] == [
+        (
+            "Fire glaze loads on weekdays only (except a commission due on a Monday)",
+            "Fire glaze loads on weekdays only", "",
+        ),
+        ("Candle bisque loads overnight", "Candle bisque loads overnight", "2026-03-01"),
+        (
+            "Vent the kiln room first #safety (2026-03-02, unless the door stands open)",
+            "Vent the kiln room first", "2026-03-02",
+        ),
     ]
