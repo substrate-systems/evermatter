@@ -2347,7 +2347,7 @@ def test_a_page_counts_many_links_and_lists_ten_in_each_direction(served, writer
         lookups = []
         tx.set_trace_callback(lookups.append)
         try:
-            assert len(list(relationships.incoming_at(tx, (SIGNAL,), after=None, limit=10))) == 10
+            assert len(list(relationships.incoming_at(tx, (SIGNAL,)))) == count
             lamp = relationships.UnitIdentity("lamp", SIGNAL, "lamp")
             assert len(list(relationships.outgoing_unit_batch(tx, {lamp.id: lamp}, after=None, limit=10))) == 10
         finally:
@@ -2359,6 +2359,7 @@ def test_a_page_counts_many_links_and_lists_ten_in_each_direction(served, writer
         assert "store_relationships_by_target_unit" in incoming
         assert "store_relationships_by_target_page" in incoming
         assert "store_relationships_by_source" in outgoing
+        assert "TEMP B-TREE" not in incoming and "TEMP B-TREE" not in outgoing
     with library_scope():
         reply = commands.op_read_memory(served, path=SIGNAL)["stored_links"]
     for direction, prefix in (("outgoing", "out"), ("incoming", "in")):
@@ -2563,7 +2564,8 @@ def test_an_inbound_read_of_a_withheld_original_cannot_find_its_visible_companio
         withheld = commands.op_list_inbound_links(served, target=original)
         missing = commands.op_list_inbound_links(control, target=original)
     assert visible["stored_links"]["incoming"]["total"] == 1
-    assert reply_bytes(withheld) == reply_bytes(missing) == b'{"inbound":[],"count":0}'
+    assert missing == {"inbound": [], "count": 0}
+    assert reply_bytes(withheld) == reply_bytes(missing)
 
 
 def test_an_incoming_timeout_keeps_a_proven_outgoing_count(served, writer, monkeypatch):  # noqa: F811
@@ -2634,6 +2636,166 @@ def test_restricted_reads_hide_links_from_withheld_sources(served, writer, tmp_p
     with request_scope(EXTERNAL):
         assert egress.release_level_for(served, hidden, record=False) == egress.LEVEL_NOTICE
     compare()
+
+
+def test_more_withheld_links_than_the_bound_leave_the_reply_unchanged(served, writer, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a lookup whose bound counts rows that the caller may not see: with enough of them its reply says that the
+    links could not be checked, where the reply of a vault without them gives a total."""
+    from types import SimpleNamespace
+
+    restrict_external(served, 'tags: ["secret"]')
+    unit_ref = _claim_with_stored_links(served, writer, 1)
+    target = "Knowledge Base/Notes/Observations/Pier 00.md"
+    control = store_without_extra_pages(served, tmp_path / "without-withheld-links")
+    hidden = [f"Knowledge Base/Notes/Observations/Private pier {index}.md" for index in range(3)]
+    [(unit_id,)] = rows(served, "SELECT id FROM store_unit_ids WHERE parent_path=? AND anchor=?", SIGNAL, "lamp")
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record more piers.",
+        puts=tuple(write.PagePut(path, b"---\ntags: [secret]\n---\n\n# Pier\n\n- [rule] Mind the step. ^step\n") for path in hidden),
+        relationship_change=relationships.Change(
+            actor="owner",
+            identities=tuple(relationships.UnitIdentity(f"step-{index}", path, "step") for index, path in enumerate(hidden)),
+            added=tuple(edge for index, path in enumerate(hidden) for edge in (
+                relationships.Relationship(f"a-out-{index}", unit_id, "supports", f"step-{index}"),
+                relationships.Relationship(f"a-in-{index}", f"step-{index}", "supports", target_page_path=target),
+            )),
+        ),
+    ))
+    # Deciding one withheld page costs more than the whole bound. Time moves in no other way.
+    clock = [time.monotonic()]
+    frozen = SimpleNamespace(**{**vars(time), "monotonic": lambda: clock[0]})
+    monkeypatch.setattr(request_budget, "time", frozen)
+    monkeypatch.setattr(unit_edges, "time", frozen)
+    decide = egress.full_release_among
+    decided = set()
+
+    def slow(root, paths, **how):
+        paths = tuple(paths)
+        withheld = set(paths).intersection(hidden)
+        decided.update(withheld)
+        clock[0] += 2 * derivation.READ_WAIT_SECONDS * len(withheld)
+        return decide(root, paths, **how)
+
+    monkeypatch.setattr(egress, "full_release_among", slow)
+
+    reads = (
+        lambda root: commands.op_read_memory(root, path=SIGNAL),
+        lambda root: commands.op_read_memory(root, path=target),
+        lambda root: commands.op_list_inbound_links(root, target=target),
+        lambda root: commands.op_read_memory(root, path=SIGNAL, unit_ref=unit_ref),
+    )
+    with request_scope(EXTERNAL):
+        for read in reads:
+            decided.clear()
+            reply = read(served)
+            assert decided
+            assert not [key for key in reply if key.endswith("unchecked")]
+            assert "could not be checked" not in str(reply)
+            assert reply_bytes(reply) == reply_bytes(read(control))
+        # Nor does it depend on what the call spent before it reached the links.
+        with request_budget.bound_to(derivation.READ_WAIT_SECONDS / 1000):
+            clock[0] += derivation.READ_WAIT_SECONDS
+            assert unit_edges.page_links(served, (target,)).incoming.total == 1
+
+
+def test_a_running_parser_pass_is_told_alike_when_only_withheld_pages_are_left(
+    served, writer, tmp_path, monkeypatch,  # noqa: F811
+):
+    """Catches a reply that tells whether the pages that a parser pass still has to read are withheld ones."""
+    from contextlib import nullcontext
+
+    from test_vault_store_rederive import store_writer
+
+    from evermatter.vault_store import mode, rederive
+
+    restrict_external(served, 'tags: ["secret"]')
+    _claim_with_stored_links(served, writer, 1)
+    control = store_without_extra_pages(served, tmp_path / "without-withheld-page")
+    hidden = "Knowledge Base/tide.md"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record a pier.", puts=(write.PagePut(hidden, b"---\ntags: [secret]\n---\n\n# Pier\n"),),
+    ))
+    monkeypatch.setattr(semantic_index, "PARSER_VERSION", semantic_index.PARSER_VERSION + 1)
+    replies = {}
+    for root in (served, control):
+        with (nullcontext(writer) if root == served else store_writer(root)) as bound:
+            # One page is left: the withheld one here, and a visible one in the vault without it.
+            [(count,)] = rows(root, "SELECT COUNT(*) FROM store_pages")
+            [(last,)] = rows(root, "SELECT MAX(path) FROM store_pages")
+            assert (last == hidden) == (root == served)
+            monkeypatch.setattr(rederive, "BATCH_PAGES", count - 1)
+            assert rederive.settle(root, bound) == rederive.ADVANCED
+        assert mode.status(root)["parser_pass"]["state"] == "running"
+        with request_scope(EXTERNAL):
+            replies[root] = [
+                reply_bytes(commands.op_read_memory(root, path=ALPHA)),
+                reply_bytes(commands.op_list_inbound_links(root, target=ALPHA)),
+            ]
+    assert replies[served] == replies[control]
+    assert all(b"stored_links_unchecked" in reply for reply in replies[served])
+
+
+@pytest.mark.parametrize("state", ["pending", "failed"])
+def test_a_waiting_save_of_a_withheld_page_leaves_no_notice_in_any_reader(
+    served, writer, tmp_path, monkeypatch, state,  # noqa: F811
+):
+    """Catches a reader that tells a restricted caller that recent saves wait, when only a withheld page was saved."""
+    restrict_external(served, 'tags: ["secret"]')
+    _claim_with_stored_links(served, writer, 1)
+    hidden = "Knowledge Base/Notes/Observations/Private pier.md"
+    control = store_without_extra_pages(served, tmp_path / "without-withheld-page")
+    with monkeypatch.context() as parked:
+        parked.setattr(derivation, "committed", lambda *_args, **_kwargs: None)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Record a pier.",
+            puts=(write.PagePut(hidden, b"---\ntags: [secret]\n---\n\n# Pier\n"),),
+        ))
+    if state == "failed":
+        with writer.handle.transaction() as tx:
+            tx.execute("UPDATE store_derivation_queue SET attempts = ? WHERE path = ?", (derivation.ATTEMPTS, hidden))
+    readers = {
+        "graph": lambda root: commands.op_graph_context(root, path=SIGNAL),
+        "search": lambda root: commands.op_ask_memory(root, query="lamp", mode="keyword", graph=False),
+        "links": lambda root: commands.op_list_inbound_links(root, target=SIGNAL),
+        "map": lambda root: commands.op_read_memory(root, path="evermatter://map"),
+        "recall": lambda root: commands.op_activate_context(root, turn="When do I light the lamp?"),
+    }
+    with library_scope():
+        assert "notice" in commands.op_graph_context(served, path=SIGNAL), "control: the owner is told"
+    for name, read in readers.items():
+        with request_scope(EXTERNAL):
+            reply, other = read(served), read(control)
+        assert "notice" not in reply and not reply.get("stale"), name
+        assert "store_registry" not in (reply.get("generation") or {}), name
+        if name in {"graph", "links"}:
+            assert reply_bytes(reply) == reply_bytes(other), name
+
+
+def test_a_bare_name_counts_the_same_beside_a_withheld_page_of_that_name(served, writer, tmp_path):  # noqa: F811
+    """Catches an answer whose count follows a withheld page of the same name while its stored links follow the visible
+    one, so that the two together tell of the withheld page."""
+    restrict_external(served, 'tags: ["secret"]')
+    _claim_with_stored_links(served, writer, 1)
+    target = "Knowledge Base/Notes/Observations/Pier 00.md"
+    twin = "Knowledge Base/Notes/Charts/Pier 00.md"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record a written reference.",
+        puts=(write.PagePut(ALPHA, b"# Alpha\n\nSee [[Pier 00]].\n"),),
+    ))
+    control = store_without_extra_pages(served, tmp_path / "without-twin")
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record a chart.",
+        puts=(write.PagePut(twin, b"---\ntags: [secret]\n---\n\n# Pier\n"),),
+    ))
+    with request_scope(EXTERNAL):
+        for name in ("Pier 00", "Pier 00.md", target):
+            reply = commands.op_list_inbound_links(served, target=name)
+            assert reply["count"] == len(reply["inbound"]) == 1, name
+            assert reply["stored_links"]["incoming"]["total"] == 1, name
+            assert "one link is written" in reply["stored_links"]["outcome"].lower(), name
+            assert reply_bytes(reply) == reply_bytes(commands.op_list_inbound_links(control, target=name)), name
+        alone = commands.op_list_inbound_links(served, target=twin)
+        assert reply_bytes(alone) == reply_bytes(commands.op_list_inbound_links(control, target=twin))
 
 
 def test_page_reads_preserve_a_relation_kind_defined_by_the_vault(served, writer):  # noqa: F811

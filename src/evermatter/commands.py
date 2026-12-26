@@ -2881,25 +2881,29 @@ _Tool = TypeVar("_Tool", bound=Callable[..., Any])
 
 def _store_registry_lag(
     vault_root: Path, restricted: bool | None = None, *, parser_only: bool = False,
-    include_pending_pages: bool = True,
 ) -> dict | None:
     """The registry notice (``notice`` and ``lag``) that a store-mode reader's result carries, or None.
 
     A store-mode vault serves its search, graph and link rows while a registry pass re-derives them,
     and every reader says so in the same words. The revisions count the vault's writes, which a
-    restricted caller is not shown. ``restricted`` is the reader's own decision when it has one;
-    otherwise the caller is decided here, and only when there is a notice to trim.
+    restricted caller is not shown. Nor is it told that recent saves wait: the count covers the whole
+    vault, so a withheld page alone can make it nonzero. ``restricted`` is the reader's own decision
+    when it has one; otherwise the caller is decided here, and only when there is a notice to trim.
     """
     from .vault_store import read as store_read
 
     found = (
         store_read.parser_notice(store_read.parser_pass_now(vault_root)) if parser_only
-        else store_read.request_registry_notice(vault_root, include_pending_pages=include_pending_pages)
+        else store_read.request_registry_notice(vault_root)
     )
     if found is None:
         return None
     if restricted is None:
         restricted = egress_module.caller_restricted(vault_root)
+    if restricted and not parser_only:
+        found = store_read.request_registry_notice(vault_root, include_pending_pages=False)
+        if found is None:
+            return None
     return store_read.notice_for_caller(found, restricted=restricted)
 
 
@@ -7434,6 +7438,9 @@ def op_list_inbound_links(
     else:
         pages = []
     pages = [page for page in pages if not access_module.refuse_if_excluded(vault_root, page)]
+    # One choice among the pages that the caller may see serves the count, the listed links and the stored links.
+    # A name that only withheld pages have stays withheld.
+    pages = [page for page in pages if visible is None or visible(page)] or pages
     # Only a restricted caller hears a missing target as a withheld one; the filter, which a bound
     # store applies to every caller, decides the target pages that exist.
     restricted = egress_module.caller_restricted(vault_root)
@@ -7478,9 +7485,7 @@ def op_list_inbound_links(
         # knowledge, so it is not held.
         if unseen:
             projection_timing_module.floor_restricted_outcome()
-    # A vault-wide count of pending page saves can be nonzero solely because a withheld
-    # page was saved. Registry passes still get their notice for both callers.
-    registry_lag = _store_registry_lag(vault_root, restricted, include_pending_pages=not restricted)
+    registry_lag = _store_registry_lag(vault_root, restricted)
     if registry_lag is not None:
         payload.update(registry_lag)
     if stored_mode and (continuation is None or stored_after is not None):
@@ -8513,8 +8518,9 @@ def op_activate_context(
                         # and the lanes serve.
                         with activation_span("activation.registry_notice"):
                             registry_lag = store_read_module.request_registry_notice(vault_root)
-                        if registry_lag is not None:
-                            packet.update(_store_registry_lag(vault_root) or {})
+                            told = None if registry_lag is None else _store_registry_lag(vault_root)
+                        if told is not None:
+                            packet.update(told)
                             if isinstance(packet.get("generation"), dict):
                                 packet["generation"]["store_registry"] = registry_lag["lag"]["registry"]
                     _carry_thread_through_abstention(packet, continuity)

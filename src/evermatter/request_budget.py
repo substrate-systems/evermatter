@@ -206,6 +206,10 @@ def is_reconcile_class(tool: str | None, arguments: Mapping[str, object] | None)
     return False
 
 
+#: The far end of a paused budget (`RequestBudget.paused`): finite, because waits compute with it.
+PAUSED_SECONDS = 3600.0
+
+
 class RequestBudget:
     """What is left of one MCP call's wall clock, and what it already cost.
 
@@ -235,6 +239,19 @@ class RequestBudget:
     def remaining(self) -> float:
         """Seconds left, clamped at zero: a passed deadline is not negative time."""
         return max(0.0, self.deadline - time.monotonic())
+
+    @contextmanager
+    def paused(self) -> Iterator[None]:
+        """Leave what runs here out of this budget, for work whose cost must not show in what the budget cuts.
+
+        The budget has the same time left afterwards. A caller of the whole request keeps its own deadline.
+        """
+        left = self.remaining()
+        self.deadline = time.monotonic() + PAUSED_SECONDS
+        try:
+            yield
+        finally:
+            self.deadline = time.monotonic() + left
 
     def can_afford(self, reserve: float) -> bool:
         """Whether a stage costing at most `reserve` seconds still fits."""
