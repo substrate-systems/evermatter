@@ -24,6 +24,7 @@
 - [x] 3.3 Answer the old reference with the date of removal, for the owner only.
 - [ ] 3.4 Update the shipped skill, the reference page and the generated files, and add the user note.
 - [x] 3.5 Withdraw `erase-captured-source-in-store`.
+- [ ] 3.6 Let `sources.erase` use the removal's commit and work in a store-mode vault, and let the policy read answer from configuration alone (D9).
 
 ## 4. Proof
 
@@ -42,4 +43,5 @@
   5. Check that the three files of file mode exist, hold no page row and pass their integrity checks. Check that no file that no check asks for is left. Check that a save still succeeds, and that a save that waited through the removal settles as committed. Put a standby's staged copy in place after step 4 of D4 first. Still in store mode, check that a page reference resolves and that the listing by file type answers.
   6. Search the raw bytes of the store's file, the three files of file mode, each sidecar and each write-ahead log for the two text words without their first two letters. Search all of them except the store's file and the graph's record for the title's word too, because the name stays only in places with the mark `keeps_name` (D7). The search finds nothing. When it finds one, a `VACUUM INTO` copy that also holds the word proves a failed cleaning, and not a scrap.
   7. Let the recording's page update, and check that search finds it by its own text in each sidecar. Roll back to file mode. Check that a full file-mode search finds every page that is left and none of the three words, and that the graph and the references are rebuilt. Repeat with the rollback's rebuild made to fail, and check that no read takes an empty file for a current one and that a save succeeds.
+- [ ] 4.10 In a store-mode vault, capture, settle, list and erase a Source through the service calls. Cover each refusal, a link saved before the commit, a stop after it, a repeat after completion, a fresh capture of the same identity, and a capture from before the move to the store.
 - [ ] 4.9 Get an independent review of the finished change. The store's owner has reviewed the design.

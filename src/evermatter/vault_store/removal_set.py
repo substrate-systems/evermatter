@@ -64,6 +64,8 @@ class SourceSet:
     title: str
     #: Each original whose bytes another Source also files, with a page of that Source.
     shared: dict[str, str]
+    #: The memory ids of the pages that go. More than one when a correction or a comments page goes too.
+    identities: frozenset[str]
 
 
 @dataclass(slots=True)
@@ -256,6 +258,7 @@ def read(root: Path, conn: Connection, named: str) -> SourceSet:
         page=target.path,
         title=str(vault.all_fields(target.path).get("title") or PurePosixPath(target.path).stem),
         shared=shared,
+        identities=frozenset(identity for path in members if (identity := vault.pages[path].identity) is not None),
     )
 
 

@@ -244,7 +244,6 @@ A later capture with the same identity creates a new Source reference.
 The call refuses with a code that names what to change:
 
 - `SOURCE_ERASURE_DISABLED`: the host policy does not enable the identity system.
-- `SOURCE_ERASURE_MODE_UNSUPPORTED`: the vault runs in store mode. Store-mode erasure is not available yet.
 - `SOURCE_ERASURE_NOT_ENROLLED`: the Source was captured outside erasure custody.
 - `SOURCE_ERASURE_STALE` or `SOURCE_ERASURE_TARGET_MISMATCH`: the incarnation changed. Read the inventory again.
 - `SOURCE_ERASURE_DEPENDENT`: another page cites or links the Source. Remove that dependency first.
@@ -254,6 +253,8 @@ Before its cutoff, the call answers `unknown` with a `failure.code` when Evermat
 The codes are `custody_missing`, `coverage_incomplete`, `dependency_uncertain`, `canonical_page_unavailable`, `canonical_page_invalid` and `inbound_references_unavailable`.
 `canonical_page_invalid` means the Source page's front matter no longer parses, so Evermatter cannot confirm which Source it holds. Nothing is erased.
 An `unknown` component names its `reason`. A reason that a repeat can clear, such as a store that could not be read this time (`page_unreadable`, `heat_unreadable`, `copy_unreadable`, `native_ledger_unreadable`, `generation_unwritable`, `journal_unwritable`, `identity_log_unwritable`), leaves the answer unsettled, so the caller repeats. Any other reason settles the answer until something outside the call changes.
+In a store-mode vault, one commit removes the page. The service then clears the other places by itself, and the call reports `pending` with a `retry_after_ms` of one second until it has finished. The answer covers the places that Evermatter manages on its host. A backup made earlier can still hold the Source until it expires.
+There, `SOURCE_ERASURE_DEPENDENT` also covers a correction of the Source, its saved comments, a page that copied its text, and another Source that files the same original.
 Without content-private logging, `host_logs` stays `unknown` with reason `logs_not_content_private`, because process logs can name the page.
 With the graph index disabled (`EVERMATTER_DISABLE_GRAPH_INDEX`), `derived` and `caches` stay `unknown` with reason `graph_index_disabled`, because the disabled index keeps its stored rows. Re-enable the index and repeat the call to finish the erase.
 

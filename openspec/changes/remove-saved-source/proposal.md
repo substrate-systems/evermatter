@@ -38,6 +38,7 @@ The delete path of the vault store already removes a page row, queues the file's
 ### Modified Capabilities
 
 - `original-replica-custody`: the filesystem store can delete one replica, for a removal only.
+- `captured-source-erasure`: a service erases a captured Source in a store-mode vault too.
 - `busy-write-intake`: a removal deletes the arguments of a failed save that carries the Source.
 
 - `canonical-vault-store`: an outside file of a removed Source is not adopted, and a removal stays out of the bar for write holds. This delta is written when `make-vault-store-canonical` has been archived, because it must modify the canonical text. The store code merges after that.
@@ -46,4 +47,4 @@ The delete path of the vault store already removes a page row, queues the file's
 
 - Code: the store's commit and schema, the importer, the projector, the original pool, the table and sidecar registries, the queued-save replay, link acquisition and the confirmation page.
 - Data: two small tables in the store's file for the markers and keys, created as needed. The store's schema version does not change.
-- `erase-captured-source-in-store` is withdrawn unbuilt. This change replaces its store work, and the rest of it served only enrolled Sources.
+- `erase-captured-source-in-store` is withdrawn unbuilt. This change replaces its store work, and `sources.erase` uses it in a store-mode vault (D9).

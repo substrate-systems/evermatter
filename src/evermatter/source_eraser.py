@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -120,6 +121,22 @@ def _retry_after_ms(components: dict[str, Any]) -> int:
     return 0
 
 
+def _report(reference: str, status: str, components: dict[str, Any] | None = None, reason: str | None = None,
+            *, retry_after_ms: Callable[[dict[str, Any]], int] = _retry_after_ms) -> dict:
+    # Settled: a repeat of this call cannot change the answer by itself. Pending components still advance.
+    settled = status != "pending" and reason not in _READ_FAILURES and not _transient(components or {})
+    # `reference` is the custody key, in the stored spelling; the answer emits the current one.
+    return {"target_source_ref": context_refs.emitted(reference), "status": status,
+            "target_retired": status == "complete",
+            "settled": settled, "retry_after_ms": None if settled else retry_after_ms(components or {}),
+            "components": components or {}, "failure": None if reason is None else {"code": reason}}
+
+
+def _stale() -> OpError:
+    return _refuse("SOURCE_ERASURE_STALE", "the Source incarnation no longer has the expected hash",
+                   "Read the current inventory and issue a new checked operation for its reference.")
+
+
 def _status(components: dict[str, Any]) -> str:
     states = {item["state"] for item in components.values()}
     for state in ("pending", "failed", "unknown"):
@@ -145,17 +162,7 @@ class _Eraser:
         self.store.close()
 
     def report(self, status: str, components: dict[str, Any] | None = None, reason: str | None = None) -> dict:
-        # Settled: a repeat of this call cannot change the answer by itself. Pending components still advance.
-        settled = status != "pending" and reason not in _READ_FAILURES and not _transient(components or {})
-        # `self.reference` is the custody key, in the stored spelling; the answer emits the current one.
-        return {"target_source_ref": context_refs.emitted(self.reference), "status": status,
-                "target_retired": status == "complete",
-                "settled": settled, "retry_after_ms": None if settled else _retry_after_ms(components or {}),
-                "components": components or {}, "failure": None if reason is None else {"code": reason}}
-
-    def _stale(self) -> OpError:
-        return _refuse("SOURCE_ERASURE_STALE", "the Source incarnation no longer has the expected hash",
-                       "Read the current inventory and issue a new checked operation for its reference.")
+        return _report(self.reference, status, components, reason)
 
     def _bindings(self) -> tuple[str, str | None]:
         """Open native bindings for this reference and the installed page name, never a path or identity guess."""
@@ -178,7 +185,7 @@ class _Eraser:
     def _gate(self, manifest: source_custody.Manifest, bindings: str, path: str | None) -> str | None:
         """Refuse known dependence and return the missing evidence; None admits the cutoff."""
         if manifest.allocated_hash != self.fence.source_hash:
-            raise self._stale()
+            raise _stale()
         if manifest.dependency.state == "present":
             raise _refuse("SOURCE_ERASURE_DEPENDENT", "retained knowledge depends on this Source incarnation")
         if manifest.dependency.state == "uncertain":
@@ -204,7 +211,7 @@ class _Eraser:
         # `self.reference` is in the stored spelling; the page emits its own.
         page_ref = context_refs.stored(memory_refs.ref_from_markdown(text))
         if page_ref != self.reference or vault.content_hash(text) != self.fence.source_hash:
-            raise self._stale()
+            raise _stale()
         try:
             stored = dict(source_capture.validate_identity(fields.get("source_identity")))
         except source_capture.SourceCaptureError:
@@ -415,7 +422,7 @@ class _Eraser:
             return self.report("unknown", reason="custody_missing")
         retirement = manifest.retirement
         if retirement is not None and retirement.source_hash != self.fence.source_hash:
-            raise self._stale()
+            raise _stale()
         if retirement is not None and retirement.complete:
             # A process that stopped after the completion record may have left progress behind.
             self.ledger.clear(self.reference)
@@ -451,8 +458,12 @@ class _Eraser:
 
 def _admitted(root: Path, ledger: _Ledger, fence: source_custody.RetirementFence, reference: str, identity: dict) -> bool:
     """Whether this exact operation was bound and wrote its cutoff before the policy changed."""
+    from .vault_store import service_erasure
+
     if not ledger.bound(fence.operation_id, reference, fence.source_hash, identity):
         return False
+    if service_erasure.removed(root, reference):
+        return True  # The store's own marker is the cutoff there, and it can precede the one in custody.
     manifest, _guard = source_custody.read_manifest(root, reference)
     return manifest is not None and manifest.retirement is not None and manifest.retirement.source_hash == fence.source_hash
 
@@ -462,6 +473,7 @@ def erase(root: Path, operation_id: str, source_identity, expected_source_ref: s
 
     A disabled policy refuses new operations only: one already bound whose cutoff is written finishes its cleanup.
     """
+    from .vault_store import mode, service_erasure
     from .writer_lease import active_manager
 
     root = Path(root)
@@ -473,15 +485,20 @@ def erase(root: Path, operation_id: str, source_identity, expected_source_ref: s
     except (ValueError, TypeError, ValidationError):
         raise _refuse("SOURCE_ERASURE_INVALID", "erasure requires an operation_id, canonical reference and SHA-256") from None
     policy = source_erasure.SourceErasurePolicy.from_env()
-    refusal = source_erasure.admission_refusal(root, policy, identity["system"])
-    if refusal == "store_mode":
-        raise _refuse("SOURCE_ERASURE_MODE_UNSUPPORTED", "erasure is not available for store-mode vaults yet")
+    refusal = source_erasure.admission_refusal(policy, identity["system"])
     source_custody._boundary(root)
     manager = active_manager()
     ledger = _Ledger(manager.idempotency)
     if refusal is not None and not _admitted(root, ledger, fence, reference, identity):
         raise _refuse("SOURCE_ERASURE_DISABLED", "host policy does not enable erasure for this identity system")
     ledger.bind(fence.operation_id, reference, fence.source_hash, identity)
+    if mode.store_mode_active(root):
+        status, components, reason = service_erasure.Eraser(
+            root, reference, identity, fence, manager.idempotency.capture_attempts, _stale()).run()
+        result = _report(reference, status, components, reason,
+                         retry_after_ms=lambda _components: service_erasure.RETRY_AFTER_MS)
+        source_capture.require_authority(root)
+        return result
     eraser = _Eraser(root, reference, identity, fence, ledger, manager)
     try:
         result = eraser.run()

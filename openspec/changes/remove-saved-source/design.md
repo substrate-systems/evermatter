@@ -185,6 +185,19 @@ A caller who is not the owner gets the ordinary not-found answer for the old ref
 - Applying markers again after a backup is restored. The reply says that a restore brings the Source back until that backup ends.
 - Removing many Sources at once, and pages that are not Sources.
 
+### D9. A service erases one capture through the same commit
+
+`sources.erase` keeps its name, arguments, statuses and component names. In a store-mode vault it uses D3's commit and D4's work in place of the file-mode eraser. A second eraser would have to know every place again.
+
+The call adds four things to the removal:
+
+- **Proof of the target.** The custody record, the page's hash and its identity must be the ones that the caller names. A store-mode capture has a custody record like any other. It has no birth of generated copies, because the store makes none; the list of places takes the part of that census.
+- **Refusal of dependents.** A person sees what goes and decides (D1). A service does not, so a citing page, a stated relationship, a correction, comments, copied text or a shared original refuses the erasure. The commit asks all of it again.
+- **A resumable answer.** The marker is the cutoff. The custody record gets its own cutoff after the commit and its completion after the work, so a stop between them loses nothing.
+- **Completion without backups.** The reply for a person lists the backups (D7). A service repeats its call until the answer settles, so backups do not keep it pending. The documentation says that an earlier backup can hold the Source until it expires.
+
+A page that went before the vault moved to the store has no marker. Its erasure answers `unknown`.
+
 ## Risks
 
 - **A place nobody listed.** The walk test is the guard. In the proof, a byte scan covers every file that is not a database, and a dump of every table covers the databases.

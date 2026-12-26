@@ -464,17 +464,19 @@ _EDGES = (
 )
 
 
-def related_pages(conn: Connection, pages: Iterable[str]) -> tuple[str, ...]:
-    """The pages outside ``pages`` that have a relationship to one of them."""
+def related_pages(conn: Connection, pages: Iterable[str], *, incoming: bool = False) -> tuple[str, ...]:
+    """The pages outside ``pages`` that have a relationship to one of them, or with ``incoming`` those that state it."""
     from ..governance import trusted_views
     from . import relationships
 
     units, edges = relationships.unit_source(conn), relationships.edge_source(conn)
+    ends, outgoing = ("r.source_unit_id", "") if incoming else (
+        "r.source_unit_id, r.target_unit_id", "r.source_unit_id IN own OR ")
     return tuple(path for (path,) in conn.execute(
         "WITH going AS (SELECT value FROM json_each(?)), "  # noqa: S608 - trusted source names
         f"own AS (SELECT id FROM {units} WHERE parent_path IN going) "
-        f"SELECT DISTINCT u.parent_path FROM {edges} r JOIN {units} u ON u.id IN (r.source_unit_id, r.target_unit_id) "
-        "WHERE r.retired_revision IS NULL AND (r.source_unit_id IN own OR r.target_unit_id IN own "
+        f"SELECT DISTINCT u.parent_path FROM {edges} r JOIN {units} u ON u.id IN ({ends}) "
+        f"WHERE r.retired_revision IS NULL AND ({outgoing}r.target_unit_id IN own "
         "OR r.target_page_path IN going) AND u.parent_path NOT IN going "
         f"AND u.parent_path IN (SELECT path FROM {trusted_views.source(conn, 'store_pages')}) ORDER BY 1",
         (json.dumps(sorted(pages)),),
