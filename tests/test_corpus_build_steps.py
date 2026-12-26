@@ -188,7 +188,7 @@ def test_a_relation_shared_by_a_batch_keeps_each_pages_project_and_type(tmp_path
         "harbour.charts": {"parent": "supports", "description": "Charts", "scope": {"page_types": ["insight"]}},
     }})
     root = _notes(tmp_path, {"Pier": "Wood."})
-    headers = {"Alpha": ("insight", "project: alpha\n"), "Beta": ("insight", "project: beta\n"), "Gamma": ("pattern", "")}
+    headers = {"Alpha": ("insight", "project: alpha\n"), "Beta": ("insight", "project: beta\n"), "Gamma": ("pattern", "project: alpha\n")}
     for name, (page_type, project) in headers.items():
         (root / "Knowledge Base" / "Notes" / "Insights" / f"{name}.md").write_text(
             f"---\ntype: {page_type}\ntitle: {name}\n{project}---\n\n## Relations\n"
@@ -201,7 +201,7 @@ def test_a_relation_shared_by_a_batch_keeps_each_pages_project_and_type(tmp_path
     assert refused == {
         ("Alpha", "harbour.moors"): False, ("Alpha", "harbour.charts"): False,
         ("Beta", "harbour.moors"): True, ("Beta", "harbour.charts"): False,
-        ("Gamma", "harbour.moors"): True, ("Gamma", "harbour.charts"): True,
+        ("Gamma", "harbour.moors"): False, ("Gamma", "harbour.charts"): True,
     }
 
 
