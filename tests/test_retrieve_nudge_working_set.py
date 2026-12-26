@@ -997,6 +997,10 @@ def test_a_raising_transport_requests_native_activation(
     ("maximal", "[Image #3] [Image #4] what do you make of these?", True),
     ("light", "[Image #7] what is this?", False),
     ("maximal", "Which image should go on the cover?", False),
+    ("maximal", 'The notes say "[Image #1]" where the cover was. Can you find it?', False),
+    ("maximal", "The log ends like this:\n```\nsent [Image #1]\n```\nWhy?", False),
+    ("maximal", "> [Image #1] from the last chat\n\nWhat was that about?", False),
+    ("maximal", "`[Image #1]` is what I saw before. Now this one: [Image #2]", True),
 ])
 def test_a_pasted_picture_asks_for_its_bytes_and_its_meaning_once(
     monkeypatch, capsys, tmp_path, mode, level, prompt, asked,

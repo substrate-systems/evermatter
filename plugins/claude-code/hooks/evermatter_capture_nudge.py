@@ -677,7 +677,7 @@ _COLON, _COMMA = re.compile(r"\s*:\s*"), re.compile(r"\s*,\s*")
 
 
 def _cut_object(text: str, start: int) -> _Cut:
-    """Read an object that breaks off, such as an answer that a shell printed only in part."""
+    """Read an object that breaks off, such as an answer that a shell printed or a client passed on only in part."""
     decoder, found, at = json.JSONDecoder(), _Cut(), re.compile(r"\{\s*").match(text, start)
     with suppress(ValueError, RecursionError):
         while at:
@@ -685,7 +685,9 @@ def _cut_object(text: str, start: int) -> _Cut:
             if not isinstance(key, str) or not (at := _COLON.match(text, end)):
                 break
             value, end = decoder.raw_decode(text, at.end())
-            found[key], at = value, _COMMA.match(text, end)
+            at = _COMMA.match(text, end)
+            if at or not isinstance(value, (int, float)):  # the cut can shorten a number and leave a number
+                found[key] = value
     return found
 
 
