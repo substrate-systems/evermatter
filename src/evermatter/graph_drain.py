@@ -434,6 +434,23 @@ def _running() -> bool:
     return thread is not None and thread.is_alive()
 
 
+def server_without_a_drain(vault_root: Path) -> bool:
+    """Whether this process is the vault's server and its drain is switched off, could not start or died.
+
+    Whole-vault debt then waits for nobody, so a save here pays it. Every other process leaves a standing marker
+    to a drain. A one-off command and a standby cannot see whether a server drains this vault, and a whole build
+    beside that server would hold up its saves. A server that has not tried to start its drain yet will pay once
+    for all the saves that it answers before; `stop` puts it back in that state. A store-mode server has no
+    drain by design, and a whole build there is refused.
+    """
+    from . import graph_sync
+    from .vault_store import mode
+
+    if _running() or not (disabled() or _thread is not None):
+        return False
+    return graph_sync.bound_to_a_service(vault_root) and not mode.store_mode_active(vault_root)
+
+
 def _first_build_unpaid(vault_root: Path) -> bool:
     """Whether the only debt is the marker of a first build that stopped, and no drain runs here to pay it."""
     from . import deferred_index, epistemic_graph, graph_sync
@@ -1098,7 +1115,8 @@ def stop(timeout: float = 2.0, *, worker: threading.Thread | None = None) -> Non
             return
         _stop.set()
         _DEBT.set()
-    if thread is not None and thread is not threading.current_thread():
+    # A thread that could not start is kept, and joining it would raise.
+    if thread is not None and thread.is_alive() and thread is not threading.current_thread():
         thread.join(timeout=timeout)
     with _LOCK:
         if _thread is thread and (thread is None or not thread.is_alive()):

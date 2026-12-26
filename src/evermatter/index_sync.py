@@ -2044,11 +2044,13 @@ def upsert_after_write(
             _graph_component(lambda: epistemic_graph.converge_full_graph_marker(vault_root))
             # Operational writes must leave existing graph debt with its durable
             # owner, and so must a background caller that nobody waits on: the
-            # drain converges the marker off this thread. A request without
-            # custody keeps the synchronous path the explicit rollback restores.
+            # drain converges the marker off this thread. In the vault's server a
+            # request without custody keeps the synchronous path the explicit
+            # rollback restores. A command or a standby leaves the marker there.
             if not active_derived_batch_custody(vault_root)
             and deferred_index.graph_full_rebuild_pending(vault_root) is not None
             and not graph_sync.standalone_join_is_waived()
+            and not epistemic_graph.request_outside_the_server(vault_root)
             else None
         )
         return IndexSyncReport(

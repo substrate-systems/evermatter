@@ -36,6 +36,12 @@ def test_a_migrated_vault_without_a_graph_file_serves_positions_and_starts_no_dr
     assert mode.store_mode_active(vault) is True
     assert graph_drain.debt_pending(vault) is False
     assert server_runtime._start_graph_drain(vault) is None
+    # A whole build is refused here, so a store-mode server never counts as one whose saves must build the graph.
+    graph_sync.rebuild_coordinator(vault)
+    assert graph_sync.bound_to_a_service(vault) is True
+    with monkeypatch.context() as patch:
+        patch.setenv("EVERMATTER_DISABLE_GRAPH_DRAIN", "1")
+        assert graph_drain.server_without_a_drain(vault) is False
     with store_thread(vault):
         packet = _activate(vault, turn="Which glaze firing schedule suits the kiln this week?", max_chars=8000)
 

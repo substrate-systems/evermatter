@@ -3400,6 +3400,16 @@ def rebuild_in_flight(vault_root: Path, *, state_root: Path | None = None) -> bo
         return coordinator._running or bool(coordinator._workers)
 
 
+def bound_to_a_service(vault_root: Path, *, state_root: Path | None = None) -> bool:
+    """Whether a server in this process holds this vault's rebuilds to its own lifetime, also while it starts."""
+    with _COORDINATORS_LOCK:
+        coordinator = _COORDINATORS.get(_registration_key(vault_root, state_root))
+    if coordinator is None:
+        return False
+    with coordinator._condition:
+        return coordinator._shutdown is not None
+
+
 def join_registered_if_settled(
     vault_root: Path, *, state_root: Path | None = None
 ) -> bool:

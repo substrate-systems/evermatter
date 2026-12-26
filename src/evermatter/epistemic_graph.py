@@ -15302,6 +15302,19 @@ def _caller_can_carry_pending(
     )
 
 
+def request_outside_the_server(vault_root: Path) -> bool:
+    """Whether this caller is a request of a command or a standby, which cannot see whether a server drains the vault.
+
+    It leaves a standing full marker also when its write has no graph input. A direct library caller still
+    converges the marker: its contract is a converged graph.
+    """
+    from .writer_lease import active_manager
+
+    return not graph_sync.bound_to_a_service(vault_root) and _caller_has_pending_boundary(
+        vault_root, active_manager()._mutation_coordinator_for(vault_root)
+    )
+
+
 def _standing_marker_owns_the_pass(
     vault_root: Path,
     mutation_coordinator: mutation_lock.VaultMutationCoordinator,
@@ -15313,11 +15326,17 @@ def _standing_marker_owns_the_pass(
     checkpoint it sampled. A caller that may stop at queued therefore queues
     its own paths, advances the marker over its generation and registers no
     second pass. A standalone caller still registers and joins, and an
-    unreadable marker is not a standing one.
+    unreadable marker is not a standing one. In a server that has no drain to
+    pay the marker (`graph_drain.server_without_a_drain`), the caller registers
+    the pass, and its publication retires the marker.
     """
-    return deferred_index.graph_full_rebuild_pending(
-        vault_root
-    ) is not None and _caller_can_carry_pending(vault_root, mutation_coordinator)
+    from . import graph_drain
+
+    return (
+        deferred_index.graph_full_rebuild_pending(vault_root) is not None
+        and _caller_can_carry_pending(vault_root, mutation_coordinator)
+        and not graph_drain.server_without_a_drain(vault_root)
+    )
 
 
 def _failure_left_to_the_queue(
