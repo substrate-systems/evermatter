@@ -12,6 +12,7 @@ from test_artifact_census_publication import _withhold_from_external
 from test_vault_store_readers import EXTERNAL
 
 from evermatter import (
+    access,
     commands,
     context_catalogue,
     epistemic_graph,
@@ -278,6 +279,17 @@ def test_a_restricted_caller_gets_one_refusal_of_the_mark_whether_or_not_a_withh
     message = str(refused.value)
     assert "SELF_MARK_OWNER_ONLY" in message and "SELF_MARK_HELD" not in message and "Ada" not in message
     assert "self" not in (vault / GRACE).read_text(encoding="utf-8").split("---")[1]
+
+
+def test_the_owner_of_a_vault_with_a_closed_folder_sets_the_mark(vault: Path) -> None:
+    """A closed folder leaves pages out for the owner too. The owner is no restricted caller, and no page there counts."""
+    _page(vault, "Knowledge Base/Private/Grace.md", entity_type="person", frontmatter="self: true\n")
+    access.access_config_path(vault).write_text("excluded: [Private]\n", encoding="utf-8")
+
+    with principal.request_scope(principal.owner_principal()):
+        _mark(vault, ADA)
+
+    assert "self: true" in (vault / ADA).read_text(encoding="utf-8")
 
 
 def test_a_mark_on_a_type_that_cannot_be_the_owner_is_refused_with_the_types_that_can(vault: Path) -> None:

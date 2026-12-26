@@ -7998,17 +7998,16 @@ def writer_view_relations(
     )
 
 
-def _writer_filter(corpus: SemanticCorpusContext) -> Callable[[str], bool] | None:
-    """The pages that the current writer may see; None for the owner or an ungoverned vault."""
+def writer_visible(corpus: SemanticCorpusContext) -> Callable[[str], bool]:
+    """Whether a page counts for the current writer: one that the writer may see and that no `excluded` folder holds.
+
+    It leaves pages out for the owner too once `_access.yaml` closes a folder, so it does not tell who is restricted:
+    `egress.caller_restricted` does.
+    """
     visible = corpus.writer_visibility
     if visible is _DECIDE:
         visible = vault.writer_link_visibility(corpus.vault_root)
-    return visible if callable(visible) else None
-
-
-def writer_visible(corpus: SemanticCorpusContext) -> Callable[[str], bool]:
-    """Whether the current writer may see a page; every page for the owner or an ungoverned vault."""
-    return _writer_filter(corpus) or (lambda path: True)
+    return visible if callable(visible) else (lambda path: True)
 
 
 def writer_authored_facts(
@@ -8989,6 +8988,8 @@ def _self_mark_findings(
     """
     if page_fields.SHIPPED_IDENTITY_FIELDS.isdisjoint(page.frontmatter):
         return []
+    from .governance import egress
+    from .governance.principal import effective_principal
 
     findings: list[ContractFinding] = []
     for name in sorted(page_fields.identity_fields(corpus.vault_root)):
@@ -9017,7 +9018,11 @@ def _self_mark_findings(
             ))
         if before is not None and before.frontmatter.get(name) is True:
             continue
-        if _writer_filter(corpus) is not None:
+        # The explicit principal keeps a caller that no surface bound restricted. In a vault that can hide nothing from
+        # that caller there is no filter, and it sets the mark.
+        if egress.caller_restricted(corpus.vault_root, principal=effective_principal()) and (
+            egress.restricted_release_filter(corpus.vault_root) is not None
+        ):
             findings.append(ContractFinding(
                 code="SELF_MARK_OWNER_ONLY", severity="error", path=page.path, span=None,
                 detail=f"{name}: true marks the owner's own page, and this client cannot set it",
@@ -9026,11 +9031,14 @@ def _self_mark_findings(
             ))
             continue
         status_basis = lifecycle_statuses.Basis(corpus.vault_root)
+        counts = writer_visible(corpus)
         # A page whose lifecycle class cannot be told holds the mark until someone shows it does not.
         holders = sorted(
             f'{other.path} ("{other.title}")'
             for other in corpus.pages.values()
             if other.path != page.path and other.frontmatter.get(name) is True
+            # A page in a closed folder is not the owner's page in `owner_page`, so it holds nothing here either.
+            and counts(other.path)
             # A mark on a type that cannot carry it claims nothing, so it holds nothing either.
             and types.carries_self_mark(str(other.frontmatter.get("entity_type") or ""))
             and (other.status_class or status_basis.classify(
