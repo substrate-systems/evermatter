@@ -1,0 +1,337 @@
+"""A Cloud cell whose Records are in files, moved or taken back by cell-init, then served as the cell serves it.
+
+A move puts the collections in the store before the pages. Each test asks the served cell for its rows after the
+step that left it in file mode with a store (make-vault-store-canonical, hosted-tenant-cell).
+"""
+
+from __future__ import annotations
+
+import multiprocessing
+import os
+import sqlite3
+from contextlib import closing, nullcontext
+from pathlib import Path
+
+import pytest
+from hard_kill import KILLED, kill_self
+from record_fixtures import ledger_item
+from test_cell_store import CELL, FIRST, SECOND, SHIPPED, forget_lease, step
+from test_collection_store_migration import LEDGER_ID, legacy_vault
+from test_collection_store_service import DAILY, DAILY_PATH, DAILY_TEXT, Service, call, store_meta
+from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_vault_store_migration import build_indexes
+
+from evermatter import cell_lease, cell_store, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import (
+    admission,
+    authority,
+    capability,
+    connection,
+    custody,
+    replica,
+    runtime,
+    schema,
+)
+from evermatter.governance.principal import library_scope
+from evermatter.vault_store import availability, default_migration, mode
+
+ALPHA = "Knowledge Base/Notes/Alpha.md"
+
+
+@pytest.fixture
+def cell(tmp_path, monkeypatch):
+    """A file-mode Cloud cell with its Records in files, and the capabilities that this build ships."""
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path / "vault"))
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", "3")
+    monkeypatch.delenv(custody.SYNC_ROOTS_ENV, raising=False)
+    monkeypatch.setattr("evermatter.records._capture_sweep_carrier", lambda *a, **kw: None)
+    monkeypatch.setattr("evermatter.records._due_state_carrier", lambda *a, **kw: None)
+    monkeypatch.setattr(capability, "RELEASED", SHIPPED)
+    _own_process(monkeypatch)
+    host = tmp_path / "host"
+    host.mkdir()
+    with library_scope():
+        root = legacy_vault(tmp_path / "vault")
+        (root / ALPHA).parent.mkdir(parents=True, exist_ok=True)
+        (root / ALPHA).write_text("---\ntitle: Alpha\ntype: note\n---\n# Alpha\n\nBody.\n")
+        build_indexes(root)
+        yield root, host
+
+
+def _own_process(monkeypatch) -> None:
+    """Drop what an earlier step's coordinator left, as a new process of the cell starts."""
+    monkeypatch.setattr(cell_lease, "_EMBEDDED", None)
+    forget_lease(monkeypatch)
+
+
+def served(root: Path, monkeypatch, *, save: str | None = None, held: bool = False) -> set[str]:
+    """The slugs of the ledger's rows from a serving process that starts as `server_runtime` starts it."""
+    _own_process(monkeypatch)
+    cell_store.embed_for_serving(root)
+    return served_now(root, save=save, held=held)
+
+
+def served_now(root: Path, *, save: str | None = None, held: bool = False) -> set[str]:
+    """`served` in the process as it is, after its coordinator started. With `held`, kept copies hold the store's
+    publication, which a service reports when it stops."""
+    availability.require_servable(root)
+    service = Service(root, writer_lease.start_server_lifecycle())
+    runtime.serve(root, service.manager)
+    try:
+        if save is not None:
+            call(root, "record_memory", action="append", collection=LEDGER_ID, why="A save on a served cell",
+                 item=ledger_item(slug=save))
+        rows = call(root, "record_memory", action="query", collection=LEDGER_ID)["rows"]
+        return {row["slug"] for row in rows}
+    finally:
+        with pytest.raises((OpError, connection.CollectionStoreError)) if held else nullcontext():
+            service.stop()
+
+
+def test_a_cell_without_a_store_runs_no_coordinator(cell, monkeypatch):
+    """Defect: every file-mode cell gets a lease that it never needed."""
+    root, _host = cell
+    assert not cell_lease.holds_store(root)
+    assert cell_lease.embed_for_store("serve", root) is None
+    assert not connection.store_path(root).exists()
+
+
+@pytest.mark.parametrize("cause", ["a page that the index has not taken in", "two names that differ only by case"])
+def test_a_move_that_refuses_after_the_collections_leaves_every_row_served(cell, monkeypatch, cause):
+    """Defect: the pages stay in files, the collections do not, and the owner loses sight of all Records."""
+    root, host = cell
+    before = served(root, monkeypatch)
+    assert before
+    if cause.startswith("a page"):
+        (root / ALPHA).write_text((root / ALPHA).read_text() + "\nA later line.\n")
+    else:
+        (root / ALPHA).with_name("alpha.md").write_text("# Twin\n")
+
+    block = step(root, host, f"migrate:{FIRST}", monkeypatch)
+
+    assert block["mode"] == mode.FILE_MODE and block["last_outcome"] != cell_store.MIGRATED
+    assert cell_lease.holds_store(root), "the collections moved, so this is the state under test"
+    assert served(root, monkeypatch, save="after-the-refusal") == before | {"after-the-refusal"}
+
+
+def _move_and_die(environment: dict, released: frozenset, root: str, host: str) -> None:
+    os.environ.clear()
+    os.environ.update(environment)
+    capability.RELEASED = released
+    default_migration.vault_migrate.apply_route = lambda *args, **kwargs: kill_self()
+    with library_scope():
+        cell_store.run_in_cell(Path(root), host_root=Path(host), key=f"migrate:{FIRST}")
+
+
+def test_a_kill_between_the_collections_and_the_pages_leaves_every_row_served(cell, monkeypatch):
+    """Defect: as above, after a kill; and the next start with no key does not open the store."""
+    root, host = cell
+    before = served(root, monkeypatch)
+    _own_process(monkeypatch)
+    child = multiprocessing.get_context("spawn").Process(
+        target=_move_and_die, args=(dict(os.environ), SHIPPED, str(root), str(host)))
+    child.start()
+    child.join(300)
+    assert child.exitcode not in (0, None)
+
+    block = step(root, host, None, monkeypatch)
+
+    assert block["mode"] == mode.FILE_MODE and block["last_outcome"] == cell_store.INTERRUPTED
+    assert served(root, monkeypatch) == before
+
+
+def test_a_rollback_keeps_every_row_with_those_saved_in_store_mode(cell, monkeypatch):
+    """Defect: the way back returns the pages, reports success and takes Records away."""
+    root, host = cell
+    before = served(root, monkeypatch)
+    assert step(root, host, f"migrate:{FIRST}", monkeypatch)["last_outcome"] == cell_store.MIGRATED
+    assert served(root, monkeypatch, save="in-the-store") == before | {"in-the-store"}
+
+    assert step(root, host, f"rollback:{SECOND}", monkeypatch) == {
+        "mode": mode.FILE_MODE, "last_outcome": cell_store.ROLLED_BACK}
+
+    everything = before | {"in-the-store", "after-the-way-back"}
+    assert served(root, monkeypatch, save="after-the-way-back") == everything
+
+
+def test_a_build_without_the_release_still_takes_a_moved_cell_back(cell, monkeypatch):
+    """Defect: withdrawing the switch leaves a moved cell with no way back, and uses up the key."""
+    root, host = cell
+    step(root, host, f"migrate:{FIRST}", monkeypatch)
+    monkeypatch.setattr(capability, "RELEASED", SHIPPED - {capability.VAULT_STORE_CLOUD_V1})
+    assert step(root, host, f"rollback:{SECOND}", monkeypatch)["last_outcome"] == cell_store.ROLLED_BACK
+
+
+def _damage(root: Path, what: str) -> None:
+    store, leases = connection.store_path(root), cell_lease.database_path(root)
+    marker = authority.marker_path(root)
+    if what == "the store is no database":
+        store.write_bytes(b"not a database " * 500)
+    elif what == "the store is empty":
+        store.write_bytes(b"")
+    elif what == "the store is damaged inside":
+        body = bytearray(store.read_bytes())
+        body[8192:-4096] = os.urandom(len(body) - 12288)
+        store.write_bytes(body)
+    elif what == "the store cannot be written":
+        store.chmod(0o400)
+    elif what == "the store has a newer schema":
+        with closing(sqlite3.connect(store)) as db, db:
+            assert db.execute("UPDATE store_meta SET value = '999' WHERE key = ?", (schema.META_SCHEMA_VERSION,)).rowcount == 1
+    elif what == "the lease database is damaged":
+        leases.write_bytes(b"not a database " * 500)
+    else:
+        marker.unlink()
+        marker.mkdir()
+
+
+@pytest.mark.parametrize("what", [
+    "the store is no database", "the store is empty", "the store is damaged inside", "the store cannot be written",
+    "the store has a newer schema", "the lease database is damaged", "the marker is a folder",
+])
+def test_a_file_mode_cell_serves_its_pages_whatever_its_collection_store_does(cell, monkeypatch, what):
+    """Defect: a damaged collection store keeps a cell down, or refuses its saves, although its pages are in files."""
+    root, host = cell
+    twin = (root / ALPHA).with_name("alpha.md")
+    twin.write_text("# Twin\n")
+    step(root, host, f"migrate:{FIRST}", monkeypatch)
+    twin.unlink()
+    for suffix in ("-wal", "-shm"):
+        Path(f"{connection.store_path(root)}{suffix}").unlink(missing_ok=True)
+    _damage(root, what)
+
+    _own_process(monkeypatch)
+    assert step(root, host, None, monkeypatch)["mode"] == mode.FILE_MODE
+    _own_process(monkeypatch)
+    cell_store.embed_for_serving(root)
+    availability.require_servable(root)
+    if what == "the marker is a folder":
+        return  # a marker that is no file refuses saves in every release: the vault's own check, not the cell's start
+    call(root, "edit_memory", path=ALPHA, why="A save beside a damaged store",
+         operation={"kind": "replace_string", "old_string": "Body.", "new_string": "Body, saved."})
+    assert "Body, saved." in (root / ALPHA).read_text()
+
+
+def test_a_store_that_another_process_holds_at_the_start_is_served_afterwards(cell, monkeypatch):
+    """Defect: a serving process that starts beside an export Job gives up its records until the next restart."""
+    root, host = cell
+    twin = (root / ALPHA).with_name("alpha.md")
+    twin.write_text("# Twin\n")
+    step(root, host, f"migrate:{FIRST}", monkeypatch)
+    twin.unlink()
+
+    def held(*args, **kwargs):
+        raise OpError("WRITER_LEASE_REQUIRED", "another process holds the lease")
+
+    _own_process(monkeypatch)
+    with monkeypatch.context() as beside:
+        beside.setattr(cell_store, "_open_store", held)
+        cell_store.embed_for_serving(root)
+    assert served_now(root, save="after") >= {"after"}
+
+
+def _create_and_die(environment: dict, root: str, where: str) -> None:
+    """A serving process that ends while it creates a collection: before the copy, or before the marker names it."""
+    os.environ.clear()
+    os.environ.update(environment)
+    capability.RELEASED = SHIPPED
+    with library_scope():
+        cell_store.embed_for_serving(Path(root))
+        service = Service(Path(root), writer_lease.start_server_lifecycle())
+        runtime.serve(Path(root), service.manager)
+        setattr(admission, where, lambda *args, **kwargs: kill_self())
+        call(Path(root), "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
+             why="a create that its process does not survive", idempotency_key="unfinished")
+
+
+def _leave_a_create(root: Path, host: Path, monkeypatch, layout: str, where: str = "_finish_routine") -> None:
+    """Move the cell into `layout`, then end its serving process inside a create."""
+    twin = (root / ALPHA).with_name("alpha.md")
+    if layout == "files":
+        twin.write_text("# Twin\n")
+    step(root, host, f"migrate:{FIRST}", monkeypatch)
+    twin.unlink(missing_ok=True)
+    assert mode.store_mode_active(root) is (layout == "store")
+    _own_process(monkeypatch)
+    child = multiprocessing.get_context("spawn").Process(
+        target=_create_and_die, args=(dict(os.environ), str(root), where))
+    child.start()
+    child.join(300)
+    assert child.exitcode == KILLED
+    assert authority.PENDING_CREATE in store_meta(root), "the create did not commit, so this proves nothing"
+
+
+@pytest.mark.parametrize("layout", ["store", "files"])
+@pytest.mark.parametrize("where", ["_finish_routine", "_cut_over"])
+def test_a_start_finishes_the_create_that_an_ended_process_left(cell, monkeypatch, layout, where):
+    """Defect: the cell never starts again, or loses its Records for good, after a restart inside a create."""
+    root, host = cell
+    before = served(root, monkeypatch)
+    _leave_a_create(root, host, monkeypatch, layout, where)
+
+    assert step(root, host, None, monkeypatch)["mode"] == (mode.STORE_MODE if layout == "store" else mode.FILE_MODE)
+
+    assert authority.PENDING_CREATE not in store_meta(root)
+    assert DAILY in {entry["collection_id"] for entry in authority.parse_marker(
+        root, authority.read_marker(root))["collections"]}
+    assert served(root, monkeypatch, save="after-the-create") == before | {"after-the-create"}
+
+
+def test_a_rollback_key_acts_on_a_cell_with_an_unfinished_create(cell, monkeypatch):
+    """Defect: the operator's way back uses up its key on a refusal that the start itself can repair."""
+    root, host = cell
+    before = served(root, monkeypatch)
+    _leave_a_create(root, host, monkeypatch, "store")
+
+    assert step(root, host, f"rollback:{SECOND}", monkeypatch) == {
+        "mode": mode.FILE_MODE, "last_outcome": cell_store.ROLLED_BACK}
+
+    assert served(root, monkeypatch) == before
+
+
+def test_a_restore_with_an_unfinished_create_starts_on_a_fresh_lease_database(cell, monkeypatch):
+    """Defect: a backup taken inside a create cannot be served, because nothing cuts the fence for it."""
+    root, host = cell
+    before = served(root, monkeypatch)
+    _leave_a_create(root, host, monkeypatch, "store")
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{cell_lease.database_path(root)}{suffix}").unlink(missing_ok=True)
+
+    assert step(root, host, None, monkeypatch)["mode"] == mode.STORE_MODE
+
+    assert authority.PENDING_CREATE not in store_meta(root)
+    assert served(root, monkeypatch) == before
+
+
+@pytest.mark.parametrize("layout", ["store", "files"])
+def test_a_create_that_kept_copies_hold_waits_and_the_cell_serves(cell, monkeypatch, layout):
+    """Defect: leftover copies that only their owner may delete keep the cell down."""
+    root, host = cell
+    before = served(root, monkeypatch)
+    _leave_a_create(root, host, monkeypatch, layout)
+    for letter in "ab":
+        workspace = replica.replica_path(root).parent / f"{replica.WORKSPACE_PREFIX}{letter * 32}"
+        workspace.mkdir()
+        (workspace / "stage.sqlite").write_bytes(b"an unproved copy")
+
+    step(root, host, None, monkeypatch)
+
+    assert authority.PENDING_CREATE in store_meta(root)
+    assert served(root, monkeypatch, held=True) == before
+
+
+def test_a_file_mode_cell_logs_why_its_collection_store_did_not_open(cell, monkeypatch, caplog):
+    """Defect: a Cloud log drops a plain message, so nobody learns why the records are refused."""
+    root, host = cell
+    (root / ALPHA).with_name("alpha.md").write_text("# Twin\n")
+    step(root, host, f"migrate:{FIRST}", monkeypatch)
+    _damage(root, "the store is no database")
+
+    step(root, host, None, monkeypatch)
+
+    logged = [record for record in caplog.records if getattr(record, "event", None) == "cell_store_not_opened"]
+    assert logged and logged[-1].fields["code"]

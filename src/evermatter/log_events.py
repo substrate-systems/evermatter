@@ -81,6 +81,9 @@ EVENT_CATALOG: dict[str, EventSpec] = {
     "cloud_service_notice_ignored": EventSpec(),
     "release_notes_unreadable": EventSpec(),
     "app_update_state_unwritable": EventSpec(),
+    "cell_store_create_unfinished": EventSpec(),
+    "cell_store_held": EventSpec(),
+    "cell_store_not_opened": EventSpec(),
 }
 
 

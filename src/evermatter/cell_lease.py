@@ -30,6 +30,12 @@ log = logging.getLogger(__name__)
 #: as a non-rebuildable family, so the cell backup carries it with the store whose fence it holds.
 DATABASE_NAME = "writer-leases.sqlite"
 
+#: The variables that `embed_over` sets for its process.
+LEASE_SETTINGS = (
+    "EVERMATTER_WRITER_LEASE_URL", "EVERMATTER_WRITER_LEASE_TOPOLOGY", "EVERMATTER_WRITER_LEASE_VAULT_ID",
+    "EVERMATTER_WRITER_LEASE_REPLICA_ID", "EVERMATTER_WRITER_LEASE_TOKEN", "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN",
+)
+
 _EMBEDDED: EmbeddedCoordinator | None = None
 
 
@@ -69,13 +75,34 @@ def child_environment(env: Mapping[str, str]) -> dict[str, str]:
     return writer_lease.without_lease_authority(env)
 
 
-def embed_in_store_mode(role: str, vault_root: Path, *, operator: bool = False) -> EmbeddedCoordinator | None:
-    """``embed`` for a process that writes only a store-mode vault's store: a file-mode cell keeps its unleased path."""
+def holds_store(vault_root: Path) -> bool:
+    """Whether this vault keeps its pages or any collection in its store.
+
+    A move puts the Records and Planning collections in the store before the pages, and a rollback returns the
+    pages alone. So a file-mode cell can hold collections whose only current rows are in its store.
+    """
+    from .collection_store import export_member
     from .vault_store import mode
 
-    if not cloud_cell.cloud_mode_enabled() or not mode.store_mode_active(vault_root):
+    return mode.store_mode_active(vault_root) or export_member.routes_live_store(vault_root)
+
+
+def embed_for_store(role: str, vault_root: Path, *, operator: bool = False) -> EmbeddedCoordinator | None:
+    """``embed`` for a process that opens the vault's store: a cell without a store keeps its unleased path."""
+    if not cloud_cell.cloud_mode_enabled() or not holds_store(vault_root):
         return None
     return embed(role, vault_root, operator=operator)
+
+
+def withdraw() -> None:
+    """Stop this process's coordinator and drop its lease settings: the process then saves without a lease."""
+    global _EMBEDDED
+    coordinator, _EMBEDDED = _EMBEDDED, None
+    if coordinator is None:
+        return
+    for name in LEASE_SETTINGS:
+        os.environ.pop(name, None)
+    coordinator.close()
 
 
 def embed_over(database: Path, *, role: str, vault_id: str, operator: bool,
