@@ -363,6 +363,7 @@ class LocalRuntimeActivation:
         self._start_component("dead-claim sweep", self._start_claim_sweep)
         self._start_component("latency judge", self._start_latency_judge)
         self._start_component("derived drain", self._start_derived_drain)
+        self._start_component("due list", _build_due_list)
         if self._shutdown.is_set():
             self._stop_background_workers()
             return
@@ -1821,6 +1822,15 @@ def _create_file_watcher(vault_root: Path) -> Any | None:
     except Exception as exc:  # noqa: BLE001 - watcher must not break startup
         log.warning("file watcher unavailable; core service continuing: %s", exc)
         return None
+
+
+def _build_due_list(vault_root: Path) -> None:
+    """Have the first due list built for a file-mode vault. For a store-mode vault the projection queue asks."""
+    from . import due_state
+    from .vault_store import mode
+
+    if not mode.store_mode_active(vault_root):
+        due_state.build_after_start(vault_root)
 
 
 def _serve_listing_cache(vault_root: Path) -> None:

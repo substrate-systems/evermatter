@@ -1,6 +1,7 @@
-"""A start reply takes the due list from the last build that the background finished.
+"""A start reply takes the due list from the last build that the background finished, and builds one itself only
+where no finished build can answer.
 
-It built the list itself, so a vault with a long list paid for it in the first reply of every conversation.
+It built the list itself each time, so a vault with a long list paid for it in the first reply of every conversation.
 These tests run the real build against a real projection, and the release plane under a real policy.
 """
 
@@ -16,8 +17,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from test_artifact_role_projection import write as experiment
+from test_artifact_role_review import method
 from test_connector_boundary import configured_boundary  # noqa: F401
 from test_due_state_stale_reuse import (  # noqa: F401 - the autouse fixture and the build counter
+    INSIGHTS,
     REFRESH,
     _background_refresh,
     _prediction,
@@ -35,7 +39,16 @@ from test_vault_store_migration import build_indexes, migrate_apply
 from test_vault_store_migration import vault as store_profile_vault  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 
-from evermatter import audit, due_state, due_state_queue, promotions, request_budget, review_state
+from evermatter import __main__ as cli
+from evermatter import (
+    audit,
+    due_state,
+    due_state_queue,
+    promotions,
+    request_budget,
+    review_state,
+    server_runtime,
+)
 from evermatter import find as find_module
 from evermatter.collection_store import connection as store_connection
 from evermatter.governance import egress, lifecycle, policy
@@ -50,6 +63,26 @@ LATE = "2026-08-01"
 def _no_ownership_rotation(monkeypatch: pytest.MonkeyPatch) -> None:
     """The rotation's own save would make a list older than the newest change."""
     monkeypatch.setattr(due_state, "_schedule_ownership_rotation", lambda *_args, **_kwargs: None)
+
+
+@pytest.fixture
+def own_build() -> None:
+    """The reply's own build of the list has the time that it needs."""
+
+
+@pytest.fixture(autouse=True)
+def _a_long_list(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without `own_build`, the reply's own build is cut, as on a vault whose list takes longer than a reply has."""
+    if "own_build" in request.fixturenames:
+        return
+    build = due_state._refresh_served
+
+    def cut(*args, **kwargs):
+        if threading.current_thread().name != REFRESH:
+            raise request_budget.ReadBudgetExhausted("due list")
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(due_state, "_refresh_served", cut)
 
 
 @pytest.fixture
@@ -103,6 +136,66 @@ def _seconds(call) -> tuple[object, float]:
     return call(), time.monotonic() - began
 
 
+def _list_built() -> None:
+    """Wait until the background has built a first list, and before it the projection that it needs."""
+    end = time.monotonic() + 60
+    while (not due_state._SERVE_RESTS or due_state._SERVE_REFRESHING) and time.monotonic() < end:
+        time.sleep(0.01)
+    assert due_state._SERVE_RESTS, "nothing built a list"
+
+
+@pytest.mark.parametrize("projection", ["usable", "missing", "unreadable", "of an older version"])
+def test_a_server_process_on_a_file_vault_builds_the_due_list_before_any_conversation(
+    root: Path, projection: str
+) -> None:
+    """Defect: only the store's queue built at the start. A local client owns its server process, so in file mode the
+    first start reply of each conversation found no list, and no later reply carries one."""
+    _prediction(root, "one", check_by=LATE)
+    state = due_state.state_path(root)
+    if projection != "missing":
+        due_state.reconcile(root)
+    if projection == "unreadable":
+        state.write_text("{", encoding="utf-8")
+    elif projection == "of an older version":
+        state.write_text(json.dumps({**json.loads(state.read_text(encoding="utf-8")), "version": 1}), encoding="utf-8")
+    due_state.reset_serve_cache()
+
+    server_runtime._build_due_list(root)
+    _list_built()
+
+    first = _reply(root)
+    assert _counts(first) == {"prediction_window": 1} and "as_of" not in first
+
+
+def test_a_server_process_on_a_store_vault_leaves_the_first_build_to_the_queue(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two rebuilds of one projection would run at once, and one before the store is open would fail."""
+    asked: list[Path] = []
+    monkeypatch.setattr(due_state, "build_after_start", asked.append)
+    server_runtime._build_due_list(root)
+    monkeypatch.setattr("evermatter.vault_store.mode.store_mode_active", lambda _root: True)
+    server_runtime._build_due_list(root)
+    assert asked == [root]
+
+
+@pytest.mark.parametrize("command", [["bootstrap", "--json"], ["read_memory", f"{INSIGHTS}/one.md"], ["--version"]])
+def test_a_command_that_runs_once_asks_for_no_build(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command: list[str]
+) -> None:
+    """Its process ends before a background build could serve anybody. A start reply there builds its list itself."""
+    _prediction(root, "one", check_by=LATE)
+    due_state.reconcile(root)
+    due_state.reset_serve_cache()
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
+    asked: list[str] = []
+    for name in ("build_after_start", "_refresh_soon", "_remember_reader"):
+        monkeypatch.setattr(due_state, name, lambda *_args, name=name: asked.append(name))
+    with suppress(SystemExit):
+        assert cli.main(command) == 0
+    assert capsys.readouterr().out and asked == []
+
+
 @contextmanager
 def _nothing_built(monkeypatch: pytest.MonkeyPatch):
     """Whatever asks for a build meanwhile, none runs: a reply has only the list from before."""
@@ -115,7 +208,144 @@ def _counts(reply: dict | None) -> dict[str, int]:
     return (reply or {}).get("categories") or {}
 
 
-def test_a_start_reply_never_builds_and_names_the_time_of_an_older_list(
+# ---- the reply's own build, where no finished build can answer
+
+
+@pytest.mark.parametrize("reader", ["the owner", "a guest"])
+def test_a_reply_builds_the_list_itself_where_no_finished_build_can_answer(
+    pages: _Pages, own_build, builds: list[str], monkeypatch: pytest.MonkeyPatch, reader: str  # noqa: F811
+) -> None:
+    """Defect: only the background built, so a client with one process for each conversation had no list in any."""
+    who, here = EXTERNAL if reader == "a guest" else None, threading.current_thread().name
+    pages.begin("tags: [secret]")
+    pages.due("seen", LATE)
+    pages.withhold(pages.due("hidden", "2026-08-02"))
+    due_state.reconcile(pages.root)
+    due_state.reset_serve_cache()
+
+    first = _reply(pages.root, who)
+    _settle()
+    assert first["total"] == (1 if who else 2) and "as_of" not in first
+    # The background takes that build over: it makes no second one, and plans the next.
+    assert builds == [here] and due_state._serve_name(pages.root) in due_state._SERVE_TIMERS
+    with _nothing_built(monkeypatch):
+        assert json.dumps(_reply(pages.root, who)) == json.dumps(first)
+    due_state.reset_serve_cache()
+    due_state._remember_reader(_reader(pages.root, who))
+    due_state._refresh_soon(pages.root, _reader(pages.root, who))
+    _settle()
+    with _nothing_built(monkeypatch):
+        assert json.dumps(_reply(pages.root, who)) == json.dumps(first), "the background builds another list"
+    assert builds == [here, REFRESH]
+
+
+def _reader(root: Path, who) -> due_state._Refresh:
+    who, today = who or local_owner_principal(surface="mcp"), dt.datetime.now(dt.UTC).date()
+    return due_state._Refresh(due_state._serve_key(root, who, None, today, None, None), today, None, who, None, who)
+
+
+def test_a_reply_builds_a_list_again_that_cannot_answer_any_more(
+    root: Path, own_build, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kept list cannot say what is due on a page that its reader can read only now."""
+    restrict_external(root, "tags: [secret]")
+    _prediction(root, "stays", check_by="2026-08-02")
+    page = root / _prediction(root, "opens", check_by=LATE)
+    _hide(root, page.relative_to(root).as_posix())
+    due_state.reconcile(root)
+    assert _listed(root, EXTERNAL)["total"] == 1
+
+    page.write_text(page.read_text(encoding="utf-8").replace("tags: [secret]\n", ""), encoding="utf-8")
+    find_module.clear_cache()
+    with _nothing_built(monkeypatch):
+        assert _reply(root, EXTERNAL)["total"] == 2
+
+
+@pytest.mark.parametrize("held", ["the background's build", "another reply's build"])
+def test_a_reply_waits_for_no_other_build(
+    root: Path, own_build, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    _prediction(root, "one", check_by=LATE)
+    due_state.reconcile(root)
+    build, started, go_on = due_state._served_entries_uncached, threading.Event(), threading.Event()
+    other = REFRESH if held == "the background's build" else "another reply"
+
+    def stands_still(*args, **kwargs):
+        if threading.current_thread().name == other:
+            started.set()
+            assert go_on.wait(60)
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(due_state, "_served_entries_uncached", stands_still)
+    said: list = []
+    try:
+        if other == REFRESH:
+            due_state._remember_reader(_reader(root, None))
+            due_state._refresh_soon(root, _reader(root, None))
+        else:
+            threading.Thread(target=lambda: said.append(_reply(root)), name=other).start()
+        assert started.wait(60)
+        with _nothing_built(monkeypatch):
+            began = time.monotonic()
+            if other == REFRESH:
+                assert _reply(root)["total"] == 1
+            else:
+                # One try for each reader: a second build beside the first would make both late.
+                with pytest.raises(due_state.ListBeingBuilt):
+                    _reply(root)
+            assert time.monotonic() - began < 20, "the reply waited"
+    finally:
+        go_on.set()
+    deadline = time.monotonic() + 60
+    while other != REFRESH and not said and time.monotonic() < deadline:
+        time.sleep(0.01)
+    _settle()
+    assert [reply["total"] for reply in said] == ([] if other == REFRESH else [1])
+
+
+@pytest.mark.parametrize("end", ["its time is over", "it fails"])
+def test_a_reply_leaves_a_build_that_it_cannot_end_to_the_background(
+    root: Path, own_build, monkeypatch: pytest.MonkeyPatch, end: str
+) -> None:
+    """Otherwise each reply on a vault with a long list would spend all its time on a build again."""
+    _prediction(root, "one", check_by=LATE)
+    due_state.reconcile(root)
+    build, tries = due_state._served_entries_uncached, []
+
+    def long(*args, **kwargs):
+        if threading.current_thread().name != REFRESH:
+            tries.append(True)
+            if end == "it fails":
+                raise OSError("a read failed")
+            while request_budget.current().remaining() > 0:
+                time.sleep(0.05)
+        return build(*args, **kwargs)
+
+    def being_built() -> None:
+        with pytest.raises(due_state.ListBeingBuilt):
+            _reply(root, seconds=3.0)
+
+    monkeypatch.setattr(due_state, "_served_entries_uncached", long)
+    with _nothing_built(monkeypatch):
+        if end == "it fails":
+            with pytest.raises(OSError):
+                _reply(root)
+        else:
+            being_built()
+        being_built()
+        assert len(tries) == 1, "a second reply tried it again"
+        # A store that closes and opens again is a new start.
+        due_state.end_builds(root)
+        with suppress(OSError, due_state.ListBeingBuilt):
+            _reply(root, seconds=3.0)
+        assert len(tries) == 2
+    _ask(root)
+    with _nothing_built(monkeypatch):
+        assert _reply(root)["total"] == 1
+    assert len(tries) == 2
+
+
+def test_a_start_reply_never_waits_and_names_the_time_of_an_older_list(
     root: Path, builds: list[str], monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
     _prediction(root, "one", check_by=LATE)
@@ -272,7 +502,7 @@ def test_a_caller_who_lost_the_owners_queues_gets_no_list_built_with_them(
 
 def _hide(root: Path, rel: str) -> None:
     page = root / rel
-    page.write_text(page.read_text(encoding="utf-8").replace("type: insight\n", "type: insight\ntags: [secret]\n"),
+    page.write_text(page.read_text(encoding="utf-8").replace("status: active\n", "status: active\ntags: [secret]\n"),
                     encoding="utf-8")
     find_module.clear_cache()
 
@@ -363,9 +593,10 @@ class _Pages:
     def __init__(self, root: Path, *, stored: bool) -> None:
         self.root, self.stored, self.thread = root, stored, None
 
-    def begin(self, rule: str) -> None:
-        """Withhold what `rule` names from the external audience, and take the storage mode."""
-        restrict_external(self.root, rule)
+    def begin(self, rule: str | None) -> None:
+        """Withhold what `rule` names from the external audience, if anything, and take the storage mode."""
+        if rule is not None:
+            restrict_external(self.root, rule)
         if self.stored:
             build_indexes(self.root)
             assert migrate_apply(self.root) == 0
@@ -377,7 +608,15 @@ class _Pages:
 
     def due(self, slug: str, check_by: str) -> str:
         """A page with an item that is due since `check_by`."""
-        rel = _prediction(self.root, slug, check_by=check_by)
+        return self._kept(_prediction(self.root, slug, check_by=check_by))
+
+    def trial(self, slug: str) -> str:
+        """An experiment with a method that no other page holds yet: a finding that the projection does not store."""
+        body = method(cue=f"Reusable method: stir {slug} twice.")
+        return self._kept(experiment(self.root, body, f"Knowledge Base/Notes/Experiments/{slug}.md"))
+
+    def _kept(self, rel: str) -> str:
+        """`rel`, taken into the store in store mode."""
         if self.thread is not None:
             body = (self.root / rel).read_bytes()
             (self.root / rel).unlink()
@@ -390,8 +629,8 @@ class _Pages:
             _hide(self.root, rel)
             return
         body = store_read.owned_bytes(self.root, rel)
-        assert b"type: insight\n" in body
-        self._commit(puts=(write.PagePut(rel, body.replace(b"type: insight\n", b"type: insight\ntags: [secret]\n")),))
+        assert b"status: active\n" in body
+        self._commit(puts=(write.PagePut(rel, body.replace(b"status: active\n", b"status: active\ntags: [secret]\n")),))
 
     def delete(self, rel: str) -> None:
         if self.thread is None:
@@ -420,6 +659,28 @@ def pages(request: pytest.FixtureRequest):
 
 
 CLOSED = "Knowledge Base/Notes/Closed"
+ROLE = "artifact_role_promotion"
+
+
+def test_full_owner_needs_no_release_decision_per_page(
+    pages: _Pages, own_build, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pages.begin("tags: [secret]")
+    paths = {pages.due(slug, LATE) for slug in ("first", "second")}
+    due_state.reconcile(pages.root)
+    due_state.reset_serve_cache()
+    decide, asked = egress._decide_path, []
+
+    def counted(root, path, **kwargs):
+        asked.append(path)
+        return decide(root, path, **kwargs)
+
+    monkeypatch.setattr(egress, "_decide_path", counted)
+    first = _reply(pages.root)
+    _settle()
+    assert first["total"] == len(paths)
+    assert _reply(pages.root) == first
+    assert paths.isdisjoint(asked), asked
 
 
 @pytest.mark.parametrize("projection", ["does not know it yet", "knows it"])
@@ -458,6 +719,89 @@ def test_a_page_that_a_reader_lost_takes_only_its_own_items_off_his_list(
     after = _listed(pages.root)
     due = 2 if change != "deleted" and projection == "knows it" else 1
     assert _counts(after)["prediction_window"] == due and "as_of" not in after
+
+
+@pytest.mark.parametrize("rule", [None, "tags: [secret]"], ids=["no policy", "a policy"])
+@pytest.mark.parametrize("change", ["deleted", "moved"])
+@pytest.mark.parametrize("finding", ["prediction_window", ROLE])
+def test_a_page_that_is_gone_is_a_known_change_with_and_without_a_policy(
+    pages: _Pages, monkeypatch: pytest.MonkeyPatch, finding: str, change: str, rule: str | None
+) -> None:
+    """Defect: without a policy no page is asked again. The item of a page that was gone left the list, but the reply
+    gave no `as_of` and asked for no build. And a build that was asked for kept the list with that page."""
+    pages.begin(rule)
+    pages.due("stays", "2026-08-02")
+    pages.trial("holds")
+    leaves = pages.trial("leaves") if finding == ROLE else pages.due("leaves", LATE)
+    due_state.reconcile(pages.root)
+    assert _listed(pages.root)["total"] == 3
+
+    if change == "deleted":
+        pages.delete(leaves)
+    else:
+        pages.move(leaves, leaves.replace("leaves.md", "elsewhere.md"))
+    with _nothing_built(monkeypatch):
+        reply = _reply(pages.root)
+    assert _counts(reply) == {"prediction_window": 1, ROLE: 1} and reply["as_of"]
+    # The next reply asks for a build, and that one is current, although the projection does not know of the change.
+    after = _listed(pages.root)
+    assert _counts(after) == {"prediction_window": 1, ROLE: 1} and "as_of" not in after
+
+
+@pytest.mark.parametrize("projection", ["does not know it yet", "knows it"])
+@pytest.mark.parametrize("change", ["deleted", "moved", "withheld"])
+def test_a_page_with_a_role_finding_takes_only_its_own_finding_off_the_list(
+    pages: _Pages, monkeypatch: pytest.MonkeyPatch, change: str, projection: str
+) -> None:
+    """Defect: a changed set of role findings took all of them off the older list, those of the other pages too."""
+    pages.begin("tags: [secret]")
+    pages.due("stays", "2026-08-02")
+    pages.trial("holds")
+    due_state.reconcile(pages.root)
+    never_there = _listed(pages.root, EXTERNAL)
+    leaves = pages.trial("leaves")
+    due_state.reconcile(pages.root)
+    for who in (EXTERNAL, None):
+        assert _counts(_listed(pages.root, who)) == {"prediction_window": 1, ROLE: 2}
+
+    if change == "deleted":
+        pages.delete(leaves)
+    elif change == "withheld":
+        pages.withhold(leaves)
+    else:
+        pages.move(leaves, leaves.replace("leaves.md", "elsewhere.md"))
+    if projection == "knows it":
+        due_state.reconcile(pages.root)
+    with _nothing_built(monkeypatch):
+        guest, owner = _reply(pages.root, EXTERNAL), _reply(pages.root)
+
+    assert _counts(never_there) == {"prediction_window": 1, ROLE: 1}
+    assert json.dumps(guest) == json.dumps(never_there)
+    if change != "withheld":
+        assert _counts(owner) == _counts(never_there) and owner["as_of"]
+
+
+@pytest.mark.parametrize("reader", ["a start reply", "a read of the whole list"])
+def test_a_dismissed_role_finding_leaves_an_older_list_at_once(
+    root: Path, monkeypatch: pytest.MonkeyPatch, reader: str
+) -> None:
+    """Defect: an older build did not know which review decision is about it, so the finding counted as open again."""
+    _prediction(root, "stays", check_by="2026-08-02")
+    experiment(root, method())
+    due_state.reconcile(root)
+    before = _listed(root)
+    assert _counts(before) == {"prediction_window": 1, ROLE: 1}
+    row = next(row for row in before["top"] if row["category"] == ROLE)
+    review_state.ReviewStateStore(root).apply(
+        review_state.parse_review_ref(row["ref"]), row["fingerprint"], action="dismiss", why="it is done")
+
+    owner = local_owner_principal(surface="mcp")
+    with _nothing_built(monkeypatch), request_scope(owner):
+        if reader == "a start reply":
+            after = _reply(root)
+            assert (_counts(after), after["outstanding_total"]) == ({"prediction_window": 1}, 2)
+        else:
+            assert [row["category"] for row in due_state.served_entries(root, principal=owner)] == ["prediction_window"]
 
 
 def test_a_withheld_page_that_is_deleted_changes_nothing_for_the_reader(
@@ -704,6 +1048,52 @@ def _planned_soon(root: Path) -> bool:
     return due_state._SERVE_TIMERS[due_state._serve_name(root)][0] - time.monotonic() < 5
 
 
+@pytest.mark.parametrize("ends", ["before the next start", "after the next start"])
+def test_a_build_that_ends_after_its_store_closed_holds_up_no_later_start(
+    root: Path, monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    """Defect: that build began the pause of a vault that was closed, so the next start built a minute later."""
+    _prediction(root, "one", check_by=LATE)
+    due_state.reconcile(root)
+    build, started, go_on = due_state._build_served, threading.Event(), threading.Event()
+
+    def held(*args, **kwargs):
+        started.set()
+        assert go_on.wait(60)
+        return build(*args, **kwargs)
+
+    name = due_state._serve_name(root)
+    monkeypatch.setattr(due_state, "_build_served", held)
+    try:
+        with suppress(due_state.ListBeingBuilt):
+            _reply(root)
+        assert started.wait(60)
+        due_state_queue.stop(root)
+        _prediction(root, "two", check_by="2026-08-02")
+        due_state.reconcile(root)
+        if ends == "after the next start":
+            builds_readers = due_state._build_readers
+
+            def after_that_build(vault: str) -> None:
+                assert go_on.wait(60)
+                _settle()
+                builds_readers(vault)
+
+            with monkeypatch.context() as patched:
+                patched.setattr(due_state, "_build_readers", after_that_build)
+                due_state.build_after_start(root)
+    finally:
+        go_on.set()
+    if ends == "before the next start":
+        _settle()
+        assert name not in due_state._SERVE_RESTS, "the closed vault has a pause"
+        due_state.build_after_start(root)
+    _list_built()
+    with _nothing_built(monkeypatch):
+        reply = _reply(root)
+    assert reply["total"] == 2 and "as_of" not in reply
+
+
 def test_a_change_of_the_review_state_is_on_the_list_before_the_next_conversation(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -761,6 +1151,39 @@ def test_a_build_that_settles_a_notice_is_current(
     with _nothing_built(monkeypatch):
         reply = _reply(root)
     assert _counts(reply)[promotions.FAMILY] == 1 and "as_of" not in reply
+
+
+@pytest.mark.parametrize("projection", ["does not know it yet", "knows it"])
+@pytest.mark.parametrize("change", ["deleted", "withheld"])
+def test_a_guest_cannot_tell_what_became_of_the_page_of_a_notice(
+    root: Path, monkeypatch: pytest.MonkeyPatch, change: str, projection: str
+) -> None:
+    """One reply for a page that is gone, one that is withheld and one that never was."""
+    restrict_external(root, "tags: [secret]")
+
+    def created(name: str) -> str:
+        _as(monkeypatch, "session-a")
+        with request_scope(local_owner_principal(surface="mcp")):  # Under a rule only a known caller may write.
+            page = _create_entity(root, name)
+        _as(monkeypatch, "session-b")
+        due_state.reconcile(root)
+        return page
+
+    created("Tidal Ledger")
+    never_there = _listed(root, EXTERNAL)
+    leaves = created("Lantern Register")
+    assert _counts(never_there)[promotions.FAMILY] == 1 and _counts(_listed(root, EXTERNAL))[promotions.FAMILY] == 2
+
+    if change == "deleted":
+        (root / leaves).unlink()
+    else:
+        scope = policy.governance_root(root) / "scopes" / "secret.yaml"
+        scope.write_text(scope.read_text().replace("tags: [secret]", f'paths: ["{leaves}"]'))
+    find_module.clear_cache()
+    if projection == "knows it":
+        due_state.reconcile(root)
+    with _nothing_built(monkeypatch):
+        assert json.dumps(_reply(root, EXTERNAL)) == json.dumps(never_there)
 
 
 def test_a_notice_written_during_the_proofs_is_on_the_list(
@@ -1008,7 +1431,7 @@ def test_a_release_plane_that_cannot_decide_leaves_no_empty_list(root: Path, mon
         raise OSError("the policy cannot be read")
 
     with monkeypatch.context() as patched:
-        patched.setattr(egress, "release_walk_filter", undecided)
+        patched.setattr(egress, "due_list_filter", undecided)
         _ask(root)
         with pytest.raises(RuntimeError):
             _reply(root)

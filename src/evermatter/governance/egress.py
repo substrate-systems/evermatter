@@ -10657,6 +10657,24 @@ def _marker_owned_paths(vault_root: Path, policy: Policy) -> Callable[[str], boo
     return lambda rel_path: ownership.owned(vault_root, rel_path) is not None
 
 
+def due_list_filter(
+    vault_root: Path, *, principal: RequestPrincipal | None = None, purpose: str | None = None,
+) -> Any:
+    """Keep the strict walk where a stored item can be withheld even from the owner."""
+    from ..vault_store import read
+
+    who = principal if principal is not None else effective_principal()
+    policy = policy_module.load(vault_root)
+    if (policy.blocked or any(rule.audience == OWNER_AUDIENCE for rule in policy.rules)
+            or lifecycle.tombstoned_paths(vault_root)):
+        return release_walk_filter(vault_root, principal=who, purpose=purpose)
+    keep = restricted_release_filter(vault_root, principal=who, purpose=purpose)
+    if keep is not None or policy.empty:
+        return keep
+    # The governed walk also drops missing dependencies of findings that span several pages.
+    return lambda path: read.page_exists(vault_root, path)
+
+
 def restricted_release_filter(
     vault_root: Path,
     *,
