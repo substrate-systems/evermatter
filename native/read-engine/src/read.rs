@@ -1639,6 +1639,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         Resolved::MissingRef(id) => return Ok(missing_ref(request, &id, revision)),
         Resolved::Page(page) => page,
     };
+    page_without_stored_links(&reader, &page, &admitted.part)?;
     let manifest = manifest_path(&page.path, state);
     if !manifest && !served_path(&page.path, state) {
         return Err(Reason::PageUnported);
@@ -1805,6 +1806,43 @@ pub(crate) fn steady_file(root: &Path, path: &str) -> Option<(Vec<u8>, f64)> {
 /// Whether the page is a captured Source, which a manifest never is.
 fn raw_page(page: &Page, state: &State) -> Result<bool, Reason> {
     Ok(!manifest_path(&page.path, state) && raw_type(&page.frontmatter)?)
+}
+
+/// Leave the page to the route that lists its stored links. This uses the same snapshot as the page.
+fn page_without_stored_links(reader: &Reader, page: &Page, part: &Part) -> Result<(), Reason> {
+    if matches!(part, Part::Header | Part::Unit(_)) {
+        return Ok(());
+    }
+    if reader.has_table("store_relationships")? {
+        let linked: bool = reader.conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM store_unit_ids u CROSS JOIN store_relationships r ON r.source_unit_id=u.id
+                WHERE u.parent_path=?1 AND r.retired_revision IS NULL
+                UNION ALL SELECT 1 FROM store_unit_ids u CROSS JOIN store_relationships r ON r.target_unit_id=u.id
+                WHERE u.parent_path=?1 AND r.retired_revision IS NULL
+                UNION ALL SELECT 1 FROM store_relationships r WHERE r.target_page_path=?1 AND r.retired_revision IS NULL
+            )",
+            [&page.path],
+            |row| row.get(0),
+        ).map_err(reader.fail(Reason::StoreError))?;
+        if linked {
+            return Err(Reason::UnitLinks);
+        }
+    }
+    if page.frontmatter.get("supersedes").is_some() && raw_page(page, reader.state)? {
+        return Err(Reason::UnitLinks);
+    }
+    let lower = page.path.to_ascii_lowercase();
+    if lower.ends_with("-notes.md") || lower.ends_with(".md.md") {
+        return Err(Reason::UnitLinks);
+    }
+    if lower.ends_with(".md") {
+        let stem = &page.path[..page.path.len() - 3];
+        if reader.stored(&format!("{stem}-notes.md"))? || reader.stored(&format!("{}.md", page.path))? {
+            return Err(Reason::UnitLinks);
+        }
+    }
+    Ok(())
 }
 
 /// The name of the skill that the page is.
@@ -2159,6 +2197,50 @@ mod tests {
             assert_eq!(look(Some("linked")), Err(Reason::UnitLinks), "{row}");
             assert_eq!((look(Some("free")), look(None)), (Ok(()), Ok(())), "{row}");
         }
+    }
+
+    #[test]
+    fn a_page_with_a_stored_link_or_a_companion_is_left_to_python() {
+        let conn = Connection::open_in_memory().unwrap();
+        let (state, control) = (state(), Control::until(Instant::now() + Duration::from_secs(60)));
+        let reader = Reader { conn: &conn, control: &control, state: &state };
+        let page = |path: &str, frontmatter| Page {
+            path: path.into(), sha256: String::new(), mtime: 0.0, revision: 1,
+            headed: true, head: String::new(), frontmatter, body: String::new(),
+        };
+        let note = |path| page(path, Y::Map(vec![]));
+        conn.execute("CREATE TABLE store_pages(path PRIMARY KEY)", []).unwrap();
+        assert_eq!(page_without_stored_links(&reader, &note("guide.md"), &Part::Raw), Ok(()));
+        conn.execute_batch(
+            "CREATE TABLE store_unit_ids(id PRIMARY KEY, parent_path);
+             CREATE INDEX unit_path ON store_unit_ids(parent_path);
+             CREATE TABLE store_relationships(source_unit_id, target_unit_id, target_page_path, retired_revision);
+             CREATE INDEX by_source ON store_relationships(source_unit_id) WHERE retired_revision IS NULL;
+             CREATE INDEX by_target_unit ON store_relationships(target_unit_id) WHERE retired_revision IS NULL;
+             CREATE INDEX by_target_page ON store_relationships(target_page_path) WHERE retired_revision IS NULL;
+             INSERT INTO store_unit_ids VALUES('source', 'Quay.md'), ('target', 'Pier.md'), ('old', 'Retired.md');
+             INSERT INTO store_relationships VALUES('source', 'target', NULL, NULL),
+               ('source', NULL, 'Map.md', NULL), ('old', NULL, 'guide.md', 2);",
+        ).unwrap();
+        for part in [Part::Text(None), Part::Raw, Part::Units, Part::Text(Some(12))] {
+            for path in ["Quay.md", "Pier.md", "Map.md"] {
+                assert_eq!(page_without_stored_links(&reader, &note(path), &part), Err(Reason::UnitLinks));
+            }
+            assert_eq!(page_without_stored_links(&reader, &note("Retired.md"), &part), Ok(()));
+        }
+        assert_eq!(page_without_stored_links(&reader, &note("Quay.md"), &Part::Header), Ok(()));
+        assert_eq!(page_without_stored_links(&reader, &note("guide.md"), &Part::Raw), Ok(()));
+        for path in ["guide-notes.md", "guide.md.md"] {
+            conn.execute("INSERT INTO store_pages VALUES(?)", [path]).unwrap();
+            assert_eq!(page_without_stored_links(&reader, &note("guide.md"), &Part::Raw), Err(Reason::UnitLinks));
+            assert_eq!(page_without_stored_links(&reader, &note(path), &Part::Raw), Err(Reason::UnitLinks));
+            conn.execute("DELETE FROM store_pages", []).unwrap();
+        }
+        let corrected = page("Sounding.md", Y::Map(vec![
+            ("type".into(), Y::Str("source".into())),
+            ("supersedes".into(), Y::Str("earlier".into())),
+        ]));
+        assert_eq!(page_without_stored_links(&reader, &corrected, &Part::Raw), Err(Reason::UnitLinks));
     }
 
     fn state() -> State {

@@ -88,13 +88,15 @@ def ask(vault, tmp_path, monkeypatch):
     emit = egress.emit_boundary_receipt
 
     def asked(name, arguments, reply, records=(), meanwhile=lambda: None, before_append=lambda: None, spare=60,
-              shadow=False, sampled=False, intents=()):
+              shadow=False, sampled=False, intents=(), refusal=None):
         with principal.request_scope(principal.owner_principal(surface="mcp")):
             answer = reply(ready[name]) if callable(reply) else reply
 
             def request(_operation, args, **frame):
                 frames.append({"args": args, **frame})
                 meanwhile()
+                if refusal is not None:
+                    return read_engine_client.EngineReply("not_served", refusal, None)
                 return read_engine_client.EngineReply(
                     "served", None, answer, records=list(records), intents=list(intents))
 
@@ -147,6 +149,11 @@ def test_a_reply_of_the_engine_leaves_scrubbed_and_receipted(door):
     way, reply, receipts = door()
     assert way == "served" and "# Deploy" in str(reply) and "abcdef0123456789" not in str(reply)
     assert len(receipts) == 1
+
+
+def test_an_engine_refusal_for_linked_pages_goes_back_to_the_worker(door):
+    way, reply, receipts = door(refusal="unit_links")
+    assert (way, reply, receipts) == ("unit_links", None, [])
 
 
 @pytest.mark.parametrize(("stop", "reason"), [

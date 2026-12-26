@@ -325,6 +325,7 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
             await same("no such page", page=f"evermatter://memory/{identity(99)}", options={"unit_ref": f"{ref}#closes"})
 
             # A replacement that only the store holds, and one that it has retired.
+            await same("before saving a link", page=HARBOUR, part="units")
             anchors = ("closes", "two-kinds", "slipway", "Straße")  # The last is no anchor, so no unit has that name.
             execute(
                 vault_root,
@@ -336,7 +337,9 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
                       ("unit-3", "supersedes", "unit-0", None),
                       ("unit-0", "supports", "unit-1", None), ("unit-0", "supersedes", "unit-2", 1)))),
             )
-            listed = {unit["text"]: unit for unit in (await same("stored", page=HARBOUR, part="units"))["units"]}
+            listed = {unit["text"]: unit for unit in (await refused("unit_links", page=HARBOUR, part="units"))["units"]}
+            await refused("unit_links", page=HARBOUR, part="text")
+            await refused("unit_links", page=HARBOUR, options={"include_raw": True})
             assert {text: len(unit["superseded_by"]) for text, unit in listed.items() if unit["superseded_by"]} == {
                 "The quay closes at six": 2}
             # Python shows the links that the store holds of one unit, also when nobody asks for them.
@@ -361,12 +364,12 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
                 ("INSERT INTO store_relationships VALUES (?, ?, ?, ?, NULL, NULL, 1, NULL)",
                  ("edge-twice", "twice-new", "supersedes", "twice-old-0")),
             )
-            listed = {unit["text"]: unit for unit in (await same("told twice", page=twice, part="units"))["units"]}
+            listed = {unit["text"]: unit for unit in (await refused("unit_links", page=twice, part="units"))["units"]}
             assert len(listed["Named as written"]["superseded_by"]) == 1
             assert len(listed["The later view."]["supersedes"]) == len(spelled("")) - 1
             # An address that a unit has left: Python follows the unit, and no unit of the page may take the address.
             execute(vault_root, ("INSERT INTO store_unit_aliases VALUES (?, ?)", (f"exomem://memory/{identity(1)}#closes", "unit-1")))
-            listed = await same("an address that is taken", page=HARBOUR, part="units")
+            listed = await refused("unit_links", page=HARBOUR, part="units")
             assert "The quay closes at six" not in {unit["text"] for unit in listed["units"]}
             await refused("name_unresolved", page=HARBOUR, options={"unit_ref": f"{ref}#closes"})
 
@@ -411,6 +414,7 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
                     "supersedes": before["ref"], "expected_hash": before["content_hash"], "reason": "the wrong quay"}},
             })
             await derived(vault_root, corrected["path"])
+            await refused("unit_links", page=corrected["path"], part="units")
             await refused("replaced", page=path, part="units")
             await refused("replaced", page=path, options={"unit_ref": unit["unit_ref"]})
             await refused("args_unported", page=path, part="brief")
