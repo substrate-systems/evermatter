@@ -39,6 +39,7 @@ from _vault_backend import vault_backend as vault_backend
 
 from evermatter import commands, epistemic_graph, graph_sync, write_intake, writer_lease
 from evermatter import find as find_module
+from evermatter.collection_store import runtime
 from evermatter.governance import connector_boundary, egress
 from evermatter.governance.principal import (
     ClientBinding,
@@ -254,13 +255,10 @@ def _call(vault: Path, principal: RequestPrincipal | None, command: str, **kwarg
 
 
 def _call_bound(vault: Path, principal: RequestPrincipal | None, command: str, **kwargs: Any) -> Any:
+    """One call. Its reads share their readers of the store, as in the service; without a pool each one opens the store again."""
     try:
-        if principal is None:
-            with library_scope():
-                result = writer_lease.invoke_command(_COMMANDS[command], vault, **kwargs)
-        else:
-            with request_scope(principal):
-                result = writer_lease.invoke_command(_COMMANDS[command], vault, **kwargs)
+        with runtime.one_reads_pool(vault), library_scope() if principal is None else request_scope(principal):
+            result = writer_lease.invoke_command(_COMMANDS[command], vault, **kwargs)
     except Exception as error:  # noqa: BLE001 - the error text is part of the answer
         result = {"__error__": type(error).__name__, "message": str(error)}
     text = json.dumps(result, sort_keys=True, default=str).replace(str(vault), "<vault>")
