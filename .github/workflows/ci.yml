@@ -725,6 +725,9 @@ jobs:
         run: |
           uv sync --frozen --extra media --no-install-package nvidia-cublas-cu12 --no-install-package nvidia-cudnn-cu12 --no-install-package nvidia-cuda-nvrtc-cu12
           uv run --frozen --no-sync python -m pytest tests/test_batched_speech.py -q
+      - name: PDF previews with the PDF reader
+        # The decoder job installs no PDF reader, so these cases skip there. The step above installed it.
+        run: uv run --frozen --no-sync python -m pytest tests/test_media_previews.py -k pdf -m frame_codecs -q
 
   product-e2e:
     needs: scope
