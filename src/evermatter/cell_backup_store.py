@@ -107,6 +107,8 @@ def members(root: Path, vault: Path) -> dict[str, int]:
             continue  # Derived rows can rebuild from the import log.
         if path == coordinator and not expects_store and not path.exists():
             continue  # A cell on files can take its leases from another coordinator.
+        if not path.is_symlink() and not path.exists():
+            raise IncompleteStore
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode) or not info.st_size:
             raise IncompleteStore
@@ -124,13 +126,15 @@ def damaged(required: dict[str, int]) -> bool:
 
     ``required`` is the answer of ``members``. The volume can be mounted read-only, where a database with a log and
     no ``-shm`` does not open. The coordinator is small, so a private copy of it and its log is read instead.
+    A word index that disagrees with its text is no damage: the cell serves with it and can rebuild it.
     """
     from . import cell_lease
     from .collection_store import connection
     from .vault_store import readonly
 
     def sound(database: sqlite3.Connection) -> bool:
-        return database.execute("PRAGMA quick_check(1)").fetchone() == ("ok",)
+        # A broken page is named by its tree and number; only the check of a full-text index names FTS5.
+        return all(fault == "ok" or "fts5" in fault.lower() for (fault,) in database.execute("PRAGMA quick_check"))
 
     try:
         for path in map(Path, required):
@@ -153,8 +157,16 @@ def damaged(required: dict[str, int]) -> bool:
     return False
 
 
-def check_restore(root: Path, vault: Path) -> None:
+def check_restore(root: Path, vault: Path, *, own_clone: bool = False) -> None:
+    """Refuse a copy that lacks a part of the store, or that has a broken page.
+
+    ``own_clone`` is the frozen volume of the attempt that goes back. The cell served with its pages as they are, and
+    no copy is newer, so only a missing part or a store that cannot be read refuses it.
+    """
     try:
-        members(root, vault)
+        required = members(root, vault)
+        broken = not own_clone and damaged(required)
     except Exception as error:  # noqa: BLE001 - a missing or unreadable store must leave the restore held
         raise IncompleteStore from error
+    if broken:
+        raise IncompleteStore

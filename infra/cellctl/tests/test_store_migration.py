@@ -756,8 +756,7 @@ async def test_store_creation_reconciles_the_durable_row_before_starting_a_pod(m
     assert durable.custody["store_creation"] == {"pending": False}
 
 
-@pytest.mark.parametrize("wrong", [(), (IMAGE_A,)])
-@pytest.mark.parametrize("claimed", [False, True])
+@pytest.mark.parametrize(("wrong", "claimed"), [((IMAGE_A,), False), ((IMAGE_A,), True), ((), True)])
 async def test_a_waiting_new_cell_starts_once_the_image_list_is_right_again(monkeypatch, wrong, claimed) -> None:
     right = store_config(store_creation_images=(IMAGE_B,))
     durable = DurableRow(monkeypatch, fresh(), right)
@@ -777,6 +776,43 @@ async def test_a_waiting_new_cell_starts_once_the_image_list_is_right_again(monk
     await advance(_observed_from_applied(cluster, CELL, pvc_exists=True, pod_init_completed=True,
                                          ready_pod_ip="10.42.0.9"))
     assert durable.row.ready and durable.row.last_error_code is None
+
+
+@pytest.mark.parametrize("claimed", [False, True])
+async def test_an_emptied_image_list_starts_a_waiting_new_cell_on_files(monkeypatch, claimed) -> None:
+    """Defect: with creation turned off, a new cell that had reserved it waited for an image for ever."""
+    creating = store_config(store_creation_images=(IMAGE_B,))
+    durable = DurableRow(monkeypatch, fresh(), creating)
+    cluster, advance = durable.cluster, durable.advance
+    await advance(ClusterObservation())
+    seen = _observed_from_applied(cluster, CELL, pvc_exists=True, pod_ready=False, pod_exists=False)
+    if claimed:  # the claim is recorded, and the apply that starts the pod never lands
+        await advance(seen)
+        assert "claim" in durable.custody["store_creation"]
+    durable.config = _cluster_config()
+    assert await advance(seen) == (1, None)
+    assert durable.custody["store_creation"] == {"pending": False}
+    durable.config = creating  # a later image grants this cell nothing
+    cluster.readiness = {CELL: readiness("file")}
+    running = _observed_from_applied(cluster, CELL, pvc_exists=True, pod_init_completed=True, ready_pod_ip="10.42.0.9")
+    assert await advance(running) == (1, None)
+    assert durable.row.ready and durable.row.last_error_code is None
+
+
+@pytest.mark.parametrize("held", [
+    3, "migrate", ["migrate"], {}, {"action": "migrate"}, {"action": "other", "retry_after": "a" * 64},
+    {"action": ["migrate"], "retry_after": "a" * 64}, {"action": "migrate", "retry_after": 3},
+])
+async def test_a_malformed_store_attempt_stops_only_its_own_cell(monkeypatch, held) -> None:
+    """Defect: one hand-edited or newer record raised before the rows' own error boundaries, and no cell reconciled."""
+    malformed = _row(custody_observation=json.dumps({"store_attempt": held}))
+    good = dataclasses.replace(malformed, cell_id="b" * 16,
+                               custody_observation=json.dumps({"store_attempt": open_attempt()}))
+    assert reconcile._store_attempts([malformed, good]) == {good.cell_id: open_attempt()}
+    durable = DurableRow(monkeypatch, malformed, _cluster_config())
+    with pytest.raises((AttributeError, KeyError, TypeError, ValueError)):
+        await durable.advance(ClusterObservation())
+    assert not durable.cluster.applied
 
 
 async def test_a_new_cell_that_came_up_on_files_is_an_error_and_not_ready(monkeypatch, caplog) -> None:

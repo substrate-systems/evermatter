@@ -196,31 +196,26 @@ def _take_snapshot(cell_id: str, *, collects: bool, tag: str | None) -> str | No
     return snapshot if is_sha256(snapshot) else None
 
 
-def _verify_store(snapshot: str) -> bool:
-    try:
-        required = cell_backup_store.members(DATA, DATA / "vault")
-        if not required:
-            return True
-        directory = Path(next(iter(required))).parent
-        with tempfile.TemporaryFile() as output:
-            if _run(["restic", "ls", "--json", snapshot, str(directory)], stdout=output).returncode:
-                return False
-            output.seek(0)
-            for line in output:
-                node = json.loads(line)
-                path = node.get("path")
-                if path in required and node.get("type") == "file" and node.get("size") == required[path]:
-                    del required[path]
-        return not required
-    except Exception:  # noqa: BLE001 - neither an unreadable source nor an incomplete listing proves a backup
-        return False
-
-
-def _store_damaged() -> bool:
-    try:
-        return cell_backup_store.damaged(cell_backup_store.members(DATA, DATA / "vault"))
-    except Exception:  # noqa: BLE001 - a check that cannot finish must not let the prune drop an older copy
+def _verify_store(snapshot: str, required: dict[str, int]) -> bool:
+    """Whether the snapshot holds each file of the volume's store. Raises when restic cannot list the snapshot."""
+    if not required:
         return True
+    directory = Path(next(iter(required))).parent
+    with tempfile.TemporaryFile() as output:
+        _run(["restic", "ls", "--json", snapshot, str(directory)], stdout=output).check_returncode()
+        output.seek(0)
+        for line in output:
+            node = json.loads(line)
+            path = node.get("path")
+            if path in required and node.get("type") == "file" and node.get("size") == required[path]:
+                del required[path]
+    return not required
+
+
+def _forgotten(snapshot: str) -> int:
+    # This snapshot alone: left in place, it would hold a retention slot and look like a restore point.
+    _run(["restic", "forget", snapshot])
+    return _fail("BACKUP_STORE_INCOMPLETE")
 
 
 def backup_main(argv: list[str]) -> int:
@@ -271,13 +266,24 @@ def backup_main(argv: list[str]) -> int:
         return _fail("BACKUP_FAILED")
     if snapshot is None:
         return _fail("BACKUP_SNAPSHOT_ID_FAILED")
-    if not _verify_store(snapshot):
-        # This snapshot alone: left in place, it would hold a retention slot and look like a restore point.
-        _run(["restic", "forget", snapshot])
-        return _fail("BACKUP_STORE_INCOMPLETE")
-    if flags and _store_damaged():
+    try:
+        required = cell_backup_store.members(DATA, DATA / "vault")
+        damaged = cell_backup_store.damaged(required)
+    except cell_backup_store.IncompleteStore:
+        return _forgotten(snapshot)
+    except Exception:  # noqa: BLE001 - a broken page can stop the reading itself, and only a named absence is one
+        damaged = True
+    if damaged:
+        # A restore from the repository refuses a damaged store, so an attempt that would need one has to stop here,
+        # while its claim is untouched.
         # Prune nothing: an older snapshot can be the last good copy. This one holds the newest saves, so it stays.
         return _fail("BACKUP_STORE_DAMAGED")
+    try:
+        complete = _verify_store(snapshot, required)
+    except Exception:  # noqa: BLE001 - a failed listing says nothing against the snapshot, so it stays
+        return _fail("BACKUP_FAILED")
+    if not complete:
+        return _forgotten(snapshot)
     if flags:
         # Keep the new restore point visible if the Job ends before the prune or its report can finish.
         try:
@@ -340,7 +346,7 @@ def _restore(args: argparse.Namespace) -> int:
             return _fail("RESTORE_PROTECTED_NOT_COMPLETE")
         return 0
     if args.from_clone:
-        cell_backup_store.check_restore(CLONE, DATA / "vault")
+        cell_backup_store.check_restore(CLONE, DATA / "vault", own_clone=True)
         return _restore_clone()
 
     cloud_grant.check_repository(operation="restore", operation_id=args.operation_id,

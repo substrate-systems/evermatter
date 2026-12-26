@@ -2353,7 +2353,7 @@ def test_the_closed_secret_policy_admits_the_keys_that_create_and_move_a_store()
     from cellctl.manifests import STORE_CREATE_KEY, STORE_MIGRATION_KEY
 
     documents = _helm_template(
-        *CLOSED_WORKLOAD_ARGS,
+        *CLOSED_WORKLOAD_ARGS, *ARTIFACT_BROKER_ARGS, "--set", "cloudGateway.artifactTransportEnabled=true",
         "--set-json", f"cellOperations.proofPublicKeys={json.dumps([_public_key_pem()])}",
         "--set-json", f"cellOperations.grantPublicKeys={json.dumps([_public_key_pem()])}",
     )
