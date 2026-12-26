@@ -207,7 +207,7 @@ A save with `upload` SHALL resolve `belongs_to` before it issues the ticket. Its
 
 #### Scenario: A picture's meaning is still asked for
 
-- **WHEN** a picture with a named page arrives
+- **WHEN** a picture with a named page arrives in one piece
 - **THEN** the answer to the send holds `linked_to`, and it still asks for what the picture means
 
 #### Scenario: The status of an upload is read later

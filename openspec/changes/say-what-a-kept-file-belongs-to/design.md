@@ -128,7 +128,7 @@ The requirement is "A hidden page at either end of a link tells nothing". These 
 | The answer to an upload | For a page that is gone or hidden, the words of the call, and never a title that the page got later | D5 |
 | The reply of a repeat | Only the caller's own pages and links that the caller may see | D6 |
 | The outcome of a waiting save, read later | Nothing, unless the login passes the check at that time | `_stored_details_admitted` |
-| The status of an upload, and the answer to an upload in parts | The words of the call. The stored receipt never holds a title | `_record_send_outcome`, `visible_saved_receipt` |
+| The status of an upload, and the answer to an upload in parts | The words of the call. The stored receipt never holds a title. An upload in parts stores its receipt in its session too (`upload_sessions.py` 1412) | `_record_send_outcome`, `visible_saved_receipt` |
 
 The first row is weaker than "the reader sees no link". The reader sees that a reference stands there, as for every pointer field today. Hiding the mark for this field alone would itself tell the two cases apart.
 
