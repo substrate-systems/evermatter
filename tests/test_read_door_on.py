@@ -898,7 +898,7 @@ def test_equal_replies_count_as_same_and_only_the_doors_own_read_is_recorded(on)
 
 
 @pytest.mark.parametrize(("commits", "engine", "counts", "asked"), [
-    (1, "right", {"same": 1}, 2),
+    (1, "right", {"store_moved": 1}, 2),
     (2, "right", {"store_moved": 1}, 2),
     (1, "wrong", {"differs": 1}, 2),
     (1, "shows a hidden page", {"differs": 1}, 2),
@@ -1466,7 +1466,7 @@ def test_a_page_too_many_that_nobody_decided_keeps_a_withdrawn_command_in_the_sh
     """Catches a command that comes back by itself although a read of this release may have shown what the caller may not
     see. It forbids no switch that a person makes, and here no person looks."""
     async def then(door):
-        monkeypatch.setattr(read_door_shadow, "NOT_COMPARED_IN_A_HUNDRED", 100)
+        monkeypatch.setattr(read_door_shadow, "EQUAL_IN_A_THOUSAND", 750)
         door.shadow.keep([read_door_shadow.Read(
             "read_memory", compared=read_door_shadow.Compared("store_moved", ("governance",)), moved=True)], [])
         for _ in range(3):

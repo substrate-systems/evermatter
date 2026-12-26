@@ -715,24 +715,20 @@ def test_the_status_counts_every_owners_read_and_says_why_each_was_handed_back(s
     assert pages["handed_back"] == {
         "resting": {"count": 4, "share": 0.3636}, "args_unported": {"count": 2, "share": 0.1818}}
     assert pages["not_an_owners_read"] == {"not_owner": 1}
-    assert pages["compared"] == 2 and pages["same"] == pages["differs"] == {"count": 1, "share": 0.5}
+    assert pages["compared"] == 2 and pages["same"] == pages["differs"] == {"count": 1, "share": 0.0909}
     assert pages["python_cold_titles"] == {"count": 1}
     assert pages["not_compared"] == {"store_moved": 1, "worker_failed": 1}
+    assert pages["population"] == 11 and pages["not_wholly_compared"] == {"count": 9, "share": 0.8182}
     assert pages["blocks_a_switch"] == [
-        "truth", "$.reply.status:value", "equal replies: 1 of 2, and a switch needs 99.9%",
+        "truth", "$.reply.status:value",
         "not known yet: 2 of the 1000 comparisons that a switch needs",
         "not known yet: 2 of the 100 different requests that a switch needs",
-        "too_many_not_compared: 2 of the 5 reads that the engine answered (store_moved 1, worker_failed 1)"]
+        "too_many_not_compared: 9 of 11 reads (resting 4, args_unported 2, python_cold_titles 1, store_moved 1,"
+        " worker_failed 1), 1 wholly equal, need 99.9%"]
     assert pages["classes"]["differs"] == {"truth": 1, "$.reply.status:value": 1}
     assert pages["distinct_inputs"] == 2 and pages["ms"]["engine"] == {"p50": 5, "p95": 5}
-    assert pages["summary"] == (
-        "the engine would have answered 5 of 11 reads by the owner; 1 of 2 compared replies are the same, "
-        "and 1 more but for link titles that the worker did not have yet; "
-        "2 were not compared (store_moved 1, worker_failed 1); "
-        "what forbids a switch: truth differences; classes of differences that nobody has explained: 1; "
-        "equal replies: 1 of 2, and a switch needs 99.9%; not known yet: 2 of the 1000 comparisons that a switch needs; "
-        "not known yet: 2 of the 100 different requests that a switch needs; "
-        "too_many_not_compared: 2 of the 5 reads that the engine answered (store_moved 1, worker_failed 1)")
+    assert "1 of 11 reads are wholly equal; 9 were not wholly compared" in pages["summary"]
+    assert pages["blocks_a_switch"][-1] in pages["summary"]
     assert found["record_memory"]["answered"] == {"count": 0, "share": 0.0}
     assert pages["this_release"]["reads"] == 11
     assert (pages["canary"]["reads"], pages["canary"]["same"]["count"]) == (1, 1)
@@ -749,7 +745,7 @@ def test_the_status_names_a_page_too_many_that_no_second_read_decided(shadow):
     found = shadow.summary()["read_memory"]
     assert "governance" not in found["blocks_a_switch"]
     assert found["classes"]["store_moved"] == {"governance": 1, "$.reply.body:value": 2}
-    assert ("; 2 were not compared (store_moved 2); in 1 of them the engine may have sent what the caller may not see "
+    assert ("; 2 were not wholly compared (store_moved 2); in 1 of them the engine may have sent what the caller may not see "
             "(governance), and no second read decided it: look at them before a switch; ") in found["summary"]
 
 
@@ -859,28 +855,28 @@ def reads(verdict: str, count: int, *classes: str, requests: int | None = None) 
     (reads("same", 998) + reads("differs", 2, "$.reply.mtime:value"),
      ["$.reply.mtime:value", "equal replies: 998 of 1000, and a switch needs 99.9%"]),
     (reads("same", 999) + reads("python_cold_titles", 5, "$.reply.body:value") + reads("worker_failed", 5),
-     ["not known yet: 999 of the 1000 comparisons that a switch needs"]),
+     ["not known yet: 999 of the 1000 comparisons that a switch needs",
+      "too_many_not_compared: 10 of 1009 reads (python_cold_titles 5, worker_failed 5), 999 wholly equal, need 99.9%"]),
     (reads("same", 1000), []),
     (reads("same", 1000) + reads("differs", 1, "notice"), ["notice"]),
-    (reads("same", 1080) + reads("store_moved", 70) + reads("marks_unknown", 50), []),
-    (reads("same", 1080) + reads("store_moved", 70) + reads("marks_unknown", 51),
-     ["too_many_not_compared: 121 of the 1201 reads that the engine answered (store_moved 70, marks_unknown 51)"]),
+    (reads("same", 1998) + reads("store_moved", 1) + reads("marks_unknown", 1), []),
+    (reads("same", 1997) + reads("store_moved", 1) + reads("marks_unknown", 1),
+     ["too_many_not_compared: 2 of 1999 reads (marks_unknown 1, store_moved 1), 1997 wholly equal, need 99.9%"]),
     (reads("same", 1000, requests=1), ["not known yet: 1 of the 100 different requests that a switch needs"]),
     (reads("same", 1000, requests=99), ["not known yet: 99 of the 100 different requests that a switch needs"]),
     (reads("same", 1000, requests=100), []),
     ([], ["not known yet: 0 of the 1000 comparisons that a switch needs",
           "not known yet: 0 of the 100 different requests that a switch needs"]),
 ], ids=["wrong replies", "one class that nobody explained", "too few equal", "too few to say", "nothing",
-        "a notice", "one in ten not compared", "more than one in ten not compared", "one request", "99 requests",
+        "a notice", "at the allowance", "one short", "one request", "99 requests",
         "100 requests", "no read"])
 def test_every_reason_that_forbids_a_switch_is_named(shadow, kept, forbids):
     """Catches a status that shows wrong replies and says that nothing blocks."""
-    shadow.keep(kept, [Tally("read_memory", "resting")])
+    shadow.keep(kept, [] if kept else [Tally("read_memory", "not_owner")])
     found = shadow.summary()["read_memory"]
     assert found["blocks_a_switch"] == found["this_release"]["blocks_a_switch"] == forbids
     assert found["summary"].endswith("; nothing here forbids a switch") is (not forbids)
-    assert f"are the same; {sum(found['not_compared'].values())} were not compared" in found["summary"].replace(
-        ", and 5 more but for link titles that the worker did not have yet", "")
+    assert f"{found['not_wholly_compared']['count']} were not wholly compared" in found["summary"]
 
 
 @pytest.mark.parametrize(("kept", "forbids"), [
@@ -1052,10 +1048,11 @@ def test_a_sample_of_the_served_replies_counts_for_a_switch_and_in_no_share_of_t
         assert [line["reason"] for line in handed_back] == ["deadline"]
         assert (found["same"]["count"], found["compared"], found["not_compared"]) == (4, 5, {"store_moved": 1})
         assert found["blocks_a_switch"][:2] == ["truth", "$.reply.body:value"]
-        assert "too_many_not_compared: 1 of the 6 reads that the engine answered (store_moved 1)" in found["blocks_a_switch"]
+        assert found["not_wholly_compared"] == {"count": 2, "share": 0.2857}
+        assert found["blocks_a_switch"][-1].startswith("too_many_not_compared: 2 of 7 reads")
         assert found["summary"].startswith(
             "the engine would have answered 1 of 2 reads by the owner; the worker also answered 5 of the reads that the door "
-            "had served; 4 of 5 compared replies are the same")
+            "had served; 4 of 7 reads are wholly equal")
 
 
 def test_a_commit_since_the_worker_was_asked_counts_as_one_between_the_two_reads():
@@ -1320,15 +1317,15 @@ A_PAGE_TOO_MANY = mcp({**REPLY, "path": "Knowledge Base/Notes/Hidden.md"})
 
 
 @pytest.mark.parametrize(("changes", "door", "again", "counts", "asked"), [
-    ((True, False), [WRONG, mcp(REPLY)], (200, mcp(REPLY)), {"same": 1}, 2),
-    ((True, True), [WRONG, mcp(REPLY)], (200, mcp(REPLY)), {"same": 1}, 2),
+    ((True, False), [WRONG, mcp(REPLY)], (200, mcp(REPLY)), {"store_moved": 1}, 2),
+    ((True, True), [WRONG, mcp(REPLY)], (200, mcp(REPLY)), {"store_moved": 1}, 2),
     ((True, False), [WRONG, WRONG], (200, mcp(REPLY)), {"differs": 1}, 2),
     ((True, True), [WRONG, WRONG], (200, mcp(REPLY)), {"store_moved": 1}, 2),
     ((True, False), [WRONG, WRONG], (500, b""), {"store_moved": 1}, 2),
     ((True, False), [WRONG, None], (200, mcp(REPLY)), {"store_moved": 1}, 2),
     ((True, False), [A_PAGE_TOO_MANY, A_PAGE_TOO_MANY], (200, mcp(REPLY)), {"differs": 1}, 2),
-    ((True, False), [A_PAGE_TOO_MANY, mcp(REPLY)], (200, mcp(REPLY)), {"same": 1}, 2),
-    ((True, False), [A_PAGE_TOO_MANY, None], (200, mcp(REPLY)), {"store_moved": 1}, 2),
+    ((True, False), [A_PAGE_TOO_MANY, mcp(REPLY)], (200, mcp(REPLY)), {"differs": 1}, 2),
+    ((True, False), [A_PAGE_TOO_MANY, None], (200, mcp(REPLY)), {"differs": 1}, 2),
     ((False,), [A_PAGE_TOO_MANY], None, {"differs": 1}, 1),
     ((True, True), [WRONG, A_PAGE_TOO_MANY], (200, mcp(REPLY)), {"differs": 1}, 2),
     ((False,), [WRONG], None, {"differs": 1}, 1),
@@ -1346,7 +1343,7 @@ def test_two_replies_that_differ_beside_a_commit_are_read_once_more(halves, monk
     found = halves.counted()
     assert found["reads"] == 1 and len(halves.asked) == asked
     assert {name: found[name]["count"] for name in ("same", "differs") if found[name]["count"]} | found["not_compared"] == counts
-    assert ("governance" in found["blocks_a_switch"]) is (b"Hidden" in door[-1] if door[-1] else False)
+    assert ("governance" in found["blocks_a_switch"]) is (A_PAGE_TOO_MANY in door)
     ((_, marked),) = halves.repeats[0] if halves.repeats else ((None, b" again"),)
     assert marked.endswith(b" again") and len(halves.repeats) == asked - 1
     assert halves.upstream.status()["shadow"]["not_yet_counted"] == []
@@ -1421,7 +1418,7 @@ def test_a_first_reply_that_a_new_door_never_had_is_not_judged_by_the_second(rec
     recalled.answers(*(right if as_the_worker else said([FOG]) for as_the_worker in door))
     recalled.again = again, right if again == 200 else b""
     asyncio.run(recalled.read(reply=said([MOORINGS], stale=True, **notice), tool="recall_context"))
-    rows = recalled.shadow._connection.execute("SELECT verdict, blocks, request IS NOT NULL FROM reads").fetchall()
+    rows = recalled.shadow._connection.execute("SELECT verdict, blocks, request IS NOT NULL FROM reads WHERE retry_of IS NULL").fetchall()
     assert rows == [(verdict, verdict == "differs", True)] and len(recalled.repeats) == 1
 
 
@@ -1521,11 +1518,11 @@ NO_ROOM, UNLIKE = mcp(two_saves(form=write_intake_recall.NO_NAMES)), mcp({**two_
 
 
 @pytest.mark.parametrize(("worker", "door", "again", "counts", "asked"), [
-    (TOLD, [UNTOLD, TOLD], (200, TOLD), {"same": 1}, 2),
+    (TOLD, [UNTOLD, TOLD], (200, TOLD), {"notice_differed": 1}, 2),
     (TOLD, [UNTOLD, UNTOLD], (200, TOLD), {"differs": 1}, 2),
     (TOLD, [UNTOLD, None], (200, TOLD), {"notice_differed": 1}, 2),
     (TOLD, [UNKNOWN, UNKNOWN], (200, TOLD), {"notice_unknown": 1}, 2),
-    (GIVEN, [TOLD, GIVEN], (200, GIVEN), {"same": 1}, 2),
+    (GIVEN, [TOLD, GIVEN], (200, GIVEN), {"notice_unknown": 1}, 2),
     (GIVEN, [TOLD, TOLD], (200, GIVEN), {"notice_unknown": 1}, 2),
     (NO_ROOM, [UNLIKE, UNLIKE], (200, NO_ROOM), {"summary_unknown": 1}, 2),
     (TOLD, [WRONG], None, {"differs": 1}, 1),
@@ -1586,12 +1583,12 @@ def test_a_read_handed_back_for_what_only_the_door_kept_back_blocks_the_switch(h
     found = asyncio.run(scenario([*part, "heat:a"], reply=refused))
     unknown = ["not known yet: 0 of the 1000 comparisons that a switch needs",
                "not known yet: 0 of the 100 different requests that a switch needs"]
-    assert found["blocks_a_switch"] == unknown and found["only_the_door_kept_back"] == 0
+    assert found["blocks_a_switch"][:-1] == unknown and found["only_the_door_kept_back"] == 0
     busy = mcp(None, error="Error calling tool 'read_page': COLLECTION_STORE_BUSY: ask again")
-    assert asyncio.run(scenario([], reply=busy))["blocks_a_switch"] == unknown, "the worker had no answer to compare with"
+    assert asyncio.run(scenario([], reply=busy))["blocks_a_switch"][:-1] == unknown, "the worker had no answer to compare with"
     found = asyncio.run(scenario(["heat:a"]))
     assert found["handed_back"] == {reason: {"count": 3, "share": 1.0}}
-    assert found["blocks_a_switch"] == ["governance", *part.values(), *unknown] and found["only_the_door_kept_back"] == 1
+    assert found["blocks_a_switch"][:-1] == ["governance", *part.values(), *unknown] and found["only_the_door_kept_back"] == 1
     assert found["classes"]["only_the_door_kept_back"] == {"governance": 1, next(iter(part.values())): 1}
     assert "what forbids a switch: governance differences; " in found["summary"]
     assert asyncio.run(scenario(None))["only_the_door_kept_back"] == 2
@@ -1961,7 +1958,7 @@ def test_recovery_keeps_both_observations_and_never_earns_a_match(halves, monkey
 
 
 def test_a_cold_worker_checks_the_first_link_against_its_own_titles(halves, monkeypatch):
-    moves(monkeypatch, False, False)
+    monkeypatch.setattr(read_door_shadow, "moment", lambda root: ())
     cold = read_door.mark({"kind": read_door.COLD_TITLES})
     monkeypatch.setattr(DOOR.link, "marks", lambda copy: [cold] if not halves.repeats else [])
     halves.again = 200, mcp({**REPLY, "body": SHOWN})
@@ -1987,3 +1984,41 @@ def test_unchecked_reads_spend_the_same_allowance_as_known_differences(shadow, r
     found = shadow.summary()["read_memory"]["this_release"]
     assert found["not_wholly_compared"]["count"] == 1
     assert found["same"]["count"] == 999
+
+
+def test_a_new_judge_starts_clean_even_in_the_same_release(vault, monkeypatch):
+    with closing(Shadow(vault)) as store:
+        store.keep(reads("same", 1000), [Tally("read_memory", "late")])
+        assert not store.against("read_memory")
+        store._connection.executescript("""
+            INSERT INTO tallies VALUES ('old', 'read_memory', 0, '', 'same', '', 1, 2000);
+            ALTER TABLE reads DROP COLUMN judge;
+        """)
+    with closing(Shadow(vault)) as store:
+        assert store._connection.execute("SELECT COUNT(*) FROM reads").fetchone() == (1000,)
+        assert store._connection.execute("SELECT count FROM tallies").fetchone() == (2000,)
+        assert store.against("read_memory")
+        # A previous version still has rolled up rows. It cannot grant or forbid a switch of this one.
+    monkeypatch.setattr(read_door_shadow, "JUDGE", read_door_shadow.JUDGE + 1)
+    monkeypatch.setattr(read_door_shadow, "KEPT_ROWS", 2)
+    with closing(Shadow(vault)) as store:
+        store.keep(reads("same", 3), [Tally("read_memory", "slots")])
+        found = store.summary()["read_memory"]["this_release"]
+        assert found["judge"] == read_door_shadow.JUDGE
+        assert found["population"] == 4 and found["same"] == {"count": 3, "share": 0.75}
+        assert found["not_wholly_compared"] == {"count": 1, "share": 0.25}
+        assert found["distinct_inputs"] == 2 and store.handed_back()[0]["reason"] == "slots"
+
+
+def test_retries_keep_the_first_timing_and_spend_one_place_after_rotation(shadow, monkeypatch):
+    shadow.keep([Read("record_memory", copy="early", compared=Compared("store_moved"),
+                      worker_ms=100, door_ms=200, input="early")], [])
+    shadow.keep([Read("record_memory", copy="late", compared=Compared("same"),
+                      worker_ms=1, door_ms=2, input="late")], [], retry_of="early")
+    found = shadow.summary()["record_memory"]
+    assert found["ms"]["worker"]["p50"] == 100 and found["ms"]["door"]["p50"] == 200
+    assert found["distinct_inputs"] == found["compared"] == 0
+    monkeypatch.setattr(read_door_shadow, "KEPT_ROWS", 0)
+    shadow.keep([], [])
+    found = shadow.summary()["record_memory"]
+    assert found["population"] == 1 and found["not_wholly_compared"] == {"count": 1, "share": 1.0}

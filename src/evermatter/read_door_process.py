@@ -534,7 +534,7 @@ class Gate:
         reply that this door has ``served`` it takes that one, and answers nothing again.
 
         A difference beside a change that may explain it is kept as not compared, and the ingress asks both once more.
-        That copy names the ``first`` one, whose result it replaces if the two replies could be compared this time. Only
+        That copy names the ``first`` one. A new answer can confirm a fault but cannot earn the first a match. Only
         a served read is repeated, so never a write.
 
         A served reply that was wrong is asked about once more, too. If the two differ again while nothing moved, this
@@ -609,10 +609,12 @@ class Gate:
                         if again:
                             compared = dataclasses.replace(compared, notice=read_door_shadow.told_of_saves(
                                 worker.body, self._body(newer) if later.served else None, rest=scope["path"] != "/mcp"))
-                    # Nobody got this reply, so a second read may decide whether a change explains a page too many.
-                    at_once = sampled or first is not None or not let_in
+                    # A second answer cannot clear a page shown only by the first one.
+                    at_once = sampled or first is not None or not let_in or command in ("read_memory", "record_memory")
                     compared = read_door_shadow.settled(
                         compared, moved=moved, marked=marks is not None, again=again, at_once=at_once)
+                    if marks is None and compared.verdict == "differs":
+                        compared = dataclasses.replace(compared, classes=(*compared.classes, "not_compared:marks"))
             wrong = [] if compared is None or not sampled else read_door_shadow.forbidding(
                 compared.verdict, compared.classes)
             confirmed = first is not None and attempt.served and bool(wrong) and not moved
@@ -626,23 +628,28 @@ class Gate:
                 DOOR.withdraw(command, wrong)
             gone = (earlier is not None and held is None and compared is not None and compared.verdict == "same"
                     and read_door_shadow.WORKER_BEHIND in (earlier.verdict, *earlier.classes))
-            if gone:
-                compared = read_door_shadow.Compared(read_door_shadow.FIRST_REPLY_GONE, earlier.classes)
             login = f"$.status.{worker.status}:value" if refused else None
             ended = (earlier is not None and login in earlier.classes
                      and bool(newer) and newer[0].get("status") in read_door.NOT_LET_IN)
+            decision = None
             if ended:
-                compared = read_door_shadow.Compared(read_door_shadow.LOGIN_ENDED, (login,))
-            # When the first copy's row stands, it says that the read was not compared, or that the served reply was wrong.
-            stands = first is not None and not gone and not ended and (
-                compared is None or compared.verdict not in read_door_shadow.JUDGED or doubted and not confirmed)
-            if stands:
-                pass
-            elif attempt.served or ended or attempt.owners and (let_in or worker is None):
+                decision = read_door_shadow.Compared(read_door_shadow.LOGIN_ENDED, (login,))
+            elif gone:
+                decision = read_door_shadow.Compared(read_door_shadow.FIRST_REPLY_GONE, earlier.classes)
+            elif earlier is not None and compared is not None:
+                if compared.verdict in ("differs", read_door_shadow.ONLY_THE_DOOR):
+                    # Preserve a first blocking class even when the second reply fails differently.
+                    prior = read_door_shadow.forbidding(earlier.verdict, earlier.classes)
+                    decision = dataclasses.replace(compared, classes=tuple(dict.fromkeys([*prior, *compared.classes])))
+                elif (held is not None and earlier.verdict == read_door_shadow.WORKER_BEHIND
+                      and compared.verdict == "same"):
+                    # This is the original engine packet, checked against Python without its stale map.
+                    decision = compared
+            if first is not None or attempt.served or attempt.owners and (let_in or worker is None):
                 asked_for, digest = read_door_shadow.named(command, arguments)
                 answered = read_door_shadow.SAMPLED if sampled else None
                 reads.append(read_door_shadow.Read(
-                    command, copy=copy, reason=answered if attempt.served or ended else attempt.reason, compared=compared,
+                    command, copy=copy, reason=answered if attempt.served else attempt.reason, compared=compared,
                     canary=canary, moved=moved,
                     request=asked_for if compared is not None and read_door_shadow.worth_repeating(compared) else None,
                     input=digest,
@@ -652,7 +659,7 @@ class Gate:
                 tallies.append(read_door_shadow.Tally(command, attempt.reason, canary=canary))
             if worker is not None and time.monotonic() - worker.ended > read_door.SETTLE_SECONDS:
                 raise TimeoutError("the ingress counted this read as one the door did not answer")
-            DOOR.shadow.keep(reads, tallies, instead_of=None if stands else first)
+            DOOR.shadow.keep(reads, tallies, retry_of=first, decision=decision)
             if wrong and not doubted:
                 # The caller has this reply already. The class names where it differs, and never what it says.
                 log.warning("event=read_door_served_another_reply command=%s classes=%s", command, json.dumps(wrong))
@@ -660,7 +667,8 @@ class Gate:
                 return False
             if behind:  # whatever else explains the difference as well
                 DOOR.hold(copy, Served(attempt, reply, before, took, uneven))
-            return bool(wrong) or compared is not None and read_door_shadow.asks_again(compared)
+            return bool(wrong) or compared is not None and (
+                read_door_shadow.asks_again(compared) or moved and reply_judge.GOVERNANCE in compared.classes)
 
         try:
             repeat = await asyncio.to_thread(settle)

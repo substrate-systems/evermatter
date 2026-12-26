@@ -18,8 +18,8 @@ rest of this release (``Shadow.withdrawn``), so that a door that starts again st
 which begins with the command in the shadow.
 
 A change of the store between the two reads explains a difference as well as a fault does, and so does a save that failed
-between them, which each process tells the caller of. Both then read once more, and the result of that takes the first
-one's place (``settled``). A governance difference counts at once in a reply that a caller got, and in a second read. In
+between them, which each process tells the caller of. Both then read once more. Keep both observations but count the
+request only once, with its original timings. A governance difference counts at once in a reply that a caller got, and in a second read. In
 the first read of a shadow, a change of the store or of a rule has both read once more: a page that was closed to the
 caller between the two reads looks like one that the engine should have kept back.
 
@@ -74,9 +74,8 @@ _BUDGETS_MS = (500, 1000, 2000, 4000)
 ENOUGH_READS = 1000
 ENOUGH_REQUESTS = 100
 EQUAL_IN_A_THOUSAND = 999
-#: Of the reads that the engine answered, how many in a hundred may go without a comparison: past it, the equal ones may
-#: be the easy ones.
-NOT_COMPARED_IN_A_HUNDRED = 10
+#: Independent of the release and the request scrubber. Unversioned comparisons have judge zero.
+JUDGE = 2
 #: How far a file's time may lie behind the clock: the kernel stamps a file with its last tick.
 _FILE_TICK_SECONDS = 0.01
 
@@ -178,6 +177,12 @@ _SCHEMA = (
   release TEXT NOT NULL, command TEXT NOT NULL, canary INTEGER NOT NULL, reason TEXT NOT NULL, verdict TEXT NOT NULL,
   class TEXT NOT NULL, since REAL NOT NULL, count INTEGER NOT NULL,
   PRIMARY KEY (release, command, canary, reason, verdict, class))""",
+    # Older writers insert positional rows into tallies. Leave that table intact, also over a rollback.
+    """CREATE TABLE IF NOT EXISTS judged_tallies (
+  judge INTEGER NOT NULL, release TEXT NOT NULL, command TEXT NOT NULL, canary INTEGER NOT NULL,
+  reason TEXT NOT NULL, verdict TEXT NOT NULL, whole INTEGER NOT NULL, class TEXT NOT NULL,
+  since REAL NOT NULL, count INTEGER NOT NULL,
+  PRIMARY KEY (judge, release, command, canary, reason, verdict, whole, class))""",
     # What was last decided of a command in a release: the classes that gave it back to the worker, or 'null' once it was
     # served again there. The rows stand in the order of the decisions.
     """CREATE TABLE IF NOT EXISTS withdrawn (
@@ -970,6 +975,16 @@ def named(command: str, arguments: dict[str, Any]) -> tuple[str | None, str | No
     return None if query_log._disabled() else text, hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
+def _outcome(compared: Compared | None, reason: str | None) -> tuple[str | None, str | None, bool, bool]:
+    """Record completeness once per request, before the store separates its classes into tallies."""
+    if compared is None:
+        return None, None, False, False
+    verdict, classes = compared.verdict, compared.classes
+    whole = (reason in (None, SAMPLED) and verdict in ("same", "differs")
+             and not any(cls.startswith(_NOT_COMPARED) or cls in _EXCUSES for cls in classes))
+    return verdict, json.dumps(classes) if classes else None, bool(forbidding(verdict, classes)), whole
+
+
 class Shadow:
     """The store of one vault's shadowed reads. Only the vault's door writes it."""
 
@@ -990,6 +1005,11 @@ class Shadow:
         with self._connection:
             for statement in _SCHEMA:
                 self._connection.execute(statement)
+            columns = {row[1] for row in self._connection.execute("PRAGMA table_info(reads)")}
+            for name, kind in (("judge", "INTEGER DEFAULT 0"), ("retry_of", "TEXT"), ("whole", "INTEGER DEFAULT 0"),
+                               ("first_verdict", "TEXT"), ("first_classes", "TEXT")):
+                if name not in columns:
+                    self._connection.execute(f"ALTER TABLE reads ADD COLUMN {name} {kind}")
         self._forget_old_requests()
 
     def _forget_old_requests(self) -> None:
@@ -1017,47 +1037,55 @@ class Shadow:
     def close(self) -> None:
         self._connection.close()
 
-    def keep(self, reads: list[Read], tallies: list[Tally], instead_of: str | None = None) -> None:
-        """Keep ``reads``, and count ``tallies``. ``instead_of`` is the copy whose row goes: ``reads`` repeats it."""
+    def keep(self, reads: list[Read], tallies: list[Tally], *, retry_of: str | None = None,
+             decision: Compared | None = None) -> None:
+        """A retry supplies evidence for the original request. It earns no count, input or timing of its own."""
         now = time.time()
         rows = [(
-            now, __version__, read.command, read.copy, read.canary, read.reason,
-            None if read.compared is None else read.compared.verdict, read.moved,
-            read.compared is not None and any(forbidding(read.compared.verdict, read.compared.classes)),
-            json.dumps(read.compared.classes) if read.compared is not None and read.compared.classes else None,
+            now, __version__, read.command, read.copy, read.canary, read.reason, read.moved,
             read.request, read.input, read.worker_ms, read.door_ms,
-            None if read.timings is None else json.dumps(read.timings), _RULE,
+            None if read.timings is None else json.dumps(read.timings), _RULE, JUDGE, retry_of,
+            *_outcome(read.compared, read.reason),
         ) for read in reads]
         with self._lock, self._connection:
-            if instead_of is not None:
-                self._connection.execute("DELETE FROM reads WHERE copy = ?", (instead_of,))
+            if retry_of is not None and decision is not None:
+                # The decision lives on the first row. Keep its original observation even when a retry confirms a fault.
+                self._connection.execute(
+                    "UPDATE reads SET first_verdict = verdict, first_classes = classes,"
+                    " verdict = ?, classes = ?, blocks = ?, whole = ?"
+                    " WHERE copy = ? AND retry_of IS NULL AND judge = ? AND release = ? AND first_verdict IS NULL",
+                    (*_outcome(decision, None), retry_of, JUDGE, __version__))
             self._connection.executemany(
-                "INSERT INTO reads (at, release, command, copy, canary, reason, verdict, moved, blocks, classes,"
-                " request, input, worker_ms, door_ms, timings, cut) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+                "INSERT INTO reads (at, release, command, copy, canary, reason, moved, request, input,"
+                " worker_ms, door_ms, timings, cut, judge, retry_of, verdict, classes, blocks, whole)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
             self._connection.executemany(
-                "INSERT INTO tallies VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (release, command, canary, reason, verdict, class)"
-                " DO UPDATE SET count = count + excluded.count, since = MIN(since, excluded.since)",
-                [*((__version__, tally.command, tally.canary, tally.reason, "", "", now, tally.count) for tally in tallies),
-                 *self._too_old()])
+                "INSERT INTO judged_tallies VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT DO UPDATE SET count = count + excluded.count, since = MIN(since, excluded.since)",
+                [*((JUDGE, __version__, tally.command, tally.canary, tally.reason, "", False, "", now, tally.count)
+                   for tally in tallies), *self._too_old()])
             self._summary = self._handed_back = None
 
     def _too_old(self) -> list[tuple[Any, ...]]:
-        """Delete the rows past the two limits, and give what is still counted of them."""
+        """Delete the rows past the two limits, keeping one count per original request under its own judge."""
         counted = []
         for blocks, limit in ((False, KEPT_ROWS), (True, KEPT_BLOCKING)):
             old = self._connection.execute(
-                "SELECT id, release, command, canary, reason, verdict, at, classes FROM reads WHERE blocks = ?"
-                " ORDER BY id DESC LIMIT -1 OFFSET ?", (blocks, limit)).fetchall()
-            for _, release, command, canary, reason, verdict, at, classes in old:
-                counted += [(release, command, canary, reason or "", verdict or "", cls, at, 1)
-                            for cls in ("", *json.loads(classes or "[]"))]
+                "SELECT id, judge, release, command, canary, reason, verdict, whole, at, classes, retry_of"
+                " FROM reads WHERE blocks = ? ORDER BY id DESC LIMIT -1 OFFSET ?", (blocks, limit)).fetchall()
+            for _, judge, release, command, canary, reason, verdict, whole, at, classes, retry in old:
+                if retry is None:
+                    counted += [(judge, release, command, canary, reason or "", verdict or "", whole, cls, at, 1)
+                                for cls in ("", *json.loads(classes or "[]"))]
             self._connection.executemany("DELETE FROM reads WHERE id = ?", [row[:1] for row in old])
         return counted
 
     def compared(self, copy: str) -> Compared | None:
         """What the row of this copy says, if there is one."""
         with self._lock:
-            row = self._connection.execute("SELECT verdict, classes FROM reads WHERE copy = ?", (copy,)).fetchone()
+            row = self._connection.execute(
+                "SELECT verdict, classes FROM reads WHERE copy = ? AND judge = ? AND release = ? AND retry_of IS NULL",
+                (copy, JUDGE, __version__)).fetchone()
         return None if row is None or row[0] is None else Compared(row[0], tuple(json.loads(row[1] or "[]")))
 
     def withdrawn(self) -> dict[str, dict[str, Any]]:
@@ -1105,7 +1133,8 @@ class Shadow:
         with self._lock:
             if self._summary is None:
                 commands = [name for (name,) in self._connection.execute(
-                    "SELECT command FROM reads UNION SELECT command FROM tallies ORDER BY command")]
+                    "SELECT command FROM reads WHERE judge = ? AND retry_of IS NULL"
+                    " UNION SELECT command FROM judged_tallies WHERE judge = ? ORDER BY command", (JUDGE, JUDGE))]
                 self._summary = {
                     command: {
                         **self._of("the owner", "command = ? AND NOT canary", command),
@@ -1144,27 +1173,31 @@ class Shadow:
                     for command, reason, count, timed, mean in self._connection.execute(
                         "SELECT command, reason, SUM(count), SUM(timed), SUM(ms) / SUM(timed) FROM ("
                         "SELECT command, reason, 1 AS count, worker_ms IS NOT NULL AS timed, worker_ms AS ms FROM reads"
-                        " WHERE reason IS NOT NULL AND NOT canary AND release = :release"
-                        " UNION ALL SELECT command, reason, count, 0, NULL FROM tallies"
-                        " WHERE reason != '' AND class = '' AND NOT canary AND release = :release"
-                        ") GROUP BY command, reason", {"release": __version__})
+                        " WHERE reason IS NOT NULL AND NOT canary AND release = :release AND judge = :judge AND retry_of IS NULL"
+                        " UNION ALL SELECT command, reason, count, 0, NULL FROM judged_tallies"
+                        " WHERE reason != '' AND class = '' AND NOT canary AND release = :release AND judge = :judge"
+                        ") GROUP BY command, reason", {"release": __version__, "judge": JUDGE})
                     if reason not in (*read_door.OUTSIDE, SAMPLED))
             return self._handed_back
 
     def _of(self, reader: str, chosen: str, *values: str) -> dict[str, Any]:
         def rows(what: str, more: str = "", table: str = "reads") -> list[tuple[Any, ...]]:
-            return self._connection.execute(f"SELECT {what} FROM {table} WHERE {chosen} {more}", values).fetchall()
+            original = "AND retry_of IS NULL" if table == "reads" else ""
+            return self._connection.execute(
+                f"SELECT {what} FROM {table} WHERE judge = ? {original} AND {chosen} {more}", (JUDGE, *values)).fetchall()
 
         ended: Counter[str] = Counter()
         verdicts: Counter[str] = Counter()
-        uncompared: Counter[str] = Counter()  # the reads that the engine answered and nobody could compare
+        uncompared: Counter[str] = Counter()
         classes: dict[str, Counter[str]] = defaultdict(Counter)
         parts: Counter[str] = Counter()  # what a judged recall held that its caller is told once
         counted_rows = (
-            (reason or "", verdict or "", cls, count)
-            for reason, verdict, found, count in rows("reason, verdict, classes, COUNT(*)", "GROUP BY reason, verdict, classes")
+            (reason or "", verdict or "", whole, cls, count)
+            for reason, verdict, whole, found, count in rows(
+                "reason, verdict, whole, classes, COUNT(*)", "GROUP BY reason, verdict, whole, classes")
             for cls in ("", *json.loads(found or "[]")))
-        for reason, verdict, cls, count in (*counted_rows, *rows("reason, verdict, class, count", table="tallies")):
+        older = rows("reason, verdict, whole, class, count", table="judged_tallies")
+        for reason, verdict, whole, cls, count in (*counted_rows, *older):
             if cls:
                 if cls.startswith(_NOT_COMPARED):
                     parts[cls.removeprefix(_NOT_COMPARED)] += count * (verdict in JUDGED)
@@ -1172,35 +1205,40 @@ class Shadow:
                     classes[verdict][cls] += count
                 continue
             ended[reason] += count
+            if reason in read_door.OUTSIDE:
+                continue
+            if not whole:
+                if verdict == "same":
+                    verdict = "partial"
+                uncompared[verdict or reason or "unknown"] += count
             if verdict:
                 verdicts[verdict] += count
-                if reason in ("", SAMPLED) and verdict not in JUDGED:
-                    uncompared[verdict] += count
         outside = {reason: ended.pop(reason) for reason in read_door.OUTSIDE if reason in ended}
         answered, sampled = ended.pop("", 0), ended.pop(SAMPLED, 0)
         reads = answered + sum(ended.values())
-        # A worker without its titles yet is no sign for the engine and none against it, so no share counts it.
-        cold, judged = verdicts[read_door.COLD_TITLES], verdicts["same"] + verdicts["differs"]
-        ((first, inputs),) = rows("MIN(at), COUNT(DISTINCT CASE WHEN verdict IN ('same', 'differs') THEN input END)")
-        ((counted,),) = rows("MIN(since)", table="tallies")
+        population = reads + sampled
+        cold, judged = verdicts[read_door.COLD_TITLES], population - uncompared.total()
+        ((first, inputs),) = rows("MIN(at), COUNT(DISTINCT CASE WHEN whole THEN input END)")
+        ((counted,),) = rows("MIN(since)", table="judged_tallies")
         since = min((at for at in (first, counted) if at is not None), default=None)
         found = {cls for verdict in ("differs", ONLY_THE_DOOR) for cls in forbidding(verdict, classes[verdict])}
         kinds = [cls for cls in (*reply_judge.BLOCKING, NOTICE) if cls in found]
         others = sorted(found.difference(kinds))
-        why = ", ".join(f"{verdict} {count}" for verdict, count in uncompared.most_common())
+        why = ", ".join(f"{verdict} {count}" for verdict, count in sorted(uncompared.items(), key=lambda item: (-item[1], item[0])))
         # A page too many beside a change waits for a second read. Where none decided, nothing here forbids a switch, so
         # a person has to look at those reads first.
         undecided = sum(seen[reply_judge.GOVERNANCE] for verdict, seen in classes.items() if verdict not in JUDGED)
         more = []
-        if verdicts["same"] * 1000 < judged * EQUAL_IN_A_THOUSAND:
+        if not uncompared and verdicts["same"] * 1000 < population * EQUAL_IN_A_THOUSAND:
             more.append(f"equal replies: {verdicts['same']} of {judged}, and a switch needs {EQUAL_IN_A_THOUSAND / 10}%")
         if judged < ENOUGH_READS:
             more.append(f"not known yet: {judged} of the {ENOUGH_READS} comparisons that a switch needs")
         if inputs < ENOUGH_REQUESTS:
             more.append(f"not known yet: {inputs} of the {ENOUGH_REQUESTS} different requests that a switch needs")
-        if uncompared.total() * 100 > (answered + sampled) * NOT_COMPARED_IN_A_HUNDRED:
-            more.append(f"too_many_not_compared: {uncompared.total()} of the {answered + sampled} reads that the engine answered"
-                        f" ({why})")
+        # Spend the allowance once. Every unverified reply could be wrong, even if the rest all matched.
+        if uncompared and verdicts["same"] * 1000 < population * EQUAL_IN_A_THOUSAND:
+            more.append(f"too_many_not_compared: {uncompared.total()} of {population} reads ({why}),"
+                        f" {verdicts['same']} wholly equal, need {EQUAL_IN_A_THOUSAND / 10}%")
         said = [*(f"{kind} differences" for kind in kinds),
                 *([f"classes of differences that nobody has explained: {len(others)}"] if others else []), *more]
         read = [f"the engine would have answered {answered} of {reads} reads by {reader}"] if reads or not sampled else []
@@ -1215,9 +1253,8 @@ class Shadow:
         return {
             "summary": (
                 f"{'; '.join(read)}; "
-                f"{verdicts['same']} of {judged} compared replies are the same"
-                + (f", and {cold} more but for link titles that the worker did not have yet" if cold else "")
-                + f"; {uncompared.total()} were not compared" + (f" ({why})" if why else "")
+                f"{verdicts['same']} of {population} reads are wholly equal"
+                f"; {uncompared.total()} were not wholly compared" + (f" ({why})" if why else "")
                 + (f"; in {undecided} of them the engine may have sent what the caller may not see"
                    f" ({reply_judge.GOVERNANCE}), and no second read decided it: look at them before a switch"
                    if undecided else "")
@@ -1232,8 +1269,11 @@ class Shadow:
             # The replies that the door served and that were read again for a comparison. ``reads`` leaves them out.
             "sampled": sampled,
             "compared": judged,
-            "same": _part(verdicts["same"], judged),
-            "differs": _part(verdicts["differs"], judged),
+            "judge": JUDGE,
+            "population": population,
+            "not_wholly_compared": _part(uncompared.total(), population),
+            "same": _part(verdicts["same"], population),
+            "differs": _part(verdicts["differs"], population),
             read_door.COLD_TITLES: {"count": cold},
             "not_compared": {verdict: count for verdict, count in sorted(verdicts.items()) if verdict not in JUDGED},
             # In how many of the compared recalls nobody compared this part.
