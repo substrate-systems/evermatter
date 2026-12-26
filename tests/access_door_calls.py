@@ -270,6 +270,7 @@ CALLS: tuple[Call, ...] = (
         "path": door.own, "unit_ref": door.unit()["unit_ref"]}) for action in ("embed", "move")),
     Call("replace_memory", "", "old_path", ("note",), lambda door: {
         "old_path": door.note, "content": FRESH, "title": f"Fresh {door.name}", "reason": "r", **REVIEWED}),
+    Call("replace_memory", "", "by", ("note", "own"), lambda door: {"old_path": door.own, "by": door.note, "reason": "r"}),
     Call("replace_memory", "", "sources", ("source", "own"), lambda door: {
         "old_path": door.own, "content": FRESH, "title": f"Fresh {door.name}", "reason": "r", "sources": [door.source], **REVIEWED}),
     Call("read_guarded_note", "read", "path", ("note",), lambda door: {"path": door.note}),

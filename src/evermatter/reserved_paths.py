@@ -1349,6 +1349,7 @@ _COMMAND_PATH_ROLES = MappingProxyType(
         "edit_memory": _roles(("path", "source-destination", "path")),
         "replace_memory": _roles(
             ("old_path", "source", "path"),
+            ("by", "source", "path"),
             ("sources", "source", "path-or-ref-list"),
         ),
         "read_guarded_note": _roles(("path", "source", "path-or-ref")),

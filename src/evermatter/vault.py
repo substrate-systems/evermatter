@@ -13786,12 +13786,15 @@ def read_log_entries(vault_root: Path, rel_path_no_ext: str) -> list[dict[str, s
     surfacing history is best-effort. Each entry is
     ``{"date": "2026-06-23", "op": "edit", "summary": "<rationale + what changed>"}``.
     """
-    from .vault_store import read as store_read
+    title = managed_relative(rel_path_no_ext.removesuffix(".md"))
+    return [
+        {key: entry[key] for key in ("date", "op", "summary")} for entry in read_log(vault_root) if entry["title"] == title
+    ]
 
-    title = rel_path_no_ext
-    if title.endswith(".md"):
-        title = title[: -len(".md")]
-    title = managed_relative(title)
+
+def read_log(vault_root: Path) -> list[dict[str, str]]:
+    """Return every change entry of `log.md`, newest first, each with the `title` that it stands under."""
+    from .vault_store import read as store_read
 
     log_file = kb_root(vault_root) / "log.md"
     if not store_read.page_exists(vault_root, relative_posix(log_file, vault_root)):
@@ -13806,14 +13809,13 @@ def read_log_entries(vault_root: Path, rel_path_no_ext: str) -> list[dict[str, s
     matches = list(_LOG_ENTRY_HEADER_RE.finditer(text))
     entries: list[dict[str, str]] = []
     for i, m in enumerate(matches):
-        if m.group(3).strip() != title:
-            continue
         body_start = m.end()
         body_end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
         entries.append(
             {
                 "date": m.group(1),
                 "op": m.group(2),
+                "title": m.group(3).strip(),
                 "summary": text[body_start:body_end].strip(),
             }
         )

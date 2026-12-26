@@ -5755,7 +5755,7 @@ def _simple_maintain_main(argv: list[str]) -> int:
 # flags, their REQUIRED params stay flags and everything else is reachable via a
 # repeatable `--field key=value`, so the CLI stays clean.
 _FIELD_ESCAPE = frozenset({"remember", "replace_memory"})
-_FIELD_ESCAPE_VISIBLE_PARAMS = frozenset({"slug", "response_detail"})
+_FIELD_ESCAPE_VISIBLE_PARAMS = frozenset({"slug", "response_detail", "title", "content", "by"})
 _LEGACY_EDIT_BOOL_FIELDS = frozenset({"replace_all", "overwrite", "allow_curated", "validate_only"})
 
 

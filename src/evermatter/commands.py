@@ -4696,7 +4696,8 @@ def op_evolution(
     structurally-extracted claims, its date, and the RECORDED reason it was superseded
     (the `why:` logged at that edit). The server only orders and surfaces what you
     wrote; it does NOT generate a "here's how your thinking changed" summary — you read
-    the consecutive versions and see the shift.
+    each version beside the one its `transition` names and see the shift. One note can
+    replace several, so two neighbours need not have replaced each other.
 
     Use this for "how did my view on X evolve / what did I used to think / why did this
     change". Use `find` for plain lookup. Notes never superseded are omitted (no
@@ -4716,7 +4717,7 @@ def op_evolution(
     Returns:
         Topic route: {query, timelines: [{chain_id, topic_anchor, span: {from, to,
         n_versions}, versions: [{path, title, status, date, claims: {title, type,
-        lede, sections, outline}, transition: {reason, date} | null}]}],
+        lede, sections, outline}, transition: {reason, date, replaced_by: {path, title}} | null}]}],
         truncation: [...]}. `topic_anchor` is the retrieval hit that surfaced the
         chain; `chain_id` is always the active head.
         `transition` is null on the active head; `versions` run oldest → newest by
@@ -10713,10 +10714,11 @@ def op_observe_memory(
 def op_replace_memory(
     vault_root: Path,
     old_path: str,
-    content: str,
-    title: str,
+    content: str | None = None,
+    title: str | None = None,
+    by: str | None = None,
     slug: str | None = None,
-    note_type: str = "insight",
+    note_type: str | None = None,
     reason: str | None = None,
     project: str | None = None,
     projects: list[str] | None = None,
@@ -10754,7 +10756,8 @@ def op_replace_memory(
     """Supersede compiled memory with a new version.
 
     The old page stays readable and points to the new one. Use for a changed
-    conclusion; small edits go to `edit_note`.
+    conclusion; small edits go to `edit_note`. The new one is written from `title`
+    and `content`, or is an existing note named in `by`, whose text stays.
 
     Replacement sources must resolve to authorized governed Source/Evidence,
     even if old citations did not. Capture originals first or pass an empty list
@@ -10763,7 +10766,8 @@ def op_replace_memory(
     Args:
         old_path: Page to supersede.
         content: Markdown body of the new page.
-        note_type: New page type.
+        by: Existing note that takes its place; send no field of a new page with it.
+        note_type: New page type (default insight).
         project: Required for research-note.
         sources: Source/evidence paths for the new conclusion.
         topics: Domain key or list of keys; the old page's topics when not sent.
@@ -10776,47 +10780,74 @@ def op_replace_memory(
         relation_review_reason: Audit reason for reviewed-none.
         vocabulary_decision: Answers an experiment-domain vocabulary preparation.
     """
-    return op_replace(
-        vault_root,
-        old_path=old_path,
-        content=content,
-        note_type=note_type,
-        title=title,
-        slug=slug,
-        reason=reason,
-        project=project,
-        projects=projects,
-        sources=sources,
-        tags=tags,
-        topics=topics,
-        status=status,
-        severity=severity,
-        pattern_type=pattern_type,
-        domain=domain,
-        started=started,
-        duration=duration,
-        hypothesis=hypothesis,
-        n=n,
-        concluded=concluded,
-        outcome=outcome,
-        medium=medium,
-        recorded=recorded,
-        published=published,
-        host=host,
-        editor=editor,
-        bridge_of=bridge_of,
-        bridge_scope=bridge_scope,
-        bridge_review=bridge_review,
-        project_category=project_category,
-        validate_only=validate_only,
-        draft_id=draft_id,
-        draft_hash=draft_hash,
-        draft_token=draft_token,
-        relation_disposition=relation_disposition,
-        relation_review_hash=relation_review_hash,
-        relation_review_reason=relation_review_reason,
-        vocabulary_decision=vocabulary_decision,
+    call = {name: value for name, value in locals().items() if name != "vault_root"}
+    if (refusal := _replacement_shape_refusal(call)) is not None:
+        raise refusal
+    if public_tools_module.sent(call.pop("by")):
+        return _replace_by_existing(vault_root, old_path, by, reason=reason, validate_only=validate_only)
+    return op_replace(vault_root, **{**call, "note_type": note_type or _REPLACEMENT_TYPE})
+
+
+#: The type of a replacement whose call names none.
+_REPLACEMENT_TYPE = "insight"
+#: What a replacement takes beside `by`. Every other argument describes a new note.
+_BESIDE_BY = ("old_path", "by", "reason", "validate_only", "response_detail")  # nosemgrep: ep-word-set -- the command's own argument names.
+
+
+def _replacement_shape_refusal(arguments: Mapping[str, Any]) -> Exception | None:
+    """The refusal of a replacement that describes a new note beside `by`, or describes neither, from its fields alone."""
+    from .cli_ops import OpError
+
+    def named(leaves: Iterable[str]) -> str:
+        # A typed tool sends the whole relation review as one field.
+        spelled = semantic_contract_module.spells_unlinked_reason()
+        review = public_tools_module._RELATION_DECISION if spelled else ()  # noqa: SLF001 - the tools' own table
+        names = ("unlinked_reason" if leaf in review else capabilities_module.active_field(leaf) for leaf in leaves)
+        return ", ".join(f"`{name}`" for name in dict.fromkeys(names))
+
+    by = capabilities_module.active_field("by")
+    given = [name for name in arguments if public_tools_module.sent(arguments[name])]
+    if "by" in given:
+        if not (fields := named(name for name in given if name not in _BESIDE_BY)):
+            return None
+        return OpError(
+            "INVALID_ARGUMENT", f"`{by}` names an existing note, whose text stays as it is, so the call takes no {fields}.",
+            remediation=f"Leave out {fields}, or leave out `{by}` to write a new note.",
+        )
+    if not (missing := named(name for name in ("title", "content") if name not in given)):
+        return None
+    return OpError(
+        "MISSING_ARGUMENT", f"a new note needs {missing}.",
+        remediation=f"Add {missing}, or name an existing note in `{by}`.",
     )
+
+
+def _replace_by_existing(
+    vault_root: Path, old_path: str, by: str, *, reason: str | None, validate_only: bool,
+) -> dict:
+    """The replacement of a page by one that exists already (`replace.replace_by_existing`)."""
+    old_path, by = (
+        page_names_module.resolve_page(
+            vault_root, page, prefer=page_names_module.prefer_editable, field=field, by_stem=True,
+        )
+        for field, page in (("old_path", old_path), ("by", by))
+    )
+    try:
+        if not validate_only:
+            from .write_intake_bound_target import remember_hash
+
+            remember_hash(vault_root, old_path, _replacement_predecessor_hash(vault_root, old_path))
+        result = replace_module.replace_by_existing(
+            vault_root, old_path=old_path, by=by, reason=reason, validate_only=validate_only,
+        )
+    except replace_module.ReplaceError as error:
+        raise ValueError(_leaf_error_message(error)) from error
+    if validate_only:
+        return {**result.as_dict(), "validate_only": True, "committed": False, "status": "preview"}
+    if not result.semantic["mutated"]:
+        return mutation_terminal_module.as_reused(result.as_dict())
+    query_log.log_write_call(tool="replace", written_path=result.new_path, cited_sources=None)
+    return result.as_dict()
 
 
 def op_reserve_source_capture(
@@ -19019,7 +19050,20 @@ def _skill_type(basis: note_types.Basis, arguments: Mapping[str, Any]) -> note_t
 _note_value_refusal = _new_note_refusal(
     op_remember, _unreviewed_profile_refusal, profile_first=False, writes_skills=True
 )
-_replacement_value_refusal = _new_note_refusal(op_replace_memory, _profile_successor_refusal, profile_first=True)
+_new_successor_refusal = _new_note_refusal(op_replace_memory, _profile_successor_refusal, profile_first=True)
+
+
+def _replacement_value_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
+    if not public_tools_module.sent(arguments.get("by")):
+        note_type = arguments.get("note_type") or _REPLACEMENT_TYPE
+        return _new_successor_refusal(vault_root, {**arguments, "note_type": note_type}, budget)
+    try:
+        semantic_writes_module.refuse_profile_supersession(vault_root, *(
+            replace_module.predecessor_type(vault_root, arguments.get(field) or "") for field in ("old_path", "by")
+        ))
+    except semantic_writes_module.SemanticWriteError as error:
+        return ValueError(_leaf_error_message(note_module.semantic_note_error(error)))
+    return None
 
 
 def _preview_remember(vault_root: Path, arguments: Mapping[str, Any]) -> None:
@@ -19416,6 +19460,7 @@ _ARGUMENT_REFUSALS: Mapping[str, Callable[[Path, Mapping[str, Any]], Exception |
     "episode_memory": lambda _vault, arguments: episode_memory_module.argument_refusal(dict(arguments)),
     operation_entries.RECORDS.command: lambda _vault, arguments: record_memory_module.reference_refusal(arguments),
     operation_entries.PLANS.command: lambda _vault, arguments: plan_memory_module.reference_refusal(arguments),
+    "replace_memory": lambda _vault, arguments: _replacement_shape_refusal(arguments),
     "capture_source": _source_kind_refusal,
     "add": _source_kind_refusal,
     "connect_memory": _connect_required_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
@@ -19794,12 +19839,19 @@ def _unknown_observed_page_refusal(vault_root: Path, arguments: Mapping[str, Any
 
 
 def _unknown_predecessor_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
-    """The commit's refusal of a missing or append-only predecessor, when its lookup is certain."""
-    return _unknown_target_page_refusal(
-        vault_root, str(arguments.get("old_path") or "").strip(), budget, field="old_path",
-        open_target=replace_module.require_predecessor_page,
-        by_stem=True, existing_refusal_code="INVALID_REPLACE",
-        refusal_for=lambda error, remediation: ValueError(f"{_leaf_error_message(error)} Remediation: {remediation}"),
+    """The commit's refusal of a missing or append-only page, the older or the existing newer one, when its lookup is certain."""
+
+    def refusal_of(field: str, open_target: Callable[[Path, str], None]) -> Exception | None:
+        page = arguments.get(field)
+        return None if field == "by" and not public_tools_module.sent(page) else _unknown_target_page_refusal(
+            vault_root, str(page or "").strip(), budget, field=field, open_target=open_target,
+            by_stem=True, existing_refusal_code="INVALID_REPLACE",
+            refusal_for=lambda error, remediation: ValueError(f"{_leaf_error_message(error)} Remediation: {remediation}"),
+        )
+
+    return (
+        refusal_of("old_path", replace_module.require_predecessor_page)
+        or refusal_of("by", replace_module.require_successor_page)
     )
 
 
