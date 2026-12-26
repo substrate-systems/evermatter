@@ -1685,11 +1685,12 @@ def _no_answer(meta: dict[str, Any]) -> dict[str, object] | None:
     return None
 
 
-def _pass_partial(meta: dict[str, Any]) -> bool:
+def _pass_partial(meta: dict[str, Any], unverified: int) -> bool:
+    # A large archive takes many passes to read, and until then nobody knows what an unread original holds.
     # An interrupted pass or an original that it could not decide leaves some row states unverified. A record of an
     # earlier release has no `undecided`, so its rescheduled originals count as undecided until the next pass.
     undecided = meta.get("undecided", (meta.get("unreadable") or 0) + (meta.get("rescheduled") or 0))
-    return meta.get("pass_started_at", 0) > meta["pass_at"] or bool(undecided)
+    return meta.get("pass_started_at", 0) > meta["pass_at"] or bool(undecided) or bool(unverified)
 
 
 def readiness(vault: Path | None) -> dict[str, object]:
@@ -1740,7 +1741,7 @@ def status(vault: Path | None) -> dict[str, object]:
         return unknown
     return {
         "state": SIGNAL_MEASURED,
-        "coverage": "partial" if _pass_partial(meta) else "complete",
+        "coverage": "partial" if _pass_partial(meta, counts.get(UNVERIFIED, 0)) else "complete",
         "counts": {state: counts.get(state, 0) for state in _STATES},
         "last_pass_at": _when(meta["pass_at"]),
         "last_pass_unreadable": meta.get("unreadable"),
@@ -1799,6 +1800,7 @@ def attention_findings(vault: Path) -> tuple[list[Any], str | None]:
         with closing(connection):
             connection.execute("BEGIN")  # The coverage and findings must describe the same table snapshot.
             meta = _meta(connection)
+            [unverified] = connection.execute("SELECT COUNT(*) FROM originals WHERE state = ?", (UNVERIFIED,)).fetchone()
             rows = [Row.of(values) for values in connection.execute(
                 f"SELECT {_ROW_COLUMNS} FROM originals WHERE state IN ({_marks(REPORTED)}) ORDER BY path", REPORTED)]
     except (sqlite3.Error, OSError, ValueError):
@@ -1806,7 +1808,7 @@ def attention_findings(vault: Path) -> tuple[list[Any], str | None]:
     coverage = None
     if _no_answer(meta) is not None or meta.get("walk_error"):
         coverage = "unknown"
-    elif _pass_partial(meta):
+    elif _pass_partial(meta, unverified):
         coverage = "partial"
     # An outside path names the owner's own filesystem; another audience receives only the kind of copy.
     restricted = bool(rows) and egress.caller_restricted(Path(vault))

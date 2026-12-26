@@ -99,8 +99,10 @@ def test_served_count_progress_coalesces_one_default_pass(serving_audit, monkeyp
     finally:
         finish.set()
 
-    history = _wait_for_counts(call, "partial")
-    assert history["last_complete"] is None
+    # The real checks ran, so this is the dated full pass; a check that is off has no count in it.
+    history = _wait_for_counts(call, "completed")
+    assert history["last_full_pass"] == history["latest_attempt"]
+    assert history["latest_attempt"]["every_check_ran"] is True
     assert history["latest_attempt"]["counts"]["original_fixity"] is None
     assert history["latest_attempt"]["counts"]["tag_inconsistency"] is not None
     assert history["latest_attempt"]["counts"].keys() == set(audit.ALL_CATEGORIES)
@@ -117,14 +119,15 @@ def test_served_complete_count_survives_stop_and_authority_change(vault, serving
         # Supply known counts from the producers. This test exercises retention, not the checks.
         return audit.AuditReport([], {}, {"coverage": {
             "complete": True,
-            "checks": {name: {"status": "complete", "count": count} for name, count in counts.items()},
+            "checks": {name: {"status": "interrupted" if count is None else "complete", "count": count}
+                       for name, count in counts.items()},
         }})
 
     monkeypatch.setattr(audit, "audit", measured)
     complete = _wait_for_counts(call, "completed")
-    assert complete["latest_attempt"] == complete["last_complete"]
-    assert complete["last_complete"]["counts"] == counts
-    assert complete["last_complete"]["started_at"] <= complete["last_complete"]["finished_at"]
+    assert complete["latest_attempt"] == complete["last_full_pass"]
+    assert complete["last_full_pass"]["counts"] == counts
+    assert complete["last_full_pass"]["started_at"] <= complete["last_full_pass"]["finished_at"]
     review_pass.stop(worker=thread)
 
     after_stop = _read_counts(call)
@@ -165,20 +168,20 @@ def test_served_complete_count_survives_stop_and_authority_change(vault, serving
         path = state_paths.vault_state_dir(vault) / audit_counts.FILENAME
         expired = json.loads(path.read_text(encoding="utf-8"))
         started = dt.datetime.now(dt.UTC) - dt.timedelta(hours=2)
-        for key in ("latest_attempt", "last_complete"):
+        for key in ("latest_attempt", "last_full_pass"):
             expired[key]["started_at"] = started.isoformat()
             expired[key]["finished_at"] = (started + dt.timedelta(seconds=1)).isoformat()
         path.write_text(json.dumps(expired), encoding="utf-8")
         counts["original_fixity"] = None
         partial = _wait_for_counts(call, "partial")
         assert partial["latest_attempt"]["counts"]["original_fixity"] is None
-        assert partial["last_complete"] == expired["last_complete"]
+        assert partial["last_full_pass"] == expired["last_full_pass"]
 
         wrong_vault = json.loads(path.read_text(encoding="utf-8"))
         wrong_vault["vault"] = "other-vault"
         path.write_text(json.dumps(wrong_vault), encoding="utf-8")
         review_pass.stop(worker=restarted)
-        assert _read_counts(call) == {"status": "unavailable", "last_complete": None, "latest_attempt": None}
+        assert _read_counts(call) == {"status": "unavailable", "last_full_pass": None, "latest_attempt": None}
     finally:
         review_pass.stop(worker=restarted)
 
@@ -200,7 +203,7 @@ def test_complete_foreground_default_audit_reaches_worker_after_release(serving_
     monkeypatch.setattr(audit, "audit", measured)
     assert call(categories=["tag_inconsistency"])["meta"]["coverage"]["complete"]
     assert call()["presentation"]["actionable_count"] == 0
-    assert _wait_for_counts(call, "completed")["last_complete"]["counts"]["tag_inconsistency"] == 0
+    assert _wait_for_counts(call, "completed")["last_full_pass"]["counts"]["tag_inconsistency"] == 0
     assert defaults == [True]
 
 
@@ -225,7 +228,7 @@ def test_stopped_worker_cannot_publish_staged_audit_counts(vault, serving_audit,
         finish.set()
         thread.join(5)
     assert not thread.is_alive()
-    assert _read_counts(call) == {"status": "unavailable", "latest_attempt": None, "last_complete": None}
+    assert _read_counts(call) == {"status": "unavailable", "latest_attempt": None, "last_full_pass": None}
     assert not (state_paths.vault_state_dir(vault) / audit_counts.FILENAME).exists()
 
 
@@ -244,10 +247,10 @@ def test_counts_from_a_replaced_store_are_not_released(vault, serving_audit, tmp
         "checks": dict.fromkeys(audit.ALL_CATEGORIES, {"status": "complete", "count": 7}),
     }}))
 
-    assert _wait_for_counts(call, "completed")["last_complete"]["counts"]["broken_wikilink"] == 7
+    assert _wait_for_counts(call, "completed")["last_full_pass"]["counts"]["broken_wikilink"] == 7
     review_pass.stop(worker=thread)
     replacement.replace(store)
-    assert _read_counts(call) == {"status": "unavailable", "last_complete": None, "latest_attempt": None}
+    assert _read_counts(call) == {"status": "unavailable", "last_full_pass": None, "latest_attempt": None}
 
 
 def test_audit_poll_and_foreground_handoff_finish_while_counts_rename_waits(serving_audit, monkeypatch):

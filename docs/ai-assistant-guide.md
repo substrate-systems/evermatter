@@ -355,8 +355,10 @@ it does not prove that the vault has no findings. The `budget` block names
 checks that stopped or did not start. Full detail keeps the same deadline.
 
 Use `meta.coverage.checks` for current per-check counts. A null count means that check's
-total is unknown. Use `detail="counts"` without categories to read the default audit's
-progress and its dated latest and last complete counts without scanning pages. Keep
+total is unknown. The status `readable_only` means that `meta.coverage.unreadable_inputs`
+names files or folders that no check could read, and the count leaves them out. Use
+`detail="counts"` without categories to read the default audit's progress and the dated
+counts of its latest attempt and last full pass without scanning pages. Keep
 those dated measurements separate from the current findings.
 
 Every audit report passes fresh authorization before release. If that pass

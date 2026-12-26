@@ -4618,8 +4618,8 @@ def op_audit(
             else "Dated default audit counts are unavailable.",
             "failed": "The last default audit attempt failed.",
             "abandoned": "The last default audit attempt stopped.",
-            "partial": "The last default audit measured some checks.",
-            "completed": "The last default audit measured every check.",
+            "partial": "The last default audit stopped before every check ran.",
+            "completed": "The last default audit ran every check. A check without a count could not be measured.",
         }[progress["status"]]
         result = {"outcome": outcome, "detail": detail, "audit_counts": progress}
         if vault is not None and progress["latest_attempt"] is not None:
@@ -4643,16 +4643,20 @@ def op_audit(
     if block is not None:
         result["budget"] = block
     if result.get("meta", {}).get("coverage", {}).get("complete") is False:
-        result["outcome"] = "The audit did not measure every requested check."
+        unread = result["meta"]["coverage"].get("unreadable_inputs")
+        result["outcome"] = (
+            f"The audit could not read {unread['count']} pages, folders or schema files, so its counts leave them out."
+            if unread else "The audit did not measure every requested check."
+        )
         if prior is not None:
             result["audit_counts"] = prior
             result["next_step"] = "Use detail='counts' to check progress and see dated results."
-            if vault is not None and prior["latest_attempt"] is not None:
-                return audit_counts.BoundResult(result, vault)
-    elif vault is not None:
+    if vault is not None:
         measurement = audit_counts.Measurement.from_report(vault, started, report)
-        if measurement is not None:
+        if measurement is not None and measurement.every_check_ran:
             return audit_counts.BoundResult(result, vault, measurement)
+        if "audit_counts" in result and prior["latest_attempt"] is not None:
+            return audit_counts.BoundResult(result, vault)
     return result
 
 

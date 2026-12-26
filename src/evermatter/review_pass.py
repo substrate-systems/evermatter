@@ -279,7 +279,7 @@ def request_audit_counts(vault_root: Path, vault: str) -> dict:
         elif worker.running == key:
             state = ABANDONED if worker.cancel is not None and worker.cancel.is_set() else RUNNING
         elif _counts_current(history):
-            state = "completed" if latest is not None and latest.complete else "partial"
+            state = "completed" if latest is not None and latest.every_check_ran else "partial"
         else:
             # A request during backoff asks for one retry. Subsequent requests coalesce.
             if key not in worker.requested:
@@ -290,7 +290,7 @@ def request_audit_counts(vault_root: Path, vault: str) -> dict:
 
 
 def offer_audit_counts(vault_root: Path, measurement: audit_counts.Measurement) -> None:
-    """Give the worker a complete, released foreground measurement with no file I/O."""
+    """Give the worker a full, released foreground measurement with no file I/O."""
     canonical = _canonical(vault_root)
     with _LOCK:
         worker = _WORKERS.get(canonical)

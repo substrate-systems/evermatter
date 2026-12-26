@@ -119,6 +119,15 @@ def test_audit_reports_unknown_fixity_count_when_the_next_pass_stops(vault, monk
     }
 
 
+def test_audit_reports_unknown_fixity_count_while_an_original_was_never_read(vault):
+    _stored(vault, "Recordings")
+    original_fixity.walk(vault)
+    assert original_fixity.run_pass(vault, budget=1).outcomes == {}  # out of allowance before it reads the original
+
+    report = commands.op_audit(vault, categories=["original_fixity"])
+    assert report["meta"]["coverage"]["checks"] == {"original_fixity": {"status": "partial", "count": None}}
+
+
 def test_audit_reports_unknown_fixity_count_when_a_pass_cannot_inspect_an_original(vault):
     original = _stored(vault, "Recordings")
     original_fixity.walk(vault)

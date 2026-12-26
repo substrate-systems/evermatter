@@ -677,15 +677,10 @@ def audit(
     release = _AUDIT_RELEASE_DEFAULT
     # An explicit entity-recurrence sweep reads only the pages that changed since the last one.
     from_store = selected == {"entity_recurrence"}
+    find_unreadable = collect_counts
     collect_counts = collect_counts or budget is not None
     corpus_complete = True
-    corpus_unreadable = False
-
-    def unreadable_corpus() -> None:
-        nonlocal corpus_unreadable
-        corpus_unreadable = True
-
-    corpus_options = {"on_unreadable": unreadable_corpus} if collect_counts else {}
+    unreadable: list[str] = []
     pages = []
     try:
         request_budget.checkpoint()
@@ -695,12 +690,14 @@ def audit(
             # Only a custody-marked Source can produce this finding, so its
             # frontmatter mark selects the corpus before admission runs.
             pages = _parse_all(
-                kb, vault_root, select=_custody_marked_selector(vault_root), **corpus_options
+                kb, vault_root, select=_custody_marked_selector(vault_root)
             )
         elif selected == {"source_pointer_drift"}:
-            pages = _parse_all(kb, vault_root, append_only=True, **corpus_options)
+            pages = _parse_all(kb, vault_root, append_only=True)
         elif not from_store and not selected <= projection_checks:
-            pages = _parse_all(kb, vault_root, keep=release, **corpus_options)
+            pages = _parse_all(kb, vault_root, keep=release)
+        if find_unreadable:
+            unreadable = _unreadable_inputs(vault_root, pages=not selected <= projection_checks)
         request_budget.checkpoint()
     except request_budget.ReadBudgetExhausted:
         corpus_complete = False
@@ -717,7 +714,7 @@ def audit(
     measured_coverage: dict[str, str] | None = {} if collect_counts else None
 
     @contextmanager
-    def stage(names, *, uses_pages=False):
+    def stage(names):
         names = sorted(({names} if isinstance(names, str) else names) & selected)
         if not names:
             yield False
@@ -761,17 +758,14 @@ def audit(
                     metadata.setdefault("coverage", {}).setdefault(name, producer_status)
                 coverage = metadata.get("coverage", {}).get(name, producer_status)
                 if isinstance(coverage, Mapping):
-                    coverage = coverage.get("status")
-                if collect_counts and coverage == "complete" and uses_pages and corpus_unreadable:
-                    coverage = "unknown"
-                    metadata.setdefault("coverage", {})[name] = coverage
+                    coverage = coverage.get("count_status", coverage.get("status"))
                 # The producer coverage protocol proves a full check only with "complete".
                 check_statuses[name] = coverage or "unknown"
                 if coverage == "complete":
                     completed.append(name)
 
     role_families = selected & {"artifact_role_promotion", "transient_state_review"}
-    with stage(role_families, uses_pages=True) as run:
+    with stage(role_families) as run:
         if run:
             from . import artifact_role_state
             from .governance import egress
@@ -790,10 +784,10 @@ def audit(
                 log.debug("artifact role audit unavailable", exc_info=True)
                 metadata.setdefault("coverage", {}).update(dict.fromkeys(role_families, "unknown"))
     link_categories = selected & {"broken_wikilink", "forward_reference"}
-    with stage(link_categories, uses_pages=True) as run:
+    with stage(link_categories) as run:
         if run:
             findings.extend(_check_wikilinks(vault_root, pages, link_categories, coverage=measured_coverage))
-    with stage('orphan_entity', uses_pages=True) as run:
+    with stage('orphan_entity') as run:
         if run:
             from . import epistemic_graph
 
@@ -814,7 +808,7 @@ def audit(
     # Source names are admitted and parsed on demand, through the same rule.
     named_page = _named_page_lookup(kb, vault_root, pages) if selected == {CUSTODY_SOURCE} else None
     backlog_families = selected & {"unprocessed_source", CUSTODY_SOURCE}
-    with stage(backlog_families, uses_pages=True) as run:
+    with stage(backlog_families) as run:
         if run:
             findings.extend(
                 _check_unprocessed_sources(
@@ -823,29 +817,29 @@ def audit(
                     lookup=named_page,
                 )
             )
-    with stage(review_state_module.EPISODE_BACKLOG, uses_pages=True) as run:
+    with stage(review_state_module.EPISODE_BACKLOG) as run:
         if run:
             findings.extend(_check_uncompiled_episodes(vault_root, pages, resolver=backlog_resolver))
-    with stage('unresolved_source_citation', uses_pages=True) as run:
+    with stage('unresolved_source_citation') as run:
         if run:
             findings.extend(_check_unresolved_source_citations(vault_root, pages, coverage=measured_coverage))
     with stage('index_drift') as run:
         if run:
             findings.extend(_check_index_drift(vault_root, coverage=measured_coverage))
-    with stage('tag_inconsistency', uses_pages=True) as run:
+    with stage('tag_inconsistency') as run:
         if run:
             replaced = source_corrections.silence(vault_root)  # The finding lists every page that uses the tag.
             findings.extend(_check_tag_inconsistency(page for page in pages if not replaced.covers_page(page)))
-    with stage('frontmatter_compliance', uses_pages=True) as run:
+    with stage('frontmatter_compliance') as run:
         if run:
             findings.extend(_check_frontmatter_compliance(pages, vault_root, status_basis=status_basis))
-    with stage('entity_type_unregistered', uses_pages=True) as run:
+    with stage('entity_type_unregistered') as run:
         if run:
             findings.extend(_check_unregistered_entity_types(vault_root, pages))
-    with stage(RELATIONSHIP_ROLE_UNMAPPED, uses_pages=True) as run:
+    with stage(RELATIONSHIP_ROLE_UNMAPPED) as run:
         if run:
             findings.extend(_check_unmapped_relationship_roles(vault_root, pages))
-    with stage('unregistered_project_key', uses_pages=True) as run:
+    with stage('unregistered_project_key') as run:
         if run:
             findings.extend(_check_unregistered_project_keys(vault_root, pages))
     with stage('project_binding') as run:
@@ -863,22 +857,22 @@ def audit(
     with stage('relevance_pairs_pending') as run:
         if run:
             findings.extend(_check_relevance_pairs_pending(coverage=measured_coverage))
-    with stage('stale_review', uses_pages=True) as run:
+    with stage('stale_review') as run:
         if run:
             findings.extend(
                 _check_stale_review(vault_root, pages, today=today, status_basis=status_basis)
             )
-    with stage('unfinished_experiments', uses_pages=True) as run:
+    with stage('unfinished_experiments') as run:
         if run:
             findings.extend(
                 _check_unfinished_experiments(vault_root, pages, today=today, status_basis=status_basis)
             )
-    with stage('prediction_window', uses_pages=True) as run:
+    with stage('prediction_window') as run:
         if run:
             findings.extend(
                 _check_prediction_window(vault_root, pages, today=today, status_basis=status_basis)
             )
-    with stage('question_aging', uses_pages=True) as run:
+    with stage('question_aging') as run:
         if run:
             findings.extend(
                 _check_question_aging(vault_root, pages, today=today, status_basis=status_basis)
@@ -903,7 +897,7 @@ def audit(
                 # The worklist and the review pass read coverage, not this family's metadata: a collection the
                 # check could not evaluate may hold findings, so the family reads unknown, never clean.
                 metadata.setdefault("coverage", {})["recurring_outcomes"] = "unknown"
-    with stage('unreflected_observations', uses_pages=True) as run:
+    with stage('unreflected_observations') as run:
         if run:
             findings.extend(
                 _check_unreflected_observations(
@@ -918,12 +912,12 @@ def audit(
             )
             if collect_counts and backfill_cursors:
                 metadata.setdefault("coverage", {})["unreflected_observations"] = "partial"
-    with stage('supersession_integrity', uses_pages=True) as run:
+    with stage('supersession_integrity') as run:
         if run:
             findings.extend(
                 _check_supersession_integrity(vault_root, pages, resolver=backlog_resolver)
             )
-    with stage('corpus_contradictions', uses_pages=True) as run:
+    with stage('corpus_contradictions') as run:
         if run:
             findings.extend(
                 _check_corpus_contradictions(
@@ -931,24 +925,24 @@ def audit(
                     enrich_sensing=enrich_sensing, coverage=measured_coverage,
                 )
             )
-    with stage('entity_facet_unaddressed', uses_pages=True) as run:
+    with stage('entity_facet_unaddressed') as run:
         if run:
             findings.extend(_check_entity_facets(vault_root, pages, coverage=measured_coverage))
-    with stage('note_cohesion', uses_pages=True) as run:
+    with stage('note_cohesion') as run:
         if run:
             findings.extend(_check_note_cohesion(vault_root, pages, coverage=measured_coverage))
-    with stage('ownership_review', uses_pages=True) as run:
+    with stage('ownership_review') as run:
         if run:
             findings.extend(_check_ownership_review(vault_root, pages))
-    with stage('name_drift', uses_pages=True) as run:
+    with stage('name_drift') as run:
         if run:
             findings.extend(_check_name_drift(vault_root, pages))
-    with stage(OWNER_RELATION_MISSING, uses_pages=True) as run:
+    with stage(OWNER_RELATION_MISSING) as run:
         if run:
             relation_findings, relation_coverage = _check_owner_relation_missing(vault_root, pages)
             findings.extend(relation_findings)
             metadata.setdefault("coverage", {})[OWNER_RELATION_MISSING] = relation_coverage
-    with stage('entity_recurrence', uses_pages=not from_store) as run:
+    with stage('entity_recurrence') as run:
         if run:
             findings.extend(
                 _check_entity_recurrence_from_store(
@@ -957,13 +951,13 @@ def audit(
                 if from_store
                 else _check_entity_recurrence(vault_root, pages, status_basis=status_basis)
             )
-    with stage('collection_candidate', uses_pages=True) as run:
+    with stage('collection_candidate') as run:
         if run:
             findings.extend(_check_collection_candidate(vault_root, pages, status_basis=status_basis))
     with stage('relation_registry') as run:
         if run:
             findings.extend(_check_relation_registry(vault_root))
-    with stage('relation_debt', uses_pages=True) as run:
+    with stage('relation_debt') as run:
         if run:
             findings.extend(_check_relation_debt(vault_root, pages, status_basis=status_basis))
     with stage(RELATIONSHIP_ORPHAN) as run:
@@ -975,11 +969,14 @@ def audit(
 
             review_findings, coverage = relation_census.generic_share_review(vault_root)
             findings.extend(review_findings)
+            # The cohort is a sample by design, and the review of it is whole once every log file was read.
+            if coverage.get("files_unreadable") == 0:
+                coverage = {**coverage, "count_status": "complete"}
             metadata.setdefault("coverage", {})[RELATION_GENERIC_SHARE_CATEGORY] = coverage
-    with stage('missing_sources', uses_pages=True) as run:
+    with stage('missing_sources') as run:
         if run:
             findings.extend(_check_missing_sources(vault_root, pages, status_basis=status_basis))
-    with stage('derivation_double_counting', uses_pages=True) as run:
+    with stage('derivation_double_counting') as run:
         if run:
             findings.extend(
                 _check_derivation_double_counting(
@@ -1062,10 +1059,10 @@ def audit(
             findings.extend(fixity_findings)
             if fixity_coverage is not None:
                 metadata.setdefault("coverage", {})["original_fixity"] = fixity_coverage
-    with stage('source_pointer_drift', uses_pages=True) as run:
+    with stage('source_pointer_drift') as run:
         if run:
             findings.extend(_check_source_pointers(vault_root, pages))
-    with stage('source_identity_conflict', uses_pages=True) as run:
+    with stage('source_identity_conflict') as run:
         if run:
             findings.extend(_check_source_identity_conflicts(vault_root, pages))
     with stage(SOURCE_CORRECTION_UNANSWERED) as run:
@@ -1098,7 +1095,12 @@ def audit(
         coverage["corpus_complete"] = corpus_complete and semantic_categories <= set(completed)
         coverage["completed_categories"] = completed
         coverage["requested_categories"] = sorted(selected)
-        coverage["complete"] = coverage["corpus_complete"] and selected <= set(completed)
+        # A check that this deployment turned off is no part of the audit, so it holds no total back.
+        coverage["complete"] = coverage["corpus_complete"] and not unreadable and all(
+            check_statuses.get(name) in ("complete", "disabled") for name in selected
+        )
+        if unreadable:
+            coverage["unreadable_inputs"] = {"count": len(unreadable), "paths": unreadable[:5]}
         if semantic_categories and "semantic_contract_drift" not in metadata:
             metadata["semantic_contract_drift"] = {
                 "interrupted": True,
@@ -1118,10 +1120,12 @@ def audit(
         checks = coverage["checks"] = {}
         for name in sorted(selected):
             status = check_statuses.get(name, "unknown")
+            counted = status == "complete"
+            if counted and unreadable:
+                status = "readable_only"  # The count covers every input except the ones that could not be read.
             checks[name] = {
                 "status": status,
-                "count": exact_counts.get(name, measured_counts.get(name, 0))
-                if status == "complete" else None,
+                "count": exact_counts.get(name, measured_counts.get(name, 0)) if counted else None,
             }
 
     log.info(
@@ -3008,6 +3012,45 @@ _AUDIT_RELEASE_DEFAULT = object()
 
 
 @call_spans.timed("audit.parse_corpus")
+def _unreadable_inputs(vault_root: Path, *, pages: bool) -> list[str]:
+    """The folders, pages and schema files that the audit cannot open or decode, as sorted vault paths.
+
+    A check skips an input that it cannot read, so its count alone cannot tell a clean vault from one it did not
+    see. This one pass finds those inputs for every check. The store's own pages are not files here. A restricted
+    caller gets none: what it may not read is absent for it.
+    """
+    from . import find_corpus, project_keys
+    from .governance import egress
+
+    if egress.caller_restricted(vault_root):
+        return []
+    found: set[str] = set()
+
+    def note(path: Path) -> None:
+        found.add(path.relative_to(vault_root).as_posix())
+
+    schema = kb_root(vault_root) / "_Schema"
+    for path in sorted(schema.glob("*.yaml")):
+        request_budget.checkpoint()
+        try:
+            yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            note(path)
+    if not project_keys.load_project_registry(vault_root).readable:
+        found.add(project_keys.registry_relpath(vault_root))
+    if pages:
+        skip = (lambda path: find_corpus._store_owned_path(path, vault_root)) if find_corpus.store_serves(
+            vault_root) else None
+        for path in vault_module.walk_vault_md(vault_root, skip=skip, on_unreadable=note):
+            request_budget.checkpoint()
+            foreground_priority.yield_in_bulk()
+            try:
+                path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                note(path)
+    return sorted(found)
+
+
 def _parse_all(
     kb: Path,
     vault_root: Path,

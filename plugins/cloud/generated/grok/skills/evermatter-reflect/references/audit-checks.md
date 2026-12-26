@@ -10,9 +10,12 @@ deterministic `legacy_backlog` with exact observed, available, omitted and upstr
 bounded samples. Use `detail="full"` to enumerate the raw findings. `legacy_sample_limit` accepts integers from 0
 through 50 and changes the actionable samples only, never the checks or the stored knowledge.
 
-Each requested check reports its current count or an unknown count under `meta.coverage.checks`.
+Each requested check reports its current count or an unknown count under `meta.coverage.checks`. When a folder, a page
+or a schema file cannot be read, `meta.coverage.unreadable_inputs` counts it and names examples, and a check says
+`readable_only`: its count leaves those inputs out, so never report its zero as clean. Tell the user which file to repair.
 After an incomplete default audit, use `detail="counts"` without a category filter to check progress.
-This returns any dated counts from the latest attempt and the last complete pass without scanning pages.
+This returns any dated counts from the latest attempt and the last full pass without scanning pages. In a full pass
+every check ran to its end; a check without a count could not be measured, for example because its index is off.
 Use those dates when reporting older counts. Current counts that were unknown stay unknown.
 
 `list_review_items()` with no `queue` serves the default review surface. A category marked opt-in appears there

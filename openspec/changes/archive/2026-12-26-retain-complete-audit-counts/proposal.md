@@ -5,7 +5,7 @@ A caller can see an empty list and a count of zero when the audit timed out befo
 ## What changes
 
 - Report unknown totals for an incomplete audit. Keep findings from checks that finished.
-- Let the serving review worker finish a default audit in the background on demand. Retain the last complete counts with their date. Keep the current request and the earlier measurement separate.
+- Let the serving review worker finish a default audit in the background on demand. Retain the counts of the last full pass with their date. Keep the current request and the earlier measurement separate.
 - Keep the existing request deadline and owner restrictions. Make no changes to vault content.
 
 ## Capabilities
