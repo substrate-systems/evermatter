@@ -604,10 +604,10 @@ def test_a_vault_that_owes_nothing_never_builds_the_release_filter(
     from evermatter.governance import egress as egress_module
 
     calls: list[object] = []
-    real = egress_module.release_walk_filter
+    real = egress_module.due_list_filter
     monkeypatch.setattr(
         egress_module,
-        "release_walk_filter",
+        "due_list_filter",
         lambda *a, **k: (calls.append(1), real(*a, **k))[1],
     )
 

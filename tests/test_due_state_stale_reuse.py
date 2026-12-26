@@ -230,11 +230,32 @@ def test_a_start_reply_still_carries_a_short_due_list(vault: Path, monkeypatch: 
     unbounded = commands.op_bootstrap(vault, profile="full")
     due_state.reset_serve_cache()
     with request_budget.bound_to(50):
+        reply = commands.op_bootstrap(vault, profile="full")
+
+    assert reply["due_state"]["total"] >= 1
+    assert reply["due_state"] == unbounded["due_state"]
+    assert "budget" not in reply and "due_state_unavailable" not in reply
+
+
+def test_a_start_reply_says_that_a_list_which_takes_longer_is_being_built(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(due_state, "_schedule_ownership_rotation", lambda *_args, **_kwargs: None)
+    _prediction(vault, "one", check_by="2026-08-01")
+    due_state.reconcile(vault)
+    build = due_state._served_entries_uncached
+
+    def long(*args, **kwargs):
+        while (budget := request_budget.current()) is not None and budget.remaining() > 0:
+            time.sleep(0.02)
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(due_state, "_served_entries_uncached", long)
+    monkeypatch.setattr(request_budget, "DUE_LIST_MAX_SECONDS", 5.0)
+    with request_budget.bound_to(50):
         first = commands.op_bootstrap(vault, profile="full")
         _settle()
         reply = commands.op_bootstrap(vault, profile="full")
 
-    assert "due_state" not in first and first["due_state_unavailable"] == "being_built"
-    assert reply["due_state"]["total"] >= 1
-    assert reply["due_state"] == unbounded["due_state"]
-    assert "budget" not in reply and "due_state_unavailable" not in reply
+    assert "due_state" not in first and first["due_state_unavailable"] == "being_built" and "budget" not in first
+    assert reply["due_state"]["total"] >= 1 and "due_state_unavailable" not in reply

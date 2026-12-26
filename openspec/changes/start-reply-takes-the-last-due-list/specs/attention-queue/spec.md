@@ -52,13 +52,23 @@ The projection SHALL be computed per audience after egress projection. An item t
 
 ### Requirement: A start reply takes its due list from the last finished build
 
-A bootstrap reply under a request budget SHALL take the due list from the last build that the background finished for its reader. It SHALL NOT build the list itself while the projection can be stored. A reply without a finished list SHALL say `being_built`, or `read_failed` when the last build of the list or of the projection failed. Both SHALL be distinct from an empty list.
+A bootstrap reply under a request budget SHALL take the due list from the last finished build for its reader. When none can answer, it SHALL build the list itself in the time that it may take for the list, once for each reader and process until one such build succeeds. It SHALL NOT wait for any other build. A reply without a list SHALL say `being_built`, or `read_failed` when the last build of the list or of the projection failed. Both SHALL be distinct from an empty list.
 
 #### Scenario: The service restarts
 
 - **WHEN** a conversation starts after a restart, before any build of this process has finished
-- **THEN** the reply reports the due list as `being_built`
+- **THEN** the reply builds the list itself and carries it
+
+#### Scenario: The list takes longer than the reply may take
+
+- **WHEN** no finished list exists, and the reply's own build does not end in the time for the list
+- **THEN** the reply reports the due list as `being_built`, and the next reply does not try again
 - **AND** the background builds that reader's list without a second request
+
+#### Scenario: Another build of the list is running
+
+- **WHEN** the background, another reply or another process is building the same list
+- **THEN** the reply does not wait for it
 
 #### Scenario: The build fails
 
@@ -67,7 +77,7 @@ A bootstrap reply under a request budget SHALL take the due list from the last b
 
 ### Requirement: The background builds the due list before a conversation needs it
 
-The background SHALL build the due list of each recent reader of start replies after a change of the projection or the review state, and when time alone makes an item due. The vaults of a host SHALL NOT all build at midnight. In store mode it SHALL also build the list of the owner without connector limits after a start of the service, and first a projection that is missing or unusable. The first start reply of any other reader SHALL ask for the first build.
+The background SHALL build the due list of each recent reader of start replies after a change of the projection or the review state, and when time alone makes an item due. The vaults of a host SHALL NOT all build at midnight. When a server process starts, in either storage mode, it SHALL build the list of the owner without connector limits, and first a projection that is missing or unusable. Any other reader's first start reply SHALL ask for the build. A one-shot command SHALL ask for none.
 
 #### Scenario: The projection changes while nobody asks
 
@@ -80,9 +90,14 @@ The background SHALL build the due list of each recent reader of start replies a
 - **WHEN** a person dismisses an item, and no conversation starts before the next background build ends
 - **THEN** the first reply after that build has the list without that item, and carries no `as_of`
 
-#### Scenario: The service starts without a usable projection
+#### Scenario: A local client starts a process for a conversation
 
-- **WHEN** the service starts in store mode, and the stored projection is missing, unreadable or of an older version
+- **WHEN** a local client starts a server process for each conversation, in either storage mode, and the projection is stored
+- **THEN** the first start reply of each process carries the due list, also when it is the first call
+
+#### Scenario: A server process starts without a usable projection
+
+- **WHEN** a server process starts, and the stored projection is missing, unreadable or of an older version
 - **THEN** the background rebuilds the projection and then builds the owner's list, without a conversation
 
 ### Requirement: Background builds of the due list leave a processor core mostly free
@@ -150,18 +165,19 @@ Each reply SHALL ask the release plane again for every page of the build. A page
 #### Scenario: A page of the list is deleted or moved
 
 - **WHEN** a page of the list is deleted, or moved, also into a folder that the reader may not see, and no build has ended since
-- **THEN** the reply keeps the items of the other pages
+- **THEN** the reply keeps the items of the other pages, also the findings about the roles of those pages
 - **AND** a reader from whom nothing is withheld gets `as_of`, and the reply asks for a build
 
 #### Scenario: A restricted reader cannot tell what became of a page
 
 - **WHEN** a page of a restricted reader's list is deleted, moved or withheld, and no build has ended since
-- **THEN** his reply is in each case, byte for byte, the reply to a list on which that page never was
+- **THEN** his reply is the same in each case, byte for byte
+- **AND** when each item of the page is about that page alone, it is the reply to a list on which that page never was
 
 #### Scenario: A withheld page becomes readable
 
 - **WHEN** the reader can read a page that was withheld from the build
-- **THEN** the reply reports the list as `being_built` until the next build has ended
+- **THEN** the reply takes nothing from that build: it builds the list anew, or reports it as `being_built`
 
 #### Scenario: Two connectors of the owner have different limits
 

@@ -4755,38 +4755,48 @@ def _rows_of_build(
     who: Any,
     purpose: str | None,
     older: bool,
-    stored_only: bool = False,
+    partly: bool = False,
 ) -> tuple[list[dict[str, Any]] | None, _ServedRoleState | None, bool]:
     """The rows of a kept build after its live re-checks, or None when an answer behind them changed.
 
     `older` marks a build of other inputs, whose rows are cut to what is still due. The role read comes
-    back for a caller that rebuilds inline. `stored_only` is for a caller that cannot: when the role findings
-    changed, it leaves the rows that a stored item proves, and when the reader lost a page, the rows that hold
-    without it (`_pages_lost`). The last value says whether that happened.
+    back for a caller that rebuilds inline. `partly` is for a caller that takes what still holds instead: when
+    the role findings changed, the rows of those that are left, and when the reader lost a page, the rows that hold
+    without it (`_pages_lost`). The last value says whether that happened, or a row left because its page is gone.
     """
     from .governance import egress as egress_module
     from .vault_store import read
 
     with call_spans.span("recall.due_state.verdicts", {"paths": len(build["asked"])}):
         try:
-            keep = egress_module.release_walk_filter(Path(vault_root), principal=who, purpose=purpose)
+            keep = egress_module.due_list_filter(Path(vault_root), principal=who, purpose=purpose)
         except Exception as error:  # noqa: BLE001
             log.debug("release filter unavailable; serving no due state", exc_info=True)
             raise _Undecided from error
         if build["whole_vault"] != _may_see_whole_vault(vault_root, who):
             return None, None, False
         lost = _pages_lost(keep, build["asked"])
-        if lost is None or lost and not stored_only:
+        if lost is None or lost and not partly:
             return None, None, False
     role_state, rows, changed = None, build["rows"], bool(lost)
     if build["role_token"] is not None:
         with call_spans.span("recall.due_state.role", {}):
             role_state = _read_role_state(vault_root, keep if keep is not None else (lambda _path: True))
         if role_state.token != build["role_token"]:
-            if not stored_only:
+            if not partly:
                 return None, role_state, True
             changed = True
-            rows = [row for row in rows if build["sources"][row["category"], row["ref"], row["fingerprint"]]]
+            from . import artifact_role_review
+
+            held = {
+                (category, entry["ref"], entry["fingerprint"])
+                for category, pages in _entries_from_findings(vault_root, role_state.findings or []).items()
+                for entries in pages.values() for entry in entries
+            }
+            rows = [
+                row for row in rows if row["category"] not in artifact_role_review.FAMILIES
+                or (row["category"], row["ref"], row["fingerprint"]) in held
+            ]
     if older or lost:
         with call_spans.span("recall.due_state.reuse", {"rows": len(rows)}):
             rows = _rows_still_due(
@@ -4797,11 +4807,12 @@ def _rows_of_build(
             raise _Undecided
     with call_spans.span("recall.due_state.exists", {"rows": len(rows)}):
         read.prime_page_metadata(vault_root, (row["path"] for row in rows if row.get("path")))
-        return [
+        there = [
             dict(row)
             for row in _while_time_is_left(rows)
             if not row.get("path") or _page_exists(vault_root, row["path"])
-        ], role_state, changed
+        ]
+    return there, role_state, changed or len(there) < len(rows)
 
 
 def _pages_lost(keep: Any, verdicts: Mapping[str, bool]) -> frozenset[str] | None:
@@ -4982,7 +4993,7 @@ def _rows_still_due(
             continue
         if row["path"] in lost:
             continue
-        items = [stored(category, *origin[:3]) for origin in origins]
+        items = [stored(category, *origin[:3]) for origin in origins if origin[0]]
         proved = None not in items and not (lost and _names_a_page(items, lost))
         if not proved:
             unproved.setdefault(category, set()).add(row["path"])
@@ -5189,6 +5200,7 @@ def _run_refreshes(
                     return
                 refresh.started = began = time.monotonic()
                 _SERVE_RUNS[name] = refresh
+                readers = _SERVE_READERS.get(name)
             slot, build, failed = _serve_slot(refresh.key), None, False
             try:
                 with (
@@ -5208,7 +5220,10 @@ def _run_refreshes(
                     del queue[slot]
                 again = failed and slot not in _SERVE_FAILED
                 (_SERVE_FAILED.add if failed else _SERVE_FAILED.discard)(slot)
-                listed = build is not None or failed and slot in _SERVE_READERS.get(name, ())
+                # A build that ends after its store closed (`end_builds`) plans nothing for the next start.
+                listed = readers is not None and _SERVE_READERS.get(name) is readers and (
+                    build is not None or failed and slot in readers
+                )
                 if listed:
                     ended = time.monotonic()
                     busy += ended - began
@@ -5271,11 +5286,12 @@ def _refresh_served(
         and (known["horizon"] is None or (now or dt.datetime.now(dt.UTC)) < known["horizon"])
     ):
         with store_read.request_snapshot(vault_root, holder="due_state"):
-            # No key covers a release answer or the role findings, so a read that found one changed asks for this build.
-            rows, *_ = _rows_of_build(
+            # No key covers a release answer, the role findings or a page that is gone, so a read that found one
+            # of them changed asks for this build.
+            rows, _role_state, changed = _rows_of_build(
                 vault_root, known, payload, today=today, who=principal, purpose=purpose, older=False
             )
-        if rows is not None:
+        if rows is not None and not changed:
             # An earlier build still answers: a burst of writes asks for one after another.
             return known if lists else None
     stored = None
@@ -5336,8 +5352,9 @@ def _start_list(
 ) -> _StartList:
     """The due list of a start reply, from the newest finished build of its reader, whatever its age.
 
-    The reply never builds and never waits for a build. When it knows of a change since that build, or the
-    build is old, it asks for a new one. The live re-checks are those of every kept build (`_rows_of_build`).
+    The reply never waits for a build of the background or of another process. When it knows of a change since
+    that build, or the build is old, it asks for a new one. The live re-checks are those of every kept build
+    (`_rows_of_build`). When no finished build can answer, the reply may build the list itself (`_list_built_now`).
     """
     from .governance import principal as principal_module
 
@@ -5354,6 +5371,8 @@ def _start_list(
         if payload is not None and key[-1] is None:
             raise ValueError("REVIEW_STATE_INVALID: the due list cannot be read without it")
         found = _newest_list(vault_root, key, payload, today=today, who=who, purpose=purpose)
+        if found is None and payload is not None:
+            found = _list_built_now(vault_root, key, today=today, who=who, purpose=purpose)
         if payload is not None and (found is None or found.as_of is not None or found.aged):
             _refresh_soon(Path(vault_root), replace(reader))
     except (Exception, request_budget.ReadBudgetExhausted):
@@ -5366,10 +5385,44 @@ def _start_list(
         raise ListBeingBuilt
     if found is None:
         with _SERVE_LOCK:
-            running = _SERVE_RUNS.get(key[0])
-            if _serve_slot(key) in _SERVE_FAILED or running is not None and running.late:
+            if _builds_fail(_serve_slot(key)):
                 raise RuntimeError("the last build of the due list failed, or does not end")
         raise ListBeingBuilt
+    return found
+
+
+def _builds_fail(slot: tuple[Any, ...]) -> bool:
+    """Whether the background's last build of `slot` failed, or the vault's running one does not end. The caller
+    holds `_SERVE_LOCK`."""
+    running = _SERVE_RUNS.get(slot[0])
+    return slot in _SERVE_FAILED or running is not None and running.late
+
+
+def _list_built_now(
+    vault_root: Path, key: tuple[Any, ...], *, today: dt.date, who: Any, purpose: str | None
+) -> _StartList | None:
+    """The list as this reply builds it in the time that it has, or None when that time is over first.
+
+    A server process can live for one conversation, which asks once: a list that only the background builds would
+    come too late in every one of them. Each reader has one such try until one succeeds, so on a vault whose list
+    takes longer only one reply spends that time. The background's work on the same build is not waited for.
+    """
+    slot = _serve_slot(key)
+    with _SERVE_LOCK:
+        if slot in _SERVE_TRIED or _builds_fail(slot):
+            return None
+        _SERVE_TRIED.add(slot)
+    try:
+        build = _refresh_served(vault_root, key, today=today, now=None, principal=who, purpose=purpose)
+        if build is None:
+            return None
+        # As old as can be: the background then takes this build over, and plans the next one.
+        found = _as_start_list(vault_root, build, build["rows"], today=today, who=who, purpose=purpose, aged=True)
+        request_budget.checkpoint()
+    except request_budget.ReadBudgetExhausted:
+        return None
+    with _SERVE_LOCK:
+        _SERVE_TRIED.discard(slot)
     return found
 
 
@@ -5406,18 +5459,27 @@ def _newest_list(
         build["horizon"] is not None and dt.datetime.now(dt.UTC) >= build["horizon"]
     )
     rows, _role_state, answers_changed = _rows_of_build(
-        vault_root, build, payload, today=today, who=who, purpose=purpose, older=changed, stored_only=True,
+        vault_root, build, payload, today=today, who=who, purpose=purpose, older=changed, partly=True,
     )
     if rows is None:
         return None
-    changed |= answers_changed
-    if replaced := source_corrections.silence(vault_root):
-        rows = [row for row in rows if not replaced.covers(str(row.get("path") or ""))]
+    return _as_start_list(
+        vault_root, build, rows, today=today, who=who, purpose=purpose, changed=changed or answers_changed,
+        aged=time.monotonic() >= max(build["built"] + _SERVE_CACHE_TTL_SECONDS, rests_until),
+    )
+
+
+def _as_start_list(
+    vault_root: Path, build: dict[str, Any], rows: Iterable[dict[str, Any]], *,
+    today: dt.date, who: Any, purpose: str | None, aged: bool, changed: bool = False,
+) -> _StartList:
+    """The `rows` of `build` that hold now, with its promotion notices, as a start reply gives them."""
+    replaced = source_corrections.silence(vault_root)
+    rows = [dict(row) for row in rows if not (replaced and replaced.covers(str(row.get("path") or "")))]
     with call_spans.span("recall.due_state.promotions", {"entries": len(build["holding"])}):
         promoted = promotions_module.served_rows(
             vault_root, principal=who, purpose=purpose, today=today, holding=build["holding"]
         )
-    aged = time.monotonic() >= max(build["built"] + _SERVE_CACHE_TTL_SECONDS, rests_until)
     return _StartList(rows, promoted, build["whole_vault"], build["as_of"] if changed else None, aged)
 
 
@@ -5433,7 +5495,10 @@ def _remember_reader(reader: _Refresh) -> None:
 
 
 def build_after_start(vault_root: Path) -> None:
-    """Build the owner's list as soon as this process has a projection, before the first conversation asks."""
+    """Build the owner's list as soon as this process has a projection, before the first conversation asks.
+
+    A projection that is missing, unreadable or of an older version is rebuilt first: nobody may ask for it soon.
+    """
     from .governance.principal import owner_principal
 
     if _sync_due_state_warm():
@@ -5446,6 +5511,8 @@ def build_after_start(vault_root: Path) -> None:
         return
     _remember_reader(_Refresh(key, today, None, who, None, who))
     projection_published(vault_root)
+    if _load_shared(vault_root) is None:
+        _schedule_reconcile(vault_root, today=today)
 
 
 def projection_published(vault_root: Path) -> None:
@@ -5463,6 +5530,7 @@ def end_builds(vault_root: Path) -> None:
     with _SERVE_LOCK:
         _SERVE_READERS.pop(name, None)
         _SERVE_RESTS.pop(name, None)
+        _SERVE_TRIED.difference_update([slot for slot in _SERVE_TRIED if slot[0] == name])
         _due, timer = _SERVE_TIMERS.pop(name, (0.0, None))
     if timer is not None:
         timer.cancel()
@@ -5608,6 +5676,9 @@ _SERVE_RUNS: dict[str, _Refresh] = {}
 _SERVE_LATE_SECONDS = 600.0
 #: The slots whose last build failed.
 _SERVE_FAILED: set[tuple[Any, ...]] = set()
+#: The slots for which a start reply of this process has begun a build of its own, less those where it ended: a
+#: second one would be cut as well, or would run beside the first.
+_SERVE_TRIED: set[tuple[Any, ...]] = set()
 #: The vaults whose last rebuild of the projection failed, so that no list can be built.
 _PROJECTION_FAILED: set[str] = set()
 #: The readers of each vault's start replies, for whom the background keeps a list: every one costs a build
@@ -5642,6 +5713,7 @@ def reset_serve_cache() -> None:
         _SERVE_REFRESHING.clear()
         _SERVE_RUNS.clear()
         _SERVE_FAILED.clear()
+        _SERVE_TRIED.clear()
         _PROJECTION_FAILED.clear()
         _SERVE_READERS.clear()
         _SERVE_RESTS.clear()
@@ -5790,7 +5862,7 @@ def _served_entries_uncached(
         writer = bound_writer(vault_root)
         keep = (role_state.keep if role_state is not None else
                 writer._operation.allows_file if writer is not None else
-                egress_module.release_walk_filter(
+                egress_module.due_list_filter(
                     Path(vault_root), principal=principal, purpose=purpose
                 ))
     except Exception as error:  # noqa: BLE001
@@ -5962,13 +6034,13 @@ def _served_entries_uncached(
                         origins = sources.setdefault(
                             (category, row["ref"], row["fingerprint"]), []
                         )
-                        if category not in role_families:
-                            origins.append((
-                                str(page_key),
-                                str(stored.get("item_id") or ""),
-                                str(stored.get("fingerprint") or ""),
-                                str(entry.get("item_id") or ""),
-                            ))
+                        # The projection stores no role finding, so its origin names no page.
+                        origins.append((
+                            str(page_key) if category not in role_families else "",
+                            str(stored.get("item_id") or ""),
+                            str(stored.get("fingerprint") or ""),
+                            str(entry.get("item_id") or ""),
+                        ))
                     if category == "collection_candidate":
                         candidate_rows.append((_candidate_rank(entry, row), row))
                         continue
@@ -6336,10 +6408,11 @@ def served(
     asked about yet, with the day it counted them. It is the rotation's own count, taken
     once a day, and it appears only once the rotation has run.
 
-    `last_build` answers a caller with little time from the newest build that the background finished
-    (`_start_list`). `as_of` is then the time of that build, present only when the reply knows of a later
-    change. A caller that something is withheld from gets `MAY_LACK_CHANGES` on every such reply instead,
-    whether anything changed or is due or not. It raises `ListBeingBuilt` when no build can answer yet.
+    `last_build` answers a caller with little time from the newest finished build, or from one that it makes
+    in that time when no build can answer (`_start_list`). `as_of` is then the time of that build, present only
+    when the reply knows of a later change. A caller that something is withheld from gets `MAY_LACK_CHANGES` on
+    every such reply instead, whether anything changed or is due or not. It raises `ListBeingBuilt` when that
+    time is not enough.
     """
     _schedule_ownership_rotation(vault_root, today=today or dt.date.today())
     found = None
