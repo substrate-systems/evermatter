@@ -2352,7 +2352,12 @@ def test_the_closed_secret_policy_admits_the_keys_that_create_and_move_a_store()
     """Defect: with closed pod templates the API server refuses the Secret, so a listed cell never moves."""
     from cellctl.manifests import STORE_CREATE_KEY, STORE_MIGRATION_KEY
 
-    policies = [doc for doc in _helm_template(*CLOSED_WORKLOAD_ARGS)
+    documents = _helm_template(
+        *CLOSED_WORKLOAD_ARGS,
+        "--set-json", f"cellOperations.proofPublicKeys={json.dumps([_public_key_pem()])}",
+        "--set-json", f"cellOperations.grantPublicKeys={json.dumps([_public_key_pem()])}",
+    )
+    policies = [doc for doc in documents
                 if doc["kind"] == "ValidatingAdmissionPolicy"]
     allowed = [rule["expression"] for policy in policies for rule in policy["spec"]["validations"]
                if "'cell-token-previous'" in rule["expression"] and "'encryption-passphrase'" in rule["expression"]]
