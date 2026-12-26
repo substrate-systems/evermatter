@@ -280,7 +280,6 @@ def create_file(
     warnings: list[str] = folder_split_warnings(vault_root, abs_path.parent)
     if is_markdown:
         from . import find as find_module
-        semantic_contract.require_store_corpus_for_save(vault_root)
         resolver = find_module.writer_resolver_snapshot(vault_root)
         content, body_warnings = normalize_body_wikilinks(
             content, vault_root, resolver=resolver
