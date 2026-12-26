@@ -79,7 +79,7 @@ from array import array
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence, Set
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
 from types import MappingProxyType
@@ -102,7 +102,7 @@ from .log_events import log_event
 from .published_admission import Admission, admission_of, deciding
 
 if TYPE_CHECKING:
-    from . import note_types
+    from . import note_types, unit_listing
     from . import unit_rows as unit_rows_module
     from .bm25 import WordPosting
     from .governance.admitted_view import PageCut
@@ -6046,6 +6046,28 @@ def search_semantic_units(
     return current
 
 
+@dataclass(slots=True)
+class TierSeek:
+    """The asked categories and last key, with the two counts and offset from the same store read."""
+
+    asked: tuple[str, ...]
+    cursor: unit_listing.Cursor | None
+    prefer_active: bool
+    require_owned: bool
+    counts: tuple[int, int, int] | None = None
+
+
+_UNIT_AFTER = (
+    "(u.updated < ? OR (u.updated = ? AND (u.parent_path < ? "
+    "OR (u.parent_path = ? AND u.source_order > ?))))"
+)
+
+
+def _unit_after_params(key: tuple[str, str, int]) -> tuple[str, str, str, str, int]:
+    updated, path, order = key
+    return updated, updated, path, path, order
+
+
 def search_semantic_units_result(
     vault_root: Path,
     query: str,
@@ -6075,6 +6097,7 @@ def search_semantic_units_result(
     scan_whole_pages: bool = False,
     after: tuple[str, str, int] | None = None,
     count_out: list[int] | None = None,
+    tier_seek: TierSeek | None = None,
     clause_counts: Sequence[tuple[str, tuple | None, Any | None]] | None = None,
     counts_out: dict[str, int] | None = None,
     keep_counting: Callable[[], bool] | None = None,
@@ -6088,6 +6111,8 @@ def search_semantic_units_result(
     `after` starts an unranked read after that `(updated, parent_path, source_order)` key, in the
     read's own order (a keyset seek); `count_out` receives the count of the candidate rows that
     the same read proposes from the first row, on the same snapshot: no fewer than its matches.
+    `tier_seek` returns the next rows and exact tier counts if the store can decide their membership.
+    Unset tier counts ask the caller to use the ordinary exact plan.
     `clause_counts` reads no rows: `counts_out` receives, for each `(key, clauses, filter_plan)`, the
     `count_out` count of that key's clauses and filter, until `keep_counting` says to stop.
     `validated` keeps each row stamp's currency check
@@ -6145,6 +6170,7 @@ def search_semantic_units_result(
         scan_whole_pages=scan_whole_pages,
         after=after,
         count_out=count_out,
+        tier_seek=tier_seek,
         clause_counts=clause_counts,
         counts_out=counts_out,
         keep_counting=keep_counting,
@@ -16557,6 +16583,7 @@ class LexicalStore:
         scan_whole_pages: bool = False,
         after: tuple[str, str, int] | None = None,
         count_out: list[int] | None = None,
+        tier_seek: TierSeek | None = None,
         clause_counts: Sequence[tuple[str, tuple | None, Any | None]] | None = None,
         counts_out: dict[str, int] | None = None,
         keep_counting: Callable[[], bool] | None = None,
@@ -16581,6 +16608,8 @@ class LexicalStore:
             if scan_stopped is not None:
                 # A retried read reports only its own stop.
                 scan_stopped.clear()
+            if tier_seek is not None:
+                tier_seek.counts = None
             admitted, released = self._caller_parents(conn, scope, admitted_parent_paths, released_parent_paths)
             view = _SelectedUnits(
                 self.vault_root, conn, admitted=admitted, released=released, filter_plan=filter_plan,
@@ -16617,6 +16646,7 @@ class LexicalStore:
                 selected_units=view, statistics=statistics, parents_first=parents_first,
                 filter_plan=filter_plan, scan_limit=scan_limit, scan_stopped=scan_stopped,
                 scan_whole_pages=scan_whole_pages, after=after, count_out=count_out,
+                tier_seek=tier_seek,
                 clause_counts=clause_counts, counts_out=counts_out, keep_counting=keep_counting,
             )
 
@@ -16679,6 +16709,115 @@ class LexicalStore:
             if counts_out is not None:
                 counts_out[key] = int(count)
 
+    def _tiered_unit_rows(
+        self, conn: sqlite3.Connection, view: _SelectedUnits, seek: TierSeek, k: int,
+        plans: list[Any], bounds: list[str], params: list[Any],
+    ) -> list[tuple] | None:
+        """Count and seek the two tiers when their occurrence rows determine the selected units."""
+        from . import lifecycle_statuses, semantic_index
+        from .vocabulary import registry
+
+        selected = view.interpretations.snapshots(None)
+        if selected is None or view.interpretations.configuration() is not None:
+            return None
+        language = selected["snapshots"]["categories"].typed
+        asked = view.plans(categories=seek.asked, kinds=None, clauses=None, registry_scope=None) or []
+        if language._has_error_findings() or any(
+            definition.projects or definition.page_types for definition in language.categories.values()
+        ):
+            return None
+
+        units = lexical_source(conn, "semantic_units")
+        pages = lexical_source(conn, "pages")
+        selection = f"FROM {units} u JOIN {pages} p ON p.path = u.parent_path"
+        # A selected heading can hide compact lines on its page. A duplicate or retired anchor can
+        # remove a unit's address. Keep these cases with the exact list's full interpretation.
+        exceptional = [
+            "p.content_hash IS NOT u.parent_source_hash",
+            "u.parser_version != ?",
+            "json_extract(p.structure_json, '$.structural_complete') IS NOT 1",
+            "json_array_length(p.structure_json, '$.prose_carriers.owned') IS NOT 0",
+            "instr(json_extract(p.structure_json, '$.frontmatter_yaml'), 'registry_scope:') > 0",
+        ]
+        exceptional_params: list[Any] = [semantic_index.PARSER_VERSION]
+        if seek.require_owned:
+            held = lexical_source(conn, "store_pages_meta")
+            exceptional.append(
+                f"NOT EXISTS (SELECT 1 FROM {held} h WHERE h.path = u.parent_path AND h.sha256 = u.parent_source_hash)"
+            )
+        status_cte, status_params, demotion = "", [], "0"
+        if seek.prefer_active:
+            statuses = registry.load(lifecycle_statuses.SPEC, None).entries
+            demoted = [
+                key for key, entry in statuses.items() if entry.attributes["class"] == "superseded"
+            ]
+            status_cte = "WITH demoted AS (SELECT value FROM json_each(?)) "
+            status_params = [json.dumps(demoted)]
+            demotion = "COALESCE(p.status IN (SELECT value FROM demoted), 0)"
+            # A status outside the pack can use a page's own registry.
+            exceptional.append("p.status IS NOT NULL AND p.status NOT IN (SELECT value FROM json_each(?))")
+            exceptional_params.append(json.dumps(list(statuses)))
+        if conn.execute("SELECT 1 FROM sqlite_schema WHERE name = 'store_unit_aliases'").fetchone():
+            exceptional.append(
+                "(u.anchor IS NOT NULL AND EXISTS (SELECT 1 FROM store_unit_aliases a "
+                "WHERE u.parent_ref IS NULL OR a.old_ref = u.parent_ref || '#' || u.anchor))"
+            )
+        proposed, proposed_params = view.predicate(plans)
+        where = " AND ".join([*bounds, "p.is_nav = 0"])
+        # Check both anchor collisions on a parent and shared parent identities across matching pages.
+        # Group once per candidate parent, including its nonmatching anchors.
+        if conn.execute(
+            f"WITH matched AS (SELECT DISTINCT u.parent_path {selection} WHERE {where} AND {proposed}) "
+            f"SELECT 1 {selection} WHERE {where} AND {proposed} AND ({' OR '.join(exceptional)}) "
+            f"UNION ALL SELECT 1 FROM matched m JOIN {units} u ON u.parent_path = m.parent_path "
+            "WHERE u.form = 'rich' "
+            f"UNION ALL SELECT 1 FROM matched m JOIN {units} u ON u.parent_path = m.parent_path "
+            "WHERE u.anchor IS NOT NULL GROUP BY u.parent_path, u.anchor HAVING COUNT(*) > 1 "
+            f"UNION ALL SELECT 1 FROM matched m JOIN {pages} p ON p.path = m.parent_path "
+            "WHERE json_extract(p.structure_json, '$.parent_ref') IS NOT NULL "
+            "GROUP BY json_extract(p.structure_json, '$.parent_ref') HAVING COUNT(*) > 1 LIMIT 1",
+            [*params, *proposed_params, *params, *proposed_params, *exceptional_params],
+        ).fetchone():
+            return None
+
+        # The remaining pages contain compact units only. A kind label cannot stand in for
+        # a missing category on a compact unit.
+        union, union_params = view.predicate([replace(item, category_kind_labels=frozenset()) for item in plans])
+        exact, exact_params = view.predicate([replace(item, category_kind_labels=frozenset()) for item in asked])
+        from_where = f"{selection} WHERE {where} AND {union}"
+        base_params = [*params, *union_params, *exact_params]
+        cursor = seek.cursor
+        after = f"({demotion} > ? OR ({demotion} = ? AND {_UNIT_AFTER}))"
+        order = f"{demotion}, " if seek.prefer_active else ""
+        after_params = (
+            (cursor.after[0], cursor.after[0], *_unit_after_params(cursor.after[1:]))
+            if cursor is not None else ()
+        )
+        counts = [0, 0]
+        offset = 0
+        rows: list[tuple] = []
+        for tier, predicate in enumerate((exact, f"NOT ({exact})")):
+            seek_here = cursor is not None and tier == cursor.tier
+            before = f"NOT {after}" if seek_here else "0"
+            row = conn.execute(
+                f"{status_cte}SELECT COUNT(*), COALESCE(SUM({before}), 0) {from_where} AND {predicate}",
+                [*status_params, *(after_params if seek_here else ()), *base_params],
+            ).fetchone()
+            counts[tier] = row[0]
+            if cursor is not None and cursor.tier is not None and tier < cursor.tier:
+                offset += row[0]
+                continue
+            offset += row[1]
+            if len(rows) < k and row[0] > row[1]:
+                rows.extend(conn.execute(
+                    f"{status_cte}SELECT {_OCCURRENCE_COLUMNS}, NULL {from_where} AND {predicate}"
+                    f"{f' AND {after}' if seek_here else ''} "
+                    f"ORDER BY {order}u.updated DESC, u.parent_path DESC, u.source_order LIMIT ?",
+                    [*status_params, *base_params, *(after_params if seek_here else ()), k - len(rows)],
+                ))
+        seek.counts = (counts[0], counts[1], offset)
+        return rows
+
     def _semantic_unit_query(
         self,
         conn: sqlite3.Connection,
@@ -16705,6 +16844,7 @@ class LexicalStore:
         scan_whole_pages: bool = False,
         after: tuple[str, str, int] | None = None,
         count_out: list[int] | None = None,
+        tier_seek: TierSeek | None = None,
         clause_counts: Sequence[tuple[str, tuple | None, Any | None]] | None = None,
         counts_out: dict[str, int] | None = None,
         keep_counting: Callable[[], bool] | None = None,
@@ -16749,8 +16889,8 @@ class LexicalStore:
         ranked = bool(tokens) and not literal_tokens
         by_parent = parents_first and allowed_parent_paths is not None and not ranked
         predicate, predicate_params = view.predicate(plans, parents_first=by_parent)
-        params = list(predicate_params)
-        clauses = [f"u.{col} = 1", predicate]
+        params: list[Any] = []
+        clauses = [f"u.{col} = 1"]
         page_join = ""
         if filter_plan is not None:
             from . import structured_filters
@@ -16768,6 +16908,25 @@ class LexicalStore:
             params.append(json.dumps(sorted(parents), ensure_ascii=False))
         clauses.extend("instr(lower(u.content), ?) > 0" for _ in literal_tokens)
         params.extend(literal_tokens)
+        if tier_seek is not None:
+            if plans is None or filter_plan is not None or ranked or registry_scope is not None:
+                return []
+            released_bound, released_params = _released_bound(parents, released_parent_paths)
+            rows = self._tiered_unit_rows(
+                conn, view, tier_seek, k, plans, [*clauses, *released_bound], [*params, *released_params],
+            )
+            if rows is None:
+                return []
+            hits = [
+                _unit_hit(row, unit, None) for row, unit in view.candidates(rows)
+                if view.matches(plans, str(row[1]), unit)
+            ]
+            view.require_complete()
+            if len(hits) != len(rows):
+                tier_seek.counts = None
+            return hits
+        clauses.insert(1, predicate)
+        params[:0] = predicate_params
         if count_out is not None:
             # The candidates of the whole list on this snapshot, released parents only, before any seek.
             counted, counted_params = list(clauses), list(params)
@@ -16781,11 +16940,8 @@ class LexicalStore:
             ).fetchone()[0]))
         if after is not None and not ranked:
             # A keyset seek in the unranked read's own order: updated DESC, parent_path DESC, source_order.
-            clauses.append(
-                "(u.updated < ? OR (u.updated = ? AND (u.parent_path < ? "
-                "OR (u.parent_path = ? AND u.source_order > ?))))"
-            )
-            params.extend((after[0], after[0], after[1], after[1], after[2]))
+            clauses.append(_UNIT_AFTER)
+            params.extend(_unit_after_params(after))
         where = " AND ".join(clauses)
 
         def proposed(row: tuple, unit: Any) -> bool:

@@ -4736,6 +4736,7 @@ def _find_semantic_units(
     # The bounded seek's store count of the list's candidates, and whether its read reached the end.
     seek_count: int | None = None
     seek_exhausted = True
+    tier_counts: tuple[int, int, int] | None = None
     hits_by_ref: dict[str, Any] = {}
 
     def key_of(record: tuple[Any, Any, int], demoted: bool = False) -> tuple[Any, ...]:
@@ -4759,10 +4760,10 @@ def _find_semantic_units(
             )
             exact_checkpoint = recall_checkpoint
             exact_allow_delta = True if repair is None else repair
-            # A list read whole (a widened list, or an exact count) takes the whole-plan read below.
+            # Widened lists need their own tier seek. Other lists can reuse the ordinary prefix.
             bounded_filter_only = (
                 not query.strip() and limit is not None
-                and (listing is None or not listing.reads_whole)
+                and (listing is None or not listing.whole and listing.tiering is None)
                 and (indexed_dimensions or not algebra.post_filter_required)
             )
             if bounded_filter_only:
@@ -4830,35 +4831,54 @@ def _find_semantic_units(
                 # predicates and other canonical filters run after
                 # hydration, so limiting this seed before post-evaluation
                 # can false-empty when the first window is ineligible.
-                exact_limit = 2_147_483_647
-                catalog_result = lexstore.search_semantic_units_result(
-                    vault_root,
-                    query,
-                    k=exact_limit,
-                    clauses=dnf_clauses,
-                    filter_plan=plan if indexed_dimensions else None,
-                    scope=scope,
-                    freshness=exact_freshness,
-                    recall_checkpoint=exact_checkpoint,
-                    allowed_parent_paths=allowed_parent_paths,
-                    admitted_parent_paths=allowed_parent_paths,
-                    released_parent_paths=released_parent_paths,
-                    literal_all=mode == "keyword" and bool(query.strip()),
-                    _repair_stale=True,
-                    repair=exact_repair,
-                    allow_delta=exact_allow_delta,
-                    validated=parent_reads.validated if parent_reads else None,
-                    _validate_current=False,
-                )
-                _set_catalog_timing_profile(timings, catalog_result.readiness)
-                if not catalog_result.readiness.complete:
-                    _raise_catalog_outcome(catalog_result.readiness, "semantic_units")
-                indexed = list(catalog_result.value or [])
-                records = (
-                    {}
-                    if mode == "vector"
-                    else select(indexed)
-                )
+                def read_exact(k: int, tier_seek: lexstore.TierSeek | None = None) -> list:
+                    catalog_result = lexstore.search_semantic_units_result(
+                        vault_root,
+                        query,
+                        k=k,
+                        clauses=dnf_clauses,
+                        filter_plan=plan if indexed_dimensions else None,
+                        scope=scope,
+                        freshness=exact_freshness,
+                        recall_checkpoint=exact_checkpoint,
+                        allowed_parent_paths=allowed_parent_paths,
+                        admitted_parent_paths=allowed_parent_paths,
+                        released_parent_paths=released_parent_paths,
+                        literal_all=mode == "keyword" and bool(query.strip()),
+                        _repair_stale=True,
+                        repair=exact_repair,
+                        allow_delta=exact_allow_delta,
+                        validated=parent_reads.validated if parent_reads else None,
+                        _validate_current=False,
+                        tier_seek=tier_seek,
+                    )
+                    _set_catalog_timing_profile(timings, catalog_result.readiness)
+                    if not catalog_result.readiness.complete:
+                        _raise_catalog_outcome(catalog_result.readiness, "semantic_units")
+                    return list(catalog_result.value or [])
+
+                if (
+                    listing is not None and listing.tiering is not None and not listing.whole
+                    and not algebra.post_filter_required and not indexed_dimensions
+                ):
+                    from .vault_store import read as store_read
+
+                    # The store gives an unfiltered caller no cut. It proves release only for
+                    # owned pages, so the seek must leave any matching file to the exact path.
+                    require_owned = released_parent_paths is None
+                    if not require_owned or store_read.caller_unfiltered(vault_root):
+                        tier_seek = lexstore.TierSeek(
+                            listing.tiering.asked, listing.cursor, bool(query.strip()) and prefer_active,
+                            require_owned=require_owned,
+                        )
+                        indexed = read_exact(listing.page_size + 1, tier_seek)
+                        if tier_seek.counts is not None:
+                            records = select(indexed)
+                            if len(records) == len(indexed):
+                                tier_counts = tier_seek.counts
+                if tier_counts is None:
+                    indexed = read_exact(2_147_483_647)
+                    records = {} if mode == "vector" else select(indexed)
     elif pushed_dimensions:
         # The store checks each proposed row's dimensions exactly and stops after `window + 1` members
         # or `bound` rejected rows.
@@ -4927,13 +4947,15 @@ def _find_semantic_units(
     if not query.strip():
         if not records:
             if listing is not None:
-                listing.place([], count=seek_count, exhausted=seek_exhausted)
+                listing.place([], count=seek_count, exhausted=seek_exhausted, tier_counts=tier_counts)
             return finish([])
         if listing is not None:
             ordered = unit_listing_module.ordered(records.values(), key_of)
             keys = [key_of(record) for record in ordered]
             selected = [
-                ordered[index] for index in listing.place(keys, count=seek_count, exhausted=seek_exhausted)
+                ordered[index] for index in listing.place(
+                    keys, count=seek_count, exhausted=seek_exhausted, tier_counts=tier_counts,
+                )
             ]
         else:
             ordered = sorted(
@@ -4964,7 +4986,7 @@ def _find_semantic_units(
             if candidate_window_exhausted and pushed_dimensions and limit is not None and not cut:
                 return widen()
             if listing is not None:
-                listing.place([])
+                listing.place([], tier_counts=tier_counts)
             return finish([])
         needles = find_results.literal_needles(query.lower())
         ordered = sorted(
@@ -4998,7 +5020,7 @@ def _find_semantic_units(
             # A demoted unit sorts after every other, so the key holds the demotion first.
             ordered = unit_listing_module.ordered(ordered, lambda record: key_of(record, superseded[id(record)]))
             keys = [key_of(record, superseded[id(record)]) for record in ordered]
-            selected = [ordered[index] for index in listing.place(keys)]
+            selected = [ordered[index] for index in listing.place(keys, tier_counts=tier_counts)]
         else:
             selected = ordered if limit is None else ordered[:limit]
         hits = []

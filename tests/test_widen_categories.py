@@ -22,10 +22,14 @@ from test_category_ties import (
     accept,
     new_vault,
     propose_and_accept,
+    refresh,
     save_ties,
     tie,
+    write_page,
     write_ties_file,
 )
+from test_vault_store_migration import build_indexes, coordinator_url, migrate_apply  # noqa: F401
+from test_vault_store_migration import vault as migration_vault  # noqa: F401
 
 from evermatter import category_ties, commands, freshness, lexstore, semantic_language_registry
 from evermatter import find as find_module
@@ -186,20 +190,53 @@ def test_a_widened_search_reads_its_candidates_once(kitchen: Path, monkeypatch: 
 # --- 2.3 Exact lines before related ones, on every page ------------------------------------------
 
 
-def test_related_lines_never_push_exact_lines_off_a_page(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("query", "store"), [("", False), ("o", False), ("", True)])
+def test_related_lines_never_push_exact_lines_off_a_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, query: str, store: bool,
+) -> None:
     pages: dict[str, list[tuple[str, str]]] = {f"g{n}": [("goal", f"goal {n}")] for n in range(3)}
+    pages["g0"] = [("goal, vision", "goal 0")]
     pages.update({f"v{n:02d}": [("vision", f"vision {n}.{u}") for u in range(20)] for n in range(10)})
-    vault = new_vault(tmp_path, pages)
+    if store:
+        vault = request.getfixturevalue("migration_vault")
+        for day, (name, statements) in enumerate(pages.items(), start=1):
+            write_page(vault, name, statements, updated=f"2026-01-{day:02d}")
+        freshness.clear()
+        build_indexes(vault)
+    else:
+        vault = new_vault(tmp_path, pages)
+    if query:
+        # A newer superseded match still comes after the two current exact matches.
+        demoted = vault / "Knowledge Base" / "Notes" / "g0.md"
+        body = demoted.read_text(encoding="utf-8").replace("status: active", "status: superseded")
+        demoted.write_text(body.replace("updated: 2026-01-01", "updated: 2026-02-01"), encoding="utf-8")
+        refresh(vault)
     propose_and_accept(vault, {"vision-goal": ("related", "vision", "goal")})
+    if store:
+        assert migrate_apply(vault) == 0
+    real = lexstore.search_semantic_units_result
+    reads = []
 
-    first = search(vault, ["goal"], widen=True, limit=2)
-    second = search(vault, ["goal"], widen=True, limit=2, more=first["continuation"])
+    def measured(*args: Any, **kwargs: Any) -> Any:
+        result = real(*args, **kwargs)
+        reads.append(len(result.value or ()))
+        return result
+
+    monkeypatch.setattr(lexstore, "search_semantic_units_result", measured)
+
+    first = search(vault, ["goal"], widen=True, limit=2, query=query)
+    first_reads = sum(reads)
+    reads.clear()
+    second = search(vault, ["goal"], widen=True, limit=2, more=first["continuation"], query=query)
 
     assert lines(first) == ["goal 2", "goal 1"]
     assert lines(second) == ["goal 0", "vision 9.0"]
     assert (first["total"], first["total_exact"], first["tiers"]) == (203, True, {"exact": 3, "related": 200})
     assert first["user_summary"] == "Found 2 of 203 matches: 3 exact, 200 related."
     assert second["user_summary"] == "Showing matches 3 to 4 of 203: 3 exact, 200 related."
+    # The exact-list prefix for this page size is eight rows, including its look-ahead.
+    assert first_reads <= 8
+    assert sum(reads) <= 8
 
 
 def test_a_widened_list_pages_past_one_hundred(tmp_path: Path) -> None:

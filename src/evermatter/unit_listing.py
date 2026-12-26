@@ -14,7 +14,7 @@ hidden. It is spelled in lower-case base32, url-safe and without the mixed-case 
 egress credential scrubber reads as a secret (as the governed continuation's hex is).
 
 A widened category search (`tiering`) puts the tier in front of every key, so the exact tier
-lists before the related tier, reads its whole list, counts each tier, and carries the tier of
+lists before the related tier, counts each tier, and carries the tier of
 the last unit shown in its `more` value. An exact `more` value keeps its bytes.
 """
 
@@ -51,6 +51,9 @@ _Item = TypeVar("_Item")
 
 class Tiering(Protocol):
     """How a widened search puts a unit in a tier (`category_ties.Expansion`)."""
+
+    @property
+    def asked(self) -> tuple[str, ...]: ...
 
     def tier(self, categories: Iterable[str]) -> int: ...
 
@@ -154,16 +157,12 @@ class UnitListing:
     start: int = 0
     changed: bool = False
     next: Cursor | None = None
-    #: A widened search's tiers; its keys carry the tier in front and its list is read whole.
+    #: A widened search's tiers; its keys carry the tier in front.
     tiering: Tiering | None = None
     #: Read the list whole, so the total is exact on every page.
     whole: bool = False
     #: `(exact, related)` counts of a widened list.
     tiers: tuple[int, int] | None = None
-
-    @property
-    def reads_whole(self) -> bool:
-        return self.whole or self.tiering is not None
 
     def cache_key(self) -> tuple:
         if self.tiering is None and not self.whole:
@@ -197,6 +196,7 @@ class UnitListing:
 
     def place(
         self, keys: Sequence[Sequence[Any]], *, count: int | None = None, exhausted: bool = True,
+        tier_counts: tuple[int, int, int] | None = None,
     ) -> list[int]:
         """The indexes of `keys`, in the list's order, that this page shows, recording the list's state.
 
@@ -204,18 +204,23 @@ class UnitListing:
         `keys` is what a seek read after the cursor and `count` the store's count of the candidates
         (no fewer than the matches): the total is exact only when the read reached the list's end
         (`exhausted`) and the memory did not change since the first page.
+        A tier seek provides the exact and related counts and the current number before the seek.
         """
         mark = None if self.cursor is None else self.cursor.mark()
         following = [index for index, key in enumerate(keys) if mark is None or follows(key, mark)]
         shown = following[: self.page_size]
-        if count is None:
+        if tier_counts is not None:
+            exact_count, related_count, offset = tier_counts
+            total, exact = exact_count + related_count, True
+            self.tiers = (exact_count, related_count)
+        elif count is None:
             offset, total, exact = len(keys) - len(following), len(keys), True
         else:
             offset = 0 if self.cursor is None else self.cursor.position
             exact = exhausted and not self.changed
             total = offset + len(following) if exact else max(count, offset + len(following))
         self.applied, self.total, self.exact, self.start = True, total, exact, offset
-        if self.tiering is not None:
+        if self.tiering is not None and tier_counts is None:
             related = sum(1 for key in keys if key[0] != 0)
             self.tiers = (len(keys) - related, related)
         last = keys[shown[-1]] if shown else None
