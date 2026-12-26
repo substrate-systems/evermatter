@@ -62,6 +62,7 @@ from . import (
     serving_vault,
     state_paths,
     write_intake_access,
+    write_intake_bound_target,
 )
 from .cli_ops import OpError
 from .governance.principal import RequestPrincipal
@@ -880,6 +881,7 @@ class _Claim:
     requeued_refusal: str | None = None
     #: The save was stored before the issuer could verify its login (`write_intake_capacity.hold_unverified`).
     unverified: bool = False
+    page_keys: dict[str, str | None] = field(default_factory=dict)
 
     def claim_window(self) -> float | None:
         """How old the claim that this save runs through may be and still answer it.
@@ -2143,6 +2145,7 @@ def _claim_row(
         return max(0.05, row["next_attempt_at"] - now)
     try:
         arguments, principal, surface, inputs = _decoded(row)
+        page_keys = write_intake_bound_target.load(row)
     except (TypeError, ValueError) as error:
         log.warning("write intake save %s does not decode", row["id"], exc_info=True)
         failure = (_unproved_replay_effect().as_public_dict() if row["commit_reached"]
@@ -2203,6 +2206,7 @@ def _claim_row(
         progress=_progress(row) if inputs is not None else None,
         requeued_refusal=row["error_code"] if row["state"] == QUEUED and not row["commit_reached"] else None,
         unverified="unverified_login" in row.keys() and row["unverified_login"] is not None,
+        page_keys=page_keys,
     )
 
 
@@ -2875,7 +2879,10 @@ def _finish_failed(
     # Read before the intake's write lock: the key may read a Records collection. A Source with attached files keeps
     # its own next step, so it takes no key. A failure that proves nothing committed keeps the key it gets, and so
     # does one whose effect is unknown, which a later save of its target makes read-first (decision 3).
-    target = None if claim.inputs is not None else write_intake_kept.failure_target(
+    # A rebound name must never index the failure against the page that took it.
+    target = None if claim.inputs is not None or code in (
+        write_intake_bound_target.CHANGED_PAGE, write_intake_bound_target.UNAVAILABLE_PAGE,
+    ) else write_intake_kept.failure_target(
         vault_root, claim.command, claim.arguments, claim.principal)
     # Classified while the call is in memory; the write below stores it only where the row ends unresolved.
     read_first = write_intake_kept.read_first_of(claim.command, claim.arguments)
@@ -3862,7 +3869,8 @@ class Admission:
             state = _admission_state(principal)
             verified = state is auth_sessions.OriginLogin.VALID
             unreadable = state is auth_sessions.OriginLogin.UNREADABLE
-        receipt = _with_store_retry(lambda: self._accept_once(reason=reason, started=started,
+        page_keys = write_intake_bound_target.capture(self.drainer.vault_root, self.command, self.arguments)
+        receipt = _with_store_retry(lambda: self._accept_once(reason=reason, started=started, page_keys=page_keys,
                                                                      settles_through=settles_through,
                                                                      hold_head=hold_head, verified=verified))
         # The receipt is this caller's own: it was inserted here, or an earlier row of the same login answered.
@@ -4029,18 +4037,21 @@ class Admission:
         return self._source_receipt(winner, accepted=inserted)
 
     def _accept_once(self, *, reason: str, started: float, settles_through: ReplayOrigin | None = None,
-                     hold_head: bool = False, verified: bool, passed_claim: str | None = None) -> dict[str, Any]:
+                     hold_head: bool = False, verified: bool, page_keys: Mapping[str, str | None],
+                     passed_claim: str | None = None) -> dict[str, Any]:
         # `run` holds this send in flight, so no resend runs between the insert and the index entry;
         # the insert count keeps a later save behind it in the same gap.
         self.drainer.begin_insert()
         try:
             try:
                 receipt, inserted = self._insert(reason, create=False, settles_through=settles_through,
-                                                 hold_head=hold_head, verified=verified, passed_claim=passed_claim)
+                                                 hold_head=hold_head, verified=verified, passed_claim=passed_claim,
+                                                 page_keys=page_keys)
             except FileNotFoundError:
                 # The first acceptance on this vault creates the store.
                 receipt, inserted = self._insert(reason, create=True, settles_through=settles_through,
-                                                 hold_head=hold_head, verified=verified, passed_claim=passed_claim)
+                                                 hold_head=hold_head, verified=verified, passed_claim=passed_claim,
+                                                 page_keys=page_keys)
             if inserted is not None:
                 self.drainer.note_accepted(
                     self.origin, inserted, legacy_alias=write_intake_access.may_need_alias(self.principal),
@@ -4053,11 +4064,13 @@ class Admission:
                 # The retained row answered no claim: its save ended unresolved, or another sign-in's login ended
                 # before it ran (OpenSpec settle-unknown-save-outcomes, decisions 1 and 4). Queue past it, once.
                 return self._accept_once(reason=reason, started=started, settles_through=settles_through,
-                                         hold_head=hold_head, verified=verified, passed_claim=receipt.id)
+                                         hold_head=hold_head, verified=verified, passed_claim=receipt.id,
+                                         page_keys=page_keys)
             if retained is None:
                 raise _scoped_retry_unavailable()
             return retained
         if inserted is not None:
+            write_intake_bound_target.note_accepted(page_keys)
             _journal_queued(self, inserted, reason, started)
         return receipt
 
@@ -4072,11 +4085,11 @@ class Admission:
 
     def _insert(
         self, reason: str, *, create: bool, settles_through: ReplayOrigin | None = None, hold_head: bool = False,
-        verified: bool, passed_claim: str | None = None,
+        verified: bool, page_keys: Mapping[str, str | None], passed_claim: str | None = None,
     ) -> tuple[dict[str, Any] | _RetainedClaim, str | None]:
         intake_id = uuid.uuid4().hex
         try:
-            return self._insert_held(intake_id, reason, create, settles_through, hold_head, verified, passed_claim)
+            return self._insert_held(intake_id, reason, create, settles_through, hold_head, verified, page_keys, passed_claim)
         except BaseException:
             with _RUNNING_RECEIPTS_LOCK:
                 _RUNNING_RECEIPTS.discard(intake_id)
@@ -4084,7 +4097,7 @@ class Admission:
 
     def _insert_held(
         self, intake_id: str, reason: str, create: bool, settles_through: ReplayOrigin | None, hold_head: bool,
-        verified: bool, passed_claim: str | None = None,
+        verified: bool, page_keys: Mapping[str, str | None], passed_claim: str | None = None,
     ) -> tuple[dict[str, Any] | _RetainedClaim, str | None]:
         from . import write_intake_capacity
 
@@ -4117,6 +4130,7 @@ class Admission:
                     raise _scoped_retry_unavailable() from error
                 return retained, None
             self._enforce_capacity(conn)
+            write_intake_bound_target.keep(conn, intake_id, page_keys)
             if not verified:
                 self._hold_unverified(conn, intake_id)
             if settles_through is not None:

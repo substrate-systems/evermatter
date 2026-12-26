@@ -9287,6 +9287,7 @@ class LeaseManager:
             return finish_fast_ack_and_graph(result)
 
         wide_hold: dict[str, Any] = {}
+        bound_page_replay = intake_replay is not None and any(intake_replay.claim.page_keys.values())
 
         try:
             @contextmanager
@@ -9294,7 +9295,7 @@ class LeaseManager:
                 nonlocal kwargs
                 wide_hold["timing"] = None
                 prepare = getattr(command, "prepare_arguments", None)
-                if prepare is not None:
+                if prepare is not None and not bound_page_replay:
                     # Replay uses the original request identity and skips binding a changed handle.
                     # A fresh execution resolves handles before either writer guard takes the boundary.
                     kwargs = prepare(*injected, **kwargs)
@@ -9307,7 +9308,7 @@ class LeaseManager:
                             vault_root=mutation_subject,
                             session_open_admission=session_open_admission,
                         )
-                        if narrow_boundary
+                        if narrow_boundary and not bound_page_replay
                         else self.mutation_guard(
                             mutation_subject,
                             request_id=request_id,
@@ -9319,6 +9320,13 @@ class LeaseManager:
                     )
                     try:
                         with guard:
+                            if bound_page_replay:
+                                from .write_intake_bound_target import check_replay
+
+                                # A rename must wait until the checked leaf has finished its write.
+                                check_replay(mutation_subject, command, intake_replay.claim)
+                                if prepare is not None:
+                                    kwargs = prepare(*injected, **kwargs)
                             yield
                     finally:
                         # The vault boundary's own hold: later holds of other coordinators
