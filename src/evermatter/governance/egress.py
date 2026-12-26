@@ -2622,12 +2622,46 @@ def _guard_pass_for(vault_root: Path) -> _GuardPass | None:
     return current
 
 
+def _held_as_page(vault_root: Path, path: str, who: RequestPrincipal,
+                  artifact_copy: reserved_paths.GenericFileCopy | None) -> bool:
+    """Whether a held copy is a file that this restricted caller could also ask for as a page.
+
+    Such a file has two decisions, as an original and as a page, and the narrower one is the answer.
+    """
+    return artifact_copy is not None and _is_markdown_path(path) and caller_restricted(vault_root, principal=who)
+
+
+def _held_bytes(artifact_copy: reserved_paths.GenericFileCopy, length: int) -> bytes:
+    """The first `length` bytes of a held copy."""
+    if artifact_copy.private_path is None:
+        return reserved_paths.read_held(artifact_copy, 0, length)
+    with artifact_copy.private_path.open("rb") as copied:
+        return copied.read(length)
+
+
+def _held_page_text(artifact_copy: reserved_paths.GenericFileCopy) -> bytes | None:
+    """The whole held file for the decision on it as a page. None when it is too long to decide or cannot be read."""
+    if artifact_copy.size > _MAX_DECIDED_TEXT:
+        return None
+    try:
+        return _held_bytes(artifact_copy, artifact_copy.size)
+    except (OSError, reserved_paths.ReservedPathLeafError):
+        return None
+
+
 def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                     snapshot: bytes | None = None, derived: bool = False,
                     artifact_copy: reserved_paths.GenericFileCopy | None = None,
                     on_unavailable: Callable[[], None] | None = None,
                     _registry_projection: bool = False) -> bool:
-    """Apply `_access.yaml`, current container dependencies and content floors to a real path."""
+    """Apply `_access.yaml`, current container dependencies and content floors to a real path.
+
+    A held Markdown file is judged as an original and as the page that it also is; both must pass.
+    """
+    if _held_as_page(vault_root, path, who, artifact_copy):
+        text = _held_page_text(artifact_copy)
+        if text is None or not _content_permits(vault_root, path, who, snapshot=text, on_unavailable=on_unavailable):
+            return False
     current = None if snapshot is not None or derived or artifact_copy is not None or _registry_projection else _guard_pass_for(vault_root)
     if current is None:
         return _content_permits(vault_root, path, who, snapshot=snapshot, derived=derived, artifact_copy=artifact_copy,
@@ -10047,7 +10081,8 @@ def release_level_for(
         if record:
             _record_blocked_outcome(who.audience_id)
         return DISCLOSURE_MIN
-    decision = _decide_path(
+    decide = functools.partial(
+        _decide_path,
         vault_root,
         rel_path,
         policy=policy,
@@ -10056,10 +10091,16 @@ def release_level_for(
         grants_hash=_grants_hash(policy),
         authorization_session=who.authorization_session_id,
         authorization_context=who.verified_authorization_session,
-        artifact_copy=artifact_copy,
         tombstones=tombstones,
-        page_snapshot=page_snapshot,
     )
+    decision = decide(artifact_copy=artifact_copy, page_snapshot=page_snapshot)
+    if decision is not None and _held_as_page(vault_root, rel_path, who, artifact_copy):
+        text = _held_page_text(artifact_copy)
+        page = None if text is None else decide(page_snapshot=text)
+        if page is not None and page.release_strip:
+            page = replace(page, level=DISCLOSURE_MIN)  # The file cannot leave without what the page strips.
+        if page is None or page.level < decision.level:
+            decision = page
     level = None if decision is None else decision.level
     if require_unstripped and decision is not None and decision.release_strip:
         level = DISCLOSURE_MIN
@@ -14060,12 +14101,7 @@ def _download_text_refusal(
     size = len(snapshot) if snapshot is not None else artifact_copy.size
 
     def read(length: int) -> bytes:
-        if snapshot is not None:
-            return snapshot[:length]
-        if artifact_copy.private_path is None:
-            return reserved_paths.read_held(artifact_copy, 0, length)
-        with artifact_copy.private_path.open("rb") as copied:
-            return copied.read(length)
+        return snapshot[:length] if snapshot is not None else _held_bytes(artifact_copy, length)
 
     from ..adopt import _TEXT_IMPORT_SUFFIXES
 
