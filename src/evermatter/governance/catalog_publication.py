@@ -256,11 +256,7 @@ def _is_catalog_markdown_path(path: str) -> bool:
         and ".sync-conflict-" not in candidate.name
         # A part page is more of its Source's text, governed as the Source, never an item of its own.
         and extraction_parts.source_page_for(Path(path)) is None
-        and not any(
-            part in find_corpus.EXCLUDED_DIR_NAMES
-            or part.startswith(find_corpus.EXCLUDED_DIR_PREFIXES)
-            for part in candidate.parts[:-1]
-        )
+        and all(find_corpus.walk_name_admits(part, directory=True) for part in candidate.parts[:-1])
         and not reserved_paths.classify_logical(path).blocked
     ):
         return True

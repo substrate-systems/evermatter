@@ -7647,15 +7647,12 @@ def _membership_of_parts(rel_parts: tuple[str, ...]) -> tuple[bool, bool]:
 
     These are the walks' directory skip rules.
     """
-    from . import find as find_module
-    from .vault import VAULT_SCAN_SKIP_DIRS, in_import_stage
+    from .find_corpus import walk_name_admits
+    from .vault import in_excluded_scan_dir
 
-    dirs = rel_parts[:-1]
-    in_vault = not any(d in VAULT_SCAN_SKIP_DIRS for d in dirs) and not in_import_stage(
-        "/".join(dirs)
-    )
+    in_vault = not in_excluded_scan_dir("/".join(rel_parts[:-1]), folder=True)
     below = managed_split_parts(rel_parts)
-    in_kb = bool(below) and not any(d in find_module.EXCLUDED_DIR_NAMES for d in below[:-1])
+    in_kb = bool(below) and all(walk_name_admits(d, directory=True) for d in below[:-1])
     return in_kb, in_vault
 
 

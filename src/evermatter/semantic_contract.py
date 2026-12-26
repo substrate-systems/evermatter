@@ -122,14 +122,15 @@ _IDENTITY_CENSUS_RESERVED_KB_DIRS = frozenset({".graph-commit-receipts", "_trash
 
 
 def _prune_identity_census_directory(kb: Path, directory: Path, name: str) -> bool:
-    """Whether an entry is runtime state rather than canonical Markdown."""
-    return _prune_identity_census_name(name, at_kb_root=directory == kb)
+    """Whether an entry of any kind is runtime state rather than canonical Markdown."""
+    return _prune_identity_census_name(name, at_kb_root=directory == kb, folder=False)
 
 
-def _prune_identity_census_name(name: str, *, at_kb_root: bool) -> bool:
+def _prune_identity_census_name(name: str, *, at_kb_root: bool, folder: bool) -> bool:
     """``_prune_identity_census_directory`` for an entry of the managed root folder itself, or of
-    a folder below it."""
-    if vault.is_scan_skipped_runtime_name(name):
+    a folder below it. A hidden folder is pruned too: a copy of a page in there holds the page's
+    identity, and counted as a page it would make that identity ambiguous."""
+    if vault.is_scan_skipped_runtime_name(name) or (folder and vault.is_hidden_folder_name(name)):
         return True
     if not at_kb_root:
         return False
@@ -158,16 +159,21 @@ def _reference_only_directory_names() -> tuple[str, ...]:
         sorted(
             name
             for name in _IDENTITY_CENSUS_RESERVED_KB_DIRS
-            if not vault.in_excluded_scan_dir(managed_join(name))
+            if not vault.in_excluded_scan_dir(managed_join(name), folder=True)
         )
     )
 
 
 def _is_reference_only_path(rel_path: str) -> bool:
-    """Whether a vault-relative path lies under a reference-only directory."""
+    """Whether a vault-relative path lies under a reference-only directory, where the reference scan reads it."""
     segments = PurePosixPath(rel_path).parts
     below = managed_split_parts(segments)
-    return below is not None and len(below) > 1 and below[0] in _reference_only_directory_names()
+    return (
+        below is not None
+        and len(below) > 1
+        and below[0] in _reference_only_directory_names()
+        and not vault.in_hidden_folder(rel_path)
+    )
 
 
 def _reference_only_entries(root: Path) -> tuple[StableIdentityEntry, ...]:
@@ -3401,7 +3407,7 @@ def _disk_page_census(root: Path) -> frozenset[_FileEntry] | None:
         # alias-free. Closed runtime namespaces are never knowledge inputs.
         if owned is not None and owned(folder.below + name):
             return False
-        if _prune_identity_census_name(name, at_kb_root=folder.top):
+        if _prune_identity_census_name(name, at_kb_root=folder.top, folder=directory):
             return False
         # Filter a file BEFORE the stat -- the half of #528 that fixed
         # `_build_identity_census` but never reached this mirror. The
@@ -3437,7 +3443,7 @@ def _disk_page_census(root: Path) -> frozenset[_FileEntry] | None:
         if owned is not None and owned(folder.below + name):
             return False
         if directory:
-            return not vault.in_excluded_scan_dir(folder.below + name)
+            return not vault.in_excluded_scan_dir(folder.below + name, folder=True)
         return _markdown_name(name) and ".sync-conflict-" not in name
 
     def loose_kind(_entry: find_corpus.WalkEntry, info: os.stat_result) -> str | None:
@@ -3768,7 +3774,7 @@ def _stored_identity_member(split: Callable[[str], str | None], rel: str) -> boo
         return False
     folder, _, name = below.rpartition("/")
     return not _pruned_identity_folder(folder, managed_state()) and not _prune_identity_census_name(
-        name, at_kb_root=not folder
+        name, at_kb_root=not folder, folder=False
     )
 
 
@@ -3780,7 +3786,7 @@ def _pruned_identity_folder(folder: str, _managed: tuple[str, tuple[str, ...]]) 
     only on the folder and on the managed root's state, which the key carries (`kbdir.managed_state`).
     """
     return bool(folder) and any(
-        _prune_identity_census_name(name, at_kb_root=depth == 0)
+        _prune_identity_census_name(name, at_kb_root=depth == 0, folder=True)
         for depth, name in enumerate(folder.split("/"))
     )
 
@@ -4178,7 +4184,7 @@ def _reconcile_markdown_delta(
 
     The stable-identity census intentionally covers every canonical Markdown
     file under the KB, including scan-excluded paths. Closed runtime namespaces
-    remain excluded. The semantic page map mirrors
+    and hidden folders remain excluded. The semantic page map mirrors
     ``vault.walk_vault_md`` and therefore excludes trash/schema/sync-conflict
     paths. Any read or identity ambiguity raises through the same full-build
     validation types instead of blessing partial state.
@@ -4250,7 +4256,7 @@ def _reconcile_markdown_delta(
             if unparsed is not None and body is not None and included and not identity_member:
                 unparsed[rel_path] = vault.display_title_from_bytes(body, rel_path)
         else:
-            identity_member = in_kb and not reference_only_path
+            identity_member = in_kb and not reference_only_path and not vault.in_hidden_folder(rel_path)
             # The walk's own rule (`vault.walk_vault_md_admits`), as the cold build gets its paths from the
             # walk: a hard link, an alias, a conflict copy or a path in a skipped folder is no page of the corpus.
             included = vault.walk_vault_md_admits(root, source_path, walk_listings)
@@ -6679,7 +6685,7 @@ def _build_identity_census(
         )
 
     def name(folder: find_corpus.WalkFolder, entry_name: str, directory: bool) -> bool:
-        if _prune_identity_census_name(entry_name, at_kb_root=folder.top):
+        if _prune_identity_census_name(entry_name, at_kb_root=folder.top, folder=directory):
             return False
         # The store holds this path's pages; their files are projections it reads below.
         if owned is not None and owned(folder.below + entry_name):

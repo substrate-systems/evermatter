@@ -289,14 +289,14 @@ def test_an_unexplained_non_kb_title_change_alongside_a_residue_declines(
 def test_one_walk_reads_each_membership_under_its_own_walks_rules(vault: Path) -> None:
     """Catches a shared walk that prunes both memberships under one rule set.
 
-    The vault-wide walk skips every `.obsidian` folder, while the KB walk skips
-    only the KB's own reserved folders and so admits a page under
-    `Knowledge Base/.obsidian/`. A walk that applied either rule set to both
-    would change one membership, and the proof would decline a corpus that
-    nothing moved, or adopt one that differs from what a rebuild indexes.
+    The vault-wide walk reaches the folders beside the KB, and neither walk
+    enters a hidden folder. A walk that applied one rule set to both would
+    change one membership, and the proof would decline a corpus that nothing
+    moved, or adopt one that differs from what a rebuild indexes. The next test
+    has a page that only the KB walk yields.
     """
     pages = {
-        "Knowledge Base/.obsidian/kb-only.md": "body\n",
+        "Knowledge Base/.obsidian/hidden.md": "body\n",
         "Notes/vault-only.md": "body\n",
         "Knowledge Base/Notes/shared.md": "body\n",
     }
@@ -311,9 +311,7 @@ def test_one_walk_reads_each_membership_under_its_own_walks_rules(vault: Path) -
         recall_policy.admitted_relative_paths(vault, find_corpus.walk_md(kb)),
     )
     resolver, indexed = separate
-    assert "Knowledge Base/.obsidian/kb-only.md" in indexed - resolver, (
-        "the fixture must hold a page that only the KB walk yields"
-    )
+    assert "Knowledge Base/.obsidian/hidden.md" not in resolver | indexed
     assert "Notes/vault-only.md" in resolver - indexed
     assert "Knowledge Base/Notes/shared.md" in resolver & indexed
 

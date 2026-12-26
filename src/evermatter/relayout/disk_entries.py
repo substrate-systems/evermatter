@@ -9,7 +9,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import ExitStack, closing
 from pathlib import Path
 
-from .. import access, held_fs, kbdir, layout, reserved_paths
+from .. import access, held_fs, kbdir, layout, reserved_paths, vault
 from ..cli_ops import OpError
 from ..collection_store import authority, replica
 from ..governance import policy
@@ -364,17 +364,12 @@ def vacated_folders(root: Path, source: kbdir.Layout, old_paths: Iterable[str]) 
     that init created, and the wrapper itself; dot-named folders other than part folders stay. A move out of `root` counts only the folders its files left:
     the vault root also holds content that Evermatter does not own.
     """
-    from .. import extraction_parts
-
     managed = kbdir.managed_root_rel(layout=source)
     folders = set()
     if managed:
         for folder, directories, _files in os.walk(root / managed):
             # A dot-named folder belongs to another tool, such as an editor or git; a part folder is the product's own.
-            directories[:] = [
-                name for name in directories
-                if not name.startswith(".") or name.endswith(extraction_parts.FOLDER_SUFFIX)
-            ]
+            directories[:] = [name for name in directories if not vault.is_hidden_folder_name(name)]
             folders.add(Path(folder).relative_to(root).as_posix())
     for path in old_paths:
         folder = path.rpartition("/")[0]

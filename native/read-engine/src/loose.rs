@@ -33,6 +33,8 @@ pub struct Rule<'a> {
     pub layers: &'a [String],
     /// Folder names that no scan enters.
     pub skipped: &'a [String],
+    /// How the name of a part folder ends. No scan enters any other dot-named folder.
+    pub parts: &'a str,
     /// The folders of captured text, by their names below the managed root or the vault root.
     pub append_only: &'a [String],
 }
@@ -81,6 +83,12 @@ impl Rule<'_> {
             let folder = fold::label_key(folder);
             folder.is_none() || layers.contains(&folder)
         }
+    }
+
+    /// Whether no scan enters a folder with this name (`vault.is_hidden_folder_name` is the rule for a dot-named one).
+    fn closed(&self, name: &str) -> bool {
+        let page = |rest: &str| rest.strip_suffix(self.parts).is_some_and(|page| !page.is_empty());
+        name.strip_prefix('.').is_some_and(|rest| !page(rest)) || self.skipped.iter().any(|skipped| skipped == name)
     }
 
     /// Whether a file is certainly no captured text (`vault.in_append_only_tree` finds no tree).
@@ -194,7 +202,7 @@ pub fn walk(rule: &Rule, deadline: Instant, read: Read) -> Result<Vec<String>, R
         let names = read(&folder)?;
         let path = |name: &str| if folder.is_empty() { name.to_owned() } else { format!("{folder}/{name}") };
         let outside = |name: &str| loose && !(folder.is_empty() && name == rule.managed);
-        for name in names.folders.iter().filter(|name| !rule.skipped.iter().any(|skipped| **skipped == ***name)) {
+        for name in names.folders.iter().filter(|name| !rule.closed(name)) {
             let path = path(name);
             let loose = outside(name) || name.starts_with('.') || layered(&path);
             folders.push((path, loose));
@@ -299,7 +307,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("evermatter-late-title-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join("quay.md"), "---\ntitle: Old quay\n---\n").unwrap();
-        let rule = Rule { root: &root, managed: "Base", layers: &[], skipped: &[], append_only: &[] };
+        let rule = Rule { root: &root, managed: "Base", layers: &[], skipped: &[], parts: ".parts", append_only: &[] };
         let read = |deadline| title_of(&rule, "quay.md", None, deadline).map(|kept| kept.map(|kept| kept.title));
         let late = read(Instant::now()).err();
         let title = read(Instant::now() + Duration::from_secs(60)).unwrap();
@@ -317,7 +325,7 @@ mod tests {
         for at in 0..3 {
             fs::write(root.join(format!("Pictures/{at}.png")), "").unwrap();
         }
-        let rule = Rule { root: &root, managed: "Base", layers: &[], skipped: &[], append_only: &[] };
+        let rule = Rule { root: &root, managed: "Base", layers: &[], skipped: &[], parts: ".parts", append_only: &[] };
         let later = Instant::now() + Duration::from_secs(60);
         assert_eq!(Files::list(&rule, Instant::now()).err(), Some(Reason::Deadline));
         assert_eq!(Files::list(&rule, later).unwrap().paths().count(), 0);
@@ -333,8 +341,8 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
-    /// Catches a lookup that keeps an old title after an edit, that misses a row file or a dot-named note, or that
-    /// counts the projected file of a stored page.
+    /// Catches a lookup that keeps an old title after an edit, that misses a row file, a dot-named note or a part of an
+    /// extraction, or that counts the projected file of a stored page or a copy that a tool left in a folder of its own.
     #[test]
     fn a_loose_file_is_found_by_the_title_it_has_now() {
         let root = std::env::temp_dir().join(format!("evermatter-loose-{}", std::process::id()));
@@ -348,17 +356,20 @@ mod tests {
         write("Base/Notes/.draft.md", "# Draft\n");
         write("Base/Notes/stored.md", "# Stored\n");
         write(".git/x.md", "# Object\n");
+        write("Base/Notes/.scan.pdf.parts/part-02.md", "# Scan part\n");
+        write("Base/Skills/.tool-backups/tides/SKILL.md", "# Backup\n");
+        write("Outside/.parts/odd.md", "# Odd\n");
         let (layers, skipped) = (["Base/Records".to_owned()], [".git".to_owned()]);
-        let rule = Rule { root: &root, managed: "Base", layers: &layers, skipped: &skipped, append_only: &[] };
+        let rule = Rule { root: &root, managed: "Base", layers: &layers, skipped: &skipped, parts: ".parts", append_only: &[] };
         let deadline = Instant::now() + Duration::from_secs(60);
         let ask = |name: &str| {
             let files = Files::list(&rule, deadline).unwrap();
             (files.titled(&name.to_lowercase(), &|| true).unwrap(), files.filed(name))
         };
-        for title in ["Old quay", "High tide", "Draft"] {
+        for title in ["Old quay", "High tide", "Draft", "Scan part"] {
             assert_eq!(ask(title), (true, false), "{title}");
         }
-        for other in ["Stored", "stored", "Object"] {
+        for other in ["Stored", "stored", "Object", "Backup", "Odd", "odd"] {
             assert_eq!(ask(other), (false, false), "{other}");
         }
         assert_eq!(ask("quay"), (false, true));
@@ -373,7 +384,7 @@ mod tests {
     #[test]
     fn a_skill_is_titled_by_its_name() {
         let captured = ["Sources".to_owned()];
-        let rule = Rule { root: Path::new("/"), managed: "Base", layers: &[], skipped: &[], append_only: &captured };
+        let rule = Rule { root: Path::new("/"), managed: "Base", layers: &[], skipped: &[], parts: ".parts", append_only: &captured };
         let title = |path: &str, header: &str| {
             let text = format!("---\n{header}\n---\n\n# Heading\n");
             title_in(path, text.as_bytes(), rule.authored(path), &|| true).map(|title| title.unwrap())
@@ -399,7 +410,14 @@ mod tests {
     #[test]
     fn a_folder_is_known_however_its_letters_are_written() {
         let (layers, captured) = (["Gro\u{df}e Ablage/\u{dc}bersicht".to_owned()], ["Sources".to_owned()]);
-        let rule = Rule { root: Path::new("/"), managed: "Gro\u{df}e Ablage", layers: &layers, skipped: &[], append_only: &captured };
+        let rule = Rule {
+            root: Path::new("/"),
+            managed: "Gro\u{df}e Ablage",
+            layers: &layers,
+            skipped: &[],
+            parts: ".parts",
+            append_only: &captured,
+        };
         for (path, authored) in [
             ("GROSSE ABLAGE/Sources/SKILL.md", false),
             ("Gro\u{df}e Ablage/\u{17f}ources/SKILL.md", false),

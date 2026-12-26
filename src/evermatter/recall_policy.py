@@ -214,7 +214,7 @@ def admits_markdown_content(vault_root: Path, path: Path | str, content: bytes) 
     """
     root = Path(vault_root)
     rel = _vault_relative(root, path)
-    if rel is None or not access.is_indexable(root, rel):
+    if rel is None or vault.in_hidden_folder(rel) or not access.is_indexable(root, rel):
         return False
     parts = rel.split("/")
     if _is_structured_alias(parts):
@@ -255,6 +255,10 @@ def _admitted_relative(
     stored = _stored_page(root, rel) if held is None else held(rel)
     if stored is not None:
         return rel if _stored_admits(root, rel, stored) else None
+    # No walk enters a hidden folder. A row of its files is one that a release without that rule wrote: no read
+    # serves it, and the reconcile's isolation census drops it.
+    if vault.in_hidden_folder(rel):
+        return None
     # Validate the spelling we were handed before asking the OS to expand it.
     # That preserves the no-follow/reparse boundary while still allowing the
     # post-validation canonicalization below to catch Windows 8.3 aliases that
