@@ -7,6 +7,7 @@ import os
 import threading
 from typing import Any
 
+import fastmcp
 import httpx
 import pytest
 import uvicorn
@@ -226,6 +227,9 @@ def local_client(fake_mcp: _FakeMcp, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("EVERMATTER_HOST", raising=False)
     monkeypatch.delenv("EVERMATTER_BASE_URL", raising=False)
     monkeypatch.setenv("EVERMATTER_REST_API_KEY", "test-only-key")
+    # The framework's own settings must not add a host or an origin in this mode.
+    monkeypatch.setattr(fastmcp.settings, "http_allowed_hosts", ["added.example"])
+    monkeypatch.setattr(fastmcp.settings, "http_allowed_origins", ["https://added.example"])
     server.run(transport="http", host="127.0.0.1", port=9876)
     with TestClient(served[0], base_url="http://127.0.0.1:9876") as client:
         yield client
@@ -237,6 +241,11 @@ def local_client(fake_mcp: _FakeMcp, monkeypatch: pytest.MonkeyPatch):
         pytest.param({"host": "127.0.0.1:9876"}, 200, id="address"),
         pytest.param({"host": "[::1]:9876"}, 200, id="ipv6-address"),
         pytest.param({"host": "localhost:9876"}, 200, id="name"),
+        pytest.param({"host": "127.0.0.1"}, 200, id="address-without-a-port"),
+        pytest.param({"host": "[::1]"}, 200, id="ipv6-address-without-a-port"),
+        pytest.param({"host": "localhost"}, 200, id="name-without-a-port"),
+        pytest.param({"host": "added.example"}, 421, id="name-from-the-framework-settings"),
+        pytest.param({"host": "127.0.0.1:9876", "origin": "https://added.example"}, 403, id="page-from-the-framework-settings"),
         pytest.param({"host": "127.0.0.1:9876", "origin": "http://localhost:9876"}, 200, id="own-page"),
         pytest.param({"host": "other.example:9876"}, 421, id="other-name"),
         pytest.param({"host": "127.0.0.1.other.example"}, 421, id="other-name-that-starts-like-the-address"),

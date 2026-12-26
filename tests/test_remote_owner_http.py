@@ -22,6 +22,7 @@ from key_value.aio.stores.memory import MemoryStore
 from evermatter import command_surface, server
 from evermatter.auth_sessions import SessionAuthority, SessionIdentity
 from evermatter.governance import principal as principal_module
+from evermatter.governance.authorization_request import AuthorizationCallerUnknown
 from evermatter.governance.authorization_transport import AuthorizationSessionMiddleware
 from evermatter.session_oauth import EvermatterSessionOAuthProxy
 
@@ -31,6 +32,7 @@ PROTOCOL_VERSION = "2026-07-28"
 TOOL_NAME = "ask_memory"
 BOUND_ID = 4242
 OTHER_ID = 7171
+MATERIAL = "fixture material"
 ISSUER_FAMILY = "mcp-oauth:" + hashlib.sha256(ISSUER.encode()).hexdigest()
 
 
@@ -61,6 +63,14 @@ def _probe_app(vault: Path, *, auth: Any) -> Any:
             "issuer_family": principal.issuer_family,
             "retry_scope": command_surface.mcp_retry_scope(),
         }
+
+    @mcp.resource("probe://material")
+    def material() -> str:
+        return MATERIAL
+
+    @mcp.prompt(name="probe")
+    def probe() -> str:
+        return MATERIAL
 
     return mcp.http_app(stateless_http=True, json_response=True)
 
@@ -235,4 +245,28 @@ async def test_forged_bearer_on_loopback_http_is_never_the_owner(
     async with _client(loopback_harness) as client:
         answer = await _call(client, credential, 6, refused=True)
 
-    assert [part["text"] for part in answer] == ["authorization session is unavailable"]
+    assert [part["text"] for part in answer] == [str(AuthorizationCallerUnknown())]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("credential", [None, "another-token", "test-only-key"])
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [("resources/read", {"uri": "probe://material"}), ("prompts/get", {"name": "probe"})],
+)
+async def test_without_sign_in_a_resource_or_prompt_answers_only_the_services_key(
+    loopback_harness: _Harness, monkeypatch: pytest.MonkeyPatch, method: str, params: dict[str, str],
+    credential: str | None,
+) -> None:
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "test-only-key")
+    headers = {"accept": "application/json, text/event-stream"}
+    if credential is not None:
+        headers["authorization"] = f"Bearer {credential}"
+    async with _client(loopback_harness) as client:
+        answer = await client.post(
+            "/mcp", headers=headers, json={"jsonrpc": "2.0", "id": 7, "method": method, "params": params}
+        )
+
+    served = credential == "test-only-key"
+    assert (MATERIAL in answer.text) is served, answer.text
+    assert ("EVERMATTER_REST_API_KEY" in answer.text) is not served, answer.text
