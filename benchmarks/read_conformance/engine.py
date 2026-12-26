@@ -106,7 +106,7 @@ def _opened(vault: Path) -> Iterator[tuple[read_gate.Window, read_gate.Lease]]:
     state = read_gate.read_state(runtime_state.vault_file(runtime_state.GATE_FILE, vault, runtime))
     if state is None:
         raise read_door_serve.Pass("gate_closed")
-    lease = read_gate.Lease(1, time.monotonic() + 2 * SPARE_SECONDS, state.fencing_token)
+    lease = read_gate.Lease(1, read_gate.boot_clock() + 2 * SPARE_SECONDS, state.fencing_token)
     with read_gate.window(vault, runtime, lease) as window:
         if window is None:
             raise read_door_serve.Pass("gate_closed")

@@ -265,6 +265,28 @@ def check_sqlite_version(version_info: tuple[int, ...] | None = None) -> None:
         )
 
 
+def wal_reset_fixed(version_info: tuple[int, ...] | None = None) -> bool:
+    """Whether this SQLite carries the fix of the WAL-reset bug (https://sqlite.org/wal.html, section 11).
+
+    Without it, two connections that write or checkpoint at the same instant can, rarely, damage the store. The
+    library is the process's, and a background child runs this interpreter, so one check answers for both.
+    """
+    found = tuple(sqlite3.sqlite_version_info if version_info is None else version_info)[:3]
+    fixed_backport = {(3, 44): 6, (3, 50): 7}.get(found[:2])
+    return found >= (3, 51, 3) or (fixed_backport is not None and found[2] >= fixed_backport)
+
+
+def check_second_writer_sqlite(version_info: tuple[int, ...] | None = None) -> None:
+    """Refuse a second writer process beside a SQLite with the WAL-reset bug. Nothing else needs the fix."""
+    if not wal_reset_fixed(version_info):
+        found = ".".join(str(part) for part in version_info or sqlite3.sqlite_version_info)
+        raise CollectionStoreUnavailable(
+            "sqlite_version",
+            f"A save core needs SQLite 3.51.3 or newer, or a fixed backport, in this service (found {found}). "
+            "Saves go on without it. Install a Python build that bundles a newer SQLite.",
+        )
+
+
 def _connect(
     database: str, *, uri: bool = False, busy_timeout_ms: int = BUSY_TIMEOUT_MS
 ) -> sqlite3.Connection:
@@ -522,6 +544,7 @@ class WriterConnection:
         self.require_write_authority(allow_diverged=resolve_divergence)
         owner = _transaction_owner()
         from .. import write_intake
+        from . import core_witness
 
         # The store's commit gate: a queued save's replay records that it reached its commit first.
         write_intake.mark_replay_reached_commit()
@@ -533,15 +556,19 @@ class WriterConnection:
             raise error.orig from error
         cache.begin(collection_free=collection_free, owner=owner)
         self._owns_transaction = True
+        made = None
         try:
+            found = core_witness.own_revision(self.path, self.connection)
             yield self.connection
             cache.prepare()
             if before_commit is not None:
                 before_commit()
+            made = core_witness.announce(self.path, self.connection, found)
             cache.committing()
             self.core.commit()
             cache.finish(True)
         except BaseException as error:
+            core_witness.retract(self.path, made)
             rollback(self.core)
             cache.finish(False)
             if isinstance(error, DBAPIError):
