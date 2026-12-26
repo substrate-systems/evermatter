@@ -1020,10 +1020,7 @@ def _describing_page(root: Path, rel_path: str) -> str | None:
 
     A folder has none, and neither has a file in a reserved place, such as a rule: no page there can be read.
     """
-    if (
-        reserved_paths.classify_logical(rel_path).disposition is reserved_paths.PathDisposition.RESERVED
-        or _is_directory(root, rel_path)
-    ):
+    if reserved_paths.classify_logical(rel_path).disposition is reserved_paths.PathDisposition.RESERVED:
         return None
     try:
         page = originals.original_state(root, rel_path).sidecar_path.relative_to(Path(root).resolve()).as_posix()
@@ -1034,7 +1031,8 @@ def _describing_page(root: Path, rel_path: str) -> str | None:
         raise MembershipUnresolved("the page of the original is unavailable") from error
     except ValueError as error:
         raise MembershipUnresolved("the original has no place in the vault") from error
-    return page
+    # Asked last: the store serves a file that has no page, and the disk is not read for it.
+    return None if _is_directory(root, rel_path) else page
 
 
 def _require_open_companion(companion: companions.BoundCompanion, rel_path: str) -> None:
