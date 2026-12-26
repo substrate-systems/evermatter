@@ -674,10 +674,14 @@ A save that only adds relations SHALL keep both overlay revisions and the struct
 
 ### Requirement: Semantic saves use the published structural corpus
 
-With worker writes and caching enabled the structural key SHALL include access rules, note types and the store audit point, and exclude both registry revisions. Write verdicts SHALL still check both revisions. A semantic save on the store thread that requires a missing corpus SHALL request a build and refuse before building a resolver. Publication and a registry commit SHALL request writer enrichment off the store thread.
+With worker writes and caching enabled the structural key SHALL include access rules, note types and the store audit point, and exclude both registry revisions. Write verdicts SHALL still check both. A semantic save on the store thread SHALL first advance a corpus that is behind, within the bounded limit. If none is current then, it SHALL request a build and refuse before building a resolver. Publication and a registry commit SHALL request writer enrichment off the store thread.
+
+#### Scenario: Another page landed in between
+- **WHEN** an edit finds the corpus a few pages behind and the last advance was declined
+- **THEN** the edit advances the corpus, lands, and reads only the changed pages
 
 #### Scenario: A save arrives before publication
-- **WHEN** an edit requires the corpus and no current generation is available
+- **WHEN** an edit requires the corpus and no advance makes one current
 - **THEN** the store thread reports `MUTATION_WARMING` without reading pages to build a resolver
 - **AND** a caller that only needs the resolver can still use it
 
