@@ -87,6 +87,11 @@ cell-init SHALL migrate a vault to store mode, or roll it back to file mode, onl
 - **WHEN** a listed cell returns to file mode after a successful conversion and no retry permission is pending
 - **THEN** it may migrate under a new restore point
 
+#### Scenario: A list without backup checks is refused
+
+- **WHEN** the operator lists a cell to migrate, or an image that creates a store, while store backup checks are off
+- **THEN** the chart and cellctl refuse the configuration, and a rollback list alone stays valid
+
 ### Requirement: cell-init acts at most once on each key on one volume
 
 cell-init SHALL record each key's restore-point id before it acts, in a record on the cell's volume outside the backup roots, and SHALL never act twice on one id recorded there. A restore of the vault and host roots SHALL leave the record in place, so an old key that a refused Secret update kept acts on nothing. A relocation onto a new volume SHALL start a new record. A start with no key SHALL keep the last outcome. An unreadable record SHALL read as unknown and SHALL act on no key.

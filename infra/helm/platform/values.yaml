@@ -212,7 +212,8 @@ cellctl:
   # whose readiness reports file mode migrates in that hold's cell-init, behind a tagged restore point.
   # None of these values restarts a cell. The canary cells, e.g. ["<cell id>"]:
   storeMigrationCellIds: []
-  # Check the store in each backup and restore on images that support the check.
+  # Check the store in each backup and restore on images that support the check. The chart refuses a listed
+  # migration cell or creation image without it.
   storeBackupChecks: false
   # A nonempty list enables store creation for new cells. Include only qualified, digest-pinned images.
   # A paused rollout needs a qualified last-good image or the new cell waits.

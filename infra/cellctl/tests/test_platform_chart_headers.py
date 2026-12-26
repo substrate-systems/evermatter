@@ -2403,6 +2403,11 @@ def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(mo
     assert listed.store_backup_checks and listed.store_migration_retry_after == {canary: "c" * 64}
     assert (listed.store_migration_cell_ids, listed.store_migration_fleet_default,
             listed.store_migration_rollback_cell_ids) == ((canary,), False, (rollback,))
+    # A store whose backups nobody checks is refused. The way back stays open.
+    for value, listed_value in (("storeCreationImages", [qualified]), ("storeMigrationCellIds", [canary])):
+        result = _helm_render("--set-json", f"cellctl.{value}={json.dumps(listed_value)}")
+        assert result.returncode != 0 and "storeBackupChecks" in result.stderr, (value, result.stderr)
+    assert _helm_render("--set-json", f"cellctl.storeMigrationRollbackCellIds={json.dumps([rollback])}").returncode == 0
     # The fleet stays off even when a cell can retry.
     for value, bad in (("storeCreationImages", ["mutable"]), ("storeMigrationCellIds", ["not-a-cell"]), ("storeMigrationFleetDefault", "yes"),
                        ("storeMigrationFleetDefault", True), ("storeMigrationRollbackCellIds", [canary, canary])):

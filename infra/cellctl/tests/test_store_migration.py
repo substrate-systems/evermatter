@@ -94,6 +94,10 @@ def step(observation: ClusterObservation, *, now: datetime = NOW, rollout: Rollo
 # --- Admission, pinned at the hold start --------------------------------------------------------------------
 
 
+def store_config(**changes) -> reconcile.ClusterConfig:
+    return dataclasses.replace(_cluster_config(), store_backup_checks=True, **changes)
+
+
 async def pins(config: reconcile.ClusterConfig, answers: dict[str, bytes], attempts=None) -> dict[str, str]:
     cluster = FakeClusterGateway()
     cluster.readiness = answers
@@ -103,8 +107,16 @@ async def pins(config: reconcile.ClusterConfig, answers: dict[str, bytes], attem
 
 
 async def test_only_listed_cells_pin_migrate() -> None:
-    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL,))
+    config = store_config(store_migration_cell_ids=(CELL,))
     assert await pins(config, {CELL: readiness("file"), OTHER: readiness("file")}) == {CELL: "migrate"}
+
+
+@pytest.mark.parametrize("changes", [{"store_migration_cell_ids": (CELL,)}, {"store_creation_images": (IMAGE_B,)}])
+def test_a_store_needs_the_backup_checks(changes) -> None:
+    """Defect: a cell moves to a store whose backups nobody checks. The way back needs no check."""
+    with pytest.raises(ValueError, match="store backup checks"):
+        dataclasses.replace(_cluster_config(), **changes)
+    dataclasses.replace(_cluster_config(), store_migration_rollback_cell_ids=(CELL,))
 
 
 def test_the_fleet_default_stays_off() -> None:
@@ -114,8 +126,8 @@ def test_the_fleet_default_stays_off() -> None:
 
 
 async def test_a_listed_rollback_cell_pins_rollback_and_never_migrate() -> None:
-    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL, OTHER),
-                                 store_migration_rollback_cell_ids=(CELL, OTHER))
+    config = store_config(store_migration_cell_ids=(CELL, OTHER),
+                          store_migration_rollback_cell_ids=(CELL, OTHER))
     assert await pins(config, {CELL: readiness("store"), OTHER: readiness("file")}) == {CELL: "rollback"}
 
 
@@ -123,7 +135,7 @@ async def test_a_listed_rollback_cell_pins_rollback_and_never_migrate() -> None:
 async def test_an_unknown_mode_pins_nothing(answer: bytes | None) -> None:
     cluster = FakeClusterGateway()
     cluster.readiness = {CELL: answer} if answer is not None else {}
-    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL,))
+    config = store_config(store_migration_cell_ids=(CELL,))
     observations = {CELL: ClusterObservation(ready_pod_ip="10.42.0.9")}
     assert await reconcile._store_migration_pins(cluster, config, observations, {CELL}, attempts={}) == {}
 
@@ -386,7 +398,7 @@ def applied_state(cluster: FakeClusterGateway) -> tuple[dict[str, str], dict[str
 
 async def test_a_listed_cell_gets_the_migrate_key_only_inside_a_hold_with_a_restore_point(cell_db: CellDatabase):
     cluster = FakeClusterGateway()
-    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL,))
+    config = store_config(store_migration_cell_ids=(CELL,))
     connection, run, _now = await upgrade_walk(cell_db, cluster, config)
     try:
         annotations, secret, retentions = applied_state(cluster)
@@ -429,7 +441,7 @@ async def test_an_unlisted_cell_gets_neither_annotation_nor_key(cell_db: CellDat
 
 async def test_a_refused_restore_point_backup_falls_back_to_none_and_drops_the_admission(cell_db: CellDatabase):
     cluster = RestorePointRefusingGateway()
-    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL,))
+    config = store_config(store_migration_cell_ids=(CELL,))
     connection, run, _now = await upgrade_walk(cell_db, cluster, config)
     try:
         annotations, secret, retentions = applied_state(cluster)
@@ -442,14 +454,14 @@ async def test_a_refused_restore_point_backup_falls_back_to_none_and_drops_the_a
 
 @pytest.mark.parametrize("outcome", ["CELL_STORE_SPACE_SHORT", "CELL_STORE_INTERRUPTED", "unknown", "OTHER_REFUSAL", 9])
 async def test_a_failure_never_buys_another_restore_point_by_itself(outcome) -> None:
-    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL,))
+    config = store_config(store_migration_cell_ids=(CELL,))
     answer = json.dumps({"vault_store": {"mode": "file", "last_outcome": outcome}}).encode()
     assert await pins(config, {CELL: answer}) == {}
 
 
 async def test_the_operator_can_retry_only_the_named_failure() -> None:
-    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL, OTHER),
-                                 store_migration_retry_after={CELL: POINT})
+    config = store_config(store_migration_cell_ids=(CELL, OTHER),
+                          store_migration_retry_after={CELL: POINT})
 
     def failure(ref):
         return json.dumps({"vault_store": {"mode": "file", "last_outcome": "CELL_STORE_INTERRUPTED",
@@ -472,7 +484,7 @@ def open_attempt(action: str = "migrate", point: str = POINT) -> dict:
 
 async def test_a_cell_on_a_new_volume_needs_the_operators_word_for_its_open_attempt() -> None:
     """Defect: a relocated cell lost its own record, reports no outcome and gets a second attempt by itself."""
-    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL,))
+    config = store_config(store_migration_cell_ids=(CELL,))
     attempt, answers = open_attempt(), {CELL: readiness("file")}
     assert await pins(config, answers) == {CELL: "migrate"}
     assert await pins(config, answers, {CELL: attempt}) == {}
@@ -488,7 +500,7 @@ async def test_a_retry_names_the_newest_attempt_and_the_key_names_the_cells_own(
     own, attempt = "e" * 64, open_attempt()
     answers = {CELL: json.dumps({"vault_store": {"mode": "file", "last_outcome": "CELL_STORE_INTERRUPTED",
                                                  "retry_after": own}}).encode()}
-    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL,))
+    config = store_config(store_migration_cell_ids=(CELL,))
     first = dataclasses.replace(config, store_migration_retry_after={CELL: own})
     assert await pins(first, answers, {CELL: attempt}) == {}
     newest = dataclasses.replace(config, store_migration_retry_after={CELL: attempt["retry_after"]})
@@ -509,7 +521,7 @@ def test_only_the_mode_that_the_attempt_asked_for_closes_it(action, before, afte
 
 
 async def test_a_restored_mode_is_distinct_from_a_failed_conversion() -> None:
-    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL,))
+    config = store_config(store_migration_cell_ids=(CELL,))
     answer = json.dumps({"vault_store": {"mode": "file", "last_outcome": "CELL_STORE_MIGRATED"}}).encode()
     assert await pins(config, {CELL: answer}) == {CELL: "migrate"}
 
@@ -669,7 +681,7 @@ async def test_the_row_holds_an_attempt_before_its_pod_starts(monkeypatch) -> No
 
 
 async def test_store_creation_reconciles_the_durable_row_before_starting_a_pod(monkeypatch) -> None:
-    config = dataclasses.replace(_cluster_config(), store_creation_images=(IMAGE_B,))
+    config = store_config(store_creation_images=(IMAGE_B,))
     durable = DurableRow(monkeypatch, fresh(), config)
     cluster, advance = durable.cluster, durable.advance
 

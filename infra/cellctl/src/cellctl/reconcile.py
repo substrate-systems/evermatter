@@ -955,6 +955,8 @@ class ClusterConfig:
             for cell, attempt in retries.items()
         ):
             raise ValueError("store migration retries must map cell IDs to failure references")
+        if (self.store_migration_cell_ids or images) and not self.store_backup_checks:
+            raise ValueError("listed store migration cells and store creation images require the store backup checks")
         if not isinstance(self.store_migration_fleet_default, bool):
             raise ValueError("the store migration fleet default is true or false")
         if self.store_migration_fleet_default:
