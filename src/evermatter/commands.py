@@ -25,6 +25,7 @@ import json
 import logging
 import mimetypes
 import os
+import posixpath
 import re
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -5618,6 +5619,7 @@ def op_replace(
     projects: list[str] | None = None,
     sources: list[str] | None = None,
     tags: list[str] | None = None,
+    topics: str | list[str] | None = None,
     status: str | None = None,
     severity: str | None = None,
     pattern_type: str | None = None,
@@ -5664,6 +5666,8 @@ def op_replace(
     Args:
         old_path: Vault-relative path of the page being superseded.
             Same path conventions as `get` and `find`.
+        topics: Domain key or list of keys. The new page keeps the old page's topics when
+            this is not sent; an empty list clears them.
         reason: Optional one-line explanation of why this replacement is
             happening; lands in the log entry body.
         (all other args): Same as the `note` tool — define the new page's
@@ -5700,6 +5704,7 @@ def op_replace(
         "projects": projects,
         "sources": sources,
         "tags": tags,
+        "topics": topics,
         "status": status,
         "severity": severity,
         "pattern_type": pattern_type,
@@ -7567,6 +7572,22 @@ def op_get_video_frames(
                                 max_side=max_side)
 
 
+def _released_frame_source(vault_root: Path, path: str) -> str:
+    """The stored spelling of the original at `path`, decided for frames: the reader opens what was decided.
+
+    A withheld original reads as a missing one, with the reader's own text for the path as typed.
+    """
+    from . import originals
+
+    try:
+        stored = posixpath.normpath(originals.resolve_original_path(vault_root, path)[1])
+    except vault.VaultPathError:
+        stored = path  # The reader refuses it too, and says why.
+    if not egress_module.release_allows_frames(vault_root, stored):
+        raise ValueError(f"NOT_FOUND: {vault.missing_path_reason(path)}")
+    return stored
+
+
 def _video_frames_result(
     vault_root: Path,
     path: str,
@@ -7580,9 +7601,8 @@ def _video_frames_result(
     """The video read's tool result: one metadata block, then one JPEG block per frame in time order."""
     # Local reads gate before extraction. Cloud's preparation handshake supplies
     # the exact retained source proof before the worker decodes anything.
-    if not cloud_cell_module.cloud_mode_enabled() and not egress_module.release_allows_frames(vault_root, path):
-        # `get_frames`' own absent text, so a withheld video reads as a missing one.
-        raise ValueError(f"NOT_FOUND: {vault.missing_path_reason(path)}")
+    if not cloud_cell_module.cloud_mode_enabled():
+        path = _released_frame_source(vault_root, path)
     video_frames_module = _video_frames_module()
     try:
         result = video_frames_module.get_frames(
@@ -10239,8 +10259,9 @@ def _show_links_by_title(vault_root: Path, result: dict) -> dict:
     the way it writes them (`edit_note` takes the shown form back; `vault.render_title_links`). The
     stored bytes, `content_hash` (the hash of the stored file) and `id` are not touched. Only a page
     released in full is shown this way: a lower release level returns a projection, not the page's
-    own text. A raw page (Source, Evidence) keeps its recorded text. A read never builds or copies a
-    resolver: it borrows the resident one, and with none current the links stay as stored.
+    own text. A raw page (Source, Evidence) keeps its recorded text. A caller's read never builds or copies a
+    resolver: it borrows the resident one, and with none current the links stay as stored. Only a read that
+    compares the two readers waits for one (`find.borrow_page_titles`).
     """
     if result.get("release_level", egress_module.LEVEL_FULL) != egress_module.LEVEL_FULL:
         return result
@@ -10253,7 +10274,7 @@ def _show_links_by_title(vault_root: Path, result: dict) -> dict:
     if note_types.Basis(vault_root).selects(str(frontmatter.get("type") or "").casefold(), note_types.raw):
         return result
     visible = egress_module.visible_page_filter(vault_root)
-    resolver = find_module.borrow_query_resolver(vault_root, visible, schedule_rebuild=False)
+    resolver = find_module.borrow_page_titles(vault_root, visible, schedule_rebuild=False)
     if resolver is None:
         read_door_module.left_to_record(read_door_module.COLD_TITLES)
         return result
@@ -10726,6 +10747,7 @@ def op_replace_memory(
     projects: list[str] | None = None,
     sources: list[str] | None = None,
     tags: list[str] | None = None,
+    topics: str | list[str] | None = None,
     status: str | None = None,
     severity: str | None = None,
     pattern_type: str | None = None,
@@ -10769,6 +10791,7 @@ def op_replace_memory(
         note_type: New page type.
         project: Required for research-note.
         sources: Source/evidence paths for the new conclusion.
+        topics: Domain key or list of keys; the old page's topics when not sent.
         bridge_of: Source paths or stable refs for a cross-domain bridge;
             requires bridge_scope and bridge_review.
         validate_only: Validate without writing either page.
@@ -10790,6 +10813,7 @@ def op_replace_memory(
         projects=projects,
         sources=sources,
         tags=tags,
+        topics=topics,
         status=status,
         severity=severity,
         pattern_type=pattern_type,
@@ -13088,7 +13112,7 @@ def op_read_media(
     tile_side: int | None = None,
     at_sec: float | None = None,
 ) -> fastmcp_types.ToolResult:
-    """Show images, sampled video frames or a stored preview inline, or measure audio (MCP only).
+    """Show images, sampled video frames or a preview inline, or measure audio (MCP only).
 
     Args:
         path: Image, video or audio path.
@@ -13148,8 +13172,7 @@ def _audio_result(vault_root: Path, path: str, *, start_sec: float | None,
         # The surface already withholds this action on a Cloud cell; a direct call gets the same reason.
         raise ValueError(f"AUDIO_UNAVAILABLE: {CLOUD_WITHHELD_ACTIONS[('read_media', 'audio')][0]}")
     # The frame release gate: audio, like frames, is a direct representation of the original (D5).
-    if not egress_module.release_allows_frames(vault_root, path):
-        raise ValueError(f"NOT_FOUND: {vault.missing_path_reason(path)}")
+    path = _released_frame_source(vault_root, path)
     try:
         read = audio_read.read_audio(vault_root, path, start_sec=start_sec, end_sec=end_sec)
     except audio_read.AudioReadError as error:
@@ -13206,12 +13229,22 @@ def _audio_result(vault_root: Path, path: str, *, start_sec: float | None,
 
 
 def _show_media_preview(vault_root: Path, path: str) -> fastmcp_types.ToolResult:
-    from . import media_previews
+    from . import artifact_recovery, image_view, media_previews, media_types
 
-    descriptor, jpeg = media_previews.show(vault_root, path)
-    outcome = "Showing the stored preview." if jpeg is not None else "No current preview is available."
+    try:
+        descriptor, jpeg = media_previews.show(vault_root, path)
+    except artifact_recovery.RecoveryDeferred as error:
+        if notice := error.notice():
+            raise image_view.ImageViewError(notice.code, notice.reason) from error
+        raise
+    reason = descriptor.get("reason")
+    outcome = "Showing the stored preview." if jpeg is not None else reason or "No current preview is available."
+    if jpeg is not None and media_types.media_type_for(descriptor["path"]) == "pdf":
+        outcome = "Showing the first page of the PDF."
     meta = {"outcome": outcome, "status": "available" if jpeg is not None else "unavailable",
             "path": descriptor["path"]}
+    if reason:
+        meta["reason"] = f"{reason} Download the original with {image_view._download_call(descriptor['path'])}."
     content = [fastmcp_types.TextContent(type="text", text=json.dumps(meta, ensure_ascii=False))]
     if jpeg is not None:
         content.append(fastmcp_types.Image(data=jpeg, format="jpeg").to_image_content())
