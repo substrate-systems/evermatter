@@ -259,7 +259,7 @@ def recover(
 
 def _decode(source: BinaryIO, kind: str, suffix: str, inline_bytes: int, deadline: float) -> bytes:
     """Run one codec with a bounded private stdout and the original as seekable stdin."""
-    from . import media_brakes
+    from . import image_view, media_brakes
 
     if os.name != "posix":
         raise OSError("preview codec limits are unavailable on this platform")
@@ -273,7 +273,7 @@ def _decode(source: BinaryIO, kind: str, suffix: str, inline_bytes: int, deadlin
     with tempfile.TemporaryFile() as output:
         subprocess.run(
             command, stdin=source, stdout=output, stderr=subprocess.DEVNULL, check=True,
-            env={**os.environ, "OPENBLAS_NUM_THREADS": "1"},
+            env=image_view.child_environment(Path(tempfile.gettempdir())),
             timeout=max(0, latest - time.monotonic()),
         )
         output.seek(0)

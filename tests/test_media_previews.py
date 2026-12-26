@@ -8,6 +8,7 @@ import io
 import json
 import os
 import sqlite3
+import time
 from contextlib import closing, contextmanager
 
 import pytest
@@ -124,6 +125,20 @@ def test_a_preview_by_its_page_opens_no_unrelated_page(vault, source_schema, ser
     by_page = _call(mcp, {"kind": "preview", "path": selected}).structured_content
     assert by_page["path"] == stored
     assert selected in opened and neighbour not in opened
+
+
+def test_the_preview_child_inherits_no_server_secret(monkeypatch):
+    """The process that draws an untrusted file held the server's signing key and upload token in its environment."""
+    seen = {}
+
+    def run(command, *, stdout, env, **kwargs):
+        seen.update(env)
+        stdout.write(b"\xff\xd8drawn\xff\xd9")
+
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "sekret")
+    monkeypatch.setattr(media_previews.subprocess, "run", run)
+    assert media_previews._decode(io.BytesIO(b"%PDF"), "pdf", ".pdf", 4096, time.monotonic() + 60)
+    assert seen["TMPDIR"] and not [name for name in seen if name.startswith("EVERMATTER_")]
 
 
 def test_a_pdf_preview_past_the_slots_answers_busy_not_missing(vault, monkeypatch):
