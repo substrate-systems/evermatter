@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -1345,6 +1346,36 @@ def test_rollback_refuses_a_wheel_that_imports_from_outside_the_copy(tmp_path: P
     )
     message = "unsupported package finder" if kind == "finder" else "external package"
     assert result.returncode and message in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the launcher copy is Linux only")
+def test_the_launcher_copy_reaches_the_disk_with_one_call_however_many_files_it_has(tmp_path: Path, monkeypatch) -> None:
+    """One fsync per installed file held a launcher refresh up on a busy disk."""
+    spec = importlib.util.spec_from_file_location("launcher_rollback", ROOT / "scripts/launcher_rollback.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    root = tmp_path / "launcher"
+    (root / "bin").mkdir(parents=True)
+    (root / "bin/python").symlink_to(sys.executable)
+    for number in range(20):
+        (root / f"module_{number}.py").write_text(f"value = {number}\n")
+    calls, status = [], [0]
+
+    class Libc:
+        @staticmethod
+        def syncfs(fd: int) -> int:
+            calls.append(os.fstat(fd).st_ino)
+            return status[0]
+
+    monkeypatch.setattr(module.ctypes, "CDLL", lambda *args, **kwargs: Libc)
+    monkeypatch.setattr(module.os, "fsync", lambda fd: pytest.fail("a file was flushed on its own"))
+    with module.written(root):
+        module.digest(root)
+        assert calls == []
+    assert calls == [root.stat().st_ino]
+    status[0] = -1
+    with pytest.raises(OSError, match="sync failed"), module.written(root):
+        pass
 
 
 def test_rollback_restores_the_installed_set_after_its_mirror_disappears(tmp_path: Path) -> None:
