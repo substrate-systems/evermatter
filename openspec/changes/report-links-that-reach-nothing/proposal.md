@@ -17,3 +17,5 @@ Owners can inspect one collection's references. They need a health check across 
 ## Impact
 
 The owner-only audit reads collections and borrows the published page index. It takes no new arguments and performs no writes.
+
+The check decides with the resolver that every read of a row uses, so the two cannot disagree. That resolver now also opens a link that names a file other than a page, such as a PDF, for each reader who may see the file. A file that the reader may not see answers like one that does not exist.

@@ -2,7 +2,7 @@
 
 ### Requirement: The owner can audit links in stored rows
 
-The owner-only `maintenance.audit` operation SHALL accept the opt-in category `row_link_reach`. It SHALL check declared references and link fields in stored collections using normal read resolution, including nested fields and child tables. It SHALL run without parsing the page corpus when no selected category requires it. A declared link field asserts that a target exists. A link in page prose can be a forward reference under the attention queue's wikilink rules.
+The owner-only `maintenance.audit` operation SHALL accept the opt-in category `row_link_reach`. It SHALL check declared references and link fields in the stored collections that the caller can read, using normal read resolution, including nested fields and child tables. It SHALL run without parsing the page corpus when no selected category requires it. A declared link field asserts that a target exists. A link in page prose can be a forward reference under the attention queue's wikilink rules.
 
 #### Scenario: Normal resolution confirms a failure
 
@@ -18,6 +18,7 @@ The owner-only `maintenance.audit` operation SHALL accept the opt-in category `r
 - **AND** each gap is listed with its reason, including an unreadable source, an unavailable target, an unready page index, several pages matching a title or a link column declared only for display
 - **AND** missing and withheld target collections read alike, with a separate row count and up to 20 of the caller's rows and values
 - **AND** the first sentence counts those rows apart from links that lead nowhere
+- **AND** a title that several pages share has its own reason, row count and up to 20 of the caller's rows and values
 
 #### Scenario: A collection cannot finish
 
@@ -31,6 +32,7 @@ The owner-only `maintenance.audit` operation SHALL accept the opt-in category `r
 
 - **WHEN** the audit encounters external links, Planning parent or area, text with no declared target, or references or links in file or derived collections
 - **THEN** the reply names the exclusions separately from unchecked fields and collections
+- **AND** a link is external when its field declares a kind outside the vault, or when its value holds no white space and starts with a URI scheme that the vault does not own; a title that holds a colon and a space is checked as a title
 - **AND** these exclusions do not make coverage incomplete
 
 #### Scenario: Every eligible link reaches its target

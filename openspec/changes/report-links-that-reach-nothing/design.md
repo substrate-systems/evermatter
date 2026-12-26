@@ -11,4 +11,4 @@ Collection inspection resolves declared references by natural key. The link proj
 
 ## Limits
 
-There is no continuation. A later call starts again, and a collection that always exceeds the bound stays unchecked here. For one collection, `records.inspect` gives counts for its declared references.
+There is no continuation. A later call starts again, and a collection that always exceeds the bound stays unchecked here. `records.inspect` counts the declared references of one collection, but its limits are smaller than these, so it is no way around them. Two pages that hold one identity open for no read, so a link to that identity leads nowhere here too.

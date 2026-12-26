@@ -51,8 +51,13 @@ def _reason(error):
 
 
 def _external(raw, kind):
+    """Whether a link names something outside the vault: by its declared kind, or as a URI of another scheme.
+
+    A URI holds no white space, so a title such as "Recipe: Soup" is a title."""
     if not record_formats.is_vault_link_kind(kind):
         return True
+    if any(character.isspace() for character in raw):
+        return False
     try:
         scheme = urlsplit(raw).scheme
     except ValueError:
@@ -110,7 +115,7 @@ def _check_link(session, manifest, field, spec):
     except connection.RecordsSnapshotIneligible:
         # A pinned row read can still check explicit paths and rows without borrowing the newer index.
         pass
-    missing, unopened, reasons = set(), set(), set()
+    missing, unopened, shared, reasons = set(), set(), set(), set()
     for raw in raw_values:
         session.check()
         row = refs.get(raw)
@@ -130,10 +135,10 @@ def _check_link(session, manifest, field, spec):
                     raise
                 reasons.add(_TARGET)
                 continue
-            if projector.withheld_unchecked(raw):
+            if projector.withheld_unchecked(raw) or projector.identity_unread(raw):
                 reasons.add(_INDEX)
             elif result.kind == "ambiguous":
-                reasons.add(_AMBIGUOUS)
+                shared.add(raw)
             elif result.kind == "none":
                 missing.add(raw)
 
@@ -144,9 +149,9 @@ def _check_link(session, manifest, field, spec):
         )
         return {"rows_with_values": filled, "row_ids": ids, "rows": examples}
 
-    if unopened:
-        reasons.add(_LIST)
-    return report(missing), report(unopened), sorted(reasons), internal != distinct
+    # The rows behind each gap that the owner can act on, by its reason.
+    behind = {reason: report(needles) for reason, needles in ((_LIST, unopened), (_AMBIGUOUS, shared)) if needles}
+    return report(missing), behind, sorted(reasons | behind.keys()), internal != distinct
 
 
 def _check_reference(session, manifest, declaration):
@@ -158,7 +163,7 @@ def _check_reference(session, manifest, declaration):
             rows = reference_report._field_rows(session, collection_id, declaration.sources,
                                                declaration.values, with_row_id=True)
             ids, examples = reference_report._failing_rows(manifest, rows, lambda values: values, _EXAMPLES)
-            return None, {"row_ids": ids, "rows": examples}, [_LIST], False
+            return None, {_LIST: {"row_ids": ids, "rows": examples}}, [_LIST], False
         if error.code in reference_report._UNAVAILABLE:
             return None, None, [_TARGET], False
         raise
@@ -249,15 +254,16 @@ def _scan(root, manifests, unreadable, proof, store_path, handle, budget):
 
         failures, unopened = set(), set()
         for field in dict.fromkeys((*references, *links)):
-            result, unavailable, reasons, external = done.get(field, (None, None, [reason or _SOURCE], False))
+            result, behind, reasons, external = done.get(field, (None, None, [reason or _SOURCE], False))
             if external:
                 outside.append(_entry(manifest, _EXTERNAL, field))
             checked += not reasons
             for gap in reasons:
                 entry = _entry(manifest, gap, field)
-                if gap == _LIST and unavailable is not None:
-                    unopened.update(unavailable["row_ids"])
-                    entry.update(total=len(unavailable["row_ids"]), rows=unavailable["rows"])
+                if behind and gap in behind:
+                    entry.update(total=len(behind[gap]["row_ids"]), rows=behind[gap]["rows"])
+                    if gap == _LIST:
+                        unopened.update(behind[gap]["row_ids"])
                 unchecked.append(entry)
             if result and result["row_ids"]:
                 failures.update(result["row_ids"])

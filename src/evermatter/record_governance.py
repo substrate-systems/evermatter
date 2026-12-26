@@ -1371,6 +1371,8 @@ class _LinkProjector:
     # corpus coming or a walk that stopped short withheld: a top-level field by name, and a child column
     # by `id`, because two child tables may declare equal columns (`_link_fields` reads both).
     unchecked_values: set[str] = dataclass_field(default_factory=set)
+    # Page references whose owners could not be read. A read shows such a value as saved text; an audit must not call it dead.
+    unread_identities: set[str] = dataclass_field(default_factory=set)
     unchecked: set[str | int] = dataclass_field(default_factory=set)
     # The values shown as saved text because they name no page; `create` always sets it.
     link_text: LinkText | None = None
@@ -1512,6 +1514,10 @@ class _LinkProjector:
         """Whether `value` was withheld for want of an index, so that "it names no page" was never found."""
         return value.strip() in self.unchecked_values
 
+    def identity_unread(self, value: str) -> bool:
+        """Whether `value` is a page reference whose owners could not be read, so it proves no missing page."""
+        return value.strip() in self.unread_identities
+
     def page_with_identity(self, identity: str) -> str | None:
         """The one page this reader may see holding the memory identity, else None.
 
@@ -1563,7 +1569,7 @@ class _LinkProjector:
         owners = self.owners_of(identity)
         if owners is None:
             if raw is not None:
-                self._unchecked(raw)
+                self.unread_identities.add(raw)
             return None
         # Visibility is applied before uniqueness: a page the reader cannot see
         # neither makes a visible one ambiguous nor tells the reader it exists.
@@ -1981,7 +1987,10 @@ class _LinkProjector:
         return allowed
 
     def _attachment_path(self, target: str) -> str | None:
-        """An explicit file name can open an attachment without the Markdown index."""
+        """An explicit file name can open an attachment without the Markdown index.
+
+        A file that this reader may not see is passed over, so the link goes on to answer as one to no file does.
+        """
         from .get_page import spellings
 
         suffix = Path(target).suffix
@@ -1992,7 +2001,8 @@ class _LinkProjector:
                 _, relative = vault.resolve_under_vault(self.root, path, must_exist=True, must_be_file=True)
             except vault.VaultPathError:
                 continue
-            return relative
+            if self._visible(relative):
+                return relative
         return None
 
     def _as_wikilink(self, raw: str) -> bool:

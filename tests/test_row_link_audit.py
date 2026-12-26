@@ -59,9 +59,9 @@ def report(store, *, who=None):
     return result, result.get("metadata", {}).get("row_link_reach")
 
 
-def publish_page_index(store, monkeypatch):
+def publish_page_index(store, monkeypatch, title="Field guide"):
     index = semantic_contract.LinkSnapshot(
-        vault.WikilinkResolver.from_entries(store.root, [(TARGET_PAGE, "Field guide")]),
+        vault.WikilinkResolver.from_entries(store.root, [(TARGET_PAGE, title)]),
         {ALPHA: (TARGET_PAGE,)},
     )
     monkeypatch.setattr(semantic_contract, "borrow_link_snapshot", lambda root, **kwargs: (index, None))
@@ -412,7 +412,11 @@ def test_pending_identity_and_an_ambiguous_title_do_not_erase_a_proven_missing_r
     answer, coverage = report(store)
 
     assert answer["user_summary"].startswith("The row link check is incomplete")
-    assert {entry["reason"] for entry in coverage["unchecked"]} == {"page index not ready", "several pages match"}
+    gaps = {entry["reason"]: entry for entry in coverage["unchecked"]}
+    assert set(gaps) == {"page index not ready", "several pages match"}
+    shared = gaps["several pages match"]
+    assert shared["total"] == 1 and shared["rows"] == [
+        {"row": collections.record_ref(DIARY, ROW), "values": ["Field guide"]}]
     finding, = answer["findings"]
     assert finding["meta"]["rows"] == [{"row": collections.record_ref(DIARY, ROW), "values": [dead_row]}]
 
@@ -438,6 +442,19 @@ def test_file_links_use_the_read_resolver_and_external_uris_stay_out_of_scope(st
     assert coverage["out_of_scope"][0]["reason"] == "external link"
     finding, = answer["findings"]
     assert finding["meta"]["rows"] == [{"row": collections.record_ref(DIARY, ROW), "values": [missing, invalid]}]
+
+
+def test_a_title_with_a_colon_is_a_title_and_not_an_external_link(store, monkeypatch):
+    create(store, DIARY, diary_text("    links: {type: array, items: {type: link}}\n"), "Diary")
+    page(store.root, "Notes/Guide.md", "Recipe: Soup", ALPHA)
+    seed(store, [{"title": "Visit", "links": ["Recipe: Soup", "Decision: keep the shed", "https://example.org/a"]}], cid=DIARY)
+    publish_page_index(store, monkeypatch, "Recipe: Soup")
+    answer, coverage = report(store)
+
+    finding, = answer["findings"]
+    assert finding["meta"]["rows"] == [
+        {"row": collections.record_ref(DIARY, ROW), "values": ["Decision: keep the shed"]}]
+    assert [entry["reason"] for entry in coverage["out_of_scope"]] == ["external link"]
 
 
 @pytest.mark.parametrize("reference", [False, True], ids=["link", "reference"])
