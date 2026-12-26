@@ -4,23 +4,23 @@ Row numbers are those of the inventory in `design.md`.
 
 ## 1. Before any text changes
 
-- [ ] 1.1 Tell the session that owns the fitting of recall replies that every form of the saving policy gains the key `durable` at `silent` and `advisory`: 169 characters of compact JSON. The shortest form is mandatory, so a small recall is refused at a size that is 169 characters larger. Get its agreement on the sizes that `tests/test_recall_reply_fits.py:531-547` uses, and on the keys of the shortest form at `:546`. Do this before the merge.
+- [x] 1.1 Tell the session that owns the fitting of recall replies that every form of the saving policy gains the key `durable` at `silent` and `advisory`: 169 characters of compact JSON. The shortest form is mandatory, so a small recall is refused at a size that is 169 characters larger. Get its agreement on the sizes that `tests/test_recall_reply_fits.py:531-547` uses, and on the keys of the shortest form at `:546`. Do this before the merge.
 - [ ] 1.2 Read the record of the earlier check and the notes on the same question, before any run of section 5. Confirm that it answered cases I2, C2, C4 and C5 of task 5.2 on the tested sentence, in both modes. A case that it did not answer joins the cases to run, in both modes on New, by a commit to this file before the run starts. The earlier check is no comparison for I1: the request and the vault of the case change here, so the old build runs it again (task 5.1). Report a missing record before repeating its work.
 
 ## 2. Tests first
 
 Each new test fails on today's code and passes after section 3. A test that a task names as unchanged stays green before and after.
 
-- [ ] 2.1 `tests/test_capture_carrier.py`, first: the hook's text with the new key present.
+- [x] 2.1 `tests/test_capture_carrier.py`, first: the hook's text with the new key present.
   - At every disposition except `off` and at every link setting, the block carries the key `durable` with the sentence of the design's decision 3, word for word.
   - The hook renders that block to the same text as the same block without the key. The text holds the whole `say` within `_CAPTURE_POLICY_MAX_CHARS` and the whole `rules` within `_CAPTURE_RULES_MAX_CHARS`. It does not hold the sentence.
   - `say` does not hold the sentence, at any disposition.
   - Under `off` the block has the keys `disposition` and `say` alone, as `:340-345` asserts today.
   - The test at `:293-312`, with its bound at `:310`, is not edited and stays green.
-- [ ] 2.2 `tests/test_recall_reply_fits.py`: one test for the key at each saving level. At `silent` and at `advisory`, every form of the policy carries the key `durable` with the sentence: the whole block, the block without `rules` and the shortest form. At `off`, no form carries the key. The test reads the policy in replies of 1,600, 6,000 and 8,000 characters. The keys of the shortest form at `:546` become `disposition`, `say` and `durable`, except at `off`. A reply of 1,600 characters still holds the policy.
-- [ ] 2.3 `tests/test_capture_carrier.py`: the block's size counts the key `durable` and still leaves out `rules`. `rules` names an idea, and is no longer than today's `rules`.
-- [ ] 2.4 `tests/test_nudge_diet.py:56` is not edited and stays green: the per-message text keeps its ceiling of 1,700 bytes. Add one assertion that this text does not hold the sentence. `tests/test_prominence.py:473-490`: pin the new sentence of row 10. The bootstrap ceilings of `tests/test_bootstrap_core.py:38` and `tests/test_bootstrap_compact_budget.py:37` still hold.
-- [ ] 2.5 `tests/test_personal_baseline_contract.py`: replace the pin at `:639` with the new words of row 40. Add one test that reads the carriers of rows 25, 26, 31, 32, 33, 35, 36 and 37.
+- [x] 2.2 `tests/test_recall_reply_fits.py`: one test for the key at each saving level. At `silent` and at `advisory`, every form of the policy carries the key `durable` with the sentence: the whole block, the block without `rules` and the shortest form. At `off`, no form carries the key. The test reads the policy in replies of 1,600, 6,000 and 8,000 characters. The keys of the shortest form at `:546` become `disposition`, `say` and `durable`, except at `off`. A reply of 1,600 characters still holds the policy.
+- [x] 2.3 `tests/test_capture_carrier.py`: the block's size counts the key `durable` and still leaves out `rules`. `rules` names an idea, and is no longer than today's `rules`.
+- [x] 2.4 `tests/test_nudge_diet.py:56` is not edited and stays green: the per-message text keeps its ceiling of 1,700 bytes. Add one assertion that this text does not hold the sentence. `tests/test_prominence.py:473-490`: pin the new sentence of row 10. The bootstrap ceilings of `tests/test_bootstrap_core.py:38` and `tests/test_bootstrap_compact_budget.py:37` still hold.
+- [x] 2.5 `tests/test_personal_baseline_contract.py`: replace the pin at `:639` with the new words of row 40. Add one test that reads the carriers of rows 25, 26, 31, 32, 33, 35, 36 and 37.
   - Each of the four surfaces that the requirement names says that an idea is saved as an idea.
   - None says that a passing mention or a tangent gets no note.
   - None names a category, a note type or a home for a saved idea.
@@ -30,16 +30,16 @@ Each new test fails on today's code and passes after section 3. A test that a ta
 
 ## 3. The texts
 
-- [ ] 3.1 `src/evermatter/prominence.py`: add the sentence as one constant, word for word as the design's decision 3 gives it. Name its key `durable` in one constant, as `CAPTURE_RULES_KEY` names `rules` (`:322`). At `silent` and `advisory`, the block and the shortest form that reply fitting builds (`src/evermatter/recall_fit.py:465`) carry the key after `say`. `say` and the lead inside it stay as they are. Edit no file under `src/evermatter/_hooks/`. A different wording needs a new check with real assistants first.
-- [ ] 3.2 `src/evermatter/prominence.py`: name the idea in `_CAPTURE_RULES` (row 6) in words that add no character to `rules`. The design's draft is 1 character shorter than the sentence that it replaces. A wording that makes `rules` longer is not merged.
-- [ ] 3.3 `src/evermatter/prominence.py`: replace the tangent sentence of the `balanced` contract (row 10).
-- [ ] 3.4 The scaffold: `_Schema/SKILL.md` (rows 25 and 26), `references/engagement.md` (rows 31 and 32), `references/vault-care.md` (row 33), the capture skill (rows 35 and 36) and the reflect skill (row 37). Keep every text generic. Name no category, note type or home for a saved idea.
-- [ ] 3.5 `docs/prominence.md`: the copyable `balanced` block (row 40).
+- [x] 3.1 `src/evermatter/prominence.py`: add the sentence as one constant, word for word as the design's decision 3 gives it. Name its key `durable` in one constant, as `CAPTURE_RULES_KEY` names `rules` (`:322`). At `silent` and `advisory`, the block and the shortest form that reply fitting builds (`src/evermatter/recall_fit.py:465`) carry the key after `say`. `say` and the lead inside it stay as they are. Edit no file under `src/evermatter/_hooks/`. A different wording needs a new check with real assistants first.
+- [x] 3.2 `src/evermatter/prominence.py`: name the idea in `_CAPTURE_RULES` (row 6) in words that add no character to `rules`. The design's draft is 1 character shorter than the sentence that it replaces. A wording that makes `rules` longer is not merged.
+- [x] 3.3 `src/evermatter/prominence.py`: replace the tangent sentence of the `balanced` contract (row 10).
+- [x] 3.4 The scaffold: `_Schema/SKILL.md` (rows 25 and 26), `references/engagement.md` (rows 31 and 32), `references/vault-care.md` (row 33), the capture skill (rows 35 and 36) and the reflect skill (row 37). Keep every text generic. Name no category, note type or home for a saved idea.
+- [x] 3.5 `docs/prominence.md`: the copyable `balanced` block (row 40).
 
 ## 4. Derived copies and the user note
 
-- [ ] 4.1 Regenerate the Claude Code plugin tree with `exomem package-skills --plugin-root plugins/claude-code`, and the cloud packages with `python scripts/cloud-plugin.py build`. Run `python scripts/cloud-plugin.py check`, `python scripts/generate-capabilities.py --check` and `python scripts/refresh-skill-contract.py --check`.
-- [ ] 4.2 Add `user-notes/ideas-you-mention-are-kept-more-often.md`. Title: "Ideas you mention are kept more often". Sentence: "Assistants now more often keep an idea you mention in passing, marked as an idea; if you would rather be asked first, tell yours to ask before it saves anything." The note promises no more than "more often": the requirement binds one turn (design, decision 4).
+- [x] 4.1 Regenerate the Claude Code plugin tree with `exomem package-skills --plugin-root plugins/claude-code`, and the cloud packages with `python scripts/cloud-plugin.py build`. Run `python scripts/cloud-plugin.py check`, `python scripts/generate-capabilities.py --check` and `python scripts/refresh-skill-contract.py --check`.
+- [x] 4.2 Add `user-notes/ideas-you-mention-are-kept-more-often.md`. Title: "Ideas you mention are kept more often". Sentence: "Assistants now more often keep an idea you mention in passing, marked as an idea; if you would rather be asked first, tell yours to ask before it saves anything." The note promises no more than "more often": the requirement binds one turn (design, decision 4).
 
 ## 5. The release check: a gate with real assistants
 
