@@ -461,11 +461,19 @@ FAULTY = {
     "a label in front of the name": ("excluded:\n  - path: Private\n", ("Private",)),
     "no space after the dash": ("excluded:\n  -Private\n", ()),
     "a fault in the other tier": ("readonly:\n  - [Other]\nexcluded:\n  - Private\n", ("Private",)),
+    "a tag for a truth value": ("excluded:\n  - !!bool Private\n", ("Private",)),
+    "a tag for a time": ("excluded:\n  - !!timestamp Private\n", ("Private",)),
+    "a tag for nothing": ("excluded:\n  - !!null Private\n", ("Private",)),
+    "a tag in place of a list": ("excluded: !!null Private\n", ("Private",)),
+    "a tagged list behind a name": ("excluded:\n  Private: !!bool [Diary]\n", ("Private",)),
+    "half a character": ('excluded:\n  - Private\n  - "\\ud800"\n', ("Private",)),
+    "lists far inside each other": (f"excluded: {'[' * 2000}Private{']' * 2000}\n", ()),
 }
 
 
 @pytest.mark.parametrize("text", [
     "excluded:\n  Private:\n  Health:\n", "excluded:\n  - Private: true\n  - Health\n", "excluded:\n  - ./Private\n",
+    "excluded: !!null [Private]\n", "!!null {excluded: [Private]}\n",
 ])
 def test_names_with_a_colon_or_a_dot_in_front_count_like_a_list(vault: Path, text: str) -> None:
     """Catches an upgrade that opens a folder that an earlier release hid."""
@@ -478,6 +486,15 @@ def test_a_name_that_is_no_real_date_fails_no_call(vault: Path) -> None:
     """Catches a folder name that YAML tries to turn into a date and cannot."""
     _write_cfg(vault, "excluded:\n  - 2024-31-12\n")
     assert access.access_tier(vault, "Knowledge Base/2024-31-12/secret.md") == access.TIER_EXCLUDED
+
+
+def test_a_name_that_is_a_number_too_long_to_print_fails_no_call(vault: Path) -> None:
+    """Catches a folder name that YAML turns into a number that Python does not turn back into text."""
+    name = f"0x{'F' * 5000}"
+    _write_cfg(vault, f"excluded:\n  - {name}\n  - Private\n")
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+    assert access.access_tier(vault, f"Knowledge Base/{name}/secret.md") == access.TIER_EXCLUDED
+    assert access.unread_rules(vault) is None
 
 
 @pytest.mark.parametrize("text", [text for text, _closed in FAULTY.values()], ids=FAULTY)
@@ -523,6 +540,19 @@ def test_a_restart_beside_a_broken_file_keeps_the_last_rules(vault: Path) -> Non
     assert access.access_tier(vault, "Knowledge Base/Notes/open.md") == access.TIER_READ_WRITE
     assert access.policy_fingerprint(vault) == access.publication_policy_snapshot(vault).fingerprint == good
     assert "in force before" in access.unread_rules(vault)
+
+
+def test_a_restart_keeps_the_rules_beside_half_a_character(vault: Path) -> None:
+    """Catches rules that are in force and that the next process does not learn."""
+    from evermatter import state_paths
+
+    state_paths.ensure_vault_state_dir(vault)
+    config = _write_cfg(vault, 'excluded:\n  - Private\n  - "\\ud800"\n')
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+    config.write_text("excluded: [\n", encoding="utf-8")
+    _restart()
+
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
 
 
 @pytest.mark.parametrize("folder", ["Notes/Cafe\u0301", "Notes/\uff23afe"])

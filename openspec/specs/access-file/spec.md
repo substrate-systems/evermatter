@@ -22,7 +22,7 @@ The system SHALL read each entry of `readonly` and `excluded` in `_access.yaml` 
 - **THEN** its identity differs from the one that the earlier release gave it, so no index of that release counts as current
 
 ### Requirement: A fault in the access file opens nothing that was closed
-Whatever `_access.yaml` says beyond entries of `readonly` and `excluded` SHALL be a fault, an unknown key and an entry that names no folder included. While the file has a fault, the system SHALL keep closed each folder that either the rules in force before or a readable entry of the file closes, also after a restart. With no earlier rules, the readable entries SHALL apply alone.
+Whatever `_access.yaml` says beyond entries of `readonly` and `excluded` SHALL be a fault, an unknown key, an entry that names no folder and an entry with a YAML tag other than `!!str` included. While the file has a fault, the system SHALL keep closed each folder that either the rules in force before or a readable entry of the file closes, also after a restart. With no earlier rules, the readable entries SHALL apply alone.
 
 #### Scenario: A slip while editing
 - **WHEN** a file that hides a folder is saved with YAML that does not parse, or with `exclude:` in place of `excluded:`
@@ -36,6 +36,10 @@ Whatever `_access.yaml` says beyond entries of `readonly` and `excluded` SHALL b
 - **WHEN** a vault with no earlier rules has a file with one entry that cannot be read
 - **THEN** the other entries of both tiers apply
 
+#### Scenario: An entry has a tag
+- **WHEN** an entry has a YAML tag in front of a folder's name, such as `!!bool Diary`
+- **THEN** the folder is closed, the owner hears of the fault, and every call still answers
+
 #### Scenario: The file is corrected
 - **WHEN** the file has no fault again
 - **THEN** its rules alone apply on the next call
@@ -48,7 +52,9 @@ A file that exists and cannot be opened, a link whose target is gone included, S
 - **THEN** every page is excluded, and the owner's refusals say why
 
 ### Requirement: A tool adds to the access file and a person opens a folder
-Over MCP and REST, the system SHALL let a tool add an entry to `_access.yaml`. It SHALL refuse a new text that has a fault, or that no longer excludes or protects all that the rules in force exclude and protect. It SHALL refuse to move or delete the file and to put anything else in its place or where its link leads. The refusal SHALL say that a person opens a folder by hand or on the command line, and SHALL quote no entry. The command line SHALL keep every operation on the file.
+Over MCP and REST, the system SHALL let a tool add an entry to `_access.yaml`. It SHALL refuse a new text that has a fault, that is longer than 64 KiB, that repeats a part by a YAML alias or holds lists far inside each other, or that no longer excludes or protects all that the rules in force exclude and protect. It SHALL refuse to move or delete the file and to put anything else in its place or where its link leads. The refusal SHALL say that a person opens a folder by hand or on the command line, and SHALL quote no entry. The command line SHALL keep every operation on the file.
+
+In a Cloud cell, where the owner has neither way, the system SHALL let the owner's tools save a text that opens a folder, and a refusal there SHALL say so. Every other refusal SHALL stay for the owner of a cell, and every refusal for each other caller.
 
 #### Scenario: A tool closes one more folder
 - **WHEN** the owner's assistant saves the file with every entry that it has and a new one under `excluded:`
@@ -65,6 +71,14 @@ Over MCP and REST, the system SHALL let a tool add an entry to `_access.yaml`. I
 #### Scenario: A tool moves the file away
 - **WHEN** a call moves, deletes or restores the file, or deletes the folder that holds the file that `_access.yaml` links to
 - **THEN** the call is refused, and the file stays where it is
+
+#### Scenario: A tool saves a text that a later read could not take
+- **WHEN** a call saves a text that keeps every entry and adds one with a YAML tag, or that is longer than 64 KiB
+- **THEN** the call is refused, in a Cloud cell too, and the file keeps its bytes
+
+#### Scenario: The owner of a Cloud cell opens a folder
+- **WHEN** the owner's assistant saves the file without an entry in a Cloud cell
+- **THEN** the folder is open from the next call, while the same text from another caller is refused
 
 #### Scenario: A person opens a folder
 - **WHEN** a person takes an entry out by hand or on the command line

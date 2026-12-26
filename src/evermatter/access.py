@@ -398,7 +398,7 @@ def _keep(vault_root: Path, rules: _Rules) -> None:
     """Keep the rules in force for the next process. A vault without a state folder keeps none."""
     from . import durable_write, state_paths
 
-    text = json.dumps({"fingerprint": rules.fingerprint, **rules.tiers}, ensure_ascii=False, sort_keys=True) + "\n"
+    text = json.dumps({"fingerprint": rules.fingerprint, **rules.tiers}, sort_keys=True) + "\n"
     try:
         target = state_paths.vault_state_dir(vault_root) / KEPT_RULES_FILENAME
         if target.parent.is_dir() and not (target.is_file() and target.read_bytes() == text.encode("utf-8")):
@@ -439,6 +439,17 @@ def unread_rules(vault_root: Path) -> str | None:
     return _UNOPENED.get(key) or (None if rules is None else rules.fault)
 
 
+class _Loader(yaml.SafeLoader):
+    """The loader that keeps a tag that the author wrote apart from the type that YAML gives a plain name."""
+
+    def compose_scalar_node(self, anchor: str | None) -> yaml.ScalarNode:
+        written = self.peek_event().tag
+        node = super().compose_scalar_node(anchor)
+        if node.tag == written != "tag:yaml.org,2002:str":
+            node.tag = f"!{written}"
+        return node
+
+
 def read_config(raw: bytes) -> Reading:
     """Read the bytes of `_access.yaml`. Each entry is relative to the managed root.
 
@@ -449,7 +460,7 @@ def read_config(raw: bytes) -> Reading:
     """
     tiers = _empty_policy()
     try:
-        loader = yaml.SafeLoader(raw.decode("utf-8"))
+        loader = _Loader(raw.decode("utf-8"))
         try:
             document = loader.get_single_node()
             if isinstance(document, yaml.MappingNode):
@@ -458,6 +469,8 @@ def read_config(raw: bytes) -> Reading:
             loader.dispose()
     except UnicodeError:
         return Reading(tiers, "it is not UTF-8 text", whole=False, parsed=False)
+    except RecursionError:
+        return Reading(tiers, "it holds lists too far inside each other", whole=False, parsed=False)
     except yaml.YAMLError as error:
         mark = getattr(error, "problem_mark", None)
         return Reading(tiers, "it is not valid YAML" + (f" (line {mark.line + 1})" if mark else ""), whole=False, parsed=False)
@@ -500,7 +513,7 @@ def _beside(value: yaml.Node) -> list[tuple[yaml.Node, str | None]]:
     `Personal: [Diary]` means a tree to its author, and `path: Private` a label. The name closes whatever it means,
     the text behind the colon closes too, and the owner hears that the line may not say what they meant.
     """
-    if _is_null(value) or value.tag == "tag:yaml.org,2002:bool":
+    if _is_null(value) or (isinstance(value, yaml.ScalarNode) and value.tag == "tag:yaml.org,2002:bool"):
         return []
     return [(value, "has a colon behind a name; write each folder on its own line after a dash")]
 
@@ -519,13 +532,15 @@ def _entry_fault(entry: yaml.Node, *, alone: bool) -> str | None:
         return "reads as one folder name; write each folder on its own line after a dash"
     if "*" in entry.value:
         return "holds a `*`, which matches nothing; name the folder alone"
+    if any("\ud800" <= char <= "\udfff" for char in entry.value):
+        return "holds half a character, which no text file can hold; write the name as it is"
     if _slashes(entry.value).casefold() == managed_root_rel(layout=Layout.NESTED).casefold():
         return "names the whole managed folder; name a folder inside it"
     return None
 
 
 def _is_null(node: yaml.Node) -> bool:
-    return node.tag == "tag:yaml.org,2002:null"
+    return isinstance(node, yaml.ScalarNode) and node.tag == "tag:yaml.org,2002:null"
 
 
 def _entry(value: str) -> str:
@@ -562,12 +577,13 @@ def _identity(raw: bytes, tiers: dict[str, list[str]]) -> str:
     plain = hashlib.sha256(raw).hexdigest()
     try:
         before = yaml.safe_load(raw)
-    except (yaml.YAMLError, ValueError):
-        before = None
-    before = before if isinstance(before, dict) else {}
-    lists = {name: before.get(name) or [] for name in tiers}
-    if all(isinstance(lists[name], (list, dict)) and [_slashes(str(x)) for x in lists[name]] == tiers[name]
-           and all(map(str.isascii, tiers[name])) for name in tiers):
+        before = before if isinstance(before, dict) else {}
+        lists = {name: before.get(name) or [] for name in tiers}
+        same = all(isinstance(lists[name], (list, dict)) and [_slashes(str(x)) for x in lists[name]] == tiers[name]
+                   for name in tiers)
+    except Exception:  # noqa: BLE001 - a tag or a long number can fail in any way, and then no earlier reading exists
+        same = not any(tiers.values())
+    if same and all(map(str.isascii, (x for entries in tiers.values() for x in entries))):
         return plain
     return hashlib.sha256(f"{plain}\0{json.dumps(tiers, sort_keys=True)}".encode()).hexdigest()
 
@@ -800,6 +816,34 @@ def refuse_if_excluded(vault_root: Path, rel_path: str) -> bool:
 
 #: How a folder that `_access.yaml` closes opens again, for the answer to a tool that would open it.
 PERSON_OPENS = "To open a folder, a person edits the file by hand or on the command line."
+OWNER_OF_A_CELL_OPENS = "To open a folder, save the file without its entry."
+
+
+def who_opens() -> str:
+    """How a folder that `_access.yaml` closes opens again, for the answer to this caller."""
+    return OWNER_OF_A_CELL_OPENS if _owns_this_cell() else PERSON_OPENS
+
+
+def _owns_this_cell() -> bool:
+    """Whether the caller is the owner of the Cloud cell that this process serves, with no narrower read view."""
+    from . import cloud_cell
+    from .governance import principal, raw_protection
+
+    who = principal.effective_principal()
+    return cloud_cell.cloud_mode_enabled() and raw_protection.is_owner(who) and who.read_view is None
+
+
+def _lists_plainly(text: str) -> bool:
+    """Whether the text repeats no part and nests no deeper than lists of folders do, so every read takes it whole."""
+    depth = 0
+    try:
+        for event in yaml.parse(text, Loader=yaml.SafeLoader):
+            depth += isinstance(event, yaml.CollectionStartEvent) - isinstance(event, yaml.CollectionEndEvent)
+            if isinstance(event, yaml.AliasEvent) or depth > 8:
+                return False
+    except yaml.YAMLError:  # `read_config` says what is wrong.
+        pass
+    return True
 
 
 def rules_refusal(vault_root: Path, rel_path: str, text: str | None) -> str | None:
@@ -809,6 +853,9 @@ def rules_refusal(vault_root: Path, rel_path: str, text: str | None) -> str | No
     opens a folder: by hand or on the command line. So the new text must close and protect all that the rules in force
     do now. `text` is the whole new text at `rel_path`. It is None when a door moves, deletes or fills that place, which
     no tool does to the access file. The answer quotes no entry. A path that holds no access rules gets None.
+
+    The owner of a Cloud cell has no other door to the file, so there their assistant takes an entry out too. This ends
+    when they have a page of their own to open a folder. No caller saves a text that a later read could not take whole.
     """
     from . import layout  # It imports modules that import this one, as `principal` does.
     from .governance import principal
@@ -821,11 +868,20 @@ def rules_refusal(vault_root: Path, rel_path: str, text: str | None) -> str | No
     # A path through the file would put a folder in its place, whatever the text.
     if text is None or holds_access_rules(root, posixpath.dirname(rel_path.replace("\\", "/"))):
         return (f"a tool can add a folder to `{ACCESS_FILENAME}`, but it cannot move or delete the file, or put something "
-                f"else in its place. {PERSON_OPENS}")
-    after = read_config(text.encode("utf-8"))
+                f"else in its place. {who_opens()}")
+    raw = text.encode("utf-8", "surrogatepass")
+    if len(raw) > PUBLICATION_POLICY_MAX_BYTES:
+        return (f"the new text of `{ACCESS_FILENAME}` is longer than {PUBLICATION_POLICY_MAX_BYTES // 1024} KiB, and no "
+                f"longer file is read everywhere. Shorten it, and keep every entry that the file has now. {who_opens()}")
+    if not _lists_plainly(text):
+        return (f"the new text of `{ACCESS_FILENAME}` repeats a part with `*`, or holds lists far inside each other. Write "
+                f"each folder on its own line, and keep every entry that the file has now. {who_opens()}")
+    after = read_config(raw)
     if after.fault is not None:
         return (f"the new text of `{ACCESS_FILENAME}` has a fault: {after.fault}. Correct it, and keep every entry that "
-                f"the file has now. {PERSON_OPENS}")
+                f"the file has now. {who_opens()}")
+    if _owns_this_cell():
+        return None
     _fingerprint, now, fail_closed = _policy_state(root)
     closed = {_place(entry) for entry in layout.read_selectors(tuple(after.tiers["excluded"]))}
     held = closed | {_place(entry) for entry in layout.read_selectors(tuple(after.tiers["readonly"]))}

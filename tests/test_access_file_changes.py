@@ -14,8 +14,8 @@ from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
 from test_access_doors import KB, NOTES, RULES, _ask, _build, _file
 
-from evermatter import access
-from evermatter.governance.principal import owner_principal
+from evermatter import access, cloud_cell
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
 RULES_FILE = f"{KB}/_access.yaml"
 SPARE = f"{NOTES}/spare.yaml"
@@ -68,6 +68,16 @@ _OPENS = {
     "a name that is no list": _save(f"{RULES}closed:\n  - Notes/Later\n"),
     "text at the end that is no entry": _file("append", path=RULES_FILE, content="closed: Notes/Later\n"),
 }
+#: Texts that keep every entry, and that a later read could not take whole.
+_UNREADABLE = {
+    "a tag for a truth value": _save(f"{RULES}  - !!bool Later\n"),
+    "a tag for a time": _save(f"{RULES}  - !!timestamp Later\n"),
+    "half a character": _save(f'{RULES}  - "\\ud800"\n'),
+    "lists far inside each other": _save(f"{RULES}  - {'[' * 2000}{']' * 2000}\n"),
+    "parts far inside each other": _save(f"{RULES}{'<<: {' * 100}{'}' * 100}\n"),
+    "a part that repeats another": _save(f"{RULES}  - &later Notes/Later\n  - *later\n"),
+    "a text that is too long": _save(f"{RULES}# {'x' * access.PUBLICATION_POLICY_MAX_BYTES}\n"),
+}
 _MOVES = {
     "delete": _file("delete", path=RULES_FILE, confirm=True),
     "move away": _file("move", old_path=RULES_FILE, new_path=f"{NOTES}/rules.yaml"),
@@ -108,14 +118,45 @@ def _still_ruled(ruled: Path) -> None:
 
 
 @pytest.mark.parametrize("surface", TOOLS)
-@pytest.mark.parametrize("change", [*_OPENS, *_MOVES])
+@pytest.mark.parametrize("change", [*_OPENS, *_UNREADABLE, *_MOVES])
 def test_a_tool_takes_no_folder_out_of_the_access_file(ruled: Path, change: str, surface: str) -> None:
-    answer = _asked(ruled, surface, (_OPENS | _MOVES)[change])
+    answer = _asked(ruled, surface, (_OPENS | _UNREADABLE | _MOVES)[change])
 
     assert (ruled / RULES_FILE).read_text(encoding="utf-8") == RULES, answer
     assert access.PERSON_OPENS in answer
     # The refusal names no folder of the file.
     assert "Closed" not in answer.replace(json.dumps(RULES), "")
+
+
+def test_a_refusal_says_how_long_the_access_file_may_be(ruled: Path) -> None:
+    assert "longer than 64 KiB" in _asked(ruled, "mcp", _UNREADABLE["a text that is too long"])
+
+
+@pytest.mark.parametrize("change", [*_UNREADABLE, *_MOVES])
+def test_the_owner_of_a_cell_keeps_an_access_file_that_can_be_read(
+    ruled: Path, change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(cloud_cell.CLOUD_MODE_ENV, "1")
+    answer = _asked(ruled, "mcp", (_UNREADABLE | _MOVES)[change])
+
+    assert (ruled / RULES_FILE).read_text(encoding="utf-8") == RULES, answer
+    # The owner of a cell has no command line, so the answer names the way that they have.
+    assert access.PERSON_OPENS not in answer and access.OWNER_OF_A_CELL_OPENS in answer
+
+
+def test_the_owner_of_a_cell_opens_a_folder_and_another_caller_does_not(
+    ruled: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened, page = RULES.replace(_CLOSED, ""), f"{NOTES}/Closed/hidden.md"
+    monkeypatch.setenv(cloud_cell.CLOUD_MODE_ENV, "1")
+    owner = owner_principal(surface="mcp")
+    for other in (RequestPrincipal(audience_id="principal:guest", surface="mcp"), owner.with_read_view("served")):
+        with request_scope(other):
+            assert access.PERSON_OPENS in access.rules_refusal(ruled, RULES_FILE, opened)
+
+    answer = _asked(ruled, "mcp", _save(opened))
+    assert (ruled / RULES_FILE).read_text(encoding="utf-8") == opened, answer
+    assert access.access_tier(ruled, page) == access.TIER_READ_WRITE
 
 
 @pytest.mark.parametrize("change", _EDITS)
