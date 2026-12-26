@@ -216,7 +216,7 @@ def _in_episode_folder(vault_root: Path, rel: str) -> bool:
     )
 
 
-def _admit_destination(vault_root: Path, rel: str) -> None:
+def admit_destination(vault_root: Path, rel: str) -> None:
     """Admit a move destination before any existence check.
 
     A limited caller may create only in a capture namespace, and this policy answers first. A
@@ -1141,7 +1141,7 @@ def _safe_leaf(vault_root: Path, destination: PurePosixPath, *, replacing: str |
 
     # A caller that may not create here hears so first. `unique_page_path` asks the boundary again for each
     # numbered name in the same folder; a refusal there raises the boundary's own `WRITE_REFUSED` ValueError.
-    _admit_destination(vault_root, destination.with_name(f"{stem}{suffix}").as_posix())
+    admit_destination(vault_root, destination.with_name(f"{stem}{suffix}").as_posix())
     # Links already reach the page, so titles count in a slug vault too and the name is unique across a nested
     # vault as well. The writer snapshot, as a link-bearing write takes it, always answers.
     # A restricted caller's suffix comes from a fresh identity, as a restricted create's does:
@@ -1436,7 +1436,7 @@ def _move_file_local(
     if raw_protection.marked(old_rel) and not raw_protection.marked(new_abs.name):
         new_abs = new_abs.with_name(raw_protection.PREFIX + new_abs.name)
         new_rel = new_abs.relative_to(vault_root).as_posix()
-    _admit_destination(vault_root, new_rel)
+    admit_destination(vault_root, new_rel)
     # Decided before any destination existence check, so it cannot tell a withheld view from none.
     collection_authority.refuse_view_paths(vault_root, (new_rel,), MoveFileError)
     if _in_episode_folder(vault_root, old_rel) or _in_episode_folder(vault_root, new_rel):
@@ -1534,8 +1534,8 @@ def _move_file_local(
                 new_rel = f"{new_rel}.md"
                 new_abs = new_abs.with_name(new_abs.name + ".md")
             paired_binary = (binary_rel, new_binary)
-        _admit_destination(vault_root, new_rel)
-        _admit_destination(vault_root, paired_binary[1])
+        admit_destination(vault_root, new_rel)
+        admit_destination(vault_root, paired_binary[1])
         if originals.is_note_path(binary_rel):
             if not originals.is_note_path(paired_binary[1]):
                 raise MoveFileError("INVALID_PATH", "keep the Markdown extension of the original")
