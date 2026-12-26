@@ -25,6 +25,7 @@
 - [ ] 3.2 A picture pasted into an interactive client is kept by its exact bytes, and its meaning is saved.
 - [x] 3.3 One positive case is repeated with a real assistant and the hooks after the hook began to take the client's statement of a server's source: the file is kept and its meaning saved.
   - In a first repeat the prompt named the picture without its folder, and one run did not find the file. In a second repeat the prompt gave the full path, as the client does, and every run kept the file and saved its meaning.
+- [x] 3.4 After the prompt hook began to send proof to Evidence, the case with a picture of proof passes in Claude Code with the hooks. It checks that the file is kept as Evidence and not as a Source. The recorded calls also show that the meaning is saved.
 
 Not delivered yet:
 
