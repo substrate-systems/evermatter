@@ -4881,8 +4881,16 @@ def _census_covers_collection(census: Sequence[vault.DirectoryCensusGuard], sour
 
 
 def require_candidate_manifest_visibility(vault_root: Path, manifest_path: str) -> None:
-    """Gate create preflight before caller-controlled manifest bytes are parsed."""
+    """Gate create preflight before caller-controlled manifest bytes are parsed.
+
+    A refused path in another spelling than the stored one gets the error for its spelling, whatever is at that place.
+    """
     if not full_release_filter(Path(vault_root))(manifest_path):
+        if not egress.stored_spelling(manifest_path):
+            raise collections.CollectionError(
+                "INVALID_COLLECTION_PATH",
+                "write the collection path from the vault's top folder, with no '..', '.', double slash or backslash",
+            )
         raise collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
 
 
