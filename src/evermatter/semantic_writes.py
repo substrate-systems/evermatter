@@ -3589,6 +3589,28 @@ def _queue_observation_delta(vault_root: Path, state: Any) -> bool:
     )
 
 
+def follow_observations(vault_root: Path, paths: Sequence[str], *, points: Any) -> None:
+    """Queue the observation delta of the pages that the save core committed, by their text when the drainer comes to them.
+
+    ``points`` is the pair of the snapshot that named the pages (`due_state_queue.points_at`).
+    """
+    from . import due_state_queue
+
+    root = Path(vault_root)
+
+    def apply() -> None:
+        for path in paths:
+            try:
+                source, _guard = vault.read_guarded_text(root, root / path)
+            except FileNotFoundError:
+                continue  # a later save took the page away
+            state = semantic_contract.build_page_state(root, path, source)
+            if state.eligible_compiled:
+                _apply_observation_delta(root, state, _records_routing(root, state))
+
+    due_state_queue.offer(root, apply, points=points)
+
+
 def _due_state_block(
     vault_root: Path,
     rel_path: str,

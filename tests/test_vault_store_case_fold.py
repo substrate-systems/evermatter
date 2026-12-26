@@ -13,6 +13,7 @@ import hashlib
 import os
 import sqlite3
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,9 @@ from evermatter import (
     move_file,
     preserve,
     recover_from_trash,
+    save_state_notes,
+    save_state_typed,
+    source_taxonomy,
     vocabulary_resolution,
 )
 from evermatter import vault as vault_module
@@ -846,11 +850,64 @@ def test_files_that_a_person_adds_to_a_fuller_folder_on_disk_get_no_advice_to_le
 def test_a_domain_folder_that_holds_only_stored_binaries_takes_the_next_note(served, writer):  # noqa: F811
     experiments = f"{NOTES}/Experiments"
     write.commit(writer, write.StoreChange(
-        write.Origin.GOVERNED, "test", binaries=(write.BinaryRecord(f"{experiments}/garden/plan.png", sha(b"x"), 1),)
+        write.Origin.GOVERNED, "test",
+        binaries=tuple(write.BinaryRecord(f"{experiments}/{name}/plan.png", sha(b"x"), 1) for name in ("garden", "equipment")),
     ))
 
     assert vocabulary_resolution.resolve_notes_domain(served, "garden").destination == "garden"
     assert vault_module.respell_new_path(served, f"{experiments}/Garden/next.md") == f"{experiments}/garden/next.md"
+    # The state from which the engine saves says the same of a domain that a registry has, and marks the folder.
+    assert vocabulary_resolution.resolve_notes_domain(served, "equipment").destination == "equipment"
+    assert save_state_typed.domains(served)["places"]["equipment"] == "equipment"
+    with read.snapshot(served) as view:
+        assert "equipment" in save_state_notes.names_in(served, view, experiments)
+
+
+def _bays(root: Path, count: int) -> write.PagePut:
+    named = "".join(f"  bay{number}: {{label: Bay {number}, path_label: Bay No {number}}}\n" for number in range(count))
+    path = source_taxonomy.KIND_SPEC.overlay(root).relative_to(root).as_posix()
+    return write.PagePut(path, f"version: 1\ndomains:\n{named}".encode())
+
+
+def test_a_domain_is_filed_by_a_registry_that_the_disk_does_not_have_yet(served, writer):  # noqa: F811
+    """Defect (25 Dec 2026): between the commit of the first registry and its file, a note by its domain was refused."""
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(_bays(served, 1),)))
+    source_taxonomy.KIND_SPEC.overlay(served).unlink()  # a new vault brings a registry, so its file is there before
+
+    assert vocabulary_resolution.resolve_notes_domain(served, "bay0").destination == "Bay No 0"
+    assert save_state_typed.domains(served)["places"]["bay0"] == "Bay No 0"
+    assert "bay0" in save_state_typed.topics(served)
+
+
+def test_the_folders_of_all_domains_are_read_at_once(served, writer, monkeypatch):  # noqa: F811
+    """Catches a state that asks the store once for each domain or folder: a new topic brings a vault a domain."""
+    asked = Counter()
+
+    def count(owner: object, name: str) -> None:
+        inner = getattr(owner, name)
+
+        def counted(*given, **named):
+            asked[name] += 1
+            return inner(*given, **named)
+
+        monkeypatch.setattr(owner, name, counted)
+
+    count(read, "snapshot")
+    count(vault_module, "stored_names")
+
+    def stated(domains: int, folders: range) -> tuple[dict[str, str], dict[str, int]]:
+        pages = (write.PagePut(f"{NOTES}/Experiments/bay{number}/first.md", BODY) for number in folders)
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(_bays(served, domains), *pages)))
+        save_state_typed.domains(served)  # each registry is now read, so the counts below hold no load of one
+        asked.clear()
+        return save_state_typed.domains(served)["places"], dict(asked)
+
+    few, first = stated(1, range(1))
+    many, then = stated(300, range(240, 300))
+
+    assert few["bay0"] == "bay0"
+    assert [many[key] for key in ("bay0", "bay100", "bay299")] == ["bay0", "Bay No 100", "bay299"]
+    assert first["snapshot"] and then == first
 
 
 def test_a_domain_that_the_store_does_not_know_reuses_the_folder_on_disk(served):  # noqa: F811
