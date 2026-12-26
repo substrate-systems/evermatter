@@ -102,7 +102,7 @@ def scored(score: float) -> dict:
     (mcp(REPLY, sse=True), mcp(REPLY), "same", ()),
     (mcp({**REPLY, "body": "Ship\u2028on"}, sse=True), mcp({**REPLY, "body": "Ship\u2028on"}, sse=True), "same", ()),
     (mcp({"rendered": "generated_at: 2026-01-02T03:04:05Z"}), mcp({"rendered": "generated_at: 2026-01-02T03:04:09Z"}),
-     "same", ()),
+     "differs", ("truth", "$.reply.rendered:value")),
     (mcp(REPLY), mcp({**REPLY, "body": "Ship on Monday"}), "differs", ("truth", "$.reply.body:value")),
     (mcp({**REPLY, "mtime": 1}), mcp({**REPLY, "mtime": 2}), "differs", ("$.reply.mtime:value",)),
     (mcp({"rows": [{"id": 1}, {"id": 2}]}), mcp({"rows": [{"id": 2}, {"id": 1}]}), "differs", ("truth", "$.reply.rows[]:order")),
@@ -606,8 +606,11 @@ def linked(why: str) -> dict:
 
 #: Each excuse there is: two replies that differ in nothing else, what the worker marked, and how the pair was asked.
 EXCUSES = {
-    "clock": ({"rendered": "generated_at: 2026-01-02T03:04:05Z"}, {"rendered": "generated_at: 2026-01-02T03:04:09Z"}, [], {}),
-    "volatile": ({**REPLY, "disk_warning": "The disk is almost full."}, REPLY, [], {}),
+    "clock": ({"coverage": {"computed_at": "2030-01-02T03:04:05Z", "last_success": "unknown",
+                            "last_success_age_seconds": "unknown"}}, {"coverage": {"computed_at": "2030-01-02T03:04:06Z",
+                            "last_success": "unknown", "last_success_age_seconds": "unknown"}}, [], {}),
+    "volatile": ({**REPLY, "disk_warning": "A queued save has waited 40 minutes."},
+                 {**REPLY, "disk_warning": "A queued save has waited 41 minutes."}, [], {}),
     "last-place": (scored(0.7123), scored(0.7124), [], {}),
     "notice": ({**REPLY, "save_notice": NAMED}, REPLY, [], {}),
     "notice-without-names": ({**REPLY, "save_notice": NAMED}, {**REPLY, "save_notice": ONE_FAILED}, [], {}),
@@ -643,7 +646,11 @@ def test_no_excuse_hides_a_page_that_only_the_engine_names(excuse):
     how = {"moved": asked.get("moved", False), "marked": marks is not None}
 
     def judged(engine, again):
-        return settled(compare(mcp(worker), mcp(engine), marks, recall=asked.get("recall", False)), again=again, **how)
+        from test_reply_volatile import window
+
+        times = window("2030-01-02T03:04:05Z"), window("2030-01-02T03:04:06Z")
+        found = compare(mcp(worker), mcp(engine), marks, recall=asked.get("recall", False), observed=times)
+        return settled(found, again=again, **how)
 
     excused = judged(door, False)
     assert not forbidding(excused.verdict, excused.classes), "the excuse is one"

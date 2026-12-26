@@ -599,7 +599,7 @@ class Gate:
             tallies = [read_door_shadow.Tally(told, why, count)
                        for told, why, count in (() if worker is None else worker.unasked)]
             if attempt.served or attempt.kept_back and let_in:
-                compared, marks = self._compare(attempt, reply, worker, copy, rest=scope["path"] != "/mcp")
+                compared, marks = self._compare(attempt, reply, worker, copy, took, rest=scope["path"] != "/mcp")
                 if compared is not None:
                     behind = compared.verdict == read_door_shadow.WORKER_BEHIND
                     uneven, again = compared.notice is not None, first is not None
@@ -691,7 +691,7 @@ class Gate:
         return b"".join(message.get("body", b"") for message in reply if message["type"] == "http.response.body")
 
     @staticmethod
-    def _compare(attempt: read_door.Attempt, reply: list[dict[str, Any]], worker: Any, copy: str, *,
+    def _compare(attempt: read_door.Attempt, reply: list[dict[str, Any]], worker: Any, copy: str, took: float, *,
                  rest: bool = False) -> tuple[Any, Any]:
         """The judge's verdict on this door's reply, or on what it kept back when it handed the read back; or why there
         was nothing to compare with. And the marks of what both reads leave to record."""
@@ -720,7 +720,11 @@ class Gate:
         try:
             if not attempt.served:
                 return handed_back(worker.body, left, attempt.kept_back, rest=rest), marks
+            # All three processes share a monotonic clock. For a held reply use its original duration.
+            epoch = time.time() - time.monotonic()
+            end, start = epoch + worker.ended, epoch + attempt.started
             return compare(worker.body, Gate._body(reply), marks, attempt.kept_back,
+                           observed=((end - worker.ms / 1000, end), (start, start + took / 1000)),
                            recall=read_door.command_of(attempt.command) == read_door.RECALL, rest=rest,
                            lets_go=attempt.lets_go), marks
         except ValueError:

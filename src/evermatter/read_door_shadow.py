@@ -52,6 +52,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, call_ledger, read_door, reply_judge, sidecar_store, state_paths
+from .reply_volatile import Window
 from .write_intake_notice import NOTICE_KEY
 
 log = logging.getLogger(__name__)
@@ -79,8 +80,6 @@ NOT_COMPARED_IN_A_HUNDRED = 10
 #: How far a file's time may lie behind the clock: the kernel stamps a file with its last tick.
 _FILE_TICK_SECONDS = 0.01
 
-#: The second in which a rendered collection was written, wherever a reply states it: each process writes its own.
-_CLOCK = re.compile(rb'(generated_at[\\": ]+)[0-9T:.-]+Z')  # nosemgrep: ep-word-regex -- one field's own form
 #: The code that a refusal's text begins with. What follows it may quote the vault.
 _CODE = re.compile(r"(?:Error calling tool '\w+': )?([A-Z][A-Z0-9_]+)(?::|$)")  # nosemgrep: ep-word-regex -- an error's own form
 #: The refusals of a worker that had no time for the read. Every other refusal is a decision about the read, the caller or
@@ -197,36 +196,43 @@ class Answer:
     result: Any
     around: Any
     refused: str | None
+    events: tuple[Any, ...] = ()
 
     @classmethod
     def read(cls, body: bytes, *, rest: bool = False) -> Answer:
         """The answer in one MCP reply, JSON or an event stream, or in one reply over ``rest``. Raises ``ValueError``
         when it holds none."""
-        text = _CLOCK.sub(rb"\1", body).decode("utf-8")
+        text = body.decode("utf-8")
         if rest:
-            return cls._enveloped(json.loads(text))
-        message = _message(text)
+            return cls._enveloped(_json(text))
+        message, events = _message(text)
         result = message.get("result")
         if not isinstance(result, dict) or result.get("isError") is True:
             code = _CODE.match(_said(message))
-            return cls(None, None, code[1] if code else "UNNAMED")
+            return cls(None, message, code[1] if code else "UNNAMED", events)
         structured = result.get("structuredContent")
+        around = dict(result)
         if (result.get("_meta") or {}).get("fastmcp", {}).get("wrap_result"):
+            if not isinstance(structured, dict) or "result" not in structured:
+                raise ValueError("the wrapped reply has no result")
+            around["structuredContent"] = {**structured, "result": None}
             structured = structured["result"]
+        elif "structuredContent" in result:
+            around["structuredContent"] = None
         if isinstance(structured, dict) and isinstance(error := structured.get("error"), dict):
-            # The tool words its refusal in a reply of its own (`command_surface.agent_refusal_result`).
-            return cls(None, None, str(error.get("code") or "UNNAMED"))
-        content = [
-            {**part, "text": _same_or_text(part["text"], structured)} if isinstance(part, dict) and "text" in part
-            else part for part in result.get("content") or ()]
-        return cls(structured, {**message, "result": {**result, "structuredContent": None, "content": content}}, None)
+            return cls(None, message, str(error.get("code") or "UNNAMED"), events)
+        if isinstance(result.get("content"), list):
+            around["content"] = [
+                {**part, "text": _same_or_text(part["text"], structured)}
+                if isinstance(part, dict) and isinstance(part.get("text"), str) else part for part in result["content"]]
+        return cls(structured, {**message, "result": around}, None, events)
 
     @classmethod
     def _enveloped(cls, envelope: Any) -> Answer:
         """The answer in the envelope of the REST facade."""
         said = envelope.get("success") if isinstance(envelope, dict) else None
         if said is False and isinstance(error := envelope.get("error"), dict):
-            return cls(None, None, str(error.get("code") or "UNNAMED"))
+            return cls(None, envelope, str(error.get("code") or "UNNAMED"))
         if said is not True or "data" not in envelope:
             raise ValueError("the reply answers no call")
         return cls(envelope["data"], {**envelope, "data": None}, None)
@@ -240,24 +246,60 @@ def _said(message: dict[str, Any]) -> str:
         return ""
 
 
-def _message(text: str) -> dict[str, Any]:
-    if not text.lstrip().startswith("{"):
-        # The last event that answers the call. A line ends at a newline only: JSON may hold other separators.
-        events = ("\n".join(line[5:].strip() for line in event.split("\n") if line.startswith("data:"))
-                  for event in text.replace("\r\n", "\n").split("\n\n"))
-        text = next((data for data in reversed(list(events)) if '"jsonrpc"' in data), "")
-    message = json.loads(text)
-    if not isinstance(message, dict) or not {"result", "error"} & message.keys():
-        raise ValueError("the reply answers no call")
-    return message
+def _json(text: str) -> Any:
+    def unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
+        result = dict(items)
+        if len(result) != len(items):
+            raise ValueError("two fields of the reply have the same name")
+        return result
+
+    return json.loads(text, object_pairs_hook=unique)
+
+
+def _message(text: str) -> tuple[dict[str, Any], tuple[Any, ...]]:
+    """One result and the events around it. A single message has the same meaning over JSON and SSE."""
+    if text.lstrip().startswith("{"):
+        events = [("message", _json(text))]
+    else:
+        events = []
+        # Split only on the line ends of the event stream. A JSON string can hold other separators.
+        for event in text.replace("\r\n", "\n").replace("\r", "\n").split("\n\n"):
+            kind, data = "message", []
+            for line in event.split("\n"):
+                key, _, value = line.partition(":")
+                if key == "data":
+                    data.append(value.removeprefix(" "))
+                elif key == "event":
+                    kind = value.lstrip() or "message"
+            if data:
+                events.append((kind, _json("\n".join(data))))
+    for index in reversed(range(len(events))):
+        kind, message = events[index]
+        if isinstance(message, dict) and {"result", "error"} & message.keys():
+            events[index] = (kind, None)
+            return message, tuple(events)
+    raise ValueError("the reply answers no call")
 
 
 def _same_or_text(text: str, structured: Any) -> Any:
-    """The text of a reply that repeats its structured result, as a mark that it does; any other text as it is."""
+    """A repeated result must repeat the presentation order too."""
     try:
-        return {"repeats": True} if reply_judge.same(json.loads(text), structured) else text
+        if json.dumps(_json(text), ensure_ascii=False) == json.dumps(structured, ensure_ascii=False):
+            return {"repeats": True}
     except ValueError:
-        return text
+        pass
+    return text
+
+
+def _reordered(left: Any, right: Any) -> bool:
+    """Compare the presentation of common fields without counting an omitted field as a reordering."""
+    if isinstance(left, dict) and isinstance(right, dict):
+        common = [key for key in left if key in right]
+        return common != [key for key in right if key in left] or any(
+            _reordered(left[key], right[key]) for key in common)
+    if isinstance(left, list) and isinstance(right, list) and len(left) == len(right):
+        return any(_reordered(a, b) for a, b in zip(left, right, strict=True))
+    return False
 
 
 def _warm(mine: dict[str, Any], its: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
@@ -465,10 +507,12 @@ def _beyond(its: Any, carried: Any, left: list[str] | None) -> list[str]:
             if read_door.mark({"kind": read_door.CUT_OUT, "name": name}) not in (left or ())]
 
 
-def _differences(mine: Any, its: Any, left: list[str] | None = None, kept: list[str] | None = None) -> list[str]:
+def _differences(mine: Any, its: Any, left: list[str] | None = None, kept: list[str] | None = None, *,
+                 observed: tuple[Window, Window] | None = None) -> list[str]:
     """The classes of two parts of a reply, and of what the two reads leave to record. ``_beyond`` judges the pages."""
     return [diff.cls for diff in reply_judge.classify(
-        {"reply": mine, "intents": {"marks": left or []}}, {"reply": its, "intents": {"marks": kept or []}}, reply_judge.name)
+        {"reply": mine, "intents": {"marks": left or []}}, {"reply": its, "intents": {"marks": kept or []}}, reply_judge.name,
+        observed=observed)
         if diff.cls != reply_judge.GOVERNANCE]
 
 
@@ -577,7 +621,7 @@ def told_of_saves(worker: bytes, door: bytes | None, *, rest: bool = False) -> s
 
 def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | None = None,
             kept_back: dict[str, str] | None = None, *, recall: bool = False, rest: bool = False,
-            lets_go: Callable[[str], bool] | None = None) -> Compared:
+            lets_go: Callable[[str], bool] | None = None, observed: tuple[Window, Window] | None = None) -> Compared:
     """The judge's verdict on two replies to one request, a ``recall`` or a read, over MCP or over ``rest``.
 
     ``marks`` is what the two reads leave to record, or None when the worker cannot say. ``kept_back`` is what the
@@ -659,7 +703,9 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
                      # nosemgrep: ep-lexical-intent -- a key of the machine's own reply, not a word in a text
                      else {**reply, "diagnostics": _unsized(reply["diagnostics"])} if "diagnostics" in reply else reply
                      for reply in (mine, its))
-    found = _differences(mine, its, left, kept)
+    found = _differences(mine, its, left, kept, observed=observed)
+    if not recall and not short and _reordered(mine, its):
+        found.append("$.reply:order")
     if both and recall and found:
         from .recall_fit import uncut
 
@@ -673,8 +719,11 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         excused[WORKER_WARMING] = quotes
     if ours.refused != theirs.refused:
         found.append(f"$.refused.{ours.refused}:{'missing' if theirs.refused is None else 'value'}")
-    elif ours.refused is None:
+    else:
         found += _differences(ours.around, theirs.around)
+    if json.dumps(ours.events) != json.dumps(theirs.events):
+        found.append("$.events:order")
+        beyond.extend(_beyond([event for _, event in theirs.events], [event for _, event in ours.events], known))
     leaked = cut and _withheld_there(beyond, theirs.result, ours.result, known or [], kept_back or {})
     harmless = not alone and not leaked and all(map(lets_go or (lambda _name: False), beyond))
     if behind and recall and (found or beyond) and harmless:
