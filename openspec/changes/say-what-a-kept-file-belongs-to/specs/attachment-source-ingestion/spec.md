@@ -89,6 +89,16 @@ A value SHALL name a page by its ref, id, path or whole title, with or without l
 - **WHEN** a call gives a title inside `[[` and `]]`
 - **THEN** the save links the page as it does for the bare title
 
+#### Scenario: A path as a link shows it
+
+- **WHEN** a call gives a page's full path without the file ending, bare or inside `[[` and `]]`
+- **THEN** the save links that page
+
+#### Scenario: A current and an archived page share a title
+
+- **WHEN** a call gives a title that one current page and one archived or replaced page have
+- **THEN** the save links the current page
+
 ### Requirement: A name that links nothing never stops a save
 
 When the save cannot link a value, it SHALL still store the file and link the other values. The reply SHALL then hold one sentence for that value in `not_linked`. The sentence SHALL name the value and say how to link the file later. The words SHALL be the same for a missing page, one that the caller may not read in full and one that takes no link.
@@ -161,7 +171,7 @@ When the server accepts a save for later, it SHALL resolve `belongs_to` when it 
 
 #### Scenario: A long outcome
 
-- **WHEN** the outcome of a save of files is too long to be kept whole
+- **WHEN** the outcome of a save of files, or of text, is too long to be kept whole
 - **THEN** its shortened form still holds `linked_to` and `not_linked`
 
 ### Requirement: An upload checks its names twice
@@ -195,6 +205,16 @@ A save with `upload` SHALL resolve `belongs_to` before it issues the ticket. Its
 - **WHEN** a named page is deleted and a new page gets its title before the file arrives
 - **THEN** the file is not linked to the new page
 
+#### Scenario: A picture's meaning is still asked for
+
+- **WHEN** a picture with a named page arrives
+- **THEN** the answer to the send holds `linked_to`, and it still asks for what the picture means
+
+#### Scenario: The status of an upload is read later
+
+- **WHEN** a caller reads the status of an upload after its file was saved
+- **THEN** the answer names the file's page, and it holds neither `linked_to` nor `not_linked`
+
 #### Scenario: A page without a stored id moves
 
 - **WHEN** a named page that stores no id moves before the file arrives
@@ -219,6 +239,16 @@ When the vault already holds the same bytes or text, the save SHALL write no lin
 
 - **WHEN** a restricted caller sends a stored file again, and its page links a page that the caller may not see
 - **THEN** the reply equals the reply for a stored file without that link
+
+#### Scenario: The same text under one identity
+
+- **WHEN** a call sends stored text again with its `source_identity` and names a page that the stored page does not link
+- **THEN** the reply lists `belongs_to` as not saved
+
+#### Scenario: The same held file is adopted again
+
+- **WHEN** `save_evidence` adopts a held file that is stored already and names a page that the stored page does not link
+- **THEN** the reply lists `belongs_to` as not saved
 
 #### Scenario: The same file through an upload
 

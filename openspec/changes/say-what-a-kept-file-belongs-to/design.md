@@ -40,7 +40,7 @@ The link has the form that `transcript_links.link_to` writes: the full path in l
 
 ### D2. One function turns a value into a link
 
-One function (to be built) serves both tools. For each value it takes off the link brackets, because the lookup does not. Then it calls `page_names.resolve_page` with `prefer_editable`. That lookup is exact and reads no aliases. It follows refs, ids, paths and titles, and drops the matches that the caller may not see. The lookup gives an unknown value back as it came, so the function checks that the page exists. It refuses four kinds of answer, all in the same words:
+One function (to be built) serves both tools. For each value it takes off the link brackets, because the lookup does not. Then it calls `page_names.resolve_page` with `prefer_editable`. That lookup is exact and reads no aliases. It follows refs, ids, paths and titles, and drops the matches that the caller may not see. The lookup gives a path without its file ending back as it came, and link brackets hold such a path. The function therefore adds the ending when a page stands there. It gives an unknown value back in the same way, so the function then checks that the page exists. It refuses four kinds of answer, all in the same words:
 
 - no page, or a ref that the lookup refuses;
 - a page that the caller may not read in full (`duplicates.withheld`);
@@ -49,7 +49,7 @@ One function (to be built) serves both tools. For each value it takes off the li
 
 `prefer_editable` is what keeps a saved file from taking a title from a person's page. The third refusal covers the case where only the saved file has the title.
 
-An ambiguous title raises `AmbiguousTitle`, which already lists only candidates that the caller may see. A title that cannot be checked yet raises `PageTitlesWarming` or `PageLookupDeadline`. The function turns each into its own sentence. No unexpected error of the lookup may stop the save either. It counts as "could not be checked".
+When a current page and an archived or replaced one share a title, the lookup gives the current page. An ambiguous title raises `AmbiguousTitle`, which already lists only candidates that the caller may see. A title that cannot be checked yet raises `PageTitlesWarming` or `PageLookupDeadline`. The function turns each into its own sentence. No unexpected error of the lookup may stop the save either. It counts as "could not be checked".
 
 ### D3. Two reply keys, not warnings
 
@@ -67,7 +67,7 @@ After a finished save, the sentence says which link to put in a line of the page
 
 The queue keeps the arguments of the call and runs the same command later as the sender. The names are resolved there, so nothing is stored about a page that the sender could see earlier. An acceptance says nothing about links, because nobody knows the result yet.
 
-The settled outcome keeps the whole reply up to a size limit. Above it, `compact_source_outcome` keeps a few keys, and it gains the two new ones. A login that may not read stored details gets neither, through the check that exists (`_stored_details_admitted`).
+The settled outcome keeps the whole reply up to a size limit. Above it, one of two branches of `_bounded_outcome` cuts it. For files, `compact_source_outcome` keeps a few keys. For every other save, the branch keeps no list at all. Both gain the two new keys. A login that may not read stored details gets neither, through the check that exists (`_stored_details_admitted`).
 
 ### D5. An upload: resolve at issue, judge at arrival
 
@@ -84,14 +84,18 @@ This is the rule of "An upload checks its names twice", and the code that carrie
 | was merged into another page | links the page that its ref names then. This change adds no rule for it |
 | lost its title to a new page | does not link the new page, because the title is not looked up again |
 
-Two places would lose the field without an error. `_save_on_arrival` copies a fixed set of keys from the ticket, and it takes only the first file row of the reply. Both must carry the new keys. `_saved_answer` then puts each sentence of `not_linked` among the steps in `next`.
+Three places would lose the field without an error. `_save_on_arrival` copies a fixed set of keys from the ticket. For Evidence and, in `_save_source_on_arrival`, for a Source, the arrival takes only the first file row of the reply. All three must carry the new keys. `_saved_answer` then puts each sentence of `not_linked` among the steps in `next`.
 
 A value that links nothing at issue leaves the ticket. The caller has read its sentence, so the send does not repeat it.
 
+**The stored receipt holds neither key.** The arrival stores its receipt, and a status read gives it later after a check of the file's own page alone (`visible_saved_receipt`). A title in it could name a page that was hidden since. So only the answer to the send holds the two keys. A later status read names the file's page, and that page shows its links as far as the reader may see them.
+
+**The picture's next step keeps its words.** The answer to an uploaded picture asks for what the picture means, on the pages of the people and work, with a link to the picture. That link says where the line on those pages comes from. `belongs_to` does not say what the picture means, so it does not replace the step.
+
 ### D6. Repeats, corrections, adoption and archives
 
-- **Repeat.** `_fields_not_applied` and `evidence_reuse.fields_left_out` compare the pages, not the words of the call. They list `belongs_to` only for a page that the stored file does not link. `kept` leaves out each page that the caller may not read in full. When the only difference is a hidden link, the reply is silent.
-- **Correction.** `correction_carry` gains the field. The carried links are copied as they stand and are not resolved again. A link that the caller may not see is therefore neither lost nor reported. A replaced Source stays out of the inbound read, as `source_corrections.silence` decides today.
+- **Repeat.** `_fields_not_applied` and `evidence_reuse.fields_left_out` compare the pages, not the words of the call. They list `belongs_to` only for a page that the stored file does not link. Two repeats return before that comparison today: text with a `source_identity` that is stored already (`add`), and an adopted Evidence file (`_replayed_evidence`), which compares the sensitivity alone. Both gain the comparison. `kept` leaves out each page that the caller may not read in full. When the only difference is a hidden link, the reply is silent.
+- **Correction.** `correction_carry` gains the field. A correction that names pages and links none of them carries the old links, so that one misspelt name does not clear them. For a correction through `upload`, the links are carried when the file arrives and never stand in the ticket. The carried links are copied as they stand and are not resolved again. A link that the caller may not see is therefore neither lost nor reported. A replaced Source stays out of the inbound read, as `source_corrections.silence` decides today.
 - **Adoption.** `_capture_source_adoption` passes the source fields through. `_preserve_evidence_adoption` has fixed parameters and gains one.
 - **Archive members.** `archive="members"` stores no page for the archive itself. The call refuses `belongs_to` there, as it refuses a title.
 - **Image views.** `belongs_to` stays out of `source_imports.derivative_key`, so naming another page does not make a second view of one image.
@@ -123,7 +127,8 @@ The requirement is "A hidden page at either end of a link tells nothing". These 
 | The reply of a save | One wording for missing, hidden and unlinkable. An ambiguous title lists visible candidates only | the function of D2 |
 | The answer to an upload | For a page that is gone or hidden, the words of the call, and never a title that the page got later | D5 |
 | The reply of a repeat | Only the caller's own pages and links that the caller may see | D6 |
-| A receipt read later | Nothing, unless the login passes the check at that time | `_stored_details_admitted`, `visible_saved_receipt` |
+| The outcome of a waiting save, read later | Nothing, unless the login passes the check at that time | `_stored_details_admitted` |
+| The status of an upload, read later | Nothing. The stored receipt holds neither key | `_record_send_outcome`, `visible_saved_receipt` |
 
 The first row is weaker than "the reader sees no link". The reader sees that a reference stands there, as for every pointer field today. Hiding the mark for this field alone would itself tell the two cases apart.
 
@@ -152,10 +157,10 @@ The keep-unasked sentence of `save_source` gains "and name its people and work i
 
 ## Order
 
-1. The registry entry, the function of D2, and the page writers.
-2. The replies, the waiting save, the upload and the repeat.
-3. The tool texts, the size limit and the generated contract files.
-4. The deciding run, then the release.
+1. **The first slice:** the registry entry, the function of D2, both page writers for files and text, the two reply keys and the tool texts.
+2. **The first nine chats** on that slice (task 4.2). They answer the open question of this change: does an assistant fill the field unasked? Nothing else is built before they pass.
+3. The waiting save, the upload, the repeat, the correction and the adoption.
+4. The size limit and the generated contract files, then the rest of the deciding run and the release.
 
 All parts ship in one release. To undo the change, revert it. Pages keep their `belongs_to` lines, which remain valid links.
 
@@ -180,6 +185,8 @@ A is the `attachment-source-ingestion` delta, D is `durable-source-capture` and 
 | | A saved file has the title of a person's page | 1.5 |
 | | Only a saved file has the title | 1.5 |
 | | A title as a page shows it | 1.5 |
+| | A path as a link shows it | 1.5 |
+| | A current and an archived page share a title | 1.5 |
 | A: A name that links nothing never stops a save | One name of three has no page | 1.6 |
 | | A hidden page answers as a missing one | 1.6 |
 | | A page that takes no link | 1.6 |
@@ -197,10 +204,14 @@ A is the `attachment-source-ingestion` delta, D is `durable-source-capture` and 
 | | The named page moves before the file arrives | 1.9 |
 | | The named page is gone or hidden before the file arrives | 1.9 |
 | | Another page takes the title before the file arrives | 1.9 |
+| | A picture's meaning is still asked for | 1.9 |
+| | The status of an upload is read later | 1.9 |
 | | A page without a stored id moves | 1.9 |
 | A: A file that is stored already gains no link | The same file for another person | 1.10 |
 | | The same file for the same person | 1.10 |
 | | The stored page links a hidden page | 1.10 |
+| | The same text under one identity | 1.10 |
+| | The same held file is adopted again | 1.10 |
 | | The same file through an upload | 1.10 |
 | A: The links of a kept file last | The page of a file is drawn again | 1.11 |
 | | A named page moves | 1.11 |
@@ -219,6 +230,8 @@ A is the `attachment-source-ingestion` delta, D is `durable-source-capture` and 
 | D: A Source correction keeps what the Source belongs to | A correction omits the pages | 1.15 |
 | | A correction changes the pages | 1.15 |
 | | A correction names an unknown page | 1.15 |
+| | A correction names only an unknown page | 1.15 |
+| | A correction arrives as an upload | 1.15 |
 | | A carried link that the caller may not see | 1.15 |
 
 ## Existing names
@@ -250,6 +263,8 @@ Each name was read at its line. Files without a folder are in `src/evermatter/`.
 | `cite_as` | `commands.py` 11267, `mutation_terminal.py` 3367 | Names the saved pages for a later citation |
 | `_warning_texts`, `_MAX_WARNINGS` | `mutation_terminal.py` 412, 314 | Choose and cut the warnings of a reply |
 | `input_not_recorded`, `not_recorded_step` | `mutation_terminal.py` 756, 803 | Say which fields a repeat did not take |
+| `_record_send_outcome`, `_picture_step` | `server_transfer.py` 1788, 1722 | Store the receipt of a send, and ask for a picture's meaning |
+| `_replayed_evidence` | `client_artifacts.py` 1791 | Answers a held Evidence file that is stored already |
 | `_fields_not_applied`, `_reused_capture` | `add.py` 1488, 1579 | Compare a repeat of a Source with the stored page |
 | `fields_left_out` | `evidence_reuse.py` 141 | Does the same for Evidence |
 | `correction_carry` | `add.py` 1469 | Gives a correction the fields that it omits |
