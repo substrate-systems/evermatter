@@ -2062,3 +2062,17 @@ def test_a_line_whose_language_is_unknown_stays_whole(recording, monkeypatch: py
 
     assert "tere and hello" in result.text and len(model.calls) == 1
     assert (result.asr.lines_split, result.asr.lines_left_whole) == (0, 1)
+
+
+def test_a_run_in_this_process_is_read_again_without_batches_after_it_ran_out_of_gpu_memory() -> None:
+    """Defect: a backfill, which has no fresh child process, fails a recording that a sequential read can take."""
+    postures = []
+
+    def run() -> str:
+        postures.append(extract._SPEECH_POSTURE.get())
+        if len(postures) == 1:
+            raise extract.asr_runtime.ASROutOfMemory("out of memory", free_mib=100)
+        return "read"
+
+    assert extract.retried_unbatched(run) == "read"
+    assert postures == [None, extract.asr_runtime.UNBATCHED]

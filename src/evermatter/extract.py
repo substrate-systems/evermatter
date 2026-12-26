@@ -37,11 +37,11 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from . import (
     asr_runtime,
@@ -373,6 +373,21 @@ def speech_posture(posture: str | None):
         yield
     finally:
         _SPEECH_POSTURE.reset(token)
+
+
+def retried_unbatched(run: Callable[[], Any]) -> Any:
+    """`run`, and once more without batches when it ran out of GPU memory.
+
+    For a run in this process, which has no fresh media child that could take the recording over.
+    """
+    try:
+        return run()
+    except asr_runtime.ASROutOfMemory as exc:
+        log.warning("speech ran out of GPU memory in this process; reading it again without batches: %s", exc)
+    with speech_posture(asr_runtime.UNBATCHED):
+        return run()
+
+
 _CUDA_DLL_PATH_DONE = False
 
 

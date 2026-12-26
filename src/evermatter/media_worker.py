@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import collections
 import contextlib
+import functools
 import hashlib
 import importlib.util
 import inspect
@@ -916,7 +917,7 @@ class MediaWorker:
             try:
                 if job is None:
                     return
-                self._process(job)
+                extract.retried_unbatched(functools.partial(self._process, job))
                 if self._q.empty():
                     self._offload_batch.end()
                 _evict(self._vault_root)
