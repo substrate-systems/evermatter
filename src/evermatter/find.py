@@ -4058,8 +4058,10 @@ def _hydrate_indexed_unit_records(
                     stale_out.append(hit.unit_ref)
                 parents[path] = None
                 continue
-            # A shared body read grants no continuing disclosure or definition authority.
-            if not recall_policy.is_recall_candidate(vault_root, vault_root / path):
+            # A shared body read grants no continuing disclosure or definition authority. A navigation page
+            # holds no hit here either, as in `_unit_metadata_records`.
+            if (path.rsplit("/", 1)[-1].lower() in _NAVIGATION_BASENAMES
+                    or not recall_policy.is_recall_candidate(vault_root, vault_root / path)):
                 parents[path] = None
                 continue
             visibility = egress.page_visibility(vault_root, path)
