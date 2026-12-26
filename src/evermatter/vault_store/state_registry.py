@@ -39,13 +39,13 @@ _GRAPH_MARK = Rows("key = 'recall_projection_checkpoint'")
 #: triggers write come after the tables that fire them.
 _SEARCH_OF_FILE_MODE: dict[str, places.Table] = {
     **_all(places.EVERY_ROW, "fts", "title_fts", "tri", "unit_fts", "name_mention_fts", "wikilink_keys", "semantic_units",
-           "unit_row_keys", "unit_revisions", "pages", "catalogue_changes"),
+           "unit_row_keys", "unit_categories", "unit_revisions", "pages", "catalogue_changes"),
     "meta": Rows("key LIKE 'recall\\_checkpoint:%' ESCAPE '\\' OR key LIKE 'triple:%'"),
     **_SQLITE,
 }
 _GRAPH_OF_FILE_MODE: dict[str, places.Table] = {
-    **_all(places.EVERY_ROW, "graph_unit_links", "graph_dependencies", "graph_dependency_coverage", "graph_parent_refs",
-           "graph_edges", "graph_nodes", "graph_saved_unit_links", "graph_saved_dependencies",
+    **_all(places.EVERY_ROW, "graph_unit_links", "graph_unit_categories", "graph_dependencies", "graph_dependency_coverage", "graph_parent_refs",
+           "graph_edges", "graph_nodes", "graph_saved_unit_links", "graph_saved_unit_categories", "graph_saved_dependencies",
            "graph_saved_dependency_coverage", "graph_saved_parent_refs", "graph_saved_edges", "graph_saved_nodes",
            "graph_name_mention_pass_entities", "graph_name_mention_pass"),
     "graph_meta": _GRAPH_MARK,
@@ -85,6 +85,7 @@ STATE: dict[str, Database | Files] = {
     ".embeddings.active": Files("the search by meaning", Empty("the name of the index that serves")),
     ".working-set.sqlite": Database("the index of what a turn is about", _of(sidecar_registry.WORKING_SET)),
     ".context-catalogue.sqlite": Database("the list of pages that a turn can use", _of(sidecar_registry.CONTEXT_CATALOGUE)),
+    ".record-words.sqlite": Database("the index of words in Records", _of(sidecar_registry.RECORD_WORDS)),
     ".dataset-values.sqlite": Database("the index of values in tables", {
         "value_fields": Rows(f"rowid IN (SELECT id FROM fields WHERE record_id IN ({_DATASET_RECORD}))"),
         "value_compact": Rows(f"rowid IN ({_DATASET_RECORD})"),
@@ -220,6 +221,9 @@ STATE: dict[str, Database | Files] = {
     ".brief-watermarks.sqlite": Database("what each reader last saw of a brief", _all(_NAMES, "brief_watermarks") | _SQLITE),
     ".working-set-heat.sqlite": Database("which pages were used", _all(
         _NAMES, "heat_events", "attributed", "heat_sessions", "heat_meta", "meta", "learning_misses") | _SQLITE),
+    # A read that the door compared is kept with its request, as in the call log, and with no part of its reply.
+    ".read-door-shadow.sqlite": Database("the record of compared reads", _all(
+        _NAMES, "reads", "tallies", "withdrawn") | _SQLITE),
     "*.vocabulary-authority.sqlite": Database("the permissions of vocabulary changes", _all(_NAMES,
         "metadata", "activation", "authorities", "reservations", "reservation_authorities", "authority_uses",
         "authority_requests", "owner_decisions") | _SQLITE),
@@ -239,6 +243,13 @@ STATE: dict[str, Database | Files] = {
     "markdown-original-repair.jsonl": Files("the record of repaired originals", _NAMES),
     ".review-state.json": Files("the owner's decisions on suggestions", _OWNERS),
     "..review-state.json.*.tmp": Files("the owner's decisions on suggestions", _OWNERS),
+    ".access-rules.json": Files("the owner's sharing rules", _OWNERS),
+    "..access-rules.json.*.tmp": Files("the owner's sharing rules", _OWNERS),
+    "connected-sources/": Files("the state of connected sources", _NAMES),
+    "relation-census/": Files("the count of links by kind", _NAMES),
+    "client-skill-copies/": Files("the skills that each app has", NO_PAGE),
+    "client-tool-lists/": Files("the tools that each app has", NO_PAGE),
+    ".media-storage-record": Files("the space that media files use", NO_PAGE),
     ".app-update-notices.json": Files("notices of new releases", NO_PAGE),
     "..app-update-notices.json.*.tmp": Files("notices of new releases", NO_PAGE),
     "records-asked.json": Files("the questions already asked", _NAMES),
@@ -253,6 +264,9 @@ STATE: dict[str, Database | Files] = {
     ".exomem-collection-*": Files("the earlier files of Records", Empty("the owner's own Records", keeps_name=True)),
     "collections-preflight-*/": Files("the earlier files of Records", Empty("the owner's own Records", keeps_name=True)),
     "collection-import-finish.json": Files("the earlier files of Records", NO_PAGE),
+    # The folders that hold a lock alone. The files of a running step that lie beside it have no name there.
+    **dict.fromkeys(("archive-members/", "import-uploads/", "media-binding-rebuild/", "reconcile/", "image-view/"),
+                    Files("locks", NO_PAGE)),
     "*.lock": Files("locks", NO_PAGE),
     # Last, so that each copy that the code makes keeps its own entry. No code makes one that only this entry names.
     "collections.sqlite.*": Files("a copy of the store that was put aside", Kept(

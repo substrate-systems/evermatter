@@ -6,9 +6,11 @@ it until the new place says what the removal of a Source does with it.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from contextlib import closing
 from fnmatch import fnmatchcase
+from pathlib import Path
 
 import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
@@ -34,6 +36,8 @@ from evermatter import (
     media_capacity,
     media_jobs,
     original_fixity,
+    read_door_shadow,
+    record_word_index,
     reserved_paths,
     sensed_model,
     sensing_ledger,
@@ -111,7 +115,7 @@ def test_every_file_of_the_service_folder_has_an_entry(stored, served, writer): 
 #: A name of each family that only a pattern describes.
 PATTERN_NAMES = (
     f".embeddings.{'0' * 16}.sqlite", "..review-state.json.abcdefgh.tmp", "..due-state-emission.json.abcdefgh.tmp",
-    "..ownership-rotation.json.abcdefgh.tmp", "..app-update-notices.json.abcdefgh.tmp",
+    "..ownership-rotation.json.abcdefgh.tmp", "..access-rules.json.abcdefgh.tmp", "..app-update-notices.json.abcdefgh.tmp",
     f".lexical.sqlite.rebuild-{'0' * 32}.tmp", f".lexical-staged-{'0' * 16}.sqlite",
     f".lexical.sqlite-wal.quarantine-{'0' * 32}", f".graph-rebuild-{'0' * 64}-{'0' * 24}.sqlite",
     f".graph-reset-{'0' * 24}/", "collections.sqlite.exported-20260102t030405z",
@@ -129,6 +133,49 @@ def test_every_reserved_state_family_has_an_entry():
             assert fits, f"{descriptor.id}: add a name that fits {pattern.pattern}"
         missing |= {name for name in names if state_registry.entry_of(name) is None}
     assert {name for name in missing if not waits(name)} == set()
+
+
+#: How the code names a place below a vault's state folder: a text or a constant, after one of the two calls.
+_ARGUMENTS = r"(?:[^()]|\((?:[^()]|\([^()]*\))*\))*?"
+_NAME = r'(f?"[^"\n]+"|[A-Za-z_][\w.]*)'
+_PLACE = re.compile(
+    rf"vault_state_dir\({_ARGUMENTS}\)\s*/\s*{_NAME}|private_state\.store\({_ARGUMENTS},\s*{_NAME}\s*,?\s*\)")
+_CONSTANT = re.compile(rf"^(\w+)(?:\s*:[^=\n]+)?\s*=\s*{_NAME}", re.MULTILINE)
+
+
+def names_in_the_code() -> dict[str, str]:
+    """Each name that the package joins to a vault's state folder, with the module that does it.
+
+    A name that a function gets as a parameter is not followed. Its caller holds the constant.
+    """
+    modules = {path.stem: path.read_text(encoding="utf-8") for path in Path(state_paths.__file__).parent.rglob("*.py")}
+    constants = {stem: dict(_CONSTANT.findall(text)) for stem, text in modules.items()}
+
+    def read(token: str, stem: str) -> str | None:
+        if token.endswith('"'):
+            return re.sub(r"\{([^{}]+)\}", lambda part: read(part[1], stem) or "0", token[token.index('"') + 1:-1])
+        owner, _, name = token.rpartition(".")
+        value = constants.get(stem := owner.rpartition(".")[2] or stem, {}).get(name)
+        return None if value is None else read(value, stem)
+
+    found = {}
+    for stem, text in modules.items():
+        for call in _PLACE.finditer(text):
+            token = call[1] or call[2]
+            name = read(token, stem)
+            assert name is not None or token.islower(), f"{stem}: {token}"
+            if name is not None:
+                found[name] = stem
+    return found
+
+
+def test_every_name_that_the_code_joins_to_the_state_folder_has_an_entry():
+    """Defect: a store that no test vault makes, and that no reserved family names, is on no list of a removal."""
+    found = names_in_the_code()
+    assert {"collections.sqlite", "held-uploads", "faces/index.sqlite", ".media-previews"} <= found.keys()
+    assert {name: stem for name, stem in found.items() if not waits(name) and not waits(name + "/")
+            and state_registry.entry_of(name) is None and state_registry.entry_of(name + "/") is None
+            and not any(key.startswith(name + "/") for key in state_registry.STATE)} == {}
 
 
 def derived(root):
@@ -177,6 +224,7 @@ def persist_roles(root):
 #: Each SQLite file that a plain store-mode vault does not have yet, opened by the module that owns it.
 OWNERS = {
     "collections-derived.sqlite": derived,
+    ".record-words.sqlite": record_word_index._open,
     ".dataset-values.sqlite": dataset_values._connect,
     ".claims.sqlite": lambda root: claims.ClaimIndex(root)._connect(),
     ".entity-evidence.sqlite": lambda root: entity_evidence._connect(root, {}),
@@ -194,6 +242,7 @@ OWNERS = {
     ".governance.sqlite": governance_store.open_connection,
     ".generated-fragments.sqlite": lambda root: generated_fragment_store.GeneratedFragmentStore(root)._connect(),
     ".served-context.sqlite": served_context._connect,
+    ".read-door-shadow.sqlite": lambda root: read_door_shadow.Shadow(root)._connection,
     ".brief-watermarks.sqlite": brief_watermarks._connect,
     ".working-set-heat.sqlite": working_set_heat._connect,
     "*.vocabulary-authority.sqlite": authority,
