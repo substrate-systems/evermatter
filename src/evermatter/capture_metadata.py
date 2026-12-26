@@ -23,7 +23,7 @@ from typing import Any
 
 import yaml
 
-from . import capture_dates
+from . import capture_dates, media_open
 
 log = logging.getLogger(__name__)
 
@@ -485,9 +485,8 @@ def _utf8_first(value: object) -> object:
 
 
 def _read_video(path: Path) -> CaptureFacts:
-    import av
 
-    with av.open(str(path)) as container:
+    with media_open.open_media(path) as container:
         metadata = dict(container.metadata)
         stream = next((s for s in container.streams if s.type == "video"), None)
         width = height = None

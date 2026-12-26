@@ -211,6 +211,46 @@ def test_empty_query_category_recall_emits_parent_and_enforces_access(
 
 
 @needs_fts5
+def test_a_navigation_page_holds_no_hit_when_stored_metadata_is_unusable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A label that folds to no valid category sends the list to the pages themselves. That path skips
+    navigation pages as well, so the list and its total stay the same."""
+    pages = [
+        _write_note(tmp_path, "Knowledge Base/Notes/lamp.md", "- [config] the lamp is green ^lamp"),
+        _write_note(tmp_path, "Knowledge Base/Notes/index.md", "- [config] navigation noise ^nav"),
+        _write_note(tmp_path, "Knowledge Base/Notes/odd.md", "- [config] a kettle ^kettle\n- [\u0130x] odd ^odd"),
+    ]
+    _seed_live_freshness(tmp_path, pages)
+    lexstore.ensure_fresh(tmp_path)
+    fallbacks: list[int] = []
+    original = find_module._hydrate_indexed_unit_records
+
+    def observed(*args: Any, **kwargs: Any) -> Any:
+        fallbacks.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(find_module, "_hydrate_indexed_unit_records", observed)
+
+    hits = find_module.find(
+        tmp_path,
+        query="",
+        scope="kb-only",
+        mode="keyword",
+        graph=False,
+        result_level="unit",
+        categories=["config"],
+        limit=20,
+    )
+
+    assert fallbacks
+    assert sorted(hit.parent_path for hit in hits) == [
+        "Knowledge Base/Notes/lamp.md",
+        "Knowledge Base/Notes/odd.md",
+    ]
+
+
+@needs_fts5
 def test_indexed_empty_query_recall_matches_the_full_scan_oracle(
     tmp_path: Path,
 ) -> None:
