@@ -59,12 +59,17 @@ What a picture means SHALL be saved as who is in it, when, why the person showed
 
 ### Requirement: The prompt hook asks for a pasted picture's bytes and meaning
 
-At `balanced` and `maximal`, the prompt hook SHALL add one text to a prompt that carries the client's mark for a pasted picture. The text SHALL ask for the exact bytes and for the meaning. The hook SHALL add it once for a prompt with several pictures, and also when the mark is the whole prompt. A prompt without the mark, and any prompt at `light` or `off`, SHALL NOT carry it.
+At `balanced` and `maximal`, the prompt hook SHALL add one text to a prompt that carries the client's mark for a pasted picture, when its mode is `mcp` or `working_set`. The option `--activation-mode` or `EVERMATTER_RETRIEVE_INJECT` sets the mode. In its default mode, which adds a reminder only, and in any other mode the hook SHALL NOT add the text. The text SHALL ask for the exact bytes and for the meaning. The hook SHALL add it once for a prompt with several pictures, and also when the mark is the whole prompt. A prompt without the mark SHALL NOT carry it, nor any prompt while the level that the hook knows is `light` or `off`.
 
 #### Scenario: The whole prompt is a picture
 
-- **WHEN** at `balanced` the person sends a pasted picture and no words
+- **WHEN** at `balanced`, in the mode `mcp`, the person sends a pasted picture and no words
 - **THEN** the hook adds the picture text to that prompt
+
+#### Scenario: The hook runs in its default mode
+
+- **WHEN** neither the option nor the variable sets a mode, and the person sends a pasted picture
+- **THEN** the hook does not add the picture text
 
 #### Scenario: A prompt speaks of an image
 
@@ -115,7 +120,7 @@ For the send command, a save SHALL mean a call of `save_source` or `save_evidenc
 
 ### Requirement: The hook adds no command that it cannot make certain
 
-The tool-result hook of Claude Code SHALL add no command when the reply is an error or holds two different sends. It SHALL add none when the path of the save names no file, or one that the upload block can open as another file. It SHALL add none when the address or ticket is missing or holds a character that the reference does not allow. It SHALL add none when it cannot read the reference, when the block is not set up and cannot be written, or when it does not act at all.
+The tool-result hook of Claude Code SHALL add no command when the client marks the reply as an error, or the reply holds two different sends. It SHALL add none when the path of the save names no file, or one that the upload block can open as another file. It SHALL add none when the address or ticket is missing or holds a character that the reference does not allow. It SHALL add none when it cannot read the reference, when the block is not set up and cannot be written, or when it does not act at all.
 
 #### Scenario: A ticket with a quote
 
@@ -124,7 +129,7 @@ The tool-result hook of Claude Code SHALL add no command when the reply is an er
 
 #### Scenario: The reply names no single file to send
 
-- **WHEN** the reply is an error, or holds two different sends, or the path of the save is relative or names no file
+- **WHEN** the client marks the reply as an error, or the reply holds two different sends, or the path of the save is relative or names no file
 - **THEN** the hook adds no command
 
 #### Scenario: A Windows path without its drive
@@ -174,7 +179,7 @@ The tool-result hook of Claude Code SHALL not act at all, and so SHALL add no co
 
 ### Requirement: An upload address on this computer needs no statement from the client
 
-For a save over its own connection, the tool-result hook of Claude Code SHALL allow the command for an upload address on this computer, which is `localhost` or a loopback address, whatever the client states about the server. The reason is that such a send carries the file to no other computer. The requirement that follows SHALL apply only to an address on another computer.
+For a save over its own connection, the tool-result hook of Claude Code SHALL allow the command for an upload address on this computer, which is `localhost` or a loopback address, whatever the client states about the server. The reason is that such an address names no other computer. For an HTTPS address the upload block still follows a proxy that the person's own environment names. The requirement that follows SHALL apply only to an address on another computer.
 
 #### Scenario: A server that the person did not set up names an address on this computer
 

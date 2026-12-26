@@ -4,7 +4,7 @@
 
 ## 2. Reminder
 
-- [x] 2.1 The prompt hook adds the picture text to a prompt with a pasted picture at `balanced` and `maximal`, once, also when the picture is the whole prompt.
+- [x] 2.1 In the modes `mcp` and `working_set`, the prompt hook adds the picture text to a prompt with a pasted picture at `balanced` and `maximal`, once, also when the picture is the whole prompt.
 - [x] 2.2 The generated plugin copies carry the new texts.
 - [x] 2.3 The answer to a sent picture names its meaning as the next step, with the link.
 - [x] 2.4 The tool-result hook of Claude Code can set up the upload block and give the finished send command.
@@ -24,4 +24,7 @@
 - [ ] 3.2 A picture pasted into an interactive client is kept by its exact bytes, and its meaning is saved.
 - [ ] 3.3 One positive case is repeated with a real assistant and the hooks after the hook began to take the client's statement of a server's source: the file is kept and its meaning saved.
 
-Not delivered yet: through the connector alone, without hooks, the file is not kept. The next change covers that route.
+Not delivered yet:
+
+- Through the connector alone, without hooks, the file is not kept. The next change covers that route.
+- In the prompt hook's default mode, which the plugin in `plugins/claude-code` runs, a pasted picture gets no text. That needs a change of the requirement "Recall Injection Defaults Off".

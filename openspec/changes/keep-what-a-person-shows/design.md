@@ -1,6 +1,6 @@
 ## Context
 
-The capture rule reaches an assistant in three places: the skill, the rules that a recall serves, and one sentence that the prompt hook sends on each turn. The sentence is the only one that survives a compaction. Its size counts on every turn.
+The capture rule reaches an assistant in three places: the skill, the rules that a recall serves, and one sentence that the prompt hook sends on each turn in its mode `mcp`. The sentence is the only one that survives a compaction. Its size counts on every turn.
 
 Claude Code and Codex mark a pasted picture in the prompt text as `[Image #N]`. The mark is part of the client's own format, so a hook can read it without judging what the person wrote. Claude Code also tells the assistant the path of the file. This change relies on a path from no other client.
 
