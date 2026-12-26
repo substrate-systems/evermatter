@@ -126,8 +126,11 @@ def _tail(text: str, limit: int = OUTPUT_TAIL) -> str:
 def _print_product_logs(root: Path) -> None:
     """Show what the server last did: the end of each product log."""
     for log in sorted(path for path in (root / "logs").rglob("*") if path.is_file()):
-        text = log.read_text(encoding="utf-8", errors="replace")
-        print(f"{log.name} tail:\n{_tail(text, LOG_TAIL)}", file=sys.stderr, flush=True)
+        try:
+            text = _tail(log.read_text(encoding="utf-8", errors="replace"), LOG_TAIL)
+        except OSError as error:  # the server may rotate or hold it; the first failure still counts
+            text = f"(unreadable: {error})"
+        print(f"{log.name} tail:\n{text}", file=sys.stderr, flush=True)
 
 
 def _kill_tree(process: subprocess.Popen) -> None:
@@ -198,7 +201,7 @@ async def _stop_server(process, windows: bool, journey: Journey) -> None:
             await terminate_windows_process_tree(process)
         else:
             with suppress(ProcessLookupError):
-                process.kill()
+                os.killpg(process.pid, 9)  # its workers too, or one can hold the output open
         with anyio.fail_after(STOP_SECONDS):
             await process.wait()
         raise TimeoutError("server did not exit after its stdin closed and was killed")
@@ -216,7 +219,7 @@ async def _server(executable: Path, root: Path, env: dict[str, str], journey: Jo
             process = await create_windows_process(str(executable), args, env, stderr, root)
         else:
             process = await anyio.open_process(
-                [str(executable), *args], env=env, stderr=stderr, cwd=root
+                [str(executable), *args], env=env, stderr=stderr, cwd=root, start_new_session=True
             )
 
         incoming, read_stream = anyio.create_memory_object_stream(0)
@@ -254,7 +257,8 @@ async def _server(executable: Path, root: Path, env: dict[str, str], journey: Jo
             finally:
                 first_error = sys.exception()
                 if first_error is not None:
-                    _print_product_logs(root)
+                    with suppress(OSError):
+                        _print_product_logs(root)
                 read_stream.close()
                 write_stream.close()
                 try:
