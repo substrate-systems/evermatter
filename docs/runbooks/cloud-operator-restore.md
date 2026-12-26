@@ -45,7 +45,16 @@ The helper keeps hash lists in its private run directory. Only break-glass crede
 
 ## What a restore covers
 
-A snapshot holds what cellctl's backup Job covers: `BACKUP_PATHS` in `infra/cellctl/src/cellctl/manifests.py`, which are `/data/vault` and `/data/host`. The in-place restore rewrites exactly those paths, as cellctl's own restore Job does. So the derived state, custody and runtime caches in `/data/host` come back as the snapshot captured them, in step with the vault. Writes after the snapshot are not in it.
+Restore `/data/vault` and `/data/host` together from the same snapshot. Both the operator script and cellctl replace these two paths.
+In store mode the host directory holds the pages, revision history and collection rows in `collections.sqlite`.
+It also holds the matching writer coordinator in `writer-leases.sqlite`. Keep their write-ahead logs with them.
+The vault's collection replica lacks the page history, and the Markdown files can lag behind a save.
+
+Tell the owner when the snapshot was taken before restoring it. They will see the earlier version of any page they edited afterwards.
+A new page or row saved after that point will be absent.
+
+The backup excludes temporary catalogue builds, pending repair copies of originals and the face index.
+Names survive in the people store. Face processing stays off until the owner opts in again and a scan rebuilds the index.
 
 The prior contents of both paths stay in `/data/.restore-prior-<run ID>` on the cell's volume. A backup never includes that directory.
 

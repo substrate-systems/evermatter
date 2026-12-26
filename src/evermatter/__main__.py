@@ -4177,7 +4177,7 @@ def _cell_init_main(argv: list[str]) -> int:
         _cell_init_failure_line("CELL_INIT_VAULT_INVALID", "vault_path")
         return 1
 
-    from . import cell_init, cloud_cell, privacy_log
+    from . import cell_init, cell_store, cloud_cell, privacy_log
     from .vault_store import cli_fence
 
     # The same content redaction the server installs (design D3 "Output"): a
@@ -4201,17 +4201,20 @@ def _cell_init_main(argv: list[str]) -> int:
         # Design D5: cellctl puts this key in the cell's Secret once the cell
         # has a recorded backup; the init container reads it optionally.
         backed_up = os.environ.get("EVERMATTER_CLOUD_CELL_BACKED_UP") == "true"
-        result = cell_init.run_cell_init(vault, host_root=host_root, backed_up=backed_up)
+        # cellctl sets this on the init container of a volume that has never served.
+        create = host_root is not None and os.environ.get(cell_store.CREATE_ENV) == "1"
+        result = cell_init.run_cell_init(vault, host_root=host_root, backed_up=backed_up, create_in_store=create)
         store = None
         if host_root is not None:
-            from . import cell_store
-
             # The upgrade hold's key, once per restore point id; every refusal keeps the mode with a named code.
             store = cell_store.run_in_cell(vault, host_root=host_root, key=os.environ.get(cell_store.KEY_ENV))
     except cell_init.CellInitError as error:
         if error.code == cell_init.EMPTY_VOLUME_REFUSED:
             cell_init.report_refusal(error.code)
         _cell_init_failure_line(error.code, error.step)
+        return 1
+    except cell_store.CreationRefused as refused:
+        _cell_init_failure_line(refused.code, "vault_store")
         return 1
     except cli_fence.StoreFenceRefusal as refused:
         _cell_init_failure_line(refused.code, "vault_store")

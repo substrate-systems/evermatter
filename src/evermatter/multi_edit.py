@@ -25,7 +25,7 @@ from typing import Annotated
 
 from pydantic import BeforeValidator
 
-from . import guards, semantic_contract, semantic_writes, temporal, unit_references
+from . import guards, semantic_writes, temporal, unit_references
 from .edit import (
     WHY_REQUIRED,
     EditError,
@@ -203,6 +203,7 @@ def multi_edit(
         semantic: dict | None = None
         broken_links: dict | None = None
         if fully_renderable:
+            resolver = resolver_of()
             rendered = editable.body
             try:
                 for i, e in enumerate(edits):
@@ -213,7 +214,7 @@ def multi_edit(
                         bool(e.get("replace_all", False)),
                         vault_root,
                         rel_path=editable.rel_path,
-                        resolver_of=resolver_of,
+                        resolver=resolver,
                         pair_index=i,
                     )
             except EditError:
@@ -252,11 +253,9 @@ def multi_edit(
             broken_links=broken_links,
         )
 
-    from .write_intake_bound_target import remember_hash
-
-    remember_hash(vault_root, editable.rel_path, editable.raw_hash)
     # ---- apply sequentially in memory; any failure raises before the write ----
-    resolver_of = functools.cache(lambda: semantic_contract.save_resolver(vault_root))
+    from . import find as find_module
+    resolver = find_module.writer_resolver_snapshot(vault_root)
     body = editable.body
     warnings: list[str] = []
     for i, e in enumerate(edits):
@@ -267,7 +266,7 @@ def multi_edit(
             bool(e.get("replace_all", False)),
             vault_root,
             rel_path=editable.rel_path,
-            resolver_of=resolver_of,
+            resolver=resolver,
             pair_index=i,
         )
         warnings.extend(w)

@@ -2263,15 +2263,6 @@ def worker_writes_enabled() -> bool:
     return pinned
 
 
-def request_writer_enrichment(vault_root) -> None:
-    """A registry save can change every interpretation while leaving the parsed corpus current."""
-    server = _server(vault_root)
-    if server is not None and server.runtime is not None:
-        from ..find import schedule_writer_enrichment
-
-        schedule_writer_enrichment(server.root, stop=server.manager._stop)
-
-
 def request_corpus_warm(vault_root) -> bool:
     """Ask the existing store service to warm its corpus outside the writer thread."""
     server = _server(vault_root)

@@ -1438,6 +1438,47 @@ Expected result: step 7 prints only `main`.
 To stop the automation, delete `EXOMEM_DEPLOY_TOKEN` from the environment. The workflow then prints
 `cloud-deploy: CLOUD_DEPLOY_NOT_CONFIGURED` and sets nothing.
 
+### Move named cells into the vault store
+
+A named cell moves from Markdown files into the vault store on the image it runs. cellctl moves one cell at a time,
+in the order of the list, each in its own upgrade window. No image update starts while a move runs, and no other named
+cell starts while one is `moving`, `failed` or `unclear`.
+
+A cell that waits for a newer image moves in the hold of that upgrade. The owner's cell updates first and at once, so its
+move then starts outside its window. To keep a move in the window, name the cell after its update.
+
+1. Check that the cell's image holds `VAULT_STORE_CLOUD_V1`. An older image records `CELL_STORE_NOT_RELEASED`, which counts
+   as a failed attempt.
+2. Check that `cellctl.upgradeWindow.enabled` is `true`. With windows off, a named cell moves only when an image update
+   restarts it.
+3. In the private values, add the cell to `cellctl.storeMigrationCellIds`. Give its page count and time budget in
+   `cellctl.storeMigrationEstimates`, so that the readiness deadline allows for the move.
+4. Upgrade the release. The change restarts cellctl and no cell.
+5. Read each named cell's action, its state and the time of its last change:
+
+   ```bash
+   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT cell_id, custody_observation::jsonb -> 'store_move' AS store_move FROM exomem_cloud_cells WHERE custody_observation::jsonb ? 'store_move'"
+   ```
+
+| State | Meaning | Step |
+|---|---|---|
+| `listed` | The cell waits for its window, or for a newer image | When it stays so after the window, read `last_error_code` of the cell and the rollout's error. `BACKUP_FAILED` means that the restore point failed: take the cell off the list until the cause is repaired, or cellctl stops it again in the next window |
+| `moving` | The cell's hold runs: restore point, move, start | None. `cloud-rollout-held` alerts when it takes too long |
+| `moved` | The cell serves the wanted mode: the store after a move, files after a rollback | Remove it from the list when you want. The state stays |
+| `failed` | The attempt ended and the cell serves the mode it had | Follow the steps below. To let the next named cell go on, take this one off the list |
+| `unclear` | Readiness gives no mode or no outcome | Read the cell's log. No named cell starts |
+
+A failed move starts no second attempt. When the cell missed its readiness deadline, the rollout is paused too: follow
+"Read and clear a paused rollout". Then find the cause in `vault_store.last_outcome` of the cell's readiness answer and
+repair it. To permit one more attempt, map the cell to the answer's `vault_store.retry_after` in
+`cellctl.storeMigrationRetryAfter` and upgrade the release. Remove that entry after the attempt. When `last_outcome` is
+`CELL_STORE_MIGRATED` although the cell serves files, a restore undid the move because the cell was not ready in time:
+the cause is in the log of the cell's start.
+
+To take a moved cell back to files with everything it saved, put it in `cellctl.storeMigrationRollbackCellIds`. The
+rollback runs in the same way as a move. Take the cell off `cellctl.storeMigrationCellIds` in the same change. Else the
+cell moves into the store again when you remove its rollback entry.
+
 ### Read and clear a paused rollout
 
 Load `EVERMATTER_ADMIN_TOKEN` and `EVERMATTER_SUBSTRATE_URL` into the shell for these steps only.

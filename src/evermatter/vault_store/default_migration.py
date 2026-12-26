@@ -21,9 +21,9 @@ from ..collection_store import capability, connection, preflight
 from . import availability, mode, ownership
 from . import migrate as vault_migrate
 
-# A planning rate, not a measurement: the per-page cost of design D15's reference migration with both
-# verifications, rounded up. Task 10.3's managed upgrade of a generated vault stayed below it.
-_PLANNING_SECONDS_PER_PAGE = 0.02
+# A planning rate, not a measurement: what one page costs across both verifications, each of which reads it several
+# times, on a machine that also does other work. It errs high, because an outage that ends early costs nobody a wait.
+_PLANNING_SECONDS_PER_PAGE = 0.06
 # A planning allowance, not a measurement: the stop, the process start, the store's creation and the restart
 # that every upgrade pays whatever the vault's size. Task 10.3's managed upgrade (2026-12-14) showed that they
 # dominate a small vault's downtime, which the per-page rate alone put near zero.

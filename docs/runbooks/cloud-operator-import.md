@@ -284,6 +284,8 @@ PY
 echo "notes only in the current Cloud vault: $(wc -l < "$KEY_DIR/only-in-prior.txt")"
 ```
 
+Do not swap a cell whose readiness answer reports `vault_store.mode` `store`: the swap would put it back on files. Take it back to files first, as "Move named cells into the vault store" in [the deployment runbook](cloud-platform-deploy.md) says.
+
 Then swap. The prior vault and its derived state move into one directory; the custody directory beside the derived state stays where it is. The cell rebuilds its indexes on start.
 
 ```bash

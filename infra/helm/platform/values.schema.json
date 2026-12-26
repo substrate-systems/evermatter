@@ -320,11 +320,33 @@
           "type": "array", "maxItems": 1024, "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
         },
+        "storeBackupChecks": {"type": "boolean"},
+        "storeMigrationEstimates": {
+          "type": "object", "maxProperties": 1024,
+          "propertyNames": {"pattern": "^[a-z2-7]{16}$"},
+          "additionalProperties": {
+            "type": "object", "additionalProperties": false,
+            "required": ["pages", "millisecondsPerPage"],
+            "properties": {
+              "pages": {"type": "integer", "minimum": 1},
+              "millisecondsPerPage": {"type": "integer", "minimum": 1}
+            }
+          }
+        },
+        "storeCreationImages": {
+          "type": "array", "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[^@\\s]+@sha256:[0-9a-f]{64}$"}
+        },
         "storeMigrationCellIds": {
           "type": "array", "maxItems": 1024, "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
         },
-        "storeMigrationFleetDefault": {"type": "boolean", "const": false, "description": "false until make-vault-store-canonical task 7.5 lifts this: that task stops re-admitting a cell whose last store migration failed. Helm refuses true here, before an upgrade starts a cellctl that would refuse it at startup. List the cells in storeMigrationCellIds instead."},
+        "storeMigrationRetryAfter": {
+          "type": "object", "maxProperties": 1024,
+          "propertyNames": {"pattern": "^[a-z2-7]{16}$"},
+          "additionalProperties": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+        },
+        "storeMigrationFleetDefault": {"type": "boolean", "const": false},
         "storeMigrationRollbackCellIds": {
           "type": "array", "maxItems": 1024, "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}

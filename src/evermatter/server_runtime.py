@@ -208,9 +208,11 @@ def initialize_runtime(
     state_migration.require_vault_state_ready(vault_root)
     _migrate_file_mode_at_first_start(vault_root)
     if cloud_cell.cloud_mode_enabled():
-        from . import cell_lease
+        from . import cell_lease, cell_store
 
-        cell_lease.embed_in_store_mode("serve", vault_root)
+        # A cell that was created in the store never serves files or an unknown mode.
+        cell_store.require_created_store(vault_root)
+        cell_lease.embed_for_store("serve", vault_root)
     availability.require_servable(vault_root)
     from . import runtime_readiness
 

@@ -200,7 +200,8 @@ POD_SECURITY_VERSION = "v1.35"
 
 # D5: the Secret key that tells cell-init the cell has a recorded backup.
 BACKED_UP_KEY = "backed-up"
-# hosted-tenant-cell: the Secret key and cell-init variable that carry "<action>:<restic id>" to cell-init alone.
+STORE_CREATE_KEY = "store-create"
+# Only cell-init reads "<action>:[<failure reference>:]<restic id>".
 # The variable renders under the cell image's prefix (CellManifestSpec.env_name). src/evermatter/cell_store.py
 # reads it, and tests/test_cell_store.py parses this render with it so the two copies cannot drift.
 STORE_MIGRATION_KEY = "store-migration"
@@ -253,6 +254,9 @@ UPGRADE_PHASE_ANNOTATION = "exomem.io/upgrade-phase"
 # restore point that its restore-point backup recorded. cell-init's key renders only while both are set.
 STORE_MIGRATION_ANNOTATION = "exomem.io/store-migration"
 STORE_RESTORE_POINT_ANNOTATION = "exomem.io/store-restore-point"
+# hosted-tenant-cell: marks an upgrade hold that changes no image and exists for its store action alone. Equal images
+# do not say so: an ordinary recovery can also end on the image that the cell ran before.
+STORE_MOVE_ANNOTATION = "exomem.io/store-move"
 # D4: the cell's upgrade window ("<hour> history" or "<hour> default"), its UTC
 # day, and when the cell first fell behind its target. They sit on the
 # StatefulSet's metadata, never its pod template, so writing them restarts no
@@ -264,7 +268,7 @@ ROLLOUT_ANNOTATIONS = (UPGRADE_WINDOW_ANNOTATION, UPGRADE_WINDOW_AT_ANNOTATION, 
 
 
 def upgrade_start_annotations(
-    started_at: str, previous_image: str, target: str, store_migration: str | None = None,
+    started_at: str, previous_image: str, target: str, store_migration: str | None = None, store_move: bool = False,
 ) -> dict[str, str]:
     """warm-cell-catalogue: the hold that an upgrade start writes by patch, not by
     server-side apply, in the pass that cancels the cell's catalogue builds."""
@@ -273,12 +277,14 @@ def upgrade_start_annotations(
                    PREVIOUS_IMAGE_ANNOTATION: previous_image, UPGRADE_TARGET_ANNOTATION: target}
     if store_migration is not None:
         annotations[STORE_MIGRATION_ANNOTATION] = store_migration
+    if store_move:
+        annotations[STORE_MOVE_ANNOTATION] = "true"
     return annotations
 
 
 # The keys that patch writes, read from the function itself so the ownership
 # check in ClusterClient.observe_cells cannot drift from what the patch writes.
-UPGRADE_START_ANNOTATION_KEYS = frozenset(upgrade_start_annotations("", "", "", store_migration=""))
+UPGRADE_START_ANNOTATION_KEYS = frozenset(upgrade_start_annotations("", "", "", store_migration="", store_move=True))
 
 
 def _check_literal_service_url(endpoint: str, port: int, name: str) -> None:
@@ -464,8 +470,13 @@ class CellManifestSpec:
     backup_family_size_bytes: int | None = None
     upgrade_target: str | None = None
     upgrade_phase: str | None = None
+    store_backup_checks: bool = False
+    store_create: bool = False
+    # Keep the optional reference stable after consuming the key. Its removal would restart the pod.
+    store_create_ref: bool = False
     store_migration: str | None = None
     store_restore_point: str | None = None
+    store_move: bool = False
     # D4: the window and candidate-since annotations, copied from the live
     # object (or this pass's new values) into every render, because server-side
     # apply drops an annotation its manager stops sending.
@@ -949,6 +960,10 @@ def render_secret(spec: CellManifestSpec) -> dict:
         data["cell-token-previous"] = _b64(spec.bearer_previous)
     if spec.local_volume and spec.backed_up:
         data[BACKED_UP_KEY] = _b64("true")
+    if spec.store_create:
+        if spec.store_migration or spec.hold_kind or spec.replicas != 1:
+            raise ValueError("only a first start can create the store")
+        data[STORE_CREATE_KEY] = _b64("1")
     if spec.store_migration and spec.store_restore_point:
         # Only a hold that pinned an action and recorded its tagged restore point hands cell-init the key.
         data[STORE_MIGRATION_KEY] = _b64(f"{spec.store_migration}:{spec.store_restore_point}")
@@ -1227,6 +1242,21 @@ def _init_env(spec: CellManifestSpec) -> list[dict]:
     return env
 
 
+def _cell_init_env(spec: CellManifestSpec) -> list[dict]:
+    # The import, export and pause Jobs share _init_env. Only cell-init receives store authority.
+    env = _init_env(spec)
+    if spec.store_create or spec.store_create_ref:
+        env.append({
+            "name": spec.env_name("EXOMEM_CLOUD_STORE_CREATE"),
+            "valueFrom": {"secretKeyRef": {"name": spec.secret_name, "key": STORE_CREATE_KEY, "optional": True}},
+        })
+    env.append({
+        "name": spec.env_name(STORE_MIGRATION_ENV),
+        "valueFrom": {"secretKeyRef": {"name": spec.secret_name, "key": STORE_MIGRATION_KEY, "optional": True}},
+    })
+    return env
+
+
 def _containment_env(spec: CellManifestSpec) -> list[dict]:
     """The anchors a Job that moves a cell's data checks its grant and presigned URLs against
     (src/evermatter/cloud_grant.py names them). An anchor that is not configured is not rendered."""
@@ -1343,6 +1373,8 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
             annotations[STORE_MIGRATION_ANNOTATION] = spec.store_migration
         if spec.store_restore_point:
             annotations[STORE_RESTORE_POINT_ANNOTATION] = spec.store_restore_point
+        if spec.store_move:
+            annotations[STORE_MOVE_ANNOTATION] = "true"
     annotations.update(spec.rollout_annotations)
 
     # D6/D8: the backup-retry-after backoff must survive a hold ending, so
@@ -1399,13 +1431,7 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
                             "imagePullPolicy": "IfNotPresent",
                             "command": _cell_command(["exomem", "cell-init"]),
                             "args": ["--vault", "/data/vault", "--json"],
-                            # Not in _init_env: the import, export and pause Jobs reuse it, and only
-                            # cell-init may read the store migration key.
-                            "env": [*_init_env(spec), {
-                                "name": spec.env_name(STORE_MIGRATION_ENV),
-                                "valueFrom": {"secretKeyRef": {
-                                    "name": spec.secret_name, "key": STORE_MIGRATION_KEY, "optional": True}},
-                            }],
+                            "env": _cell_init_env(spec),
                             # A store migration or rollback runs here at serving size. Init and serving
                             # containers run one after the other, so the pod's request does not grow.
                             "resources": {
@@ -1996,6 +2022,8 @@ def _render_backup_restore_job(
                               fallback=None if spec.enforce_pod_templates else " && ".join(legacy_commands)),
     )
     _with_backup_anchors(pod, spec, backup_endpoint, backup_bucket)
+    if spec.store_backup_checks:
+        pod["containers"][0]["env"].append({"name": spec.env_name("EXOMEM_CLOUD_STORE_BACKUP_CHECKS"), "value": "1"})
     if backup and spec.media_collector_url:
         _with_media_collector(pod, spec)
     return {
