@@ -30,13 +30,16 @@ from .vocabulary import registry
 
 #: The closed `role` values this registry declares and the pointer write implements.
 # nosemgrep: ep-word-set -- A closed attribute value that the registry schema fixes, not vocabulary.
-ROLES = frozenset({"pointer", "provenance", "identity"})
+ROLES = frozenset({"pointer", "provenance", "identity", "life-date"})
 #: The role whose fields the governed pointer write may change.
 POINTER_ROLE = "pointer"
 #: The role of a field that filing writes to say where an imported file came from.
 PROVENANCE_ROLE = "provenance"
 #: The role of a field that marks the owner's own page: a boolean on the page, never a pointer or a record of origin.
 IDENTITY_ROLE = "identity"
+LIFE_DATE_ROLE = "life-date"
+LIFE_DATE_START = "start"
+LIFE_DATE_END = "end"
 #: The closed `source` values of a provenance field: a key of the series file's origin envelope, the
 #: modification time of the staged member, the created time that an item of an app export states for
 #: itself, or a key of the link record that `save_source` takes. An `envelope` entry names its key in
@@ -77,6 +80,7 @@ PACK = "page-fields.yaml"
 _COMMON_ATTRIBUTES = frozenset({"field", "role"})
 # nosemgrep: ep-word-set -- Closed attribute names that the registry schema fixes, not vocabulary.
 _PROVENANCE_ONLY_ATTRIBUTES = frozenset({"source", "envelope", "link"})
+_LIFE_DATE_ONLY_ATTRIBUTES = frozenset({"bound"})
 _MAX_FIELD_CHARS = 128
 #: The keys that the write protocol itself maintains, so no registry source may give one a role:
 #: identity, lineage, note type and the write stamp.
@@ -104,6 +108,15 @@ def _check(entry: registry.Entry, entries: Mapping[str, registry.Entry]) -> None
         raise registry.RegistryError(
             "INVALID_PAGE_FIELD: shape must be one of " + ", ".join(sorted(SHAPES)))
     _check_role_attributes(attributes)
+    if attributes["role"] == LIFE_DATE_ROLE and any(
+        other.key != entry.key
+        and other.attributes.get("role") == LIFE_DATE_ROLE
+        and other.attributes.get("bound") == attributes["bound"]
+        for other in entries.values()
+    ):
+        raise registry.RegistryError(
+            f"INVALID_PAGE_FIELD: declare only one life-date field with bound {attributes['bound']}"
+        )
     name = attributes.get("field")
     # A frontmatter key on one line: the pointer write compares it with a parsed key.
     if (
@@ -122,7 +135,16 @@ def _check(entry: registry.Entry, entries: Mapping[str, registry.Entry]) -> None
 
 
 def _check_role_attributes(attributes: Mapping[str, Any]) -> None:
-    """Each role takes its own attributes: a pointer has no `source`, a provenance field has no pointer attribute, and an identity field has neither."""
+    """Check that each field takes only the attributes of its role."""
+    if attributes["role"] == LIFE_DATE_ROLE:
+        extra = sorted(attributes.keys() - _COMMON_ATTRIBUTES - _LIFE_DATE_ONLY_ATTRIBUTES)
+        if extra:
+            raise registry.RegistryError(f"INVALID_PAGE_FIELD: a life-date field takes no {extra[0]}")
+        if attributes.get("bound") not in (LIFE_DATE_START, LIFE_DATE_END):
+            raise registry.RegistryError("INVALID_PAGE_FIELD: life-date bound must be start or end")
+        return
+    if "bound" in attributes:
+        raise registry.RegistryError("INVALID_PAGE_FIELD: only a life-date field takes bound")
     if attributes["role"] == IDENTITY_ROLE:
         extra = sorted(attributes.keys() - _COMMON_ATTRIBUTES)
         if extra:
@@ -199,18 +221,23 @@ SPEC = registry.RegistrySpec(
     adapter=_Adapter(PACK, lambda: SPEC, _check),
     fields=frozenset({"label", "description", "status", "attributes"}),
     # The page-fields schema fixes these attribute names.
-    attributes=frozenset({"field", "role", "writer", "carries", "shape", "source", "envelope", "link"}),
+    attributes=frozenset({
+        "field", "role", "writer", "carries", "shape", "source", "envelope", "link", "bound",
+    }),
     immutable=frozenset(
         {
             "attributes.field", "attributes.role", "attributes.writer", "attributes.carries",
             "attributes.shape", "attributes.source", "attributes.envelope", "attributes.link",
+            "attributes.bound",
         }
     ),
     # Agents meet pointer fields only through a pointer write's refusal, not the bootstrap.
     summarize_keys=False,
 )
 #: The attribute names that only a pointer takes: the schema's attribute set without the common and provenance ones.
-_POINTER_ONLY_ATTRIBUTES = SPEC.attributes - _COMMON_ATTRIBUTES - _PROVENANCE_ONLY_ATTRIBUTES
+_POINTER_ONLY_ATTRIBUTES = (
+    SPEC.attributes - _COMMON_ATTRIBUTES - _PROVENANCE_ONLY_ATTRIBUTES - _LIFE_DATE_ONLY_ATTRIBUTES
+)
 
 
 def fields_with_role(vault_root: Path | None, role: str) -> frozenset[str]:
@@ -238,6 +265,15 @@ SHIPPED_IDENTITY_FIELDS = frozenset(
     for entry in registry.pack_entries(PACK)
     if entry.attributes.get("role") == IDENTITY_ROLE
 )
+
+
+def life_date_fields(vault_root: Path | None) -> dict[str, str]:
+    """The active life-date frontmatter keys, indexed by bound."""
+    return {
+        entry.attributes["bound"]: entry.attributes["field"]
+        for entry in registry.load(SPEC, vault_root).active
+        if entry.attributes.get("role") == LIFE_DATE_ROLE
+    }
 
 
 def pointer_fields(vault_root: Path | None) -> frozenset[str]:
