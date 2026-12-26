@@ -27,6 +27,7 @@ Today these readers behave as follows:
 - the preview of a move, because stored links follow the page (`move_page`);
 - a delete that a fold or a curation step makes. The audit names each lost end;
 - the graph's treatment of a replaced Source: it drops a stored link there, as it drops an authored one;
+- a copy that a store marks as superseded. No product write makes one;
 - the exact unit read lists outgoing links only;
 - `read_guarded_note`, a service command that reads one note to guard a write;
 - the vocabulary: the change adds no relation type and branches on none.
@@ -118,7 +119,13 @@ The seam is the statement of `_derive` that brings back the name mentions. It ge
 
 The read engine serves page reads as text, raw and units, and a shadow compares its whole reply with Python's. `units::unlinked` refuses the read of one linked unit with `Reason::UnitLinks`. The engine gets the same refusal for a page, with the look that "Every route of a page read decides about stored links" describes. The engine already leaves every vault with a sharing policy to Python, so it never answers a restricted caller.
 
-A page that counts the links of another page (D11) is left whether or not a link ends on the other page. That spares the engine a walk from one page to the other. A superseded copy itself it leaves already (`superseded`).
+A page that counts the links of another page (D11) is left whether or not a link ends on the other page. That spares the engine a walk from one page to the other. The engine knows these pages by their own words and names:
+
+- **The successor of a replaced Source.** The page is raw (`raw_page`), and its frontmatter holds `supersedes`.
+- **A kept Markdown file.** `_sidecar_paths` gives its page one of two names. For `guide.md`, the engine therefore seeks `guide-notes.md` and `guide.md.md` in the store (`stored`). It leaves the page when one of them exists.
+- **The page beside a Markdown file.** Its name ends in `-notes.md` or `.md.md`, in any letter case. The engine makes no lookup.
+
+The engine cannot read which file a page names, and it needs no such code here. It also leaves an ordinary page with such a name. That costs a slower read and changes no reply.
 
 `native/test_read_units_parity.py` compares unit lists of pages that hold stored links ("stored", "told twice" and "an address that is taken"). With the Python part first, those comparisons fail. The engine part therefore merges first, and the three cases become refusals. This order is safe: a refusal costs time and changes no reply.
 
@@ -136,23 +143,27 @@ The present lookups run first, in their present order. When they find nothing an
 
 ### D11. A page counts the links of its earlier versions, and a Markdown file those of its page
 
-`op_get` answers for a replaced Source with its successor, and for a superseded copy with the true original. "A replaced Source speaks in no reply" in `durable-source-capture` promises the first. Without this decision, a link to the earlier version would be missing on the page that answers.
+`op_get` answers for a replaced Source with its successor. "A replaced Source speaks in no reply" in `durable-source-capture` promises this. Without this decision, a link to the replaced Source would be missing on the page that answers.
 
 Both ways between the versions are bounded:
 
-- **From the line to the page that answers.** `speaking_path` follows the corrections, and it fails when the caller may not see a page on the way. `true_original` follows superseded copies, for eight steps at most.
+- **From the line to the page that answers.** `speaking_path` follows the corrections. It fails when the caller may not see a page on the way, and the link then does not show.
 - **From a Source back to those it replaced.** A successor names the Source that it replaces in `supersedes`. `_corrected_paths` follows these names through visible pages, for `MAX_HOPS` steps at most. `Silence.covers` confirms each one.
-- **From an original back to its superseded copies.** No reader does this today. To be built: `canonicity.superseded_copies`, a seek of the index `store_canonicity_by_parent` by the hash of the original, repeated for eight steps at most. `true_original` confirms each copy.
 
-The promise allows no title and no path of a replaced Source, so `linked_version` holds its reference. A read of the exact old version is outside the promise ("The replaced file stays visible to an exact look").
+A caller who sees a replaced Source but not its successor therefore gets no link to it. A vault without the successor would show that link. This is the first exception of "A withheld stored link leaves no trace". Today `op_get` refuses to read that Source (`src/evermatter/commands.py` 5242), as "The caller may read only the replaced page" in `durable-source-capture` asks. A link must not name a page that the read refuses.
+
+The promise allows no word, title or path of a replaced Source, so `linked_version` holds its reference. An anchor can be a word that a person wrote in the replaced Source, and the successor may not hold it. The item therefore shows none. A read of the exact old version is outside the promise ("The replaced file stays visible to an exact look"), so its links keep their anchors.
 
 `_visible_relationships` finds the page that answers, so the exact unit read follows the rule too. Today that read names a replaced Source by its path, against the promise.
 
-Only a Markdown file can be a kept file and a page at once, so only there can a link end on the file itself. `bound_companion` gives the page of the file, and `bound_path` gives the file of the page.
+Only a Markdown file can be a kept file and a page at once, so only there can a link end on the file itself. `bound_companion` gives the page of the file. From the page, `bound_path` gives the file, and `bound_companion` then confirms the pair.
 
 ### D12. A delete tells about stored links, and refuses for none
 
-`op_delete` serves the delete of a file and of a folder. It calls `page_links` before anything moves to the trash, and adds the field to the reply when the delete has succeeded. For a folder it passes the paths of the folder's pages, and it leaves out the links that start in the folder.
+`op_delete` serves the delete of a file (`delete_file`) and of a folder (`delete_directory`). Each of the two knows which paths it removes, and each checks the written links to them before anything moves. To be built: an argument with which `op_delete` asks them for the stored links too. They then call `page_links` after that check, and their result holds the field. The other callers of `delete_file` do not ask.
+
+- **A file.** `delete_file` passes all `filing_paths` of the deletion. For a shared original these include its page, which goes to the trash with it. Any other kept file goes alone, so `delete_file` also passes the page that `bound_companion` gives. A link to a picture ends on its page, so the picture's own path would find none.
+- **A folder.** `delete_directory` passes the folder's pages. It leaves out the links that start in the folder.
 
 A refusal `INBOUND_LINKS` protects the text of other pages, which a delete would leave with a dead link. A delete breaks no text through a stored link. The store keeps the link, the audit names its lost end, and the page can come back from the trash. So the reply tells the person, and no new argument is needed to pass a refusal.
 
@@ -208,7 +219,6 @@ G is the `get-payload-shape` delta, E is `epistemic-graph` and S is `semantic-wr
 | | A link that the source page can no longer explain | 2.4 |
 | | Another page stands at a linked path | 2.4 |
 | G: A link to an earlier version counts for the page that answers | A linked Source was replaced | 2.6 |
-| | A linked copy was superseded | 2.6 |
 | | The page of a line that links an earlier version | 2.6 |
 | | A line links a unit of an earlier version | 2.6 |
 | | The earlier version is withheld | 2.5 |
@@ -218,6 +228,7 @@ G is the `get-payload-shape` delta, E is `epistemic-graph` and S is `semantic-wr
 | G: A withheld stored link leaves no trace | One of two linking pages is withheld | 2.5 |
 | | Every linking page is withheld | 2.5 |
 | | A withheld linking page is behind | 2.5 |
+| | The successor of a linked Source is withheld | 2.5 |
 | G: An unchecked reply does not tell which pages have links | The store is behind for a restricted caller | 2.8 |
 | G: Every route of a page read decides about stored links | The engine meets a linked page | 1.1 |
 | | The engine meets a page that counts the links of another page | 1.1 |
@@ -236,6 +247,7 @@ G is the `get-payload-shape` delta, E is `epistemic-graph` and S is `semantic-wr
 | | The target is a name that fits two pages | 2.9 |
 | | A target that the caller may not see | 2.5 |
 | E: A delete names the lines that link what it removes | A person deletes a page that only a line links | 2.10 |
+| | A person deletes a file that has a page | 2.10 |
 | | A person deletes a folder | 2.10 |
 | | The linking page is withheld from the caller who deletes | 2.10 |
 | | The store is behind for a delete | 2.10 |
@@ -292,16 +304,16 @@ Each name was read at its line. A name that D1 to D12 call "to be built" does no
 | `silence`, `Silence.covers` | `src/evermatter/source_corrections.py` 450, 339 | Tell whether a correction replaced a page |
 | `MAX_HOPS` | `src/evermatter/source_corrections.py` 22 | The most steps along a line of corrections |
 | `_corrected_paths` | `src/evermatter/source_coverage.py` 176 | Gives the Sources that a Source replaced, nearest first |
-| `true_original` | `src/evermatter/vault_store/canonicity.py` 338 | Gives the original that answers for a superseded copy |
-| `store_canonicity_by_parent` | `src/evermatter/vault_store/canonicity.py` 26 | The index of copies by the hash of their original |
 | `bound_path`, `bound_companion` | `src/evermatter/originals.py` 123, 741 | Give the file of a page, and the page of a file |
-| `_sidecar_name` | `src/evermatter/preserve.py` 387 | Names the page beside a kept file |
+| `_sidecar_paths` | `src/evermatter/preserve.py` 459 | Gives the names that the page beside a kept file can have |
 | `invalid_continuation` | `src/evermatter/context_views.py` 266 | Makes the refusal that every continuation shares |
 | `_unasked_stored_relationships` | `src/evermatter/commands.py` 2909 | Adds a unit's links, or the unchecked sentence, to a unit read |
 | `op_suggest_links` | `src/evermatter/commands.py` 4119 | Suggests pages to link, as a list |
 | `op_graph_context` | `src/evermatter/commands.py` 4199 | Serves graph context |
 | `op_get` | `src/evermatter/commands.py` 5014 | Reads a page, and answers for an earlier version with another page |
 | `op_delete` | `src/evermatter/commands.py` 7100 | Serves the delete of a file or a folder |
+| `delete_file`, `delete_directory` | `src/evermatter/delete_file.py` 151, `delete_directory.py` 292 | Move a file or a folder to the trash |
+| `filing_paths` | `src/evermatter/delete_file.py` 278 | Holds the path that the caller named, and for a shared original also its page and its file |
 | `inbound_link_count` | `src/evermatter/delete_file.py` 81, `delete_directory.py` 72 | Counts the written links to what a delete removes |
 | `op_list_inbound_links` | `src/evermatter/commands.py` 7343 | Serves the inbound read |
 | `_link_target_pages` | `src/evermatter/commands.py` 7468 | Gives the Markdown files that a target names |
@@ -330,7 +342,7 @@ Each name was read at its line. A name that D1 to D12 call "to be built" does no
 | `_normalize_wikilink` | `src/evermatter/vault.py` 12502 | Resolves a link name to a page for a save |
 | `arguments` | `native/read-engine/src/read.rs` 490 | Names the forms of a read that the engine takes |
 | `units::unlinked` | `native/read-engine/src/units.rs` 1109 | Refuses the read of one linked unit |
-| `superseded` | `native/read-engine/src/read.rs` 1444 | Tells whether a page is a superseded copy |
+| `stored`, `raw_page` | `native/read-engine/src/read.rs` 1137, 1806 | Tell whether the store holds a page at a path, and whether a page is raw |
 | `Reason::UnitLinks` | `native/read-engine/src/protocol.rs` 125 | The reason of that refusal, `unit_links` on the wire |
 | the engine's name rule | `native/read-engine/src/shown.rs` 531, `links.rs` 207, `search/links.rs` 146 | The three copies of the link name rule |
 | the parity cases | `native/test_read_units_parity.py` 339, 364, 369 | Compare unit lists of pages that hold stored links |

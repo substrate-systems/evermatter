@@ -71,13 +71,19 @@ The inbound read SHALL find the stored links of a file by the path of its page, 
 
 ### Requirement: A delete names the lines that link what it removes
 
-In store mode, the reply to a delete SHALL lead with `stored_links` when stored links from other pages ended on the deleted page and the caller may see them. It SHALL hold `outcome` and `incoming`, with the parts that a page read gives them. For a folder, `incoming` SHALL hold the links that start outside the folder. `inbound_link_count` SHALL keep counting written links, and a stored link SHALL stop no delete. When the store cannot tell, the reply SHALL lead with `stored_links_unchecked`.
+In store mode, the reply to a delete SHALL lead with `stored_links` when the caller may see stored links from other pages to what the delete removes, or to the page of a removed file. It SHALL hold `outcome` and `incoming`, as a page read gives them. For a folder, `incoming` SHALL hold the links that start outside it. `inbound_link_count` SHALL keep counting written links, and a stored link SHALL stop no delete. When the store cannot tell, the reply SHALL lead with `stored_links_unchecked`.
 
 #### Scenario: A person deletes a page that only a line links
 
 - **WHEN** a stored link of one unit ends on a page, no page writes a link to it, and a person deletes the page
 - **THEN** the delete succeeds, and its reply leads with `stored_links`, whose `incoming` names the unit
 - **AND** `inbound_link_count` is 0 and stands after `stored_links`
+
+#### Scenario: A person deletes a file that has a page
+
+- **WHEN** a unit links the page of a kept file, and a person deletes the file by its own path
+- **THEN** the reply leads with `stored_links`, whose `incoming` names the unit
+- **AND** this holds when the page goes to the trash with the file, and when the page stays
 
 #### Scenario: A person deletes a folder
 

@@ -201,18 +201,13 @@ The page read, the inbound read, the delete reply and the link suggestions SHALL
 
 ### Requirement: A link to an earlier version counts for the page that answers
 
-An earlier version is a page for which the page read serves another page: a Source that a correction replaced, or a superseded copy. A stored link to it SHALL count as a link to the page that answers this caller, on that page and on the page of the line. The caller SHALL be able to see both versions. `target_path` SHALL name the page that answers. `linked_version` SHALL name the earlier version by its memory reference, or by its path when it has none.
+An earlier version is a Source that a correction replaced, so that the page read serves its successor. A stored link to it or to a unit of it SHALL count as a link to the page that answers this caller, on that page and on the page of the line. The caller SHALL be able to see both versions. `target_path` SHALL name the page that answers, and `linked_version` SHALL name the earlier version by its memory reference. `target_anchor` SHALL then be null.
 
 #### Scenario: A linked Source was replaced
 
 - **WHEN** a correction replaced the Source that a unit links, and a caller reads the old path and the path of the successor
 - **THEN** both replies serve the successor, and `incoming` names the unit
 - **AND** the item names the replaced Source in `linked_version` only, and by its reference
-
-#### Scenario: A linked copy was superseded
-
-- **WHEN** a unit links the page of a file that is now a superseded copy, and a caller reads the page of the true original
-- **THEN** `incoming` names the unit, and `linked_version` names the copy
 
 #### Scenario: The page of a line that links an earlier version
 
@@ -222,8 +217,9 @@ An earlier version is a page for which the page read serves another page: a Sour
 
 #### Scenario: A line links a unit of an earlier version
 
-- **WHEN** a stored link ends on a unit of a replaced Source
-- **THEN** `target_anchor` names that unit, and `linked_version` names the page that it stands on
+- **WHEN** a stored link ends on a unit of a replaced Source, and a caller reads the successor, the page of the line and the line alone
+- **THEN** each reply names the replaced Source in `linked_version` and has a null `target_anchor`
+- **AND** no link in these replies holds the anchor of the linked unit
 
 #### Scenario: The earlier version is withheld
 
@@ -233,7 +229,7 @@ An earlier version is a page for which the page read serves another page: a Sour
 #### Scenario: A read of the exact old version
 
 - **WHEN** a caller reads a replaced Source with `follow_corrections=false`
-- **THEN** `incoming` lists the links to that version, without `linked_version`
+- **THEN** `incoming` lists the links to that version, with the anchor of each linked unit and without `linked_version`
 
 ### Requirement: A kept Markdown file and its page share their stored links
 
@@ -251,7 +247,10 @@ A Markdown file that is kept as an original has a page beside it, and a stored l
 
 ### Requirement: A withheld stored link leaves no trace
 
-A stored link that the caller may not see SHALL count in no item, total, outcome, cursor or suggestion. The reply to a restricted caller SHALL be byte-identical to the reply from a vault without the withheld page and its links. One thing MAY differ: withheld links can use up the time of the read, and the caller can then get the answer that the links could not be checked.
+A stored link that the caller may not see SHALL count in no item, total, outcome, cursor or suggestion. The reply to a restricted caller SHALL be byte-identical to the reply from a vault without the withheld page and its links, with two exceptions:
+
+- a link to a replaced Source does not show when its successor is withheld, as a read of that Source is then refused;
+- withheld links can use up the time of the read, and the reply then says that the links could not be checked.
 
 #### Scenario: One of two linking pages is withheld
 
@@ -268,6 +267,12 @@ A stored link that the caller may not see SHALL count in no item, total, outcome
 
 - **WHEN** a unit of a withheld page links the file, the store has not yet derived the last save of that page, and a restricted caller reads the file's page
 - **THEN** the reply equals the one from a vault without the withheld page, and it carries no `stored_links_unchecked`
+
+#### Scenario: The successor of a linked Source is withheld
+
+- **WHEN** a unit links a Source that a correction replaced, and a restricted caller may see that Source but not its successor
+- **THEN** the read of the unit's page neither shows nor counts the link
+- **AND** the read of the replaced Source is refused, with the same words as when no link exists
 
 ### Requirement: An unchecked reply does not tell which pages have links
 
@@ -289,7 +294,7 @@ A read engine that does not build `stored_links` SHALL leave a page read to the 
 
 #### Scenario: The engine meets a page that counts the links of another page
 
-- **WHEN** the read engine receives the read of a page that answers for an earlier version, or of a kept Markdown file or its page
+- **WHEN** the read engine receives the read of the successor of a replaced Source, of a kept Markdown file or of the page beside such a file
 - **THEN** the engine leaves the read, whether or not a stored link ends on the other page
 
 #### Scenario: The engine meets a page without stored links

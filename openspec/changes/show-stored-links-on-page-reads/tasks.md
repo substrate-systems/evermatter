@@ -6,25 +6,25 @@ Requirement and scenario titles stand in quotation marks. Each test uses invente
 
 This group merges first, in its own pull request (design D8).
 
-- [ ] 1.1 Add Rust tests beside the test of `units::unlinked` in `native/read-engine/src/read.rs`. Cover text, raw, units and a window. Cover a link that starts on a unit of the page, ends on a unit of it, and ends on the page. Cover a page whose links are all retired, and a frontmatter-only read. Cover the successor of a Source, an original with a superseded copy, and a kept Markdown file with its page.
-- [ ] 1.2 Refuse the page read with `Reason::UnitLinks`, as "Every route of a page read decides about stored links" requires. Look in the reader's own snapshot, through the three indexes of active links. Refuse a page that counts the links of another page in the same way (design D8).
+- [ ] 1.1 Add Rust tests beside the test of `units::unlinked` in `native/read-engine/src/read.rs`. Cover text, raw, units and a window. Cover a link that starts on a unit of the page, ends on a unit of it, and ends on the page. Cover a page whose links are all retired, and a frontmatter-only read. Cover the successor of a replaced Source. Cover a kept Markdown file with its page, for both names that the page can have. Cover a note named `guide.md` without such a partner, which the engine still serves.
+- [ ] 1.2 Refuse the page read with `Reason::UnitLinks`, as "Every route of a page read decides about stored links" requires. Look in the reader's own snapshot, through the three indexes of active links. Refuse a page that counts the links of another page in the same way, by the three tests of design D8.
 - [ ] 1.3 Turn three cases of `native/test_read_units_parity.py` into refusals with `unit_links`: "stored", "told twice" and "an address that is taken". Add a case that saves a link between two reads of one page. Add a case for a linked page in `tests/test_read_door_serve.py`.
 - [ ] 1.4 Merge group 1. Confirm that the parity tests pass on `main` with the present Python reply.
 
 ## 2. Failing tests for the readers
 
-Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`.
+Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`, unless a task names another file.
 
 - [ ] 2.1 Read the project's page and one file's page in every form of the page read. Include a window of a long extracted text and a Source without its readings. Assert the keys, their order, the place of the field and the outcome. Assert that each other field is unchanged. Assert that a read without a body, and a page without stored links, carry no field.
 - [ ] 2.2 Test a mixed line and a link between two units of one page. Test a link to a page beside a link to its unit. Test a relation type that only the test vault defines.
 - [ ] 2.3 Insert a relationship row as an earlier release left it, then read both pages. Assert that no row is written and that the derivation queue stays empty. Read both pages again after a new link, before the graph has its edge.
 - [ ] 2.4 Test that both ends must stand ("Both ends decide whether a stored link shows"). Remove a linked line with an edit that retires it, and another with an edit outside Evermatter. Edit the words of a third line, and change and restore the anchor of a fourth. Read the page of the line and the linked page each time. Assert that the other links stay.
-- [ ] 2.5 Test that both ends must be visible, with the scenarios that name a restricted or withheld side. Compare the bytes of each whole reply with the reply of a second vault without the withheld page. Do this for the page read and for the inbound read. Include a withheld linking page whose last save is not derived yet, and "A target that the caller may not see".
-- [ ] 2.6 Test "A link to an earlier version counts for the page that answers" and "A kept Markdown file and its page share their stored links". Use a Source that was corrected twice, and a superseded copy. Read each version, the page of the line and the unit alone. Assert that no link holds the title or the path of a replaced Source.
+- [ ] 2.5 Test that both ends must be visible, with the scenarios that name a restricted or withheld side. Compare the bytes of each whole reply with the reply of a second vault without the withheld page. Do this for the page read and for the inbound read. Include a withheld linking page whose last save is not derived yet, and "A target that the caller may not see". Test "The successor of a linked Source is withheld" on its own, because it is an exception to the equal bytes.
+- [ ] 2.6 Test "A link to an earlier version counts for the page that answers" and "A kept Markdown file and its page share their stored links". Use a Source that was corrected twice. Link the Source and a unit of it whose anchor its successor does not hold. Read each version, the page of the line and the unit alone. Assert that no link holds the title, the path or that anchor of a replaced Source.
 - [ ] 2.7 Test a page with several hundred links in each direction. Assert the exact totals and ten items. Assert from the query plan that each seek uses an index of active links.
 - [ ] 2.8 Test the three requirements about links that could not be checked. Use a store that waits for a new parser, a read that runs out of time, and a look that raises. Use the last on a page with links and on a page without. Repeat the first for a restricted caller and for the inbound read.
 - [ ] 2.9 Test the other scenarios of the three requirements about the inbound read. Give the target as a picture file, as a kept Markdown file and as an earlier version. Follow the cursor to its end, and send a damaged one. Continue the derived mentions of an Entity that has stored links too.
-- [ ] 2.10 Test "A delete names the lines that link what it removes", for a file, a folder and a restricted caller, and with a store that is behind.
+- [ ] 2.10 Test "A delete names the lines that link what it removes", for a page, a file, a folder and a restricted caller, and with a store that is behind. Delete an ordinary picture, whose page stays. In `tests/test_pooled_store_mode.py`, delete a shared original by its own path and by the path of its page. Keep both files outside the append-only folders, which refuse a delete.
 - [ ] 2.11 In `tests/test_get_links.py` and `tests/test_inbound_index.py`, assert that the replies of a file-mode vault keep their keys.
 - [ ] 2.12 In `tests/test_vault_store_graph_readers.py`, test "Graph context serves a stored link as it serves an authored one".
 - [ ] 2.13 In the same file, test "A view that derives a page again keeps its stored links". The page writes a link to a withheld page and has a stored link to a visible one. Assert that the view did derive the page again. Repeat with each reader that the third scenario names, and compare each reply with the one of a second vault.
@@ -34,11 +34,11 @@ Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`.
 
 - [ ] 3.1 Add `relationships.incoming_at` (design D1).
 - [ ] 3.2 Give `_visible_relationships` the end that it judges, and let it find the page that answers for an earlier version (design D11). Every other answer of `relationship_page` stays, and its present tests hold them.
-- [ ] 3.3 Add `canonicity.superseded_copies`, and gather the pages whose links a page counts (design D11).
+- [ ] 3.3 Gather the pages whose links a page counts: the Sources that it replaced, and the other half of a kept Markdown file and its page (design D11).
 - [ ] 3.4 Add `unit_edges.page_links` with the checks of design D1, the look of design D5 and the budget of design D2.
 - [ ] 3.5 Add the field, or its sentence, in `op_read_memory`, under the conditions of design D3 and at the place of design D4. Hold one snapshot for the page and its links.
 - [ ] 3.6 Add the field, the cursor and the target lookup to `op_list_inbound_links` (design D6).
-- [ ] 3.7 Add the field, or its sentence, to the reply of `op_delete` (design D12).
+- [ ] 3.7 Add the field, or its sentence, to the result of `delete_file` and `delete_directory` when `op_delete` asks for it (design D12).
 - [ ] 3.8 Add the linked pages of the note to the links that `op_suggest_links` leaves out.
 - [ ] 3.9 Give the edge of a stored link the stamps of its source page (design D7, "The stamps").
 - [ ] 3.10 Bring back the stored links of a page in `GraphView._derive` (design D7, "The second derivation").
@@ -59,7 +59,7 @@ Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`.
 
 - [ ] 6.1 Run `uv run python scripts/test_change.py` for each pull request, and the native parity tests for groups 1 and 4.
 - [ ] 6.2 Get a blind review of the Python part by a reviewer who did not write it.
-- [ ] 6.3 Get a second blind review with a privacy lens. Give it the check of both ends, the step to an earlier version, the graph's second derivation, the delete reply, the cursor and each sentence. Ask it to tell a vault with a withheld page from one without it. Ask it to accept or refuse the side channel of design D5.
+- [ ] 6.3 Get a second blind review with a privacy lens. Give it the check of both ends, the step to an earlier version, the graph's second derivation, the delete reply, the cursor and each sentence. Ask it to tell a vault with a withheld page from one without it. Ask it to accept or refuse the two exceptions of "A withheld stored link leaves no trace" (design D5 and D11).
 - [ ] 6.4 Confirm that group 1 is on `main` and in the engine that the release ships. Then merge the Python part.
 
 ## 7. Counts before and after
