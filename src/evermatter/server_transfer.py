@@ -1113,6 +1113,8 @@ _RECOVERY_HEADERS = {
     "referrer-policy": "no-referrer",
     "x-content-type-options": "nosniff",
 }
+# A media element plays an attachment, but a page that isolates itself (COEP) loads it only with this header.
+_PLAYS_IN_A_PAGE = {"cross-origin-resource-policy": "cross-origin"}
 
 
 def repr_digest(sha256_hex: str) -> str:
@@ -1545,7 +1547,7 @@ async def _send_excerpt(vault_root: Path, capability: str, found: tuple, scope, 
         name = artifact_recovery.excerpt_file_name(descriptor["file_name"], start, end)
         response = Response(body, media_type="audio/flac", headers={
             # Inline: a phone or browser plays the server-encoded FLAC instead of only saving it.
-            **_RECOVERY_HEADERS, "content-disposition": "inline; filename*=utf-8''" + quote(name, safe="")})
+            **_RECOVERY_HEADERS, **_PLAYS_IN_A_PAGE, "content-disposition": "inline; filename*=utf-8''" + quote(name, safe="")})
     await response(scope, receive, send)
 
 
@@ -1588,6 +1590,8 @@ class _OriginalDownloadResponse(Response):
                 # Only a verified original receives an attachment disposition.
                 del response.headers["content-disposition"]
                 response.headers["content-disposition"] = "attachment; filename*=utf-8''" + quote(descriptor["file_name"], safe="")
+                if descriptor["mime_type"].startswith(("audio/", "video/")):
+                    response.headers.update(_PLAYS_IN_A_PAGE)
 
                 async def checked_send(message):
                     nonlocal started

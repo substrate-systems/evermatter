@@ -100,6 +100,11 @@ def test_browser_recovers_preserved_original_after_external_removal(vault, monke
     # A client checks what it received against the original's recorded SHA-256 (RFC 9530).
     assert downloaded.headers["repr-digest"] == f"sha-256=:{base64.b64encode(hashlib.sha256(original).digest()).decode()}:"
     assert "attachment;" in downloaded.headers["content-disposition"]
+    # A page on another origin plays the recording from this address, also one that isolates itself.
+    assert downloaded.headers["cross-origin-resource-policy"] == "cross-origin"
+    part = client.get(url, headers={"Range": "bytes=2-5"})
+    assert (part.status_code, part.content) == (206, original[2:6])
+    assert part.headers["cross-origin-resource-policy"] == "cross-origin"
     assert downloaded.headers["cache-control"] == "no-store"
     assert downloaded.headers["referrer-policy"] == "no-referrer"
     assert downloaded.headers["x-content-type-options"] == "nosniff"
