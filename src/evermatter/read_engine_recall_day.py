@@ -192,7 +192,7 @@ def _digest(root: Path) -> dict[str, Any] | None:
         "plain": _compact(capabilities.active_call_route("record_memory", read)),
         "query": _compact(capabilities.active_call_route("record_memory", {**read, "query": "{query}"})),
         "sql": governed_sql.availability_error() is None,
-        "units": {key: unit.symbol for key, unit in measurement_units.units(root).items()},
+        "units": measurement_units.symbols(root),
     }
 
 
@@ -251,7 +251,7 @@ def _subject_records(root: Path, args: Mapping[str, Any]) -> dict[str, Any] | No
         },
         "sql": governed_sql.availability_error() is None,
         "corpus": read_door_state.fact("corpus", root),
-        "units": {key: unit.symbol for key, unit in measurement_units.units(root).items()},
+        "units": measurement_units.symbols(root),
         "zone": _zone(root, now),
     }
 

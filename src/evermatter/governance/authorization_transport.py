@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
+from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
@@ -17,7 +18,7 @@ from io import TextIOWrapper
 from pathlib import Path
 from queue import Full, Queue
 from time import monotonic
-from typing import Any, Final
+from typing import Any, BinaryIO, Final
 from urllib.parse import quote_plus, unquote_plus
 
 import anyio
@@ -25,6 +26,7 @@ import mcp.types
 from fastmcp.exceptions import PromptError, ResourceError, ToolError
 from fastmcp.server.middleware.middleware import Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
+from mcp.os.win32.utilities import rebind_std_handle_to_fd
 from mcp.shared.message import ServerMessageMetadata, SessionMessage
 from mcp.types import jsonrpc_message_adapter
 
@@ -441,6 +443,38 @@ def _redacting_http_receive(original_receive: Receive) -> Receive:
     return receive
 
 
+@contextmanager
+def _private_stdin() -> Iterator[BinaryIO]:
+    """The client's pipe on a descriptor of its own, while descriptor 0 reads the null device.
+
+    The reader waits in a blocking read. On Windows, every other use of that pipe then waits for the next
+    message too, such as the start of a child process that inherits it. A child could also read a message
+    that belongs to the server. The SDK's own stdio transport does the same, but only for a stream it opens.
+    """
+    try:
+        owned = sys.stdin.buffer.fileno() == 0
+    except (AttributeError, OSError, ValueError):
+        owned = False
+    if not owned:
+        yield sys.stdin.buffer
+        return
+    private = os.dup(0)
+    os.set_inheritable(private, False)  # on Windows a copy of descriptor 0 is inheritable by default
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    os.close(null)
+    with suppress(OSError):
+        rebind_std_handle_to_fd(0)
+    try:
+        yield os.fdopen(private, "rb", closefd=False)
+    finally:
+        # The transport ends only after its reader has returned, so nothing reads the copy any more.
+        os.dup2(private, 0)
+        os.close(private)
+        with suppress(OSError):
+            rebind_std_handle_to_fd(0)
+
+
 @asynccontextmanager
 async def sanitized_stdio_server(
     stdin: anyio.AsyncFile[str] | None = None,
@@ -449,9 +483,11 @@ async def sanitized_stdio_server(
     """MCP stdio transport with bearer removal before SDK request logging."""
 
     if stdin is None:
-        stdin = anyio.wrap_file(
-            TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="surrogateescape")
-        )
+        with _private_stdin() as pipe:
+            wire = anyio.wrap_file(TextIOWrapper(pipe, encoding="utf-8", errors="surrogateescape"))
+            async with sanitized_stdio_server(wire, stdout) as streams:
+                yield streams
+        return
     if stdout is None:
         stdout = anyio.wrap_file(TextIOWrapper(sys.stdout.buffer, encoding="utf-8"))
 

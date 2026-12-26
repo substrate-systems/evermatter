@@ -58,7 +58,8 @@ arm's own writer, sends one user turn to Claude Code in print mode (or to the Op
   or without ``.md``) appears in the result of a call the arm classes as a read (``arm_side.py tool_classes``).
 - ``opened``: a list of entries scoped as ``surfaced``'s are; each entry's page was the target of a read. A read
   opens a page when one of its argument values names the page by its memory id or its vault-relative path (with
-  or without ``.md``, a ``Knowledge Base/`` prefix or a wiki link's brackets), or when the call reads the skill
+  or without ``.md``, a ``Knowledge Base/`` prefix or a wiki link's brackets), when its result is the page itself
+  (a read by the page's title or the skill's name), or when the call reads the skill
   the page is through the MCP skills extension (``skills/get`` or a resource read of the skill's ``skill://``
   ``SKILL.md`` URI). A page that only appears in a result, such as a catalogue line, is surfaced, not opened.
 - ``no_read``: a list of 1-based turns; fails when a read on one of those turns returns a result that surfaces
@@ -1900,10 +1901,11 @@ def opened(
     """Every entry's page was the target of a read in its scope, scoped as ``surfaced`` is.
 
     A read opens a page when one of its argument values names the page by its knowledge-base-relative
-    path or its memory id (``read_target``) in a call the arm classes as a read. A skill's page is also
-    opened by a read of its body through the MCP skills extension: a call with the ``skill://`` URI of the
-    skill's ``SKILL.md`` as an argument (``skills/get``, or a resource read), whatever the client names the
-    call, because neither is a tool the arm serves. ``skill_names`` maps a skill page's path to its skill
+    path or its memory id (``read_target``) in a call the arm classes as a read, or when such a call, given
+    another name of the page, answers with the page itself (``page_read``). A skill's page is also opened by
+    a read of its body through the MCP skills extension: a call with the ``skill://`` URI of the skill's
+    ``SKILL.md`` as an argument (``skills/get``, or a resource read), whatever the client names the call,
+    because neither is a tool the arm serves. ``skill_names`` maps a skill page's path to its skill
     name. A page named only in a result, a catalogue line say, is surfaced and not opened.
     """
     names = page_names(refs)
@@ -1927,11 +1929,27 @@ def opened(
 
 
 def opens(call: dict, readers: set[str], targets: set[str], body: str | None) -> bool:
-    """Whether one call reads a page: a read whose argument names one of ``targets``, or one naming the skill's ``body`` URI."""
+    """Whether one call reads a page: a read whose argument names one of ``targets`` or whose result is that page,
+    or a call naming the skill's ``body`` URI."""
     values = argument_strings(call["input"])
     if body is not None and body in values:
         return True
-    return call["name"] in readers and any(read_target(value) in targets for value in values)
+    if call["name"] not in readers:
+        return False
+    return any(read_target(value) in targets for value in values) or page_read(call) in targets
+
+
+def page_read(call: dict) -> str | None:
+    """The page that a call's result is, as ``read_target`` names it, or None when the result is no page.
+
+    ``read_page`` also takes a page's title or a skill's name, and only its answer says which page that was.
+    """
+    try:
+        page = json.loads(result_text(call.get("result")))
+    except ValueError:
+        return None
+    path = page.get("path") if isinstance(page, dict) and "body" in page else None
+    return read_target(path) if isinstance(path, str) else None
 
 
 def skill_page_names(vault: Path, pages: list[str]) -> dict[str, str]:

@@ -359,6 +359,34 @@ def test_supersede_observation_replaces_one_compact_claim_on_an_entity_page(
     assert any(ref.rsplit("#", 1)[-1] == "claim-1" for ref in affected)
 
 
+def test_a_line_type_sent_as_the_kind_labels_the_new_line(tmp_path: Path) -> None:
+    """Defect: a changed fact was refused, because the caller put the line's own label `fact` in `kind`."""
+    page = _compact_entity_page(tmp_path)
+
+    with request_scope(owner_principal(surface="cli")):
+        result = _edit_note(
+            tmp_path, note=ENTITY_PAGE, action="supersede_observation", unit="claim-2",
+            text="Opens at ten.", kind="fact", why="The hours changed.",
+        )
+
+    assert result["mutated"] is True and result["unit"]["category"] == "fact"
+    assert "Opens at ten." in page.read_text(encoding="utf-8")
+
+
+def test_a_kind_that_is_no_line_type_either_is_refused_with_the_kinds(tmp_path: Path) -> None:
+    page = _compact_entity_page(tmp_path)
+    before = page.read_bytes()
+
+    with request_scope(owner_principal(surface="cli")), pytest.raises(ValueError) as refused:
+        _edit_note(
+            tmp_path, note=ENTITY_PAGE, action="supersede_observation", unit="claim-2",
+            text="Opens at ten.", kind="hypothesys", why="The hours changed.",
+        )
+
+    assert "UNSUPPORTED_SEMANTIC_KIND" in str(refused.value) and "hypothesis" in str(refused.value)
+    assert "`category`" in str(refused.value) and page.read_bytes() == before
+
+
 def test_supersede_observation_keeps_the_target_kind_for_a_rich_target(
     tmp_path: Path,
 ) -> None:
