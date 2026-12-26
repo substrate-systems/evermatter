@@ -2368,14 +2368,16 @@ def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(mo
     for name, value in cellctl_env().items():
         monkeypatch.setenv(name, value)
     dark = main.build_cluster_config()
-    assert not dark.store_creation_images
+    assert not dark.store_migration_estimates and not dark.store_creation_images
     assert not dark.store_backup_checks and not dark.store_migration_retry_after
     assert (dark.store_migration_cell_ids, dark.store_migration_fleet_default,
             dark.store_migration_rollback_cell_ids) == ((), False, ())
 
     canary, rollback = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
+    estimates = {canary: {"pages": 17, "millisecondsPerPage": 9}}
     qualified = "registry.example/cell@sha256:" + "e" * 64
     for name, value in cellctl_env("--set", "cellctl.storeBackupChecks=true",
+                                   "--set-json", "cellctl.storeMigrationEstimates=" + json.dumps(estimates),
                                    "--set-json", "cellctl.storeCreationImages=" + json.dumps([qualified]),
                                    "--set-json", "cellctl.storeMigrationRetryAfter=" + json.dumps({canary: "c" * 64}),
                                    "--set-json", f"cellctl.storeMigrationCellIds={json.dumps([canary])}",
@@ -2383,7 +2385,7 @@ def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(mo
                                    ).items():
         monkeypatch.setenv(name, value)
     listed = main.build_cluster_config()
-    assert listed.store_creation_images == (qualified,)
+    assert listed.store_migration_estimates == estimates and listed.store_creation_images == (qualified,)
     assert listed.store_backup_checks and listed.store_migration_retry_after == {canary: "c" * 64}
     assert (listed.store_migration_cell_ids, listed.store_migration_fleet_default,
             listed.store_migration_rollback_cell_ids) == ((canary,), False, (rollback,))

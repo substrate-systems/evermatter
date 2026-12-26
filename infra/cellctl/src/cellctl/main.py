@@ -488,6 +488,7 @@ def build_cluster_config() -> ClusterConfig:
         source_erasure_cell_ids={system: tuple(ids) for system, ids in erasure_raw.items()},
         faces_hosted_cell_ids=tuple(faces_raw),
         store_backup_checks=os.environ.get("CELLCTL_STORE_BACKUP_CHECKS") == "true",
+        store_migration_estimates=json.loads(os.environ.get("CELLCTL_STORE_MIGRATION_ESTIMATES", "{}")),
         store_creation_images=tuple(creation_images),
         store_migration_retry_after=json.loads(os.environ.get("CELLCTL_STORE_MIGRATION_RETRY_AFTER", "{}")),
         store_migration_cell_ids=tuple(store_migration_raw),

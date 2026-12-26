@@ -524,6 +524,8 @@ spec:
               value: {{ .Values.cellctl.facesHostedCellIds | toJson | quote }}
             - name: CELLCTL_STORE_BACKUP_CHECKS
               value: {{ .Values.cellctl.storeBackupChecks | toJson | quote }}
+            - name: CELLCTL_STORE_MIGRATION_ESTIMATES
+              value: {{ .Values.cellctl.storeMigrationEstimates | toJson | quote }}
             - name: CELLCTL_STORE_CREATION_IMAGES
               value: {{ .Values.cellctl.storeCreationImages | toJson | quote }}
             - name: CELLCTL_STORE_MIGRATION_RETRY_AFTER

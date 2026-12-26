@@ -792,6 +792,7 @@ class ClusterConfig:
     # and that no render digest includes. The canary cells, whether every cell is admitted, and the cells to
     # roll back, which stay out of `migrate` while listed.
     store_backup_checks: bool = False
+    store_migration_estimates: dict[str, dict[str, int]] = field(default_factory=dict)
     store_creation_images: tuple[str, ...] = ()
     store_migration_retry_after: dict[str, str] = field(default_factory=dict)
     store_migration_cell_ids: tuple[str, ...] = ()
@@ -933,6 +934,14 @@ class ClusterConfig:
                 or len(set(selection)) != len(selection)
             ):
                 raise ValueError("a store migration selection is a list of unique base32 cell IDs")
+        estimates = self.store_migration_estimates
+        if not isinstance(estimates, dict) or len(estimates) > 1024 or any(
+            not isinstance(cell, str) or not db.CELL_ID_RE.fullmatch(cell)
+            or not isinstance(estimate, dict) or estimate.keys() != {"pages", "millisecondsPerPage"}
+            or any(type(value) is not int or value <= 0 for value in estimate.values())
+            for cell, estimate in estimates.items()
+        ):
+            raise ValueError("store migration estimates require positive integer pages and millisecondsPerPage")
         images = self.store_creation_images
         if not isinstance(images, tuple) or any(
             not isinstance(image, str) or not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", image)
@@ -1050,6 +1059,21 @@ class ClusterConfig:
     def faces_hosted_for_cell(self, cell_id: str) -> bool:
         """Whether the operator enabled face search for this cell."""
         return cell_id in self.faces_hosted_cell_ids
+
+    def migration_timing(
+        self, config: ReconcileConfig, cell_id: str, observation: ClusterObservation,
+    ) -> ReconcileConfig:
+        """Add conversion time to the ordinary target startup budget, within the absolute rebuild cap."""
+        estimate = self.store_migration_estimates.get(cell_id)
+        action = observation.statefulset_store_migration
+        if (not estimate or observation.statefulset_hold_kind != "upgrade" or not action
+                or action.partition(":")[0] != "migrate" or not observation.statefulset_store_restore_point):
+            return config
+        room = config.upgrade_rebuild_deadline - config.upgrade_ready_deadline
+        extra = estimate["pages"] * estimate["millisecondsPerPage"]
+        allowance = min(extra, room // timedelta(milliseconds=1))
+        return dataclass_replace(config, upgrade_ready_deadline=config.upgrade_ready_deadline
+                                 + timedelta(milliseconds=allowance))
 
     def store_migration_selects(self, cell_id: str) -> bool:
         """Whether the store migration values name this cell, so its upgrade start reads its vault mode."""
@@ -4349,7 +4373,7 @@ async def _reconcile_row(
         start_upgrade=start_upgrade,
         start_backup=start_backup,
         render_digest=render_digest,
-        config=config,
+        config=cluster_config.migration_timing(config, row.cell_id, observation),
         refusal_parked=refusal_parked,
         storage=cluster_config.storage,
         start_relocation=start_relocation,

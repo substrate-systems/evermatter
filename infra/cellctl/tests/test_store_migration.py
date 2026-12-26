@@ -524,3 +524,26 @@ def test_store_creation_key_is_only_for_init_and_consumption_keeps_the_template(
             assert not refs
     with pytest.raises(ValueError, match="first start"):
         render_cell_manifests(dataclasses.replace(spec, hold_kind="upgrade"))
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_store_migration_adds_conversion_time_only_to_the_target(local) -> None:
+    estimates = {CELL: {"pages": 300, "millisecondsPerPage": 40}}
+    cluster = dataclasses.replace(_cluster_config(), store_migration_estimates=estimates)
+    observation = (local_hold if local else restic_hold)(
+        statefulset_image=IMAGE_B, statefulset_replicas=1, statefulset_pre_upgrade_snapshot=POINT,
+        statefulset_store_restore_point=POINT, statefulset_target_applied_at=NOW - CONFIG.upgrade_ready_deadline,
+        statefulset_store_migration="migrate:" + POINT, pod_ready=False)
+    config = cluster.migration_timing(CONFIG, CELL, observation)
+    assert config.upgrade_ready_deadline == CONFIG.upgrade_ready_deadline + timedelta(seconds=12)
+    assert cluster.migration_timing(CONFIG, OTHER, observation) == CONFIG
+    for changes in (dict(statefulset_store_migration="rollback"), dict(statefulset_store_restore_point=None),
+                    dict(statefulset_hold_kind=None)):
+        assert cluster.migration_timing(CONFIG, CELL, dataclasses.replace(observation, **changes)) == CONFIG
+    shortened = dataclasses.replace(CONFIG, upgrade_rebuild_deadline=CONFIG.upgrade_ready_deadline + timedelta(seconds=1))
+    assert cluster.migration_timing(shortened, CELL, observation).upgrade_ready_deadline == shortened.upgrade_rebuild_deadline
+    for elapsed, expected in ((12, "upgrade"), (13, "restore")):
+        decision = decide(_row(hold_kind="upgrade", hold_started_at=STARTED), RolloutRow(), observation,
+                          now=NOW + timedelta(seconds=elapsed), cell_image=IMAGE_B, start_upgrade=False, config=config,
+                          **({"storage": MIGRATING} if local else {}))
+        assert decision.hold_kind == expected

@@ -50,6 +50,12 @@ cell-init SHALL migrate a vault to store mode, or roll it back to file mode, onl
 - **WHEN** an upgrade hold admits a cell listed for migration and records its restore point
 - **THEN** cell-init receives the migrate key, migrates the vault and records the outcome
 
+#### Scenario: A listed conversion has a size estimate
+
+- **WHEN** an upgrade applies a migration target with a recorded restore point and the operator has configured a page count and a time budget per page
+- **THEN** the ordinary readiness deadline from target apply gains their product, up to the absolute catalogue rebuild deadline
+- **AND** other holds, backups and ordinary initialization retain their deadlines
+
 #### Scenario: A hold without a restore point renders no key
 
 - **WHEN** the hold's backup falls back without a recorded restore point
