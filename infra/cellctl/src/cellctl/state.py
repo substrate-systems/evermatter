@@ -407,6 +407,7 @@ class ClusterObservation:
     statefulset_store_restore_point: str | None = None
     # The hold changes no image: it exists for its store action alone.
     statefulset_store_move: bool = False
+    statefulset_store_served: bool = False
     statefulset_upgrade_window: str | None = None
     statefulset_upgrade_window_at: str | None = None
     statefulset_candidate_since: datetime | None = None
@@ -527,6 +528,7 @@ class Decision:
     store_migration: str | None = None
     store_restore_point: str | None = None
     store_move: bool = False
+    store_served: bool = False
     # automate-cloud-releases D10: when the waiting target last showed catalogue rebuild progress, kept on the
     # StatefulSet so a cellctl restart keeps it.
     rebuild_seen_at: datetime | None = None

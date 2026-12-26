@@ -194,3 +194,48 @@ async def test_a_move_that_admission_cannot_answer_for_stops_no_cell(cell_db, co
         assert fleet.moving() == []
     await fleet.run(NIGHT + timedelta(minutes=1))
     assert fleet.moving() == [CELL]
+
+
+@pytest.mark.parametrize("failure", ["the job fails", "the job never ends"])
+async def test_a_failed_restore_point_stops_one_cell_once(cell_db, connection, caplog, failure):
+    """Defect: one shared backup fault stops the named cells again and again in one window, and nothing says why."""
+    fleet = await Fleet(cell_db, connection, (CELL, OTHER)).settle()
+    stops = []
+    for minute in range(0, 70):
+        if failure == "the job fails":
+            for cell in (CELL, OTHER):
+                holding = HOLD_ANNOTATION in fleet.notes(cell)
+                fleet.seen[cell].update(backup_job_failed=holding, backup_job_retention="restore-point" if holding else None,
+                                        backup_job_failure_code="BACKUP_REPOSITORY_LOCKED" if holding else None)
+        before = {cell: fleet.statefulset(cell)["spec"]["replicas"] for cell in (CELL, OTHER)}
+        await fleet.run(NIGHT + timedelta(minutes=minute))
+        stops += [cell for cell in before if before[cell] == 1 and fleet.statefulset(cell)["spec"]["replicas"] == 0]
+    assert stops == [CELL]
+    assert HOLD_ANNOTATION not in fleet.notes(CELL) and fleet.statefulset(CELL)["spec"]["replicas"] == 1
+    record = await fleet.record(CELL)
+    assert (record["state"], record["error"]) == ("failed", "BACKUP_FAILED")
+    if failure == "the job fails":
+        assert "BACKUP_REPOSITORY_LOCKED" in caplog.text
+
+    for cell in (CELL, OTHER):
+        fleet.seen[cell] = {"statefulset_upgrade_window": "3 default"}
+    fleet.config = store_config(store_migration_cell_ids=(OTHER,))
+    await fleet.run(NIGHT + timedelta(minutes=71))
+    value = await connection.fetchval("SELECT custody_observation::text FROM exomem_cloud_cells WHERE cell_id = $1", CELL)
+    assert "store_move" not in json.loads(value), "a later entry in the list must start afresh"
+
+
+@pytest.mark.parametrize("route", ["a move", "an update"])
+async def test_a_cell_on_a_new_volume_starts_no_second_attempt_by_itself(cell_db, connection, route):
+    """Defect: a relocated cell lost its own record of a failed attempt, and the pass ignores the one on the row."""
+    fleet = await Fleet(cell_db, connection, (CELL,)).settle()
+    await fleet.sql("""UPDATE exomem_cloud_cells SET custody_observation = jsonb_set(custody_observation,
+        '{store_attempt}', $1::text::jsonb) WHERE cell_id = $2""",
+                    json.dumps({"action": "migrate", "retry_after": POINT}), CELL)
+    if route == "an update":
+        await fleet.update(CELL)
+    await fleet.run(NIGHT)
+    await fleet.run(NIGHT + timedelta(minutes=1))
+    assert fleet.moving() == []
+    assert (await fleet.record(CELL))["state"] == "failed"
+    assert (UPGRADE_TARGET_ANNOTATION in fleet.notes(CELL)) == (route == "an update")
