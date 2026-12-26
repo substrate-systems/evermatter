@@ -2796,6 +2796,7 @@ async def reconcile_once(
         holds = {_active_hold(row, observations[row.cell_id]) for row in non_deleted_rows}
         movable = select_store_moves(
             non_deleted_rows, observations, rollout, named_moves, now=now, busy=bool(holds & _EXCLUSIVE_HOLDS),
+            cell_image=cell_image,
             refused=refused, due=(due or frozenset()) | set(cluster_config.store_migration_immediate_cell_ids),
             exporting=frozenset(packing_cells),
         )

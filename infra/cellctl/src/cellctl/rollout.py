@@ -198,6 +198,7 @@ def select_store_moves(
     *,
     now: datetime,
     busy: bool,
+    cell_image: str | None = None,
     due: frozenset[str],
     refused: frozenset[str] = frozenset(),
     exporting: frozenset[str] = frozenset(),
@@ -205,7 +206,8 @@ def select_store_moves(
     """hosted-tenant-cell: the named cells that may start their store move on the image they run, in the order the
     operator named them. The caller starts at most one. `due` are the cells whose upgrade window lets them restart
     now, and those that the operator lets move at once. No move starts beside another cell's hold or while the
-    rollout is paused."""
+    rollout is paused. A cell that waits for another image moves inside that upgrade instead: its present image may
+    not have the store capability, and one stop is better than two."""
 
     if busy or rollout.paused:
         return []
@@ -215,6 +217,7 @@ def select_store_moves(
         if cell_id in due and (row := by_id.get(cell_id)) is not None
         and row.desired_state in ("running", "read_only")
         and current_image(row, observations[cell_id]) is not None
+        and not _is_candidate(row, observations[cell_id], cell_image)
         and _may_start(row, rollout, observations[cell_id], now=now, refused=cell_id in refused,
                        exporting=cell_id in exporting)
     ]
