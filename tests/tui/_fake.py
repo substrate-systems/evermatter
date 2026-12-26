@@ -85,6 +85,7 @@ class FakeBackend:
         self.initialized = initialized
         self.warming = warming
         self.hooks_ok = hooks_ok
+        self.init_report: dict = {}
         self.attention_payload = SAMPLE_ATTENTION if attention is None else attention
         self.checkpoints = list(checkpoints or [])
         self.runtime_started = False
@@ -319,7 +320,7 @@ class FakeBackend:
         self._gate("init_vault", folder=str(folder))
         self.existing_vaults.add(str(folder))
         self.initialized = True
-        return {"kb": str(Path(folder) / "Knowledge Base"), "created": ["_Schema/SKILL.md"]}
+        return {"kb": str(Path(folder) / "Knowledge Base"), "created": ["_Schema/SKILL.md"], **self.init_report}
 
     def continuations(self) -> list[dict]:
         self._gate("continuations")

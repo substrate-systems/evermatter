@@ -657,6 +657,16 @@ class CollectionStoreRuntime:
             self._acquisition = record
             self.withdraw_admission()
 
+    def owe_predecessors_work(self):
+        """Owe the derivation that another process of this vault committed and may not have finished.
+
+        A start owes it once. A process that takes turns with a peer (``LeaseManager._yield_to_peer``) takes the
+        store over again without one, and a peer that was killed leaves the rows of its last pages.
+        """
+        from ..vault_store import derivation
+
+        derivation.owe(self.root)
+
     def withdraw_admission(self):
         """Every un-admission: the read door's gate gets a new epoch, closed, so no window opened before admits."""
         self._admitted_token = None

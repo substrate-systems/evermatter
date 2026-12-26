@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+from contextlib import nullcontext
 from pathlib import Path
 
 from . import indexes, layout, note_types, obsidian_links
@@ -479,6 +480,7 @@ def init_vault(
     force: bool = False,
     initialize_state: bool = True,
     vault_layout: Layout | str | None = None,
+    own_coordinator: bool = False,
 ) -> dict:
     """Create a vault at `vault_root` with the starter scaffold, in `vault_layout` (default `NEW_VAULT_LAYOUT`).
 
@@ -493,7 +495,10 @@ def init_vault(
     result says which). Callers building a renameable staging vault must pass ``initialize_state=False``,
     initialize state only after publication and then call ``original_pool.activate_new``, because the
     per-vault state key binds the final vault path. An overlay of an existing vault never changes its
-    original storage. The process is bound to the vault's layout from here on, so the callers that
+    original storage. A new vault starts in store mode where its lease settings allow it. A person's command
+    passes ``own_coordinator=True``, and a vault without lease settings then gets a coordinator of its own
+    (``embedded_lease``). A vault that stays on files has the reason in the result's ``file_mode_reason``.
+    The process is bound to the vault's layout from here on, so the callers that
     follow read the same managed root.
     """
     vault_root = Path(vault_root)
@@ -509,6 +514,10 @@ def init_vault(
     chosen = NEW_VAULT_LAYOUT if existing is None and wanted is None else existing or wanted
     if force and _store_mode(vault_root):
         return _overlay_in_store(vault_root)
+    from . import embedded_lease
+
+    if own_coordinator and existing is None:
+        embedded_lease.require_free_for_new_vault(vault_root)
     vault_root.mkdir(parents=True, exist_ok=True)
     fresh_vault = existing is None
     if fresh_vault and chosen is Layout.ROOT:
@@ -587,23 +596,43 @@ def init_vault(
             "layout": chosen.value,
             "original_storage": storage,
         }
+        from .cli_ops import OpError
         from .collection_store import capability
+        from .collection_store.connection import CollectionStoreError
         from .vault_store import default_migration
 
-        if capability.vault_store_default_enabled() and default_migration.new_vault_admitted():
-            migration = default_migration.migrate_new_vault(
-                vault_root, why="initializing this vault in store mode"
-            )
-            report["store_mode"] = True
-            # No downtime figure: the upgrade estimate prices a stop and restart, and init migrates a vault
-            # that nothing serves yet, before this report returns.
-            report["store_migration"] = {
-                "pages": migration["pages"],
-                "collection_store": migration["collection_store"],
-            }
+        if capability.vault_store_default_enabled():
+            with embedded_lease.new_vault_lease(vault_root) if own_coordinator else nullcontext() as failed:
+                refusal = failed or default_migration.new_vault_refusal()
+                migration = None
+                if refusal is None:
+                    try:
+                        migration = default_migration.migrate_new_vault(
+                            vault_root, why="initializing this vault in store mode"
+                        )
+                    except (CollectionStoreError, OpError) as error:
+                        if not embedded_lease.shares_lease() or _store_mode(vault_root):
+                            raise
+                        refusal = f"the move to the store did not finish ({error})"
+                if migration is not None:
+                    report["store_mode"] = True
+                    # No downtime figure: the upgrade estimate prices a stop and restart, and init migrates a vault
+                    # that nothing serves yet, before this report returns.
+                    report["store_migration"] = {
+                        "pages": migration["pages"],
+                        "collection_store": migration["collection_store"],
+                    }
+                else:
+                    report["file_mode_reason"] = refusal
         return report
 
     return {"vault": str(vault_root), "kb": str(kb), "created": created, "layout": chosen.value}
+
+
+def file_mode_note(report: dict) -> str | None:
+    """The one sentence that tells a person why their new vault is on files, or None for one in the store."""
+    reason = report.get("file_mode_reason")
+    return None if reason is None else f"This vault keeps its pages in files because {reason}."
 
 
 def reclaim_legacy_shipped_schema(vault_root: Path, *, apply: bool = False) -> dict:

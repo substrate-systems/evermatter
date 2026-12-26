@@ -2606,9 +2606,10 @@ def _identity_and_bytes(
 def _scan_directory(
     vault_root: Path, directory: Path, *, between: Callable[[], None] | None = None
 ) -> list[tuple[str, str | None, str, str, str]]:
-    entries: list[tuple[str, str | None, str, str, str]] = []
+    # By path: a symbolic link to a page reads as that page, which the scan also meets by itself.
+    entries: dict[str, tuple[str, str | None, str, str, str]] = {}
     if not directory.is_dir():
-        return entries
+        return []
     # Any-case suffix, as `_relative_markdown` and the identity census accept:
     # `rglob("*.md")` matches case-sensitively on POSIX and skipped `.MD` pages.
     markdown = (path for path in directory.rglob("*") if path.suffix.lower() == ".md")
@@ -2617,8 +2618,8 @@ def _scan_directory(
             between()
         row = _read_identity(vault_root, path)
         if row is not None:
-            entries.append(row)
-    return entries
+            entries[row[0]] = row
+    return list(entries.values())
 
 
 def scan_reference_owners(vault_root: Path, directory: Path) -> tuple[tuple[str, str], ...]:

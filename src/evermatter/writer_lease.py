@@ -34,7 +34,7 @@ import uuid
 import weakref
 from collections import deque
 from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
 from enum import Enum, auto
@@ -272,6 +272,7 @@ _ACTIVE_PREPARATORY_STEP: ContextVar[bool] = ContextVar("exomem_active_preparato
 _ACTIVE_MUTATION_PROTOCOL: ContextVar[tuple[str | None, str | None, str | None, bool] | None] = ContextVar(
     "exomem_active_mutation_protocol", default=None
 )
+_PEER_REQUEST: ContextVar[_PeerRequest | None] = ContextVar("exomem_peer_request", default=None)
 _ACTIVE_LEASE_MANAGER: ContextVar[Any | None] = ContextVar(
     "exomem_active_lease_manager", default=None
 )
@@ -3248,6 +3249,14 @@ class LeaseCoordinatorClient:
 
     def status(self) -> LeaseRecord:
         return self._request("GET", "", None)
+
+    def shared_state(self, namespace: str, key: str) -> Any:
+        """The value that the coordinator's shared state holds under `key`, or None."""
+        payload = self._request_json(
+            "POST", f"/v1/state/{urllib.parse.quote(namespace, safe='')}/get", {"collection": None, "key": key},
+            contract_route="/v1/state/<namespace>/get",
+        )
+        return payload.get("result") if isinstance(payload, Mapping) else None
 
     def anonymous_status_code(self) -> int:
         """Return the native HTTP result without sending the writer credential."""
@@ -7045,6 +7054,44 @@ class _RenewalStop(threading.Event):
         self.renew_requested.set()
 
 
+class _PeerRequest:
+    """The mark of a dispatched request in a process that shares its lease (`LeaseManager.peer_request`).
+
+    A thread that a request started may keep a copy of its context, so the mark ends with the request.
+    """
+
+    __slots__ = ("active", "key")
+
+    def __init__(self, key: str) -> None:
+        self.active = True
+        self.key = key
+
+
+#: How often a process asks again for the lease that a local peer holds, and how often the holder looks.
+_PEER_RETRY_SECONDS = 0.1
+_PEER_POLL_SECONDS = 0.25
+#: Give a new holder time to make progress before asking it to finish its current requests.
+_PEER_TENURE_SECONDS = 1.0
+
+
+def _held_by_peer() -> OpError:
+    """The refusal of a request whose lease another local process kept past the request's wait.
+
+    Its code is the store's retryable one: nothing of this request ran, a save waits and is kept as it is
+    while a store is busy, and the holder releases as soon as its own work ends. An attempt that sees it came
+    before the request's work (`_run_store_attempt` hides itself from the work), so the attempt may repeat.
+    """
+    from .collection_store import connection as store_connection
+
+    error = store_connection.busy(
+        "another Evermatter process on this computer is using this vault",
+        lead="Another Evermatter window is using this vault right now.")
+    attempt = _ACTIVE_STORE_ATTEMPT.get()
+    if attempt is not None:
+        attempt.handed_off = error
+    return error
+
+
 #: The cause of a publication step that its ``cancelled`` ended: an orderly publication, a stop or a lost lease.
 _PUBLICATION_CANCELLED = "the publication step was cancelled"
 
@@ -7067,7 +7114,13 @@ class LeaseManager:
             if client is not None
             else (LeaseCoordinatorClient(config) if config.enabled else None)
         )
-        replica = config.replica_id or "standalone"
+        from . import embedded_lease
+
+        # The local processes that share this vault's lease, or None: None for every configured coordinator.
+        self._peers = embedded_lease.peers_of(config)
+        # Peers draw a new replica id at every start, so they share the vault's one idempotency store, as the
+        # processes of an uncoordinated install do: a retry after a restart still finds its first answer.
+        replica = "local" if self._peers is not None else config.replica_id or "standalone"
         vault = config.vault_id or "standalone"
         safe_name = hashlib.sha256(f"{vault}\0{replica}".encode()).hexdigest()[:20]
         self.idempotency = IdempotencyStore(
@@ -7139,6 +7192,11 @@ class LeaseManager:
         self._store_released = False
         self._store_condition = threading.Condition(self._lock)
         self._report_lock = threading.Lock()
+        # Stop admitting new requests when a peer is due, without interrupting an admitted one.
+        self._tenure_monotonic: float | None = None
+        self._peer_draining = False
+        self._peer_closing = False
+        self._peer_requests = 0
 
     def _record_coordinator_error(self, code: str) -> None:
         self._last_coordinator_error = (code, time.monotonic())
@@ -7192,12 +7250,16 @@ class LeaseManager:
         if not self.config.enabled:
             yield True
             return
-        origin = urllib.parse.urlsplit(self.config.url)
-        identity = (
-            origin.scheme, origin.hostname,
-            origin.port if origin.port is not None else (443 if origin.scheme == "https" else 80),
-            self.config.vault_id, self.config.replica_id,
-        )
+        if self._peers is not None:
+            # An embedded coordinator's port and its process's replica id change at every start; the vault does not.
+            identity = ("local", self.config.vault_id)
+        else:
+            origin = urllib.parse.urlsplit(self.config.url)
+            identity = (
+                origin.scheme, origin.hostname,
+                origin.port if origin.port is not None else (443 if origin.scheme == "https" else 80),
+                self.config.vault_id, self.config.replica_id,
+            )
         key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
         lock = ReadWriteLock(
             self.config.state_dir / f"writer-grant-{key}.db", is_singleton=False,
@@ -7318,20 +7380,149 @@ class LeaseManager:
         flushes, so a thread holding any of them must not wait on it, and returns at once to meet the
         deep refusals as before. A wait that reaches ``deadline`` also returns: the deep refusals then
         answer. Both ends of a handoff notify, so the poll below only bounds a missed wakeup.
+
+        A request of a process that shares its lease with local peers then waits the same way for the
+        lease itself, which it asks its holder for (`_await_peer`).
         """
-        thread = threading.get_ident()
         with self._store_condition:
-            if not self._store_handoff:
+            if self._peers is None and not self._store_handoff:
                 return
-            fence = _ACTIVE_WRITE_FENCE.get()
-            if (thread in self._store_borrowers or (fence is not None and fence[0] is self)
-                    or (self._collection_store is not None
-                        and self._mutation_coordinator_for(
-                            self._collection_store.root).current_thread_holds_boundary())):
+            if self._holds_store_work():
                 return
             while (self._store_handoff and not self._store_closed
                    and (remaining := deadline - time.monotonic()) > 0):
                 self._store_condition.wait(min(0.05, remaining))
+        request = _PEER_REQUEST.get()
+        if request is not None and request.active:
+            self._await_peer(request, deadline)
+
+    def _holds_store_work(self) -> bool:
+        """With the lock held: whether this thread holds a borrow, a fence or the boundary that a handoff drains."""
+        fence = _ACTIVE_WRITE_FENCE.get()
+        return (threading.get_ident() in self._store_borrowers or (fence is not None and fence[0] is self)
+                or (self._collection_store is not None
+                    and self._mutation_coordinator_for(
+                        self._collection_store.root).current_thread_holds_boundary()))
+
+    def _await_peer(self, request: _PeerRequest, deadline: float) -> None:
+        """Take the lease from the local process that holds it, by asking for it, up to ``deadline``.
+
+        The caller holds nothing. The holder releases after its own work (`_yield_to_peer`), and the coordinator
+        grants as always. A wait that runs out raises a retryable refusal before any work runs.
+        """
+        peers = self._peers
+        if peers is None:
+            return
+        with self._lock:
+            if self._store_closed or self._stop.is_set() or (self._fencing_token is not None and self._grant_fresh()):
+                return
+        key, asking = request.key, False
+        try:
+            while not self._stop.is_set():
+                try:
+                    self.ensure_writer(cause="read")
+                    return
+                except OpError as error:
+                    if error.code != "COLLECTION_STORE_BUSY":
+                        return  # the request meets the same refusal itself
+                if (remaining := deadline - time.monotonic()) <= 0:
+                    raise _held_by_peer()
+                peers.ask(key)
+                asking = True
+                self._stop.wait(min(_PEER_RETRY_SECONDS, remaining))
+        except sqlite3.Error:
+            logger.warning("the lease request to another local process could not be written", exc_info=True)
+        finally:
+            if asking:
+                with suppress(sqlite3.Error):
+                    peers.withdraw(key)
+
+    @contextmanager
+    def peer_request(self) -> Iterator[None]:
+        """Run one dispatched request in the tenure of the lease that this process shares with local peers.
+
+        It takes the lease before the request starts, so its reads and its write see one holder's state. The
+        lease then stays while the request runs. Maintenance jobs do not ask, so two idle processes do not
+        pass the lease back and forth.
+        """
+        from . import foreground_priority
+
+        current = _PEER_REQUEST.get()
+        if (self._peers is None or (current is not None and current.active)
+                or foreground_priority.in_background_job()):
+            yield
+            return
+        request = _PeerRequest(self._peers.new_ask())
+        token = _PEER_REQUEST.set(request)
+        counted = False
+        try:
+            # A killed holder can leave a whole TTL to wait out before the ordinary acquisition.
+            deadline = time.monotonic() + self.config.ttl_seconds + self._mutation_timeout_seconds
+            with self._store_condition:
+                # Never wait with work the handoff itself needs. Nested work can finish with its caller.
+                while self._peer_draining and self._fencing_token is not None and not self._holds_store_work():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or self._stop.is_set():
+                        raise _held_by_peer()
+                    self._store_condition.wait(min(_PEER_POLL_SECONDS, remaining))
+                if self._peer_closing:
+                    raise _held_by_peer()
+                self._peer_requests += 1
+                counted = True
+            self.await_store_admission(deadline)
+            yield
+        finally:
+            request.active = False
+            _PEER_REQUEST.reset(token)
+            if counted:
+                with self._store_condition:
+                    self._peer_requests -= 1
+                    if self._peer_closing:
+                        self._peer_draining = False
+                    self._store_condition.notify_all()
+
+    def _gives_way_to_peer(self) -> bool:
+        """Whether a free lease belongs to an earlier waiter, including on the very first acquire.
+
+        The lease is free for a moment after `_yield_to_peer`. Work with no request behind it would take it
+        back there, before the peer's next try.
+        """
+        request = _PEER_REQUEST.get()
+        if self._peers is None or self._fencing_token is not None:
+            return False
+        try:
+            if request is not None and request.active:
+                return not self._peers.is_next(request.key)
+            return self._peers.asked()
+        except sqlite3.Error:
+            return False
+
+    def _yield_to_peer(self, token: int) -> bool:
+        """Release the lease to a local process that asks for it. Returns whether it left this process.
+
+        The renewer keeps renewing while the current requests finish. Closing admission and counting requests
+        share one lock, so a steady stream cannot extend the turn or slip in between the check and the flush.
+        """
+        peers = self._peers
+        if peers is None:
+            return False
+        asked = peers.asked()
+        with self._store_condition:
+            if self._peer_closing or self._fencing_token != token or not asked:
+                self._peer_draining = False
+                self._store_condition.notify_all()
+                return False
+            if self._tenure_monotonic is not None and time.monotonic() - self._tenure_monotonic < _PEER_TENURE_SECONDS:
+                return False
+            self._peer_draining = True
+            if self._peer_requests:
+                return False
+        try:
+            return self._maybe_idle_release(token, asked=True)
+        finally:
+            with self._store_condition:
+                self._peer_draining = False
+                self._store_condition.notify_all()
 
     def admit_snapshot_read(self, deadline: float) -> int | None:
         """Admit a read that takes no checkout, and return the lease token it reads under.
@@ -7368,6 +7559,8 @@ class LeaseManager:
             return LeaseRecord(self.config.replica_id, None, 0, True)
         assert self.client is not None
         with self._lock:
+            if self._peers is not None and (self._store_closed or self._stop.is_set()):
+                raise _held_by_peer()
             if self._store_handoff and not self._store_publishing:
                 if threading.get_ident() not in self._store_borrowers:
                     raise OpError("COLLECTION_STORE_BUSY", "collection store handoff is in progress")
@@ -7376,6 +7569,13 @@ class LeaseManager:
                 return LeaseRecord(
                     self.config.replica_id, self._expires_at, self._fencing_token, True
                 )
+            if self._gives_way_to_peer():
+                request = _PEER_REQUEST.get()
+                if request is not None and request.active:
+                    raise _held_by_peer()
+                raise OpError(
+                    "WRITER_LEASE_REQUIRED", "another local process asked for the writer lease first",
+                    "Retry after that process has used it.")
             try:
                 record = self.client.acquire(**(
                     {"collection_store_capability": COLLECTION_STORE_CAPABILITY}
@@ -7403,6 +7603,9 @@ class LeaseManager:
                 )
             if not record.granted or record.holder != self.config.replica_id:
                 self._record_lease_op("acquire", "refused")
+                request = _PEER_REQUEST.get()
+                if self._peers is not None and request is not None and request.active:
+                    raise _held_by_peer()
                 raise OpError(
                     "WRITER_LEASE_REQUIRED",
                     f"replica is read-only; current writer is {holder_text(record.holder, record.expires_at)}",
@@ -7418,6 +7621,10 @@ class LeaseManager:
                 self._file_store_acquisition = self._file_store_marker = None
             self._record_lease_op("acquire", "granted")
             transition = self._fencing_token != record.fencing_token
+            if transition and self._peers is not None:
+                self._tenure_monotonic = time.monotonic()
+                if self._collection_store is not None:
+                    self._collection_store.owe_predecessors_work()
             self._fencing_token = record.fencing_token
             self._note_grant(record.expires_at)
             self._store_released = False
@@ -7840,6 +8047,19 @@ class LeaseManager:
 
     @contextmanager
     def absorbing_mutation_guard(
+        self,
+        vault_root: os.PathLike[str] | str,
+        *,
+        operation: str,
+        request_id: str | None = None,
+    ) -> Iterator[VaultMutationCoordinator]:
+        """`_absorb_then_guard` for a person's request, which first takes a lease that local peers share."""
+        with (self.peer_request(),
+              self._absorb_then_guard(vault_root, operation=operation, request_id=request_id) as mutation):
+            yield mutation
+
+    @contextmanager
+    def _absorb_then_guard(
         self,
         vault_root: os.PathLike[str] | str,
         *,
@@ -10782,9 +11002,11 @@ class LeaseManager:
             return
         self._log_lease_event("lease_reclaimed")
 
-    def _maybe_idle_release(self, token: int) -> bool:
+    def _maybe_idle_release(self, token: int, *, asked: bool = False) -> bool:
         """Hand writer authority back when idle. Returns True if it released
         (the caller should skip renewing this tick).
+
+        ``asked`` releases it because a local peer asks (`_yield_to_peer`), idle or not.
 
         A preferred replica is exempt — without the exemption it would
         acquire, sit idle, release, and reclaim on the very next renew tick
@@ -10793,18 +11015,19 @@ class LeaseManager:
         holder that is running but unused hand back to the preferred replica
         on its own.
         """
-        idle_seconds = self.config.idle_release_seconds
-        if idle_seconds <= 0 or self.config.preferred_writer:
+        idle_seconds = 0.0 if asked else self.config.idle_release_seconds
+        if not asked and (idle_seconds <= 0 or self.config.preferred_writer):
             return False
         assert self.client is not None
         with self._lock:
             if self._fencing_token != token or self._store_handoff or self._store_closed:
                 return False
-            if self._active_mutations != 0:
+            runtime = self._collection_store
+            # The store handoff closes admission and drains mutations under the same lock.
+            if self._active_mutations != 0 and not (asked and runtime is not None):
                 return False
             if time.monotonic() - self._last_activity_monotonic < idle_seconds:
                 return False
-            runtime = self._collection_store
             if runtime is None and self._store_borrowers:
                 return False
         if runtime is not None:
@@ -10855,11 +11078,30 @@ class LeaseManager:
             if stop.is_set():
                 return True  # a stop that the clear raced with
         self._renew_due_at = time.monotonic() + interval
-        stop.renew_requested.wait(interval)
+        if self._peers is None:
+            stop.renew_requested.wait(interval)
+        else:
+            self._watch_peers(stop, self._renew_due_at)
         # A request cleared here is covered: the renewal that starts now reads the head after its commit.
         stop.renew_requested.clear()
         self._renew_due_at = None
         return stop.is_set()
+
+    def _watch_peers(self, stop: _RenewalStop, until: float) -> None:
+        """The renewer's wait in a process that shares its lease: it also answers a peer that asks for it."""
+        while (left := until - time.monotonic()) > 0:
+            # A stream of commits can request a renewal before every poll. Still check the queue.
+            renewing = stop.renew_requested.wait(min(_PEER_POLL_SECONDS, left))
+            if stop.is_set():
+                return
+            token = self._fencing_token
+            try:
+                if token is not None:
+                    self._yield_to_peer(token)
+            except Exception:  # noqa: BLE001 - the peer keeps asking, and renewal must not end with this answer
+                logger.warning("a local process's lease request was not answered", exc_info=True)
+            if renewing:
+                return
 
     def request_store_renewal(self) -> None:
         """Ask the renewer to renew now, so that a commit whose head the coordinator lacks can settle sooner.
@@ -10953,6 +11195,23 @@ class LeaseManager:
                 self._record_lease_op("renew", "error")
 
     def close(self, *, deadline=None, cancelled=None, drain_views=True) -> None:
+        if self._peers is not None:
+            # A peer handoff may already be flushing on the renewer. Do not stop its coordinator under it.
+            if deadline is None:
+                deadline = time.monotonic() + self._mutation_timeout_seconds
+            with self._store_condition:
+                self._peer_closing = True
+                while self._peer_requests or self._peer_draining:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or (cancelled is not None and cancelled()):
+                        self._stop.set()
+                        raise OpError("COLLECTION_STORE_FLUSH_PENDING", "local requests are still finishing")
+                    self._store_condition.wait(min(_PEER_POLL_SECONDS, remaining))
+                if self._fencing_token is None:
+                    # The store thread may still be starting. Close admission before it can take a grant.
+                    self._store_closed = True
+                    self._stop.set()
+                    return
         if self._collection_store is not None:
             with self._lock:
                 if self._store_closed:
@@ -11427,7 +11686,11 @@ def _busy_write_intake(
             proof = _ResendCommit()
             token = _RESEND_COMMIT.set(proof)
             try:
-                return _serve(command, injected, kwargs, proof)
+                # Wait before the answer budget starts, inside the handler that keeps a refused save's input.
+                from . import embedded_lease
+
+                with get_manager().peer_request() if injected and embedded_lease.shares_lease() else nullcontext():
+                    return _serve(command, injected, kwargs, proof)
             except Exception as error:
                 # Every synchronous exit passes here once: a refused covered save keeps its input
                 # before the reply.
@@ -13161,6 +13424,37 @@ def serve_vault_collection_store(manager: LeaseManager) -> None:
         logger.warning("collection store serving did not start", exc_info=True)
 
 
+_OWN_STORE_LOCK = threading.Lock()
+
+
+def serve_own_store(vault_root: Path) -> None:
+    """Serve the vault's store from a command or the terminal UI, whose process starts no service.
+
+    Only a serving process writes a store. A vault with its own coordinator has no service to send a save to, so
+    each of its processes serves the store and takes its turn (`LeaseManager.peer_request`). A process with a
+    configured coordinator returns at once, and its save still refuses in favour of the service.
+    """
+    from . import embedded_lease
+
+    if not embedded_lease.shares_lease():
+        return
+    from .collection_store import runtime as store_runtime
+
+    # The terminal UI runs its commands on several threads; a second one waits until the store is served.
+    with _OWN_STORE_LOCK:
+        manager = get_manager()
+        if manager._serves_collection_store:
+            return
+        manager._serves_collection_store = True
+        try:
+            manager.start_renewer()
+            store_runtime.serve(vault_root, manager)
+        except BaseException:
+            _stop_serving(manager)
+            raise
+        atexit.register(_stop_serving, manager)
+
+
 def stop_server_lifecycle() -> None:
     """Hand the writer lease back at a clean service stop, so the next process takes it at once.
 
@@ -13172,6 +13466,14 @@ def stop_server_lifecycle() -> None:
         manager = _MANAGERS.get(LeaseConfig.from_env())
     if manager is None or not manager._serves_collection_store:
         return
+    _stop_serving(manager)
+
+
+def _stop_serving(manager: LeaseManager) -> None:
+    """Close the manager that started the store even if its process settings have since changed."""
+    with _MANAGERS_LOCK:
+        if _MANAGERS.get(manager.config) is not manager:
+            return
     try:
         manager.close()
     except OpError as error:

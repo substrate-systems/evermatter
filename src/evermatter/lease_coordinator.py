@@ -651,6 +651,16 @@ class SQLiteStateStore:
             conn.execute("COMMIT")
         return [str(row[0]) for row in rows]
 
+    def live_keys(self, namespace: str, collection: object) -> list[str]:
+        """`list_keys` for a poll: it purges nothing, so it takes no write lock."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT key FROM shared_state WHERE namespace=? AND collection=? "
+                "AND (expires_at IS NULL OR expires_at > ?) ORDER BY key",
+                (namespace, self._collection(collection), self.clock()),
+            ).fetchall()
+        return [str(row[0]) for row in rows]
+
     def delete(self, namespace: str, collection: object, key: str) -> bool:
         with self._connect() as conn:
             result = conn.execute(
@@ -942,8 +952,9 @@ def _state_ttl(body: dict) -> float | None:
 class EmbeddedCoordinator:
     """The coordinator app on a loopback port in a thread of the process that writes the store.
 
-    A Cloud cell has one container, so its writers cannot reach a sidecar (`cell_lease`). The
-    thread is a daemon: the process's own exit ends it, after its lease manager has released.
+    A Cloud cell has one container, so its writers cannot reach a sidecar, and a local install may
+    have no coordinator set up (`embedded_lease`). The thread is a daemon: the process's own exit
+    ends it, after its lease manager has released.
     """
 
     def __init__(self, server, thread: threading.Thread, listener) -> None:  # noqa: ANN001

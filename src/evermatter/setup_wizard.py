@@ -843,8 +843,10 @@ def run_setup(
     from .collection_store import admission
 
     try:
-        created = init_module.init_vault(vault_path)
+        created = init_module.init_vault(vault_path, own_coordinator=True)
         report("init", f"[done] {managed_root_label()} scaffold created")
+        if (files_note := init_module.file_mode_note(created)) is not None:
+            print_fn(f"    {files_note}")
         if (storage := created.get("original_storage")) is not None and storage["layout"] != "shared":
             print_fn(f"    {storage['action']}")
     except FileExistsError:

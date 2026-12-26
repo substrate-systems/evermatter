@@ -259,7 +259,8 @@ def record_memory(
 
     retract takes one row out of current state with a required why. Its history stays, and
     appending the same natural key later brings the row back. A store-routed collection
-    without one view file per row takes it; any other refuses RETRACT_UNAVAILABLE.
+    without one view file per row takes it; any other refuses RETRACT_UNAVAILABLE. A
+    collection that keeps its rows as files says so before any check of the other arguments.
     """
     unfinished: list[str] = []
     if action != "find_title":
@@ -272,6 +273,10 @@ def record_memory(
         creating = automatic_collection.creates_from_row(action, collection, new_collection)
         collection = collection_refs.resolve_collection(
             vault_root, collection, profile="records", unfinished=keep_title if creating else None)
+    if refusal := retract_unavailable(vault_root, {
+        "action": action, "collection": collection, "item_key": item_key, "item_id": item_id,
+    }):
+        raise refusal
     named_row: AbstractContextManager[None] = nullcontext()
     if item_id is not None:
         reads_history = action == "history"
@@ -1667,6 +1672,96 @@ def _require_row_guards(action: object, values: Mapping[str, Any]) -> None:
     if action in {"update", "retract"} and None in (
             values["item_key"], values["expected_container_hash"], values["expected_item_version"]):
         _invalid_arguments(f"{action} requires item_id, or item_key with expected_container_hash and expected_item_version")
+
+
+def retract_unavailable(vault_root: Path, arguments: Mapping[str, Any]) -> OpError | None:
+    """The refusal of a retract on a Records collection that keeps its rows as files, or None.
+
+    It answers before any check of the call's other arguments, since no argument makes such a retract run.
+    The collection resolves under the caller's authority, so an absent and a withheld one get None here and
+    keep the one answer they share. A store collection gets None and keeps its own checks, as does a call
+    that cannot be judged here.
+    """
+    selector = arguments.get("collection")
+    if arguments.get("action") != "retract" or not isinstance(selector, str):
+        return None
+    from .collection_store import ownership
+
+    try:
+        path = collection_refs.resolve_collection(vault_root, selector, profile="records")
+        if ownership.current(vault_root).selected(vault_root, path) is not None:
+            return None
+        manifest = record_governance.resolve_collection(vault_root, path)
+    except Exception:  # noqa: BLE001 - the call's own checks answer what cannot be resolved here
+        return None
+    if manifest.semantic_profile != "records":
+        return None
+    refusal = OpError("RETRACT_UNAVAILABLE", _file_row_removal(vault_root, manifest, arguments))
+    refusal.nothing_to_keep = True  # type: ignore[attr-defined]  # A kept copy could never be saved.
+    return refusal
+
+
+def _file_row_removal(vault_root: Path, manifest: Any, arguments: Mapping[str, Any]) -> str:
+    """Why a file collection takes no retract, and the call that removes a row from it."""
+    source = manifest.storage.source
+    checked = {"collection": manifest.path}
+    # A removal by hand leaves an audit gap that only a rebaseline before the next write can close.
+    afterwards = (
+        f"Then, if {_call_name('record_memory', {'action': 'inspect', **checked})} reports a gap, run "
+        f"{_call_name('record_memory', {'action': 'rebaseline', **checked})} with its gaps and lifecycle_guards "
+        "before the next write here"
+    )
+    if manifest.storage.strategy == structured_collections.MARKDOWN_ITEMS_STORAGE:
+        path = _row_page(vault_root, manifest, arguments) or f"{source}/<row page>.md"
+        delete = capabilities.active_spell_call(
+            "manage_memory_file", {"operation": "delete", "path": path})[1]["operation"]
+        return (
+            "this collection cannot retract a row, but deleting the row's page removes it. It keeps one page per "
+            f"row: call {capabilities.active_tools_text('manage_memory_file', 'write')} {delete} with path "
+            f"{path!r} and confirm=true. {afterwards}"
+        )
+    if manifest.storage.strategy == "markdown-log":
+        return (
+            "this collection cannot retract a row, but cutting the row's entry out of its log removes it. All "
+            f"rows are in {source!r}, so keep that file and cut only the one entry, from its heading to the next "
+            f"heading, with {capabilities.active_tools_text('edit_memory', 'write')}. {afterwards}"
+        )
+    rewrite = capabilities.active_spell_call(
+        "manage_memory_file", {"operation": "create", "path": source})[1]["operation"]
+    return (
+        "this collection cannot remove a single row, because all its rows are one data file. Keep "
+        f"{source!r}: the closest way is to write it again without that row, with "
+        f"{capabilities.active_tools_text('manage_memory_file', 'write')} {rewrite} and overwrite=true, or to "
+        "change it where it comes from"
+    )
+
+
+def _call_name(command: str, arguments: Mapping[str, Any]) -> str:
+    """The tool and operation that the serving surface takes one grouped call by."""
+    tool, spelled = capabilities.active_spell_call(command, arguments)
+    return f"{tool} {spelled.get('operation') or spelled.get('action')}"
+
+
+def _row_page(vault_root: Path, manifest: Any, arguments: Mapping[str, Any]) -> str | None:
+    """The path of the page that holds the row the call names, when the caller may read exactly one such."""
+    named = arguments.get("item_id") or arguments.get("item_key")
+    if not isinstance(named, str):
+        return None
+    from . import record_formats
+
+    try:
+        named = collection_refs.row_reference(named, profile="records")
+        rows = record_formats.load_adapter(
+            vault_root, manifest, authorize_path=record_governance.full_release_filter(vault_root),
+        ).read().records
+    except Exception:  # noqa: BLE001 - the refusal then names the path pattern
+        return None
+    head = collection_refs.id_head(named)
+    pages = [
+        row.source.path for row in rows
+        if row.identity.key == named or page_ids.part_head(row.identity.key) == head
+    ]
+    return pages[0] if len(pages) == 1 else None
 
 
 def _sql_requested(query: Any) -> bool:

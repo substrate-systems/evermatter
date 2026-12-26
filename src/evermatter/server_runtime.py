@@ -11,9 +11,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import signal
 import threading
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -208,9 +210,9 @@ def initialize_runtime(
     state_migration.require_vault_state_ready(vault_root)
     _migrate_file_mode_at_first_start(vault_root)
     if cloud_cell.cloud_mode_enabled():
-        from . import cell_lease
+        from . import embedded_lease
 
-        cell_lease.embed_in_store_mode("serve", vault_root)
+        embedded_lease.embed_in_store_mode("serve", vault_root)
     availability.require_servable(vault_root)
     from . import runtime_readiness
 
@@ -681,10 +683,15 @@ class LocalRuntimeActivation:
                 continue
             try:
                 if worker is self.vault_projector:
+                    from . import embedded_lease
                     from .vault_store import projector
 
-                    # Last of the writers to stop, it first works through the queue, bounded.
-                    stop(drain=projector.DRAIN_ON_STOP_SECONDS)
+                    # A chat client can terminate the server shortly after EOF. Leave time for the lease
+                    # flush. Any projection beyond this pass is durable and resumes on the next start.
+                    drain = projector.DRAIN_ON_STOP_SECONDS
+                    if not self.serves_upload_sessions and embedded_lease.shares_lease():
+                        drain = min(drain, projector.POLL_SECONDS)
+                    stop(drain=drain)
                 else:
                     result = stop()
                     if label in {"media", "file watcher"} and result is not True:
@@ -1196,6 +1203,26 @@ class LocalRuntimeActivation:
             ):
                 await anyio.to_thread.run_sync(lexstore.settle_pending_managed_repair, self.vault_root)
 
+    @contextmanager
+    def _finish_chat(self):
+        """Let an already closing local stdio server finish handing back its lease on SIGTERM.
+
+        The client closes stdin, sends SIGTERM after its grace period and can still kill a stuck process.
+        Leave the signal alone during service, on HTTP and wherever the host installed its own handler.
+        """
+        from . import embedded_lease
+
+        if (self.serves_upload_sessions or not embedded_lease.shares_lease()
+                or threading.current_thread() is not threading.main_thread()
+                or signal.getsignal(signal.SIGTERM) != signal.SIG_DFL):
+            yield
+            return
+        previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        try:
+            yield
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
     def lifespan(self):
         """Arm a fallback for clients that never call the liveness endpoint."""
         from fastmcp.server.lifespan import lifespan
@@ -1213,7 +1240,7 @@ class LocalRuntimeActivation:
             try:
                 yield {}
             finally:
-                with anyio.CancelScope(shield=True):
+                with self._finish_chat(), anyio.CancelScope(shield=True):
                     # Retain cleanup through repeated parent cancellation until owned workers finish.
                     cleanup = asyncio.create_task(self._finish_shutdown(server=_server))
                     cancellation = None

@@ -237,11 +237,11 @@ _SOURCE_DESCRIBED_EXTERNAL_CANONICAL_FAMILIES = {
 
 
 def _external_canonical_constructor_map():
-    from evermatter import cell_lease, procedure_approval
+    from evermatter import embedded_lease, procedure_approval
     from evermatter.collection_store import connection, conversion
 
     return {
-        "writer-lease-coordinator": (cell_lease.database_path,),
+        "writer-lease-coordinator": (embedded_lease.database_path,),
         "collection-archive": (lambda vault: conversion.archive_folder(vault, "c" * 32, 1),),
         "collection-store": (connection.store_path,),
         "procedure-approval-key": (procedure_approval.key_path,),

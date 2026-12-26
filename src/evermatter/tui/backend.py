@@ -606,10 +606,22 @@ class EvermatterBackend:
             raise BackendError(
                 "KB_NOT_INITIALIZED", "choose or create a vault before selecting packs"
             )
+        from .. import product_invoke
+        from ..command_surface import Command
+        from ..governance.principal import owner_principal
+        from ..vault_store import mode as store_mode
+
+        def write(root: Path) -> dict:
+            return knowledge_packs.write_selected_packs(root, list(pack_ids), source="tui")
+
         try:
-            return knowledge_packs.write_selected_packs(
-                self._vault, list(pack_ids), source="tui"
-            )
+            if not store_mode.store_mode_active(self._vault):
+                return write(self._vault)
+            # A store takes a write only from a request, so the choice goes the way of every other save here.
+            command = Command(name="select_packs", leaf=write, params=(), surfaces=frozenset(), cli_writes=True,
+                              response_detail="legacy")
+            return product_invoke.invoke_prepared(
+                command, {}, vault_root=self._vault, principal=owner_principal(surface="library"))
         except (ValueError, RuntimeError, OSError) as exc:
             raise BackendError.from_exception(exc) from exc
 
@@ -663,9 +675,12 @@ class EvermatterBackend:
 
     def init_vault(self, folder: Path | str) -> dict:
         from .. import init as init_module
+        from ..governance.principal import library_scope
 
         try:
-            return init_module.init_vault(Path(folder))
+            # The person at this terminal owns the new vault, as with `evermatter init`; the move to the store asks.
+            with library_scope():
+                return init_module.init_vault(Path(folder), own_coordinator=True)
         except FileExistsError as exc:
             # Never leak API language ("force=True") into the UI: name the
             # state and the real next steps.
@@ -675,7 +690,7 @@ class EvermatterBackend:
                 "choose 'Use an existing vault' to connect to it, pick an empty "
                 "folder, or overlay an incomplete scaffold with `evermatter init --force`",
             ) from exc
-        except (OSError, ValueError, cli_ops.OpError) as exc:
+        except (OSError, ValueError, RuntimeError, cli_ops.OpError) as exc:
             raise BackendError.from_exception(exc) from exc
 
     def install_hooks(self) -> dict:

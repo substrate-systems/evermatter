@@ -30,7 +30,7 @@ from evermatter.collection_store import (
 from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance.principal import library_scope
-from evermatter.vault_store import availability, cli_fence, migrate, ownership, write
+from evermatter.vault_store import availability, cli_fence, migrate, mode, ownership, write
 
 AT = "2026-11-08T00:00:00Z"
 LEASE_ENV = ("EVERMATTER_WRITER_LEASE_URL", "EVERMATTER_WRITER_LEASE_TOPOLOGY", "EVERMATTER_CLOUD_CELL")
@@ -551,5 +551,10 @@ def test_the_store_route_and_a_fresh_vault_still_run_beside_the_fence(
     assert json.loads(capsys.readouterr().out)["mode"] == "store"
 
     created = tmp_path / "created"
+    monkeypatch.delenv("EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN", raising=False)
     assert cli._dispatch_main(["init", "--vault", str(created)]) == 0
     assert (created / "Knowledge Base").is_dir()
+    assert mode.state(created) == mode.FILE_MODE
+    assert not connection.store_path(created).exists()
+    notes = [line for line in capsys.readouterr().out.splitlines() if "in files" in line]
+    assert len(notes) == 1 and "operator credential" in notes[0]

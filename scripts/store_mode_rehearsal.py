@@ -25,17 +25,31 @@ remote door has no owner identity without an OAuth login.
 
 ``accept`` is the acceptance run of tasks 7.6 and 5.7 on a copy of a vault that is already
 in store mode. It starts from the product backup's state stage of that vault (``--state-from``),
-restored from a snapshot, never from a live state root. It times the owner's reads in store mode
-and, after ``store-mode rollback --apply --export-to``, in file mode; times a governed recovery of
-a restricted page in both modes; and compares the stored relationships before the rollback with
-the ones after ``store-mode migrate --apply``. ``--embeddings`` serves with vectors on, from a
+restored from a snapshot, never from a live state root. It times the owner's reads on two copies
+of that snapshot, one in store mode and one rolled back to file mode, in alternating pairs of cold
+starts (the read rule of design D19); rolls the copy back with ``store-mode rollback --apply
+--export-to``; times a governed recovery of a restricted page in both modes; and compares the stored
+relationships before the rollback with the ones after ``store-mode migrate --apply``, which names the
+rollback's own unit-alias export (``--aliases-from``). ``--embeddings`` serves with vectors on, from a
 model cache that the run never downloads into; the stage holds no vectors, so the drain embeds
 the whole vault first. Use ``--plant-policy`` with ``--embeddings`` to measure a matched recovery
-and three independent ordinary saves. A run without either leaves the lag comparison incomplete.
+and three independent ordinary saves. A run without either leaves the recovery comparison incomplete.
 One function per criterion of design D19 computes each verdict from the report, and the exit status
 follows the verdicts. ``--release-candidate`` names the version that the installed build must match.
 ``prepare`` puts a generated vault in store mode and stages its state as
 the product backup does, so the same ``accept`` command runs on it.
+
+The read rule needs ``--embeddings``: both copies hold complete vectors before the first pair. In
+store mode the drain embeds only the pages that the store owns, so the second served start has the
+recall job on and embeds the files outside the store; the job is off in every other. The run compares
+the paths that hold vectors in the two sidecars, and no pair starts when they differ. ``--pages``
+below 9, or an even number, can never pass the rule and is refused without ``--trial-pairs``. The
+report is written after every start, so a stopped run keeps its finished pairs, and
+``--resume-from`` continues their sequence on a fresh scratch root, on the same installed files.
+A start that fails stays in the report and keeps the reads from passing. ``--trial-pairs`` runs
+fewer pairs as a trial, which never passes the reads. Before the first pair, six cold starts of the
+file copy measure the start noise; above the limit the run stops and judges nothing. ``--noise-only``
+makes that check alone.
 
 Answer cases are two files. Recall canary cases use the format that ``python -m
 evermatter.recall_canary --cases`` reads. Query cases hold one query per line; each runs with the
@@ -74,6 +88,7 @@ import contextlib
 import dataclasses
 import hashlib
 import json
+import math
 import os
 import random
 import secrets
@@ -88,6 +103,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -267,10 +283,20 @@ class Settings:
 
 @dataclasses.dataclass(frozen=True)
 class Vectors:
-    """The vector backend on, on the CPU, from a model cache that the run never downloads into."""
+    """The vector backend on, from a model cache that the run never downloads into.
+
+    A service embeds on the CPU, and its own model is slow there on a large vault. The recovery check
+    compares two waits on one drain, so a smaller `model` answers it, and answers it more strictly:
+    the ordinary lag that bounds the recovery is shorter.
+    """
 
     model_cache: Path
     cpu_threads: int | None = None
+    model: str | None = None
+
+
+#: Turns the product's recall job off. The job encodes beside whatever is being timed.
+REEMBED_ENV = "EVERMATTER_RECALL_REEMBED"
 
 
 def child_env(
@@ -326,8 +352,17 @@ def child_env(
         del env["EVERMATTER_DISABLE_EMBEDDINGS"]
         env["HF_HOME"] = str(vectors.model_cache)
         env["HF_HUB_OFFLINE"] = "1"
+        # The recall job stays off while anything is timed: it would take the processor from the timings.
+        # In store mode it embeds the files outside the store, which the drain does not, so one start
+        # before the read pairs runs it (`Acceptance.embed_outside_store`).
+        env[REEMBED_ENV] = "off"
         if vectors.cpu_threads is not None:
             env["EVERMATTER_CPU_THREADS"] = str(vectors.cpu_threads)
+        if vectors.model is not None:
+            env["EVERMATTER_RECALL_MODEL"] = vectors.model
+            env["EVERMATTER_EMBED_BACKEND"] = "torch"
+            # For the offline step alone: a serving process hides every GPU from itself.
+            env["EVERMATTER_EMBED_DEVICE"] = "gpu"
     return env
 
 
@@ -341,9 +376,10 @@ def _guarded(environment: Mapping[str, str]) -> dict[str, str]:
 
 #: Where the product that an interpreter imports comes from, read from the installed distribution's
 #: own records: whether its RECORD lists the imported module file, and whether its direct_url.json
-#: names an editable install. `build_verdict` judges it.
+#: names an editable install. `build_verdict` judges it. It also hashes the listed files as they are on
+#: disk, which is what a resume compares.
 _BUILD_PROBE = """
-import csv, json
+import csv, hashlib, json
 from importlib import metadata
 from pathlib import Path
 
@@ -362,6 +398,17 @@ def build_origin():
         editable = isinstance(info, dict) and (info.get("dir_info") or {}).get("editable") is True
     except (AttributeError, ValueError):
         editable = None  # an unreadable record of the install's origin
+    # The wheel's own files as they are on disk now, so that an edit in place shows. What the installer
+    # writes itself (the metadata folder, scripts outside site-packages) differs between two installs of
+    # one wheel.
+    files = []
+    for row in csv.reader((record or "").splitlines()):
+        if len(row) > 1 and row[1] and not row[0].startswith("..") and ".dist-info/" not in row[0]:
+            try:
+                files.append((row[0], hashlib.sha256(Path(dist.locate_file(row[0])).read_bytes()).hexdigest()))
+            except OSError:
+                files.append((row[0], None))
+    files.sort()
     return {
         "distribution": dist.metadata["Name"],
         "version": dist.version,
@@ -370,6 +417,7 @@ def build_origin():
             for row in csv.reader(record.splitlines())
         ),
         "editable": editable,
+        "files_sha256": hashlib.sha256(json.dumps(files).encode()).hexdigest() if files else None,
     }
 """
 
@@ -695,14 +743,24 @@ class Served:
     same server and lifecycle code with the owner as caller, and it listens on no port at all.
     """
 
-    def __init__(self, rig: Rig, label: str) -> None:
+    def __init__(
+        self,
+        rig: Rig,
+        label: str,
+        *,
+        env: Mapping[str, str] | None = None,
+        program: Sequence[str] = ("-m", "evermatter"),
+    ) -> None:
         self.rig = rig
+        self.env = dict(rig.env if env is None else env)
+        self.program = list(program)
         rig.serves += 1
         self.label = f"{rig.serves:03d}-{label}"
         self.client: Any = None
         self.pid = 0
         self.listening: list[int] = []
         self.start_seconds = 0.0
+        self.started_at = 0.0
 
     async def __aenter__(self) -> Served:
         from fastmcp import Client
@@ -710,14 +768,14 @@ class Served:
 
         transport = StdioTransport(
             command=self.rig.python,
-            args=["-m", "evermatter", "--transport", "stdio"],
-            env=self.rig.env,
+            args=[*self.program, "--transport", "stdio"],
+            env=self.env,
             cwd=str(self.rig.layout.work),
             keep_alive=False,
             log_file=self.rig.layout.logs / f"served-{self.label}.log",
         )
         self.client = Client(transport, timeout=REQUEST_TIMEOUT, init_timeout=START_TIMEOUT)
-        started = time.monotonic()
+        started, self.started_at = time.monotonic(), time.time()
         await asyncio.wait_for(self.client.__aenter__(), START_TIMEOUT + 30)
         self.start_seconds = round(time.monotonic() - started, 1)
         mine = [
@@ -952,6 +1010,72 @@ for query in payload["queries"]:
 print(json.dumps(rows))
 """
 
+#: Every table of the store is in exactly one of the lists below, so the run either compares a table with
+#: something that the store did not write for itself, or names why not. A test reads the store's table
+#: registry (`store_guard.REGISTRY`) and fails for a table in none of them or in two.
+#:
+#: (a) The whole-table diff after the re-migration (`_VERIFY_CHILD`): the rows that the files derive, and the
+#: rows that hold the files themselves.
+DERIVED_TABLES = (
+    "pages", "wikilink_keys", "semantic_units", "unit_row_keys", "unit_categories", "unit_revisions",
+    "fts", "title_fts", "tri", "unit_fts", "name_mention_fts",
+    "graph_nodes", "graph_edges", "graph_parent_refs", "graph_dependencies", "graph_dependency_coverage",
+    "graph_unit_links", "graph_unit_categories",
+    "identities", "prior_paths", "inbound_links", "inbound_sources",
+    "page_admission", "page_scope_set", "scope_set", "scope_set_queue",
+    "store_unit_block_names", "store_unit_block_conflicts",
+)
+FILE_TABLES = ("store_pages", "store_binaries", "store_manifest", "store_path_keys")
+#: (b) The lineage comparison after serving (`_LINEAGE_CHILD`): a fresh derivation from the stored bytes.
+LINEAGE_TABLES = (
+    "sensitivity_items", "sensitivity_support", "sensitivity_names", "sensitivity_claims", "sensitivity_edges",
+)
+#: (c) A snapshot taken before the rollback, compared after the re-migration (`compare_relationships`,
+#: `kept_rows_verdict` and `unit_aliases_verdict`). `KEPT_COLUMNS` are the rows that the store keeps of removed
+#: pages. `ALIAS_COLUMNS` are the unit aliases, which the re-migration restores from the rollback's export.
+KEPT_COLUMNS = {
+    "sensitivity_retired": ("lookup_key", "class", "reverse", "name_id"),
+    "sensitivity_removals": ("removal_id", "item", "label", "inherited", "unresolved", "inputs"),
+    "sensitivity_retired_unknown": ("lookup_key", "reverse", "removal_id", "name_id"),
+    "sensitivity_assessments": ("seq", "name_id", "prior", "assessed", "actor", "at"),
+}
+ALIAS_COLUMNS = {"store_unit_aliases": ("old_ref", "unit_id")}
+#: What `_KEPT_ROWS_CHILD` reads before the rollback and again after the re-migration.
+SNAPSHOT_COLUMNS = {**KEPT_COLUMNS, **ALIAS_COLUMNS}
+SNAPSHOT_TABLES = ("store_relationships", "store_unit_ids", *SNAPSHOT_COLUMNS)
+#: (d) Not compared, with the reason. The summary prints this list.
+UNCOMPARED = (
+    ("the mode switch, the schema and build stamps", (
+        "store_mode", "store_mode_objects", "store_meta", "meta", "graph_meta", "catalogue_changes",
+        "sqlite_schema", "sqlite_sequence", "alembic_version",
+    )),
+    ("work queues and their receipts", (
+        "store_projection_queue", "store_derivation_queue", "graph_dependency_pass", "graph_name_mention_pass",
+        "graph_name_mention_pass_entities", "store_unit_anchor_requests", "sensitivity_work", "sensitivity_owed",
+    )),
+    ("the history of earlier writes", ("store_audit",)),
+    ("held outside edits, which a rollback exports or refuses over", ("store_held",)),
+    ("exported by the rollback and not restored by the re-migration; only retired ids are checked against it", (
+        "store_relationship_history",
+    )),
+    ("exported by the rollback and not restored by the re-migration; the run does not check the export", (
+        "store_canonicity",
+    )),
+    ("the reviews of detached links, which the rollback does not export, so a re-migration loses them", (
+        "store_unit_referrer_reviews",
+    )),
+    ("Records tables, which neither the rollback nor the migration writes", (
+        "items", "item_versions", "item_rows", "item_sources", "item_references", "item_reference_state",
+        "projection_state", "held_candidates", "collection_manifests", "collection_types",
+        "collection_type_versions", "collections", "audit_effects", "txns", "import_jobs", "import_members",
+        "import_rejections", "query_cursor_state", "query_projection_mappings", "rollup_buckets",
+        "rollup_definitions", "rollup_members", "field_spans", "field_span_state", "timeline_points",
+        "typed_encoding_mappings", "typed_field_epochs", "typed_value_formats", "version_effective",
+        "version_identity", "version_source_bindings", "item_dates", "item_date_state",
+    )),
+)
+UNCOMPARED_TABLES = tuple(table for _, tables in UNCOMPARED for table in tables)
+
 #: The migrate verification again, on the live store: whole-table diff against what the files
 #: derive, SQLite's own integrity check, and the store's size. A projection writes a file after the
 #: commit that stored its page, so the file's modification time is never the stored one. The derived
@@ -967,13 +1091,20 @@ print(json.dumps(rows))
 #: and a hard link changes the original file's ctime, which the service's file signature reads. A copy
 #: of the block pages alone does not do: a page's graph edges resolve against every page's catalogue
 #: rows, and its inbound rows come from the pages that link to it.
+#:
+#: The tables that hold the files themselves (`FILE_TABLES`) have no derivation to compare with, so the
+#: child reads the files again, as the migration does, and lists each row that differs from them.
 _VERIFY_CHILD = """
-import json, os, sqlite3, sys, tempfile
+import hashlib, json, os, sqlite3, sys, tempfile
 from pathlib import Path
+from evermatter import layout
 from evermatter.collection_store import connection
-from evermatter.vault_store import relationship_files, verify
+from evermatter.governance import membership, page_admission, policy
+from evermatter.vault_store import migrate, ownership, path_keys, relationship_files, verify
+from evermatter.vault_store.write import frontmatter_json
 verify.KEYS_REPORTED = 1_000_000  # every differing key, not the first five
 vault = Path(sys.argv[1])
+layout.bind(vault)
 store = connection.store_path(vault)
 
 def block_pages(vault):
@@ -1001,6 +1132,46 @@ def page_of(conn, table, key):
                 if row is not None:
                     return row[0]
     return key
+
+def file_rows_wrong(conn, vault):
+    pages, binaries, manifest = {}, {}, {}
+    for owned, fact, body in migrate.snapshot(vault):
+        if owned.ownership is ownership.Ownership.RELATIONS:
+            manifest[owned.rel] = (fact.sha256, fact.size, None)
+        elif body is None:
+            binaries[owned.rel] = (fact.sha256, fact.size)
+        else:
+            held = relationship_files.strip_block(body) if ownership.is_markdown(owned.rel) else body
+            digest = hashlib.sha256(held).hexdigest()
+            pages[owned.rel] = (held, digest, len(held), frontmatter_json(held))
+            manifest[owned.rel] = (fact.sha256, fact.size, None if digest == fact.sha256 else digest)
+    keys = {path: (path_keys.key(path), path_keys.name_key(path)) for path in pages}
+    keys.update({path: (path_keys.key(path), None) for path in binaries})
+    expected = {
+        "store_pages": ("body, sha256, size, frontmatter_json", pages),
+        "store_binaries": ("sha256, size", binaries),
+        "store_manifest": ("sha256, size, canonical_sha256", manifest),
+        "store_path_keys": ("path_key, name_key", keys),
+    }
+    wrong = {}
+    for table, (columns, rows) in expected.items():
+        stored = {}
+        for path, *values in conn.execute(f"SELECT path, {columns} FROM {table}"):
+            if table == "store_pages" and isinstance(values[0], str):
+                values[0] = values[0].encode()
+            stored[path] = tuple(values)
+        if differs := sorted(path for path in stored.keys() | rows.keys() if stored.get(path) != rows.get(path)):
+            wrong[table] = differs
+    return wrong
+
+def queued_below(conn, key, parents):
+    if not conn.execute("SELECT 1 FROM main.scope_set_queue WHERE path = ?", (key,)).fetchone():
+        return False
+    return any(
+        row[0] in parents
+        for schema in ("main", "expected")
+        for row in conn.execute(f"SELECT inherit_path FROM {schema}.page_scope_set WHERE path = ?", (key,))
+    )
 
 def only_stored(conn, table, key):
     present = [
@@ -1035,7 +1206,8 @@ with tempfile.TemporaryDirectory() as scratch:
             held = None if row is None else (row[0] if isinstance(row[0], bytes) else row[0].encode())
             if held != body:
                 body_differs.append(path)
-        explained = {"block_pages": 0, "stored_relationship_edges": 0}
+        explained = {"block_pages": 0, "stored_relationship_edges": 0, "queued_inheriting_rows": 0}
+        class_policy = bool(policy.load(vault).class_scope_ids)
         differences = []
         conn.execute("ATTACH DATABASE ? AS expected", (str(expected),))
         try:
@@ -1046,9 +1218,19 @@ with tempfile.TemporaryDirectory() as scratch:
                     if found.table == "graph_edges" and key.startswith("stored:") and only_stored(conn, found.table, key):
                         explained["stored_relationship_edges"] += 1
                         continue
+                    if found.table == "scope_set_queue" and conn.execute(
+                        "SELECT 1 FROM main.scope_set_queue WHERE path = ?", (composite,)
+                    ).fetchone():
+                        continue  # work for the next service: the queue is judged on its own
                     page = page_of(conn, found.table, key)
                     if page in blocked and page not in body_differs:
                         explained["block_pages"] += 1
+                        continue
+                    # With no class scope the migration queues a page that inherits from a page with a
+                    # block, and leaves its row to the service: judged after serving, as every queued row is.
+                    if (found.table == "page_scope_set" and not class_policy
+                            and queued_below(conn, key, blocked.keys() - set(body_differs))):
+                        explained["queued_inheriting_rows"] += 1
                         continue
                     left.append(composite)
                 if left:
@@ -1057,6 +1239,41 @@ with tempfile.TemporaryDirectory() as scratch:
             conn.execute("DETACH DATABASE expected")
         integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
         pages = conn.execute("SELECT COUNT(*) FROM store_pages").fetchone()[0]
+        queued = sorted(path for (path,) in conn.execute("SELECT path FROM scope_set_queue"))
+        # The pages whose scope row can depend on what the migration rebuilt after it staged the rows:
+        # those that hold a class in the rebuilt lineage, and those that inherit from a page whose row
+        # the staging derived again without its relationships block. Read from the tables, never from
+        # the queue. Under no class scope, two cases that a copy in good order does not have are left out
+        # and show as queued and not expected: a blocked policy queues such a page itself, and a page below
+        # an inheriting folder of such a page that had no row.
+        owed = {path for (path,) in conn.execute(
+            "SELECT p.path FROM store_pages p JOIN sensitivity_items i ON i.key = p.path "
+            "WHERE EXISTS (SELECT 1 FROM sensitivity_support s WHERE s.item_id = i.item_id)"
+        )}
+        for path in blocked:
+            owed.update(child for (child,) in conn.execute(
+                "SELECT s.path FROM page_scope_set s JOIN store_pages p ON p.path = s.path WHERE s.inherit_path = ?",
+                (path,),
+            ))
+        # File mode cannot load a policy with a class scope, so the migration derives no scope row under one. It
+        # queues each page whose relationships block it strips, to derive that page's row in service, and with a
+        # plain one the pages in its inheriting folders, none of which holds a row yet.
+        for path in blocked if class_policy else ():
+            if conn.execute("SELECT 1 FROM store_pages WHERE path = ?", (path,)).fetchone() is None:
+                continue
+            owed.add(path)
+            facts = conn.execute("SELECT simple FROM page_admission WHERE path = ? AND facts_version = ?",
+                                 (path, page_admission.FACTS_VERSION)).fetchone()
+            if facts is None or facts[0]:
+                for folder in membership.inheriting_folders(path):
+                    # "/" sorts immediately before "0": the range is the pages below the folder.
+                    owed.update(child for (child,) in conn.execute(
+                        "SELECT path FROM store_pages WHERE path >= ? AND path < ?", (folder + "/", folder + "0")))
+        scope_rows_held = {
+            table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in ("page_scope_set", "scope_set")
+        }
+        file_tables_wrong = file_rows_wrong(conn, vault)
     finally:
         conn.close()
 size = sum(
@@ -1064,10 +1281,156 @@ size = sum(
     for suffix in ("", "-wal") if os.path.exists(f"{store}{suffix}")
 )
 print(json.dumps({
-    "tables": len(comparison.tables), "differences": differences, "explained": explained,
+    "tables": len(comparison.tables), "compared_tables": list(comparison.tables), "differences": differences,
+    "explained": explained, "file_tables_wrong": file_tables_wrong,
     "pages_with_a_relationships_block": len(blocked), "block_page_bodies_differ": body_differs,
     "integrity": integrity, "pages": pages, "store_bytes": size, "mtime_differs_on": drift,
+    "scope_rows_queued": queued, "scope_rows_expected": sorted(owed),
+    "class_policy": class_policy, "scope_rows_held": scope_rows_held,
 }))
+"""
+
+#: Whether the service's scope pass has nothing left to derive for the current epoch (`finished`), and whether
+#: no derivation is owed at all (`settled`). The lineage pass counts in both: a page whose classes it still
+#: owes is unresolved in its stored row and in a fresh resolution alike.
+_SCOPE_PASS_CHILD = """
+import json, sys
+from pathlib import Path
+from evermatter import layout
+root = Path(sys.argv[1])
+layout.bind(root)
+from evermatter.collection_store import connection
+from evermatter.governance import scope_sets
+from evermatter.vault_store import rederive, scope_pass, sensitivity_lineage
+basis = scope_sets.current_basis(root)
+conn = connection.open_reader(connection.store_path(root), governed=False)
+try:
+    record = scope_pass._load(conn)
+    queued = conn.execute("SELECT COUNT(*) FROM scope_set_queue").fetchone()[0]
+    lineage = sensitivity_lineage.pending(conn, root)
+finally:
+    conn.close()
+done = basis is not None and record.epoch == basis.epoch and record.phase == scope_pass.DONE
+settled = not queued and lineage != rederive.READY
+print(json.dumps({"finished": done and settled, "settled": settled,
+                  "pass_done_for_this_epoch": done, "queued": queued, "lineage": lineage}))
+"""
+
+#: The fresh side of both sensitivity comparisons: the product's own `rebuild`, then every Markdown file that the
+#: store's index lists and the store does not own, from its bytes on disk. The registry pass derives these files too,
+#: and in some builds `rebuild` alone leaves them out. A file whose item the store lost is derived like the others.
+#: `_page_domain` is the earlier name of `page_domain`.
+_FRESH_LINEAGE = """
+from evermatter.vault_store import ownership, read, rederive, sensitivity_lineage
+
+def rebuild_with_outside_files(conn, root, *, temp, rebuild=sensitivity_lineage.rebuild):
+    rebuild(conn, root, temp=temp)
+    listed = getattr(rederive, "page_domain", None) or rederive._page_domain
+    outside = [path for (path,) in conn.execute(
+        f"SELECT path FROM ({listed(conn)}) WHERE path NOT IN (SELECT key FROM temp.sensitivity_items) ORDER BY path"
+    ) if ownership.classify(path) is not ownership.Ownership.PAGE]
+
+    def file_bytes(path):
+        found = read.page_source(conn, root, path)
+        return None if found is None else found[0]
+
+    for start in range(0, len(outside), sensitivity_lineage.TICK_ITEMS):
+        sensitivity_lineage.derive_pages(conn, root, outside[start:start + sensitivity_lineage.TICK_ITEMS], file_bytes)
+
+sensitivity_lineage.rebuild = rebuild_with_outside_files
+"""
+
+#: What became of the pages that the migration queued, read after the last serve. Each one is
+#: resolved again from its stored bytes into a scratch database, with the product's own derivation,
+#: which writes only there; its stored scope set must equal that one. No row in both is the answer
+#: for a page that the product places by no row, and an unresolved row in both is an equal one, counted: with a
+#: sensitivity label that cannot be read it stays withheld by design, as does a part or a frame whose parent
+#: page is missing, else its cause is unknown. Under a class
+#: policy no table diff covers these rows, so every stored page is compared. Before serving, `null` in place of the
+#: paths compares only the pages that hold a row, and `open` names those whose row places the page where a
+#: fresh resolution does not: only such a row could show a page that it should not.
+#: The resolution reads the classes from the store's own lineage tables, so a lost class would show on both
+#: sides. The product's doctor comparison derives every class again (`_FRESH_LINEAGE`), which is the other side.
+_SCOPE_QUEUE_CHILD = """
+import json, sqlite3, sys
+from pathlib import Path
+from evermatter import layout
+layout.bind(Path(sys.argv[1]))
+from evermatter.collection_store import connection
+from evermatter import sensitivity_classes
+from evermatter.governance import page_admission, scope_sets
+""" + _FRESH_LINEAGE + """
+root = Path(sys.argv[1])
+paths = json.load(sys.stdin)
+ROW = (
+    "SELECT s.sha256, s.state, t.scope_ids FROM page_scope_set s "
+    "LEFT JOIN scope_set t ON t.scope_set_id = s.scope_set_id WHERE s.path = ?"
+)
+conn = connection.open_reader(connection.store_path(root), governed=False)
+fresh = sqlite3.connect(":memory:")
+
+def body(path):
+    row = conn.execute("SELECT body FROM store_pages WHERE path = ?", (path,)).fetchone()
+    if row is not None:
+        return row[0] if isinstance(row[0], bytes) else row[0].encode()
+    return (root / path).read_bytes() if (root / path).is_file() else None
+
+differs, opened, unchecked, unresolved, by_label, parent_missing = [], [], [], [], [], []
+try:
+    page_admission.create_schema(fresh)
+    scope_sets.create_schema(fresh)
+    basis = scope_sets.current_basis(root)
+    queue = {path for (path,) in conn.execute("SELECT path FROM scope_set_queue")}
+    held_only, paths = paths is None, paths or []
+    compared = set(paths)
+    class_policy = basis is not None and bool(basis.policy.class_scope_ids)
+    if held_only:
+        # A queued page that holds a row is compared too: the row is there until the service derives it again.
+        compared, queue = {path for (path,) in conn.execute("SELECT path FROM page_scope_set")}, set()
+    elif class_policy:
+        compared |= {path for (path,) in conn.execute("SELECT path FROM store_pages")}
+    compared = sorted(compared - queue)
+    # The classes are read from the store's lineage in one batch, as the service's own pass reads them.
+    with sensitivity_lineage.reading(conn, compared if class_policy else None):
+        for path in compared:
+            stored = conn.execute(ROW, (path,)).fetchone()
+            if conn.execute("SELECT 1 FROM store_pages WHERE path = ?", (path,)).fetchone() is None:
+                if stored is not None:
+                    differs.append(path)
+                    opened.append(path)
+                continue
+            if basis is None or basis.blocked:
+                unchecked.append(path)
+                continue
+            raw = body(path)
+            page = scope_sets.parsed_page(root, path, raw)
+            orphan = False
+            for parent in page_admission.scope_parents(path, raw, page) or ():
+                if (held := body(parent)) is not None:
+                    page_admission.replace_row(fresh, parent, held, scope_sets.parsed_page(root, parent, held))
+                else:
+                    orphan = True
+            scope_sets.refresh_row(fresh, root, path, raw, page, basis)
+            if stored != fresh.execute(ROW, (path,)).fetchone():
+                differs.append(path)
+                if stored is not None and stored[1] == "resolved":
+                    opened.append(path)
+            elif stored is not None and stored[1] != "resolved":
+                label = conn.execute(
+                    "SELECT 1 FROM sensitivity_items i JOIN sensitivity_support s ON s.item_id = i.item_id "
+                    "WHERE i.key = ? AND s.class = ?", (path, sensitivity_classes.UNKNOWN)).fetchone()
+                if label is not None:
+                    by_label.append(path)
+                else:
+                    (parent_missing if orphan else unresolved).append(path)
+finally:
+    conn.close()
+    fresh.close()
+print(json.dumps({"queued_before": len(paths), "left": sorted(queue & set(paths)),
+                  "queued_by_later_saves": len(queue - set(paths)), "compared": len(compared),
+                  "differs": differs, "open": opened, "unchecked": unchecked, "unresolved": unresolved,
+                  "withheld_by_label": by_label, "parent_missing": parent_missing,
+                  "classes": None if held_only else sensitivity_lineage.compare_with_fresh(root)}))
 """
 
 #: Merges each folder spelled two ways that differ only by case into its canonical spelling, with
@@ -1179,6 +1542,41 @@ async def await_lanes_warm(client: Any, cases: Sequence[Any], bound: float) -> d
             return {"passes": passes, "seconds": round(time.monotonic() - started, 1), "still_warming": warming}
         await asyncio.sleep(1.0)
     return {"passes": passes, "seconds": round(time.monotonic() - started, 1), "still_warming": []}
+
+
+#: The version of what a start waits for before its first timed call. Raise it with every change to those waits,
+#: so that `--resume-from` cannot mix starts that were timed under two rules.
+#: 1: recall answers and no lane reports itself warming. 2: the service has also logged the end of its warm-up.
+#: 3: the three waits share one `--warm-bound`; before, each had its own.
+TIMING_RULE = 3
+
+
+def warm_seconds(start: Mapping[str, Any]) -> float:
+    """What a start waited before it was timed. A run from before the third wait has no figure for it."""
+    warm = start["warm"]
+    return warm["recall_seconds"] + warm["lanes_seconds"] + warm.get("warm_up_seconds", 0.0)
+
+
+async def await_warm_up_end(logs: Path, since: float, bound: float) -> float:
+    """Wait until the process started at ``since`` logged the end of its warm-up; return the wait.
+
+    The last steps of a warm-up degrade no lane, so no reply names them, but they compute beside a request
+    and end in a full collection that stops it. A phase timed across them measures the warm-up.
+    """
+    started = time.monotonic()
+    while True:
+        # Newest first; the log may roll over between the start and the end of one warm-up.
+        for name in ("exomem.log", "exomem.log.1"):
+            log = logs / name
+            for line in reversed(log.read_text(encoding="utf-8", errors="replace").splitlines() if log.is_file() else ()):
+                if WARM_UP_ENDED not in line:
+                    continue
+                if datetime.fromisoformat(json.loads(line)["ts"]).timestamp() >= since:
+                    return round(time.monotonic() - started, 1)
+                break
+        if time.monotonic() - started > bound:
+            raise TimeoutError("The service did not finish its warm-up before the measurement")
+        await asyncio.sleep(0.5)
 
 
 def field_diff(first: Any, second: Any, path: str = "") -> list[dict[str, str]]:
@@ -1482,6 +1880,8 @@ class Stream:
 EXPECTED_SKIP_CODE = "AUDIENCE_RESTRICTED"
 #: The served log line for the start of a canonical commit (`log_active_mutation_phase`).
 COMMIT_STARTED = b"phase=canonical_commit_started"
+#: The log line that ends a warm-up (`warmup.run`).
+WARM_UP_ENDED = '"message": "warm complete: '
 #: A commit-triggered kill lands this many seconds at most after that line.
 COMMIT_OFFSET_WINDOW = 1.5
 
@@ -1611,6 +2011,9 @@ class Rehearsal:
             "--apply",
             "--export-to",
             str(layout.export),
+            # An owner's vault can hold edits that wait for a person. The rollback exports them and
+            # projects the store's version, so every file must still equal its stored page.
+            "--export-held",
             "--why",
             "derive the file-mode baseline of a vault copy",
             operator=True,
@@ -2215,9 +2618,10 @@ class Rehearsal:
 # 1. Install the stage into the run's state root and write its manifest (see `_INSTALL_STATE_CHILD`).
 # 2. Record the stored relationships; plant some through the door when the copy holds none.
 # 3. With `--embeddings`, serve until the vector drain has caught up: the stage holds no vectors.
-# 4. Store mode: read timings (task 7.6).
+# 4. The reads of task 7.6: a second copy of this snapshot, rolled back to file mode with these
+#    vectors, and alternating pairs of cold starts of the two copies (the read rule, design D19).
 # 5. `store-mode rollback --apply --export-to`: the file-mode baseline and 5.7's rollback.
-# 6. File mode: the same read timings, then a governed recovery window (task 7.6's comparison).
+# 6. File mode: the rolled-back copy serves, then a governed recovery window (task 7.6).
 # 7. `store-mode migrate --apply`: 5.7's re-migration; relationships compared with step 2.
 # 8. Store mode: a governed recovery window (task 7.6).
 
@@ -2226,6 +2630,180 @@ import sys
 from pathlib import Path
 from evermatter import layout
 layout.bind(Path(sys.argv[1]))
+"""
+
+#: Every lineage table after serving, compared with a fresh derivation from the stored bytes, set up as the
+#: product's `sensitivity_lineage.compare_with_fresh` does: a read-only connection, private temp copies of the
+#: tables that a derivation writes, and the retired names copied from the store. Items are matched by their
+#: key, never by their id. An item that waits for a derivation is counted as behind and its rows are left out.
+#: A row that only the fresh derivation holds is lost. A row that only the store holds is wrong, unless work
+#: waits (pending) or the fresh derivation cannot know it: a removed page, a Records history, a name that an
+#: item held before, and the class that a citer holds through such a name. An owned page without its stored
+#: bytes is wrong: `_FRESH_LINEAGE` reads only files outside the store from disk. The claims that an earlier
+#: release's naming rule wrote get no excuse, because the migration of the build under test wrote these tables.
+_LINEAGE_CHILD = _BOUND_COPY + _FRESH_LINEAGE + """
+import json, sqlite3
+from evermatter.collection_store import connection
+lineage = sensitivity_lineage
+
+root = Path(sys.argv[1])
+store = connection.store_path(root)
+conn = sqlite3.connect(f"{store.resolve().as_uri()}?mode=ro", uri=True, isolation_level=None)
+
+def dump(schema):
+    by_id, items = {}, {}
+    for item_id, key, content, retired, label in conn.execute(
+        f"SELECT item_id, key, content, retired, label FROM {schema}.sensitivity_items"
+    ):
+        by_id[item_id] = key
+        # A Records row's content names its version before the first colon; the rest is the derivation's own.
+        if key.startswith(lineage.ROW_KEY) and content:
+            content = content.split(":", 1)[0]
+        items[key] = (content, retired, label)
+
+    def of(item_id):
+        return by_id.get(item_id, f"/no item/{item_id}")
+
+    support = {}
+    for item_id, cls, basis in conn.execute(f"SELECT item_id, class, basis FROM {schema}.sensitivity_support"):
+        entry = (of(item_id), cls)
+        # A cited row beside the item's own label depends on the order of derivation.
+        support[entry] = lineage.OWN if lineage.OWN in (basis, support.get(entry)) else basis
+    rows = {
+        "sensitivity_support": {(*entry, basis) for entry, basis in support.items()},
+        "sensitivity_names": {
+            (of(item_id), lookup, prior) for item_id, lookup, prior in conn.execute(
+                f"SELECT item_id, lookup_key, prior FROM {schema}.sensitivity_names")
+        },
+        "sensitivity_claims": {
+            (of(stater), lookup, reverse, target) for stater, lookup, reverse, target in conn.execute(
+                f"SELECT stater, lookup_key, reverse, target FROM {schema}.sensitivity_claims")
+        },
+        "sensitivity_edges": {
+            (of(citer), of(target), of(stater), lookup) for citer, target, stater, lookup in conn.execute(
+                f"SELECT citer, target, stater, lookup_key FROM {schema}.sensitivity_edges")
+        },
+    }
+    return items, rows
+
+# The columns of each table that name an item, and so leave a row out with the item.
+ITEM_COLUMNS = {"sensitivity_support": (0,), "sensitivity_names": (0,), "sensitivity_claims": (0,),
+                "sensitivity_edges": (0, 1, 2)}
+
+def compare():
+    if not lineage.owner_tables_present(conn):
+        return {"state": "absent"}
+    figures = lineage.figures(conn)
+    waiting = conn.execute(
+        "SELECT (SELECT COUNT(*) FROM store_derivation_queue) + "
+        f"(SELECT COUNT(*) FROM {lineage.OWED}) + (SELECT COUNT(*) FROM sensitivity_work) + "
+        f"(SELECT COUNT(*) FROM {lineage.RETIRED} WHERE pending = 1) + "
+        f"(SELECT COUNT(*) FROM {lineage.REMOVALS} WHERE inputs IS NOT NULL)"
+    ).fetchone()[0]
+    lineage.create_outside_tables(conn, temp=True)
+    lineage.create_schema(conn, temp=True)
+    conn.execute("CREATE TEMP TABLE store_meta(key TEXT PRIMARY KEY, value TEXT)")
+    conn.execute("CREATE TEMP TABLE scope_set_queue(path TEXT PRIMARY KEY)")
+    conn.execute(
+        f"INSERT INTO temp.{lineage.RETIRED}(lookup_key, class, reverse, name_id) "
+        f"SELECT lookup_key, class, reverse, name_id FROM main.{lineage.RETIRED}"
+    )
+    lineage.rebuild(conn, root, temp=True)
+    while rows := lineage.row_debt(conn, lineage.TICK_ITEMS):
+        lineage.derive_rows(conn, root, rows)
+    (stored_items, stored_rows), (fresh_items, fresh_rows) = dump("main"), dump("temp")
+    owed = {row[0] for row in conn.execute(f"SELECT key FROM main.{lineage.OWED}")}
+    lost, wrong, pending, excused, skip = {}, {}, {}, {}, set()
+    behind = 0
+
+    def note(into, table, row):
+        into.setdefault(table, []).append(row)
+
+    def excuse(kind):
+        excused[kind] = excused.get(kind, 0) + 1
+
+    for key in sorted(stored_items.keys() | fresh_items.keys()):
+        stored, fresh = stored_items.get(key), fresh_items.get(key)
+        if stored == fresh and key not in owed:
+            continue
+        skip.add(key)
+        if key in owed or (waiting and fresh is not None and (stored is None or stored[0] != fresh[0])):
+            behind += 1
+        elif stored is None:
+            note(lost, "sensitivity_items", [key])
+        elif fresh is None and stored[1]:
+            excuse("removed pages")
+        elif fresh is None and lineage.HISTORY_KEY in key:
+            excuse("record histories")
+        else:
+            note(pending if waiting else wrong, "sensitivity_items", [key])
+
+    prior_names = {(key, lookup) for key, lookup, prior in stored_rows["sensitivity_names"] if prior}
+    held = {(key, cls) for key, cls, _basis in stored_rows["sensitivity_support"]}
+    through_prior = {}
+    for citer, target, _stater, lookup in stored_rows["sensitivity_edges"]:
+        if (target, lookup) in prior_names:
+            through_prior.setdefault(citer, set()).add(target)
+
+    def earlier_name(table, row):
+        if table == "sensitivity_names":
+            return bool(row[2])
+        if table == "sensitivity_edges":
+            return (row[1], row[3]) in prior_names
+        if table == "sensitivity_support":
+            key, cls, basis = row
+            return basis == lineage.CITED and any((t, cls) in held for t in through_prior.get(key, ()))
+        return False
+
+    for table, columns in ITEM_COLUMNS.items():
+        stored, fresh = stored_rows[table], fresh_rows[table]
+        for side, only in (("fresh", fresh - stored), ("stored", stored - fresh)):
+            for row in sorted(only, key=repr):
+                if any(row[index] in skip for index in columns):
+                    continue
+                if side == "fresh":
+                    note(lost, table, [str(value) for value in row])
+                elif earlier_name(table, row):
+                    excuse("earlier names")
+                else:
+                    note(pending if waiting else wrong, table, [str(value) for value in row])
+
+    def counted(found):
+        return {table: {"count": len(rows), "rows": rows[:20]} for table, rows in found.items()}
+
+    return {
+        "state": figures["state"], "waiting": waiting, "behind": behind,
+        "compared": len(fresh_items) - behind, "lost": counted(lost), "wrong": counted(wrong),
+        "pending": counted(pending), "excused": excused,
+    }
+
+conn.execute("BEGIN")  # one snapshot of the store for the derivation and the comparison
+try:
+    found = compare()
+finally:
+    conn.execute("ROLLBACK")
+    conn.close()
+print(json.dumps(found))
+"""
+
+#: The rows that the store keeps of removed pages and its unit aliases, in the columns that a re-migration
+#: must keep. No page file holds them, so the run reads them before the rollback and again after it.
+_KEPT_ROWS_CHILD = _BOUND_COPY + """
+import json, sqlite3
+from evermatter.collection_store import connection
+
+store = connection.store_path(Path(sys.argv[1]))
+conn = sqlite3.connect(f"{store.resolve().as_uri()}?mode=ro", uri=True, isolation_level=None)
+present = {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+kept = {}
+conn.execute("BEGIN")
+for table, columns in json.load(sys.stdin).items():
+    names = ", ".join(columns)
+    kept[table] = None if table not in present else [
+        list(row) for row in conn.execute(f"SELECT {names} FROM {table} ORDER BY {names}")
+    ]
+conn.close()
+print(json.dumps(kept))
 """
 
 #: The product backup's state stage holds no state manifest: the manifest belongs to one state
@@ -2275,6 +2853,22 @@ from pathlib import Path
 from evermatter import vault_backup
 count, findings = vault_backup.stage_state(Path(sys.argv[1]), Path(json.loads(sys.stdin.read())["stage"]))
 print(json.dumps({"files": count, "findings": findings}))
+"""
+
+#: A backup stages the state before it reads the files, so the receipt anchor can lag the receipt files.
+#: Every answer that needs a disclosure receipt then refuses until the owner's reconcile moves the anchor.
+_RECEIPTS_CHILD = _BOUND_COPY + """
+import json, sys
+from pathlib import Path
+from evermatter.governance import receipts
+from evermatter.governance.principal import library_scope
+root = Path(sys.argv[1])
+with library_scope():
+    before = [issue["code"] for issue in receipts.verify_chain(root)["issues"]]
+    if before:
+        receipts.reconcile(root)
+    after = [issue["code"] for issue in receipts.verify_chain(root)["issues"]]
+print(json.dumps({"before": before, "after": after}))
 """
 
 #: Pages that recall reaches, with a title to search for: the read cases and the recovery page.
@@ -2351,12 +2945,36 @@ prepared = relation_review.lifecycle_prepared_path(vault, identity).relative_to(
 print(json.dumps([[str(connection.store_path(vault)), str(index_paths.sidecar_path(vault, nonblocking=True))], prepared]))
 """
 
+#: Fill the copy's vectors with the product's own drain, before anything serves the copy. A backup
+#: holds no vectors, and a serving process would embed a large vault one text at a time.
+_SEED_VECTORS_CHILD = _BOUND_COPY + """
+import contextlib, json, shutil, sqlite3
+from evermatter import index_paths
+from evermatter.embedding_index import STORE_CURSOR_REVISION, STORE_CURSOR_SEQ
+from evermatter.vault_store import vectors
+vault, turns, embedded = Path(sys.argv[1]), 0, 0
+saved, sidecar = json.load(sys.stdin), index_paths.sidecar_path(vault, nonblocking=True)
+if saved and not sidecar.exists():
+    shutil.copyfile(saved, sidecar)
+    # Its cursor counts the audit rows of the copy it came from. Without one, the drain compares every page.
+    with contextlib.closing(sqlite3.connect(sidecar)) as conn, conn:
+        conn.execute("DELETE FROM meta WHERE key IN (?, ?)", (STORE_CURSOR_REVISION, STORE_CURSOR_SEQ))
+while True:
+    report = vectors.drain(vault, pages=256)
+    if report.blocked is not None:
+        raise RuntimeError(f"the vector backend is blocked: {report.blocked}")
+    turns, embedded = turns + 1, embedded + int(report.embedded)
+    if not report.more:
+        break
+print(json.dumps({"turns": turns, "embedded": embedded}))
+"""
+
 _VECTORS_CHILD = _BOUND_COPY + """
 import json, sqlite3
 from contextlib import closing
 from evermatter import index_paths
 from evermatter.collection_store import connection
-from evermatter.embedding_index import StoreRecord
+from evermatter.embedding_index import PARKED_ATTEMPTS, StoreRecord
 from evermatter.vault_store import vectors
 vault = Path(sys.argv[1])
 def ro(path):
@@ -2374,10 +2992,64 @@ if sidecar.exists():
             found["cursor_seq"] = None if cursor is None else cursor[1]
         if "store_page_vectors" in tables:
             found["stamps"], found["owed"] = side.execute(
-                "SELECT COUNT(*), COALESCE(SUM(owed), 0) FROM store_page_vectors").fetchone()
+                "SELECT COUNT(*), COALESCE(SUM(owed AND attempts < ?), 0) FROM store_page_vectors",
+                (PARKED_ATTEMPTS,)).fetchone()
+            # A page over the preparation budget stays parked until it changes, so nothing waits for it.
+            found["parked"] = side.execute(
+                "SELECT COUNT(*) FROM store_page_vectors WHERE owed AND attempts >= ?", (PARKED_ATTEMPTS,)).fetchone()[0]
 found["caught_up"] = found["cursor_seq"] == head and found["owed"] == 0
 print(json.dumps(found))
 """
+
+#: The paths that a copy's serving sidecar holds vectors for, those of files that the store does not
+#: own, and the sidecar files beside it.
+_VECTOR_PATHS_CHILD = _BOUND_COPY + """
+import json, sqlite3
+from contextlib import closing
+from evermatter import index_paths
+from evermatter.vault_store import vectors
+sidecar = index_paths.sidecar_path(Path(sys.argv[1]), nonblocking=True)
+held = {"chunks": {}, "units": {}}
+if sidecar.exists():
+    with closing(sqlite3.connect(sidecar.as_uri() + "?mode=ro", uri=True, timeout=30)) as side:
+        tables = {name for (name,) in side.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        for kind, table, column in (
+            ("chunks", "chunks", "file_path"), ("units", "semantic_unit_vectors", "parent_path"),
+        ):
+            if table in tables:
+                held[kind] = {path: [rows, mtime] for path, rows, mtime in side.execute(
+                    f"SELECT {column}, COUNT(*), MAX(file_mtime) FROM {table} GROUP BY 1")}
+names = sorted(p.name for p in sidecar.parent.iterdir()
+               if p.name == index_paths.EMBEDDINGS_SIDECAR or index_paths.SPACE_SIDECAR_RE.fullmatch(p.name))
+outside = sorted(path for path in {*held["chunks"], *held["units"]} if not vectors.owned(path))
+print(json.dumps({"serving": sidecar.name, "sidecars": names, "outside": outside, **held}))
+"""
+
+#: Serve as ``python -m evermatter`` does, and keep the recall job's own answer when it ends. The job
+#: runs on a thread of the served process, and no door reports its state.
+_SERVE_KEEPING_THE_JOB = """
+import json, sys
+from pathlib import Path
+from evermatter import recall_migration
+from evermatter.__main__ import main
+answer, job = Path(sys.argv.pop(1)), recall_migration.run
+def run(vault_root, stop):
+    ended = "failed"
+    try:
+        ended = job(vault_root, stop)
+    finally:
+        part = answer.with_suffix(".part")
+        part.write_text(json.dumps({"ended": ended, "status": recall_migration.status(vault_root)}))
+        part.replace(answer)
+    return ended
+recall_migration.run = run
+sys.exit(main())
+"""
+
+#: How often the start that runs the recall job asks whether the job and the drain are done.
+JOB_POLL_SECONDS = 5.0
+#: How often the run asks whether the service's scope pass has finished.
+SCOPE_PASS_POLL_SECONDS = 5.0
 
 
 #: Which of the candidate pages a policy restricts, judged by the product's own rule for a
@@ -2467,7 +3139,24 @@ def markers(vault: Path) -> Path:
 #: How often the recovery window asks the door, and the vector drain, whether the page is back.
 POLL_SECONDS = 1.0
 OBSERVATION_SECONDS = 0.05
+#: In a measured write, from a probe of recall that did not give the page to the next one: this pause
+#: sets how wide the served intervals are.
+SERVED_POLL_SECONDS = 0.2
 CONTROL_SAVES = 3  # An independent median keeps a single delayed save from hiding slow recovery.
+#: A recovery served later than the ordinary saves by more than this, in seconds, fails.
+RECOVERY_LATE_SECONDS = 2.0
+#: The code of a read or search that has no answer yet and asks for the same call again.
+RETRY_THE_READ = "RETRIEVAL_INDEX_WARMING"
+
+
+def not_complete(state: Mapping[str, Any]) -> bool:
+    """Whether recall has not answered yet: it asks for the same call again, or its search says it is partial."""
+    codes = (state["read_code"], state["search_code"])
+    return RETRY_THE_READ in codes or not (state["search_ready"] or state["search_code"])
+
+
+#: Where the recovery window waits for a complete answer before it goes on, by the key in its record.
+RECOVERY_WAITS = {"before": "before the trash", "after_trash": "after the trash"}
 #: How long a door reconcile and its preview may run as a job before the run stops waiting.
 RECONCILE_SECONDS = 1800.0
 
@@ -2490,39 +3179,571 @@ def spread(values: Sequence[float]) -> dict[str, Any]:
 READ_CELLS = ("first_request", "first_search", "first_read", "later_search", "later_read")
 
 
-def timing_cells(starts: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Each read cell's spread over every start of one mode, in milliseconds."""
-    calls = [call for start in starts for call in start["calls"] if call["usable"]]
+def call_cells(start: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """Each read cell's calls in one start."""
+    calls = start["calls"]
 
-    def ms(tool: str, later: bool) -> list[float]:
-        return [c["ms"] for c in calls if c["tool"] == tool and (c["repeat"] > 0) == later]
+    def of(tool: str, later: bool) -> list[dict[str, Any]]:
+        return [c for c in calls if c["tool"] == tool and (c["repeat"] > 0) == later]
 
     return {
-        "first_request": spread([
-            start["calls"][0]["ms"] for start in starts if start["calls"] and start["calls"][0]["usable"]
-        ]),
-        "first_search": spread(ms("search_memory", False)),
-        "first_read": spread(ms("read_page", False)),
-        "later_search": spread(ms("search_memory", True)),
-        "later_read": spread(ms("read_page", True)),
+        "first_request": calls[:1],
+        "first_search": of("search_memory", False),
+        "first_read": of("read_page", False),
+        "later_search": of("search_memory", True),
+        "later_read": of("read_page", True),
     }
 
 
-def compare_reads(
-    store: dict[str, dict[str, Any]], files: dict[str, dict[str, Any]]
-) -> dict[str, dict[str, Any]]:
-    """Store mode against file mode, cell by cell: no slower when its median does not exceed file mode."""
-    compared = {}
+def timing_cells(starts: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Each read cell's spread over the usable calls of every start of one mode, in milliseconds."""
+    held = [call_cells(start) for start in starts]
+    return {
+        cell: spread([call["ms"] for cells in held for call in cells[cell] if call["usable"]])
+        for cell in READ_CELLS
+    }
+
+
+# --- The read rule (design D19) --------------------------------------------------------------
+#
+# Two copies of one snapshot serve the reads, one in each mode. Their cold starts run in pairs.
+# Every start gives one value of each cell, the median of its calls. A cell is judged on the differences
+# within the pairs: their Student's t interval against its margin. A page is also judged on its own
+# differences, calls over a second by a sign test, and each start's mean catches what these leave out.
+
+MODES = ("store", "file")
+#: The pairs of the run, and the pairs that one extension adds for an open cell.
+FIRST_PAIRS = 24
+EXTRA_PAIRS = 24
+#: The later rounds of every page in one start, after its first.
+LATER_ROUNDS = 1
+#: The pages of a run, at least this many and an odd number: see `unjudged_pages`.
+MIN_READ_PAGES = 9
+#: How much slower store mode may be in each cell, in milliseconds. We chose these numbers; they are
+#: not measured limits of what a person notices.
+MARGINS_MS = {
+    "first_request": 100.0, "first_search": 100.0, "first_read": 25.0, "later_search": 100.0, "later_read": 25.0,
+}
+#: The cold starts of the file copy that measure the start noise before the first pair. A cell's limit on
+#: their standard deviation is its own margin: what decides a cell is the spread in milliseconds against it.
+NOISE_STARTS = 6
+#: A call that takes longer than this is a stall, and a page that is proven slower in store mode and takes
+#: longer than this there fails.
+SLOW_PAGE_MS = 1000.0
+#: The one-sided level of the sign test on stalls, for each cell.
+STALL_LEVEL = 0.0125
+#: The cells that have a value per page. The first request is one call of one page in each start.
+PAGE_CELLS = ("first_search", "first_read", "later_search", "later_read")
+#: The two-sided confidence of the interval, at both looks.
+CONFIDENCE = 0.975
+
+
+def unjudged_pages(count: int) -> bool:
+    """Whether a run over ``count`` pages can never pass.
+
+    With an even number, the page order shifts with the pair number in step with the mode that
+    starts, so a page's place in a start would be tied to the mode order.
+    """
+    return count < MIN_READ_PAGES or count % 2 == 0
+
+
+def t_within(t: float, df: int) -> float:
+    """P(|T| <= t) for Student's t with ``df`` whole degrees of freedom, by its finite series."""
+    theta = math.atan(t / math.sqrt(df))
+    cos2 = math.cos(theta) ** 2
+    odd = df % 2
+    term = math.cos(theta) if odd else 1.0
+    total = 0.0
+    for k in range(df // 2):
+        total += term
+        term *= cos2 * ((2 * k + 2) / (2 * k + 3) if odd else (2 * k + 1) / (2 * k + 2))
+    inner = math.sin(theta) * total
+    return (2 / math.pi) * (theta + inner) if odd else inner
+
+
+def t_critical(confidence: float, df: int) -> float:
+    """The value that Student's t stays within, on both sides, with probability ``confidence``."""
+    low, high = 0.0, 1.0
+    while t_within(high, df) < confidence:
+        high *= 2
+    for _ in range(100):
+        middle = (low + high) / 2
+        if t_within(middle, df) < confidence:
+            low = middle
+        else:
+            high = middle
+    return high
+
+
+def pair_plan(number: int, pages: Sequence[Any]) -> tuple[tuple[str, str], list[Any]]:
+    """Pair ``number``, from 1: the order of its two starts, and the page order both of them read."""
+    order = MODES if number % 2 else MODES[::-1]
+    shift = (number - 1) % len(pages)
+    return order, [*pages[shift:], *pages[:shift]]
+
+
+def pair_starts(pairs: Sequence[Mapping[str, Any]], mode: str) -> list[dict[str, Any]]:
+    return [start for pair in pairs for start in pair["starts"] if start["mode"] == mode]
+
+
+def pair_values(pairs: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """What each finished pair measured in each mode: all that the read verdict is made from.
+
+    One start gives one value of each cell, the median of its usable calls of that cell (the first
+    request is one call); None when it has none. ``calls`` keeps them all for the pages.
+    """
+    values = []
+    for pair in pairs:
+        found: dict[str, Any] = {"pair": pair["pair"], "pages": len(pair["pages"])}
+        for start in pair["starts"]:
+            found[start["mode"]] = {
+                **{cell: spread_of["median"] for cell, spread_of in timing_cells([start]).items()},
+                "calls": call_cells(start),
+                "unusable": sum(not call["usable"] for call in start["calls"]),
+            }
+        values.append(found)
+    return values
+
+
+def start_noise(starts: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """How far the cold starts of one copy scatter in each cell, against the margin that the cell is judged by.
+
+    One start gives one value of a cell, as in a pair (`pair_values`). The spread is the sample standard
+    deviation over the starts. A cell that a start gave no value has an unknown spread and is above its limit.
+    """
+    held = [{cell: found["median"] for cell, found in timing_cells([start]).items()} for start in starts]
+    cells = {}
     for cell in READ_CELLS:
-        first, second = store[cell]["median"], files[cell]["median"]
-        known = first is not None and second is not None
-        compared[cell] = {
-            "store_median_ms": first,
-            "file_median_ms": second,
-            "store_minus_file_ms": round(first - second, 1) if known else None,
-            "no_slower": first <= second if known else None,
+        values = [row[cell] for row in held]
+        known = len(values) == NOISE_STARTS and None not in values
+        cells[cell] = {
+            "sd_ms": statistics.stdev(values) if known else None, "limit_ms": MARGINS_MS[cell], "values_ms": values,
         }
-    return compared
+    return {
+        "cells": cells,
+        "above": [cell for cell, found in cells.items()
+                  if found["sd_ms"] is None or found["sd_ms"] > found["limit_ms"]],
+        "load_average": [start["load_average"] for start in starts],
+    }
+
+
+def noise_text(attempt: Mapping[str, Any]) -> str:
+    """One start-noise check in words: the five figures and their limits, or why it has none."""
+    if "failed" in attempt:
+        return f"not measured: {attempt['failed']}"
+    figures = ", ".join(
+        f"{cell} {'unmeasured' if found['sd_ms'] is None else format(found['sd_ms'], '.1f')} "
+        f"of {found['limit_ms']:.0f} ms"
+        for cell, found in attempt["cells"].items()
+    )
+    verdict = f"above the limit in {', '.join(attempt['above'])}" if attempt["above"] else "within the limits"
+    return f"{verdict}; standard deviation over {NOISE_STARTS} file-mode starts against the limit: {figures}"
+
+
+def cell_verdict(low: float, high: float, margin: float, *, extended: bool) -> str:
+    """What a cell's interval says: at the first pairs, or after the extension."""
+    if low > margin:
+        return "fail"
+    # A proven slowdown inside the margin is decided at once; one that may pass it needs more pairs.
+    if low > 0 and (extended or high <= margin):
+        return "slower"
+    return "pass" if high <= margin else "open"
+
+
+def t_interval(differences: Sequence[float], confidence: float) -> tuple[float, float]:
+    """The two-sided interval of the mean of ``differences``, from Student's t."""
+    mean = statistics.fmean(differences)
+    half = t_critical(confidence, len(differences) - 1) * statistics.stdev(differences) / math.sqrt(len(differences))
+    return mean - half, mean + half
+
+
+def slower_pages(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The pages that are proven slower in store mode.
+
+    For each page cell and each page, one paired interval of that page's store minus file differences,
+    at `CONFIDENCE` corrected for the number of pages (Bonferroni), so that identical modes are rarely
+    named. A page whose interval is above zero fails when its store median is over `SLOW_PAGE_MS`, and
+    is ``slower`` otherwise. A pair without a usable call of the page in both modes has no difference.
+    """
+    found = []
+    for cell in PAGE_CELLS:
+        taken = []
+        for row in rows:
+            by_mode = {}
+            for mode in MODES:
+                times: dict[str, list[float]] = {}
+                for call in row[mode]["calls"][cell]:
+                    if call["usable"]:
+                        times.setdefault(call["path"], []).append(call["ms"])
+                by_mode[mode] = {path: statistics.median(ms) for path, ms in times.items()}
+            taken.append(by_mode)
+        paths = sorted({path for by_mode in taken for mode in MODES for path in by_mode[mode]})
+        for path in paths:
+            both = [
+                (by_mode["store"][path], by_mode["file"][path])
+                for by_mode in taken if path in by_mode["store"] and path in by_mode["file"]
+            ]
+            if len(both) < 2:
+                continue
+            differences = [store - files for store, files in both]
+            low, high = t_interval(differences, 1 - (1 - CONFIDENCE) / len(paths))
+            if low > 0:
+                store = statistics.median(store for store, _ in both)
+                found.append({
+                    "cell": cell, "path": path, "pairs": len(both), "store_median_ms": store,
+                    "file_median_ms": statistics.median(files for _, files in both),
+                    "interval_ms": [low, high], "verdict": "fail" if store > SLOW_PAGE_MS else "slower",
+                })
+    return found
+
+
+def stalled_cells(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The cells where store mode stalls in proven more pairs than file mode.
+
+    In each pair, each mode's calls over `SLOW_PAGE_MS` are counted, usable or not. An exact one-sided
+    sign test over the pairs whose two counts differ, at `STALL_LEVEL`, decides for each cell.
+    """
+    found = []
+    for cell in READ_CELLS:
+        counts = [
+            {mode: sum(call["ms"] > SLOW_PAGE_MS for call in row[mode]["calls"][cell]) for mode in MODES}
+            for row in rows
+        ]
+        differ = [count for count in counts if count["store"] != count["file"]]
+        more = sum(count["store"] > count["file"] for count in differ)
+        chance = sum(math.comb(len(differ), k) for k in range(more, len(differ) + 1)) / 2 ** len(differ)
+        if chance <= STALL_LEVEL:
+            found.append({
+                "cell": cell, "store_calls": sum(count["store"] for count in counts),
+                "file_calls": sum(count["file"] for count in counts),
+                "pairs_more_in_store": more, "pairs_that_differ": len(differ), "chance": chance,
+            })
+    return found
+
+
+def slower_on_average(rows: Sequence[Mapping[str, Any]], named: set[str]) -> list[dict[str, Any]]:
+    """The cells outside ``named`` whose starts are proven slower on average in store mode.
+
+    A median does not move for slow calls that are fewer than half of a start's, so each cell also gets
+    one interval, at `CONFIDENCE`, of the pair differences of each start's mean over its usable calls.
+    """
+    found = []
+    for cell in READ_CELLS:
+        if cell in named:
+            continue
+        differences = []
+        for row in rows:
+            times = {mode: [call["ms"] for call in row[mode]["calls"][cell] if call["usable"]] for mode in MODES}
+            if all(times.values()):
+                differences.append(statistics.fmean(times["store"]) - statistics.fmean(times["file"]))
+        if len(differences) < 2 or len(differences) < len(rows):
+            continue  # no pair is dropped: a missing value leaves the mean unmeasured
+        low, high = t_interval(differences, CONFIDENCE)
+        if low > 0:
+            found.append({
+                "cell": cell, "pairs": len(rows), "mean_ms": statistics.fmean(differences),
+                "interval_ms": [low, high],
+            })
+    return found
+
+
+def call_extremes(values: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, dict[str, Any]]]:
+    """For each mode and cell the slowest call and the calls over `SLOW_PAGE_MS`, usable or not."""
+    found: dict[str, dict[str, dict[str, Any]]] = {}
+    for mode in MODES:
+        found[mode] = {}
+        for cell in READ_CELLS:
+            taken = [call["ms"] for row in values for call in row[mode]["calls"][cell]]
+            found[mode][cell] = {
+                "slowest_ms": max(taken, default=None), "over_1000_ms": sum(ms > SLOW_PAGE_MS for ms in taken),
+            }
+    return found
+
+
+def start_name(failed: Mapping[str, Any]) -> str:
+    """Which start failed, without the error's own text, which can name a path."""
+    pair = "the settle start" if failed["pair"] is None else f"pair {failed['pair']}"
+    return f"{pair} in {failed['mode']} mode ({failed['error']})"
+
+
+def compare_reads(
+    values: Sequence[Mapping[str, Any]],
+    trial: int | None = None,
+    failed_starts: Sequence[Mapping[str, Any]] = (),
+    cut_short: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, Any]:
+    """The read verdict: every branch of the read rule is in this function.
+
+    It judges from the pair values. Of the ``cut_short`` pairs it counts the unusable reads alone.
+    Returns ``cells``, the pairs that the run ``owed``, the ``first_look`` at the first pairs (None
+    until they are in, and in a trial), the ``slower_pages``, the ``stalls``, the ``slower_means``, the
+    ``calls`` extremes and the ``row``. A trial judges no cell and no page.
+    """
+
+    def judge(rows: Sequence[Mapping[str, Any]], cell: str, extended: bool = False) -> dict[str, Any]:
+        # Store minus file within each pair. No pair is dropped: a missing value leaves it unmeasured.
+        differences = [
+            None if row["store"][cell] is None or row["file"][cell] is None else row["store"][cell] - row["file"][cell]
+            for row in rows
+        ]
+        margin = MARGINS_MS[cell]
+        found = {
+            "pairs": len(rows), "margin_ms": margin, "differences_ms": differences,
+            "mean_ms": None, "interval_ms": None, "verdict": "unmeasured",
+        }
+        if len(differences) < 2 or None in differences:
+            return found
+        low, high = t_interval(differences, CONFIDENCE)
+        verdict = cell_verdict(low, high, margin, extended=extended)
+        return {**found, "mean_ms": statistics.fmean(differences), "interval_ms": [low, high], "verdict": verdict}
+
+    complete = not trial and len(values) >= FIRST_PAIRS
+    first_look = {cell: judge(values[:FIRST_PAIRS], cell) for cell in READ_CELLS} if complete else None
+    owed = trial or FIRST_PAIRS
+    if first_look and any(found["verdict"] == "open" for found in first_look.values()):
+        owed = FIRST_PAIRS + EXTRA_PAIRS
+
+    # The second look: a run that owes the extension judges every cell and page on all of its pairs.
+    second = owed == FIRST_PAIRS + EXTRA_PAIRS and len(values) >= owed
+    judged = values[: owed if second else FIRST_PAIRS]
+    cells: dict[str, dict[str, Any]] = {}
+    for cell in READ_CELLS:
+        if first_look is None:
+            cells[cell] = {**judge(values, cell), "verdict": "unmeasured"}
+        elif second:
+            cells[cell] = judge(judged, cell, extended=True)
+        else:
+            cells[cell] = first_look[cell]
+    pages = slower_pages(judged) if complete else []
+    stalls = stalled_cells(judged) if complete else []
+
+    def cells_with(*verdicts: str) -> list[str]:
+        return [cell for cell in READ_CELLS if cells[cell]["verdict"] in verdicts]
+
+    # The mean speaks only where no other finding does; an open cell names no slowdown.
+    named = {*cells_with("slower", "fail"), *(found["cell"] for found in [*pages, *stalls])}
+    means = slower_on_average(judged, named) if complete else []
+
+    def interval_of(cell: str) -> str:
+        found = cells[cell]
+        low, high = found["interval_ms"]
+        return (
+            f"{cell} is {found['verdict']} after {found['pairs']} pairs, interval {low:.1f} to {high:.1f} ms "
+            f"with a margin of {found['margin_ms']:.0f} ms"
+        )
+
+    def pages_judged(verdict: str) -> tuple[int, str]:
+        found = [page for page in pages if page["verdict"] == verdict]
+        where = ", ".join(cell for cell in PAGE_CELLS if any(page["cell"] == cell for page in found))
+        return len({page["path"] for page in found}), where
+
+    failed = []
+    if over := cells_with("fail"):
+        failed.append(f"store mode is slower beyond the margin in {', '.join(over)}")
+    count, where = pages_judged("fail")
+    if count:
+        failed.append(
+            f"{count} pages are proven slower in store mode and take over {SLOW_PAGE_MS:,.0f} ms there, in {where}"
+        )
+    # Every proven slowdown that does not fail: the row names it beside a fail too.
+    slower = [interval_of(cell) for cell in cells_with("slower")]
+    count, where = pages_judged("slower")
+    if count:
+        slower.append(f"{count} pages are proven slower in store mode, in {where}")
+    slower += [
+        f"{found['cell']} has {found['store_calls']} calls over {SLOW_PAGE_MS:,.0f} ms in store mode and "
+        f"{found['file_calls']} in file mode, more in store mode in {found['pairs_more_in_store']} of the "
+        f"{found['pairs_that_differ']} pairs that differ"
+        for found in stalls
+    ]
+    slower += [
+        f"{found['cell']} is slower on average after {found['pairs']} pairs, interval {found['interval_ms'][0]:.1f} "
+        f"to {found['interval_ms'][1]:.1f} ms"
+        for found in means
+    ]
+    waiting = []
+    if not values:
+        waiting.append("the read comparison did not run")
+    unusable = {mode: unusable_reads(cut_short, mode) + sum(row[mode]["unusable"] for row in values) for mode in MODES}
+    if any(unusable.values()):
+        counts = ", ".join(f"{count} in {mode} mode" for mode, count in unusable.items())
+        waiting.append(f"unusable reads: {counts}")
+    if failed_starts:
+        waiting.append(f"failed starts: {', '.join(map(start_name, failed_starts))}")
+    if values:
+        if trial:
+            waiting.append(f"a trial of {trial} pairs never passes")
+        else:
+            if len(values) < owed:
+                waiting.append(f"{len(values)} of the {owed} pairs that the run owes are finished")
+            if unmeasured := cells_with("unmeasured"):
+                waiting.append(f"unmeasured read cells: {', '.join(unmeasured)}")
+            if few := sorted({row["pages"] for row in values if unjudged_pages(row["pages"])}):
+                waiting.append(f"pairs read {few} pages; the rule needs an odd number, at least {MIN_READ_PAGES}")
+    undecided = [interval_of(cell) for cell in cells_with("open")] if complete else []
+    owner = ["the owner decides"] if slower or undecided else []
+    if failed:
+        row = ("fail", "; ".join([*failed, *slower]))
+    elif waiting or owner:
+        row = ("incomplete", "; ".join([*waiting, *slower, *undecided, *owner]))
+    else:
+        row = ("pass", "every read cell meets the read rule and nothing is proven slower")
+    return {
+        "cells": cells, "owed": owed, "first_look": first_look, "slower_pages": pages, "stalls": stalls,
+        "slower_means": means, "calls": call_extremes(values), "row": row,
+    }
+
+
+def pairs_owed(record: Mapping[str, Any]) -> int:
+    """How many pairs the run of ``record`` owes."""
+    return compare_reads(pair_values(record["pairs"]), record["trial_pairs"])["owed"]
+
+
+def cut_short_pairs(record: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The pairs that were stopped half done, the one that a stopped run still holds open among them."""
+    return [*(record.get("unfinished") or []), *([record["open"]] if record.get("open") else [])]
+
+
+def unusable_reads(pairs: Sequence[Mapping[str, Any]], mode: str) -> int:
+    """The calls of ``mode``'s starts in ``pairs`` that gave no usable answer."""
+    return sum(not call["usable"] for start in pair_starts(pairs, mode) for call in start["calls"])
+
+
+def mode_reads(
+    pairs: Sequence[Mapping[str, Any]], mode: str, cut_short: Sequence[Mapping[str, Any]] = ()
+) -> dict[str, Any]:
+    """One mode's counts over every finished pair, and its unusable replies in the ``cut_short`` pairs too."""
+    starts = pair_starts(pairs, mode)
+    calls = [call for start in starts for call in start["calls"]]
+    return {
+        "starts": len(starts),
+        "warm_seconds": [
+            round(warm_seconds(start), 1) for start in starts
+        ],
+        "refused": sum(call["code"] is not None for call in calls),
+        "unusable": unusable_reads([*pairs, *cut_short], mode),
+        "searches_that_found_their_page": sum(bool(call["found"]) for call in calls),
+        "searches": sum(call["tool"] == "search_memory" for call in calls),
+    }
+
+
+async def noted_start(
+    record: dict[str, Any], save: Callable[[], None], pair: int | None, mode: str, start: Any
+) -> dict[str, Any]:
+    """Await one cold start. A start that fails or never warms is recorded before the error leaves.
+
+    The record stays in the report, so a resumed run that serves the pair again still holds it. An
+    interrupt is not a failure of the start.
+    """
+    try:
+        return await start
+    except Exception as error:
+        record.setdefault("failed_starts", []).append(
+            {"pair": pair, "mode": mode, "error": type(error).__name__, "reason": str(error)[:500]}
+        )
+        save()
+        raise
+
+
+async def run_pairs(
+    record: dict[str, Any],
+    pages: Sequence[dict[str, Any]],
+    serve: Callable[[str, int, list[dict[str, Any]], int], Any],
+    save: Callable[[], None],
+) -> None:
+    """Serve the pairs that ``record`` still owes, in the sequence that the pair number fixes.
+
+    ``serve(mode, number, pages, repeats)`` makes one cold start. ``save`` runs after every start
+    and every finished pair, so a stopped run keeps both. A pair that a stop left half done moves
+    to ``unfinished`` and is served again under its own number.
+    """
+    if half := record.pop("open", None):
+        record["unfinished"].append(half)
+    while (number := len(record["pairs"]) + 1) <= pairs_owed(record):
+        order, ordered = pair_plan(number, pages)
+        pair = record["open"] = {
+            "pair": number, "order": list(order), "pages": [page["path"] for page in ordered], "starts": [],
+        }
+        for mode in order:
+            start = await noted_start(record, save, number, mode, serve(mode, number, ordered, LATER_ROUNDS))
+            pair["starts"].append({"mode": mode, **start})
+            save()
+        record["pairs"].append(record.pop("open"))
+        save()
+        blind = [start["mode"] for start in pair["starts"] if not any(call["found"] for call in start["calls"])]
+        if blind:
+            raise RuntimeError(f"pair {number}: no search found its page in {' and '.join(blind)} mode")
+
+
+def incomplete_vectors(
+    store: Mapping[str, Any], files: Mapping[str, Any], held: Mapping[str, Mapping[str, Any]]
+) -> list[str]:
+    """Why a copy lacks complete vectors; empty when neither does.
+
+    ``store`` is `_VECTORS_CHILD`'s answer on the store-mode copy, ``files`` is what
+    ``exomem index --dry-run`` answers on the file-mode copy, and ``held`` is
+    `_VECTOR_PATHS_CHILD`'s answer on each. Neither mode's own count sees a file that only the
+    other one embedded, so the two sidecars are compared path by path.
+    """
+    why = []
+    if not store.get("caught_up"):
+        why.append("the store-mode drain has not caught up")
+    if store.get("parked"):
+        why.append(f"{store['parked']} pages of the store-mode copy are parked without vectors")
+    owed = {key: files.get(key) for key in ("files_to_embed", "unit_parents_to_embed")}
+    if any(count != 0 for count in owed.values()):
+        why.append(f"the file-mode copy still has to embed: {owed}")
+    if not files.get("scanned"):
+        why.append("the file-mode index walked no page")
+    for kind, what in (("chunks", "chunks"), ("units", "unit vectors")):
+        for mode, other in (MODES, MODES[::-1]):
+            if only := sorted(set(held[mode][kind]) - set(held[other][kind])):
+                why.append(
+                    f"{len(only)} paths hold {what} in the {mode}-mode copy alone, such as {', '.join(only[:5])}"
+                )
+    return why
+
+
+def encoded_by_job(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
+    """The files outside the store whose vectors appeared or changed between two readings.
+
+    The drain writes no row of such a file, so during one start these rows are the recall job's.
+    """
+    return [
+        path for path in after["outside"]
+        if any(after[kind].get(path) != before[kind].get(path) for kind in ("chunks", "units"))
+    ]
+
+
+def refuse_outward_links(vault: Path) -> None:
+    """Refuse a copied vault with a link that leaves it: a write through it would reach elsewhere."""
+    root = vault.resolve()
+    for directory, folders, names in os.walk(vault):
+        for name in (*folders, *names):
+            path = Path(directory, name)
+            if path.is_symlink() and not path.resolve().is_relative_to(root):
+                raise Refusal(f"the vault holds a link that leaves it: {path.relative_to(vault).as_posix()}")
+
+
+def copy_vectors(source: Rig, target: Rig) -> None:
+    """Give ``target``'s copy the whole vector sidecar of ``source``'s; neither is serving."""
+    (_, sidecar), _ = source.child(_PROBE_PATHS)
+    (_, own), _ = target.child(_PROBE_PATHS)
+    with contextlib.closing(sqlite3.connect(Path(sidecar).as_uri() + "?mode=ro", uri=True)) as read:
+        with contextlib.closing(sqlite3.connect(own)) as write:
+            read.backup(write)
+
+
+def earlier_reads(path: Path) -> dict[str, Any]:
+    """The read pairs of an earlier run's report, which `--resume-from` continues."""
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))["reads_paired"]
+        numbers = [pair["pair"] for pair in record["pairs"]]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise Refusal(f"--resume-from is not a report with read pairs ({type(error).__name__}).") from None
+    if numbers != list(range(1, len(numbers) + 1)):
+        raise Refusal("--resume-from holds read pairs out of sequence.")
+    return record
 
 
 #: The history actions that record what retired a relationship: the closed set that the
@@ -2748,37 +3969,98 @@ def elapsed_bounds(commit: tuple[float, float], last_negative: float, first_posi
     return max(0.0, last_negative - commit[1]), first_positive - commit[0]
 
 
-def recovery_comparison(store: Mapping[str, Any]) -> tuple[str, str]:
-    """D7b's bound rule: the recovery against three independent ordinary saves, each from its commit.
+#: The two moments that the time to a served page is counted from.
+CLOCKS = ("commit", "request")
 
-    Pass when the recovery's served upper bound is at most the median lower bound of the saves' vector
-    intervals, on a policy-planted fixture whose restored page has its own vectors. Fail when the page
-    is confirmed absent past the saves' median upper bound inside a known commit bracket. Otherwise
-    incomplete.
+
+def served_bounds(row: Mapping[str, Any]) -> dict[str, tuple[float, float | None]] | None:
+    """The bounds of the time until recall gave a write's page, from its commit and from its request.
+
+    None without a bracket of the commit. The upper bound is None for a page that was never given. No page is given
+    before its commit, so that is the least time from the request.
+    """
+    commit = row.get("commit_interval")
+    if not commit:
+        return None
+    low, high = row.get("served_interval") or (row.get("unavailable_for", 0.0), None)
+    return {
+        "commit": (low, high),
+        "request": (low + commit[1] if low else commit[0], None if high is None else high + commit[0]),
+    }
+
+
+def recovery_comparison(store: Mapping[str, Any]) -> tuple[str, str]:
+    """D7b's rule: the recovery against three independent ordinary saves, all measured the same way.
+
+    A write's served interval bounds the time until a page read and a complete search give its page, once from its
+    commit and once from its request. On each clock [cl, ch] are the medians of the saves' bounds and [rl, rh] the
+    recovery's. Pass when rh <= cl on both, on a policy-planted fixture whose restored page has its own vectors.
+    Fail when rl - ch is above `RECOVERY_LATE_SECONDS` on one, also for a page that was never served. Otherwise
+    incomplete: between the two, the owner decides whether the difference may stay.
+
+    D19 holds each wait of the window for a complete answer (`RECOVERY_WAITS`) to the same two lines from the
+    commit, and fails a write whose page recall never gave within the bound after an answer that was not complete.
+    Such an answer in an ordinary save raises the medians, so then the row never passes by itself.
     """
     if not store.get("matched_fixture"):
         return "incomplete", "the recovered page is not a policy-planted fixture: run with --plant-policy"
     if not store.get("measured_from_commit"):
         return "incomplete", "the run measured no recovery from its commit: run with --embeddings"
     controls = store.get("ordinary_saves") or []
-    samples = [row.get("vector_interval") for row in controls]
-    if len(controls) != CONTROL_SAVES or not all(samples):
-        return "incomplete", f"{sum(map(bool, samples))} of {CONTROL_SAVES} ordinary saves gave a vector interval"
-    lower, upper = (statistics.median(values) for values in zip(*samples, strict=True))
-    # Confirmed absence past the controls' bound is a miss even when the restored vectors never arrive.
-    if (store.get("commit_interval") and "observation_error" not in store
-            and store.get("unavailable_for", 0) > upper):
-        return "fail", "the page stayed hidden past the ordinary saves' median upper bound"
+    writes = {**{f"ordinary save {n}": row for n, row in enumerate(controls, 1)}, "the recovery": store}
+    for write, row in writes.items():
+        if row.get("to_the_bound"):
+            return "fail", (
+                f"recall gave {row['not_complete']} answers that were not complete and did not give the page of "
+                f"{write} within --recovery-bound"
+            )
+    samples = [bounds for row in controls if row.get("served_interval") and (bounds := served_bounds(row))]
+    if len(controls) != CONTROL_SAVES or len(samples) != CONTROL_SAVES:
+        return "incomplete", f"{len(samples)} of {CONTROL_SAVES} ordinary saves gave a served interval"
+    medians = {
+        clock: tuple(statistics.median(values) for values in zip(*(row[clock] for row in samples), strict=True))
+        for clock in CLOCKS
+    }
+
+    def shown(bounds: Mapping[str, tuple[float, float]]) -> str:
+        return " and ".join("{:.2f} to {:.2f} s after its {}".format(*bounds[clock], clock) for clock in CLOCKS)
+
+    saves = f"ordinary saves (median) {shown(medians)}"
+    cl, ch = medians["commit"]
+    waits = {when: (store.get(step) or {}).get("unanswered_interval") for step, when in RECOVERY_WAITS.items()}
+    if unmeasured := [when for when, wait in waits.items() if not wait]:
+        return "incomplete", f"the run did not measure how long recall gave no complete answer {', '.join(unmeasured)}"
+    for when, (low, high) in waits.items():
+        if low - ch > RECOVERY_LATE_SECONDS:
+            return "fail", (
+                f"recall gave no complete answer until more than {RECOVERY_LATE_SECONDS:.1f} s after the ordinary "
+                f"saves: {low:.2f} to {high:.2f} s {when}, {saves}"
+            )
+    recovery = served_bounds(store)
+    if recovery and "observation_error" not in store:
+        for clock in CLOCKS:
+            low, high = recovery[clock]
+            if low - medians[clock][1] > RECOVERY_LATE_SECONDS:
+                span = f"not served at {low:.2f} s" if high is None else f"{low:.2f} to {high:.2f} s"
+                return "fail", (
+                    f"the recovery was not served until more than {RECOVERY_LATE_SECONDS:.1f} s after the ordinary "
+                    f"saves: recovery {span} after its {clock}, {saves}"
+                )
     if "observation_error" in store:
         return "incomplete", "an observation error ended the measurement (recovery_store.observation_error)"
     if not store.get("vector_interval"):
         return "incomplete", "the restored page's own vectors were not observed"
-    served = store.get("served_interval")
-    if not served:
+    if not recovery or not store.get("served_interval"):
         return "incomplete", "the page was not served within --recovery-bound"
-    if served[1] > lower:
-        return "incomplete", "the recovery's bounds overlap the ordinary saves' median bounds"
-    return "pass", "the recovery's upper bound is within the ordinary saves' median lower bound"
+    late = "".join(
+        f", no complete answer for {low:.2f} to {high:.2f} s {when}" for when, (low, high) in waits.items() if high > cl
+    )
+    waited = sum(bool(row.get("not_complete")) for row in controls)
+    raised = f", {waited} of {CONTROL_SAVES} ordinary saves waited for a complete answer" if waited else ""
+    spans = f"recovery served {shown(recovery)}{late}, {saves}{raised}"
+    if all(recovery[clock][1] <= medians[clock][0] for clock in CLOCKS) and not late and not waited:
+        return "pass", f"{spans}: not later"
+    return "incomplete", f"{spans}: the owner decides whether the difference may stay"
 
 
 def file_recovery_served(window: dict[str, Any]) -> bool | None:
@@ -2918,31 +4200,27 @@ def build_verdict(report: Mapping[str, Any]) -> tuple[str, str]:
 
 
 def reads_verdict(report: Mapping[str, Any]) -> tuple[str, str]:
-    """Store mode is no slower than file mode in every read cell, and every read in both modes is usable."""
-    compared = report.get("reads_compared")
-    if not compared:
-        return "incomplete", "the read comparison did not run"
-    cells = {cell: (compared.get(cell) or {}).get("no_slower") for cell in READ_CELLS}
-    if slower := [cell for cell, no_slower in cells.items() if no_slower is False]:
-        return "fail", f"store mode is slower in {', '.join(slower)}"
-    if unmeasured := [cell for cell, no_slower in cells.items() if no_slower is None]:
-        return "incomplete", f"unmeasured read cells: {', '.join(unmeasured)}"
-    unusable = {mode: (report.get(f"reads_{mode}") or {}).get("unusable") for mode in ("store", "file")}
-    if any(count != 0 for count in unusable.values()):
-        counts = ", ".join(f"{'an unknown number' if n is None else n} in {mode} mode" for mode, n in unusable.items())
-        return "incomplete", f"unusable reads: {counts}"
-    return "pass", "every read cell is no slower in store mode"
+    """The reads row, judged by `compare_reads` from the report's raw pairs."""
+    record = report.get("reads_paired") or {}
+    return compare_reads(
+        pair_values(record.get("pairs") or []), record.get("trial_pairs"), record.get("failed_starts") or (),
+        cut_short_pairs(record),
+    )["row"]
 
 
 def store_recovery_verdict(report: Mapping[str, Any]) -> tuple[str, str]:
     """A governed recovery in store mode serves its page within D7b's bound (`recovery_comparison`).
 
-    A refused recovery fails: it commits nothing, so the window never closes. File mode never decides
+    A refused recovery fails: it commits nothing, so the window never closes. So does a wait for a complete answer
+    that reaches its bound, which opens no window. File mode never decides
     this criterion: it is the mode being retired and has no store commit to bracket.
     """
     window = report.get("recovery_store")
     if not window:
         return "incomplete", "the store-mode recovery window did not run"
+    for step, when in RECOVERY_WAITS.items():
+        if (window.get(step) or {}).get("to_the_bound"):
+            return "fail", f"recall gave no complete answer {when} within --warm-bound"
     if "recover" not in window:
         return "incomplete", window.get("not_opened") or "no recovery request ran"
     code = window["recover"].get("code")
@@ -2970,29 +4248,143 @@ def rollback_verdict(report: Mapping[str, Any]) -> tuple[str, str]:
     return "pass", f"all {rollback['stored_pages']} files equal their stored pages"
 
 
+#: The tables that the files cannot give under a class policy, and that they fill under every other.
+SCOPE_ROW_TABLES = ("page_scope_set", "scope_set")
+
+
+def queue_mismatch(checked: Mapping[str, Any]) -> tuple[list[str], list[str]]:
+    """The pages queued and not expected, and those expected and not queued, after a re-migration."""
+    queued, expected = set(checked["scope_rows_queued"]), set(checked["scope_rows_expected"])
+    return sorted(queued - expected), sorted(expected - queued)
+
+
+def lineage_tables_verdict(found: Mapping[str, Any] | None) -> tuple[str, str]:
+    """Every lineage table after serving equals a fresh derivation from the stored bytes (`_LINEAGE_CHILD`)."""
+    if found is None:
+        return "incomplete", "the lineage tables were not compared after serving"
+    if found["state"] == "absent":
+        return "fail", "the store holds no lineage tables"
+
+    def rows(kind: str) -> int:
+        return sum(table["count"] for table in found[kind].values())
+
+    if rows("lost") or rows("wrong"):
+        tables = ", ".join(sorted({*found["lost"], *found["wrong"]}))
+        return "fail", (
+            f"against a fresh derivation, {rows('lost')} lineage rows are lost and {rows('wrong')} are wrong, "
+            f"in {tables}"
+        )
+    if found["state"] != "settled" or found["behind"] or rows("pending"):
+        return "incomplete", (
+            f"the lineage tables were not all compared: {found['behind']} items wait for a derivation and "
+            f"{rows('pending')} rows for a recheck"
+        )
+    excused = "".join(f", {count} excused for {kind}" for kind, count in sorted(found["excused"].items()))
+    return "pass", f"{found['compared']} lineage items and their rows equal a fresh derivation{excused}"
+
+
+def kept_rows_verdict(before: Mapping[str, Any] | None, after: Mapping[str, Any] | None) -> tuple[str, str]:
+    """The rows that the store keeps of removed pages (`KEPT_COLUMNS`) are the same after the re-migration."""
+    if before is None or after is None:
+        return "incomplete", (
+            "the rows kept of removed pages were not read both before the rollback and after the re-migration"
+        )
+    found, held = [], 0
+    for table in KEPT_COLUMNS:
+        earlier, later = ({json.dumps(row) for row in side.get(table) or ()} for side in (before, after))
+        held += len(earlier)
+        lost, added = len(earlier - later), len(later - earlier)
+        if lost or added:
+            found.append(f"{table}: {lost} rows lost or changed, {added} added or changed")
+    if found:
+        return "fail", "; ".join(found)
+    return "pass", f"{held} rows kept of removed pages are unchanged"
+
+
+def unit_aliases_verdict(before: Mapping[str, Any] | None, after: Mapping[str, Any] | None) -> tuple[str, str]:
+    """Every unit alias from before the rollback is back, with its unit, after the re-migration.
+
+    The re-migration names the rollback's `unit-aliases.jsonl` (`--aliases-from`), the recovery route that a
+    person is told to use. An alias that only the re-migrated store holds is no loss. A copy without an alias
+    proves nothing about them, and the reason says so.
+    """
+    if any(side is None or "store_unit_aliases" not in side for side in (before, after)):
+        return "incomplete", "the unit aliases were not read both before the rollback and after the re-migration"
+    # None is a store without the alias table, which holds no alias.
+    earlier, later = ({tuple(row) for row in side["store_unit_aliases"] or ()} for side in (before, after))
+    if lost := len(earlier - later):
+        return "fail", f"{lost} unit aliases are lost or changed by the re-migration"
+    if not earlier:
+        return "pass", "no unit alias to restore"
+    return "pass", f"{len(earlier)} unit aliases are restored from the rollback's export"
+
+
 def remigrated_store_verdict(report: Mapping[str, Any]) -> tuple[str, str]:
-    """Every store table equals a fresh derivation from the files, apart from explained differences.
+    """Every store table equals what it is derived or kept from, apart from explained differences.
+
+    Which side each comparison reads: the files, for the derived rows and the rows that hold the files
+    (`DERIVED_TABLES`, `FILE_TABLES`); a fresh derivation from the stored bytes, with the retired names
+    copied from the store, for the lineage tables (`lineage_tables_verdict`); a snapshot taken before the
+    rollback, for the rows kept of removed pages (`kept_rows_verdict`) and the unit aliases
+    (`unit_aliases_verdict`). The stored relationships and unit ids have a row of their own
+    (`relationships_verdict`). `UNCOMPARED` names the other tables.
 
     The explained-difference rule: a store-mode projection appends a managed relationships block to a
     page's file, and the store never holds that block, so every row derived from that file differs from
     the store. Such a difference is explained only when the page's stored body equals its file without
     the managed block. A graph edge of a stored relationship is explained only when the store alone
-    holds it. Every other difference fails, and so does a page with a block whose stored body is not
+    holds it. With no class scope, the queued `page_scope_set` row of a page that inherits from a page
+    with a block is explained too: the service derives it, and it is judged as a queued row. Every other
+    difference fails, and so does a page with a block whose stored body is not
     its file without the managed block. The rule excuses every derived row of such a page, so the reason
     names how many rows it excused, on a pass too. The integrity check must also be ok.
+
+    The migration queues each page whose scope row can depend on what it rebuilt, for the service to
+    derive that row again. A queued page is work and no derived row, so the queue is judged apart. It
+    must hold exactly the pages that the rebuilt tables call for. After the last serve it must hold none
+    of them, and each one's stored scope set must equal a fresh resolution of the page. A page that
+    cannot be resolved again makes the row incomplete. The reason names counts, never a path.
+
+    A page that stays unresolved for a label that cannot be read, or because it is a part or a frame whose
+    parent page is missing, is counted in the reason. Under every policy the stored sensitivity classes
+    must all have been compared with the pages' bytes, else the row is incomplete.
+
+    A policy with a class scope is the exception. File mode cannot load one, so the files give no scope row to
+    compare with, and `page_scope_set` and `scope_set` are left out of the table diff. The migration itself
+    derives the pages of stored relationships when it ends, so some rows can be there before serving. Such a row
+    may be missing or stricter than its final value; one that places a page where a fresh resolution does not
+    fails. After serving, the service's scope pass must have finished for the current epoch, and then
+    every stored page's scope set must equal a fresh resolution, so a row the pass left out or got wrong
+    fails on a page that the migration did not queue too.
     """
     checked = report.get("after_migrate")
     if checked is None:
         skipped = (report.get("options") or {}).get("table_diff") is False
         return "incomplete", "the whole-table diff was skipped" if skipped else "the whole-table diff did not finish"
-    fields = ("differences", "block_page_bodies_differ", "integrity", "explained")
+    fields = (
+        "differences", "block_page_bodies_differ", "integrity", "explained", "scope_rows_queued",
+        "scope_rows_expected", "class_policy", "scope_rows_held", "compared_tables", "file_tables_wrong",
+    )
     if missing := [field for field in fields if field not in checked]:
         return "incomplete", f"the whole-table diff lacks {', '.join(missing)}"
     excused = f"{sum(checked['explained'].values())} rows excused by the explained-difference rule"
+    class_policy = checked["class_policy"]
+    differences = [
+        difference for difference in checked["differences"]
+        if not (class_policy and difference["table"] in SCOPE_ROW_TABLES)
+    ]
     found = []
-    if checked["differences"]:
-        rows = sum(len(difference["keys"]) for difference in checked["differences"])
-        found.append(f"{rows} unexplained rows in {len(checked['differences'])} tables")
+    if differences:
+        rows = sum(len(difference["keys"]) for difference in differences)
+        found.append(f"{rows} unexplained rows in {len(differences)} tables")
+    if wrong := checked["file_tables_wrong"]:
+        rows = sum(len(paths) for paths in wrong.values())
+        found.append(f"{rows} rows of {', '.join(sorted(wrong))} differ from the files")
+    early = report.get("scope_rows_before_serving") if class_policy else None
+    if early is not None and early["open"]:
+        found.append(
+            f"before serving, {len(early['open'])} scope rows place a page where a fresh resolution does not"
+        )
     if checked["block_page_bodies_differ"]:
         found.append(
             f"{len(checked['block_page_bodies_differ'])} pages store a body other than their file "
@@ -3000,9 +4392,79 @@ def remigrated_store_verdict(report: Mapping[str, Any]) -> tuple[str, str]:
         )
     if checked["integrity"] != "ok":
         found.append("the integrity check failed")
+    unexpected, unqueued = queue_mismatch(checked)
+    if unexpected:
+        found.append(f"{len(unexpected)} pages are queued that the rebuilt tables do not call for")
+    if unqueued:
+        found.append(f"{len(unqueued)} pages that need a new scope row are not queued")
+    settled = report.get("scope_queue_after_serving")
+    swept = report.get("scope_pass_after_serving") if class_policy else None
+    if swept is not None and not swept["finished"]:
+        found.append("the scope pass did not finish for the current epoch within the bound")
+    if settled is not None and settled["left"]:
+        found.append(f"after serving, {len(settled['left'])} pages still wait for a scope row")
+    if settled is not None and settled["differs"]:
+        found.append(
+            f"after serving, {len(settled['differs'])} {'' if class_policy else 'queued '}pages hold a scope set "
+            "other than a fresh resolution"
+        )
+    classes = settled["classes"] if settled is not None else {}
+    if classes.get("missing_count"):
+        found.append(f"after serving, {classes['missing_count']} items lack a sensitivity class that their bytes give")
+    if classes.get("extra_count") and not classes["changes_waiting"]:
+        found.append(f"after serving, {classes['extra_count']} items hold a sensitivity class that nothing gives them")
+    others = (
+        lineage_tables_verdict(report.get("lineage_after_serving")),
+        kept_rows_verdict(report.get("kept_rows_before"), report.get("kept_rows_after")),
+        unit_aliases_verdict(report.get("kept_rows_before"), report.get("kept_rows_after")),
+    )
+    found.extend(reason for verdict, reason in others if verdict == "fail")
     if found:
         return "fail", "; ".join([*found, excused])
-    return "pass", excused
+    if not_compared := sorted(set(DERIVED_TABLES) - set(checked["compared_tables"])):
+        return "incomplete", f"the whole-table diff did not compare {', '.join(not_compared)}"
+    if class_policy and (early is None or early["unchecked"]):
+        return "incomplete", "the scope rows held before serving were not all checked"
+    if class_policy and (swept is None or settled is None):
+        return "incomplete", "the scope rows were not checked after serving"
+    if checked["scope_rows_queued"] and settled is None:
+        return "incomplete", "the scope rows queued by the migration were not checked after serving"
+    if settled is not None and settled["unchecked"]:
+        return "incomplete", (
+            f"{len(settled['unchecked'])} {'' if class_policy else 'queued '}pages could not be resolved again "
+            "to check their scope sets"
+        )
+    if settled is not None and settled["unresolved"]:
+        return "incomplete", (
+            f"{len(settled['unresolved'])} pages stay withheld from a restricted caller, and no label explains it"
+        )
+    if class_policy and settled["queued_by_later_saves"]:
+        return "incomplete", f"{settled['queued_by_later_saves']} pages were queued again and not compared"
+    if settled is not None and (
+        classes.get("state") != "settled" or classes["behind"] or classes["changes_waiting"]
+    ):
+        return "incomplete", "the stored sensitivity classes were not all compared with the pages' bytes"
+    if waiting := [reason for verdict, reason in others if verdict == "incomplete"]:
+        return "incomplete", "; ".join(waiting)
+    kept = "; ".join(reason for _, reason in others)
+    withheld = {
+        "for a label that cannot be read": len(settled["withheld_by_label"]) if settled is not None else 0,
+        "because their parent page is missing": len(settled["parent_missing"]) if settled is not None else 0,
+    }
+    if class_policy:
+        return "pass", (
+            f"{excused}; {early['compared']} pages held a scope row before serving, none of them too open; "
+            f"the scope pass finished and all {settled['compared']} "
+            "pages hold the scope set of a fresh resolution, "
+            + ", ".join(f"{count} of them withheld {why}" for why, count in withheld.items())
+            + f"; all {classes['compared']} items hold the sensitivity classes that their bytes give; {kept}"
+        )
+    named = "".join(f", {count} of them withheld {why}" for why, count in withheld.items() if count)
+    held = "" if settled is None else f"; all {classes['compared']} items hold the classes that their bytes give"
+    return "pass", (
+        f"{excused}; {len(checked['scope_rows_queued'])} queued scope rows settled in service, "
+        f"each as a fresh resolution gives it{named}{held}; {kept}"
+    )
 
 
 #: The fields of a `_RELATIONSHIPS_CHILD` snapshot that the comparison reads.
@@ -3061,7 +4523,13 @@ ACCEPTANCE_CRITERIA: dict[str, tuple[tuple[str, Callable[[Mapping[str, Any]], tu
 class Acceptance(Rehearsal):
     """The acceptance run of tasks 7.6 and 5.7 on a copy of a vault in store mode."""
 
-    def __init__(self, args: argparse.Namespace, rig: Rig, isolation: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        args: argparse.Namespace,
+        rig: Rig,
+        isolation: dict[str, Any],
+        earlier: dict[str, Any] | None = None,
+    ) -> None:
         self.args = args
         self.rig = rig
         self.layout = rig.layout
@@ -3069,14 +4537,17 @@ class Acceptance(Rehearsal):
         self.read_cases: list[dict[str, Any]] = []
         self.recovery_page: dict[str, Any] | None = None
         self.fixture_anchor: str | None = None
+        #: This run's own start-noise check; the report's list also holds those of the runs it resumes.
+        self.noise_attempt: dict[str, Any] | None = None
         self.report: dict[str, Any] = {
             "isolation": isolation,
             "options": {
                 "embeddings": bool(args.embeddings),
                 "cpu_threads": args.cpu_threads,
+                "embed_model": args.embed_model or "the product's default",
                 "pages_read": args.pages,
-                "repeats": args.repeats,
-                "starts": args.starts,
+                "trial_pairs": args.trial_pairs,
+                "noise_only": args.noise_only,
                 "recovery_bound_seconds": args.recovery_bound,
                 "embed_bound_seconds": args.embed_bound,
                 "plant_policy": args.plant_policy,
@@ -3088,14 +4559,28 @@ class Acceptance(Rehearsal):
             },
             "steps": self.steps,
         }
+        self.report["reads_paired"] = earlier or {
+            "trial_pairs": args.trial_pairs, "identity": None, "pairs": [], "unfinished": [],
+        }
+        if earlier:
+            # In the report from its first write, so this run can lose none of them.
+            self.judge_reads()
 
-    async def warm(self, client: Any) -> dict[str, Any]:
-        """Wait until recall answers and no lane reports itself warming, as each phase starts."""
+    async def warm(self, client: Any, service: tuple[Path, float] | None = None) -> dict[str, Any]:
+        """Wait until recall answers and no lane reports itself warming, as each phase starts.
+
+        A timed phase names its ``service`` by its log folder and its start, and also waits until that service
+        logged the end of its warm-up. All waits of one start share one ``--warm-bound``.
+        """
+        deadline = time.monotonic() + self.args.warm_bound
         recall = await await_warm(client, self.args.warm_bound)
-        lanes = await await_lanes_warm(client, [WarmCase()], self.args.warm_bound)
+        lanes = await await_lanes_warm(client, [WarmCase()], deadline - time.monotonic())
         if lanes["still_warming"]:
             raise TimeoutError("Search lanes did not finish warming before the measurement")
-        return {"recall_seconds": recall, "lanes_seconds": lanes["seconds"], **lanes}
+        found = {"recall_seconds": recall, "lanes_seconds": lanes["seconds"], **lanes}
+        if service is not None:
+            found["warm_up_seconds"] = await await_warm_up_end(*service, deadline - time.monotonic())
+        return found
 
     # -- The starting point ----------------------------------------------------------------------
 
@@ -3317,7 +4802,17 @@ class Acceptance(Rehearsal):
         self, client: Any, page: dict[str, Any], key: str, operation: str, arguments: dict[str, Any],
         sample: dict[str, Any], marker: dict[str, Any] | None = None,
     ) -> Any:
-        """Observe the write's own commit and readiness independently of its MCP reply."""
+        """Observe one write's commit, its vector stamp and when recall serves its page.
+
+        One path for an ordinary save and for a recovery (``marker``), with the same polling and the
+        same rule for the reply: recall is asked only after the reply, and for a recovery only after its
+        lifecycle guard left. ``served_interval`` runs from the commit until a page read and a complete
+        search give the page; ``vector_interval`` is read from the sidecar, without the service.
+
+        An answer that is not complete has not given the page, so recall is asked again and the wait is part of
+        ``served_interval``. ``not_complete`` counts those answers, and ``to_the_bound`` says that the page was not
+        given within the bound after one of them.
+        """
         from evermatter.embedding_index import StoreRecord
         from evermatter.vault_store import vectors
 
@@ -3343,6 +4838,7 @@ class Acceptance(Rehearsal):
             started = probe.absent = time.monotonic()
             deadline = started + bound
             unavailable = 0.0
+            sample["not_complete"] = 0
 
             async def submit():
                 answer = await self.door(client, key, operation, arguments)
@@ -3356,26 +4852,30 @@ class Acceptance(Rehearsal):
                     if time.monotonic() >= deadline or (task.done() and refusal_code(task.result())):
                         break
                     proven = probe.poll(sample)
-                    if marker is not None and probe.commit:
+                    if probe.commit and "served_interval" not in sample:
                         observed = time.monotonic()
-                        if guard_present(self.layout.vault, marker):
+                        if marker is not None and guard_present(self.layout.vault, marker):
                             unavailable = observed
                             continue
                         if not task.done():
                             continue
                         state = await self.serves(client, page)
+                        refusals = {state["read_code"], state["search_code"]} - {None}
+                        sample["not_complete"] += not_complete(state)
                         if state["read"] and state["search"]:
-                            if time.monotonic() <= deadline and proven:
+                            if time.monotonic() <= deadline:
                                 sample["served_interval"] = elapsed_bounds(probe.commit, unavailable, time.monotonic())
-                                break
-                        elif state["read_code"] == "NOT_FOUND" or (state["search_ready"] and not state["hit"]):
+                        elif state["read_code"] != "NOT_FOUND" and refusals - {RETRY_THE_READ}:
+                            raise ValueError("a refused read or search could not prove the page served")
+                        else:
+                            # Not given yet, also when a partial search holds a hit: the interval ends at
+                            # the first read and complete search that both give the page.
                             unavailable = observed
-                        elif state["read_code"] or state["search_code"]:
-                            raise ValueError("a refused read or search could not prove recovery")
-                        # A cold matrix can return a partial hit. It proves neither readiness nor continued absence.
-                        await asyncio.sleep(POLL_SECONDS)
-                    elif proven:
+                            # The loop's own observation pause makes up the rest.
+                            await asyncio.sleep(SERVED_POLL_SECONDS - OBSERVATION_SECONDS)
+                    if proven and "served_interval" in sample:
                         break
+                sample["to_the_bound"] = sample["not_complete"] > 0 and "served_interval" not in sample
             except (OSError, sqlite3.Error, ValueError, KeyError) as error:
                 sample["observation_error"] = str(error)
             finally:
@@ -3410,6 +4910,25 @@ class Acceptance(Rehearsal):
                 }
             time.sleep(30.0)
 
+    def wait_scope_pass(self, bound: float, until: str = "finished") -> dict[str, Any]:
+        """Poll beside a running service until `_SCOPE_PASS_CHILD` says ``until``, within ``bound``."""
+        started = time.monotonic()
+        while True:
+            state = self.rig.child(_SCOPE_PASS_CHILD, None, bound)
+            elapsed = time.monotonic() - started
+            if state[until] or elapsed >= bound:
+                return {**state, "seconds": round(elapsed, 1)}
+            time.sleep(SCOPE_PASS_POLL_SECONDS)
+
+    async def finish_scope_pass(self, label: str, until: str = "finished") -> dict[str, Any]:
+        """Serve store mode until its scope pass has finished for the current epoch, or with ``until`` as
+        "settled" until no derivation is owed, within the long-step bound."""
+        async with Served(self.rig, label) as served:
+            await self.warm(served.client)
+            waited = await asyncio.to_thread(self.wait_scope_pass, self.args.long_step_seconds, until)
+            waited["stop"] = await served.stop()
+        return waited
+
     async def catch_up_vectors(self, label: str) -> dict[str, Any]:
         """Serve store mode until its vector drain has embedded every page; measure what it cost.
 
@@ -3432,67 +4951,280 @@ class Acceptance(Rehearsal):
             caught["pages_per_second"] = round(delta / caught["served_seconds"], 2)
         return caught
 
+    def vector_paths(self, rig: Rig) -> dict[str, Any]:
+        return rig.child(_VECTOR_PATHS_CHILD, timeout=self.args.long_step_seconds)
+
+    async def embed_outside_store(self, label: str) -> dict[str, Any]:
+        """Give the store-mode copy the vectors of its files outside the store, as the product makes them.
+
+        The drain embeds only the pages that the store owns; the recall job embeds the rest. This is one
+        served start with that job on, ended when the job reports `current` and the drain has caught up.
+        """
+        answer = self.layout.work / f"{label}-job.json"
+        answer.unlink(missing_ok=True)
+        before = await asyncio.to_thread(self.vector_paths, self.rig)
+        env = {name: value for name, value in self.rig.env.items() if name != REEMBED_ENV}
+        program = ("-c", _SERVE_KEEPING_THE_JOB, str(answer))
+        async with Served(self.rig, label, env=env, program=program) as served:
+            started = time.monotonic()
+            await self.warm(served.client)
+            while True:
+                job = json.loads(answer.read_text(encoding="utf-8")) if answer.is_file() else None
+                if job and job["ended"] != "current":
+                    raise RuntimeError(f"the recall job ended {job['ended']}, not current")
+                # The job's report first: asking the drain costs a process, beside an encoding job.
+                if job and (await asyncio.to_thread(self.vectors_now))["caught_up"]:
+                    break
+                if not served.alive():
+                    raise RuntimeError("the served process left before the recall job was done")
+                if time.monotonic() - started > self.args.embed_bound:
+                    late = "the vector drain did not catch up" if job else "the recall job did not end"
+                    raise RuntimeError(f"{late} within --embed-bound")
+                await asyncio.sleep(JOB_POLL_SECONDS)
+            seconds = round(time.monotonic() - started, 1)
+            stop = await served.stop()
+        after = await asyncio.to_thread(self.vector_paths, self.rig)
+        if second := sorted({*after["sidecars"]} - {*before["sidecars"], before["serving"]}):
+            raise RuntimeError(f"the recall job built a second vector sidecar: {', '.join(second)}")
+        return {
+            "job": job,
+            "files_encoded": len(encoded_by_job(before, after)),
+            "sidecars_before": before["sidecars"],
+            "sidecars_after": after["sidecars"],
+            "seconds": seconds,
+            "stop": stop,
+        }
+
     # -- Reads (task 7.6) ------------------------------------------------------------------------
 
-    async def read_timings(self, label: str) -> dict[str, Any]:
-        """Each sampled page searched for and read, first after the warm-up and then repeated.
+    async def read_start(
+        self, rig: Rig, label: str, pages: Sequence[dict[str, Any]], repeats: int
+    ) -> dict[str, Any]:
+        """One cold start of one copy: each page searched for and read after the warm-up, then repeated.
 
         One instrument for both modes: the client's own clock around each call through the stdio
-        door. Pass 0 is the first request of each page after the warm-up; passes 1 to `repeats`
-        are the later requests. Each start is a fresh served process.
+        door. Pass 0 is the first request of each page; passes 1 to `repeats` are the later ones.
         """
-        starts = []
-        for number in range(1, self.args.starts + 1):
-            async with Served(self.rig, f"{label}-{number}") as served:
-                client = served.client
-                warm = await self.warm(client)
-                calls = []
-                for repeat in range(self.args.repeats + 1):
-                    for case in self.read_cases:
-                        for tool, arguments in (
-                            ("search_memory", search_arguments(case, 10)),
-                            ("read_page", {"page": case["path"]}),
-                        ):
-                            started = time.perf_counter()
-                            data = await call(client, tool, arguments)
-                            ms = (time.perf_counter() - started) * 1000
-                            found = search_finds(data, case) if tool == "search_memory" else None
-                            usable = found if tool == "search_memory" else read_returns(data, case)
-                            calls.append(
-                                {
-                                    "repeat": repeat,
-                                    "tool": tool,
-                                    "path": case["path"],
-                                    "ms": ms,
-                                    "code": refusal_code(data),
-                                    "found": found,
-                                    "usable": usable,
-                                }
-                            )
-                stop = await served.stop()
-            starts.append(
-                {
-                    "start_seconds": served.start_seconds,
-                    "warm": warm,
-                    "load_average": [round(value, 2) for value in os.getloadavg()],
-                    "calls": calls,
-                    "stop": stop,
-                }
-            )
+        load = [round(value, 2) for value in os.getloadavg()]
+        async with Served(rig, label) as served:
+            client = served.client
+            warm = await self.warm(client, (rig.layout.logs, served.started_at))
+            calls = []
+            for repeat in range(repeats + 1):
+                for case in pages:
+                    for tool, arguments in (
+                        ("search_memory", search_arguments(case, 10)),
+                        ("read_page", {"page": case["path"]}),
+                    ):
+                        started = time.perf_counter()
+                        data = await call(client, tool, arguments)
+                        ms = (time.perf_counter() - started) * 1000
+                        found = search_finds(data, case) if tool == "search_memory" else None
+                        usable = found if tool == "search_memory" else read_returns(data, case)
+                        calls.append(
+                            {
+                                "repeat": repeat,
+                                "tool": tool,
+                                "path": case["path"],
+                                "ms": ms,
+                                "code": refusal_code(data),
+                                "found": found,
+                                "usable": usable,
+                            }
+                        )
+            stop = await served.stop()
         return {
-            "starts": starts,
-            "cells": timing_cells(starts),
-            "warm_seconds": [
-                round(start["warm"]["recall_seconds"] + start["warm"]["lanes_seconds"], 1)
-                for start in starts
-            ],
-            "refused": sum(call["code"] is not None for s in starts for call in s["calls"]),
-            "unusable": sum(not call["usable"] for s in starts for call in s["calls"]),
-            "searches_that_found_their_page": sum(
-                bool(call["found"]) for s in starts for call in s["calls"]
-            ),
-            "searches": sum(call["tool"] == "search_memory" for s in starts for call in s["calls"]),
+            "load_average": load,
+            "start_seconds": served.start_seconds,
+            "warm": warm,
+            "calls": calls,
+            "stop": stop,
         }
+
+    def reads_identity(self) -> dict[str, Any]:
+        """What two runs must share for their pairs to belong to one sequence."""
+        args = self.args
+        build = (self.report["isolation"].get("interpreter") or {}).get("build") or {}
+        return {
+            "pages": [{key: case[key] for key in ("path", "query", "bytes")} for case in self.read_cases],
+            "seed": args.seed,
+            "snapshot": self.report.get("snapshot"),
+            "build_version": build.get("version"),
+            "build_files": build.get("files_sha256"),
+            "embed_model": args.embed_model,
+            "cpu_threads": args.cpu_threads,
+            "file_watcher": not args.no_file_watcher,
+            "trial_pairs": args.trial_pairs,
+            "timing_rule": TIMING_RULE,
+        }
+
+    def same_sequence(self) -> None:
+        """Refuse to add pairs to a sequence that measured something else."""
+        record, identity = self.report["reads_paired"], self.reads_identity()
+        earlier = record.get("identity")
+        if earlier is not None and (differs := [key for key in identity if identity[key] != earlier.get(key)]):
+            raise RuntimeError(f"--resume-from measured something else; these differ: {', '.join(differs)}")
+        record.update(identity=identity, trial_pairs=self.args.trial_pairs)
+
+    def judge_reads(self) -> None:
+        """The read rule on the pairs so far, so that every written report holds its own verdict."""
+        record = self.report["reads_paired"]
+        cut_short = cut_short_pairs(record)
+        judged = compare_reads(
+            pair_values(record["pairs"]), record["trial_pairs"], record.get("failed_starts") or (), cut_short
+        )
+        record["target_pairs"], record["first_look"] = judged["owed"], judged["first_look"]
+        self.report["reads_compared"] = judged["cells"]
+        self.report["reads_slower_pages"], self.report["reads_stalls"] = judged["slower_pages"], judged["stalls"]
+        self.report["reads_slower_means"], self.report["reads_calls"] = judged["slower_means"], judged["calls"]
+        for mode in MODES:
+            self.report[f"reads_{mode}"] = mode_reads(record["pairs"], mode, cut_short)
+
+    def save_reads(self) -> None:
+        self.judge_reads()
+        try:
+            write_report(self.layout.out, {**self.report, "partial": "the run had not finished"})
+        except OSError as error:  # the next start writes it again
+            print(f"report not saved during the read pairs: {error}", flush=True)
+
+    async def file_copy(self) -> Acceptance:
+        """A second copy of this snapshot in file mode, with its own vault, state and coordinator.
+
+        It is prepared as the first copy was (the product's state stage, its install and the
+        adoption of the store), rolled back to files, and given the first copy's vectors, which the
+        file-mode index then completes. The caller closes its rig.
+        """
+        args, layout = self.args, self.layout
+        root = layout.scratch / "file-copy"
+        stage, vault = root / "stage", root / "vault"
+        root.mkdir(mode=0o700)
+        staged = self.rig.child(_STAGE_CHILD, {"stage": str(stage)}, args.long_step_seconds)
+        if staged["findings"]:
+            raise RuntimeError(f"the state stage of the first copy is incomplete: {staged['findings'][:5]}")
+        shutil.copytree(layout.vault, vault, symlinks=True)
+        refuse_outward_links(vault)
+        own = Layout(vault=vault, scratch=root / "run", out=root / "out")
+        first_state = Path(self.report["isolation"]["interpreter"]["vault_state_dir"])
+        settings = Settings(free_port(), secrets.token_hex(16), secrets.token_hex(16))
+        vectors = Vectors(_resolved(args.model_cache), args.cpu_threads, args.embed_model)
+        # The first copy and its state are paths this copy must never touch.
+        never = [*map(Path, args.never), layout.vault, first_state]
+        isolation = preflight(own, never, settings, python=self.rig.python, vectors=vectors)
+        rig = Rig(
+            own, settings, python=self.rig.python, file_watcher=not args.no_file_watcher, vectors=vectors
+        )
+        copy = Acceptance(argparse.Namespace(**{**vars(args), "state_from": stage}), rig, isolation)
+        try:
+            rig.start_coordinator()
+            installed = copy.install_stage()
+            shutil.rmtree(stage)
+            adopted = await copy.adopt_store()
+            rolled = copy.rollback()
+            if rolled["files_differing"]:
+                raise RuntimeError(f"{len(rolled['files_differing'])} files differ from their stored pages")
+            copy_vectors(self.rig, rig)
+            indexed = rig.cli_json("index", "index", "--vault", str(vault), timeout=args.embed_bound)
+        except BaseException:
+            rig.close()
+            raise
+        copy.report["prepared"] = {
+            "install": installed,
+            "adoption_route": adopted["route"],
+            "rollback": {key: value for key, value in rolled.items() if key != "files_differing"},
+            "indexed": indexed,
+        }
+        return copy
+
+    def require_complete_vectors(self, files: Rig, into: dict[str, Any]) -> None:
+        """Record both copies' vector state ``into`` the report; refuse when either lacks vectors."""
+        found = into["vectors"] = {
+            "store": self.vectors_now(),
+            "file": files.cli_json(
+                "index --dry-run", "index", "--vault", str(files.layout.vault), "--dry-run",
+                timeout=self.args.long_step_seconds,
+            ),
+        }
+        held = {"store": self.vector_paths(self.rig), "file": self.vector_paths(files)}
+        found["paths_with_vectors"] = {
+            mode: {kind: len(held[mode][kind]) for kind in ("chunks", "units")} for mode in MODES
+        }
+        if why := incomplete_vectors(found["store"], found["file"], held):
+            raise RuntimeError(f"the read pairs need complete vectors in both copies: {'; '.join(why)}")
+
+    async def check_start_noise(self, files: Rig) -> None:
+        """Before the first pair: `NOISE_STARTS` cold starts of the file copy, each measured as a pair's file
+        side. File mode alone, so the check can say nothing about the comparison. Every start reads the pages
+        in one order, so page order adds nothing to the spread, as it adds nothing within a pair.
+
+        None of them enters the pairs or the failed starts. The report keeps each check, passed or not.
+        """
+        record, starts = self.report["reads_paired"], []
+        attempts = record.setdefault("noise_attempts", [])
+        for number in range(1, NOISE_STARTS + 1):
+            try:
+                starts.append(await self.read_start(files, f"noise-{number:02d}-file", self.read_cases, LATER_ROUNDS))
+            except Exception as error:
+                self.noise_attempt = {"failed": f"start {number} ({type(error).__name__}): {str(error)[:500]}"}
+                attempts.append(self.noise_attempt)
+                self.save_reads()
+                raise
+        self.noise_attempt = start_noise(starts)
+        attempts.append(self.noise_attempt)
+        self.save_reads()
+        print(f"start noise {noise_text(self.noise_attempt)}", flush=True)
+        if self.noise_attempt["above"]:
+            raise RuntimeError(
+                f"the start noise is {noise_text(self.noise_attempt)}. No pair started; "
+                "find the load and start again"
+            )
+
+    async def paired_reads(self) -> None:
+        """Task 7.6's reads: two copies of this snapshot, served in alternating pairs of cold starts."""
+        if not self.args.embeddings:
+            raise RuntimeError("the read rule compares two copies with complete vectors: add --embeddings")
+        record = self.report["reads_paired"]
+        # Pages written since the drain last caught up, such as planted ones, are embedded now.
+        caught = await self.catch_up_vectors("pairs-store-vectors")
+        if not caught["caught_up"]:
+            raise RuntimeError("the vector drain did not catch up within --embed-bound")
+        preparation = record["preparation"] = {
+            "store_catch_up": {key: value for key, value in caught.items() if key != "samples"}
+        }
+        if not self.args.noise_only and len(record["pairs"]) >= pairs_owed(record):
+            return  # the earlier run finished its pairs
+        files = await self.file_copy()
+        try:
+            rigs = {"store": self.rig, "file": files.rig}
+            preparation["file_copy"] = files.report["prepared"]
+            # One uncounted start of each copy, so that neither builds anything inside a pair.
+            for mode, rig in rigs.items():
+                preparation[f"{mode}_settle"] = await noted_start(
+                    record, self.save_reads, None, mode, self.read_start(rig, f"settle-{mode}", self.read_cases, 0)
+                )
+            self.require_complete_vectors(files.rig, preparation)
+            first_state, second_state = (
+                Path(run.report["isolation"]["interpreter"]["vault_state_dir"]) for run in (self, files)
+            )
+            record["disk_bytes"] = {
+                "first_vault": vault_stats(self.layout.vault)["bytes"],
+                "first_state": vault_stats(first_state)["bytes"],
+                "second_vault": vault_stats(files.layout.vault)["bytes"],
+                "second_state": vault_stats(second_state)["bytes"],
+                "second_total": vault_stats(files.layout.vault.parent)["bytes"],
+            }
+
+            # A resume that already has pairs keeps the check of the run that started them.
+            if self.args.noise_only or not record["pairs"]:
+                await self.check_start_noise(files.rig)
+                if self.args.noise_only:
+                    return
+
+            async def serve(mode: str, number: int, pages: list[dict[str, Any]], repeats: int) -> dict[str, Any]:
+                return await self.read_start(rigs[mode], f"pair-{number:02d}-{mode}", pages, repeats)
+
+            await run_pairs(record, self.read_cases, serve, self.save_reads)
+        finally:
+            files.rig.close()
 
     # -- The governed recovery window (task 7.6) -------------------------------------------------
 
@@ -3510,13 +5242,26 @@ class Acceptance(Rehearsal):
         }
 
     async def recovery_baseline(self, client: Any, page: dict[str, Any], *, trashed: bool) -> dict[str, Any]:
-        """Wait for a complete search before timing. A partial hit after deletion already disproves absence."""
-        deadline = time.monotonic() + self.args.warm_bound
+        """Wait for a complete search before timing. A partial hit after deletion already disproves absence.
+
+        `store_recovery_verdict` judges the wait: ``unanswered_interval`` runs from here to the last answer that was
+        not complete and to the first one that was, ``not_complete`` counts the former, and ``to_the_bound`` says
+        that none was complete within ``--warm-bound``.
+        """
+        started = time.monotonic()
+        waited, unanswered = (0.0, 0.0), 0
         while True:
             state = await self.serves(client, page)
-            if (state["search_ready"] or state["search_code"] or time.monotonic() >= deadline
-                    or (trashed and (state["read"] or state["hit"]))):
-                return state
+            elapsed = time.monotonic() - started
+            waiting = not_complete(state)
+            unanswered += waiting
+            if waiting:
+                waited = (elapsed, elapsed)
+            elif waited[1]:
+                waited = (waited[0], elapsed)
+            to_the_bound = waiting and elapsed >= self.args.warm_bound
+            if not waiting or to_the_bound or (trashed and (state["read"] or state["hit"])):
+                return {**state, "unanswered_interval": waited, "not_complete": unanswered, "to_the_bound": to_the_bound}
             await asyncio.sleep(POLL_SECONDS)
 
     async def job(self, client: Any, door: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -3578,7 +5323,7 @@ class Acceptance(Rehearsal):
         A deletion still pending after the trash is settled first with the owner's reconcile. The
         window ends when a page read gives the page back, a search finds it and no lifecycle
         marker is left pending or staged. In store mode the run compares the post-commit window
-        with the vector drain after independent ordinary writes. A page that is not
+        with that of independent ordinary writes, measured the same way. A page that is not
         back within the bound gets the owner's reconcile through the door, timed on its own.
         """
         page = self.recovery_page
@@ -3587,7 +5332,7 @@ class Acceptance(Rehearsal):
         found: dict[str, Any] = {"page_bytes": page["bytes"]}
         async with Served(self.rig, label) as served:
             client = served.client
-            found["warm"] = await self.warm(client)
+            found["warm"] = await self.warm(client, (self.layout.logs, served.started_at))
             found["before"] = await self.recovery_baseline(client, page, trashed=False)
             trash = await self.door(
                 client,
@@ -3644,12 +5389,14 @@ class Acceptance(Rehearsal):
                     sample: dict[str, Any] = {"page_bytes": control["bytes"]}
                     controls.append(sample)
                     answer = await self.measured_write(
-                        client, control, f"ordinary-{i}", "files.create", arguments, sample,
+                        client, control, f"{label}-ordinary-{i}", "files.create", arguments, sample,
                     )
-                    if not is_committed(answer) or "vector_interval" not in sample:
+                    if not is_committed(answer):
                         sample["code"] = refusal_code(answer)
                         sample.pop("vector_interval", None)
-                        break
+                        sample.pop("served_interval", None)
+                    if "served_interval" not in sample:
+                        break  # the next save starts only after this one is served
             started = time.monotonic()
             recover = (f"{label}-recover", "files.recover", {"trash_path": trash_path})
             served_after = None
@@ -3660,15 +5407,18 @@ class Acceptance(Rehearsal):
             else:
                 recovered = await self.door(client, *recover)
                 found["request_seconds"] = time.monotonic() - started
+                found["not_complete"] = 0
                 while time.monotonic() - started < self.args.recovery_bound:
                     if not guard_present(vault, marker):
                         state = await self.serves(client, page)
+                        found["not_complete"] += not_complete(state)
                         if state["read"] and state["search"]:
                             elapsed = time.monotonic() - started
                             if elapsed <= self.args.recovery_bound:
                                 served_after = elapsed
                             break
                     await asyncio.sleep(POLL_SECONDS)
+                found["to_the_bound"] = found["not_complete"] > 0 and served_after is None
             found["recover"] = {
                 "seconds": found["request_seconds"],
                 "code": refusal_code(recovered),
@@ -3695,10 +5445,15 @@ class Acceptance(Rehearsal):
         dry = self.rig.store_json("migrate", "--dry-run")
         if dry.get("_exit") != 0:
             raise RuntimeError(f"the migrate dry run refused: {dry}")
+        # The recovery route that a person is told to use: name the rollback's own alias export. A store
+        # without the alias table writes none, and `unit_aliases_verdict` fails an alias that did not return.
+        export = self.layout.export / "unit-aliases.jsonl"
+        aliases = ("--aliases-from", str(export)) if export.is_file() else ()
         started = time.monotonic()
         applied = self.rig.store_json(
             "migrate",
             "--apply",
+            *aliases,
             "--why",
             "re-migrate a vault copy after its rollback",
             operator=True,
@@ -3723,6 +5478,7 @@ class Acceptance(Rehearsal):
             entry["detail"] = {k: status.get(k) for k in ("mode", "pages", "binaries", "revision", "held")}
             if status.get("mode") != "store":
                 raise RuntimeError(f"the installed state is not in store mode: {status}")
+            self.report["snapshot"] = {key: status.get(key) for key in ("revision", "pages")}
         self.report["vault"] = vault_stats(self.layout.vault)
         with self.step("sample the pages that the reads and the recovery use", fatal=True) as entry:
             sample = rig.child(
@@ -3734,6 +5490,7 @@ class Acceptance(Rehearsal):
                 raise RuntimeError(f"only {len(sample['chosen'])} pages fit the sample")
             self.read_cases, self.recovery_page = sample["chosen"][:-1], sample["chosen"][-1]
             self.report["sample"] = sample
+            self.same_sequence()
             # What a vector drain would embed from nothing: the cost basis of a run with vectors on.
             self.report["vectors_at_start"] = self.vectors_now()
             entry["detail"] = {
@@ -3741,7 +5498,23 @@ class Acceptance(Rehearsal):
                 "eligible": sample["eligible"],
                 "embeddable_pages": self.report["vectors_at_start"]["embeddable_pages"],
             }
+        with self.step("reconcile the receipts that the backup left behind", fatal=True) as entry:
+            entry["detail"] = self.report["receipts"] = rig.child(_RECEIPTS_CHILD)
+            if entry["detail"]["after"]:
+                raise RuntimeError("the receipt chain still has issues after the reconcile")
+        with self.step("the copy owes no rebuild of its derived rows", fatal=True) as entry:
+            # A store of an older parser or owner schema is re-derived for hours. Every search then says
+            # that it may be incomplete and a rollback refuses, so the run could time nothing.
+            status = rig.store_json("status")
+            entry["detail"] = {key: status.get(key) for key in (
+                "registry", "registry_revision", "registry_target_revision", "parser_version", "required_parser_version")}
+            if status.get("registry") != "current":
+                raise RuntimeError("the copy still owes a rebuild: restore a backup that this release wrote")
         if args.embeddings:
+            if args.embed_model:
+                with self.step("fill the vectors offline", fatal=True) as entry:
+                    entry["detail"] = rig.child(
+                        _SEED_VECTORS_CHILD, args.vectors_from and str(args.vectors_from), timeout=args.embed_bound)
             # First of all served sessions: any earlier one would embed pages in the background,
             # and this step would time only what it left over.
             with self.step("store mode: the vector drain catches up", fatal=True) as entry:
@@ -3749,6 +5522,14 @@ class Acceptance(Rehearsal):
                 entry["detail"] = {k: v for k, v in caught.items() if k != "samples"}
                 if not caught["caught_up"]:
                     raise RuntimeError("the vector drain did not catch up within --embed-bound")
+            # Ahead of every other served session too: a door reconcile embeds these files itself,
+            # and the count of the files that the job encoded would then say nothing.
+            with self.step("store mode: the recall job embeds the files outside the store", fatal=True) as entry:
+                entry["detail"] = self.report["store_job"] = await self.embed_outside_store("store-job")
+        if args.noise_only:
+            with self.step("paired reads: the start noise alone"):
+                await self.paired_reads()
+            return
         with self.step("stored relationships before the rollback", fatal=True) as entry:
             before = rig.child(_RELATIONSHIPS_CHILD, None, args.long_step_seconds)
             if args.plant_relationships and not (before["relationships"] and before["orphans"]):
@@ -3762,20 +5543,32 @@ class Acceptance(Rehearsal):
             }
             if not before["relationships"]:
                 raise RuntimeError("the store holds no stored relationship")
-        with self.step("store mode: read timings", fatal=True) as entry:
-            store_reads = self.report["reads_store"] = await self.read_timings("store-reads")
-            entry["detail"] = store_reads["cells"]
+        # Not fatal: the reads decide their own row, and the rows below do not depend on them.
+        with self.step("paired reads: both modes in alternating cold starts") as entry:
+            await self.paired_reads()
+            record = self.report["reads_paired"]
+            entry["detail"] = {
+                "pairs": len(record["pairs"]),
+                "target_pairs": record.get("target_pairs"),
+                "cells": {cell: found["verdict"] for cell, found in (self.report.get("reads_compared") or {}).items()},
+            }
+        if self.noise_attempt and self.noise_attempt.get("above"):
+            raise Abort(f"the start noise, {noise_text(self.noise_attempt)}. Find the load and start again")
         with self.step("rollback --dry-run") as entry:
             entry["detail"] = rig.store_json("rollback", "--dry-run")
+        with self.step("the rows kept of removed pages and the unit aliases, before the rollback") as entry:
+            kept = self.report["kept_rows_before"] = rig.child(
+                _KEPT_ROWS_CHILD, SNAPSHOT_COLUMNS, args.long_step_seconds
+            )
+            entry["detail"] = {table: None if rows is None else len(rows) for table, rows in kept.items()}
         with self.step("rollback --apply --export-to", fatal=True) as entry:
             rolled = self.report["rollback"] = self.rollback()
             entry["detail"] = {k: v for k, v in rolled.items() if k != "files_differing"}
-        with self.step("file mode: read timings", fatal=True) as entry:
-            file_reads = self.report["reads_file"] = await self.read_timings("file-reads")
-            entry["detail"] = file_reads["cells"]
-        self.report["reads_compared"] = compare_reads(
-            store_reads["cells"], file_reads["cells"]
-        )
+        with self.step("file mode: the rolled-back copy serves before the recovery", fatal=True) as entry:
+            # Two starts of ten passes over the sampled pages, so that the recovery window finds the
+            # copy with as much of its derived work done as when these starts were its read timings.
+            served = [await self.read_start(self.rig, f"file-served-{n}", self.read_cases, 9) for n in (1, 2)]
+            entry["detail"] = {"unusable": sum(not call["usable"] for start in served for call in start["calls"])}
         with self.step("a page that a policy restricts", fatal=True) as entry:
             assert self.recovery_page is not None
             if args.plant_policy:
@@ -3800,6 +5593,11 @@ class Acceptance(Rehearsal):
             self.report["recovery_file"] = entry["detail"] = await self.recovery_window("file-recovery", False)
         with self.step("store-mode migrate after the rollback", fatal=True) as entry:
             self.report["migrate"] = entry["detail"] = self.migrate()
+        with self.step("the rows kept of removed pages and the unit aliases, after the re-migration") as entry:
+            kept = self.report["kept_rows_after"] = rig.child(
+                _KEPT_ROWS_CHILD, SNAPSHOT_COLUMNS, args.long_step_seconds
+            )
+            entry["detail"] = {table: None if rows is None else len(rows) for table, rows in kept.items()}
         with self.step("stored relationships after the re-migration") as entry:
             after = rig.child(_RELATIONSHIPS_CHILD, None, args.long_step_seconds)
             self.report["relationships_after"] = after
@@ -3817,6 +5615,11 @@ class Acceptance(Rehearsal):
                 self.report["after_migrate"] = entry["detail"] = await asyncio.to_thread(
                     rig.child, _VERIFY_CHILD, None, args.long_step_seconds
                 )
+            if (self.report.get("after_migrate") or {}).get("class_policy"):
+                with self.step("store mode: the scope rows held before serving") as entry:
+                    self.report["scope_rows_before_serving"] = entry["detail"] = await asyncio.to_thread(
+                        rig.child, _SCOPE_QUEUE_CHILD, None, args.long_step_seconds
+                    )
         if args.embeddings:
             with self.step("store mode after the re-migration: the vector drain catches up") as entry:
                 caught = self.report["store_vectors_again"] = await self.catch_up_vectors(
@@ -3825,6 +5628,26 @@ class Acceptance(Rehearsal):
                 entry["detail"] = {k: v for k, v in caught.items() if k != "samples"}
         with self.step("store mode: governed recovery window") as entry:
             self.report["recovery_store"] = entry["detail"] = await self.recovery_window("store-recovery", True)
+        if self.report.get("after_migrate"):
+            if self.report["after_migrate"].get("class_policy"):
+                with self.step("store mode: serve until the scope pass has finished") as entry:
+                    self.report["scope_pass_after_serving"] = entry["detail"] = await self.finish_scope_pass(
+                        "store-scope-pass"
+                    )
+            else:
+                with self.step("store mode: serve until no derivation is owed") as entry:
+                    self.report["derivations_after_serving"] = entry["detail"] = await self.finish_scope_pass(
+                        "store-derivations", "settled"
+                    )
+            with self.step("the lineage tables after serving equal a fresh derivation") as entry:
+                found = self.report["lineage_after_serving"] = rig.child(
+                    _LINEAGE_CHILD, None, args.long_step_seconds
+                )
+                entry["detail"] = {key: value for key, value in found.items() if key not in ("lost", "wrong", "pending")}
+            with self.step("the scope rows that the re-migration queued are settled") as entry:
+                self.report["scope_queue_after_serving"] = entry["detail"] = rig.child(
+                    _SCOPE_QUEUE_CHILD, self.report["after_migrate"]["scope_rows_queued"], args.long_step_seconds
+                )
 
     def conclude(self) -> dict[str, Any]:
         """The only judge: each D19 criterion's verdict and reason, and each task's verdict from them.
@@ -3841,6 +5664,7 @@ class Acceptance(Rehearsal):
         relationships = report.get("relationships_compared") or {}
         differences = (report.get("rollback") or {}).get("files_differing")
         explained = (report.get("after_migrate") or {}).get("explained")
+        queued = (report.get("after_migrate") or {}).get("scope_rows_queued")
         return {
             "verdict": {task: combine(c["verdict"] for c in found.values()) for task, found in criteria.items()},
             "criteria": criteria,
@@ -3852,7 +5676,13 @@ class Acceptance(Rehearsal):
             "store_window_origin": "commit (upper bound)" if store.get("measured_from_commit") else "request start",
             "store_vector_interval": store.get("vector_interval"),
             "ordinary_vector_intervals": [row.get("vector_interval") for row in store.get("ordinary_saves", [])],
+            "ordinary_served_intervals": [row.get("served_interval") for row in store.get("ordinary_saves", [])],
+            "ordinary_served_from_request": [
+                (served_bounds(row) or {}).get("request") for row in store.get("ordinary_saves", [])
+            ],
+            "ordinary_not_complete": [row.get("not_complete") for row in store.get("ordinary_saves", [])],
             "store_served_interval": store.get("served_interval"),
+            "store_served_from_request": (served_bounds(store) or {}).get("request"),
             "store_window_needed_reconcile": "reconcile" in store if "served_after_seconds" in store else None,
             "file_window_seconds": files.get("served_after_seconds"),
             "file_window_origin": "request start",
@@ -3862,12 +5692,164 @@ class Acceptance(Rehearsal):
             "unresolved_targets": relationships.get("unresolved_targets"),
             "rollback_files_differing": len(differences) if differences is not None else None,
             "rows_excused": sum(explained.values()) if explained is not None else None,
+            "pages_queued": None if queued is None else len(queued),
         }
 
 
 def slim_answer(answer: Any) -> str:
     """A door answer cut to a size the report can hold."""
     return json.dumps(answer, default=str)[:2000]
+
+
+def reads_summary(report: Mapping[str, Any]) -> list[str]:
+    """The read cells, the slowest calls, the pairs and the load at each start, for the private summary."""
+
+    def ms(value: float | None) -> str:
+        return "unmeasured" if value is None else f"{value:.1f}"
+
+    compared = report.get("reads_compared") or {}
+    record = report.get("reads_paired") or {}
+    pairs = record.get("pairs") or []
+    first_look = record.get("first_look") or {}
+
+    def interval(found: Mapping[str, Any] | None) -> str:
+        ends = (found or {}).get("interval_ms")
+        return "unmeasured" if ends is None else " to ".join(map(ms, ends))
+
+    trial = f" (a trial of {record['trial_pairs']})" if record.get("trial_pairs") else ""
+    lines = [f"- Read pairs finished — {len(pairs)} of {record.get('target_pairs', FIRST_PAIRS)}{trial}"]
+    for failed in record.get("failed_starts") or []:
+        lines.append(f"- Failed start — {start_name(failed)}: {failed['reason']}")
+    for number, attempt in enumerate(record.get("noise_attempts") or [], 1):
+        lines.append(f"- Start noise, check {number} — {noise_text(attempt)}")
+    if record.get("disk_bytes"):
+        lines.append(f"- Disk bytes of the two copies — {record['disk_bytes']}")
+    preparation = record.get("preparation") or {}
+    if again := [half["pair"] for half in record.get("unfinished") or []]:
+        lines.append(f"- Pairs cut short and served again whole — {again}")
+    if job := report.get("store_job"):
+        encoded = (job["job"].get("status") or {}).get("chunks_encoded")
+        lines.append(
+            f"- Recall job on the store-mode copy — ended {job['job']['ended']}, encoded {job['files_encoded']} "
+            f"files outside the store ({encoded if encoded is not None else 'an unknown number of'} chunks in all); "
+            f"vector sidecars {job['sidecars_before']} before and "
+            f"{job['sidecars_after']} after"
+        )
+    if held := (preparation.get("vectors") or {}).get("paths_with_vectors"):
+        lines.append(f"- Paths with vectors — {held}")
+    lines += [
+        "",
+        *_table(
+            (
+                "cell", "pairs", "mean store minus file ms", f"{CONFIDENCE:.1%} interval ms",
+                f"interval at {FIRST_PAIRS} pairs ms", "margin ms", "verdict",
+            ),
+            [
+                (cell, c["pairs"], ms(c["mean_ms"]), interval(c), interval(first_look.get(cell)),
+                 c["margin_ms"], c["verdict"])
+                for cell, c in compared.items()
+            ],
+        ),
+        "",
+        *_table(
+            ("mode", "cell", "slowest call ms", f"calls over {SLOW_PAGE_MS:,.0f} ms"),
+            [
+                (mode, cell, ms(found["slowest_ms"]), found["over_1000_ms"])
+                for mode, cells in (report.get("reads_calls") or {}).items()
+                for cell, found in cells.items()
+            ],
+        ),
+        "",
+    ]
+    if pages := report.get("reads_slower_pages"):
+        lines += [
+            f"Pages proven slower in store mode. Each interval is the {CONFIDENCE:.1%} one, corrected for the "
+            "number of pages.",
+            "",
+            *_table(
+                ("page", "cell", "pairs", "store median ms", "file median ms", "interval ms", "verdict"),
+                [
+                    (p["path"], p["cell"], p["pairs"], ms(p["store_median_ms"]), ms(p["file_median_ms"]),
+                     interval(p), p["verdict"])
+                    for p in pages
+                ],
+            ),
+            "",
+        ]
+    if stalls := report.get("reads_stalls"):
+        lines += [
+            f"Cells where store mode has calls over {SLOW_PAGE_MS:,.0f} ms in proven more pairs.",
+            "",
+            *_table(
+                (
+                    "cell", "store calls over", "file calls over", "pairs with more in store mode",
+                    "pairs that differ", "one-sided p", "verdict",
+                ),
+                [
+                    (s["cell"], s["store_calls"], s["file_calls"], s["pairs_more_in_store"], s["pairs_that_differ"],
+                     f"{s['chance']:.4f}", "slower")
+                    for s in stalls
+                ],
+            ),
+            "",
+        ]
+    if means := report.get("reads_slower_means"):
+        lines += [
+            f"Cells that nothing else names, proven slower on each start's mean ({CONFIDENCE:.1%} interval).",
+            "",
+            *_table(
+                ("cell", "pairs", "mean store minus file ms", "interval ms", "verdict"),
+                [(m["cell"], m["pairs"], ms(m["mean_ms"]), interval(m), "slower on average") for m in means],
+            ),
+            "",
+        ]
+    if pairs:
+        def middle(mode: str, of: Callable[[Mapping[str, Any]], float | None]) -> str:
+            values = [of(start) for start in pair_starts(pairs, mode)]
+            return "unmeasured" if None in values else f"{statistics.median(values):.1f}"
+
+        times = {
+            "start seconds": lambda start: start["start_seconds"],
+            "warm-up seconds": warm_seconds,
+            "of these, until the log named the warm-up's end": lambda start: start["warm"].get("warm_up_seconds"),
+        }
+        lines += [
+            *_table(
+                ("median of the starts, not judged", *MODES),
+                [(name, *[middle(mode, of) for mode in MODES]) for name, of in times.items()],
+            ),
+            "",
+        ]
+    lines += [
+        "Name a pair here if another heavy job ran during it. It counts either way.",
+        "",
+        *_table(
+            ("pair", "first", "store load average", "file load average"),
+            [
+                (pair["pair"], pair["order"][0],
+                 *[next(s["load_average"] for s in pair["starts"] if s["mode"] == mode) for mode in MODES])
+                for pair in pairs
+            ],
+        ),
+    ]
+    return lines
+
+
+def queue_summary(report: Mapping[str, Any]) -> list[str]:
+    """Up to three pages of each way the re-migration's queue was wrong, for the private summary."""
+    checked, settled = report.get("after_migrate") or {}, report.get("scope_queue_after_serving") or {}
+    found = {}
+    if "scope_rows_expected" in checked:
+        found["queued and not called for"], found["called for and not queued"] = queue_mismatch(checked)
+    found["another scope set than a fresh resolution"] = settled.get("differs")
+    found["not resolved again"] = settled.get("unchecked")
+    found["withheld without a known cause"] = settled.get("unresolved")
+    found["withheld for a label that cannot be read"] = settled.get("withheld_by_label")
+    found["withheld because the parent page is missing"] = settled.get("parent_missing")
+    classes = settled.get("classes") or {}
+    found["a sensitivity class missing"] = classes.get("missing")
+    found["a sensitivity class too many"] = classes.get("extra")
+    return [f"- Re-migration queue, {what} — {len(paths)}, such as {paths[:3]}" for what, paths in found.items() if paths]
 
 
 def accept_summary_markdown(report: dict[str, Any], totals: dict[str, Any]) -> str:
@@ -3877,7 +5859,10 @@ def accept_summary_markdown(report: dict[str, Any], totals: dict[str, Any]) -> s
     def shown(value: Any, suffix: str = "") -> str:
         return "unmeasured" if value is None else f"{value}{suffix}"
 
-    lines = ["# Store-mode acceptance run", "", "## Verdicts and counts", ""]
+    lines = ["# Store-mode acceptance run", ""]
+    if report["options"].get("noise_only"):
+        lines += ["The start-noise check alone ran (--noise-only): the verdicts below judge nothing.", ""]
+    lines += ["## Verdicts and counts", ""]
     for task, title in (("7.6", "reads and recovery"), ("5.7", "relationships after rollback and re-migration")):
         lines.append(f"- {task} {title} — {verdict[task]}")
         for name, found in totals["criteria"][task].items():
@@ -3889,35 +5874,52 @@ def accept_summary_markdown(report: dict[str, Any], totals: dict[str, Any]) -> s
         f"- Unresolved targets — {shown(totals['unresolved_targets'])}",
         f"- Files differing after rollback — {shown(totals['rollback_files_differing'])}",
         f"- Rows excused by the explained-difference rule — {shown(totals['rows_excused'])}",
+        f"- Pages that the re-migration queued for a scope row — {shown(totals['pages_queued'])}",
         f"- Restricted page added by the run — {shown(totals['restriction_planted'])}",
         f"- Vectors enabled — {report['options']['embeddings']}",
         "",
+        "## Store tables that the run does not compare",
+        "",
+        *(f"- {reason}: {', '.join(tables)}" for reason, tables in UNCOMPARED),
+        "",
         "## Measurements (private evidence)",
         "",
-        *_table(
-            ("cell", "store median ms", "file median ms", "store minus file ms", "no slower"),
-            [
-                (cell, shown(c["store_median_ms"]), shown(c["file_median_ms"]),
-                 shown(c["store_minus_file_ms"]), shown(c["no_slower"]))
-                for cell, c in (report.get("reads_compared") or {}).items()
-            ],
-        ),
+        *reads_summary(report),
         "",
+        *queue_summary(report),
+        f"- Ordinary save served intervals from commit (s) — {shown(totals['ordinary_served_intervals'])}",
+        f"- Ordinary save served intervals from request (s) — {shown(totals['ordinary_served_from_request'])}",
+        f"- Ordinary save answers that were not complete — {shown(totals['ordinary_not_complete'])}",
         f"- Ordinary save vector intervals from commit (s) — {shown(totals['ordinary_vector_intervals'])}",
         f"- Recovery vector interval from commit (s) — {shown(totals['store_vector_interval'])}",
         f"- Recovery served interval from commit (s) — {shown(totals['store_served_interval'])}",
+        f"- Recovery served interval from request (s) — {shown(totals['store_served_from_request'])}",
     ]
     for mode in ("store", "file"):
         reads = report.get(f"reads_{mode}") or {}
         lines.extend([
-            f"- {mode.title()} mode warm-up per start in seconds — {shown(reads.get('warm_seconds'))}",
+            f"- {mode.title()} mode warm-up per start in seconds (no cell judges it) — "
+            f"{shown(reads.get('warm_seconds'))}",
             f"- {mode.title()} mode unusable replies — {shown(reads.get('unusable'))}",
             f"- {mode.title()} mode refusals — {shown(reads.get('refused'))}",
             f"- {mode.title()} mode recovery from {totals[f'{mode}_window_origin']} — "
             f"{shown(totals[f'{mode}_window_seconds'], ' s')}",
             f"- {mode.title()} mode needed reconcile — {shown(totals[f'{mode}_window_needed_reconcile'])}",
         ])
-        after = (report.get(f"recovery_{mode}") or {}).get("after_reconcile")
+        window = report.get(f"recovery_{mode}") or {}
+        to_the_bound = ", and the page was not given within --recovery-bound" if window.get("to_the_bound") else ""
+        lines.append(
+            f"- {mode.title()} mode recovery answers that were not complete — "
+            f"{shown(window.get('not_complete'))}{to_the_bound}"
+        )
+        for step, when in RECOVERY_WAITS.items():
+            waited = window.get(step) or {}
+            lines.append(
+                f"- {mode.title()} mode without a complete answer {when} (s) — "
+                f"{shown(waited.get('unanswered_interval'))}; answers that were not complete — "
+                f"{shown(waited.get('not_complete'))}"
+            )
+        after = window.get("after_reconcile")
         if after is not None:
             lines.append(f"- {mode.title()} mode after reconcile — {after}")
     lines.append(f"- File mode served the recovered page (reported only) — {shown(totals['file_recovery_served'])}")
@@ -4065,6 +6067,10 @@ def _words(rng: random.Random, count: int) -> list[str]:
     ]
 
 
+#: The note of a generated vault that sits in a dot-folder of the Knowledge Base.
+DOT_NOTE = "Knowledge Base/.drafts/Trial draft.md"
+
+
 def synthesise(args: argparse.Namespace) -> int:
     """Write a vault of invented pages and the two case files that fit it."""
     layout = Layout(
@@ -4120,6 +6126,13 @@ def synthesise(args: argparse.Namespace) -> int:
             text[: len(text) - len(body)] + "\n".join(body_lines) + "\n", encoding="utf-8"
         )
         facts.append((rel, front["title"], memory_refs.read_identity(front).id))
+    # A file that the store does not own, as an owner's vault holds, so that a trial covers the recall
+    # job that embeds it. `prepare`'s enrolment adds the other kind: a collection's manifest.
+    draft = layout.vault / DOT_NOTE
+    draft.parent.mkdir()
+    draft.write_text(
+        f"---\ntitle: Trial draft\n---\n# Trial draft\n\n{' '.join(rng.sample(shared, 12))}.\n", encoding="utf-8"
+    )
     cases = []
     for number, (rel, title, ident) in enumerate(rng.sample(facts, 8), start=1):
         cases.append(
@@ -4236,7 +6249,40 @@ def accept_command(args: argparse.Namespace) -> int:
     for directory, folders, names in os.walk(read["state stage"]):
         if any(Path(directory, name).is_symlink() for name in (*folders, *names)):
             raise Refusal("The restored state stage contains a link. Use a self-contained backup.")
-    vectors = Vectors(read["model cache"], args.cpu_threads) if args.embeddings else None
+    if unjudged_pages(args.pages) and not args.trial_pairs:
+        raise Refusal(
+            f"--pages {args.pages} can never pass the read rule: pass an odd number, at least {MIN_READ_PAGES}, "
+            "or --trial-pairs for a trial."
+        )
+    if args.trial_pairs and args.trial_pairs >= FIRST_PAIRS:
+        raise Refusal(f"--trial-pairs lowers the pairs of a trial: pass fewer than {FIRST_PAIRS}.")
+    if args.noise_only and not args.embeddings:
+        raise Refusal("--noise-only measures the file side of the read pairs, which needs --embeddings.")
+    resume = _resolved(args.resume_from) if args.resume_from else None
+    if resume is not None:
+        refuse_overlaps({"--resume-from": resume}, never)
+    earlier = None if resume is None else earlier_reads(resume)
+    kept = layout.out / "report.json"
+    # The check alone writes none of a report's other parts, so it may not take the place of one with pairs.
+    if kept.is_file() and (resume != kept or args.noise_only):
+        try:
+            record = json.loads(kept.read_text(encoding="utf-8"))["reads_paired"]
+            finished, failed = len(record["pairs"]), len(record.get("failed_starts") or [])
+            checks = len(record.get("noise_attempts") or [])
+        except (OSError, ValueError, KeyError, TypeError):
+            finished = failed = checks = 0
+        if args.noise_only and finished:
+            raise Refusal(
+                f"--out holds a report with {finished} finished read pairs, which --noise-only would overwrite: "
+                "pass another --out."
+            )
+        if resume != kept and (finished or failed or checks):
+            noise = f" and {checks} start-noise checks" if checks else ""
+            raise Refusal(
+                f"--out holds a report with {finished} finished read pairs and {failed} failed starts{noise}, "
+                "which this run would overwrite: pass --resume-from that report, or another --out."
+            )
+    vectors = Vectors(read["model cache"], args.cpu_threads, args.embed_model) if args.embeddings else None
     settings = Settings(
         args.coordinator_port or free_port(), secrets.token_hex(16), secrets.token_hex(16)
     )
@@ -4246,7 +6292,7 @@ def accept_command(args: argparse.Namespace) -> int:
         layout, settings, python=args.python, file_watcher=not args.no_file_watcher, vectors=vectors
     )
     adopt_isolation(rig)
-    run = Acceptance(args, rig, isolation)
+    run = Acceptance(args, rig, isolation, earlier)
     try:
         asyncio.run(run.run())
     except Abort as stopped:
@@ -4258,6 +6304,10 @@ def accept_command(args: argparse.Namespace) -> int:
         run.report["totals"] = totals
         write_report(layout.out, run.report)
         write_output(layout.out / "summary.md", accept_summary_markdown(run.report, totals))
+    if args.noise_only:  # the check alone gives no verdict; its exit says whether the pairs could start
+        found = run.noise_attempt
+        print(json.dumps({"start_noise": found, "failed_steps": totals["failed_steps"]}))
+        return 0 if found and found.get("above") == [] else 1
     print(json.dumps({"verdict": totals["verdict"], "failed_steps": totals["failed_steps"]}))
     return 0 if set(totals["verdict"].values()) == {"pass"} else 1
 
@@ -4432,7 +6482,7 @@ def build_parser() -> argparse.ArgumentParser:
     accept.add_argument(
         "--embeddings",
         action="store_true",
-        help="measure recovery with vectors enabled. Task 7.6 requires this and --plant-policy for matched saves",
+        help="serve with vectors. The read pairs need it; recovery also needs --plant-policy for matched saves",
     )
     accept.add_argument(
         "--release-candidate",
@@ -4441,12 +6491,38 @@ def build_parser() -> argparse.ArgumentParser:
     )
     accept.add_argument("--model-cache", metavar="DIR", help="HF_HOME that holds the served model")
     accept.add_argument("--cpu-threads", type=at_least(1), default=None, help="the model's threads")
-    accept.add_argument("--pages", type=at_least(1), default=8, help="pages read (default 8)")
     accept.add_argument(
-        "--repeats", type=at_least(1), default=9, help="later requests of each page (default 9)"
+        "--vectors-from",
+        type=Path,
+        metavar="FILE",
+        help="with --embed-model: start from this vector sidecar of the same copy, saved by an earlier run",
     )
     accept.add_argument(
-        "--starts", type=at_least(1), default=2, help="served starts in each mode (default 2)"
+        "--embed-model",
+        metavar="NAME",
+        help="embed with this cached model through torch instead of the product's default",
+    )
+    accept.add_argument(
+        "--pages", type=at_least(1), default=MIN_READ_PAGES,
+        help=f"pages read (default {MIN_READ_PAGES}; an odd number, at least that, except with --trial-pairs)",
+    )
+    accept.add_argument(
+        "--trial-pairs",
+        type=at_least(1),
+        metavar="N",
+        help=f"a trial: run N pairs of starts, fewer than {FIRST_PAIRS}; the reads never pass",
+    )
+    accept.add_argument(
+        "--noise-only",
+        action="store_true",
+        help=f"make the start-noise check of the read pairs and stop: {NOISE_STARTS} cold starts of the file copy, "
+        "each cell's standard deviation against its margin. It gives no verdict. Needs --embeddings",
+    )
+    accept.add_argument(
+        "--resume-from",
+        type=Path,
+        metavar="REPORT",
+        help="continue the read pairs of an earlier run's report.json; the run is otherwise fresh",
     )
     accept.add_argument(
         "--recovery-bound",
@@ -4467,7 +6543,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=LONG_STEP_SECONDS,
         metavar="SECONDS",
-        help="how long a start may take to answer recall",
+        help="how long a start may take to warm up, and recall to give a complete answer before a measurement",
     )
     accept.add_argument(
         "--plant-policy",

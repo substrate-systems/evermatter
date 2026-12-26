@@ -177,6 +177,13 @@ def _main(argv: list[str] | None) -> int:
                 "committed and `evermatter reconcile` will bring the graph up to date",
                 file=sys.stderr,
             )
+        # A local command or TUI can own the store. Flush while its worker threads can still run.
+        # Keep the identification and help paths free of lease imports.
+        if not serving and "evermatter.embedded_lease" in sys.modules:
+            from . import embedded_lease, writer_lease
+
+            if embedded_lease.shares_lease():
+                writer_lease.stop_server_lifecycle()
 
 
 def _run_cli(argv: list[str] | None = None) -> int:
@@ -4266,7 +4273,8 @@ def _init_main(argv: list[str]) -> int:
     cli_fence.require("init", vault)
     try:
         with library_scope():
-            report = init_module.init_vault(vault, force=args.force, vault_layout=args.layout)
+            report = init_module.init_vault(
+                vault, force=args.force, vault_layout=args.layout, own_coordinator=True)
     except FileExistsError as e:
         print(f"evermatter init: {e}", file=sys.stderr)
         return 1
@@ -4280,6 +4288,8 @@ def _init_main(argv: list[str]) -> int:
     label = "vault" if report["layout"] == Layout.ROOT else managed_root_rel()
     print(f"Initialized {label} at {report['kb']}")
     print(f"  {len(report['created'])} files created + the typed folder tree.")
+    if (files_note := init_module.file_mode_note(report)) is not None:
+        print(f"  {files_note}")
     if note := admission.pending_publication_note(report.get("lease_reason")):
         print(f"evermatter init: {note}", file=sys.stderr)
     if (storage := report.get("original_storage")) is not None:

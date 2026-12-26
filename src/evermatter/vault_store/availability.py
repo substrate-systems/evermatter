@@ -12,7 +12,7 @@ import logging
 from contextlib import closing
 from pathlib import Path
 
-from .. import state_migration
+from .. import embedded_lease, state_migration
 from ..cli_ops import OpError
 from ..collection_store import capability, connection, schema
 from . import mode
@@ -143,13 +143,16 @@ def require_no_governance_catalog(vault_root: Path) -> None:
             "the activation state digest it shows")
 
 
-def require_servable(vault_root: Path) -> None:
+def require_servable(vault_root: Path, *, operator: bool = False) -> None:
     """Admit a store-mode vault on a supported build with a single-host writer lease.
 
     A root that lost its store claim cannot serve stale pages or commit new writes.
     An unreadable decision needs a compatible build. File mode warns about an
-    interrupted mode change and checks whether another root holds the store.
+    interrupted mode change and checks whether another root holds the store. A
+    vault with its own coordinator gets it in both modes, because its collection
+    store stays under the fence after a rollback of its pages.
     """
+    embedded_lease.embed_local(vault_root, operator=operator)
     if not mode.store_mode_active(vault_root):
         inconsistency = marker_inconsistency(vault_root)
         if inconsistency is not None:
