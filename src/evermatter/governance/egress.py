@@ -65,7 +65,6 @@ from .. import (
     find_corpus,
     held_fs,
     item_keys,
-    layout,
     media_types,
     memory_refs,
     obsidian_links,

@@ -940,8 +940,7 @@ class ReferenceIndex:
         admit_owners = self._admit_open_owners() or list
         for path in lagging:
             held = ids.get(path)
-            sole = held is not None and len(list(admit_owners(owners[held]))) == 1
-            refs[path] = memory_ref(held) if sole else None
+            refs[path] = memory_ref(held) if held is not None and len(list(admit_owners(owners[held]))) == 1 else None
         return refs
 
     def _admit_open_owners(self) -> Callable[[Iterable[str]], Iterable[str]] | None:
