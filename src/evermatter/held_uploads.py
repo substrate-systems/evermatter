@@ -35,6 +35,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -605,6 +606,37 @@ def _handle(record: dict, secret: str, key: str) -> dict:
     }
 
 
+def link_arrival(vault_root: Path, secret: str, part: Path) -> bool:
+    """The caller holds the session and allocation locks through publication."""
+    payload = _store(vault_root) / f"{_key(secret)}.bin"
+    linked = _linked(payload, part)
+    if not linked:
+        with payload.open("rb") as source, part.open("xb") as target:
+            shutil.copyfileobj(source, target, _CHUNK)
+    with part.open("r+b") as durable:
+        os.fsync(durable.fileno())
+    private_state.sync_directory(part.parent)
+    return linked
+
+
+def release_arrival(vault_root: Path, secret: str) -> None:
+    """Drop the session's private hold even if its issuing login has since ended."""
+    store, key = _store(vault_root), _key(secret)
+    with FileLock(store / ".lock"):
+        (store / f"{key}.bin").unlink(missing_ok=True)
+        (store / f"{key}.json").unlink(missing_ok=True)
+
+
+def _require_available(store: Path, record: dict) -> None:
+    from . import upload_sessions
+
+    if name := record.get("status"):
+        sid = upload_sessions.arrival_id(name)
+        owner = store.parent / upload_sessions.SOURCE_STORE_DIRNAME / f"{sid}.json"
+        if media_capacity.held_commit_credit() != sid and owner.exists():
+            raise _unavailable()
+
+
 def session_secret(session_id: str) -> str:
     """The secret of the hold that one upload session becomes, derived so a repeated commit names the same hold."""
     digest = hashlib.sha256(f"exomem-session-hold:{session_id}".encode("ascii")).digest()
@@ -625,7 +657,7 @@ def existing(vault_root: Path, secret: str) -> dict | None:
             record = json.loads((store / f"{key}.json").read_text(encoding="utf-8"))
             owned = binding is not None and hmac.compare_digest(
                 str(record["binding"]).encode("utf-8"), binding.encode("utf-8"))
-            if not owned or not (store / f"{key}.bin").is_file():
+            if not owned or float(record["expires"]) <= _now() or not (store / f"{key}.bin").is_file():
                 return None
             return _handle(record, secret, key)
         except (OSError, ValueError, KeyError, TypeError):
@@ -654,9 +686,47 @@ def live(vault_root: Path, reference: object) -> dict | None:
         return None
 
 
+def pin_source(vault_root: Path, reference: str, *, strict: bool = False) -> Redeemed | None:
+    """Find a caller-owned hold that a kept save could pin without claiming it."""
+    bindings = _bindings()
+    secret = _reference_secret(reference) if is_held_reference(reference) else ""
+    if not bindings or _SECRET.fullmatch(secret) is None:
+        return None
+    try:
+        store, key = _store(vault_root), _key(secret)
+        record = json.loads((store / f"{key}.json").read_text(encoding="utf-8"))
+        bound, size = record["binding"].encode("utf-8"), record["size"]
+        if (not any(hmac.compare_digest(bound, binding.encode("utf-8")) for binding in bindings)
+                or not (_now() < float(record["expires"]) < math.inf) or type(size) is not int or size < 0):
+            return None
+        _require_available(store, record)
+        payload = store / f"{key}.bin"
+        if not stat.S_ISREG(payload.lstat().st_mode):
+            return None
+        return Redeemed(payload, size, record["sha256"], record["content_type"],
+                        record["filename"], key, record)
+    except (HeldUploadError, FileNotFoundError):
+        return None
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        if strict:
+            raise
+        return None
+
+
+def link_pin(vault_root: Path, reference: str, payload: Path, *, size: int, sha256: str, deadline: float) -> None:
+    """Link the hold under its claim lock, so redeem or cancel cannot change the path we take."""
+    store = _store(vault_root)
+    with FileLock(store / ".lock", timeout=max(0.0, deadline - time.monotonic())):
+        held = pin_source(vault_root, reference)
+        if held is None or held.size != size or held.sha256 != sha256:
+            raise OSError("the held file can no longer be pinned")
+        os.link(held.path, payload)
+
+
 def is_cancellable_reference(value: object) -> bool:
     """Whether a value has the held-upload handle form; it proves no ownership."""
-    return is_held_reference(value) and _SECRET.fullmatch(_reference_secret(value)) is not None
+    return (is_held_reference(value) and _SECRET.fullmatch(_reference_secret(value)) is not None
+            or isinstance(value, str) and re.fullmatch(r"upload-[0-9a-f]{16}", value) is not None)
 
 
 def cancel(vault_root: Path, reference: str) -> int:
@@ -670,6 +740,10 @@ def cancel(vault_root: Path, reference: str) -> int:
     bindings = _bindings()
     if not bindings or not is_cancellable_reference(reference):
         raise _unavailable()
+    if not is_held_reference(reference):
+        from . import upload_sessions
+
+        return upload_sessions.cancel_arrival(vault_root, reference, bindings)
     key = _key(_reference_secret(reference))
     try:
         # A lock-free read: `_cancel` proves ownership again under the claim boundary.
@@ -713,6 +787,7 @@ def _owned(store: Path, key: str, bindings: tuple[str, ...]) -> tuple[Path, Path
         raise _unavailable()
     if metadata is active and (expires <= _now() or not (store / f"{key}.bin").is_file()):
         raise _unavailable()
+    _require_available(store, record)
     return metadata, marker, size
 
 
@@ -779,6 +854,7 @@ def redeem(
         if expires <= _now():
             _remove(meta_path, payload)
             raise _unavailable()
+        _require_available(store, record)
         if record.get("lane") != lane:
             # Only the holding session gets here, so naming the lane discloses
             # nothing it does not already know.

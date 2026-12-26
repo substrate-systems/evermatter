@@ -106,6 +106,32 @@ def test_an_unkeyed_save_refused_after_its_caller_left_is_kept_by_the_completion
     assert seen and _attempt_counts(service.root) == [1]
 
 
+@pytest.mark.parametrize("keyed", [False, True])
+def test_a_late_refusal_of_an_arrival_leaves_the_save_to_its_session(service, monkeypatch, keyed) -> None:
+    """The session repeats the save itself, so no row and no changed session record competes with it."""
+    from evermatter import write_intake_kept
+
+    ended: list = []
+
+    class Session:
+        def end_retries(self, ref):
+            ended.append(ref)
+
+    key = {"idempotency_key": "late-arrival"} if keyed else {}
+    append = CollectionWriter.append_record
+    token = write_intake_kept.arrival_session.set(Session())
+    try:
+        _leave_then_end(service, monkeypatch, "refused", **key, **_APPEND)
+        monkeypatch.setattr(CollectionWriter, "append_record", append)
+        # The store runs one request at a time, so this repeat starts after the refused one has settled.
+        call(service.root, "record_memory", **key, **_APPEND)
+    finally:
+        write_intake_kept.arrival_session.reset(token)
+    assert ended == []
+    with write_intake._write(service.root, create=True) as conn:  # noqa: SLF001
+        assert conn.execute("SELECT COUNT(*) FROM intake WHERE state = 'kept'").fetchone()[0] == 0
+
+
 def test_a_save_that_commits_after_its_caller_left_keeps_nothing(service, monkeypatch) -> None:
     _leave_then_end(service, monkeypatch, "committed", idempotency_key="late-commit-keeps-none", **_APPEND)
     assert _kept_rows(service.root) == []

@@ -554,14 +554,14 @@ def test_attach_keeps_an_upload_whose_commit_found_the_disk_full_and_commits_it_
     snapshot_captured, first_finished = threading.Event(), threading.Event()
     workers = []
 
-    def delayed_retry(*args):
+    def delayed_retry(*args, **kwargs):
         workers.append(threading.current_thread())
         retry = bool(calls)
         if retry:
             retry_started.set()
             assert release.wait(30)
         try:
-            return commit(*args)
+            return commit(*args, **kwargs)
         finally:
             if not retry:
                 first_finished.set()

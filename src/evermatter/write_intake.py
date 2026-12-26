@@ -5130,7 +5130,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                     # Custody records the same owner scope as the receipt projection. Use the
                     # active index so both reads visit only the scope's capped open kept rows.
                     kept_rows += conn.execute(
-                        f"SELECT {columns}, intake.redeem_fill, "
+                        f"SELECT {columns}, intake.redeem_fill, intake.file_states, "
                         f"{write_intake_kept.overrides_not_kept_sql('intake')} AS overrides_not_kept "
                         f"{kept_source}{titles} {kept_where}{windowed} "
                         "ORDER BY intake.seq DESC LIMIT ?",
@@ -5163,6 +5163,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     rows = (sorted(failed_rows, key=lambda row: -row["seq"])
             + sorted(kept_rows, key=lambda row: -row["seq"])
             + sorted(queued_rows, key=lambda row: row["seq"]))
+    from . import write_intake_pins
     from .write_intake_settle import shared_dismissal_allowed
 
     saves, refusals, landed = [], {}, set()
@@ -5178,10 +5179,15 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
         if row["later"]:
             save["later_save"] = True
         if row["state"] == KEPT:
-            save["redeem"] = redeem_call(save["ref"], row["redeem_fill"])
-            if row["redeem_fill"]:
-                save["fill"] = fill_sentence(row["redeem_fill"])
-            save.update(write_intake_kept.overrides_not_kept(row["overrides_not_kept"]))
+            attach_again = write_intake_pins.names_to_attach(write_intake_pins.states(row["file_states"]))
+            if attach_again:
+                if details:
+                    save["attach_again"] = list(attach_again)
+            else:
+                save["redeem"] = redeem_call(save["ref"], row["redeem_fill"])
+                if row["redeem_fill"]:
+                    save["fill"] = fill_sentence(row["redeem_fill"])
+                save.update(write_intake_kept.overrides_not_kept(row["overrides_not_kept"]))
         elif row["unresolved"]:
             # Every cell gives the same step, picked by the stored mark; no stored arguments are read (decision 7).
             save["committed"] = None
@@ -5442,7 +5448,7 @@ def _kept_columns(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row]) -> dict
         return {}
     marks = ", ".join("?" for _ in sequences)
     return {kept["seq"]: kept for kept in conn.execute(
-        "SELECT seq, attempt_count, superseded_at, redeem_fill, kept_custody, "
+        "SELECT seq, attempt_count, superseded_at, redeem_fill, kept_custody, file_states, "
         f"{overrides_not_kept_sql('intake')} AS overrides_not_kept, "
         "argument_digest IS NOT NULL AS holds, arguments IS NOT NULL AS input_kept, "
         "json_extract(outcome, '$.settled_by_resend') AS own_call "
@@ -5501,7 +5507,7 @@ def _view(
     if kept is not None:
         # A refused save whose input is kept: the refusal counts its attempts, and its redeem
         # names the override that an edit by a key alone leaves to fill.
-        from . import write_intake_kept
+        from . import write_intake_kept, write_intake_pins
 
         view["attempts"] = kept["attempt_count"]
         view["superseded"] = kept["superseded_at"] is not None
@@ -5509,7 +5515,11 @@ def _view(
             view["error"] = json.loads(row["error"])
             # The mark is said once, beside the redeem it concerns.
             view["error"].pop(write_intake_kept.OVERRIDES_NOT_KEPT, None)
-        if kept["holds"] and not (row["unresolved_effect"] or row["error_code"] == write_intake_access.UNKNOWN_EFFECT):
+        attach_again = write_intake_pins.names_to_attach(write_intake_pins.states(kept["file_states"]))
+        if attach_again and details:
+            view["attach_again"] = list(attach_again)
+        if kept["holds"] and not (
+                attach_again or row["unresolved_effect"] or row["error_code"] == write_intake_access.UNKNOWN_EFFECT):
             view["redeem"] = write_intake_kept.redeem_call(view["ref"], kept["redeem_fill"])
             if kept["redeem_fill"]:
                 view["fill"] = write_intake_kept.fill_sentence(kept["redeem_fill"])
@@ -6414,6 +6424,8 @@ def read(
                        "Nothing was saved. Fix the rejected rows that the refusal below names and send the save again.")
         elif view["state"] == FAILED and not details:
             summary = "The queued save failed. Its details are unavailable under the current access policy."
+        elif view["state"] == KEPT and kept is not None and kept["holds"] and "redeem" not in view:
+            summary = "Not saved: send the listed files again before redeeming this kept save."
         if row["inferred"]:
             summary = "The commit is unconfirmed. The target matched the save when checked."
         if verified_at_transport:

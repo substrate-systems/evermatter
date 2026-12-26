@@ -30,7 +30,8 @@ from typing import TYPE_CHECKING, Any, Literal
 from . import context_refs
 
 if TYPE_CHECKING:
-    from .write_intake_pins import Pinning
+    from .upload_sessions import Session
+    from .write_intake_pins import Pin, Pinning
 
 log = logging.getLogger(__name__)
 
@@ -98,8 +99,8 @@ _COLUMNS = (
     # The digest of the row's own call, so that the same call sent again and landed closes the row:
     # `_failed_by_call` reads it on queued failures, and `keep` writes it on every kept row so the target
     # supersession can tell a resend of the row's own call from a different save of its target even after a
-    # cap dropped the input (`_settle_resend`). It is not `argument_digest`, which marks a row that holds its
-    # input for a redeem. A kept write adds the column to a store that predates it.
+    # cap dropped the input (`_settle_resend`). Unstaged pins also keep the exact handle call here,
+    # while `argument_digest` identifies that call by contents. A kept write adds the column to an older store.
     ("resend_digest", "TEXT"),
     # Whether a save whose outcome is unknown is read-first (1 or 0), and the time from which its hold window counts
     # (OpenSpec settle-unknown-save-outcomes, decision 3). Null on a row that an earlier release left: the sweep
@@ -191,6 +192,8 @@ class Keeping:
     not_kept: NotKept | None = None
     #: A new row that holds the attempt's input: it takes the attempt's staged files.
     created: bool = False
+    attach_again: tuple[str, ...] = ()
+    placed: tuple[Pin, ...] = ()
 
 
 #: Each input not kept, by its `NotKept` cause, and the time of the last one (`/metrics.json`).
@@ -402,6 +405,15 @@ def ready(conn: sqlite3.Connection) -> bool:
     return row is not None and row[0] == FORMULA_VERSION
 
 
+_HELD_CALL_INDEX = "intake_kept_held_call"
+_HELD_CALL = "kept_custody = 1 AND superseded_at IS NULL AND resend_digest <> argument_digest"
+
+
+def _index_held_calls(conn: sqlite3.Connection) -> None:
+    conn.execute(f"CREATE INDEX IF NOT EXISTS {_HELD_CALL_INDEX} ON intake(scope, command, resend_digest) "
+                 f"WHERE {_HELD_CALL}")
+
+
 def ensure_schema(conn: sqlite3.Connection) -> None:
     """Install the kept columns, the kept totals and their triggers.
 
@@ -417,6 +429,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         _install_later_save(conn)
         _install_unknown_redeems(conn)
         _add_late_columns(conn)
+        _index_held_calls(conn)
         return
     present = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
     for name, declaration in _COLUMNS:
@@ -452,6 +465,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
                  "WHERE redeem_key IS NOT NULL")
     _install_unknown_redeems(conn)
     _add_late_columns(conn)
+    _index_held_calls(conn)
     _install_unclassified(conn)
     if "replay_key" in present:
         conn.execute(REPLAY_KEY_INDEX)
@@ -526,6 +540,8 @@ class Attempt:
     #: The call that identifies the attempt, where the stored one names pinned files
     #: (`write_intake_pins.Pinning.identity`).
     identity: Mapping[str, Any] | None = None
+    #: An exact resend can share the redeem claim while its original held handles are still live.
+    held_call_digest: str | None = None
     #: The row's `file_states`, and the bytes of its pinned files, which the byte caps count.
     files: Sequence[Mapping[str, Any]] = ()
     pinned_bytes: int = 0
@@ -620,7 +636,7 @@ def _refusal_awaited(attempt: Attempt) -> bool:
 
 def keep_with_files(vault_root: Path, attempt: Attempt, *,
                     saved: Sequence[Mapping[str, Any]] = (),
-                    sent: Mapping[str, Any] | None = None) -> Keeping:
+                    sent: Mapping[str, Any] | None = None, borrow_holds: bool = True) -> Keeping:
     """`keep`, where the save's unstored staged files go with a new row as pinned files.
 
     The stored call names each by its pinned handle, and the row is found again by the files' bytes
@@ -632,24 +648,26 @@ def keep_with_files(vault_root: Path, attempt: Attempt, *,
     from . import write_intake, write_intake_pins
 
     declared = write_intake_pins.parameters(attempt.command, attempt.form, (attempt.surface or {}).get("tool"))
-    identity = write_intake_pins.identity(sent if sent is not None else attempt.arguments, declared)
     # An applied row keeps no files: nothing would ever release them.
     keeps = attempt.keeps_input and attempt.state != write_intake.APPLIED
-    files = write_intake_pins.waiting() if keeps else []
+    holds = write_intake_pins.unstaged_holds(vault_root, attempt.arguments, declared) if keeps and borrow_holds else []
+    identity = write_intake_pins.identity(sent if sent is not None else attempt.arguments, declared, unstaged=holds)
+    files = [*write_intake_pins.waiting(), *holds] if keeps else []
     pinning = write_intake_pins.plan(attempt.arguments, files, declared) if files else None
     states = [{**receipt, "state": "stored"} for receipt in saved]
+    arguments, missing = write_intake_pins.without_unpinned(
+        pinning.arguments if pinning else attempt.arguments, declared, set())
+    attempt = replace(attempt, arguments=arguments, identity=identity or attempt.arguments, files=[*states, *missing],
+                      held_call_digest=digest(sent if sent is not None else attempt.arguments) if holds else None)
     if pinning is None:
-        return keep(vault_root, replace(attempt, identity=identity, files=states))
+        return keep(vault_root, attempt)
     with write_intake_pins.holding(pinning) as held:
         if not held:
             _count_miss("unavailable")
             return Keeping(None, not_kept="unavailable")
-        keeping = keep(vault_root, replace(
-            attempt, arguments=pinning.arguments, identity=identity, files=[*states, *pinning.states()],
-            pinned_bytes=pinning.size,
-        ), pinning=pinning)
+        keeping = keep(vault_root, attempt, pinning=pinning)
         if keeping.created and keeping.intake_id is not None:
-            write_intake_pins.published(vault_root, keeping.intake_id, pinning)
+            write_intake_pins.published(vault_root, keeping.intake_id, replace(pinning, pins=keeping.placed))
         return keeping
 
 
@@ -755,6 +773,8 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
     from . import write_intake, write_intake_pins
 
     with _transaction(vault_root, deadline, prepare=True) as conn:
+        if attempt.held_call_digest is not None:
+            _index_held_calls(conn)
         now = time.time()
         if attempt.claim_key is not None:
             # One attempt has one row: a sweep cut short after its write resumes here and writes no second one. A
@@ -772,14 +792,17 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
         told_at = now if attempt.told else None
         error = write_intake._report_json(dict(attempt.error))  # noqa: SLF001
         existing = None if argument_digest is None else conn.execute(
-            "SELECT id, attempt_count, write_attempt FROM intake INDEXED BY intake_kept_attempt "
+            "SELECT id, attempt_count, write_attempt, file_states FROM intake INDEXED BY intake_kept_attempt "
             "WHERE scope = ? AND command = ? AND argument_digest = ? AND state = ? AND superseded_at IS NULL "
             "AND kept_custody = 1 LIMIT 1",
             (attempt.scope, attempt.command, argument_digest, attempt.state),
         ).fetchone()
         if existing is not None:
+            missing = write_intake_pins.names_to_attach(write_intake_pins.states(existing["file_states"]))
+            if (owner := arrival_session.get()) is not None and attempt.state == KEPT and not missing:
+                owner.end_retries(write_intake.ref_for(existing["id"]))
             if attempt.write_attempt is not None and existing["write_attempt"] == attempt.write_attempt:
-                return Keeping(existing["id"], attempts=existing["attempt_count"])
+                return Keeping(existing["id"], attempts=existing["attempt_count"], attach_again=missing)
             # A new attempt replaces the grace timestamp, including when no reply named it. An unknown attempt
             # records its own classification and claim, from its own outcome time.
             conn.execute(
@@ -791,9 +814,22 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
                 (attempt.error_code, error, now, told_at, attempt.write_attempt, attempt.claim_key,
                  attempt.resend_claim, _flag(attempt.read_first), attempt.read_first is True, now, existing["id"]),
             )
-            return Keeping(existing["id"], attempts=existing["attempt_count"] + 1)
+            return Keeping(existing["id"], attempts=existing["attempt_count"] + 1, attach_again=missing)
         scope_totals, cell_totals = _totals(conn, attempt.scope)
-        full = _full(limits, scope_totals, cell_totals, size + attempt.pinned_bytes)
+        kept_pins = ()
+        if pinning is not None:
+            # Staged files have their existing priority. An upload that exceeds the byte budget stays in its hold.
+            remaining = min(limits.scope_bytes - scope_totals[1], limits.cell_bytes - cell_totals[1]) - size
+            staged = tuple(pin for pin in pinning.pins if not pin.file.unstaged)
+            remaining -= sum(pin.file.size for pin in staged)
+            chosen = list(staged)
+            for pin in pinning.pins:
+                if pin.file.unstaged and pin.file.size <= remaining:
+                    chosen.append(pin)
+                    remaining -= pin.file.size
+            kept_pins = tuple(chosen)
+        pinned_bytes = sum(pin.file.size for pin in kept_pins) if pinning is not None else attempt.pinned_bytes
+        full = _full(limits, scope_totals, cell_totals, size + pinned_bytes)
         if full is not None:
             _count_miss(full)
             if not attempt.ending:
@@ -802,11 +838,23 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
             # written without its input, and the reply says so.
             encoded, argument_digest = None, None
         intake_id = uuid.uuid4().hex
-        # Only a row that keeps the input takes the attempt's files.
-        pins = encoded is not None and bool(attempt.files)
-        if pins and pinning is not None:
-            write_intake_pins.place(vault_root, intake_id, attempt.scope, pinning, deadline=deadline)
         declared = write_intake_pins.parameters(attempt.command, attempt.form, (attempt.surface or {}).get("tool"))
+        placed = ()
+        if encoded is not None and kept_pins:
+            if (owner := arrival_session.get()) is not None and attempt.state == KEPT:
+                owner.end_retries(write_intake.ref_for(intake_id))
+            placed = write_intake_pins.place(vault_root, intake_id, attempt.scope,
+                                            replace(pinning, pins=kept_pins), deadline=deadline)
+        if encoded is not None and pinning is not None:
+            dropped = {write_intake_pins.SCHEME + pin.id for pin in pinning.pins if pin not in placed}
+            arguments, missing = write_intake_pins.without_unpinned(attempt.arguments, declared, dropped)
+            selected = replace(pinning, pins=placed)
+            attempt = replace(attempt, arguments=arguments, pinned_bytes=selected.size,
+                              files=[*attempt.files, *selected.states(), *missing])
+            encoded = write_intake._json(arguments)  # noqa: SLF001 - use the same encoding after dropping handles
+        pins = encoded is not None and bool(attempt.files)
+        if attempt.held_call_digest is not None and any(pin.file.unstaged for pin in placed):
+            resend_digest = attempt.held_call_digest
         names_link = encoded is not None and write_intake_pins.names_link(attempt.arguments, declared)
         collection, item = (tuple(attempt.target) + (None, None))[:2]
         write_intake._add_declaration_marker(conn)  # noqa: SLF001 - one seek; an upgraded store lacks the column
@@ -840,7 +888,9 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
         if attempt.title:
             write_intake._add_titles(conn)  # noqa: SLF001
             conn.execute("INSERT INTO intake_titles (seq, title) VALUES (?, ?)", (seq, attempt.title))
-        return Keeping(intake_id, attempts=1, not_kept=full, created=encoded is not None)
+        missing_names = write_intake_pins.names_to_attach(attempt.files) if pins else ()
+        return Keeping(intake_id, attempts=1, not_kept=full, created=encoded is not None,
+                       attach_again=missing_names, placed=placed)
 
 
 def _flag(value: bool | None) -> int | None:
@@ -948,6 +998,7 @@ INPUT_HELD_UNKNOWN = "Your input is kept: Evermatter holds a copy while the outc
 
 
 _WIRE_CALL: ContextVar[tuple[str, str, dict[str, Any]] | None] = ContextVar("exomem_kept_wire_call", default=None)
+arrival_session: ContextVar[Session | None] = ContextVar("arrival_session", default=None)
 
 
 @contextmanager
@@ -1303,6 +1354,55 @@ def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any], *, settling:
     )
 
 
+def redeem_held_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any]) -> Any:
+    """Make an exact resend and a redeem contend for the same kept row."""
+    from . import held_uploads, write_intake, write_intake_pins, write_intake_redeem
+    from .cli_ops import OpError
+
+    if arrival_session.get() is not None or not leaf.get("files"):
+        return None
+    declared = write_intake_pins.parameters(command.name, "leaf", None)
+    references = [item.get("download_url") for item in write_intake_pins.files_sent(leaf, declared)
+                  if isinstance(item, Mapping) and held_uploads.is_held_reference(item.get("download_url"))]
+    if not references or (captured := capture(vault_root, command, leaf)) is None:
+        return None
+    try:
+        with write_intake._bounded_receipt_snapshot(vault_root) as conn:  # noqa: SLF001 - point read on the exact call
+            if not _has_index(conn, _HELD_CALL_INDEX):
+                return None
+            row = conn.execute(
+                f"SELECT id, state, file_states FROM intake INDEXED BY {_HELD_CALL_INDEX} "
+                f"WHERE scope = ? AND command = ? AND resend_digest = ? AND {_HELD_CALL} "
+                "AND state IN (?, ?, ?) ORDER BY seq DESC LIMIT 1",
+                (captured.scope, captured.command, digest(captured.arguments), KEPT, REDEEMING, write_intake.APPLIED),
+            ).fetchone()
+        if row is None or write_intake_pins.names_to_attach(write_intake_pins.states(row["file_states"])):
+            return None
+        partial = bool(write_intake_pins.saved_before(row["file_states"]))
+        # A save that landed or is running has spent the holds, so its row alone answers the same call. A kept one
+        # runs only for a caller that still owns its session's holds, even if the person could redeem the row.
+        if row["state"] == KEPT:
+            owns = [held_uploads.pin_source(vault_root, reference, strict=True) is not None for reference in references]
+            if not (all(owns) or partial and any(owns)):
+                return None
+    except FileNotFoundError:
+        return None
+    except write_intake._ScopedRetryUnavailable as error:  # noqa: SLF001 - same snapshot above
+        raise _hold_unreadable() from error
+    except (OSError, sqlite3.Error, TimeoutError, RuntimeError, ValueError, AttributeError, KeyError, TypeError) as error:
+        raise _hold_unreadable() from error
+    declared = write_intake_pins.parameters(captured.command, captured.form, captured.tool)
+    original_files = {name: captured.arguments[name] for name in declared.handles if name in captured.arguments}
+    # Use the original held handles on a resend, so the ordinary save also consumes its session's copy.
+    try:
+        return write_intake_redeem.redeem(vault_root, write_intake.ref_for(row["id"]),
+                                         None if partial or row["state"] == write_intake.APPLIED else original_files)
+    except OpError as error:
+        # A concurrent redeem already has the kept input, even while the row is marked as running.
+        error.nothing_to_keep = True
+        raise
+
+
 def _fill_field(command: Any, leaf: Mapping[str, Any], custody: Any, form: ArgumentForm, tool: str | None) -> str | None:
     """The redeem override that names the row, left to fill when an edit stated no version of it.
 
@@ -1333,12 +1433,19 @@ def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: Ba
         return None
     refusal = cli_ops.public_refusal(error)
     if refusal is not None and refusal.get("code") == OUTCOME_UNKNOWN:
-        _settle_unknown(vault_root, command, leaf, error, refusal)
+        if arrival_session.get() is None:
+            _settle_unknown(vault_root, command, leaf, error, refusal)
         return None
     if (partial := _partial(error)) is not None:
         return _keep_partial(vault_root, command, leaf, partial)
     if refusal is None or _committed(refusal) is not False or write_intake.refuses_login(error):
         return None
+    # A redeemable row could race the session's retry.
+    if arrival_session.get() is not None:
+        from . import upload_sessions
+
+        if upload_sessions.retries_itself(str(refusal.get("code"))):
+            return None
     held = refusal.get("held")
     if isinstance(held, Mapping) and held.get("held_id"):
         return
@@ -2170,11 +2277,11 @@ def keep_abandoned(vault_root: Any, captured: Capture, error: BaseException, *, 
 
     No reply carried the row's reference, so it counts at once (no grace). Never raises.
     """
-    from . import cli_ops
+    from . import cli_ops, write_intake
 
     try:
         refusal = cli_ops.public_refusal(error) if isinstance(error, Exception) else None
-        if refusal is None or _committed(refusal) is not False:
+        if refusal is None or _committed(refusal) is not False or write_intake.refuses_login(error):
             return
         held = refusal.get("held")
         if isinstance(held, Mapping) and held.get("held_id"):
@@ -2209,6 +2316,25 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
     of the refused redeem that this reply offers again (`redeem_call`).
     """
     from . import write_intake
+
+    if keeping.attach_again:
+        ref = write_intake.ref_for(keeping.intake_id)
+        names = ", ".join(keeping.attach_again)
+        error.kept = {"ref": ref}  # type: ignore[attr-defined]
+        error.kept_fate = f"Send these files again before redeeming the kept save: {names}."  # type: ignore[attr-defined]
+        error.kept_diagnostics = {"attach_again": list(keeping.attach_again)}  # type: ignore[attr-defined]
+        if partly is not None:
+            error.kept_lead = f"Partly saved: {partly[0]} of {partly[1]} files are saved."  # type: ignore[attr-defined]
+            error.kept_diagnostics.update(files_saved=partly[0], files=partly[1])  # type: ignore[attr-defined]
+        if unconfirmed is not None:
+            from .write_intake_settle import unknown_step
+
+            error.kept_lead = _NOT_CONFIRMED_LEAD  # type: ignore[attr-defined]
+            error.kept_diagnostics.update(  # type: ignore[attr-defined]
+                kept_state="outcome_unknown", attempts=keeping.attempts, read_first=read_first)
+            error.kept_fate = unknown_step(unconfirmed, read_first=read_first, kept=True)  # type: ignore[attr-defined]
+            error.remediation = error.kept_fate  # type: ignore[attr-defined]
+        return
 
     if partly is not None:
         lead = f"Partly saved: {partly[0]} of {partly[1]} files are saved."

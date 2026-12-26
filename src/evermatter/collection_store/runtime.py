@@ -4458,7 +4458,8 @@ class StoreServer:
             finally:
                 request.receipt.release()
         elif request.attempt is not None and request.attempt.abandoned:
-            keep_abandoned_request(request.attempt, request.error)
+            # The request's own context names the login whose held files the kept save takes.
+            request.context.run(keep_abandoned_request, request.attempt, request.error)
 
     def _hold_for_publication(self, request):
         """Wait, borrowing nothing, until the publication step that queued ``request`` ends (`publication_turn`)."""

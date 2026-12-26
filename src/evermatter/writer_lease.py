@@ -8310,7 +8310,9 @@ class LeaseManager:
             kept_capture = write_intake_kept.capture(receipt_vault_root, command, received_kwargs)
             if kept_capture is not None:
                 kept_capture = replace(kept_capture, resend_claim=_claim_name(digest, key))
-        if store_attempt is not None and kept_capture is not None:
+        # The session of an arrival repeats its save, so a refusal that comes after its attempt's wait keeps no second one.
+        keeps_late = kept_capture is not None and write_intake_kept.arrival_session.get() is None
+        if store_attempt is not None and keeps_late:
             store_attempt.kept = (receipt_vault_root, kept_capture)
         claim_input = None
         if key is not None and kept_capture is not None:
@@ -8321,7 +8323,7 @@ class LeaseManager:
                 claim_input = (encoded_capture, str(receipt_vault_root))
 
         def keep_unsettled_refusal(error: Exception) -> None:
-            if store_attempt is not None and store_attempt.abandoned and kept_capture is not None:
+            if store_attempt is not None and store_attempt.abandoned and keeps_late:
                 from . import write_intake_kept
 
                 write_intake_kept.keep_abandoned(receipt_vault_root, kept_capture, error)
@@ -8334,6 +8336,9 @@ class LeaseManager:
             # A call that the intake can keep ends its own unknown terminal unless an intake row holds it.
             from . import write_intake_kept
 
+            # Only a person resending can accept the risk of a second copy.
+            if write_intake_kept.arrival_session.get() is not None:
+                return _mutation_outcome_unknown_error()
             captured = kept_capture
             if runs_through_claim:
                 captured = write_intake_kept.capture(receipt_vault_root, command, received_kwargs, settling=True)
@@ -11455,7 +11460,11 @@ def _busy_write_intake(
         The budget ends in the busy answer, built here while it is still current so the keeper above it keeps the
         input once (`save_answer.busy_answer`). A committed covered save closes a kept row of the same call.
         """
-        from . import save_answer, supersession_candidates
+        from . import save_answer, supersession_candidates, write_intake_kept
+
+        if injected and (redeemed := write_intake_kept.redeem_held_resend(
+                injected[0], command, _leaf_arguments(kwargs))) is not None:
+            return redeemed
 
         admission = _answer_admission(command, injected, kwargs)
         scope = _answering_scope(command, injected, kwargs, admission) if save_answer.enabled() else None
