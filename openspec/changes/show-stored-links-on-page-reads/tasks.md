@@ -59,7 +59,7 @@ Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`, unless
 
 - [ ] 6.1 Run `uv run python scripts/test_change.py` for each pull request, and the native parity tests for groups 1 and 4.
 - [ ] 6.2 Get a blind review of the Python part by a reviewer who did not write it.
-- [ ] 6.3 Get a second blind review with a privacy lens. Give it the check of both ends, the step to an earlier version, the graph's second derivation, the delete reply, the cursor and each sentence. Ask it to tell a vault with a withheld page from one without it. Ask it to accept or refuse the two exceptions of "A withheld stored link leaves no trace" (design D5 and D11).
+- [ ] 6.3 Get a second blind review with a privacy lens. Give it the check of both ends, the step to an earlier version, the graph's second derivation, the delete reply, the cursor and each sentence. Ask it to tell a vault with a withheld page from one without it. Ask it whether a withheld page whose parser row lags can be told from the time in which replies say "unchecked". Ask it to accept or refuse the two exceptions of "A withheld stored link leaves no trace" (design D5 and D11).
 - [ ] 6.4 Confirm that group 1 is on `main` and in the engine that the release ships. Then merge the Python part.
 
 ## 7. Counts before and after

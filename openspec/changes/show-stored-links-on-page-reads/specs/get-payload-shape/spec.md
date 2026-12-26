@@ -249,8 +249,8 @@ A Markdown file that is kept as an original has a page beside it, and a stored l
 
 A stored link that the caller may not see SHALL count in no item, total, outcome, cursor or suggestion. The reply to a restricted caller SHALL be byte-identical to the reply from a vault without the withheld page and its links, with two exceptions:
 
-- a link to a replaced Source does not show when its successor is withheld, as a read of that Source is then refused;
-- withheld links can use up the time of the read, and the reply then says that the links could not be checked.
+- outside an exact look, a link to a replaced Source does not show when its successor is withheld;
+- withheld links can use up the time of the read, and the links are then unchecked.
 
 #### Scenario: One of two linking pages is withheld
 

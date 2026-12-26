@@ -92,7 +92,7 @@ For a caller from whom nothing is withheld, the read first asks the three indexe
 
 The engine's look (D8) leaves every page for which this look can find a row. The engine therefore never answers for a page that can have the field or the sentence. A store without the table `store_relationships` can hold no stored link, so both looks find none.
 
-A restricted caller gets no such look, because its result would show in the reply. "An unchecked reply does not tell which pages have links" is the requirement behind this. The read budget remains a side channel: many withheld rows can use it up. The unit read has the same property today. The blind review with the privacy lens decides whether it is acceptable here.
+A restricted caller gets no such look, because its result would show in the reply. "An unchecked reply does not tell which pages have links" is the requirement behind this. The read budget remains a side channel: many withheld rows can use it up. The unit read has the same property today. The check of the parser rows covers the whole store too, so a withheld page that lags can lengthen the time in which replies say "unchecked". The blind review with the privacy lens decides whether it is acceptable here.
 
 ### D6. The inbound read lists and continues
 
@@ -162,7 +162,7 @@ Only a Markdown file can be a kept file and a page at once, so only there can a 
 
 `op_delete` serves the delete of a file (`delete_file`) and of a folder (`delete_directory`). Each of the two knows which paths it removes, and each checks the written links to them before anything moves. To be built: an argument with which `op_delete` asks them for the stored links too. They then call `page_links` after that check, and their result holds the field. The other callers of `delete_file` do not ask.
 
-- **A file.** `delete_file` passes all `filing_paths` of the deletion. For a shared original these include its page, which goes to the trash with it. Any other kept file goes alone, so `delete_file` also passes the page that `bound_companion` gives. A link to a picture ends on its page, so the picture's own path would find none.
+- **A file.** `delete_file` passes all `filing_paths` of the deletion. For a shared original these include its page, which goes to the trash with it. Any other kept file goes alone, so `delete_file` also passes the page that `bound_companion` gives. A link to a picture ends on its page, so the picture's own path would find none. When `bound_companion` fails on a malformed page, the delete still succeeds, and its reply holds `stored_links_unchecked`.
 - **A folder.** `delete_directory` passes the folder's pages. It leaves out the links that start in the folder.
 
 A refusal `INBOUND_LINKS` protects the text of other pages, which a delete would leave with a dead link. A delete breaks no text through a stored link. The store keeps the link, the audit names its lost end, and the page can come back from the trash. So the reply tells the person, and no new argument is needed to pass a refusal.
