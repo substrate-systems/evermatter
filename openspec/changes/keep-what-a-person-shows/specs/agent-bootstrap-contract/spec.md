@@ -93,12 +93,17 @@ While the level that it knows is `balanced` or `maximal`, the prompt hook of Cla
 
 ### Requirement: The answer to a sent picture names its meaning as the next step
 
-The answer to a completed upload for a `save_source` or `save_evidence` call that saved a picture as a page SHALL hold a next step. The step SHALL ask for the picture's meaning on the pages of the people and work it concerns, unless it is saved already, as capture allows, and SHALL give the link to the kept picture. An answer about another file, or one that names no page, SHALL hold no such step.
+The answer to a completed upload for a `save_source` or `save_evidence` call that saved a picture as a page SHALL hold a next step. The step SHALL ask for the picture's meaning on the pages of the people and work it concerns, unless it is saved already, as capture allows, and SHALL give the link to the kept picture, or name its page where the picture's name cannot stand in a link. An answer about another file, or one that names no page, SHALL hold no such step.
 
 #### Scenario: The task was long
 
 - **WHEN** an agent sends a pasted picture after several other calls
 - **THEN** the answer asks for the meaning and gives the link to put into it
+
+#### Scenario: A picture's name could speak as the step
+
+- **WHEN** the kept picture's name holds a bracket, a bar, a heading or block mark, or a character that does not print
+- **THEN** the step holds nothing of that name, and asks for a link to the page that the answer names
 
 ### Requirement: The hook's own connection is the server whose tools its install names
 

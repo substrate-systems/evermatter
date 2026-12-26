@@ -1726,10 +1726,13 @@ def _picture_step(page: object) -> dict[str, str] | None:
     """
     if not isinstance(page, str) or media_types.media_type_for(page.removesuffix(".md")) != "image":
         return None
+    name = page.removesuffix(".md")
+    # A file's name can come from a stranger. One that closes the link or starts a line would speak as this step.
+    link = f"[[{name}]]" if name.isprintable() and not set(name) & set("[]|#^") else "a link to this answer's page"
     return {"step": "meaning", "text": (
         "The picture is kept. Unless you saved what it says, do so now, as capture allows, on the page of each person "
         "the user knows and each piece of work it concerns: a handle or number, a date, a decision, a promise, and "
-        f"why the user showed it. Put [[{page.removesuffix('.md')}]] into that text. Skip a passing joke, a stranger "
+        f"why the user showed it. Put {link} into that text. Skip a passing joke, a stranger "
         "and what a page already says with this link.")}
 
 
