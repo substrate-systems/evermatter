@@ -384,3 +384,16 @@ def test_a_file_whose_page_would_have_too_long_a_name_has_none(vault, guest):
 def test_each_name_of_a_page_leads_back_to_its_markdown_file(name, protected):
     page = preserve.sidecar_page(Path("Sources") / name, protected=protected).as_posix()
     assert f"Sources/{name}" in preserve.markdown_originals(page)
+
+
+@pytest.mark.parametrize("name", ["trip plan.md", "trip\u00a0plan.md", "cafe\u0301.md"])
+def test_a_captured_file_follows_its_page_under_each_name(vault, guest, name):
+    """The name can be one that the disk holds in another form than the one that a door opens."""
+    folder = "Knowledge Base/Sources/Other"
+    (vault / folder).mkdir(parents=True, exist_ok=True)
+    (vault / folder / name).write_text("---\ntype: source\n---\nThe trial.\n", encoding="utf-8")
+    for tag, released in (("garden", True), ("kiln", False)):
+        (vault / folder / f"{name[:-3]}-notes.md").write_text(
+            f"---\ntype: source\ntags: [{tag}]\n---\nAbout the file.\n", encoding="utf-8")
+        assert _page(vault, f"{folder}/{name}", guest) is released
+        assert _page(vault, f"{folder}/{name}", principal.owner_principal())

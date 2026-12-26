@@ -107,9 +107,11 @@ def test_a_captured_markdown_file_is_read_and_found_only_with_its_page(tmp_path,
     ("caf\u00e9.md", "cafe\u0301.md"),
     ("cafe\u0301.md", "cafe\u0301.md"),
     ("cafe\u0301.md", "caf\u00e9.md"),
+    ("trip\u00a0plan.md", "trip\u00a0plan.md"),
+    ("trip\u00a0plan.md", "trip plan.md"),
 ])
 def test_each_spelling_of_a_captured_file_gives_the_same_answer(tmp_path, vault_backend, stored, typed, withheld):
-    if vault_backend == "store" and not unicodedata.is_normalized("NFC", stored):
+    if vault_backend == "store" and not unicodedata.is_normalized("NFKC", stored):
         pytest.skip("the store holds no page under such a name")
     folder, page = "Knowledge Base/Sources/Other", f"{stored[:-3]}-notes.md"
     vault = _materialize(tmp_path / "vault", {
