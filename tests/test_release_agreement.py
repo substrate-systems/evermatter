@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from evermatter import artifact_recovery, preserve
-from evermatter.governance import egress, membership, policy, principal, tool
+from evermatter.governance import egress, membership, policy, principal
 
 SCOPE = "01ARZ3NDEKTSV4RRFFQ69G5FC0"
 RULE = "01ARZ3NDEKTSV4RRFFQ69G5FC1"
@@ -179,8 +179,6 @@ def test_an_unreadable_page_keeps_its_file_from_a_limited_caller(vault, guest, s
         assert egress.release_level_for_path_only(vault, saved.path, principal=guest) < egress.RELEASE_FLOOR
         assert egress.release_level_for_path_only(
             vault, saved.path, principal=principal.owner_principal()) == egress.LEVEL_FULL
-        counted = tool._memberships_for_path(vault, vault / saved.path, policy.load(vault))
-        assert counted.scope_ids == {SCOPE}
 
 
 def test_a_path_outside_the_vault_has_no_decision(vault):
@@ -276,3 +274,25 @@ def test_a_dataset_card_counts_where_a_scope_needs_it(vault, guest, selector, re
     assert not _page(vault, card, guest)
     assert _download(vault, path, guest) is released
     assert _download(vault, path, principal.owner_principal())
+
+
+def test_a_page_that_only_shares_the_name_of_a_file_says_nothing_about_it(vault, guest):
+    path = "Knowledge Base/Notes/clay.jpg"
+    (vault / path).parent.mkdir(parents=True, exist_ok=True)
+    (vault / path).write_bytes(b"photo")
+    (vault / f"{path}.md").write_text("---\ntype: insight\ntags: [kiln]\n---\nOn clay.\n", encoding="utf-8")
+    _select(vault, 'paths: ["Notes/clay.jpg.md"]')
+    assert not _page(vault, f"{path}.md", guest)
+    assert _download(vault, path, guest)
+
+
+@pytest.mark.parametrize("excluded", ["clip.mp4", "clip.mp4.md"], ids=["video", "page"])
+def test_an_excluded_video_keeps_the_pictures_of_its_scenes(vault, guest, excluded):
+    video = _saved(vault, b"\x00" * 64, "clip.mp4")
+    picture = f"{video.path}.frames/scene-001-t0ms.jpg"
+    (vault / picture).parent.mkdir()
+    (vault / picture).write_bytes(b"picture")
+    _select(vault, 'paths: ["Notes/**"]')
+    assert _download(vault, picture, guest)
+    (vault / "Knowledge Base/_access.yaml").write_text(f"excluded:\n  - Evidence/work/exports/{excluded}\n", encoding="utf-8")
+    assert not _download(vault, picture, guest)

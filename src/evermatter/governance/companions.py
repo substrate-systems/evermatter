@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 import shutil
+from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -186,6 +187,12 @@ def _semantics(value: object) -> dict[str, tuple[str, ...]]:
             raise CompanionClassificationError("descriptor_invalid")
         result[key] = tuple(raw)
     return result
+
+
+def recorded_labels(fields: Mapping[str, object]) -> BoundCompanion | None:
+    """The labels that a page records for its original, without a proof of its bytes: they may only restrict it."""
+    descriptor = fields.get(originals.GOVERNANCE_COMPANION)
+    return BoundCompanion(**_semantics(descriptor.get("semantics"))) if isinstance(descriptor, dict) else None
 
 
 def _descriptor(raw: bytes) -> dict[str, object]:

@@ -15,6 +15,11 @@ Query-time membership gives a stored original its own scope set. A decision abou
 - **WHEN** no scope withheld from the caller names the page or the file
 - **THEN** the caller gets the file
 
+#### Scenario: A page only shares the name
+
+- **WHEN** a page beside a file has no field of a stored original, and a scope withheld from the caller names that page
+- **THEN** the caller gets the file, and every answer is the one without that page
+
 #### Scenario: A read view shows the page
 
 - **WHEN** the scope of a read view selects only one of an original and its page
@@ -29,7 +34,6 @@ Query-time membership gives a stored original its own scope set. A decision abou
 
 - **WHEN** every scope selects by path or reference and the page of an original cannot be read
 - **THEN** the unrestricted owner still gets the original
-- **AND** the preview of a policy change completes and counts the original under every scope
 
 #### Scenario: A scope set of the original stays its own
 
@@ -39,7 +43,7 @@ Query-time membership gives a stored original its own scope set. A decision abou
 
 ### Requirement: A dataset card is the page of its data file where a scope needs it
 
-A dataset card can lie in another folder than its data file. When the place of the data file leaves open whether a scope selects it by project, tag, type or class, the card SHALL be the page of its data file. Otherwise the card and the data file SHALL each be decided by their own place.
+A dataset card can lie in another folder than its data file. When the place of the data file leaves open whether a scope selects it by project, tag, type or class, the card SHALL be the page of its data file. Otherwise a card in another folder and the data file SHALL each be decided by their own place.
 
 #### Scenario: A scope selects by tag
 

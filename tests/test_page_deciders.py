@@ -209,6 +209,7 @@ CALLER_INDEPENDENT = {
         "governance/lifecycle.py:_scope_ids",
         "governance/membership.py:ParentSubjects.scopes",
         "governance/membership.py:_container_membership",
+        "governance/membership.py:_describing_scopes",
         "governance/membership.py:_path_only_outcome",
         "governance/membership.py:_split_scope_basis",
         "governance/membership.py:held_scope_basis",

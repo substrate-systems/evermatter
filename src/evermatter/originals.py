@@ -131,6 +131,15 @@ def bound_path(fields: dict[str, object]) -> str | None:
     return paths[0]
 
 
+#: A page with one of these fields describes a stored original: each writer of such a page sets at least one.
+_DESCRIBING_FIELDS = (*SCALAR_POINTERS, GOVERNANCE_COMPANION, "original_filename", "binary_sha256", "media_type", "parent_media")  # nosemgrep: ep-word-set -- closed card-schema field names, not vocabulary.
+
+
+def describes_original(fields: Mapping[str, object]) -> bool:
+    """Whether a page is about a stored original, and does not only share the name of a file."""
+    return any(field in fields for field in _DESCRIBING_FIELDS)
+
+
 def note_original(fields: Mapping[str, object]) -> str | None:
     """The original that a capture note's frontmatter binds, or None.
 

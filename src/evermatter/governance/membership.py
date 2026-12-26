@@ -937,27 +937,49 @@ def _describing_scopes(
 
     The set of a page is its whole membership, with what it inherits from a video or a container.
     """
+    page = _open_describing_page(root, rel_path, companion)
+    found = () if page is None else (evaluate_snapshot(page, policy, content_hash=page.snapshot_hash, unproven=unproven),)
+    if (video := companions.scene_video(rel_path)) is None:
+        return found
+    # A picture of a scene shows its video. The place of the video and its page say what restricts it: its bytes, which
+    # can be many gigabytes, are not read for that, so the labels on the page count without a proof.
+    _require_open_parent(video)
+    matched, undecided = _binary_selectors(video, policy, _registry_assignment(root, video, policy))
+    if (shown := _open_describing_page(root, video, None)) is not None:
+        try:
+            labels = companions.recorded_labels(shown.frontmatter)
+        except companions.CompanionClassificationError as error:
+            raise MembershipUnresolved(error.reason) from error
+        if labels is not None:
+            matched |= _match_companion(undecided, labels)
+        found += (evaluate_snapshot(shown, policy, content_hash=shown.snapshot_hash, unproven=unproven),)
+    return (*found, frozenset(matched))
+
+
+def _open_describing_page(root: Path, rel_path: str, companion: companions.BoundCompanion | None) -> ParsedPage | None:
+    """The page that describes an original, or None. A page that only shares its name describes nothing."""
     if companion is not None:
-        page_path = next((proof.path for proof in companion.identities if proof.role == "companion"), None)
+        path = next((proof.path for proof in companion.identities if proof.role == "companion"), None)
     else:
-        page_path = _describing_page(root, rel_path)
-    found: tuple[frozenset[str], ...] = ()
-    if page_path is not None and page_path != rel_path:
-        page = _read_parent_path(root, page_path)
-        found = (evaluate_snapshot(page, policy, content_hash=page.snapshot_hash, unproven=unproven),)
-    if (video := companions.scene_video(rel_path)) is not None:
-        # A picture of a scene shows its video, also where a scope names only the video's file.
-        found += evaluate_path_only(root, video, policy, unproven=unproven).require_subjects()
-    return found
+        path = _describing_page(root, rel_path)
+    if path is None or path == rel_path:
+        return None
+    page = _read_parent_path(root, path)
+    if companion is None and not originals.describes_original(page.frontmatter):
+        return None
+    _require_open_parent(path)
+    return page
 
 
 def _describing_page(root: Path, rel_path: str) -> str | None:
-    """The page beside an original whose own scopes needed no descriptor, or None without one. A folder has none."""
-    if _is_directory(root, rel_path):
+    """The page beside an original whose own scopes needed no descriptor, or None without one.
+
+    A folder has none, and neither has a file in a reserved place, such as a rule: no page there can be read.
+    """
+    if reserved_paths.classify_logical(rel_path).blocked or _is_directory(root, rel_path):
         return None
     try:
         page = originals.original_state(root, rel_path).sidecar_path.relative_to(Path(root).resolve()).as_posix()
-        _require_open_parent(page)
         reserved_paths.inspect_generic_path(root, page)
     except reserved_paths.ReservedPathLeafError as error:
         if error.code == "MISSING":
