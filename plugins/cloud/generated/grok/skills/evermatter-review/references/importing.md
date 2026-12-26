@@ -12,7 +12,7 @@ Call `observe_transfer(action="import_handoff")` before you send local files to 
 Read `open_import` and the returned routes. The `cli` route is a value, and no reply carries a command.
 Write the command yourself, pinned to this package's release, with the absolute path of the folder or
 ZIP that the person names:
-`uvx evermatter@0.261.1 cloud import <folder>`. It opens the sign-in itself, so it needs no
+`uvx evermatter@0.262.0 cloud import <folder>`. It opens the sign-in itself, so it needs no
 other value, and `uvx` runs it with no global install. Cloud imports need no local vault or service.
 
 Check that `uvx` and `age` are on `PATH` before you start the command. `uvx` comes with
@@ -21,7 +21,7 @@ Check that `uvx` and `age` are on `PATH` before you start the command. `uvx` com
 instructions for the current platform when either is missing.
 
 An unpinned `uvx` command can reuse a cached CLI, and a connector refresh does not update it, so
-always keep the `@0.261.1` pin. After a CLI fix ships, run the command again with the fixed
+always keep the `@0.262.0` pin. After a CLI fix ships, run the command again with the fixed
 release. Keep the other arguments and the existing checkpoint.
 [uv's tool-version guidance](https://docs.astral.sh/uv/concepts/tools/#tool-versions)
 explains pinned versions.

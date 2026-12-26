@@ -7,7 +7,7 @@ The Cloud image build (`Dockerfile`, stage `cloud`) and
 
 The script needs the document libraries, Pillow, pidng, python-docx, reportlab and a CJK font. Run it
 in a throwaway container, not on the host. It does not write `ocr-eng.heic`: that file is a committed
-binary, because the product's HEIF reader (pi-heif) decodes only and no encoder is installed here.
+binary, because Evermatter only decodes HEIF and no encoder is installed here.
 
     docker run --rm -v "$PWD:/w" -w /w python:3.12-slim sh -c \
       "apt-get update && apt-get install -y fonts-noto-cjk fonts-dejavu-core && \

@@ -33,7 +33,7 @@ from . import access, published_admission, reserved_paths
 from .collection_store.ownership import reader
 from .governance.policy import GOVERNANCE_DIRNAME, is_governance_path
 from .kbdir import Layout, bound, managed_root_key, managed_root_label, managed_root_rel
-from .vault import iter_wikilinks
+from .vault import iter_markdown_links, iter_wikilinks
 from .vault_store import directory as store_directory
 from .vault_store import mode as store_mode
 from .vault_store import read as store_read
@@ -568,7 +568,7 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
                 if text.lstrip("﻿").startswith("---"):
                     st.fm_yes += 1
                 st.wikilinks += sum(1 for _ in iter_wikilinks(_WIKILINK, text))
-                st.md_links += len(_MD_LINK.findall(text))
+                st.md_links += sum(1 for _ in iter_markdown_links(_MD_LINK, text))
             else:
                 st.bin_direct += 1
         name_set = set(st.names if restricted_store_read else filenames)

@@ -477,6 +477,32 @@ def test_download_link_is_short_and_serves_the_exact_original(served, vault):
     assert stale.json()["code"] == "DOWNLOAD_LINK_EXPIRED"
 
 
+@pytest.mark.parametrize("name", ["IMG_0004.heic", "IMG_0004.jpg"])
+def test_a_photo_that_waits_for_a_newer_library_says_so_and_downloads_exactly(served, vault, libheif, name):
+    """Defect: the view calls a saved iPhone photo damaged, or asks for an extra that would not help."""
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    mcp, client = served
+    original = (SAMPLES / "ocr-eng.heic").read_bytes()
+    libheif("1.23.6")
+    path = _upload(client, name, original, "image/heic")
+    assert (vault / path).read_bytes() == original
+
+    refused = json.dumps(_call(mcp, {"kind": "image", "path": path}).structured_content)
+    assert "IMAGE_TYPE_NOT_SHOWN_YET" in refused
+    said, diagnostics = refused.split("Diagnostics:", 1)
+    assert "he photo is saved, but this version of Evermatter cannot show photos of this type yet." in said
+    assert "libheif" not in said and "install" not in said
+    assert "needs libheif 1.23.7 or newer" in diagnostics
+    with request_scope(owner_principal(surface="mcp")):
+        handoff = commands.op_transfer_artifact(vault, operation="download", artifact=path)
+    assert client.get(handoff["deliveries"]["https"]["url"]).content == original
+
+    libheif("1.23.7")
+    [shown] = _call(mcp, {"kind": "image", "path": path}).structured_content["images"]
+    assert shown["path"] == path
+
+
 def test_a_full_signed_grant_still_downloads_from_a_process_without_short_links(served, vault, monkeypatch):
     """Links minted before this change, or by a stdio process, carry the whole grant."""
     from evermatter.governance.principal import owner_principal, request_scope
@@ -1380,7 +1406,7 @@ def _lossless_jpeg(width: int, height: int) -> bytes:
 
 
 @pytest.mark.parametrize("kind", [".avif", ".bmp", ".gif", ".heic", ".jpg", ".png", ".tif", ".webp", "lossless.jpg"])
-def test_every_picture_type_is_read_at_a_reduced_size(tmp_path, kind):
+def test_every_picture_type_is_read_at_a_reduced_size(tmp_path, libheif, kind):
     """The two readers that ask for a smaller decode give the whole picture, or say that they cannot read it."""
     from PIL import Image
 

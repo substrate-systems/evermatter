@@ -69,9 +69,15 @@ enum Cause {
     IncompleteRecords,
 }
 
-/// The causes that name a way to a collection's rows: a sentence of another cause makes room for theirs.
-const ROUTES: [Cause; 4] =
-    [Cause::CollectionsUnavailable, Cause::CollectionsReached, Cause::PlanningReached, Cause::IncompleteRecords];
+/// The causes that a sentence of another cause makes room for: the ways to a collection's rows, and that the rows of the
+/// index or the catalogue can be older than the vault.
+const HELD: [Cause; 5] = [
+    Cause::CollectionsUnavailable,
+    Cause::Stale,
+    Cause::CollectionsReached,
+    Cause::PlanningReached,
+    Cause::IncompleteRecords,
+];
 /// The causes that leave what a person has, bought or planned open.
 const INCOMPLETE: [Cause; 5] =
     [Cause::OutOfTime, Cause::DidNotFit, Cause::Unavailable, Cause::CollectionsUnavailable, Cause::Stale];
@@ -294,12 +300,12 @@ impl Summary {
     }
 }
 
-/// The first sentences of the causes that hold. One that names a way to the rows takes the place of the last other one.
+/// The first sentences of the causes that hold. One of `HELD` takes the place of the last other one.
 fn capped(fired: Vec<(Cause, String)>, most: usize) -> Vec<(Cause, String)> {
     let mut kept = fired;
     let rest = kept.split_off(kept.len().min(most));
-    for one in rest.into_iter().filter(|(cause, _)| ROUTES.contains(cause)) {
-        let Some(at) = kept.iter().rposition(|(cause, _)| !ROUTES.contains(cause)) else { break };
+    for one in rest.into_iter().filter(|(cause, _)| HELD.contains(cause)) {
+        let Some(at) = kept.iter().rposition(|(cause, _)| !HELD.contains(cause)) else { break };
         kept.remove(at);
         kept.push(one);
     }
@@ -366,9 +372,9 @@ fn text<'j>(value: &'j J, key: &str) -> &'j str {
 mod tests {
     use super::*;
 
-    /// Catches a reply that names four gaps and leaves out the one way to the rows.
+    /// Catches a reply that names four gaps and leaves out the one way to the rows, or that its rows can be old.
     #[test]
-    fn a_way_to_the_rows_takes_the_place_of_another_limit() {
+    fn a_way_to_the_rows_and_their_age_take_the_place_of_another_limit() {
         use Cause::*;
         let kept = |causes: &[Cause]| -> Vec<Cause> {
             let fired = causes.iter().map(|cause| (*cause, String::new())).collect();
@@ -376,7 +382,8 @@ mod tests {
         };
         let causes = [OutOfTime, Unavailable, RulesOff, ProfilesUnread, CollectionsReached, PlanningReached];
         assert!(kept(&causes) == [OutOfTime, Unavailable, CollectionsReached, PlanningReached]);
-        let routes = [CollectionsUnavailable, Stale, CollectionsReached, PlanningReached, IncompleteRecords];
-        assert!(kept(&routes) == [CollectionsUnavailable, CollectionsReached, PlanningReached, IncompleteRecords]);
+        assert!(kept(&[OutOfTime, Unavailable, RulesOff, ProfilesUnread, Stale]) == [OutOfTime, Unavailable, RulesOff, Stale]);
+        let held = [OutOfTime, Unavailable, RulesOff, CollectionsUnavailable, Stale, PlanningReached, IncompleteRecords];
+        assert!(kept(&held) == [CollectionsUnavailable, Stale, PlanningReached, IncompleteRecords]);
     }
 }

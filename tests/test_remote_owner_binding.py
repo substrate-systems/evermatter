@@ -178,8 +178,8 @@ def test_forged_bearer_header_is_not_the_owner(
         lambda include=None: {"authorization": f"Bearer {credential}"},
     )
     resolved = resolve_mcp_principal()
-    assert resolved.resolved is True
-    assert resolved.audience_id not in (OWNER_AUDIENCE, MOST_RESTRICTIVE_AUDIENCE)
+    assert resolved.resolved is False
+    assert resolved.audience_id == MOST_RESTRICTIVE_AUDIENCE
     assert resolved.remote_owner is False
 
 

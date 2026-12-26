@@ -32,6 +32,7 @@ on:
       - "scripts/check-image-licences.sh"
       - "scripts/ci-install-trivy.sh"
       - "scripts/image-licences/**"
+      - "scripts/check-heif-codec.py"
       - "scripts/check-media-samples.py"
       - "scripts/check-speech-cache.py"
       - "tests/fixtures/media-samples/**"
@@ -63,6 +64,7 @@ on:
       - "scripts/check-image-licences.sh"
       - "scripts/ci-install-trivy.sh"
       - "scripts/image-licences/**"
+      - "scripts/check-heif-codec.py"
       - "scripts/check-media-samples.py"
       - "scripts/check-speech-cache.py"
       - "tests/fixtures/media-samples/**"
@@ -97,7 +99,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           PULL: ${{ github.event.pull_request.number }}
-          ARM64_PATHS: '^(Dockerfile|\.dockerignore|pyproject\.toml|uv\.lock|infra/(cellctl|key-custodian|release-verifier)/(Dockerfile|pyproject\.toml|uv\.lock)|infra/cloud-export-worker/.*|infra/tool-versions\.env|tests/test_cloud_image_container\.py|scripts/(check-image-licences\.sh|ci-install-trivy\.sh|check-media-samples\.py|check-speech-cache\.py|image-licences/.*)|tests/fixtures/media-samples/.*|\.github/workflows/cloud-images\.yml)$'
+          ARM64_PATHS: '^(Dockerfile|\.dockerignore|pyproject\.toml|uv\.lock|infra/(cellctl|key-custodian|release-verifier)/(Dockerfile|pyproject\.toml|uv\.lock)|infra/cloud-export-worker/.*|infra/tool-versions\.env|tests/test_cloud_image_container\.py|scripts/(check-image-licences\.sh|ci-install-trivy\.sh|check-heif-codec\.py|check-media-samples\.py|check-speech-cache\.py|image-licences/.*)|tests/fixtures/media-samples/.*|\.github/workflows/cloud-images\.yml)$'
         run: |
           both='[{"arch":"amd64","runner":"ubuntu-24.04"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]'
           matrix=$both

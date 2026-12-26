@@ -545,7 +545,9 @@ def iter_wikilinks(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str
 def _markdown_link_stops(pattern: re.Pattern[str]) -> tuple[re.Pattern[str], re.Pattern[str]]:
     """What no label, and what no target, of `pattern` may hold."""
     return (
-        re.compile(r"\]" if pattern.match("[a\na](a)") else r"[\]\n]"),
+        re.compile(
+            "[" + r"\]" + ("" if pattern.match("[a\na](a)") else r"\n") + ("" if pattern.match("[a[a](a)") else r"\[") + "]"
+        ),
         re.compile(r"\)" if pattern.match("[a](a\na)") else r"[)\n]"),
     )
 
@@ -555,7 +557,7 @@ def iter_markdown_links(pattern: re.Pattern[str], text: str) -> Iterator[re.Matc
 
     As for `iter_wikilinks`, a text of unclosed openers costs `finditer` the square of its length.
     `pattern` must let no `]` into a label and no `)` into a target, and refuse either only for being
-    empty: then every `[` before the next stop can only close there.
+    empty or, in a label, for a line end or another `[`: then every `[` before the next stop can only close there.
     """
     position, target_stop = 0, -1
     label_stops, target_stops = _markdown_link_stops(pattern)
@@ -8046,6 +8048,10 @@ def _validate_batch_write_access(
                         granted=rel in registry_storage and registry_primary in granted_paths,
                         registry_authoring=rel in registry_storage,
                     )
+            if target == write.path or not target.is_dir():
+                text = write.content if target == write.path and isinstance(write.content, str) else None
+                if (refusal := access.rules_refusal(vault_root, rel, text)) is not None:
+                    raise ValueError(f"WRITE_REFUSED: {rel}: {refusal}")
             reason = access.writable_reason(vault_root, rel)
             if reason is not None:
                 raise ValueError(f"WRITE_REFUSED: {rel}: {reason}")

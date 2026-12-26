@@ -46,6 +46,8 @@ from . import (
     guards,
     multi_edit,
     record_page,
+    runtime_heap,
+    runtime_pauses,
     skills_extension,
 )
 from . import commands as commands_module
@@ -1867,8 +1869,9 @@ def local_http_allowed(bind_host: str) -> bool:
 
     `/api/*` keeps its own independent bearer check (`server_rest._rest_gate`)
     and is unaffected by this. What this actually relaxes is the MCP endpoints,
-    which become reachable by any local process — the boundary a local stdio
-    server already has.
+    whose stored content becomes reachable by any local process that presents
+    that same key. `run` serves this mode only to a loopback `Host` and, when a
+    request has one, a loopback `Origin`.
     """
     if bind_host.strip() not in _LOOPBACK_HOSTS:
         return False
@@ -1954,6 +1957,8 @@ def run(
         log_dir if log_dir is not None else resolve_log_dir(),
         process="door" if read_door.in_door() else "server", queued=transport != "stdio",
     )
+    stop_watching = runtime_pauses.start()
+    stop_tending = runtime_heap.start()
 
     try:
         resolved_host = os.environ.get("EVERMATTER_HOST") or host or "127.0.0.1"
@@ -1962,11 +1967,12 @@ def run(
             log.warning(
                 "evermatter starting LOOPBACK-ONLY on %s: GitHub OAuth is skipped because "
                 "the bind host is loopback, EVERMATTER_BASE_URL is unset, and "
-                "EVERMATTER_REST_API_KEY is set. /api/* still requires that bearer key. "
-                "The MCP endpoints are reachable by any local process — the same "
-                "boundary a local stdio server already has, but wider than a "
-                "single-parent stdio pipe on a shared machine. Set EVERMATTER_BASE_URL "
-                "and the GitHub OAuth block for a remote connector.",
+                "EVERMATTER_REST_API_KEY is set. /api/* and the MCP endpoints take that key as "
+                "the bearer token. Every address answers only a request sent to 127.0.0.1, "
+                "[::1] or localhost, and a page only from a loopback origin. Any local process "
+                "that has the key can use them, and is the owner on /api/*, so give it only to "
+                "clients that you trust. "
+                "Set EVERMATTER_BASE_URL and the GitHub OAuth block for a remote connector.",
                 resolved_host,
             )
         mcp = build_server(
@@ -2009,6 +2015,10 @@ def run(
                 uvicorn_config["uds"] = str(worker_socket)
                 uvicorn_config["timeout_keep_alive"] = WORKER_KEEP_ALIVE_SECONDS
             worker_options: dict[str, object] = {"uvicorn_config": uvicorn_config}
+            if not require_auth:
+                # FastMCP's own check, ahead of every route: a loopback Host, and a loopback Origin when there is one.
+                # The empty lists keep FastMCP's own settings from adding another host or origin.
+                worker_options |= {"host_origin_protection": True, "allowed_hosts": [], "allowed_origins": []}
             if read_door.in_door():
                 worker_options["show_banner"] = False  # Its version check is one request to the package index per start.
             else:
@@ -2031,6 +2041,8 @@ def run(
                 **worker_options,
             )
     finally:
+        stop_tending()
+        stop_watching()
         if log_handler is not None:
             logging.getLogger().removeHandler(log_handler)
             log_handler.close()
