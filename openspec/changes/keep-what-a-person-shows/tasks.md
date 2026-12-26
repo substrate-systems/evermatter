@@ -6,7 +6,7 @@
 
 - [x] 2.1 In each of its modes, the prompt hook of Claude Code and Codex adds the picture text to a prompt with a pasted picture, once, also when the picture is the whole prompt. It adds none at the levels `off` and `light`, or where the prompt only quotes the client's mark.
 - [x] 2.2 The generated plugin copies carry the new texts.
-- [x] 2.3 The answer to a picture that is sent for a `save_source` or `save_evidence` call, or for `upload_files`, names its meaning as the next step, with the link.
+- [x] 2.3 The answer to a picture that is sent for a `save_source` or `save_evidence` call names its meaning as the next step, with the link.
 - [x] 2.4 The tool-result hook of Claude Code can set up the upload block and give the finished send command.
 - [x] 2.5 That command comes only as the requirements of the spec delta on the send command state, from "The hook's own connection is the server whose tools its install names" to "Only the person's own configuration vouches for the upload host".
 - [x] 2.6 The answer to a picture's save says what a client that cannot send the file does.

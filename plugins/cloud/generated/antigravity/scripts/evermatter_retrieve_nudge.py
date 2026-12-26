@@ -832,7 +832,9 @@ def _prompt(data: dict) -> str:
 
 #: How Claude Code hands a helper's report to the session that started it, with or without the client's line above it.
 #: A message from another session has an envelope of its own and may bring a task, so it is not one of these.
-_HELPER_REPORT = re.compile(r"\A\s*(?:Another Claude session sent a message[^\n<]*\n\s*)?<agent-message\s")
+_HELPER_REPORT = re.compile(
+    r"\A\s*(?:Another Claude session sent a message[^\n<]*\n\s*)?<agent-message from=[^>\n]+>.*</agent-message>", re.DOTALL,
+)
 
 
 def _is_task_control_event(data: dict) -> bool:
@@ -1197,7 +1199,7 @@ _PASTED_PICTURE = re.compile(r"\[Image #\d+\]")
 #: Where that mark is only quoted, such as in a report about pictures: code, a pasted text, a line that quotes another
 #: message, and the mark in quotation marks. No picture comes with it.
 _QUOTED_TEXT = re.compile(
-    r"```.*?(?:```|\Z)|`[^`\n]*`|<pasted_content\b.*?(?:</pasted_content\b[^>]*>|\Z)|^[ \t]*>[^\n]*|[\"'“‘«]\[Image #\d+\]",
+    r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]*`|<pasted_content\b.*?(?:</pasted_content\b[^>]*>|\Z)|^[ \t]*>[^\n]*|[\"'“‘«]\[Image #\d+\]",
     re.DOTALL | re.MULTILINE,
 )
 #: Sent only with a prompt that carries a pasted picture: the client keeps the file in a temporary folder, so a picture
@@ -6636,7 +6638,7 @@ def _prompt_context(data: dict) -> str:
     # Explicit env still wins; the prominence level only moves the default.
     mode = _inject_mode()
     if level is None and mode != _MCP_MODE:
-        return ""  # only native activation has a text for a level that is not known
+        return _picture_capture(prompt)  # the other texts of this mode need a level that is known
     preset = _PROMINENCE_PRESETS.get(level) or (0, 0, 0, 0)  # native activation reads no thresholds
     min_chars = _env_int(
         "EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS", 0 if mode == _MCP_MODE else preset[0]

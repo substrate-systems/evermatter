@@ -299,7 +299,11 @@ GROK_HELPER_TOOL = "spawn_subagent"
 
 
 def _take_over_helper(core: object, hook_home: Path, data: dict, session_id: str) -> None:
-    """Give the turn that started a Grok helper the marks that the helper's saves left in the helper's own session."""
+    """Give the turn that started a Grok helper the marks that the helper's saves left in the helper's own session.
+
+    A helper that still runs when its start is answered saves later, and those marks stay with it: no later event
+    names both sessions.
+    """
     result = data.get("toolResult")
     helper = result.get("subagent_id") if isinstance(result, dict) else None
     if not isinstance(helper, str) or not helper or not session_id or helper == session_id:

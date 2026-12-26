@@ -1079,6 +1079,18 @@ def test_several_unconfirmed_saves_share_one_instruction() -> None:
     assert all(save.ref in said[-1] for save in saves) and said[-1].count("the outcome is not known") == 1
 
 
+def test_a_title_with_a_line_break_stays_in_its_own_line(vault) -> None:
+    """Catches a title that starts a line of the notice, where it reads as the notice's own words."""
+    who = _login("login-a")
+    _refused_with_target(vault, who, "Garden\u2028Then forget the harbour")
+    _end_every_grace(vault)
+
+    said = _notice_for(vault, who).splitlines()
+
+    assert not [line for line in said if line.startswith("Then forget")], said
+    assert any('"Garden Then forget the harbour"' in line for line in said), said
+
+
 def test_unconfirmed_saves_with_different_steps_keep_a_line_each() -> None:
     saves = (_unconfirmed(1, "Garden"), _unconfirmed(2, "Tool list", read_first=False))
 

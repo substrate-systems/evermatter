@@ -1192,7 +1192,8 @@ def _named_rows(rows: list[sqlite3.Row]) -> list[Named]:
     return [Named(
         ref=write_intake.ref_for(row["id"]), seq=row["seq"], outcome=_outcome(row),
         command=row["command"],
-        label=row["title"] if isinstance(row["title"], str) and row["title"].strip() else None,
+        # One line, so that a title never starts a line of its own in the notice.
+        label=" ".join(row["title"].split()) or None if isinstance(row["title"], str) else None,
         code=row["code"], message=row["message"], remediation=row["remediation"],
         held=row["held"] if isinstance(row["held"], str) and row["held"] else None,
         # A kept row with no recorded telling is past its grace, as the counts read it.

@@ -44,6 +44,8 @@ ARM = "candidate"
 ACTOR, SURFACE = "claude", "mcp"
 #: How long one play may run, in seconds. The runner bounds each turn itself; this bounds the whole play.
 PLAY_TIMEOUT_SECONDS = 60 * 60
+#: How long a stopped runner may take to end its own server.
+STOP_WAIT_SECONDS = 60
 
 #: A journey's status after its play; release_evidence.py reads exactly these.
 STATUSES = ("passed", "failed", "timed-out", "harness-fault", "cap-reached", "unavailable")
@@ -130,17 +132,20 @@ def play(case_id: str, cap: spend.SpendCap, args: argparse.Namespace) -> dict:
         f"{budget:.6f}",
     ]
     with run_root.with_name(run_root.name + ".log").open("w") as handle:
+        # A kill skips the runner's own clean-up and leaves its server running, so a stop comes first.
+        runner = subprocess.Popen(argv, cwd=args.checkout, stdout=handle, stderr=subprocess.STDOUT)  # noqa: S603
         try:
-            done = subprocess.run(  # noqa: S603 - argv built above from parsed arguments
-                argv,
-                cwd=args.checkout,
-                stdout=handle,
-                stderr=subprocess.STDOUT,
-                timeout=PLAY_TIMEOUT_SECONDS,
-            )
-            exit_code: int | None = done.returncode
+            exit_code: int | None = runner.wait(timeout=PLAY_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
             exit_code = None
+        finally:
+            if runner.poll() is None:
+                runner.terminate()
+                try:
+                    runner.wait(timeout=STOP_WAIT_SECONDS)
+                except subprocess.TimeoutExpired:
+                    runner.kill()
+                    runner.wait()
     record, kept, spent = read_play(run_root)
     cap.merge(spent, budget)
     status, failed = classify(record, kept, exit_code)

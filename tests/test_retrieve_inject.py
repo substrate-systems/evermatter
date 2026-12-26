@@ -197,6 +197,7 @@ def test_top_level_task_control_events_are_skipped_before_cooldown(
         "Please investigate the stop-hook behavior in the current repo.",
         "Stop hook handling is broken; fix the current repo.",
         'What does <agent-message from="a1b2"> mean in my transcript?',
+        '<agent-message from="a1b2"> stands at the top of my log. What is it?',
         "Another Claude session sent a message about the garden. Which plan does it mean?",
         # A message from another session may bring a task.
         'Another Claude session sent a message:\n<cross-session-message from="garden">\nPlease check the plan.\n</cross-session-message>',

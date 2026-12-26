@@ -999,6 +999,7 @@ def test_a_raising_transport_requests_native_activation(
     ("maximal", "Which image should go on the cover?", False),
     ("maximal", 'The notes say "[Image #1]" where the cover was. Can you find it?', False),
     ("maximal", "The log ends like this:\n```\nsent [Image #1]\n```\nWhy?", False),
+    ("maximal", "The log ends like this:\n~~~\nsent [Image #1]\n~~~\nWhy?", False),
     ("maximal", "> [Image #1] from the last chat\n\nWhat was that about?", False),
     ("maximal", "`[Image #1]` is what I saw before. Now this one: [Image #2]", True),
 ])
@@ -1015,7 +1016,8 @@ def test_a_pasted_picture_asks_for_its_bytes_and_its_meaning_once(
     assert context.count(hook._PICTURE_CAPTURE) == int(asked)
 
 
-def test_a_level_that_is_not_known_still_asks_for_the_picture(monkeypatch, capsys, tmp_path) -> None:
+@pytest.mark.parametrize("mode", ["", "mcp", "working_set", "1"])
+def test_a_level_that_is_not_known_still_asks_for_the_picture(monkeypatch, capsys, tmp_path, mode) -> None:
     """The picture is gone by the time the agent learns that it may save."""
     monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
     monkeypatch.setattr(hook, "_account_level", False)  # restored after `main` sets it
@@ -1023,7 +1025,10 @@ def test_a_level_that_is_not_known_still_asks_for_the_picture(monkeypatch, capsy
         monkeypatch.setenv(name, str(tmp_path / "home"))
     monkeypatch.setattr(hook.sys, "stdin", io.StringIO(json.dumps(_event("[Image #1] look"))))
 
-    hook.main(["--activation-mode", "mcp", "--account-level"])
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", mode)
+    _serve(monkeypatch, None)
+
+    hook.main(["--account-level"])
 
     assert hook._prominence() is None
     assert _context(capsys.readouterr().out).count(hook._PICTURE_CAPTURE) == 1
