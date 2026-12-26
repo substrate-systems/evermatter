@@ -230,7 +230,7 @@ class Answer:
         if isinstance(result.get("content"), list):
             around["content"] = [
                 {**part, "text": _same_or_text(part["text"], structured)}
-                if isinstance(part, dict) and isinstance(part.get("text"), str) else part for part in result["content"]]
+                if isinstance(part, dict) and "text" in part else part for part in result["content"]]
         return cls(structured, {**message, "result": around}, None, events)
 
     @classmethod
@@ -276,7 +276,10 @@ def _message(text: str) -> tuple[dict[str, Any], tuple[Any, ...]]:
                 if key == "data":
                     data.append(value.removeprefix(" "))
                 elif key == "event":
-                    kind = value.lstrip() or "message"
+                    kind = value.removeprefix(" ") or "message"
+                elif key in ("id", "retry"):
+                    # Preserve stream controls even on a line without a message. Comments only keep the stream open.
+                    events.append(((key, value.removeprefix(" ")), None))
             if data:
                 events.append((kind, _json("\n".join(data))))
     for index in reversed(range(len(events))):
@@ -287,8 +290,10 @@ def _message(text: str) -> tuple[dict[str, Any], tuple[Any, ...]]:
     raise ValueError("the reply answers no call")
 
 
-def _same_or_text(text: str, structured: Any) -> Any:
+def _same_or_text(text: Any, structured: Any) -> Any:
     """A repeated result must repeat the presentation order too."""
+    if not isinstance(text, str):
+        return {"literal": text}  # A malformed text block cannot impersonate the marker below.
     try:
         if json.dumps(_json(text), ensure_ascii=False) == json.dumps(structured, ensure_ascii=False):
             return {"repeats": True}
@@ -653,8 +658,15 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     difference when the engine says the same gap of itself: then it is no matter of the worker's one call.
     """
     ours, theirs = (Answer.read(reply, rest=rest) for reply in (worker, door))
+    events_differ = json.dumps(ours.events) != json.dumps(theirs.events)
+    extra_pages = (_beyond([event for _, event in theirs.events], [event for _, event in ours.events], None)
+                   if events_differ else [])
     if unavailable := _unavailable(ours):
-        return unavailable
+        if not events_differ:
+            return unavailable
+        # A busy worker gives no oracle for the result, but it does not explain another message.
+        classes = (reply_judge.GOVERNANCE,) if extra_pages else ()
+        return Compared("differs", (*classes, "$.events:order", _NOT_COMPARED + unavailable.verdict))
     mine, its = ours.result, theirs.result
     both = isinstance(mine, dict) and isinstance(its, dict)
     known = None if marks is None else marks[0]
@@ -734,11 +746,13 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         excused[WORKER_WARMING] = quotes
     if ours.refused != theirs.refused:
         found.append(f"$.refused.{ours.refused}:{'missing' if theirs.refused is None else 'value'}")
-    else:
-        found += _differences(ours.around, theirs.around)
-    if json.dumps(ours.events) != json.dumps(theirs.events):
+    elif not reply_judge.same(ours.around, theirs.around):
+        # A field of the protocol cannot borrow the volatility of a field in the tool's own result.
+        found += _differences(ours.around, theirs.around) or ["$.envelope:value"]
+        beyond.extend(_beyond(theirs.around, ours.around, known))
+    if events_differ:
         found.append("$.events:order")
-        beyond.extend(_beyond([event for _, event in theirs.events], [event for _, event in ours.events], known))
+        beyond.extend(extra_pages)
     leaked = cut and _withheld_there(beyond, theirs.result, ours.result, known or [], kept_back or {})
     harmless = not alone and not leaked and all(map(lets_go or (lambda _name: False), beyond))
     if behind and recall and (found or beyond) and harmless:

@@ -1950,6 +1950,31 @@ def test_the_caller_sees_more_than_the_last_result(worker, door):
     assert compare(worker, door).verdict == "differs"
 
 
+def test_stream_controls_and_messages_count_but_a_heartbeat_does_not():
+    reply = mcp(REPLY, sse=True)
+    ping = b": stream-ready\r\n\r\n"
+    notice = b'data: {"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info"}}\n\n'
+    assert compare(mcp(REPLY), ping + reply).verdict == "same"
+    assert compare(notice + reply, ping + notice + reply).verdict == "same"
+    for changed in (reply + notice, b"id: another\n" + reply, b"retry: 300\n\n" + reply,
+                    reply.replace(b'"id": 1', b'"id": 2'), mcp(dict(reversed(REPLY.items())))):
+        assert compare(reply, changed).verdict == "differs"
+    earlier = mcp({"path": HIDDEN}, sse=True)
+    for worker in (reply, mcp(None, error="QUERY_BUSY: ask again")):
+        assert "governance" in compare(worker, earlier + reply).classes
+
+
+def test_the_envelope_cannot_impersonate_a_generated_field_or_a_repeated_result():
+    worker = mcp(REPLY)
+    message = json.loads(worker)
+    for extra in ({"served_context_id": "extra"}, {"path": HIDDEN}):
+        assert compare(worker, json.dumps({**message, **extra}).encode()).verdict == "differs"
+    message["result"]["content"][0]["text"] = {"repeats": True}
+    assert compare(worker, json.dumps(message).encode()).verdict == "differs"
+    with pytest.raises(ValueError):
+        compare(worker, worker.replace(b'"id": 1', b'"id": 2, "id": 1'))
+
+
 @pytest.mark.parametrize("first", [WRONG, A_PAGE_TOO_MANY, UNTOLD], ids=["body", "page", "notice"])
 def test_recovery_keeps_both_observations_and_never_earns_a_match(halves, monkeypatch, first):
     worker = TOLD if first == UNTOLD else mcp(REPLY)
