@@ -1017,13 +1017,16 @@ def test_a_pasted_picture_asks_for_its_bytes_and_its_meaning_once(
 
 def test_a_level_that_is_not_known_still_asks_for_the_picture(monkeypatch, capsys, tmp_path) -> None:
     """The picture is gone by the time the agent learns that it may save."""
-    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
     monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
-    monkeypatch.setattr(hook, "_account_level", True)
+    monkeypatch.setattr(hook, "_account_level", False)  # restored after `main` sets it
+    for name in ("HOME", "USERPROFILE", "EVERMATTER_HOOK_HOME"):
+        monkeypatch.setenv(name, str(tmp_path / "home"))
+    monkeypatch.setattr(hook.sys, "stdin", io.StringIO(json.dumps(_event("[Image #1] look"))))
 
-    context = _context(_run(monkeypatch, capsys, _event("[Image #1] look"), tmp_path / "home"))
+    hook.main(["--activation-mode", "mcp", "--account-level"])
 
-    assert hook._prominence() is None and context.count(hook._PICTURE_CAPTURE) == 1
+    assert hook._prominence() is None
+    assert _context(capsys.readouterr().out).count(hook._PICTURE_CAPTURE) == 1
 
 
 def test_the_default_mode_asks_for_each_pasted_picture_and_reminds_once(monkeypatch, capsys, tmp_path) -> None:
