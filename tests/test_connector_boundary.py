@@ -575,6 +575,11 @@ def test_capture_namespace_rejects_private_writes_even_from_unrestricted_owner(c
             vault_module.batch_atomic_write([
                 vault_module.PlannedWrite(target, "---\nproject: private-project\n---\nprivate body\n"),
             ], vault_root=vault)
+        from evermatter import save_targets
+
+        page = {"kind": "page", "path": target.relative_to(vault).as_posix()}
+        outside = {"kind": "page", "path": PUBLIC}
+        assert save_targets.allowed(vault, [page, outside]) == [outside]
     assert not target.exists()
 
 
@@ -1109,3 +1114,14 @@ def test_no_writer_moves_protected_content_into_a_capture_namespace(configured_b
             commands.op_move_file(vault, old_path=PRIVATE, new_path="Knowledge Base/Capture/private.md")
     assert (vault / PRIVATE).exists()
     assert not (vault / "Knowledge Base/Capture/private.md").exists()
+
+
+def test_a_change_of_capture_folders_invalidates_a_save(configured_boundary, vault):
+    from evermatter import read_engine_client
+
+    config, _ = configured_boundary
+    before = read_engine_client.governance_digest(vault)
+    data = json.loads(config.read_text(encoding="utf-8"))
+    data["capture_paths"].append("Knowledge Base/Notes")
+    config.write_text(json.dumps(data), encoding="utf-8")
+    assert read_engine_client.governance_digest(vault) != before

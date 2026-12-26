@@ -63,6 +63,22 @@ def test_noop_under_threshold(vault: Path, log_newline: str) -> None:
     assert log_file.read_text(encoding="utf-8") == original
 
 
+def test_short_entries_rotate_beyond_two_recent_windows(vault: Path, log_newline: str) -> None:
+    limit = 2 * LOG_ROTATE_KEEP_ENTRIES
+    log_file, _ = _seed_log(vault, limit, log_newline)
+    assert rotate_log_if_needed(vault) is None
+    _seed_log(vault, limit + 1, log_newline)
+    before = log_file.read_bytes()
+    assert len(before) < vault_module.LOG_ROTATE_BYTES_DEFAULT
+    assert rotate_log_if_needed(vault)
+    live = log_file.read_bytes()
+    assert live.count(b"## [") == LOG_ROTATE_KEEP_ENTRIES
+    (archive,) = (log_file.parent / "_archive" / "logs").glob("log-*.md")
+    tail = archive.read_bytes()
+    assert live + tail[tail.index(b"## ["):] == before
+    assert rotate_log_if_needed(vault) is None
+
+
 def test_rotation_keeps_newest_and_archives_tail_byte_exact(
     vault: Path, monkeypatch: pytest.MonkeyPatch, log_newline: str
 ) -> None:
@@ -281,6 +297,20 @@ def test_log_entry_insertion_matches_the_logs_own_line_endings(log_newline: str)
     assert body.lstrip(log_newline).startswith("## [2026-08-19]"), "newest entry goes first"
     naked_lf = once.replace("\r\n", "")
     assert ("\n" in naked_lf) is (log_newline == "\n"), "no mixed line endings"
+
+
+def test_archived_operation_times_outweigh_filename_order(vault: Path) -> None:
+    page = "Knowledge Base/Notes/Insights/crane.md"
+    archives = vault / "Knowledge Base" / "_archive" / "logs"
+    archives.mkdir(parents=True, exist_ok=True)
+    for token, day in (("f", "01"), ("0", "03"), ("9", "02")):
+        date = f"2026-01-{day}"
+        text = prepend_log_entry(
+            HEADER, date_iso=date, op="note", rel_path_no_ext=page.removesuffix(".md"), body="A write.",
+            provenance={"version": 1, "path": page, "operation_id": day, "server_at": f"{date}T00:00:00+00:00"},
+        )
+        (archives / f"log-{token * 20}.md").write_text(text, encoding="utf-8")
+    assert latest_operation_id(vault, page) == "03"
 
 
 def test_the_latest_operation_id_of_a_page_is_found_in_the_live_log_before_any_archive(
