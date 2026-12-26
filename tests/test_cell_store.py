@@ -19,7 +19,15 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, RELEASED, queue_writes, vault  # noqa: F401
 
 from evermatter import __main__ as cli
-from evermatter import cell_init, cell_lease, cell_store, cloud_import, cloud_import_job, lexstore, warmup
+from evermatter import (
+    cell_init,
+    cell_lease,
+    cell_store,
+    cloud_import,
+    cloud_import_job,
+    lexstore,
+    warmup,
+)
 from evermatter.collection_store import capability, custody
 from evermatter.vault_store import availability, mode
 
