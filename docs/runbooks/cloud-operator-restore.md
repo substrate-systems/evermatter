@@ -135,7 +135,8 @@ POINT=$(point pre-upgrade-snapshot)
 
 The daily or hourly backup Job read the cell's whole store and found a broken page in it or in its writer coordinator.
 The Job kept the new snapshot, because it holds the newest saves, and pruned nothing, so the older snapshots stay.
-The cell still serves, and each later backup reports the same code.
+The cell still serves, and each later daily or hourly backup reports the same code. A backup before an upgrade prunes
+nothing and does not make this check.
 
 1. Do not delete a snapshot and do not start an upgrade of the cell.
 2. Choose an older snapshot and run a drill of it, as "Run a drill" says. A restore refuses a damaged store.
