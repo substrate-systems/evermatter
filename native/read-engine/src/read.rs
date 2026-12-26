@@ -2073,7 +2073,7 @@ fn missing_ref(request: &Request, id: &str, revision: Option<i64>) -> Reply {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Duration;
 
     use super::*;
@@ -2161,7 +2161,7 @@ mod tests {
         }
     }
 
-    fn state() -> State {
+    pub(crate) fn state() -> State {
         serde_json::from_value(serde_json::json!({
             "surface": {"kind": "mcp", "links_by_title": false, "sensing": false},
             "vault": {
