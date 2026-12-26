@@ -891,11 +891,11 @@ def test_yaml_only_project_edit_reports_lag_then_refreshes_without_restart(
     index.rebuild(freshness_stamp="unchanged-markdown")
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
     real_schedule = working_set_runtime._schedule_build
-    scheduled: list[tuple[Path, str]] = []
+    scheduled: list[tuple[Path, dict]] = []
     monkeypatch.setattr(
         working_set_runtime,
         "_schedule_build",
-        lambda root, *, freshness_stamp="", **_kwargs: scheduled.append((root, freshness_stamp)),
+        lambda root, **trigger: scheduled.append((root, trigger)),
     )
     before = working_set_runtime.serve(
         seeded, turn="Maritime Route", max_chars=2000, freshness_key="unchanged-markdown"
@@ -920,8 +920,9 @@ def test_yaml_only_project_edit_reports_lag_then_refreshes_without_restart(
         seeded, turn="Maritime Route", max_chars=2000, freshness_key="unchanged-markdown"
     )
     assert first["generation"].get("index_stale") is True
-    assert [stamp for _root, stamp in scheduled] == ["unchanged-markdown"]
-    real_schedule(scheduled[0][0], freshness_stamp=scheduled[0][1])
+    [(root, trigger)] = scheduled
+    assert trigger["freshness_stamp"] == "unchanged-markdown"
+    real_schedule(root, **trigger)
     _join_scheduled_builds()
 
     scheduled.clear()
