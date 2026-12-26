@@ -11,14 +11,15 @@ The closest option exists today. An agent with web search finds video links itse
 
 ## What Changes
 
-- A new typed tool, `find_videos`, searches a video platform for a question on a personal server. It returns candidates with title, channel, length, views, an approximate date and the link. Any detail may be `unknown`. It saves nothing.
+- A new typed tool, `search_public_transcripts`, searches a video platform for a question on a personal server. It returns passages, or with `read=false` candidates with title, channel, length, views, an approximate date and the link. Any detail may be `unknown`. It saves nothing.
 - The search runs in the contained resolver child as its own `search` step, with a checked query and limit, and no login. The parent rebuilds each link from the video's id.
 - A provider row gains a `search` attribute and a short `platform` name. The tool's platform list and its refusal come from those rows.
-- `find_videos` takes a `maker`, given as a name, a nickname or a handle. The site's own channel search resolves it. The reply names the channel that was used, marks it as a guess unless a handle or a channel link was given, and offers the next ones.
-- `find_videos` with `read=true` reads the captions of the candidates and returns the passages that hold the topic's words, each with its minute and a link to that minute. It saves nothing in the vault.
+- `search_public_transcripts` takes a `maker`, given as a name, a nickname or a handle. The site's own channel search resolves it. The reply names the channel that was used, marks it as a guess unless a handle or a channel link was given, and offers the next ones.
+- `search_public_transcripts` reads the captions of the candidates and returns the passages that hold the topic's words, each with its minute and a link to that minute. It saves nothing in the vault.
+- Transcripts that the person saved come first. The tool text, the opening instructions and the skill send the agent to `search_memory`, then to this tool for what is missing or newer. The tool never searches memory, and `search_memory` never searches a site, so a private question goes to no site unnoticed. The reply names the saved Source of each returned video that memory holds.
 - The reply names each video that it read and each that it could not read. It never presents an unread video as silence.
 - The resolver child marks a video that the site withholds. Today it reads as a video without captions. A link save of such a video keeps its outcome and its details.
-- The media skill's front matter triggers on questions about what a video maker said, also by nickname, and about public experience or opinion of a product, a place or a public topic that the person's own memory does not answer. The server's opening instructions gain one clause for the same questions without a link, where `find_videos` is listed. The clause asks for no save. A link that the person gives still goes to `save_source` first.
+- The media skill's front matter triggers on questions about what a video maker said, also by nickname, and about public experience or opinion of a product, a place or a public topic that the person's own memory does not answer. The server's opening instructions gain one clause for the same questions without a link, where `search_public_transcripts` is listed. The clause asks for no save. A link that the person gives still goes to `save_source` first.
 - The media skill describes the research order: search, passages read from the captions without saving, comments when the question needs other people's experience, then an answer that cites each video and minute and keeps commenters' reports apart from the video's claims.
 - The search reply says that the step cost nothing. The answer says how many videos and comments the agent read.
 
@@ -50,7 +51,7 @@ A paid transcript supplier is its own change. It uses the supplier mechanism tha
 ### Modified Capabilities
 
 - `link-acquisition`: the `media-text` route may read a bounded number of videos that a search named, the resolver child takes a `search` step, and a video that the site withholds is told apart from one without captions.
-- `call-ledger`: the text arguments of `find_videos` are recorded by length only.
+- `call-ledger`: the text arguments of `search_public_transcripts` are recorded by length only.
 
 ### New Capabilities
 

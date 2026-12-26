@@ -475,7 +475,7 @@ def test_the_words_of_a_video_question_reach_no_log_ledger_row_or_error(saves, m
 
     monkeypatch.setattr(media_text, "read_listing", listing)
 
-    reply = saves.call("find_videos", {"topic": "vexillology"})
+    reply = saves.call("search_public_transcripts", {"topic": "vexillology"})
 
     call_ledger.reset_chain_cache()
     assert reply["outcome"] == ("not_searched" if cause else "found")
@@ -484,7 +484,7 @@ def test_the_words_of_a_video_question_reach_no_log_ledger_row_or_error(saves, m
     kept = [path for path in tmp_path.rglob("*") if path.is_file()]
     # The ledger hashes an argument in its own envelope.
     held = {b"vexillology", hashlib.sha256(call_ledger.canonical_json({"v": "vexillology"})).hexdigest().encode()}
-    assert '"find_videos"' in row and not [path for path in kept for words in held if words in path.read_bytes()]
+    assert '"search_public_transcripts"' in row and not [path for path in kept for words in held if words in path.read_bytes()]
 
 
 def test_a_search_can_stay_within_chosen_saved_videos(saves, video):

@@ -23,7 +23,7 @@ The resolver (yt-dlp) can search YouTube with no login or key. Its search entrie
 
 ### D1. Search is its own typed tool
 
-`find_videos(topic?, maker?, read?, video?, at?, platform?, limit?)` returns candidates, or passages with `read=true` (D10), and saves nothing. `topic` is required unless `video` and `at` are given. The agent calls `save_source(url, parts=...)` for a video that the person wants to keep.
+`search_public_transcripts(topic?, maker?, read?, link?, at?, platform?, limit?)` returns passages (D10), or candidates with `read=false`, and saves nothing. `topic` is required unless `link` and `at` are given. The agent calls `save_source(url, parts=...)` for a video that the person wants to keep.
 
 The tool is a typed tool, not an operation of a door. Its hints are its own: read-only, idempotent, not destructive, open-world.
 
@@ -71,13 +71,13 @@ A provider row gains two attributes:
 
 The media skill's front matter gains a trigger: the person asks what a video, a channel or a public video maker said, or asks about public experience or opinion of a product, a place or a public topic that the person's own memory does not answer. A name that memory does not know, asked with a public topic, is tried as a maker. The skill then loads without a named video. A name goes to the site only when the person's words fit a public maker. When they fit somebody the person knows ("told me", "at work", a private matter), the agent looks in memory, asks who it is, and sends nothing. A question about the person's own circle, such as what a team said, does not match: memory answers it, and it never goes to a video site.
 
-The server's opening instructions gain one clause for the same case, worded to hold on every deployment: for what a video maker or people online say, asked without a link, call `find_videos` where it is listed. It says nothing about saving, because reading needs none. The existing clause for a link that the person gives stays and wins: a shared link with "what does it say?" still calls `save_source` first. The build takes the room from words that no spec or test pins, and names them in the diff. The opening instructions are one text for every deployment, so the clause names the tool's presence instead of assuming it. Where the tool is not listed, as on Cloud today, the skill tells the agent to use its own web search, and to say when this deployment keeps video links without their text. A client that defers tool texts shows an agent only those instructions and the tool names. The clause stays within the 900-character limit of the opening instructions, so other words there get shorter.
+The server's opening instructions gain one clause for the same case, worded to hold on every deployment: for what a video maker or people online say, asked without a link, call `search_public_transcripts` where it is listed. It says nothing about saving, because reading needs none. The existing clause for a link that the person gives stays and wins: a shared link with "what does it say?" still calls `save_source` first. The build takes the room from words that no spec or test pins, and names them in the diff. The opening instructions are one text for every deployment, so the clause names the tool's presence instead of assuming it. Where the tool is not listed, as on Cloud today, the skill tells the agent to use its own web search, and to say when this deployment keeps video links without their text. A client that defers tool texts shows an agent only those instructions and the tool names. The clause stays within the 900-character limit of the opening instructions, so other words there get shorter.
 
 ### D6. Cost and privacy on a personal server
 
 The reply says that the step cost nothing. The skill tells the agent to say, in its answer, how many videos and how many comments it read.
 
-The query goes from the person's server to the site, and nowhere else. The server keeps no copy of its text or of a hash of it: not in the logs, the call ledger, the diagnostics or an error. The call ledger hashes every argument except those whose names it records by length only, and a hash of a short query can be confirmed by guessing. So the arguments `topic`, `maker`, `video` and `at` are recorded by length only in the rows of `find_videos`. The rule names the tool, because other tools have an argument called `topic`, and their rows stay unchanged. The `call-ledger` spec gains this exception. An extractor error can name the query, so the child scrubs it as it scrubs addresses. The skill tells the agent to build a query from the subject's terms, without personal details about the person or the people around them. A public maker, product or place that the question is about stays in.
+The query goes from the person's server to the site, and nowhere else. The server keeps no copy of its text or of a hash of it: not in the logs, the call ledger, the diagnostics or an error. The call ledger hashes every argument except those whose names it records by length only, and a hash of a short query can be confirmed by guessing. So the arguments `topic`, `maker`, `link` and `at` are recorded by length only in the rows of `search_public_transcripts`. The rule names the tool, because other tools have an argument called `topic`, and their rows stay unchanged. The `call-ledger` spec gains this exception. An extractor error can name the query, so the child scrubs it as it scrubs addresses. The skill tells the agent to build a query from the subject's terms, without personal details about the person or the people around them. A public maker, product or place that the question is about stays in.
 
 ### D7. Failures
 
@@ -100,7 +100,7 @@ A vault runs at most two searches at once. A search above that bound is refused 
 The shipped media skill tells the agent:
 
 1. Search with subject terms. Choose a few videos that fit, using length, views and date.
-2. For what a maker said, or what videos say, asked without a link, call `find_videos` with `read=true` and, when the person named one, the `maker`. A link that the person gives goes to `save_source` first, and its question is answered from that Source. Read around a passage before quoting it, because a speaker also reads out other people's words.
+2. For what a maker said, or what videos say, asked without a link, search saved transcripts with `search_memory` first. For what is missing or may be newer, call `search_public_transcripts` and, when the person named one, the `maker`. A link that the person gives goes to `save_source` first, and its question is answered from that Source. Read around a passage before quoting it, because a speaker also reads out other people's words.
 3. Save a video's captions with `save_source` when the person wants to keep it or the work goes on past this answer. Then read passages with `search_memory`, limited to the saved Sources.
 4. When the question needs other people's experience, save the one or two videos that fit best, if saving is allowed, with a small number of comments, such as 100. Comments have no unsaved route. Without permission to save, answer from the passages and say so.
 5. When a part reads `pending`, answer from what is saved, say that the comments are on their way, and offer to look again. The same `save_source` call reports them later.
@@ -122,7 +122,7 @@ A small comment count keeps each comments job short, so more of them finish with
 
 ### D10. Passages without saving
 
-With `read=true`, the server reads the captions of the candidates with the resolver's `text` step and returns passages. A passage is about 45 seconds of speech, with the video, its channel and exact date, the minute, a link to that minute and the words.
+Unless `read` is false, the server reads the captions of the candidates with the resolver's `text` step and returns passages. A passage is about 45 seconds of speech, with the video, its channel and exact date, the minute, a link to that minute and the words.
 
 | Bound | Value |
 |---|---|
@@ -138,7 +138,7 @@ With `read=true`, the server reads the captions of the candidates with the resol
 - Two words match when they are equal, when one is the plural of the other, or when the shared stemmer of the text search gives them one stem. A word that holds a digit, such as a model's name, matches only itself and its plural. A word of two letters matches only itself and its plural, and one of a single letter only itself. A word of a script without spaces is looked for inside the text. A product name inside such a text is a word of its own. The marks that a script writes its vowels with belong to the word.
 - The words of the topic are matched singly: a passage with any of them counts, and rarer words weigh more. A word that more than two thirds of all passages hold, such as "of", does not make a passage count, once at least four videos are read. When every word of the topic is that common, all of them count. A word that did not match is not common, so filler words alone give no passage for it. The reply names the words that were left out. The rule counts the passages that were read, so no list of common words lives in code. The reply says that the order is a word match, and names the words that did not match as written, so the agent tries another term ("memory" for "RAM") or another spelling.
 - **A reply claims what matched, never what was said.** Captions write a name in their own way ("Wi-Fi", "RTX 4090"), and a text without spaces hides where a word ends. So a reply without a passage says that no passage matches the words as written, and that this does not show that nobody spoke of it.
-- The agent reads around a passage by calling again with `video` and `at`. It gets the words of three minutes with their times.
+- The agent reads around a passage by calling again with `link` and `at`. It gets the words of three minutes with their times.
 - Captions are a stranger's text, as D3 treats titles.
 - The captions stay in the server's disposable state, by video id. They never enter the vault, search or recall. Nothing of the question is kept with them.
 - When the 40 seconds end first, the reply holds what was read and names what is left. The same call goes on from the kept captions. The reads that are under way finish and are kept.
@@ -153,7 +153,7 @@ Today the child sets `ignore_no_formats_error`, and yt-dlp then turns the site's
 - **The signal is the refusal itself.** yt-dlp reports every such refusal through one call, `raise_no_formats`. The child records that the call happened. It does not look at the streams: yt-dlp adds preview images to the stream list after the refusal, so a withheld video can show entries there. It does not match the message's words either.
 - **It travels beside the details, not as a failure.** A withheld answer still holds the title, the uploader and the date. The child answers `ok` with those details, no captions and the mark `withheld`. A failure cause would make a link save file nothing.
 - **Captions win.** When the answer has the mark and also captions, the captions are used.
-- For `find_videos`, a video without captions is read a second time in the call, because the site sometimes leaves out a caption list once. After that, a video with the mark reads "could not be read now", and a video without it reads "no captions could be read". Neither reads as silence, and neither names a reason that the site did not state.
+- For `search_public_transcripts`, a video without captions is read a second time in the call, because the site sometimes leaves out a caption list once. After that, a video with the mark reads "could not be read now", and a video without it reads "no captions could be read". Neither reads as silence, and neither names a reason that the site did not state.
 - A read that fails with a cause of its own is named with that cause. For ten minutes its video is asked after the new ones, so reads that fail slowly cannot keep a later call from the others. Among the videos that failed or were withheld, the one with the longest wait comes first. When the time ends before a call gets to one of them, the reply names the earlier answer, so the advice to repeat a call stands only while a video has no answer yet. An answer of the same call always comes first. Some refusals leave neither a mark nor a cause, because yt-dlp goes on after a failed player request. Such a video reads "no captions could be read", which stays true.
 - The server stops asking when three videos in a row are withheld, or at the first `rate_limited`. Only a video that gives captions starts the count again; one without captions or with a failure neither counts nor starts it again. It marks the videos that are left "not asked". The next call for the same candidates asks those first and the withheld ones last, so it always gets further. The state keeps by video id, for one hour, that a video was withheld or gave no captions, so a call within that hour does not ask for it when it had no captions, and asks for it last when it was withheld. An unmarked refusal therefore stays "no captions" for up to an hour. The server never uses a login or a cookie, and never solves a bot check.
 - A withheld video that the site marks private, members-only, premium-only or sign-in-only explains itself. It neither counts towards that run nor resets it, and the reply says that the site gives it only to some people. A video that has not been shown yet is no candidate.
@@ -166,13 +166,30 @@ Today the child sets `ignore_no_formats_error`, and yt-dlp then turns the site's
 - When no video could be read, `next_step` follows the cause that the child reported, also when the time of the call ended, and never suggests that the maker used another word. For videos without captions it says to look for other videos.
 - For ten minutes after such an end, a call asks for one video first, and for the others only when the site gives captions for that one. A video that explains itself is passed over, and the next one is asked. Any other answer ends the asking of the call, and a failure keeps its own advice. A site that refuses an address refuses it for a while, and more requests can keep the refusal going.
 
-Every reply with `read=true` states how many videos were read, the dates that they span, and each video that was not read with its reason. When no passage holds a word of the topic, the reply says that no passage in the N videos read matches it as written, never that nothing was said. When the passages hold only words that are too common to count, it names those words instead.
+Every reply that read captions states how many videos were read, the dates that they span, and each video that was not read with its reason. When no passage holds a word of the topic, the reply says that no passage in the N videos read matches it as written, never that nothing was said. When the passages hold only words that are too common to count, it names those words instead.
 
 `save_source` keeps its outcomes on every path. A withheld video is still filed as `saved_link_only` with its details, and its comments job still opens. The mark changes only the reason, which says that the video could not be read now. A save reads once, as today.
 
 ### D12. The bound on what the route reads
 
-`ingest-media-links` lets the `media-text` route read only the one item that the person named. A search reads videos that nobody named. This change widens that rule for `find_videos` only: a call reads at most the videos of D10, only from the listings of D9, for one question that a person asked. It follows no link in a page, a description or a caption, and it runs in no background schedule. The rules on logins, cookies, bot checks and paywalls stay.
+`ingest-media-links` lets the `media-text` route read only the one item that the person named. A search reads videos that nobody named. This change widens that rule for `search_public_transcripts` only: a call reads at most the videos of D10, only from the listings of D9, for one question that a person asked. It follows no link in a page, a description or a caption, and it runs in no background schedule. The rules on logins, cookies, bot checks and paywalls stay.
+
+### D13. Saved transcripts and public ones
+
+A person asks what somebody said. They do not know, and need not know, whether the words sit in a recording of their own, in a video that they saved or on a public site. The answer joins them; the tools stay apart:
+
+- `search_memory` finds what the person holds, by meaning and by words, with the minute of a recording.
+- `search_public_transcripts` finds what they do not hold. It sends its terms to a site.
+
+One tool for both was the closest alternative. It would let one call send a private question to a site, it would repeat `search_memory`, and it would mix the person's words with strangers'. It stays open for one case: fresh chats show that agents skip the saved transcripts although the tool text, the opening instructions and the skill name them first.
+
+The name says what is searched and where, not that the result is a video, so a podcast row can join later without a new tool. `link` replaces `video` for the same reason. Reading is the default, because the words are what a person asks for.
+
+Each returned passage and candidate carries `saved`, the Source of that video, when the caller may read one. The lookup uses the index of saved addresses and the caller's own read permission. When the index cannot answer, the field is absent, and the reply never says that a video is not saved.
+
+## Deferred: following a maker
+
+A person could name a few makers whose transcripts are kept as they appear. The search would then run at home, by meaning and over years. It costs regular reads of the site and needs its own bounds, so it is its own change.
 
 ## Deferred: search on Cloud
 

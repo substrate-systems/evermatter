@@ -754,40 +754,6 @@
       "type": "object"
     }
   },
-  "find_videos": {
-    "description": "Find what a maker or other public videos say about a product or topic, when no link was given. read=true returns passages with minute and link, and names what it could not read. Saves nothing.",
-    "inputSchema": {
-      "properties": {
-        "topic": {
-          "type": "string",
-          "description": "The claim in a speaker's words, with other names: fridge refrigerator leaks after a year. Nothing personal."
-        },
-        "maker": {
-          "type": "string",
-          "description": "Name or nickname as the person said it, @handle or channel link."
-        },
-        "read": {
-          "type": "boolean",
-          "description": "Read the captions and return passages."
-        },
-        "video": {
-          "type": "string",
-          "description": "With at: a link from an earlier reply."
-        },
-        "at": {
-          "type": "string",
-          "description": "Minute to read around, such as 16:02."
-        },
-        "platform": {
-          "type": "string"
-        },
-        "limit": {
-          "type": "integer"
-        }
-      },
-      "type": "object"
-    }
-  },
   "inspect_memory": {
     "description": "Read what no other tool covers, such as files, schema, sharing rules, imports, connections, media, collections and plans. read_instructions gives an operation's arguments.",
     "inputSchema": {
@@ -1865,6 +1831,40 @@
             "full"
           ],
           "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "search_public_transcripts": {
+    "description": "What a maker or other people say in public videos, when no link was given. Search saved transcripts with search_memory first; this adds what is missing or newer. Sends topic and maker to the site; saves nothing.",
+    "inputSchema": {
+      "properties": {
+        "topic": {
+          "type": "string",
+          "description": "A speaker's words for it, with other names: fridge refrigerator leaks. Nothing personal."
+        },
+        "maker": {
+          "type": "string",
+          "description": "Name or nickname as the person said it, @handle or channel link."
+        },
+        "read": {
+          "type": "boolean",
+          "description": "false: only list videos."
+        },
+        "link": {
+          "type": "string",
+          "description": "With at: an earlier reply's link."
+        },
+        "at": {
+          "type": "string",
+          "description": "Minute to read around: 16:02."
+        },
+        "platform": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
         }
       },
       "type": "object"

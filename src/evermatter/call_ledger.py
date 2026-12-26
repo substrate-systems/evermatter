@@ -241,9 +241,9 @@ _LENGTH_ONLY_ARG_NAMES = frozenset({"conversation", "people"})
 
 #: The tool whose text arguments are recorded by length only, whatever they are called: a short question about a video
 #: can be confirmed by guessing. Other tools have arguments of the same names, and their rows keep the hash.
-_LENGTH_ONLY_TOOL = "find_videos"
+_LENGTH_ONLY_TOOL = "search_public_transcripts"
 # nosemgrep: ep-word-set -- argument names that the tool schema fixes, not vocabulary.
-_LENGTH_ONLY_TOOL_ARGS = frozenset({"topic", "maker", "video", "at"})
+_LENGTH_ONLY_TOOL_ARGS = frozenset({"topic", "maker", "link", "at"})
 
 
 def _argument_shape(arguments: dict[str, Any], tool: str | None = None) -> tuple[list[str], dict[str, dict], bool]:

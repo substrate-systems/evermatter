@@ -57,7 +57,7 @@ def test_mcp_lists_the_public_tools_and_each_reaches_guarded_execution(vault, mo
             discovered = {tool.name for tool in await client.list_tools()}
             if cloud:
                 # The cell has no upload bridge here, so the three file-transfer tools stay withheld. It searches no video site.
-                assert discovered == (_LISTED - {"upload_files", "download_files", "cancel_uploads", "find_videos"}) | _CLOUD_TRANSFERS
+                assert discovered == (_LISTED - {"upload_files", "download_files", "cancel_uploads", "search_public_transcripts"}) | _CLOUD_TRANSFERS
             else:
                 assert discovered == _LISTED
             for command in commands.product_commands_for("mcp", cloud=cloud):

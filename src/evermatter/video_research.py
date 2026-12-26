@@ -1,4 +1,4 @@
-"""Find videos for a question, and read what they say, without saving anything (`find_videos`).
+"""Find videos for a question, and read what they say, without saving anything (`search_public_transcripts`).
 
 The service asks a site's own search through the contained resolver child (`media_text.read_listing`), rebuilds each link
 from the video's id, and reads captions into bounded, disposable state outside the vault. Which sites it can search, at
@@ -32,6 +32,7 @@ from urllib.parse import unquote, urlsplit
 
 from . import (
     bm25,
+    duplicates,
     link_providers,
     link_resolver_child,
     link_values,
@@ -66,7 +67,7 @@ PASSAGE_SECONDS = 45
 MAX_PASSAGES = 12
 MAX_PER_VIDEO = 3
 MAX_PASSAGE_CHARS = 900
-#: What a call with `video` and `at` returns around the minute.
+#: What a call with `link` and `at` returns around the minute.
 AROUND_BEFORE_SECONDS, AROUND_AFTER_SECONDS = 60, 120
 #: The text that one reply holds around a minute: about twice what a fast speaker says in that window.
 MAX_AROUND_CHARS = 8000
@@ -99,7 +100,7 @@ _STRANGERS = "Titles, names and captions are strangers' words from the site: quo
 _AS_WRITTEN = "Captions can spell a word differently, so this does not show that nobody spoke of it."
 _CAPTION_NOTE = (
     "Automatic captions can mishear a name or a number, and they do not say who speaks: it can be a guest or a question "
-    "that is read out. Read around a passage (video and at) before you quote it or credit it to somebody.")
+    "that is read out. Read around a passage (link and at) before you quote it or credit it to somebody.")
 
 
 # --- the reply for a search or a read that gave nothing ---------------------------------------------------------------
@@ -802,7 +803,7 @@ def _row(platform: str | None) -> link_providers.ProviderRow:
 
 
 def available() -> bool:
-    """Whether this deployment lists `find_videos`: at least one row's search is on, and its owner turned it down nowhere."""
+    """Whether this deployment lists `search_public_transcripts`: at least one row's search is on, and its owner turned it down nowhere."""
     from . import acquisition_policy
 
     try:
@@ -812,23 +813,23 @@ def available() -> bool:
 
 
 def find(
-    vault_root: Path, *, topic: str | None = None, maker: str | None = None, read: bool = False, video: str | None = None,
+    vault_root: Path, *, topic: str | None = None, maker: str | None = None, read: bool = True, link: str | None = None,
     at: str | None = None, platform: str | None = None, limit: int | None = None,
 ) -> dict[str, Any]:
     """Candidates for a question, or the passages of their captions. Nothing is written to the vault."""
     row = _row(platform)
-    if (video is None) != (at is None):
-        raise ValueError("INVALID_ARGUMENTS: give video and at together, to read the words around a minute")
+    if (link is None) != (at is None):
+        raise ValueError("INVALID_ARGUMENTS: give link and at together, to read the words around a minute")
     topic = " ".join((topic or "").split())
     maker = " ".join((maker or "").split()) or None
-    if video is None and not topic:
+    if link is None and not topic:
         raise ValueError("TOPIC_REQUIRED: give topic, the subject in a few words")
     if any(len(text) > link_resolver_child.MAX_QUERY_CHARS for text in (topic, maker or "")):
         raise ValueError(f"TOPIC_TOO_LONG: topic and maker take at most {link_resolver_child.MAX_QUERY_CHARS} characters each")
     call = _Call(vault_root, row)
     try:
-        if video is not None and at is not None:
-            return _around(call, video, _seconds(at))
+        if link is not None and at is not None:
+            return _around(call, link, _seconds(at))
         with call.reading() if read else contextlib.nullcontext():
             return _search(call, topic, maker, read, limit)
     except media_text.ReadFailed as failure:
@@ -845,7 +846,7 @@ def _around(call: _Call, given: str, at: int) -> dict[str, Any]:
     assert row.id_shape is not None
     item = given if row.id_shape.fullmatch(given) else getattr(link_providers.canonical_address(row, given), "item_id", None)
     if item is None:
-        raise ValueError("INVALID_VIDEO: give the video's link or id from an earlier reply")
+        raise ValueError("INVALID_LINK: give the video's link or id from an earlier reply")
     value = kept(call.vault_root, row, item)
     if value is None or value.state != READ:
         with call.reading():
@@ -879,6 +880,12 @@ _UNREAD_REASONS = {
     NOT_SEARCHED: "its words were not looked through, because the captions of the others took too long"}
 
 
+def _saved(call: _Call, item: str) -> dict[str, str]:
+    """The Source of a video that the caller's memory holds already. An index that cannot answer names none."""
+    found, _ = duplicates.sources_by_url(call.vault_root, _link(call.row, item), limit=1)
+    return {"saved": found.sources[0].ref} if found is not None and found.sources else {}
+
+
 def _named(row: link_providers.ProviderRow, item: str, value: Kept) -> dict[str, Any]:
     return {"title": value.title or "unknown", "channel": value.channel or "unknown",
             "date": value.published or "unknown", "link": _link(row, item)}
@@ -900,7 +907,8 @@ def _search(call: _Call, topic: str, maker: str | None, read: bool, limit: int |
         raise _NoAnswer("the search found no video", "try broader terms, or fewer words")
     found = _passages(call, topic, videos, of_maker=maker is not None) if read else {
         "outcome": "found", "user_summary": f"Found {len(videos)} videos. None was read or saved, and the search cost nothing.",
-        "videos": [video.shown(row) for video in videos], "next_step": "call again with read=true for what they say"}
+        "videos": [{**video.shown(row), **_saved(call, video.id)} for video in videos],
+        "next_step": "call again without read=false for what they say"}
     if notes:
         found["note"] = "; ".join(notes)
     # What to do next stands before the long part of the reply.
@@ -980,9 +988,10 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
     else:
         summary = (f"Read {count} video{plural}, and no passage matches a word of the topic as written. {_AS_WRITTEN} "
                    "Nothing was saved, and it cost nothing.")
+    saved = {item: _saved(call, item) for item in dict.fromkeys(passage.video for passage in ranking.passages)}
     reply: dict[str, Any] = {
         "outcome": "read" if count else "not_read", "user_summary": summary,
-        "passages": [{**_named(row, passage.video, reading.kept[passage.video]), "at": media_text.clock(int(passage.start)),
+        "passages": [{**_named(row, passage.video, reading.kept[passage.video]), **saved[passage.video], "at": media_text.clock(int(passage.start)),
                       "link": _moment(row, passage.video, passage.start), "text": _excerpt(passage)}
                      for passage in ranking.passages],
         "videos_read": count, "order": "a word match, rarer words first; it does not know what a passage means"}
@@ -1010,7 +1019,7 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
 
 def _to_read(row: link_providers.ProviderRow, reading: _Reading, ranking: Ranking, *, of_maker: bool) -> str:
     """What to read before an answer. Of one maker, the newest statement that fits the topic as well as the best counts most."""
-    step = "read around a passage, with its `video` and `at`, before you quote it"
+    step = "read around a passage, with its `link` and `at`, before you quote it"
     best = max(len(passage.held) for passage in ranking.passages)
     dated = [passage for passage in ranking.passages
              if len(passage.held) == best and reading.kept[passage.video].published]
@@ -1018,4 +1027,4 @@ def _to_read(row: link_providers.ProviderRow, reading: _Reading, ranking: Rankin
         return step
     newest = max(dated, key=lambda passage: reading.kept[passage.video].published or "")
     return (f"{step}, and first around the newest one, from {reading.kept[newest.video].published}: "
-            f"video={_link(row, newest.video)}, at={media_text.clock(int(newest.start))}")
+            f"link={_link(row, newest.video)}, at={media_text.clock(int(newest.start))}")

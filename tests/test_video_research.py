@@ -1,4 +1,4 @@
-"""Finding videos for a question and reading what they say (`find_videos`), without a network.
+"""Finding videos for a question and reading what they say (`search_public_transcripts`), without a network.
 
 The site is a table of listings and reads that stands in for the resolver child, so each case says what the site gave.
 """
@@ -13,8 +13,9 @@ import os
 import time
 
 import pytest
+from duplicate_fixtures import index, source_filing
 
-from evermatter import link_acquisition, link_providers, media_text, video_research
+from evermatter import duplicates, link_acquisition, link_providers, media_text, video_research
 from evermatter.vocabulary import registry
 
 MAKER = "UC" + "a" * 22
@@ -79,8 +80,8 @@ def row() -> link_providers.ProviderRow:
     return next(row for row in link_providers.rows() if row.platform == "youtube")
 
 
-def _find(vault, **arguments) -> dict:
-    return video_research.find(vault, **arguments)
+def _find(vault, read=False, **arguments) -> dict:
+    return video_research.find(vault, read=read, **arguments)
 
 
 # --- candidates ------------------------------------------------------------------------------------------------------
@@ -140,8 +141,8 @@ def test_a_search_above_the_vaults_bound_is_refused_at_once(vault, site):
 @pytest.mark.parametrize(("arguments", "code"), [
     ({}, "TOPIC_REQUIRED"), ({"topic": " "}, "TOPIC_REQUIRED"), ({"topic": "x" * 201}, "TOPIC_TOO_LONG"),
     ({"topic": "tides", "platform": "elsewhere"}, "UNKNOWN_PLATFORM: this deployment searches youtube"),
-    ({"topic": "tides", "at": "1:00"}, "INVALID_ARGUMENTS"), ({"video": _id(1), "at": "soon"}, "INVALID_AT"),
-    ({"video": "https://example.test/x", "at": "1:00"}, "INVALID_VIDEO"),
+    ({"topic": "tides", "at": "1:00"}, "INVALID_ARGUMENTS"), ({"link": _id(1), "at": "soon"}, "INVALID_AT"),
+    ({"link": "https://example.test/x", "at": "1:00"}, "INVALID_LINK"),
     ({"topic": "tides", "maker": "https://example.test/@name"}, "INVALID_MAKER"),
     ({"topic": "tides", "maker": "https://www.youtube.com/channel/UCshort"}, "INVALID_MAKER"),
 ])
@@ -300,7 +301,7 @@ def test_the_reply_names_the_newest_statement_of_a_maker(vault, site, monkeypatc
 
     assert reply["passages"][0]["date"] == "2026-11-04"
     assert "2026-12-18" in reply["next_step"] and f"{_id(2)}, at=4:00" in reply["next_step"]
-    assert "newest" not in _find(vault, topic="pegs", video=None, read=True).get("next_step", "")
+    assert "newest" not in _find(vault, topic="pegs", link=None, read=True).get("next_step", "")
 
 
 def test_no_passage_is_never_reported_as_nothing_said(vault, site):
@@ -671,7 +672,7 @@ def test_the_time_bound_returns_what_was_read_and_the_next_call_reads_no_video_t
 def test_the_words_around_a_minute(vault, site):
     site.videos = {_id(1): _speech((10, "Too early."), (910, "Before."), (962, "The pegs snapped."), (1070, "After."), (1200, "Too late."))}
 
-    reply = _find(vault, video=f"https://youtu.be/{_id(1)}", at="16:02")
+    reply = _find(vault, link=f"https://youtu.be/{_id(1)}", at="16:02")
 
     assert reply["words"] == ["[15:10] Before.", "[16:02] The pegs snapped.", "[17:50] After."]
 
@@ -881,7 +882,7 @@ def test_only_a_deployment_whose_row_is_on_lists_the_tool(monkeypatch):
     from evermatter import commands
 
     def listed(**options) -> bool:
-        return "find_videos" in {command.name for command in commands.product_commands_for("mcp", **options)}
+        return "search_public_transcripts" in {command.name for command in commands.product_commands_for("mcp", **options)}
 
     assert listed() and not listed(cloud=True)
     monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps({"column": "business"}))
@@ -921,7 +922,7 @@ def test_captions_of_any_length_give_a_bounded_reply(vault, site):
     site.videos = {_id(1): "\n".join(f"[0:{n % 60:02}] pegs {'x' * 200} {n}" for n in range(9000))}
 
     found = _find(vault, topic="pegs", read=True)
-    around = _find(vault, video=_id(1), at="0:30")
+    around = _find(vault, link=_id(1), at="0:30")
 
     assert sum(map(len, around["words"])) <= video_research.MAX_AROUND_CHARS and "more" in around["note"]
     assert len(json.dumps(found)) < 20_000 and found["read_in_part"] == ["Talk 01"]
@@ -957,14 +958,14 @@ def test_calls_that_read_above_the_bound_are_refused_at_once_and_kept_words_are_
     """Every waiting call holds a thread that the other tools need."""
     site.lists(1)
     site.videos = {_id(1): _speech((0, "The pegs held."))}
-    _find(vault, video=_id(1), at="0:00")
+    _find(vault, link=_id(1), at="0:00")
     lanes = video_research._lanes(vault)
     for _ in range(video_research.CALLS_READING):
         assert lanes.calls.acquire(blocking=False)
 
-    assert _find(vault, video=_id(2), at="0:00")["outcome"] == "not_searched"
+    assert _find(vault, link=_id(2), at="0:00")["outcome"] == "not_searched"
     assert _find(vault, topic="pegs", read=True)["outcome"] == "not_searched" and site.asked == []
-    assert _find(vault, video=_id(1), at="0:00")["outcome"] == "read"
+    assert _find(vault, link=_id(1), at="0:00")["outcome"] == "read"
 
 
 def test_kept_captions_leave_by_age_when_nobody_searches_again(vault, row):
@@ -978,15 +979,34 @@ def test_kept_captions_leave_by_age_when_nobody_searches_again(vault, row):
     assert not path.exists()
 
 
+def test_a_returned_video_names_the_source_that_holds_it_and_claims_nothing_about_the_others(vault, site, monkeypatch):
+    site.lists(1, 2)
+    site.videos = {_id(n): _speech((5, "The pegs snapped in the cold.")) for n in (1, 2)}
+    address = f"https://www.youtube.com/watch?v={_id(1)}"
+    page = source_filing(vault, "a-saved-talk", "The pegs snapped.", url=address, captured="2026-02-01")
+    index(vault, page)
+    kept = duplicates.sources_by_url(vault, address)[0].sources[0].ref
+
+    for reply in (video_research.find(vault, topic="pegs")["passages"], _find(vault, topic="pegs")["videos"]):
+        assert {row["link"].split("&")[0].rsplit("=", 1)[-1].rsplit("/", 1)[-1].split("?")[0]: row.get("saved") for row in reply} \
+            == {_id(1): kept, _id(2): None}
+
+    # An index that cannot answer, and a Source that the caller may not read, both name nothing.
+    monkeypatch.setattr(duplicates, "readable_page", lambda *_: None)
+    assert not any("saved" in row for row in video_research.find(vault, topic="pegs")["passages"])
+    monkeypatch.setattr(duplicates, "sources_by_url", lambda *_args, **_kwargs: (None, False))
+    assert not any("saved" in row for row in video_research.find(vault, topic="pegs")["passages"])
+
+
 def test_the_ledger_records_a_video_question_by_length_only():
     from evermatter import call_ledger
 
     def row_of(tool: str) -> dict:
         return call_ledger.build_row(
             sequence=1, prev_hash=call_ledger.GENESIS_HASH, request_id="request", tool=tool, outcome="ok", duration_ms=1.0,
-            access="read", arguments={"topic": "tides", "maker": "a maker"})["args"]
+            access="read", arguments={"topic": "tides", "maker": "a maker"} | ({"link": "https://example.test/x", "at": "1:00"} if tool != "bootstrap" else {}))["args"]
 
-    assert all(set(shape) == {"len"} for shape in row_of("find_videos").values())
+    assert all(set(shape) == {"len"} for shape in row_of("search_public_transcripts").values())
     assert "sha256" in row_of("bootstrap")["topic"]
 
 

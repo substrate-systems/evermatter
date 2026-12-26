@@ -74,7 +74,7 @@ _AREAS: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed area names o
     "transfer_artifact": "uploads",
     "inspect_name_drift": "maintenance",
     "inspect_source_url": "sources",
-    "find_videos": "videos",
+    "search_public_transcripts": "videos",
     "inspect_capture_erasure_policy": "sources",
     "reserve_source_capture": "sources", "settle_source_capture": "sources", "erase_captured_source": "sources",
     "read_guarded_note": "notes", "create_guarded_note": "notes", "supersede_guarded_note": "notes",

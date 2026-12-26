@@ -108,7 +108,7 @@ LINEAGE_REFUSALS: dict[str, str] = {
         "episode_memory:candidates", "episode_memory:coverage", "episode_memory:inspect", "episode_memory:material",
     ), "EPISODE_NOT_FOUND"),
     **dict.fromkeys(("get_video_frames", "read_media"), "NOT_A_VIDEO"),
-    "find_videos": "UNKNOWN_PLATFORM",
+    "search_public_transcripts": "UNKNOWN_PLATFORM",
     **dict.fromkeys(("govern_memory:vocabulary-request", "govern_memory:vocabulary-status"),
                     "VOCABULARY_AUTHORITY_UNAVAILABLE"),
     **dict.fromkeys(("inspect_capture_erasure_policy", "inspect_captured_sources"), "SOURCE_IDENTITY_FORBIDDEN"),

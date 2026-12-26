@@ -51,7 +51,6 @@ REST and CLI calls keep the grouped commands in the following registry.
 | dismiss_saves | Direct inputs | dismiss_saves |
 | edit_note | Direct inputs | edit_memory |
 | episode_memory | Direct inputs | episode_memory |
-| find_videos | find | find_videos |
 | govern_memory | Direct inputs | govern_memory |
 | import_memory | file, start, select, plan, apply, cancel, finish, propose, apply-proposal, acknowledge | adoption_studio |
 | inspect_name_drift | Direct inputs | inspect_name_drift |
@@ -76,6 +75,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | review_memory | Direct inputs | review_memory |
 | schema_memory | Direct inputs | schema_memory |
 | search_memory | Direct inputs | ask_memory |
+| search_public_transcripts | find | search_public_transcripts |
 | supersede_note | Direct inputs | replace_memory |
 | transfer_artifact | Direct inputs | transfer_artifact |
 | triage_memory | decision, set-family, set-envelope, decide-vocabulary, redeem-save | triage_memory |
@@ -92,7 +92,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | inspect_capture_erasure_policy | 1 | MCP, REST, CLI | read | no | - | - | system* | Read whether current host policy enables erasure for one opaque identity system. |
 | erase_captured_source | 1 | MCP, REST, CLI | write | no | - | - | operation_id*, source_identity*, expected_source_ref*, expected_source_hash*, response_detail | Advance retirement of one captured Source incarnation and report each component's progress. |
 | inspect_source_url | 1 | MCP, REST, CLI | read | no | - | inspect_source_url | url*, sha256 | List the Sources you may read that hold one web address, at most five, and the largest file the service accepts. |
-| find_videos | 1 | MCP, REST, CLI | read | no | - | find_videos | topic, maker, read, video, at, platform, limit | Find public videos for a question, or read what they say about it, without saving anything. |
+| search_public_transcripts | 1 | MCP, REST, CLI | read | no | - | search_public_transcripts | topic, maker, read, link, at, platform, limit | Find public videos for a question, or read what they say about it, without saving anything. |
 | inspect_name_drift | 1 | MCP, REST, CLI | read | no | - | inspect_name_drift | cursor, limit | List pages whose file name no longer follows their title, with the name each would get today. |
 | coordination_status | 1 | MCP, REST, CLI | read | no | - | coordination_status | - | Read writer-lease health during outages. |
 | bootstrap | 1 | MCP, REST, CLI | read | no | - | bootstrap | profile, workflow, skill_contract, section, topic | Read Evermatter's contract and live settings when missing or changed; reuse while current. |

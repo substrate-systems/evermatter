@@ -2,11 +2,11 @@
 
 ### Requirement: An Agent Can Find Videos For A Question
 
-On a personal server, the service SHALL offer a typed tool `find_videos` that takes a topic, and optionally a maker, `read`, a video with a minute, a platform and a limit. The topic SHALL be required unless a video and a minute are given. It SHALL return candidate videos, or passages when asked to read them, and SHALL write nothing to the vault. Its hints SHALL be read-only, idempotent, not destructive and open-world. The hints of `inspect_memory` and `manage_memory` SHALL stay as they are.
+On a personal server, the service SHALL offer a typed tool `search_public_transcripts` that takes a topic, or a link with a minute, and optionally a maker, `read`, a platform and a limit. It SHALL return passages, or candidate videos when `read` is false, and SHALL write nothing to the vault. Its hints SHALL be read-only, idempotent, not destructive and open-world. The hints of `inspect_memory` and `manage_memory` SHALL stay as they are.
 
 #### Scenario: A search on a personal server
 
-- **WHEN** an agent searches YouTube for a question on a personal server
+- **WHEN** an agent searches YouTube for a question on a personal server with `read=false`
 - **THEN** the reply lists candidate videos with their details and links
 - **AND** no page is written
 
@@ -14,7 +14,7 @@ On a personal server, the service SHALL offer a typed tool `find_videos` that ta
 
 - **WHEN** a client lists the tools of a personal server
 - **THEN** `inspect_memory` is not marked open-world
-- **AND** `find_videos` is marked read-only and open-world
+- **AND** `search_public_transcripts` is marked read-only and open-world
 
 ### Requirement: Search Is A Provider Row Attribute
 
@@ -86,11 +86,11 @@ The parent SHALL drop each entry whose id does not match the shape for the listi
 
 ### Requirement: A Maker Is Found By The Name A Person Uses
 
-`find_videos` SHALL accept a maker as a name, a nickname, a handle or a channel link. It SHALL use the site's own channel search, no list of nicknames, and SHALL NOT open an address that the caller gave. The candidates SHALL be the results of a search inside the channel, then the maker's newest uploads.
+`search_public_transcripts` SHALL accept a maker as a name, a nickname, a handle or a channel link. It SHALL use the site's own channel search, no list of nicknames, and SHALL NOT open an address that the caller gave. The candidates SHALL be the results of a search inside the channel, then the maker's newest uploads.
 
 #### Scenario: A nickname
 
-- **WHEN** an agent calls `find_videos` with a nickname that the site's channel search resolves
+- **WHEN** an agent calls `search_public_transcripts` with a nickname that the site's channel search resolves
 - **THEN** the reply names the channel that was used and marks it as a guess
 - **AND** the candidates come from that channel only
 
@@ -121,7 +121,7 @@ A plain name SHALL take the listed channel whose handle equals it, else the firs
 
 ### Requirement: Passages Are Read Without Saving
 
-With `read=true`, `find_videos` SHALL read the captions of a bounded number of candidates and return passages, each with its video, channel, date, minute and a link to that minute. The captions SHALL stay in bounded, disposable server state, outside the vault, search and recall.
+Unless `read` is false, `search_public_transcripts` SHALL read the captions of a bounded number of candidates and return passages, each with its video, channel, date, minute and a link to that minute. The captions SHALL stay in bounded, disposable server state, outside the vault, search and recall.
 
 #### Scenario: What a maker said
 
@@ -139,6 +139,36 @@ With `read=true`, `find_videos` SHALL read the captions of a bounded number of c
 - **WHEN** the call's time bound ends before every candidate is read
 - **THEN** the reply holds what was read and names what is left
 - **AND** the same call goes on without reading a video twice
+
+### Requirement: Saved Transcripts Come First
+
+The tool description, the opening instructions and the media skill SHALL send a question about what somebody said to `search_memory` first, and to `search_public_transcripts` only for what is missing or may be newer. `search_public_transcripts` SHALL NOT search memory, and `search_memory` SHALL NOT send a query to a site.
+
+#### Scenario: The answer is already saved
+
+- **WHEN** a person asks what a maker said, and a saved video's transcript answers it
+- **THEN** the agent answers from the saved transcript with its minute
+- **AND** it says so when it also searched public videos for something newer
+
+#### Scenario: A question about the person's own call
+
+- **WHEN** a person asks what was agreed in a call
+- **THEN** the agent searches memory and calls no public search
+
+### Requirement: A Returned Video Names Its Saved Source
+
+Each returned passage and candidate SHALL name the saved Source of its video when the caller may read one. A reply SHALL NOT claim that a video is not saved.
+
+#### Scenario: A returned video is saved
+
+- **WHEN** a passage comes from a video that the person saved before
+- **THEN** the passage names the saved Source
+- **AND** a Source that the caller may not read is not named
+
+#### Scenario: The index cannot answer
+
+- **WHEN** the index of saved addresses cannot answer
+- **THEN** the reply names no Source and does not say that the video is not saved
 
 ### Requirement: Passages Are Matched By The Topic's Words
 
@@ -171,11 +201,11 @@ The search compares words as they are written. When a topic word does not match,
 
 ### Requirement: The Owner's Override Turns The Search Off
 
-When the owner turns the row's route or a host that the search opens off or to link-only, the server SHALL NOT list `find_videos` and SHALL refuse a call to it before any request.
+When the owner turns the row's route or a host that the search opens off or to link-only, the server SHALL NOT list `search_public_transcripts` and SHALL refuse a call to it before any request.
 
 #### Scenario: The site is turned off
 
-- **WHEN** the owner's setting turns the site's host off and an agent calls `find_videos`
+- **WHEN** the owner's setting turns the site's host off and an agent calls `search_public_transcripts`
 - **THEN** the call is refused and the site receives no request
 
 ### Requirement: Strangers' Captions Cost A Bounded Amount
@@ -288,17 +318,17 @@ The query SHALL go from the person's server to the site only. What the server ke
 
 ### Requirement: A Question About What People Say Starts Research
 
-The media skill SHALL trigger on a question about what a video or a public video maker said, and about public opinion of a product, place or topic that memory does not answer. The opening instructions SHALL, within their character limit, hold one clause, true on every deployment, that sends such a question to `find_videos` where listed. It SHALL ask for no save, and SHALL leave a given link to `save_source`. A name that the person's words tie to their own life SHALL go to no site.
+The media skill SHALL trigger on a question about what a public video maker said, and about public opinion of a product, place or topic that memory does not answer. The opening instructions SHALL hold one clause, true on every deployment, that sends such a question to memory first, then to `search_public_transcripts` where listed. It SHALL ask for no save, and SHALL leave a given link to `save_source`. A name that the person's words tie to their own life SHALL go to no site.
 
 #### Scenario: A client that defers tool texts
 
 - **WHEN** a person asks what owners say about a product, in a client that shows only the opening instructions and tool names
-- **THEN** the agent calls `find_videos`
+- **THEN** the agent searches memory and calls `search_public_transcripts`
 
 #### Scenario: What a maker said, by nickname
 
 - **WHEN** a person asks what a video maker said about a public topic, by a nickname that memory does not know
-- **THEN** the agent calls `find_videos` with that nickname as the maker
+- **THEN** the agent calls `search_public_transcripts` with that nickname as the maker
 - **AND** it does not ask the person for a link
 
 #### Scenario: A shared link with a question
@@ -314,11 +344,11 @@ The media skill SHALL trigger on a question about what a video or a public video
 #### Scenario: A question that memory answers
 
 - **WHEN** the person asks what their team said about a launch
-- **THEN** the agent answers from memory and does not call `find_videos`
+- **THEN** the agent answers from memory and does not call `search_public_transcripts`
 
 #### Scenario: A deployment without the tool
 
-- **WHEN** a person asks what owners say about a product on a deployment that does not list `find_videos`
+- **WHEN** a person asks what owners say about a product on a deployment that does not list `search_public_transcripts`
 - **THEN** the agent uses its own web search or asks for a link, and says when this deployment keeps video links without their text
 
 #### Scenario: Saving is not allowed
@@ -328,7 +358,7 @@ The media skill SHALL trigger on a question about what a video or a public video
 
 ### Requirement: The Skill Holds The Research Order
 
-The media skill SHALL tell the agent to build queries without personal details, read passages with `find_videos` before saving unless a link was given, read around a passage before quoting it, and save a video only when the person keeps it or the work goes on. For other people's experience it SHALL save one or two videos with a small comment count, if saving is allowed. It SHALL answer from what is saved while a part is `pending`, and state how many videos and comments it read.
+The media skill SHALL tell the agent to search saved transcripts first, build queries without personal details, and read around a passage before quoting it. It SHALL save a video only when the person keeps it or the work goes on. For other people's experience it SHALL save one or two videos with a small comment count, if saving is allowed. It SHALL answer from what is saved while a part is `pending`, and state how many videos and comments it read.
 
 #### Scenario: A comments part is pending
 

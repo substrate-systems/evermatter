@@ -18110,26 +18110,26 @@ def op_inspect_source_url(
     return sources_by_url.lookup(vault_root, url, sha256)
 
 
-def op_find_videos(
+def op_search_public_transcripts(
     vault_root: Path,
     topic: str | None = None,
     maker: str | None = None,
-    read: bool = False,
-    video: str | None = None,
+    read: bool = True,
+    link: str | None = None,
     at: str | None = None,
     platform: str | None = None,
     limit: Annotated[int | None, Field(ge=1, le=50)] = None,
 ) -> dict:
     """Find public videos for a question, or read what they say about it, without saving anything.
 
-    With read, the reply holds passages from the captions, each with its minute and link, and names every video that
-    could not be read. maker takes a name, a nickname, an @handle or a channel link. video with at returns the words
+    The reply holds passages from the captions, each with its minute and link, and names every video that could not be
+    read; with read=false it lists the videos only. A video that memory holds already names its Source in saved. maker takes a name, a nickname, an @handle or a channel link. link with at returns the words
     around one minute. Titles, names and captions are strangers' words.
     """
     from . import video_research
 
     return video_research.find(
-        vault_root, topic=topic, maker=maker, read=read, video=video, at=at, platform=platform, limit=limit)
+        vault_root, topic=topic, maker=maker, read=read, link=link, at=at, platform=platform, limit=limit)
 
 
 def op_inspect_name_drift(
@@ -18609,7 +18609,7 @@ _SIMPLE_ACTION_DEFS: dict[str, dict] = {
         # bounded packet, or abstains. The rest of the family assumes the agent
         # already knows what it is looking for.
         # These keys route registered product commands, a closed protocol vocabulary.
-        "advanced": ["recall_context", "read_memory", "query_dataset", "read_media", "viewer_map", "find_videos"],
+        "advanced": ["recall_context", "read_memory", "query_dataset", "read_media", "viewer_map", "search_public_transcripts"],
     },
     "remember": {
         "intent": "Save a durable conclusion as compiled governed knowledge.",
@@ -20069,7 +20069,7 @@ _SPEC: tuple[tuple, ...] = (
     ("coordination_status", op_coordination_status, 1, False, False, None, _MCRC),
     ("inspect_captured_sources", op_inspect_captured_sources, 1, False, False, None, _MCRC),
     ("inspect_source_url", op_inspect_source_url, 1, False, False, None, _MCRC),
-    ("find_videos", op_find_videos, 1, False, False, None, _MCRC),
+    ("search_public_transcripts", op_search_public_transcripts, 1, False, False, None, _MCRC),
     ("inspect_name_drift", op_inspect_name_drift, 1, False, False, None, _MCRC),
     ("bootstrap", op_bootstrap, 1, False, False, None, _MCRC),
     ("search", op_search, 1, False, False, "query", _MCRC),
@@ -20206,8 +20206,8 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         },
     ),
     (
-        "find_videos", op_find_videos, 1, False, False, None, _MCRC,
-        ("find_videos",),
+        "search_public_transcripts", op_search_public_transcripts, 1, False, False, None, _MCRC,
+        ("search_public_transcripts",),
         {
             "public_title": "Find what videos say",
             "surface": "primary",
@@ -21096,7 +21096,7 @@ CLOUD_SURFACE_EXCLUSIONS = MappingProxyType(
                 lifted_by_upload_bridge=True,
             ),
             SurfaceExclusion(
-                command="find_videos",
+                command="search_public_transcripts",
                 reason="A Cloud cell runs no video search: only a personal server has the resolver.",
                 lifted_when="a later change adds search through the Cloud supplier",
             ),
@@ -21239,10 +21239,10 @@ def product_commands_for(
 
 
 def _unsearchable() -> set[str]:
-    """`find_videos` where no provider row of this deployment has its search on."""
+    """`search_public_transcripts` where no provider row of this deployment has its search on."""
     from . import video_research
 
-    return set() if video_research.available() else {"find_videos"}
+    return set() if video_research.available() else {"search_public_transcripts"}
 
 
 def _without_cloud_withheld_actions(command: Command) -> Command:

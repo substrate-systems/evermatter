@@ -194,7 +194,7 @@ _OPTIONAL_COMMANDS = frozenset(
         "evolution",
         "fetch",
         "find",
-        "find_videos",
+        "search_public_transcripts",
         "get",
         "get_video_frames",
         "graph_context",
