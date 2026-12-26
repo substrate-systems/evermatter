@@ -48,6 +48,7 @@ from . import (
     capture_metadata,
     diarizer_sidecar,
     language_runs,
+    media_open,
     runtime_resources,
     speech_tracks,
 )
@@ -945,8 +946,7 @@ class _MlxSegment:
 class MlxWhisperBackend:
     """mlx-whisper on Apple Silicon (Metal GPU) — what accelerates ASR on a Mac, since
     faster-whisper/CTranslate2 has no Metal path. Audio is decoded via PyAV (the shared
-    16 kHz whisper timebase) when faster-whisper is present, else the file path is handed
-    to mlx-whisper's own loader. MLX caches the model in memory after the first load."""
+    16 kHz whisper timebase). MLX caches the model in memory after the first load."""
 
     @staticmethod
     def _require_mlx():
@@ -958,13 +958,11 @@ class MlxWhisperBackend:
 
     @staticmethod
     def _load_audio(path: Path):
-        """16 kHz mono float32 array via PyAV when available (no ffmpeg, shared timebase);
-        else the path string, which mlx-whisper decodes itself (via ffmpeg)."""
+        """The speech model's samples through the shared decoder; mlx-whisper's own loader is never given a path."""
         try:
-            from faster_whisper.audio import decode_audio
-        except ImportError:
-            return str(path)
-        return decode_audio(str(path), sampling_rate=16000)
+            return _decode_audio_float32(path)
+        except ImportError as e:
+            raise ExtractionUnavailable(f"PyAV not installed: {e}") from e
 
     def transcribe(
         self,
@@ -1569,9 +1567,7 @@ def _diarizer_timeout(path: Path) -> float:
             pass
     duration = 0.0
     try:
-        import av
-
-        with av.open(str(path)) as container:
+        with media_open.open_media(path) as container:
             if container.duration:  # AV_TIME_BASE microseconds
                 duration = float(container.duration) / 1_000_000.0
     except Exception:  # noqa: BLE001 — can't probe → use the floor
@@ -1777,9 +1773,7 @@ def _has_audio_stream(path: Path) -> bool:
     """True if the container has an audio stream. On any probing error, assume yes
     (let Whisper try) rather than wrongly skipping a transcribable file."""
     try:
-        import av
-
-        with av.open(str(path)) as container:
+        with media_open.open_media(path) as container:
             return any(s.type == "audio" for s in container.streams)
     except Exception:  # noqa: BLE001 — can't probe → don't pre-empt Whisper
         return True
