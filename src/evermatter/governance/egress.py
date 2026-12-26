@@ -13179,7 +13179,11 @@ def _marker_owned_paths(vault_root: Path, policy: Policy) -> Callable[[str], boo
 def due_list_filter(
     vault_root: Path, *, principal: RequestPrincipal | None = None, purpose: str | None = None,
 ) -> Any:
-    """Keep the strict walk where a stored item can be withheld even from the owner."""
+    """Keep the strict walk where a rule, a tombstone or a blocked policy withholds a page even from the owner.
+
+    An owner without limits then also sees listed what only a check of each page finds: a bridge note whose release is
+    not valid, a page that can no longer be read, and a page of a collection whose store is away. Every other reader
+    gets the strict walk."""
     from ..vault_store import read
 
     who = principal if principal is not None else effective_principal()

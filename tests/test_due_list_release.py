@@ -1,5 +1,5 @@
-"""The due list of an owner who may read everything asks no release decision for each page, and every reader's list is
-the one that a strict decision on every page gives."""
+"""The due list of an owner who may read everything asks no release decision for each page. Every other reader's list, and
+an owner's under a rule, a tombstone or a blocked policy, is the one that a strict decision on every page gives."""
 
 from pathlib import Path
 
