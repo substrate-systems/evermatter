@@ -42,8 +42,8 @@ No prompt asks the assistant to save or to link. Every mark is read from the vau
 
 A chat counts when it kept the file. A chat without a kept file is reported on its own and drawn once more. A case with fewer than two counted chats in a mode is undecided, and the change does not go on.
 
-- [ ] 4.1 Show with one call through the connector that a file handle of the rig stores its file.
-- [ ] 4.2 Step 1, after the first slice of the design's order and before anything else is built: the connector alone, three chats per case, 9 in all. The cases are a picture of a known person, a PDF for a known job, and a Markdown file about two people and a job. Go on when at most one counted chat of each case lacks a link to an expected page, and at least seven files are linked to every expected page. Otherwise change the tool texts and run step 1 again.
+- [x] 4.1 Show with one call through the connector that a file handle of the rig stores its file.
+- [x] 4.2 Step 1, after the first slice of the design's order and before anything else is built: the connector alone, three chats per case, 9 in all. The cases are a picture of a known person, a PDF for a known job, and a Markdown file about two people and a job. Go on when at most one counted chat of each case lacks a link to an expected page, and at least seven files are linked to every expected page. Otherwise change the tool texts and run step 1 again.
 - [ ] 4.3 Step 2, on the finished version, three chats per case and mode, 21 in all. Run the three cases with the plugin. Run the two controls with the plugin and with the connector alone. The first control is a file that fits nothing known. The second is a file about a stranger who shares a first name with a known person, beside two pages with one title.
 - [ ] 4.4 Judge the run. In each case, over both modes, at most one counted file lacks a link to an expected page. In each control and mode at least two files were kept, and no kept file of any case or control holds a wrong link. Report the share of files that were kept on its own.
 
