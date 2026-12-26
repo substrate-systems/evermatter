@@ -23,7 +23,7 @@ from .. import (
 )
 from .. import structured_collections as collections
 from ..cli_ops import target_unavailable
-from ..kbdir import managed_join, managed_split
+from ..kbdir import managed_join, managed_split, managed_state
 from . import companions, membership, policy
 from .decisions import Decision, decide
 from .principal import OWNER_AUDIENCE, ClientBinding, RequestPrincipal, effective_principal
@@ -1277,7 +1277,28 @@ def requirement_relative_path() -> str:
     return managed_join(reserved_paths.CONNECTOR_BOUNDARY_REQUIREMENT_NAME)
 
 
+#: The exact documents that passed every check of `parse_requirement`, each with the managed root it was checked
+#: under. Those checks read nothing else, and a request with several scopes reads the same document many times.
+_CHECKED_MAX = 8
+_CHECKED: OrderedDict[tuple, None] = OrderedDict()
+_CHECKED_LOCK = threading.Lock()
+
+
 def parse_requirement(raw: bytes) -> dict:
+    key = (bytes(raw), managed_state())
+    with _CHECKED_LOCK:
+        checked = key in _CHECKED
+    if checked:
+        return json.loads(raw)
+    data = _parse_requirement(raw)
+    with _CHECKED_LOCK:
+        _CHECKED[key] = None
+        while len(_CHECKED) > _CHECKED_MAX:
+            _CHECKED.popitem(last=False)
+    return data
+
+
+def _parse_requirement(raw: bytes) -> dict:
     try:
         data = json.loads(raw, object_pairs_hook=_object)
         if not isinstance(data, dict) or type(data.get("version")) is not int:
