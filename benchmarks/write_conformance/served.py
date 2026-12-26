@@ -246,15 +246,24 @@ def _real_token(drawn: Callable[[], str]) -> Callable[[], str]:
     return token
 
 
-def made() -> Counter[str]:
-    """This process's saves by who made them, as the route counts them for each command."""
+def _routes() -> Counter[tuple[str, str]]:
+    """Keep the routed command even for a grouped call or a save that prepares another command's case."""
     from evermatter import metrics, save_route
 
-    saves = Counter[str]()
+    saves = Counter[tuple[str, str]]()
     for entry in metrics.snapshot()["counters"]:
         if entry["name"] == save_route.SAVES_METRIC:
             said = entry["labels"]
-            saves["core" if said["by"] == "core" else f"Python: {said['command']} {said['reason']}"] += entry["value"]
+            who = "core" if said["by"] == "core" else f"Python: {said['command']} {said['reason']}"
+            saves[said["command"], who] += entry["value"]
+    return saves
+
+
+def made() -> Counter[str]:
+    """This process's saves by who made them."""
+    saves = Counter[str]()
+    for (_, who), number in _routes().items():
+        saves[who] += number
     return saves
 
 
@@ -267,6 +276,7 @@ class Served(Python):
         self.timings: list[dict[str, float]] = []
         #: Who made each step's save, as `made` counts it. A step that asks for none is not in here.
         self._by: dict[At, str] = {}
+        self.routed: dict[At, str] = {}
         self._spare = map("{:032x}".format, count(1))
         self._ids = {tuple(step["at"]): stored_ids(step) for step in reference}
         self._at: At | None = None
@@ -379,14 +389,17 @@ class Served(Python):
         return made()
 
     async def call(self, at: At, step: Step, arguments: Mapping[str, Any]) -> Outcome:
-        made, self._at, self._edits = self.made, at, step.meanwhile
+        before, self._at, self._edits = _routes(), at, step.meanwhile
         outcome = await super().call(at, step, arguments)
         if self._broken is not None:
             raise RuntimeError(f"the other writer's commit in {at.case}#{at.step} failed, so nothing came between") from self._broken
         if self._edits:
             raise RuntimeError(f"{at.case}#{at.step} never reached the engine, so no other writer came between")
-        for by in self.made - made:
-            self._by[at] = by
+        delta = _routes() - before
+        if delta:
+            if delta.total() != 1:
+                raise RuntimeError(f"{at} cannot credit one save for {delta.total()} route outcomes")
+            self.routed[at], self._by[at] = next(iter(delta))
         if self._by.get(at) == "core" and self._derives:
             self._move_on()
         return outcome

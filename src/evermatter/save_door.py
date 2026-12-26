@@ -7,7 +7,6 @@ An install without a core registers nothing, and pays one dictionary look per wi
 
 from __future__ import annotations
 
-import datetime as dt
 import logging
 import threading
 from collections.abc import Iterator, Mapping, Sequence
@@ -182,7 +181,7 @@ class _Advice:
 def _ask_whose(root: Path, path: str) -> None:
     """Open the ownership question of a page that the core created, as `ownership_review.suggestion_after_write` does
     of one that Python created. The ledger is the only record that the question exists."""
-    from . import find_corpus, note_types, ownership_review, ownership_rotation
+    from . import find_corpus, note_types, ownership_review
 
     if (page := find_corpus.parse_page(root / path, 0, root)) is None:
         return
@@ -190,7 +189,7 @@ def _ask_whose(root: Path, path: str) -> None:
         root, path, page_type=page.page_type, frontmatter=page.frontmatter, title=page.title,
         type_basis=note_types.Basis(root))
     if subject is not None:
-        ownership_rotation.mark_asked(root, [ownership_rotation.page_key(path, page.frontmatter)], on=dt.date.today())
+        ownership_review.mark_page_asked(root, path, page.frontmatter)
 
 
 def _corpus_at_hand(root: Path) -> SemanticCorpusContext | None:

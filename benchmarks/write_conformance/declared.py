@@ -32,8 +32,11 @@ NOT_READ: dict[str, str] = {
 
 
 # Values that differ between two correct saves of the same request: the store's own, and those in the files beside it.
+ROLE_PAGES = ("state:.artifact-role-state.sqlite", "rows", "pages|*")
 NORMALISED: dict[Field, Declared] = {
     **DECLARED,
+    Field(*ROLE_PAGES, "payload.generation.1"): Declared("the filesystem assigns each copy its own inode", True),
+    Field(*ROLE_PAGES, "payload.generation.4"): Declared("the kernel stamps the change time of each copy", True),
     Field("state:.context-catalogue.sqlite", "catalogue_meta", "freshness_key", "value"): Declared(
         "contains store_meta.revision_token", True),
     Field("state:.working-set.sqlite", "index_meta", "freshness_key", "value"): Declared(
@@ -66,8 +69,6 @@ SERVED: dict[Field, Declared] = {
     Field(*_OUTCOME, "result.derived_sync*"): Declared(
         "the core's commit holds the page's derived rows, which Python's recap still owes when it answers", False),
     Field(*_OUTCOME, "result._derived_diagnostics.*"): Declared("the same report, component by component", False),
-    Field("state:.deferred-index.sqlite", "full_upserts", "*", "*"): Declared(
-        "the queue of pages whose derived rows Python's recap owes", False),
     Field("state:.working-set.sqlite", "meta", "semantic_language_*", "value"): Declared(
         "the version of the registry that the index has read. Python looks for related pages in a save of a row, and so opens "
         "the index, which reads a changed registry. A save of the core leaves that look out, and the next call that opens "
