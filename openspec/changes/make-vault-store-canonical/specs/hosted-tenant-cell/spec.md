@@ -178,6 +178,15 @@ cell-init SHALL record each key's restore-point id before it acts, in a record o
 - **THEN** cell-init returns the vault to plain file mode before it serves, and the strict backup check passes
 - **AND** a retry that the operator names can record its restore point and migrate
 
+### Requirement: Readiness says when a move left collections in files
+
+When a cell's move succeeded but left Records or Planning collections in files, the `vault_store` block SHALL carry `collections_in_files`: their number at the end of the move, or `unknown` when it could not be read. The block SHALL omit it when every collection moved.
+
+#### Scenario: One collection's import refuses
+
+- **WHEN** a cell moves and one of its collections cannot be imported
+- **THEN** its pages are in the store, every collection stays in files, and readiness carries their number
+
 ### Requirement: Readiness reports the vault mode and the last store outcome
 
 On a Cloud cell, the readiness answer SHALL carry a `vault_store` block. Its `mode` SHALL come from the store: `file`, `store` or `unknown`. Its `last_outcome` SHALL be the last outcome in the volume's cell-init record: a `CELL_STORE_*` code, or the code of the refusal that stopped the attempt. It SHALL be null when this volume's record holds no attempt, and `unknown` when the record cannot be read. cellctl SHALL treat any other mode, or an outcome that is not code-shaped, as unknown.
