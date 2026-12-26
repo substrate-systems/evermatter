@@ -1418,6 +1418,10 @@ def build_server(
         traffic = cell_traffic.CellTraffic(state_paths.state_store_root() / cell_traffic.FILE_NAME)
         lifespan = cell_traffic.shutdown_lifespan(lifespan, traffic)
         if http_host is not None:
+            if worker_socket is None and not standby:
+                from . import cell_read_comparison
+
+                lifespan = cell_read_comparison.lifespan(lifespan, runtime.vault_root, traffic, credentials.cell_id)
             lifespan = identity_rewrite_listener(lifespan, runtime.vault_root, credentials.cell_id)
         if cloud_origin.verification_enabled():
             import_registration = ServingImportRegistration.from_env()
@@ -1470,7 +1474,9 @@ def build_server(
         readiness = register_health_routes(mcp, on_liveness=runtime_activation.start, cell_traffic=traffic)
         mcp._evermatter_cell_traffic = traffic
         if health_listener is not None:
-            health_listener.serve(readiness, traffic.history)
+            from .cell_read_comparison import daily_totals
+
+            health_listener.serve(readiness, traffic.history, daily_totals)
         upload_bridge = cloud_origin.upload_enabled()
         if upload_bridge:
             register_cloud_upload_route(mcp, vault_root=runtime.vault_root)

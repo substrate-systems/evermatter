@@ -1762,12 +1762,15 @@ class MediaWorker:
         cell = media_brakes.read_cell()
         config = media_brakes.settings(cell=cell)
         self._note_pressure(media_brakes.pressure_exceeded(cell, config))
-        if self._pressure_high:
-            return False
         job = self._store.next_pending()
         if job is None:
-            return True  # nothing to admit; a child finds no claim and exits idle
-        return media_brakes.admits(cell, _budget_for(job, config), config)
+            return not self._pressure_high
+        fits = not self._pressure_high and media_brakes.admits(cell, _budget_for(job, config), config)
+        if not fits:
+            from .cell_read_comparison import media_needs_memory
+
+            media_needs_memory()
+        return fits
 
     def _converge_engines(self, waits: list[_Job]) -> None:
         """Converge engine-blocked jobs (`engine_waits`) with this start's engines.

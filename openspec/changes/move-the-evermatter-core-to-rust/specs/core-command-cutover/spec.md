@@ -179,15 +179,84 @@ A command SHALL switch to the core only after its results match Python's. The co
 
 ### Requirement: A read command needs three results to switch
 
-A read command SHALL have three results with the core that will serve:
-- Every corpus case that the core answers is equal. The baseline names every other case and may only shrink.
-- The shadow and a replay on a copy of the store give at least 1,000 full comparisons of at least 100 different requests, 99.9% equal, with no blocking difference.
-- After at least one night and one restart in shadow, the service names no reason but too few comparisons or different requests. The command's bound fits.
+At home the serving core SHALL match every answered corpus case and only shrink the baseline of other cases. Shadow and replay SHALL give 1,000 full comparisons of at least 100 requests, 99.9% equal, with no blocking difference. After one night and one restart in shadow, the service SHALL name no reason except too few comparisons or requests, and the bound SHALL fit. Hosted cells use the local threshold below.
 
 #### Scenario: The corpus alone is equal
 
 - **WHEN** every case of the corpus is equal and no shadow has run on the service
 - **THEN** the command does not switch
+
+### Requirement: A hosted cell qualifies each read command locally
+
+The image SHALL pass the home gate and 1,000 rehearsal comparisons per command across three invented vault sizes. Each cell SHALL earn 300 distinct equal reads in one night or match all distinct reads it can generate if it has 30 to 299. The cell SHALL restart its engine child and match 20 further reads that night. Qualification SHALL survive worker restart on the same image. An upgrade or restore SHALL require qualification again.
+
+#### Scenario: Another cell qualifies
+
+- **WHEN** another cell qualifies the image but this cell has yet to qualify its command
+- **THEN** Python answers this cell's command
+
+#### Scenario: A small cell finishes its inventory
+
+- **WHEN** the cell has 30 to 299 distinct requests, all match, and 20 further reads match after the child restarts that night
+- **THEN** the command may switch if its settings allow it
+
+#### Scenario: The worker returns
+
+- **WHEN** the worker restarts with a previously qualified image and valid local state
+- **THEN** the command keeps its qualification
+- **AND** an upgrade, restore or unreadable local state requires new qualification
+
+### Requirement: A hosted cell generates its own night reads
+
+The cell SHALL compare owner replies and generate whole, unit and continuation page reads and plain, filtered and sorted record queries at night. It SHALL vary the starting position by date, wrap, and stop after the 300-match target and a margin of 30 candidates. It SHALL bound optional work and yield to traffic and anonymous memory pressure. A stopped cell or limited reader SHALL generate no copies.
+
+#### Scenario: A reader is active at night
+
+- **WHEN** foreground work arrives during night comparisons or the cell runs short of memory
+- **THEN** optional work yields and the reader continues
+
+### Requirement: Hosted comparisons keep only counts
+
+The cell SHALL hold comparison requests, replies, marks and distinct-input keys in memory. Persist only image-local eligibility and totals by command, verdict and fixed class. The operator SHALL receive only daily totals. Both copies SHALL leave no receipt, query log or use marks. Compare SQLite temporary data SHALL stay in memory, with a 16 MiB allowance. Restore SHALL exclude the counters.
+
+#### Scenario: A difference or a crash occurs
+
+- **WHEN** an in-cell comparison differs or the cell stops while holding a pair
+- **THEN** no request, reply, derived key or per-request trace reaches logs, disk, receipts, dumps, swap or backups
+
+### Requirement: A cell counts only fully judged requests
+
+The cell SHALL use the home judge and count each distinct full match once. Unknown or changed state, incomplete Python replies, oversized replies and ordinary hand-backs SHALL earn no credit. A new pair SHALL give no credit to a moved pair. A warm oracle may verify the original reply at the same state. A hand-back where only the engine withheld content SHALL keep the home blocking verdict.
+
+#### Scenario: A duplicate follows a move
+
+- **WHEN** a request matches twice and a third attempt spans a commit
+- **THEN** it earns one distinct match
+- **AND** the moved attempt earns none, even if a fresh pair matches
+
+### Requirement: A hosted cell withdraws only the affected command
+
+A first unexplained difference SHALL durably block the command on that image, discard its qualification and close routing immediately. After activation only an equal second pair at the same store state may reopen it. A counter write failure SHALL leave routing closed. Dead, late or absent children SHALL leave Python and store readiness available.
+
+#### Scenario: A sampled reply differs
+
+- **WHEN** the first sample of a delivered engine reply has a blocking difference
+- **THEN** later calls to that command use Python while confirmation is pending
+- **AND** failure to confirm equality leaves it closed across worker restart
+
+#### Scenario: The optional engine dies
+
+- **WHEN** the child dies mid-read or fails each start
+- **THEN** the cell stays ready if Python and the store are ready, and Python serves reads and saves
+
+### Requirement: Hosted read switches start off
+
+The cell SHALL default `EVERMATTER_CLOUD_READ_ENGINE`, `EVERMATTER_READ_DOOR_READ_MEMORY` and `EVERMATTER_READ_DOOR_RECORD_MEMORY` to off. A command in shadow SHALL use Python. An on setting SHALL permit promotion only after qualification. With the engine off or both commands off, the cell SHALL start no child and do no comparison work.
+
+#### Scenario: The engine is enabled for one command
+
+- **WHEN** the master switch and only the page-read switch are on
+- **THEN** record queries stay with Python and the engine sees no copies of them
 
 ### Requirement: A service switches on its own evidence
 
@@ -232,7 +301,8 @@ When a sampled reply differs in a class that forbids a switch, both sides SHALL 
 
 - **WHEN** a served reply differs in a class that forbids a switch, and both sides read once more at an unmoved store and differ again
 - **THEN** Python answers every later read of that command, and no read tries the core
-- **AND** the status and the log name the command, the class and the time, and nothing of a reply
+- **AND** the status names the command and class
+- **AND** outside a hosted cell, the status and log also name the time
 - **AND** the core still serves the other commands
 
 #### Scenario: A second read does not confirm the difference
@@ -269,10 +339,11 @@ When a sampled reply differs in a class that forbids a switch, both sides SHALL 
 
 ### Requirement: Only clean comparisons of another release or the owner bring a withdrawn command back
 
-A command that went back to Python, for a confirmed difference or by the owner, SHALL stay there until the release ends or the owner clears it. In the next release Python SHALL still answer it, although its switch says `on`, and the core SHALL answer copies of its reads to compare. The core SHALL serve it again once that release's comparisons hold no reason that forbids a switch and no undecided `governance` difference, or once the owner clears it. A restart of the door SHALL NOT bring it back.
+Outside hosted cells, a withdrawn command SHALL stay with Python until the release ends or the owner clears it. In the next release it SHALL stay in shadow until that release has no blocking result or undecided `governance` difference, or the owner clears it. Restart SHALL preserve withdrawal. Hosted cells use their own qualification and withdrawal rules.
 
-#### Scenario: The door starts again
+#### Scenario: The door starts again at home
 
+- **GIVEN** a service outside a hosted cell
 - **WHEN** Python answers a command because of a confirmed difference, and the core's door ends and starts again in the same release
 - **THEN** Python still answers that command, and the status still names the class and the time
 
@@ -282,13 +353,15 @@ A command that went back to Python, for a confirmed difference or by the owner, 
 - **THEN** Python still answers that command, and the core's replies to copies of its reads are compared
 - **AND** the status names the release that gave the command back, and each reason that still forbids a switch
 
-#### Scenario: The next release proves itself
+#### Scenario: The next release proves itself at home
 
+- **GIVEN** a service outside a hosted cell
 - **WHEN** the comparisons of the next release hold no reason that forbids a switch any more, and no undecided `governance` difference
 - **THEN** the core serves the command again, also after the core's door starts again, and its replies are compared as before
 
-#### Scenario: The owner brings the command back
+#### Scenario: The owner brings the command back at home
 
+- **GIVEN** a service outside a hosted cell
 - **WHEN** Python answers a command because of a confirmed difference, in this release or in an earlier one, and the service's owner clears it
 - **THEN** the core serves the command again at once, and its replies are compared as before
 
@@ -305,7 +378,7 @@ The service's owner SHALL be able to give a command back to Python without a res
 
 - **WHEN** a command is `on` and the service's owner gives it back to Python
 - **THEN** Python answers every later read of that command without a restart of the service, also after the core's door starts again
-- **AND** the status says that the owner asked for it, and since when
+- **AND** the status counts the owner withdrawal, and outside a hosted cell says since when
 
 #### Scenario: Nobody can tell what was proven wrong
 
@@ -314,7 +387,7 @@ The service's owner SHALL be able to give a command back to Python without a res
 
 ### Requirement: The status names every reason that forbids a switch
 
-The shadow's status SHALL name every reason that forbids a command's switch, apart for the running release, which decides:
+Outside hosted cells, the shadow status SHALL give these reasons for the running release:
 - a difference in what a caller may see, in what a reply says or in what it tells of a failed save, and any class that the repository does not explain
 - fewer than 1,000 full comparisons or 100 different requests among them
 - less than 99.9% equal among the full comparisons and all differences
@@ -335,8 +408,9 @@ The shadow's status SHALL name every reason that forbids a command's switch, apa
 - **WHEN** Python's reply tells the caller that a save failed, the core's reply does not, and both do so again when they are asked once more
 - **THEN** the status names that difference as a reason that forbids the switch
 
-#### Scenario: Many reads could not be compared
+#### Scenario: Many reads could not be compared at home
 
+- **GIVEN** a service outside a hosted cell
 - **WHEN** the core answered 100 reads, and 11 of them could not be compared because the store moved or what they leave to record is unknown
 - **THEN** the status names that as a reason that forbids the switch, with the count by reason
 - **AND** none of the 11 counts as equal
@@ -364,7 +438,7 @@ The status SHALL count each answer that the core gave in shadow and each selecte
 
 ### Requirement: The comparison keeps nothing that was said
 
-The store of the comparisons SHALL keep of a turn, of a conversation and of the people or speakers that a search names only the length, never the text or a digest. That SHALL hold for every argument with such a name, and for every filter and condition on a field with such a name. The words of a query, SQL among them, stay as the caller sent them. It SHALL NOT keep the key of an authorization session. What else it keeps of a request SHALL first pass the shared egress scrubber.
+Outside hosted cells, the comparison store SHALL keep only lengths for turns, conversations, and people or speakers named by a search. This applies to arguments, filters and conditions. It SHALL keep no text or digest of those values and no authorisation session key. Query words, including SQL, may stay as sent. Other retained request fields SHALL pass the shared egress scrubber.
 
 #### Scenario: A recall with a conversation differs
 
@@ -382,7 +456,7 @@ The store of the comparisons SHALL keep of a turn, of a conversation and of the 
 
 ### Requirement: A commit between two reads is no difference
 
-When two replies differ beside a change of the store, settings or access rules, or tell of a failed save differently, both SHALL read once more if possible. The shadow SHALL keep both observations linked and count the original request and timing once. A correct new reply SHALL NOT turn a wrong or unverified first reply into a match. A second read of Python's SHALL leave its receipt and no other record of use.
+If replies differ beside a store, settings or access change, or report failed saves differently, both sides SHALL try once more. Link the observations in cell memory or in home history, and count the original request once. Retain the original timing only at home. A new match SHALL NOT credit a wrong or unknown first pair. At home the Python retry SHALL leave its receipt alone.
 
 #### Scenario: A second pair agrees after the store changes
 
@@ -585,10 +659,11 @@ The core SHALL leave no record of use for a request that Python answers, unless 
 
 ### Requirement: A wait for the core never costs more than it saves
 
-Each read command SHALL have its own bound on the wait for the core. The shadow's status SHALL give, for several bounds, how long callers would have waited with the command `on`, with Python's own answer after a late core included, next to how long they did wait. These times SHALL show that the bound of a command that is `on` fits. A request of a form that the core is known to refuse SHALL go to Python before anything waits for the core.
+Each read command SHALL bound the engine wait. At home the shadow status SHALL compare actual wait with projected wait at several engine bounds, including Python after a late engine. These times SHALL show that the active bound fits. Unsupported requests SHALL go directly to Python.
 
-#### Scenario: The core is slower than the bound
+#### Scenario: The core is slower than the bound at home
 
+- **GIVEN** a service outside a hosted cell
 - **WHEN** the shadow measures a search that takes the core longer than a bound
 - **THEN** the status counts that bound, the wait for a silent core and Python's own time for this search
 

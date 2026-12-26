@@ -9,13 +9,14 @@ import signal
 import subprocess
 import tempfile
 import time
+from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
 import httpx
 
-from . import cloud_cell, cloud_grant, machine_paths
+from . import cloud_cell, cloud_grant, durable_write, machine_paths
 from .media_edge_store import URL_ENV as MEDIA_EDGE_URL_ENV
 from .originals import is_sha256
 from .reserved_paths import (
@@ -30,7 +31,11 @@ TERMINATION_LOG = Path("/dev/termination-log")
 MEDIA_MANIFEST = Path("/tmp/media-manifest.json")
 # nosemgrep: ep-word-set -- The backup/restore contract fixes these volume roots.
 BACKUP_ROOTS = ("vault", "host")
-STATE_EXCLUDES = (*CATALOGUE_BACKUP_EXCLUDE_NAMES, *FACE_INDEX_NAMES, *ORIGINAL_KEPT_COPY_NAMES)
+_COMPARISON_STATE = cloud_cell.READ_COMPARISON_STATE_NAME
+STATE_EXCLUDES = (
+    *CATALOGUE_BACKUP_EXCLUDE_NAMES, *FACE_INDEX_NAMES, *ORIGINAL_KEPT_COPY_NAMES,
+    _COMPARISON_STATE, f".{_COMPARISON_STATE}.*.tmp",
+)
 # The closed retention names and restic flags in the Job contract.
 DAILY_RETENTION = ("--keep-daily", "7", "--keep-weekly", "4")
 # "restore-point" tags its snapshot for a store migration and does not prune, as "none" does not.
@@ -255,6 +260,40 @@ def backup_main(argv: list[str]) -> int:
     return _backup_report(snapshot, args.captured_at, collect=collects and bool(flags), started=started)
 
 
+def discard_read_comparison_state(root_fd: int) -> None:
+    """Drop eligibility from the restored state before it can serve reads."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    for name in (machine_paths.NAME, machine_paths.LEGACY_NAME):
+        with ExitStack() as opened:
+            directory = root_fd
+            try:
+                for part in ("host", ".local", "state", name, "state"):
+                    directory = os.open(part, flags, dir_fd=directory)
+                    opened.callback(os.close, directory)
+            except FileNotFoundError:
+                continue
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                    vault = os.open(entry.name, flags, dir_fd=directory)
+                    try:
+                        for file in os.listdir(vault):
+                            if file == _COMPARISON_STATE or durable_write.is_temporary_name(file, _COMPARISON_STATE):
+                                os.unlink(file, dir_fd=vault)
+                        os.fsync(vault)
+                    finally:
+                        os.close(vault)
+
+
+def _discard_restored_comparison() -> None:
+    root = os.open(DATA, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        discard_read_comparison_state(root)
+    finally:
+        os.close(root)
+
+
 def _restore_clone() -> int:
     # Validate both sources before emptying either destination, then keep the destination roots and their permissions.
     if not all((CLONE / name).is_dir() for name in BACKUP_ROOTS):
@@ -265,6 +304,10 @@ def _restore_clone() -> int:
     for name in BACKUP_ROOTS:
         if _run(["cp", "-a", f"{CLONE / name}/.", f"{DATA / name}/"]).returncode:
             return _fail("RESTORE_CLONE_COPY_FAILED")
+    try:
+        _discard_restored_comparison()
+    except OSError:
+        return _fail("RESTORE_CLONE_COPY_FAILED")
     print("cell-restore: clone restore complete")
     return 0
 
@@ -304,5 +347,9 @@ def restore_main(argv: list[str]) -> int:
     # --delete is scoped to the backup roots. In particular it cannot reach /data/lost+found.
     includes = [arg for name in BACKUP_ROOTS for arg in ("--include", str(DATA / name))]
     if _run(["restic", "restore", args.snapshot, "--target", "/", "--delete", *includes]).returncode:
+        return _fail("RESTORE_FAILED")
+    try:
+        _discard_restored_comparison()
+    except OSError:
         return _fail("RESTORE_FAILED")
     return 0

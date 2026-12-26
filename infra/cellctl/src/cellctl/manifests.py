@@ -43,7 +43,7 @@ from .backup_source import (
     media_storage_command,
 )
 from .backup_source import SNAPSHOT_ID_RE as SNAPSHOT_ID_RE
-from .barriers import image_release
+from .barriers import image_digest, image_release
 from .cell_readiness import CELL_HEALTH_PORT, CELL_HEALTH_PORT_ENV, CELL_READINESS_PATH
 from .export_layout import (
     ARCHIVE_BOUND,
@@ -1130,6 +1130,9 @@ def _runtime_env(spec: CellManifestSpec) -> list[dict]:
         },
         {"name": spec.env_name(CELL_HEALTH_PORT_ENV), "value": str(CELL_HEALTH_PORT)},
     ]
+    digest = image_digest(spec.image)
+    if digest is not None:
+        env.append({"name": spec.env_name("EXOMEM_CELL_IMAGE_DIGEST"), "value": digest})
     if spec.bearer_previous:
         # Optional: inside a hold the StatefulSet is applied even when this
         # pass's Secret was refused, and a required reference to a key the
@@ -1579,7 +1582,8 @@ ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES = tuple(_OLD_STATE_HOME + name for name in _K
 STATE_BACKUP_EXCLUDES = tuple(
     home + name
     for home in (_NEW_STATE_HOME, _OLD_STATE_HOME)
-    for name in (*_CATALOGUE_STATE_NAMES, *_FACE_INDEX_STATE_NAMES, *_KEPT_COPY_STATE_NAMES)
+    for name in (*_CATALOGUE_STATE_NAMES, *_FACE_INDEX_STATE_NAMES, *_KEPT_COPY_STATE_NAMES,
+                 "state/*/cell-read-comparison.json", "state/*/.cell-read-comparison.json.*.tmp")
 )
 
 

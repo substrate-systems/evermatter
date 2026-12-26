@@ -23,6 +23,7 @@ import re
 import time
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
@@ -353,6 +354,38 @@ CUT_SEARCH = "python_cut_search"
 #: What a recall marks when it served the map of an earlier build. The engine reads the rows as they stand, so this reply
 #: is no measure of the engine's until the worker was asked once more without that map (``asked_anew``).
 BEHIND = "python_behind"
+
+
+COMPARE_TEMP_BYTES = 16 << 20
+_PRIVATE_COPY: ContextVar[bool] = ContextVar("evermatter_cell_private_copy", default=False)
+
+
+def private_copy() -> bool:
+    return _PRIVATE_COPY.get()
+
+
+@contextmanager
+def collecting_marks(*, private: bool = False) -> Iterator[list[str]]:
+    """Collect comparison marks within one worker call, suppressing effects of private copies."""
+    from . import query_log
+
+    marks: list[str] = []
+    left = _LEFT.set(marks)
+    again = _AGAIN.set(b"again" if private else b"")
+    copy = _PRIVATE_COPY.set(private)
+    try:
+        with query_log.unlogged() if private else nullcontext():
+            yield marks
+    finally:
+        _PRIVATE_COPY.reset(copy)
+        _AGAIN.reset(again)
+        _LEFT.reset(left)
+
+
+def note_private_receipt(_root: Any, *, admit: Callable | None = None, **_event: Any) -> None:
+    """Check release admission without appending. The boundary collects the mark."""
+    if admit is not None:
+        admit()
 
 
 def left_to_record(kind: str, **intent: Any) -> bool:

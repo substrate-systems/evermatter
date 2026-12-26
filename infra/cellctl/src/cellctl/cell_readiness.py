@@ -212,3 +212,29 @@ def traffic_history(body: bytes) -> tuple[int, datetime, tuple[int, ...], tuple[
     except (ValueError, OverflowError):
         return None
     return retention, first, tuple(requests), tuple(seconds)
+
+
+READ_COMPARISON_FIELD = "read_comparison"
+
+
+def read_comparison_totals(body: bytes) -> list[dict] | None:
+    """Read the fixed daily counters without retaining any other part of the response."""
+    # The closed health protocol mirrors cell_read_comparison. No customer fields can be labels.
+    commands = ("read_memory", "record_memory")
+    verdicts = ("same", "differs", "not_compared", "handed_back")
+    classes = ("none", "other", "truth", "governance", "store_moved", "memory",
+               "too_large", "incomplete", "timeout", "unavailable", "expired", "error")
+    found = _payload(body) if len(body) <= 16384 else None
+    comparison = None if found is None else found.get(READ_COMPARISON_FIELD)
+    rows = comparison.get("totals") if isinstance(comparison, dict) else None
+    if not isinstance(rows, list) or len(rows) > len(commands) * len(verdicts) * len(classes):
+        return None
+    result = []
+    for row in rows:
+        if not isinstance(row, dict):
+            return None
+        command, verdict, kind, count = (row.get(key) for key in ("command", "verdict", "class", "count"))
+        if command not in commands or verdict not in verdicts or kind not in classes or type(count) is not int or count < 0:
+            return None
+        result.append({"command": command, "verdict": verdict, "class": kind, "count": count})
+    return result

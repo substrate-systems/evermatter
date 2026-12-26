@@ -1111,6 +1111,22 @@ def mcp_call_arguments(command: Command, skip: int, arguments: Mapping[str, typi
     return {**_published_defaults(visible), **arguments}
 
 
+def _released_projection(command, root, arguments, result, *, omit_rendered, in_door=False):
+    if not isinstance(result, dict) or in_door:
+        return result
+    if omit_rendered and arguments.get("output_format") is None:
+        # Keep explicit rendering exports and the grouped command's rendering.
+        result = {key: value for key, value in result.items() if key != "rendered"}
+    if not (omit_rendered and "projection" in result):
+        # A stored object can look like an authored route.
+        result = capabilities.project_call_routes(result, strict=False)
+    if getattr(command, "names_pages", False):
+        from . import page_names
+
+        result = page_names.name_released_reply(root, result, keep_paths=arguments.get("detail") == "full")
+    return result
+
+
 def bind_vault(
     leaf: Callable,
     *injected: object,
@@ -1300,6 +1316,17 @@ def bind_vault(
             } if explicit_key is not None else {}
             t0 = time.perf_counter()
             returned_from_invoke = False
+            comparison = None
+            if invocation_read_only and injected:
+                # The serving cell's lifespan loads the optional driver. Home and disabled cells have no driver.
+                cell_comparison = sys.modules.get(f"{__package__}.cell_read_comparison")
+                if cell_comparison is not None:
+                    omit_rendered = serves_no_rendered()
+
+                    def render(reply, _engine):
+                        return _released_projection(command, injected[0], kwargs, reply, omit_rendered=omit_rendered)
+
+                    comparison = cell_comparison.foreground(command, injected[0], kwargs, principal, render)
             try:
                 from .collection_store import connection
                 from .collection_store.governance import _StaleQueryHistoryProjection
@@ -1312,14 +1339,17 @@ def bind_vault(
                         owed.clear()
                         call_spans.mark("command.leaf_start")
                         leaf_cpu_ns = time.thread_time_ns()
-                        result = invoke_command(
-                            command,
-                            *injected,
-                            mutation_request_id=request_id,
-                            implicit_idempotency_scope=retry_scope if explicit_key is None else None,
-                            **retry_options,
-                            **kwargs,
-                        )
+                        def dispatch():
+                            return invoke_command(
+                                command,
+                                *injected,
+                                mutation_request_id=request_id,
+                                implicit_idempotency_scope=retry_scope if explicit_key is None else None,
+                                **retry_options,
+                                **kwargs,
+                            )
+
+                        result = dispatch() if comparison is None else comparison.invoke(dispatch)
                         returned_from_invoke = True
                     except _StaleQueryHistoryProjection:
                         if not invocation_read_only:
@@ -1366,28 +1396,11 @@ def bind_vault(
                             observation.capture(result)
                     except Exception:  # noqa: BLE001 - telemetry must not change the response
                         pass
-                # The read door's reply is the engine's, which already speaks this surface's names.
-                rendered_here = isinstance(result, dict) and not in_door()
-                if rendered_here:
-                    if (
-                        serves_no_rendered()
-                        and kwargs.get("output_format") is None
-                        and "rendered" in result
-                    ):
-                        # The structured reply already carries the released rows. An explicit
-                        # export keeps its rendering, as do calls through the grouped command.
-                        result = {key: value for key, value in result.items() if key != "rendered"}
-                    if not (serves_no_rendered() and "projection" in result):
-                        # A flat Records page holds exact values. A stored object can look like an authored route.
-                        result = capabilities.project_call_routes(result, strict=False)
-                if getattr(command, "names_pages", False) and rendered_here:
-                    from . import page_names
-
-                    # After the dispatcher's release, so the filter judged the paths it names.
-                    result = page_names.name_released_reply(
-                        injected[0], result, keep_paths=kwargs.get("detail") == "full"
-                    )
+                result = _released_projection(command, injected[0] if injected else None, kwargs, result,
+                                              omit_rendered=serves_no_rendered(), in_door=in_door())
                 released = result
+                if comparison is not None:
+                    comparison.released(released)
                 if tool_name == "activate_context" and isinstance(result, dict):
                     # The recall projection lives at the MCP seam only: REST and the
                     # CLI receive the full packet with `user_summary` and `limits`.
@@ -1480,6 +1493,9 @@ def bind_vault(
                     write=not invocation_read_only or invocation_dispatches_write(command, kwargs),
                     default_detail=getattr(command, "response_detail", None),
                 )
+            finally:
+                if comparison is not None:
+                    comparison.close()
 
     wrapper.__signature__ = new_sig  # type: ignore[attr-defined]
     wrapper.__name__ = name or leaf.__name__

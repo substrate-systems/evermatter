@@ -33,6 +33,7 @@ pub enum Reason {
     Busy,
     /// SQLite refused a read for a reason other than the engine's own interrupt.
     StoreError,
+    CompareTooLarge,
     /// A ported operation serves the vault owner only (plan D3).
     NotOwner,
     /// The connector ceiling may withhold something from this caller, or the door sent no ceiling.
@@ -145,6 +146,7 @@ impl Reason {
             Reason::VersionMismatch => "version_mismatch",
             Reason::Busy => "busy",
             Reason::StoreError => "store_error",
+            Reason::CompareTooLarge => "compare_too_large",
             Reason::DoorGone => "door_gone",
             Reason::NotOwner => "not_owner",
             Reason::ConnectorBoundary => "connector_boundary",

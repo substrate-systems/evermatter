@@ -130,6 +130,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if store::configure_private_temp().is_err() {
+        eprintln!("evermatter-read: could not configure private SQLite temporary storage");
+        return ExitCode::from(1);
+    }
     let listener = match bind(&options.socket) {
         Ok(listener) => listener,
         Err(error) => {

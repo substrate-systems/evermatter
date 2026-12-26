@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 /// The largest frame a client may send. A request carries tool arguments and small per-request inputs,
 /// never page bodies, so a larger length means a broken or hostile peer.
 pub const MAX_REQUEST_BYTES: usize = 16 << 20;
+const CELL_FRAME_BYTES: usize = 8 << 20;
 
 /// The shortest wait of one read. A socket takes no wait of nothing.
 const SHORTEST: Duration = Duration::from_millis(1);
@@ -69,6 +70,7 @@ impl Line {
     /// The body of the next frame. Without `until`, it waits until the peer sends one or closes. A frame that has come is
     /// read even after `until`: whoever waits for it was at other work, and the peer was in time.
     pub fn next(&self, max: usize, until: Option<Instant>) -> Result<Next, FrameError> {
+        let max = if crate::store::private_temp() { max.min(CELL_FRAME_BYTES) } else { max };
         let mut held = self.held.borrow_mut();
         let mut chunk = [0u8; 1 << 14];
         loop {
@@ -100,6 +102,9 @@ impl Line {
     }
 
     pub fn send(&self, body: &[u8]) -> io::Result<()> {
+        if crate::store::private_temp() && body.len() > CELL_FRAME_BYTES {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a cell frame exceeds its bound"));
+        }
         write_frame(&mut &self.stream, body)
     }
 }

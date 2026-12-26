@@ -22,7 +22,7 @@ import os
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from functools import lru_cache
 from typing import Any
 from urllib.parse import urlsplit
@@ -129,6 +129,7 @@ class Route:
 class RequestOrigin:
     origin: Origin
     route: Route | None
+    expires: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -331,11 +332,11 @@ def verify_request(
     capsule = wire_headers.read(headers.get, ROUTE_HEADER)
     if capsule is None:
         # The gateway signs the proof for every cell and the capsule only for a cell that serves upload handoffs.
-        return RequestOrigin(_origin(proof), None)
+        return RequestOrigin(_origin(proof), None, proof["exp"])
     route = _claims(capsule, audience=_ROUTE_AUDIENCE, fields=_ROUTE_FIELDS, lifetime=_ROUTE_LIFETIME)
     if route is None or _origin(route) != _origin(proof) or not isinstance(route["upload_url"], str):
         return None
-    return RequestOrigin(_origin(proof), Route(capsule, route["upload_url"], route["exp"]))
+    return RequestOrigin(_origin(proof), Route(capsule, route["upload_url"], route["exp"]), proof["exp"])
 
 
 def verify_import_recipient(

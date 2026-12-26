@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import socket
 from collections.abc import Awaitable, Callable
 
@@ -26,6 +27,7 @@ from .server_assets import READINESS_PATH
 Readiness = Callable[[Request], Awaitable[Response]]
 # cellctl reads the counts here once per cell per UTC day (cellctl's cell_readiness module names it too).
 TRAFFIC_HISTORY_PATH = "/health/traffic-history"
+READ_COMPARISON_FIELD = "read_comparison"
 
 
 class _ReadinessOnly:
@@ -36,15 +38,25 @@ class _ReadinessOnly:
     slash; this listener answers one method on each path.
     """
 
-    def __init__(self, readiness: Readiness, history: Callable[[], dict] | None = None) -> None:
+    def __init__(self, readiness: Readiness, history: Callable[[], dict] | None = None,
+                 comparison: Callable[[], dict | None] | None = None) -> None:
         self._readiness = readiness
         self._history = history
+        self._comparison = comparison
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http":
             return
         if scope["method"] == "GET" and scope["path"] == READINESS_PATH:
             response = await self._readiness(Request(scope, receive))
+            if self._comparison is not None and isinstance(response, JSONResponse):
+                totals = self._comparison()
+                if totals is not None:
+                    payload = json.loads(response.body)
+                    payload[READ_COMPARISON_FIELD] = totals
+                    headers = dict(response.headers)
+                    headers.pop("content-length", None)
+                    response = JSONResponse(payload, status_code=response.status_code, headers=headers)
         elif scope["method"] == "GET" and scope["path"] == TRAFFIC_HISTORY_PATH and self._history is not None:
             response = JSONResponse(self._history(), headers={"Cache-Control": "no-store"})
         else:
@@ -71,10 +83,13 @@ class HealthListener:
         self._port = port
         self._readiness: Readiness | None = None
         self._history: Callable[[], dict] | None = None
+        self._comparison: Callable[[], dict | None] | None = None
 
-    def serve(self, readiness: Readiness, history: Callable[[], dict] | None = None) -> None:
+    def serve(self, readiness: Readiness, history: Callable[[], dict] | None = None,
+              comparison: Callable[[], dict | None] | None = None) -> None:
         self._readiness = readiness
         self._history = history
+        self._comparison = comparison
 
     def lifespan(self, inner):
         @contextlib.asynccontextmanager
@@ -86,7 +101,7 @@ class HealthListener:
             sock = socket.create_server((self._host, self._port))
             health = _HealthServer(
                 uvicorn.Config(
-                    _ReadinessOnly(self._readiness, self._history),
+                    _ReadinessOnly(self._readiness, self._history, self._comparison),
                     lifespan="off",
                     ws="none",
                     proxy_headers=False,

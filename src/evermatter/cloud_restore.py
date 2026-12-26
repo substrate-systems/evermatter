@@ -13,6 +13,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from . import cloud_cell, cloud_grant
+from .cell_backup import discard_read_comparison_state
 from .cloud_mount import open_mount_root, sync_mount
 from .cloud_restore_permission import CloneSource, ResticSource, request_permission
 
@@ -120,6 +121,7 @@ def run_protected_restore(
         _stage_command(source, repository=repository, clone_fd=clone_fd, attempt_fd=attempt_fd,
                        data=data, roots=roots, deadline=deadline)
         _validate_roots(roots, incoming_fd)
+        discard_read_comparison_state(incoming_fd)
         sync_mount(data_fd)
         for root in prior:
             _remaining(deadline)

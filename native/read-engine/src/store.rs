@@ -399,12 +399,36 @@ fn read_identity(connection: &Connection) -> rusqlite::Result<(String, String, O
     )
 }
 
+const PRIVATE_TEMP_ENV: &str = "EVERMATTER_CELL_ENGINE_PRIVATE_TEMP";
+const PRIVATE_SQLITE_BYTES: i64 = 16 << 20;
+
+pub fn private_temp() -> bool {
+    std::env::var_os(PRIVATE_TEMP_ENV).is_some_and(|value| value == "1")
+}
+
+pub fn configure_private_temp() -> rusqlite::Result<()> {
+    if private_temp() {
+        // This is a separate process. The SQLite heap ceiling covers sorters
+        // and ephemeral B-trees as well as named TEMP tables.
+        let connection = Connection::open_in_memory()?;
+        connection.pragma_update(None, "hard_heap_limit", PRIVATE_SQLITE_BYTES)?;
+        let limit: i64 = connection.pragma_query_value(None, "hard_heap_limit", |row| row.get(0))?;
+        if limit <= 0 || limit > PRIVATE_SQLITE_BYTES {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+    }
+    Ok(())
+}
+
 fn open_read_only(path: &Path) -> rusqlite::Result<Connection> {
     // The read-only open flag is the URI `mode=ro` without percent-encoding the path.
     let mut connection = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
+    if private_temp() {
+        connection.pragma_update(None, "temp_store", "MEMORY")?;
+    }
     connection.pragma_update(None, "query_only", true)?;
     connection.progress_handler(PROGRESS_STEPS, Some(current_stop))?;
     add_clock(&connection)?;
@@ -446,8 +470,21 @@ impl Window {
 
     /// Map a SQLite failure: the engine's own interrupt names its cause, anything else is a store error.
     /// A failure after the deadline or a close counts as that stop either way: Python serves the request.
-    pub fn failure(&self, _error: &rusqlite::Error) -> Reason {
-        self.control.stop_reason().unwrap_or(Reason::StoreError)
+    pub fn failure(&self, error: &rusqlite::Error) -> Reason {
+        if let Some(reason) = self.control.stop_reason() {
+            return reason;
+        }
+        if private_temp() {
+            if let rusqlite::Error::SqliteFailure(error, _) = error {
+                match error.extended_code & 255 {
+                    rusqlite::ffi::SQLITE_NOMEM | rusqlite::ffi::SQLITE_TOOBIG | rusqlite::ffi::SQLITE_FULL => {
+                        return Reason::CompareTooLarge;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Reason::StoreError
     }
 
     /// The window's stop signal, for work that holds one of its connections and so cannot borrow it.

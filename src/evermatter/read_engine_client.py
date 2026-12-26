@@ -162,8 +162,16 @@ def file_identity(path: str | os.PathLike[str]) -> str:
     return f"{info.st_dev}:{info.st_ino}"
 
 
+def _cell_frames() -> bool:
+    from . import cloud_cell
+
+    return cloud_cell.cloud_mode_enabled()
+
+
 def _send(sock: socket.socket, frame: dict[str, Any]) -> None:
     body = json.dumps(frame, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    if _cell_frames() and len(body) > 8 << 20:
+        raise EngineFailure("reply_too_large")
     sock.sendall(_HEADER.pack(len(body)) + body)
 
 
@@ -188,6 +196,8 @@ def _receive_exactly(sock: socket.socket, size: int, deadline: float) -> bytes:
 
 def _receive(sock: socket.socket, deadline: float) -> dict[str, Any]:
     (length,) = _HEADER.unpack(_receive_exactly(sock, _HEADER.size, deadline))
+    if _cell_frames() and length > 8 << 20:
+        raise EngineFailure("reply_too_large")
     if length > MAX_REPLY_BYTES:
         raise EngineFailure("engine_protocol")
     try:

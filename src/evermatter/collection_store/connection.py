@@ -265,6 +265,14 @@ def check_sqlite_version(version_info: tuple[int, ...] | None = None) -> None:
         )
 
 
+def _private_temporary_pages(conn: sqlite3.Connection) -> None:
+    from ..read_door import COMPARE_TEMP_BYTES
+
+    conn.execute("PRAGMA temp_store=MEMORY")
+    page_size = conn.execute("PRAGMA temp.page_size").fetchone()[0]
+    conn.execute(f"PRAGMA temp.max_page_count={COMPARE_TEMP_BYTES // page_size}")
+
+
 def _connect(
     database: str, *, uri: bool = False, busy_timeout_ms: int = BUSY_TIMEOUT_MS
 ) -> sqlite3.Connection:
@@ -280,6 +288,10 @@ def _connect(
         from .native_operands import FileRole, register_native_operands
 
         register_native_operands(conn, databases={FileRole.STORE: "main", FileRole.DERIVED: "derived"})
+        from ..read_door import private_copy
+
+        if private_copy():
+            _private_temporary_pages(conn)
         return conn
     except BaseException:
         conn.close()
@@ -1666,6 +1678,10 @@ def store_reader(path: Path, pool: ReaderPool | None = None, *, oldest: int | No
         if (checkpoint := request_budget.store_read_checkpoint()) is not None:
             return _budgeted_reader(path, head=False, oldest=oldest, checkpoint=checkpoint)
         return closing(open_reader(path, oldest=oldest))
+    from ..read_door import private_copy
+
+    if private_copy():
+        return closing(open_reader(path, oldest=oldest))
     return pool.lend(head=False, oldest=oldest)
 
 
@@ -1683,8 +1699,14 @@ def apply_query_memory_policy(conn: sqlite3.Connection) -> None:
 
     Changing `temp_store` deletes every TEMP object, so a caller creates its TEMP objects after this.
     """
+    from .. import read_door
+
+    private = read_door.private_copy()
     for pragma in QUERY_MEMORY_PRAGMAS:
-        conn.execute(pragma)
+        if not private or pragma != "PRAGMA temp_store=FILE":
+            conn.execute(pragma)
+    if private:
+        _private_temporary_pages(conn)
 
 
 def open_query_reader(path: Path, *, busy_timeout_ms: int = 200) -> sqlite3.Connection:

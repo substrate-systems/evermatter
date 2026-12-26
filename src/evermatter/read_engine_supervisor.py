@@ -173,7 +173,15 @@ class ReadEngineSupervisor:
     def _environment(self) -> dict[str, str]:
         """The child's environment. The engine reads the vault's text and signs nobody in, so it gets no setting of the
         service, and with them none of its secrets."""
-        return {name: os.environ[name] for name in _ENGINE_ENVIRONMENT if name in os.environ}
+        from . import cloud_cell
+
+        env = {name: os.environ[name] for name in _ENGINE_ENVIRONMENT if name in os.environ}
+        if cloud_cell.cloud_mode_enabled():
+            env["TMPDIR"] = os.fspath(self.socket_path.parent)
+            env["SQLITE_TMPDIR"] = env["TMPDIR"]
+            env["EVERMATTER_CELL_ENGINE_PRIVATE_TEMP"] = "1"
+            env.pop("RUST_BACKTRACE", None)
+        return env
 
     def _probe(self) -> dict[str, Any]:
         """The child's own report. Raises ``EngineFailure`` when it does not answer."""
@@ -232,9 +240,11 @@ class ReadEngineSupervisor:
         # The pid is recorded under the lock that a scan of the process table holds (``hold_outside_worker``),
         # so a scan never finds the new engine before this manager names it.
         with self._reap_lock:
+            environment = self._environment()
             process = subprocess.Popen(
                 self._command(binary),
-                env=self._environment(),
+                env=environment,
+                stderr=subprocess.DEVNULL if environment.get("EVERMATTER_CELL_ENGINE_PRIVATE_TEMP") else None,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 start_new_session=True,
