@@ -7784,10 +7784,10 @@ def op_ask_memory(
 
         # Inside the measured call, so the whole-call timing covers the shaping too.
         if isinstance(result, (list, dict)):
-            result = _agent_search_reply(
-                result, internals=bool(include_timings or explain), vault_root=vault_root)
-            # The citations are decided under the purpose the search declared, as its hits were.
+            # The count and the citations are decided under the purpose the search declared, as its hits were.
             with principal_module.declared_purpose_scope(purpose):
+                result = _agent_search_reply(
+                    result, internals=bool(include_timings or explain), vault_root=vault_root)
                 _cite_search_hits(vault_root, result["hits"])
             # A listing without a query asks for the project's pages, not for matches a filter could hide.
             if projects and query.strip() and continuation is None and not deep:
@@ -7972,8 +7972,9 @@ def _agent_search_reply(result: list | dict, *, internals: bool, vault_root: Pat
     for timings or an explanation asked to see retrieval internals, so those raw blocks stay
     beside them.
 
-    The release check of the whole answer comes later and can still drop a hit. A restricted caller's count
-    leaves such a hit out, because a count above the hits would tell them that something is withheld.
+    The release check of the whole answer comes later and can still drop a hit. A restricted caller's count and
+    dimension groups leave such a hit out, because a count above the hits would tell them that something is
+    withheld. So call this under the purpose that the search declared, as the hits were decided.
     """
     from .vault_store.read import PARSER_PASS_LANE, PARSER_PASS_SUMMARY
 
@@ -7986,7 +7987,10 @@ def _agent_search_reply(result: list | dict, *, internals: bool, vault_root: Pat
     ]
     shown = len(hits)
     if hits and egress_module.caller_restricted(vault_root):
-        shown = len(egress_module.filter_assembled(vault_root, {"hits": hits})["hits"])
+        released = egress_module.filter_assembled(vault_root, {"hits": hits})["hits"]
+        shown = len(released)
+        if groups := envelope.get("dimension_groups"):
+            envelope["dimension_groups"] = [dimension_display_module.recounted(group, released) for group in groups]
     partial = _search_notice(envelope)
     if partial:
         read_door_module.left_to_record(read_door_module.CUT_SEARCH)
@@ -8049,7 +8053,8 @@ def deep_engine_reply(
     envelope |= {name: reply[name] for name in ("referents", "notice") if name in reply}
     if block := None if active_budget is None else active_budget.as_response_block():
         envelope["budget"] = block
-    shaped = _agent_search_reply(envelope, internals=False)
+    with principal_module.declared_purpose_scope(purpose):
+        shaped = _agent_search_reply(envelope, internals=False, vault_root=vault_root)
     return {**shaped, **({"next_action": reply["next_action"]} if "next_action" in reply else {})}
 
 

@@ -3968,12 +3968,7 @@ def _project_result_displays(vault_root: Path, result: Mapping[str, Any], purpos
             out["budget"]["used_chars"] -= before - after
     hits = {hit["unit_ref"]: hit for hit in out.get("hits", ()) if isinstance(hit, Mapping) and hit.get("unit_ref")}
     for group in groups:
-        for key in dimension_display.COUNTED_MARKS.values():
-            if key in group:
-                group[key] = sum(key in (
-                    entry.get("display", {}) if "shown_in" in entry
-                    else hits.get(entry.get("unit_ref"), {}).get("display") or {}
-                ) for entry in group.get("units", ()))
+        group.update(dimension_display.mark_counts(group, hits))
     return out
 
 
