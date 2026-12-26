@@ -13,8 +13,9 @@ checks, a break-glass mint, exec and audit trail, and the log canary with its
 negative control all ran on the Cloud node as they were written then. The
 canary-scan-define, canary-scan and canary-control blocks have changed since
 that run, so that evidence does not cover their current form. The routine
-reader's issue, check and revoke blocks ran on the disposable cluster. Its check
-also ran live from the administrator workstations (task 4.3.1 of
+reader's issue, first check and revoke blocks ran on the disposable cluster; the
+cell-namespace check block (step 4) is added to that suite with this change. The first check
+also ran live from the administrator workstations, in its form before the step-4 change (task 4.3.1 of
 `make-cloud-cells-operator-resistant`); its issue and revoke blocks have not run
 on the Cloud node.
 
@@ -159,7 +160,7 @@ Check all effective policies and memberships for the server, including
 overlapping groups. Verify that the public address refuses or drops TCP 6443.
 Where available, repeat the negative probe from an authorised non-administrator peer.
 Run routine reads as `kubectl --kubeconfig "$READER_KUBECONFIG" ...` with
-`KUBECONFIG`, `HTTPS_PROXY` and `https_proxy` unset and `KUBERC=off`, so that
+`KUBECONFIG`, `HTTPS_PROXY` and `https_proxy` unset and `KUBERC=off` and `KUBECTL_KUBERC=false` (kubectl 1.38 and later ignore the second; older ones ignore neither), so that
 no local context or preference overrides the verified route; `harness kube check`
 prints the exact form for the workstation class.
 
@@ -177,7 +178,7 @@ export READER_KUBECONFIG=<path of the installed reader kubeconfig>
 (
 set -euo pipefail
 unset KUBECONFIG HTTPS_PROXY https_proxy
-export KUBERC=off
+export KUBERC=off KUBECTL_KUBERC=false
 reader() { kubectl --kubeconfig "$READER_KUBECONFIG" "$@"; }
 test "$(stat -c '%a %U' "$READER_KUBECONFIG")" = "600 $(id -un)"
 test "$(reader auth whoami -o jsonpath='{.status.userInfo.username}')" = system:serviceaccount:exomem-platform:exomem-routine-reader
@@ -216,25 +217,37 @@ CHECKS
 )
 ```
 
-4. Check exec in a cell namespace that exists. The block fails when there is none, because the API answers `no` for a namespace that does not exist.
+4. Check exec and Secrets in one cell namespace that exists. The block fails when there is none, because the API answers `no` for a namespace that does not exist. The Secret checks need their own namespace-scoped asks: a RoleBinding in one namespace is invisible to the cluster-wide ask in step 3. A pass covers that one namespace, not every namespace, and a Role that allows one named Secret still answers `no` to an unnamed ask.
 
+<!-- rehearsed: check-reader-cell -->
 ```bash
 (
 set -euo pipefail
 unset KUBECONFIG HTTPS_PROXY https_proxy
-export KUBERC=off
+export KUBERC=off KUBECTL_KUBERC=false
 reader() { kubectl --kubeconfig "$READER_KUBECONFIG" "$@"; }
-cell=$(reader get namespaces -o name | sed -n 's|^namespace/||; /^exo-cell-/p' | head -n 1)
-test -n "$cell"
-for verb in get create; do
-  if answer=$(reader auth can-i "$verb" pods --subresource=exec -n "$cell"); then
-    echo "routine reader can $verb pods/exec in a cell namespace" >&2
+test "$(reader auth whoami -o jsonpath='{.status.userInfo.username}')" = system:serviceaccount:exomem-platform:exomem-routine-reader
+# One awk reads the whole list: `sed | head -n 1` makes sed die of SIGPIPE under pipefail (exit 141) on a long list.
+cell=$(reader get namespaces -o name | awk '/^namespace\/(exo-cell-|evm-cell-)/ && !found { sub(/^namespace\//, ""); print; found = 1 }')
+if [[ -z "$cell" ]]; then
+  echo "no cell namespace found: nothing to check" >&2
+  exit 1
+fi
+while read -r -a check; do
+  if answer=$(reader auth can-i "${check[@]}" -n "$cell"); then
+    echo "routine reader can ${check[*]} in a cell namespace" >&2
     exit 1
   elif [[ $? != 1 || "$answer" != no ]]; then
-    echo "could not verify the $verb denial" >&2
+    echo "could not verify the denial for ${check[*]}" >&2
     exit 1
   fi
-done
+done <<'CHECKS'
+get pods --subresource=exec
+create pods --subresource=exec
+get secrets
+list secrets
+watch secrets
+CHECKS
 )
 ```
 

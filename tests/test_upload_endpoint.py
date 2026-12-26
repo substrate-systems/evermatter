@@ -762,6 +762,61 @@ def test_cf_access_valid_jwt_authorizes(vault, monkeypatch: pytest.MonkeyPatch) 
     assert r.status_code == 201, r.text
 
 
+OWN_PAGE = {"sec-fetch-site": "same-origin", "origin": "https://kb.example"}
+
+
+@pytest.mark.parametrize(
+    ("browser", "status"),
+    [
+        pytest.param({}, 201, id="command-line"),
+        pytest.param(OWN_PAGE, 201, id="own-page"),
+        pytest.param({"origin": "https://kb.example"}, 201, id="own-page-by-origin"),
+        pytest.param({"origin": "https://kb.example:443"}, 201, id="own-page-by-origin-with-its-port"),
+        pytest.param({"origin": "http://kb.example"}, 401, id="own-name-without-tls"),
+        pytest.param({"origin": "https://kb.example:8443"}, 401, id="own-name-on-another-port"),
+        pytest.param({"origin": "https://kb.example:port"}, 401, id="own-name-with-a-broken-port"),
+        pytest.param({"sec-fetch-site": "cross-site", "origin": "https://other.example"}, 401, id="other-site"),
+        pytest.param({"sec-fetch-site": "same-site", "origin": "https://pages.kb.example"}, 401, id="sibling-name"),
+        pytest.param({"origin": "https://other.example"}, 401, id="other-site-by-origin"),
+        pytest.param({"origin": "null"}, 401, id="page-without-an-address"),
+    ],
+)
+@pytest.mark.parametrize("path", ["/upload", "/upload/sessions"])
+def test_cf_access_uploads_come_from_the_services_own_page_or_no_page(
+    vault, monkeypatch: pytest.MonkeyPatch, path: str, browser: dict[str, str], status: int
+) -> None:
+    monkeypatch.setattr("evermatter.cf_access.verify", lambda *a, **k: True)
+    monkeypatch.setattr("evermatter.cf_access.verified_claims", lambda *a, **k: {"iss": "i", "sub": "s"})
+    client = _client(
+        vault,
+        monkeypatch,
+        EVERMATTER_BASE_URL="https://kb.example/",
+        EVERMATTER_UPLOAD_TOKEN="sekret",
+        EVERMATTER_CF_ACCESS_TEAM_DOMAIN="t.cloudflareaccess.com",
+        EVERMATTER_CF_ACCESS_AUD="aud123",
+    )
+
+    def send(credential: dict[str, str]) -> int:
+        if path == "/upload":
+            return client.post(
+                path,
+                files={"file": ("a.bin", b"from a page", "application/octet-stream")},
+                data={"scope": "S", "category": "C"},
+                headers={**credential, **browser},
+            ).status_code
+        answer = client.post(path, headers={**credential, **browser, "tus-resumable": "1.0.0"})
+        if answer.status_code == 401:
+            return 401
+        # Past the credential, a session asks for its length and destination, which this request leaves out.
+        assert (answer.status_code, "INVALID_UPLOAD" in answer.text) == (400, True), answer.text
+        return 201
+
+    assert send({"cf-access-jwt-assertion": "fake.jwt.token"}) == status
+    if status == 401:
+        # The credential that a page sends itself is accepted from every page.
+        assert send({"authorization": "Bearer sekret"}) == 201
+
+
 def test_cf_access_invalid_jwt_rejected(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("evermatter.cf_access.verify", lambda *a, **k: False)
     client = _client(

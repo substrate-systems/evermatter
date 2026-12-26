@@ -383,6 +383,47 @@ def test_a_withheld_source_commit_keeps_its_bytes_without_publishing_another_cop
     assert len(originals) == 1 and originals[0].read_bytes() == data
 
 
+# "imported" is a chosen kind whose folder is also the folder of old imports without one.
+@pytest.mark.parametrize("kind", ["session", "imported", None])
+@pytest.mark.parametrize("transport", ["resumable", "multipart"])
+def test_an_upload_receipt_says_when_the_file_has_no_kind(vault, monkeypatch, transport, kind) -> None:
+    """An upload with no agent was filed without a kind, and its receipt did not say so."""
+    from evermatter import upload_tokens
+
+    client = _client(vault, monkeypatch)
+    data = b"An original that nobody described."
+    bearer = {"Authorization": "Bearer " + upload_tokens.mint("sekret", scope=upload_tokens.upload_scope("source"))}
+    values = {"filename": "material.bin", "sha256": hashlib.sha256(data).hexdigest(), "title": "An original",
+              **({"source_kind": kind} if kind else {})}
+    if transport == "multipart":
+        response = client.request("POST", "/upload", headers=bearer, files={"file": (values["filename"], data)}, data=values)
+        assert response.status_code == 201, response.text
+        receipt = response.json()
+    else:
+        created = client.request("POST", "/upload/sessions", headers={
+            **TUS, **bearer, "Upload-Length": str(len(data)),
+            "Upload-Metadata": ",".join(f"{key} {base64.b64encode(value.encode()).decode()}" for key, value in values.items()),
+        })
+        assert created.status_code == 201, created.text
+        location, secret = created.headers["location"], created.headers["exomem-upload-secret"]
+        assert _patch(client, location, secret, 0, data).status_code == 204
+        receipt = _settled(client, location, secret)["receipt"]
+
+    assert ("kind_missing" in receipt) == (kind is None)
+
+
+def test_a_retry_replaces_a_session_that_an_older_release_opened(vault) -> None:
+    """A fact for the receipt alone kept an abandoned session of the older release, with its slot and disk room."""
+    target = {"lane": "source", "filename": "material.bin", "source_type": "unclassified", "destination": "Inbox"}
+    opened = [
+        upload_sessions.create(
+            vault, binding="sender", length=8, sha256="a" * 64, target=dict(target), max_bytes=64, supersede=True,
+            kind_missing=kind_missing,
+        )[0] for kind_missing in (False, True, False)  # an older release records nothing
+    ]
+    assert [session.part.exists() for session in opened] == [False, False, True]
+
+
 @pytest.mark.parametrize("transport", ["resumable", "multipart"])
 def test_source_upload_receipts_do_not_disclose_corpus_advisories(vault, monkeypatch, transport) -> None:
     """A private near-duplicate advisory must not escape through either byte transport."""
