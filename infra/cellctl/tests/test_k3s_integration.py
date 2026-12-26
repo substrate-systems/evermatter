@@ -4227,6 +4227,7 @@ def test_the_operator_access_runbook_on_real_k3s(
     reader_kubeconfig.chmod(0o600)
     print("[runbook] the reader reads status and logs, and no Secret, connect subresource or write")
     _bash(_runbook_block("check-reader"))
+    _bash(_runbook_block("check-reader-cell"))
     # The block's checks are not vacuous: the admin identity passes the same one.
     admin_can = _as(k3s.kubeconfig, "auth", "can-i", "create", "pods", "--subresource=exec", "--all-namespaces")
     assert admin_can.stdout.strip() == "yes", admin_can
