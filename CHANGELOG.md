@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.262.0](https://github.com/substrate-systems/evermatter/compare/v0.261.1...v0.262.0) (2026-12-26)
+
+
+### Features
+
+* **hooks:** start sessions with the whole profile and remind Antigravity to save ([#4465](https://github.com/substrate-systems/evermatter/issues/4465)) ([365592b](https://github.com/substrate-systems/evermatter/commit/365592b49b35f08cf3c4c31bc8f59c8379059f88))
+* **links:** read a YouTube video's captions and comments from its link ([#4267](https://github.com/substrate-systems/evermatter/issues/4267)) ([e66ea22](https://github.com/substrate-systems/evermatter/commit/e66ea22b4319774566461ca008553a864a61c35c))
+
+
+### Bug Fixes
+
+* **cloud:** open iPhone photos only with a current decoder ([#4467](https://github.com/substrate-systems/evermatter/issues/4467)) ([9df18be](https://github.com/substrate-systems/evermatter/commit/9df18be99cda1f5f71a7cc0b12a44dd64a8a17b9))
+* **media:** read iPhone photos on every server, with a current decoder ([#4475](https://github.com/substrate-systems/evermatter/issues/4475)) ([f13c757](https://github.com/substrate-systems/evermatter/commit/f13c7575ec2b1f42cfa059c67849e6f5a3f6502c))
+* **search:** answer a search for the newest pages while a page is being saved ([#4479](https://github.com/substrate-systems/evermatter/issues/4479)) ([daab6ba](https://github.com/substrate-systems/evermatter/commit/daab6ba14d6b9e0787d7c8c7d4c0824e5370f47b))
+* **search:** find imported files by their words during a large import ([#4462](https://github.com/substrate-systems/evermatter/issues/4462)) ([c140fd1](https://github.com/substrate-systems/evermatter/commit/c140fd161123ebf60ea792370dbd82b1099ff400))
+* **search:** keep the search by meaning when one statement has no vector ([#4461](https://github.com/substrate-systems/evermatter/issues/4461)) ([98be4d0](https://github.com/substrate-systems/evermatter/commit/98be4d0f49b1821b1a2fdeb2de5ad410ecd5883d))
+* **store:** keep searches quick in a store that has seen many saves ([#4452](https://github.com/substrate-systems/evermatter/issues/4452)) ([4cb7407](https://github.com/substrate-systems/evermatter/commit/4cb74078bff31fe1191a4e2d11bc13bee7714f56))
+* **store:** let the store decide instead of the disk, and end two needless waits after a save ([#4469](https://github.com/substrate-systems/evermatter/issues/4469)) ([bb567a7](https://github.com/substrate-systems/evermatter/commit/bb567a7a7315da741074caa78d4d1d3e04053894))
+
+
+### Performance
+
+* **server:** keep garbage collection from holding the server ([#4477](https://github.com/substrate-systems/evermatter/issues/4477)) ([38f2d4d](https://github.com/substrate-systems/evermatter/commit/38f2d4d5a7b7333ba1470ada97c0c32191f0f399))
+
 ## [0.261.1](https://github.com/substrate-systems/evermatter/compare/v0.261.0...v0.261.1) (2026-12-25)
 
 
