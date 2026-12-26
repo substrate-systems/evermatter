@@ -619,9 +619,12 @@ class Gate:
                 compared.verdict, compared.classes)
             login = f"$.status.{worker.status}:value" if refused else None
             earlier = DOOR.shadow.compared(first) if refused and first is not None else None
-            ended_since = refused and first is not None and (earlier is None or login not in earlier.classes)
+            # Python may name another status each time that it lets a caller in nowhere.
+            never_let_in = earlier is not None and any(
+                f"$.status.{status}:value" in earlier.classes for status in read_door.NOT_LET_IN)
+            ended_since = refused and first is not None and not never_let_in
             confirmed = first is not None and attempt.served and bool(wrong) and not moved and not ended_since
-            if confirmed:  # before anything that can fail here
+            if confirmed:  # before anything that can fail here, but for the first row, which may excuse a refusal
                 DOOR.withdraw(command, wrong)
             if first is not None and not refused:
                 earlier = DOOR.shadow.compared(first)
@@ -635,7 +638,7 @@ class Gate:
                     and read_door_shadow.WORKER_BEHIND in (earlier.verdict, *earlier.classes))
             if gone:
                 compared = read_door_shadow.Compared(read_door_shadow.FIRST_REPLY_GONE, earlier.classes)
-            ended = (earlier is not None and login in earlier.classes
+            ended = (refused and never_let_in
                      and bool(newer) and newer[0].get("status") in read_door.NOT_LET_IN)
             if ended:
                 compared = read_door_shadow.Compared(read_door_shadow.LOGIN_ENDED, (login,))

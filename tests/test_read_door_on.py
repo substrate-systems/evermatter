@@ -1226,6 +1226,33 @@ def test_a_login_that_ends_between_the_two_reads_is_no_fault_of_the_door(on, the
     assert len(on.in_door) == len(on.in_worker) == 2
 
 
+@pytest.mark.parametrize(("then", "counts", "withdrawn"), [
+    (REPLY, {"differs": 1}, ["read_memory"]), (401, {"login_ended": 1}, []),
+], ids=["the door lets it in again", "the door refuses it then as well"])
+@pytest.mark.parametrize("statuses", [(401, 403), (403, 401)], ids=["401 first", "403 first"])
+def test_a_caller_whom_the_worker_refuses_in_two_ways_was_let_in_by_neither(on, statuses, then, counts, withdrawn):
+    """Catches a door that serves a stranger twice and keeps the command, because the worker's second refusal had another
+    status and so looked like a login that had ended in between."""
+    def in_door(attempt):
+        reply = REPLY if len(on.in_door) == 1 else then
+        attempt.owners = isinstance(reply, dict)
+        return mcp(reply) if attempt.owners else reply
+
+    async def scenario():
+        async with on:
+            left = list(statuses)
+            on.engine, on.worker = in_door, lambda: left.pop(0)
+            assert await on.read() == "served"
+            found = await on.compared()
+            assert left == []
+            return found
+
+    found = asyncio.run(scenario())
+    got = {**found["not_compared"], **{verdict: found[verdict]["count"] for verdict in ("same", "differs")}}
+    assert {verdict: count for verdict, count in got.items() if count} == counts, found
+    assert list(DOOR.status()["withdrawn"]) == withdrawn
+
+
 def test_a_recall_that_the_worker_cannot_answer_without_its_earlier_map_is_not_compared(on, recalls):
     """Catches a difference that counts, or one that is forgotten, while nobody knows which of the two is right."""
     assert recalls(LATER, EARLIER, EARLIER) == {"worker_behind": 1, "same": 0, "differs": 0}
