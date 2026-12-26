@@ -54,7 +54,8 @@ def test_a_cell_keeps_its_held_rows_through_the_move_and_the_way_back(file_cell,
     before = held_files(root)
     assert len(before) == 1
 
-    assert step(root, host, f"migrate:{FIRST}", monkeypatch)["last_outcome"] == cell_store.MIGRATED
+    assert step(root, host, f"migrate:{FIRST}", monkeypatch) == {
+        "mode": mode.STORE_MODE, "last_outcome": cell_store.MIGRATED}
     assert routed(root)
     assert held_in_store(root) == before
     assert held_files(root) == before
@@ -71,8 +72,10 @@ def test_a_held_edit_of_a_removed_row_leaves_every_collection_in_files_and_moves
     before = held_files(root)
     assert len(before) == 2
 
-    assert step(root, host, f"migrate:{FIRST}", monkeypatch)["last_outcome"] == cell_store.MIGRATED
-    assert mode.store_mode_active(root)
+    moved = step(root, host, f"migrate:{FIRST}", monkeypatch)
+    assert (moved["mode"], moved["last_outcome"]) == (mode.STORE_MODE, cell_store.MIGRATED)
+    assert moved["collections_in_files"] >= 2
+    assert step(root, host, None, monkeypatch) == moved
     assert routed(root) == []
     assert held_in_store(root) == {}
     assert held_files(root) == before

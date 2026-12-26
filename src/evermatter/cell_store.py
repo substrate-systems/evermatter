@@ -53,6 +53,8 @@ ALREADY_FILE = "CELL_STORE_ALREADY_FILE"
 FAILED = "CELL_STORE_FAILED"
 #: The readiness value when the mode or the record cannot be read. A closed protocol value; no attempt reads null.
 UNKNOWN = "unknown"
+#: The attempt's and the readiness block's count of collections that a successful move left in files.
+COLLECTIONS_IN_FILES = "collections_in_files"
 
 
 class RecordUnreadable(Exception):
@@ -193,9 +195,23 @@ def run(vault_root: Path, *, host_root: Path, key: str | None) -> str | None:
     _write_record(vault_root, record)  # the id is consumed before anything acts
     outcome = _act(vault_root, host_root, parsed)
     record["attempts"][-1] = {**record["attempts"][-1], "outcome": outcome}
+    if outcome == MIGRATED:
+        record["attempts"][-1][COLLECTIONS_IN_FILES] = _collections_in_files(vault_root)
     record["last"] = outcome
     _write_record(vault_root, record)
     return outcome
+
+
+def _collections_in_files(vault_root: Path) -> int | None:
+    """How many collections the move left in files, or None when that cannot be read. The pages move even when
+    one collection's import refuses, and then every collection stays in files."""
+    from .collection_store import preflight
+
+    try:
+        rows, pending, _ = preflight.candidates(vault_root)
+    except Exception:  # noqa: BLE001 - the vault has moved; an unreadable count is reported as unknown
+        return None
+    return len(pending) + sum(row["status"] == "blocked" for row in rows)
 
 
 def _act(vault_root: Path, host_root: Path, key: Key) -> str:
@@ -282,9 +298,10 @@ def space_shortfall(vault_root: Path) -> str | None:
     return SPACE_SHORT if free_bytes(vault_root) < required_bytes(vault_root) else None
 
 
-def readiness_block(vault_root: Path | None) -> dict[str, str | None]:
+def readiness_block(vault_root: Path | None) -> dict[str, str | int | None]:
     """The readiness answer's ``vault_store`` block, as cellctl's ``cell_readiness`` reads it: ``mode``, read
-    from the store, and ``last_outcome``, cell-init's last code, null before any attempt."""
+    from the store, and ``last_outcome``, cell-init's last code, null before any attempt. For the operator,
+    ``collections_in_files`` says how many collections the last move left in files; it is absent when none."""
     from .vault_store import mode
 
     if vault_root is None:
@@ -298,6 +315,10 @@ def readiness_block(vault_root: Path | None) -> dict[str, str | None]:
     except RecordUnreadable:
         return {"mode": current, "last_outcome": UNKNOWN}
     block = {"mode": current, "last_outcome": record["last"]}
+    if current == mode.STORE_MODE and record["last"] == MIGRATED:
+        left = record["attempts"][-1].get(COLLECTIONS_IN_FILES, 0)
+        if left != 0:
+            block[COLLECTIONS_IN_FILES] = left if isinstance(left, int) and left > 0 else UNKNOWN
     if retry := _retry_after(record, vault_root):
         block["retry_after"] = retry
     return block
@@ -352,7 +373,7 @@ def _finish_interrupted(vault_root: Path, host_root: Path) -> None:
                     getattr(error, "code", type(error).__name__))
 
 
-def run_in_cell(vault_root: Path, *, host_root: Path, key: str | None) -> dict[str, str | None]:
+def run_in_cell(vault_root: Path, *, host_root: Path, key: str | None) -> dict[str, str | int | None]:
     """cell-init's store step, as the cell's owner: act on the key, then open a store-mode vault's store.
 
     A store-mode volume opens its store under cell-init's own coordinator, which holds the operator
