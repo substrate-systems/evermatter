@@ -51,7 +51,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from . import call_spans, foreground_activity, foreground_priority, freshness
+from . import (
+    audit_counts, call_spans, foreground_activity, foreground_priority, freshness, private_state, state_paths,
+)
 
 if TYPE_CHECKING:
     from .audit import AuditFinding
@@ -61,6 +63,7 @@ log = logging.getLogger(__name__)
 #: The two passes a review listing ranks.
 AUDIT = "audit"
 ACTIVATION = "activation"
+_AUDIT_COUNTS = "audit_counts"
 
 #: The freshness scope whose generation moves on every Markdown change in the vault.
 _SCOPE = "vault"
@@ -151,6 +154,7 @@ class _Worker:
     #: When the pass named by `running` started, in monotonic seconds.
     running_since: float | None = None
     cancel: threading.Event | None = None
+    pending_counts: audit_counts.Measurement | None = None
 
     def serving(self) -> bool:
         return self.thread is not None and self.thread.is_alive() and not self.stop.is_set()
@@ -251,6 +255,48 @@ def status(vault_root: Path) -> Status:
             break
     assert found is not None
     return found
+
+
+def request_audit_counts(vault_root: Path) -> dict:
+    """Read counts after the audit command's owner admission and request a pass when due."""
+    history = audit_counts.read(vault_root)
+    latest = history.latest_attempt
+    key = (_canonical(vault_root), _AUDIT_COUNTS)
+    with _LOCK:
+        worker = _WORKERS.get(key[0])
+        last = _LAST.get(key)
+        if worker is None or not worker.serving():
+            state = UNAVAILABLE
+        elif worker.running == key:
+            state = ABANDONED if worker.cancel is not None and worker.cancel.is_set() else RUNNING
+        elif _counts_current(history):
+            state = "completed" if latest is not None and latest.complete else "partial"
+        else:
+            # A request during backoff asks for one retry. Subsequent requests coalesce.
+            if key not in worker.requested:
+                worker.requested.add(key)
+                worker.wake.set()
+            state = "queued" if last is None or not last.failures else last.outcome
+    return {"status": state, **history.as_dict()}
+
+
+def offer_audit_counts(vault_root: Path, measurement: audit_counts.Measurement) -> None:
+    """Give the worker a complete, released foreground measurement with no file I/O."""
+    with _LOCK:
+        worker = _WORKERS.get(_canonical(vault_root))
+        if worker is None or not worker.serving():
+            return
+        pending = worker.pending_counts
+        if pending is None or pending.started_at < measurement.started_at:
+            worker.pending_counts = measurement
+            worker.wake.set()
+
+
+def _counts_current(history: audit_counts.History) -> bool:
+    latest = history.latest_attempt
+    return latest is not None and (
+        dt.datetime.now(dt.UTC) - latest.finished_at
+    ).total_seconds() < max_age_seconds()
 
 
 def _part_status(
@@ -463,6 +509,7 @@ def stop(timeout: float = 2.0, *, worker: threading.Thread | None = None) -> Non
             _WORKERS.pop(canonical, None)
             for part in (AUDIT, ACTIVATION):
                 _HELD.pop((canonical, part), None)
+            _LAST.pop((canonical, _AUDIT_COUNTS), None)
             item.stop.set()
             item.wake.set()
             if item.cancel is not None:
@@ -483,10 +530,12 @@ def _run(worker: _Worker) -> None:
     while not worker.stop.is_set():
         worker.wake.wait(min(5.0, quiet_seconds()))
         worker.wake.clear()
-        for part in (AUDIT, ACTIVATION):
+        for part in (AUDIT, ACTIVATION, _AUDIT_COUNTS):
             if worker.stop.is_set():
                 return
             key = (canonical, part)
+            if part == _AUDIT_COUNTS:
+                _publish_offered_counts(worker, key)
             if _due(worker, key):
                 _refresh(worker, key)
 
@@ -498,6 +547,18 @@ def _due(worker: _Worker, key: tuple) -> bool:
     Nothing else starts a pass. The last pass ended at least the gap ago, and the gap doubles
     with each failure in a row.
     """
+    if key[1] == _AUDIT_COUNTS:
+        with _LOCK:
+            last = _LAST.get(key)
+            if key not in worker.requested or (last is not None and time.monotonic() < _next_attempt(last)):
+                return False
+        # A pass or foreground offer can have finished since a request asked.
+        if _counts_current(audit_counts.read(worker.vault_root)):
+            with _LOCK:
+                worker.requested.discard(key)
+            return False
+        return True
+
     generation = _generation(worker.vault_root)
     if generation is None:
         return False
@@ -525,21 +586,78 @@ def _next_attempt(last: _Last) -> float:
     return last.end + gap_factor() * duration
 
 
+def _publish_counts(
+    worker: _Worker, key: tuple, measurement: audit_counts.Measurement,
+    *, cancel: threading.Event | None = None, deadline: float | None = None,
+) -> bool:
+    history = audit_counts.read(worker.vault_root)
+    updated = history.with_measurement(measurement)
+    if updated == history:
+        return True
+    directory = state_paths.ensure_vault_state_dir(worker.vault_root)
+    with private_state.stage_record(
+        directory, audit_counts.STEM, audit_counts.record(worker.vault_root, updated),
+        temp_suffix=".tmp", durable=True,
+    ) as staged:
+        # A stopped worker may finish computing or staging after a new worker takes over.
+        # Serialize just the rename with stop, leaving reads and foreground offers free during sync.
+        with _LOCK:
+            if (_WORKERS.get(key[0]) is not worker or worker.stop.is_set()
+                    or (cancel is not None and cancel.is_set())
+                    or (deadline is not None and time.monotonic() >= deadline)):
+                return False
+            os.replace(staged, directory / audit_counts.FILENAME)
+    return True
+
+
+def _publish_offered_counts(worker: _Worker, key: tuple) -> None:
+    with _LOCK:
+        measurement = worker.pending_counts
+        worker.pending_counts = None
+    if measurement is not None:
+        try:
+            _publish_counts(worker, key, measurement)
+        except (OSError, ValueError):
+            log.warning("could not retain foreground audit counts", exc_info=True)
+
+
+def _compute_counts(vault_root: Path) -> audit_counts.Measurement | None:
+    from . import audit
+    from .governance import egress, policy
+
+    if egress.owner_only_aggregate(vault_root) is not None:
+        return None
+    started = dt.datetime.now(dt.UTC)
+    report = audit.audit(
+        vault_root, today=started.date(), now=started, source_context=False,
+        collect_counts=True, enrich_sensing=False,
+    )
+    foreground_priority.yield_in_bulk()
+    with policy.outside_request_policy_snapshot(), state_paths.outside_resolution_scope():
+        if egress.owner_only_aggregate(vault_root) is not None:
+            return None
+    return audit_counts.Measurement.from_report(started, report)
+
+
 def _refresh(worker: _Worker, key: tuple) -> None:
     """Run one pass at background priority; hold it only when it finished in time."""
     from .governance import principal as principal_module
 
     # A `StopEvent`, so the limit or a stop ends a pass that waits at a yield now, not at the wait's cap.
     cancel = foreground_priority.StopEvent()
-    timer = threading.Timer(limit_seconds(), cancel.set)
+    limit = limit_seconds()
+    timer = threading.Timer(limit, cancel.set)
     timer.daemon = True
     started = time.monotonic()
     with _LOCK:
+        if _WORKERS.get(key[0]) is not worker or worker.stop.is_set():
+            return
         worker.requested.discard(key)
         worker.running = key
         worker.running_since = started
         worker.cancel = cancel
     fresh: _Pass | None = None
+    retained_counts = False
     outcome = FAILED
     try:
         with (
@@ -550,11 +668,22 @@ def _refresh(worker: _Worker, key: tuple) -> None:
             # A pass that starts beside a request waits for it first. The audit and the scan wait for
             # requests at their own units; this wait keeps the pass from reading anything before then.
             foreground_priority.yield_in_bulk()
-            generation = _generation(worker.vault_root)
-            # The worker's own caller must be the caller that a pass is held for.
-            if generation is not None and _unrestricted(worker.vault_root):
-                timer.start()
-                fresh = _compute(worker.vault_root, key, generation)
+            if key[1] == _AUDIT_COUNTS:
+                # The foreground request that held this yield may have finished the whole audit.
+                _publish_offered_counts(worker, key)
+                retained_counts = _counts_current(audit_counts.read(worker.vault_root))
+                if not retained_counts:
+                    deadline = time.monotonic() + limit
+                    timer.start()
+                    measurement = _compute_counts(worker.vault_root)
+                    if measurement is not None:
+                        retained_counts = _publish_counts(worker, key, measurement, cancel=cancel, deadline=deadline)
+            else:
+                generation = _generation(worker.vault_root)
+                # The worker's own caller must be the caller that a pass is held for.
+                if generation is not None and _unrestricted(worker.vault_root):
+                    timer.start()
+                    fresh = _compute(worker.vault_root, key, generation)
         if cancel.is_set():
             log.warning("review pass took longer than %.0f s; abandoned", limit_seconds())
             fresh, outcome = None, ABANDONED
@@ -571,8 +700,9 @@ def _refresh(worker: _Worker, key: tuple) -> None:
         timer.cancel()
         with _LOCK:
             previous = _LAST.get(key)
-            failures = 0 if fresh is not None else (previous.failures if previous else 0) + 1
-            _LAST[key] = _Last(time.monotonic(), time.monotonic() - started, failures, outcome)
+            if _WORKERS.get(key[0]) is worker:
+                failures = 0 if fresh is not None or retained_counts else (previous.failures if previous else 0) + 1
+                _LAST[key] = _Last(time.monotonic(), time.monotonic() - started, failures, outcome)
             worker.running = None
             worker.running_since = None
             worker.cancel = None

@@ -1,0 +1,131 @@
+"""Dated default audit counts in private derived state."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import stat
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import state_paths
+from .audit import ALL_CATEGORIES, AuditReport
+
+STEM = "audit-counts"
+FILENAME = f"{STEM}.json"
+_VERSION = 1
+# Two records with at most one integer per implemented check fit comfortably here.
+_MAX_BYTES = 16_384
+
+
+@dataclass(frozen=True)
+class Measurement:
+    started_at: dt.datetime
+    finished_at: dt.datetime
+    counts: dict[str, int | None]
+
+    @property
+    def complete(self) -> bool:
+        return all(count is not None for count in self.counts.values())
+
+    def as_dict(self) -> dict:
+        return {
+            "started_at": self.started_at.isoformat(),
+            "finished_at": self.finished_at.isoformat(),
+            "counts": dict(self.counts),
+        }
+
+    @classmethod
+    def from_report(cls, started_at: dt.datetime, report: AuditReport) -> Measurement | None:
+        checks = (report.metadata or {}).get("coverage", {}).get("checks", {})
+        if checks.keys() != set(ALL_CATEGORIES):
+            return None
+        counts = {name: check["count"] for name, check in checks.items()}
+        finished_at = dt.datetime.now(dt.UTC)
+        if finished_at < started_at or all(count is None for count in counts.values()):
+            return None
+        return cls(started_at, finished_at, counts)
+
+
+@dataclass(frozen=True)
+class History:
+    latest_attempt: Measurement | None = None
+    last_complete: Measurement | None = None
+
+    def with_measurement(self, measurement: Measurement) -> History:
+        latest, complete = self.latest_attempt, self.last_complete
+        if latest is None or latest.started_at < measurement.started_at:
+            latest = measurement
+        if measurement.complete and (complete is None or complete.started_at < measurement.started_at):
+            complete = measurement
+        return History(latest, complete)
+
+    def as_dict(self) -> dict:
+        return {
+            "latest_attempt": self.latest_attempt.as_dict() if self.latest_attempt is not None else None,
+            "last_complete": self.last_complete.as_dict() if self.last_complete is not None else None,
+        }
+
+
+class ForegroundResult(dict):
+    """A public report with a counts-only handoff for the final release boundary."""
+
+    def __init__(self, value: dict, measurement: Measurement):
+        super().__init__(value)
+        self.measurement = measurement
+
+
+def _parse_measurement(value: object, now: dt.datetime) -> Measurement | None:
+    if value is None:
+        return None
+    # nosemgrep: ep-word-set -- The measurement format declares these exact fields.
+    if not isinstance(value, dict) or value.keys() != {"started_at", "finished_at", "counts"}:
+        raise ValueError("invalid audit measurement shape")
+    started, finished = (dt.datetime.fromisoformat(value[key]) for key in ("started_at", "finished_at"))
+    if (started.utcoffset() != dt.timedelta(0) or finished.utcoffset() != dt.timedelta(0)
+            or not started <= finished <= now):
+        raise ValueError("invalid audit measurement interval")
+    counts = value["counts"]
+    if (not isinstance(counts, dict) or counts.keys() != set(ALL_CATEGORIES)
+            or all(count is None for count in counts.values())
+            or any(count is not None and (type(count) is not int or count < 0) for count in counts.values())):
+        raise ValueError("invalid audit measurement counts")
+    return Measurement(started, finished, counts)
+
+
+def read(vault_root: Path) -> History:
+    """Read a small regular file without creating state or waiting on the refresh."""
+    try:
+        path = state_paths.vault_state_dir(vault_root) / FILENAME
+        if path.is_symlink():
+            return History()
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > _MAX_BYTES:
+                return History()
+            raw = stream.read(_MAX_BYTES + 1)
+        if len(raw) > _MAX_BYTES:
+            return History()
+        payload = json.loads(raw)
+        if (not isinstance(payload, dict)
+                or payload.keys() != {"version", "vault", "latest_attempt", "last_complete"}  # nosemgrep: ep-word-set -- Versioned state fields.
+                or type(payload["version"]) is not int or payload["version"] != _VERSION
+                or payload["vault"] != state_paths.vault_state_key(vault_root)):
+            return History()
+        now = dt.datetime.now(dt.UTC)
+        latest = _parse_measurement(payload["latest_attempt"], now)
+        complete = _parse_measurement(payload["last_complete"], now)
+        if complete is not None and (not complete.complete or latest is None
+                                    or complete.started_at > latest.started_at):
+            return History()
+        if latest is not None and latest.complete and latest != complete:
+            return History()
+        return History(latest, complete)
+    except (OSError, ValueError, TypeError, RecursionError):
+        return History()
+
+
+def record(vault_root: Path, history: History) -> dict:
+    return {"version": _VERSION, "vault": state_paths.vault_state_key(vault_root), **history.as_dict()}

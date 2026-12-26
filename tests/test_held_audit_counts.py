@@ -1,0 +1,217 @@
+"""Default audit progress uses the real serving door and review worker."""
+
+import asyncio
+import datetime as dt
+import json
+import threading
+import time
+from contextlib import contextmanager
+
+import pytest
+from fastmcp.exceptions import ToolError
+
+from evermatter import audit, audit_counts, commands, foreground_priority, private_state, review_pass, server, state_paths
+from evermatter.governance import egress, principal, raw_protection
+from evermatter.server_runtime import LocalRuntimeActivation
+
+
+@pytest.fixture
+def serving_audit(vault, monkeypatch):
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_QUIET_SECONDS", "600")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_GAP_FACTOR", "0.001")
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: False)
+    mcp = server.build_server(require_auth=False)
+    runtime = LocalRuntimeActivation(vault, deferred=True)
+    runtime.serves_upload_sessions = True
+    runtime._start_review_pass(vault)
+
+    def call(**arguments):
+        result = asyncio.run(mcp.call_tool(
+            "inspect_memory",
+            {"operation": "maintenance.audit", "arguments": arguments},
+            run_middleware=True,
+        ))
+        return result.structured_content
+
+    try:
+        yield call, runtime.review_pass
+    finally:
+        review_pass.stop(worker=runtime.review_pass)
+
+
+def _read_counts(call):
+    return call(detail="counts")["audit_counts"]
+
+
+def _wait_for_counts(call, expected):
+    deadline = time.monotonic() + 8
+    while True:
+        progress = _read_counts(call)
+        if progress["status"] == expected:
+            return progress
+        assert time.monotonic() < deadline, progress
+        time.sleep(0.05)
+
+
+def test_served_count_progress_coalesces_one_default_pass(serving_audit, monkeypatch):
+    from evermatter import sensed_model, sensing
+
+    call, _ = serving_audit
+    parse = audit._parse_all
+    entered, finish = threading.Event(), threading.Event()
+    parsed = []
+
+    def slow_parse(*args, **kwargs):
+        parsed.append(threading.current_thread().name)
+        entered.set()
+        assert finish.wait(5)
+        return parse(*args, **kwargs)
+
+    def no_model_work(*args, **kwargs):
+        pytest.fail("the audit worker submitted a model job")
+
+    monkeypatch.setenv("EVERMATTER_DISABLE_ORIGINAL_FIXITY", "1")
+    monkeypatch.setattr(audit, "_parse_all", slow_parse)
+    monkeypatch.setattr(sensing, "enabled", lambda: True)
+    monkeypatch.setattr(sensed_model, "submit_scope", no_model_work)
+    try:
+        with foreground_priority.foreground():
+            assert _read_counts(call)["status"] in ("queued", "running")
+            assert not entered.is_set()
+        assert entered.wait(5)
+        for _ in range(3):
+            assert _read_counts(call)["status"] == "running"
+        selected = call(categories=["owner_identity"])["meta"]["coverage"]
+        assert list(selected["checks"]) == ["owner_identity"]
+        assert parsed == ["exomem-review-pass"]
+    finally:
+        finish.set()
+
+    history = _wait_for_counts(call, "partial")
+    assert history["last_complete"] is None
+    assert history["latest_attempt"]["counts"]["original_fixity"] is None
+    assert history["latest_attempt"]["counts"]["tag_inconsistency"] is not None
+    assert history["latest_attempt"]["counts"].keys() == set(audit.ALL_CATEGORIES)
+    assert _read_counts(call) == history
+    assert parsed == ["exomem-review-pass"]
+
+
+def test_served_complete_count_survives_stop_and_authority_change(vault, serving_audit, monkeypatch):
+    call, thread = serving_audit
+    counts = dict.fromkeys(audit.ALL_CATEGORIES, 0)
+    counts["broken_wikilink"] = 2
+
+    def measured(*args, **kwargs):
+        # Supply known counts from the producers. This test exercises retention, not the checks.
+        return audit.AuditReport([], {}, {"coverage": {
+            "complete": True,
+            "checks": {name: {"status": "complete", "count": count} for name, count in counts.items()},
+        }})
+
+    monkeypatch.setattr(audit, "audit", measured)
+    complete = _wait_for_counts(call, "completed")
+    assert complete["latest_attempt"] == complete["last_complete"]
+    assert complete["last_complete"]["counts"] == counts
+    assert complete["last_complete"]["started_at"] <= complete["last_complete"]["finished_at"]
+    review_pass.stop(worker=thread)
+
+    after_stop = _read_counts(call)
+    assert after_stop == dict(complete, status="unavailable")
+    restarted = review_pass.start(vault)
+    try:
+        assert _read_counts(call) == complete
+        # MCP refuses an unbound guest before dispatch. The command independently
+        # denies a bound restricted caller before reading any retained counts.
+        guest = principal.most_restrictive_principal(surface="mcp")
+        with monkeypatch.context() as transport:
+            transport.setattr(principal, "resolve_mcp_principal", lambda: guest)
+            with pytest.raises(ToolError, match="authorization session is unavailable"):
+                call(detail="counts")
+        with principal.request_scope(guest):
+            restricted = commands.op_audit(vault, detail="counts")
+        assert restricted["available"] is False
+        assert "audit_counts" not in restricted
+
+        # The owner loses aggregate authority after the state has entered the response.
+        filter_result = egress._postfilter
+        allowed = True
+        monkeypatch.setattr(raw_protection, "_authority", lambda *args, **kwargs: (allowed, None))
+
+        def filter_then_revoke(*args, **kwargs):
+            nonlocal allowed
+            result = filter_result(*args, **kwargs)
+            allowed = False
+            return result
+
+        with monkeypatch.context() as revoked:
+            revoked.setattr(egress, "_postfilter", filter_then_revoke)
+            refused = call(detail="counts")
+        assert refused["available"] is False
+        assert "audit_counts" not in refused
+        allowed = True
+
+        path = state_paths.vault_state_dir(vault) / audit_counts.FILENAME
+        expired = json.loads(path.read_text(encoding="utf-8"))
+        started = dt.datetime.now(dt.UTC) - dt.timedelta(hours=2)
+        for key in ("latest_attempt", "last_complete"):
+            expired[key]["started_at"] = started.isoformat()
+            expired[key]["finished_at"] = (started + dt.timedelta(seconds=1)).isoformat()
+        path.write_text(json.dumps(expired), encoding="utf-8")
+        counts["original_fixity"] = None
+        partial = _wait_for_counts(call, "partial")
+        assert partial["latest_attempt"]["counts"]["original_fixity"] is None
+        assert partial["last_complete"] == expired["last_complete"]
+
+        wrong_vault = json.loads(path.read_text(encoding="utf-8"))
+        wrong_vault["vault"] = "other-vault"
+        path.write_text(json.dumps(wrong_vault), encoding="utf-8")
+        review_pass.stop(worker=restarted)
+        assert _read_counts(call) == {"status": "unavailable", "last_complete": None, "latest_attempt": None}
+    finally:
+        review_pass.stop(worker=restarted)
+
+
+def test_complete_foreground_default_audit_reaches_worker_after_release(serving_audit, monkeypatch):
+    call, _ = serving_audit
+    defaults = []
+
+    def measured(*args, **kwargs):
+        if kwargs.get("categories") is not None:
+            return actual(*args, **kwargs)
+        defaults.append(kwargs.get("enrich_sensing", True))
+        return audit.AuditReport([], {}, {"coverage": {
+            "complete": True,
+            "checks": dict.fromkeys(audit.ALL_CATEGORIES, {"status": "complete", "count": 0}),
+        }})
+
+    actual = audit.audit
+    monkeypatch.setattr(audit, "audit", measured)
+    assert call(categories=["tag_inconsistency"])["meta"]["coverage"]["complete"]
+    assert call()["presentation"]["actionable_count"] == 0
+    assert _wait_for_counts(call, "completed")["last_complete"]["counts"]["tag_inconsistency"] == 0
+    assert defaults == [True]
+
+
+def test_stopped_worker_cannot_publish_staged_audit_counts(vault, serving_audit, monkeypatch):
+    call, thread = serving_audit
+    staged, finish = threading.Event(), threading.Event()
+    stage_record = private_state.stage_record
+
+    @contextmanager
+    def wait_before_publish(*args, **kwargs):
+        with stage_record(*args, **kwargs) as path:
+            staged.set()
+            assert finish.wait(5)
+            yield path
+
+    monkeypatch.setattr(private_state, "stage_record", wait_before_publish)
+    try:
+        _read_counts(call)
+        assert staged.wait(8)
+        review_pass.stop(timeout=0, worker=thread)
+    finally:
+        finish.set()
+        thread.join(5)
+    assert not thread.is_alive()
+    assert _read_counts(call) == {"status": "unavailable", "latest_attempt": None, "last_complete": None}
+    assert not (state_paths.vault_state_dir(vault) / audit_counts.FILENAME).exists()

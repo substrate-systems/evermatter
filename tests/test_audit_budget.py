@@ -27,6 +27,10 @@ def test_interrupted_corpus_cannot_report_an_orphan(vault, monkeypatch):
     assert report.summary == {}
     assert report.metadata["coverage"]["corpus_complete"] is False
     assert report.metadata["coverage"]["completed_categories"] == []
+    public = report.as_public_dict()
+    assert public["presentation"]["actionable_count"] is None
+    assert public["presentation"]["returned_actionable_count"] == 0
+    assert public["meta"]["coverage"]["checks"]["orphan_entity"] == {"status": "skipped", "count": None}
     assert "audit.corpus" in budget.truncated
     assert "audit.orphan_entity" in budget.skipped
 
@@ -51,6 +55,13 @@ def test_completed_category_survives_interrupted_semantic_check(vault, monkeypat
     assert public["presentation"]["observation_complete"] is False
     assert public["presentation"]["upstream_omitted_count"] is None
     assert public["presentation"]["legacy_backlog_complete"] is False
+    assert public["meta"]["coverage"]["checks"] == {
+        "semantic_contract_drift": {"status": "interrupted", "count": None},
+        "tag_inconsistency": {"status": "complete", "count": 1},
+    }
+    if detail == "actionable":
+        assert public["presentation"]["actionable_count"] is None
+        assert public["presentation"]["returned_actionable_count"] == 1
     assert "audit.semantic_contract_drift" in budget.truncated
 
 
@@ -74,7 +85,7 @@ def test_fixed_budget_terminal_never_constructs_an_artifact_census(vault, monkey
     assert error.as_public_dict() == {
         "code": "AUDIT_BUDGET_EXHAUSTED",
         "message": "The audit could not finish fresh authorization within its request budget.",
-        "remediation": "Retry the audit with fewer categories.",
+        "remediation": "Use detail='counts' for default audit progress, or retry with fewer categories.",
     }
 
 
@@ -485,6 +496,10 @@ def test_capped_producer_does_not_hide_an_independently_complete_category(vault,
     coverage = report.as_public_dict()["metadata"]["coverage"]
     assert coverage["artifact_role_promotion"] == "capped"
     assert coverage["completed_categories"] == ["transient_state_review"]
+    assert coverage["checks"] == {
+        "artifact_role_promotion": {"status": "capped", "count": None},
+        "transient_state_review": {"status": "complete", "count": 0},
+    }
     assert coverage["complete"] is False
     assert report.findings == [finding]
 

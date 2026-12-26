@@ -354,10 +354,16 @@ For example, `complete=false` with an empty summary means unknown coverage;
 it does not prove that the vault has no findings. The `budget` block names
 checks that stopped or did not start. Full detail keeps the same deadline.
 
+Use `meta.coverage.checks` for current per-check counts. A null count means that check's
+total is unknown. Use `detail="counts"` without categories to read the default audit's
+progress and its dated latest and last complete counts without scanning pages. Keep
+those dated measurements separate from the current findings.
+
 Every audit report passes fresh authorization before release. If that pass
-cannot finish, `AUDIT_BUDGET_EXHAUSTED` replaces the entire report. Retry with
-fewer categories, such as `categories=["broken_wikilink"]`. The error contains
-no findings, paths, or counts. Unbudgeted local audits keep their existing scope.
+cannot finish, `AUDIT_BUDGET_EXHAUSTED` replaces the entire report. Check progress
+with `detail="counts"` or retry with fewer categories, such as
+`categories=["broken_wikilink"]`. The error contains no findings, paths, or counts.
+Unbudgeted local audits keep their existing scope.
 
 Compatibility window: compact success is the default; `response_detail="legacy"`
 and the legacy flat edit shim remain for at least one release. Because these

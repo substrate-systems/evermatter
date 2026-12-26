@@ -404,6 +404,8 @@ class AuditFinding:
     #: composer instead of forming a second opinion about what it means. Only
     #: `unreflected_outcomes` sets it; see `unreflected_component`.
     component: dict | None = None
+    #: Internal: a projection marker represents these omitted findings, not an issue itself.
+    omitted_count: int | None = None
 
     def as_dict(self) -> dict:
         out: dict = {
@@ -506,11 +508,15 @@ class AuditReport:
             }
         value["presentation"] = {
             "grouped_legacy_backlog": bool(observed_count),
-            "actionable_count": len(actionable),
+            "actionable_count": None if incomplete_presentation else len(actionable),
             "upstream_findings_complete": upstream["findings_complete"],
             **incomplete_presentation,
             "upstream_omitted_count": upstream["omitted_count"],
         }
+        if incomplete_presentation:
+            value["presentation"]["returned_actionable_count"] = sum(
+                finding.omitted_count is None for finding in actionable
+            )
         if self.metadata:
             value["metadata"] = self.metadata
             if "coverage" in self.metadata:
@@ -518,9 +524,12 @@ class AuditReport:
         return value
 
 
-def validate_presentation_controls(detail: str, legacy_sample_limit: int) -> None:
-    if detail not in {"actionable", "full"}:
-        raise ValueError("INVALID_AUDIT_DETAIL: detail must be 'actionable' or 'full'")
+def validate_presentation_controls(
+    detail: str, legacy_sample_limit: int, *, allow_counts: bool = False,
+) -> None:
+    allowed = ("actionable", "full", "counts") if allow_counts else ("actionable", "full")
+    if detail not in allowed:
+        raise ValueError(f"INVALID_AUDIT_DETAIL: detail must be one of {', '.join(allowed)}")
     if (
         isinstance(legacy_sample_limit, bool)
         or not isinstance(legacy_sample_limit, int)
@@ -639,12 +648,15 @@ def audit(
     status_basis: lifecycle_statuses.Basis | None = None,
     source_context: bool = True,
     budget: request_budget.RequestBudget | None = None,
+    collect_counts: bool = False,
+    enrich_sensing: bool = True,
 ) -> AuditReport:
     """Scan the KB and return a structured findings report.
 
     `categories` filters which checks to run (default: all). Read-only.
     `today` is dependency-injectable for tests (used by unprocessed-source aging).
     `source_context=False` builds no reader context on an unprocessed-source finding.
+    `collect_counts` exposes check coverage even when running without a request budget.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     selected = set(categories) if categories else set(ALL_CATEGORIES)
@@ -670,7 +682,7 @@ def audit(
     try:
         request_budget.checkpoint()
         if "corpus_contradictions" in selected:
-            sense_scope, release = _capture_audit_scope(vault_root)
+            sense_scope, release = _capture_audit_scope(vault_root, enrich_sensing=enrich_sensing)
         if selected == {CUSTODY_SOURCE}:
             # Only a custody-marked Source can produce this finding, so its
             # frontmatter mark selects the corpus before admission runs.
@@ -682,13 +694,18 @@ def audit(
         request_budget.checkpoint()
     except request_budget.ReadBudgetExhausted:
         corpus_complete = False
-        budget.note_truncated("audit.corpus")
+        if budget is not None:
+            budget.note_truncated("audit.corpus")
 
     findings: list[AuditFinding] = []
     metadata: dict = {}
     role_state = None
     backfill_cursors: dict[str, str] = {}
     completed: list[str] = []
+    check_statuses: dict[str, str] = {}
+    exact_counts: dict[str, int] = {}
+    collect_counts = collect_counts or budget is not None
+    measured_coverage: dict[str, str] | None = {} if collect_counts else None
 
     @contextmanager
     def stage(names):
@@ -706,8 +723,10 @@ def audit(
                 runnable = False
         if not runnable:
             for name in names:
-                budget.note_skipped(f"audit.{name}")
+                if budget is not None:
+                    budget.note_skipped(f"audit.{name}")
                 metadata.setdefault("coverage", {})[name] = "unknown"
+                check_statuses[name] = "skipped"
             yield False
             return
         before = len(findings)
@@ -722,15 +741,21 @@ def audit(
             metadata.clear()
             metadata.update(previous_metadata)
             for name in names:
-                budget.note_truncated(f"audit.{name}")
+                if budget is not None:
+                    budget.note_truncated(f"audit.{name}")
                 metadata.setdefault("coverage", {})[name] = "unknown"
+                check_statuses[name] = "interrupted"
         else:
             for name in names:
-                coverage = metadata.get("coverage", {}).get(name, "complete")
+                producer_status = (measured_coverage or {}).get(name, "complete")
+                if producer_status != "complete":
+                    metadata.setdefault("coverage", {}).setdefault(name, producer_status)
+                coverage = metadata.get("coverage", {}).get(name, producer_status)
                 if isinstance(coverage, Mapping):
                     coverage = coverage.get("status")
                 # The producer coverage protocol proves a full check only with "complete".
-                if budget is None or coverage == "complete":
+                check_statuses[name] = coverage or "unknown"
+                if coverage == "complete":
                     completed.append(name)
 
     role_families = selected & {"artifact_role_promotion", "transient_state_review"}
@@ -748,10 +773,10 @@ def audit(
                         vault_root, role_state, authorize, status_basis=status_basis
                     )
                 findings.extend(f for f in role_findings if f.category in role_families)
-                metadata["coverage"] = {key: coverage[key] for key in sorted(role_families)}
+                metadata.setdefault("coverage", {}).update({key: coverage[key] for key in role_families})
             except Exception:  # noqa: BLE001 - measurement failure is explicit, never a write failure
                 log.debug("artifact role audit unavailable", exc_info=True)
-                metadata["coverage"] = dict.fromkeys(sorted(role_families), "unknown")
+                metadata.setdefault("coverage", {}).update(dict.fromkeys(role_families, "unknown"))
     link_categories = selected & {"broken_wikilink", "forward_reference"}
     with stage(link_categories) as run:
         if run:
@@ -816,16 +841,16 @@ def audit(
             findings.extend(_check_project_bindings(vault_root))
     with stage('embedding_drift') as run:
         if run:
-            findings.extend(_check_embedding_drift(vault_root))
+            findings.extend(_check_embedding_drift(vault_root, coverage=measured_coverage))
     with stage('graph_drift') as run:
         if run:
-            findings.extend(_check_graph_drift(vault_root))
+            findings.extend(_check_graph_drift(vault_root, coverage=measured_coverage))
     with stage('reference_identity') as run:
         if run:
             findings.extend(_check_reference_identity(vault_root))
     with stage('relevance_pairs_pending') as run:
         if run:
-            findings.extend(_check_relevance_pairs_pending())
+            findings.extend(_check_relevance_pairs_pending(coverage=measured_coverage))
     with stage('stale_review') as run:
         if run:
             findings.extend(
@@ -878,6 +903,8 @@ def audit(
                     status_basis=status_basis,
                 )
             )
+            if collect_counts and backfill_cursors:
+                metadata.setdefault("coverage", {})["unreflected_observations"] = "partial"
     with stage('supersession_integrity') as run:
         if run:
             findings.extend(
@@ -887,7 +914,8 @@ def audit(
         if run:
             findings.extend(
                 _check_corpus_contradictions(
-                    vault_root, pages, today=today, status_basis=status_basis, sense_scope=sense_scope
+                    vault_root, pages, today=today, status_basis=status_basis, sense_scope=sense_scope,
+                    enrich_sensing=enrich_sensing, coverage=measured_coverage,
                 )
             )
     with stage('entity_facet_unaddressed') as run:
@@ -940,7 +968,8 @@ def audit(
         if run:
             findings.extend(
                 _check_derivation_double_counting(
-                    vault_root, pages, status_basis=status_basis, resolver=backlog_resolver
+                    vault_root, pages, status_basis=status_basis, resolver=backlog_resolver,
+                    coverage=measured_coverage,
                 )
             )
     with stage('governance_receipts') as run:
@@ -954,7 +983,7 @@ def audit(
             findings.extend(_check_duplicated_sidecars(vault_root))
     with stage('semantic_recall_isolation') as run:
         if run:
-            findings.extend(_check_semantic_recall_isolation(vault_root))
+            findings.extend(_check_semantic_recall_isolation(vault_root, coverage=measured_coverage))
     with stage('path_variants') as run:
         if run:
             findings.extend(_check_path_variants(vault_root))
@@ -972,6 +1001,10 @@ def audit(
 
             found, coverage, switched_off = skill_findings.check(vault_root)
             findings.extend(found)
+            # The skill report calls a display cap partial even when it measured every kind.
+            if (collect_counts and coverage == "partial"
+                    and not any((finding.meta or {}).get("class") == skill_findings.NOT_CHECKED for finding in found)):
+                coverage = "complete"
             metadata.setdefault("coverage", {})[skill_findings.CATEGORY] = coverage
             if coverage != "unknown":
                 # Exempt files can leave no finding on which to explain the estimate.
@@ -1033,14 +1066,25 @@ def audit(
             )
             findings.extend(semantic_findings)
             metadata["semantic_contract_drift"] = semantic_metadata
+            if collect_counts:
+                truncation = semantic_metadata.get("truncation", {})
+                summary = semantic_metadata.get("semantic_category_summary")
+                if truncation.get("observation_complete") is False or (
+                    summary is None and truncation.get("findings_complete") is False
+                ):
+                    metadata.setdefault("coverage", {}).update(
+                        dict.fromkeys(semantic_categories, "unknown")
+                    )
+                elif summary is not None:
+                    exact_counts.update({name: summary.get(name, 0) for name in semantic_categories})
 
-    if budget is not None:
+    if collect_counts:
         coverage = metadata.setdefault("coverage", {})
         coverage["corpus_complete"] = corpus_complete and semantic_categories <= set(completed)
         coverage["completed_categories"] = completed
         coverage["requested_categories"] = sorted(selected)
         coverage["complete"] = coverage["corpus_complete"] and selected <= set(completed)
-        if semantic_categories and not semantic_categories <= set(completed):
+        if semantic_categories and "semantic_contract_drift" not in metadata:
             metadata["semantic_contract_drift"] = {
                 "interrupted": True,
                 "truncation": {"findings_complete": False, "observation_complete": False},
@@ -1048,8 +1092,22 @@ def audit(
 
     findings = _without_replaced_sources(findings, source_corrections.silence(vault_root))
     summary: dict[str, int] = {}
+    measured_counts: dict[str, int] = {}
     for f in findings:
         summary[f.category] = summary.get(f.category, 0) + 1
+        if collect_counts:
+            measured_counts[f.category] = measured_counts.get(f.category, 0) + (
+                1 if f.omitted_count is None else f.omitted_count
+            )
+    if collect_counts:
+        checks = coverage["checks"] = {}
+        for name in sorted(selected):
+            status = check_statuses.get(name, "unknown")
+            checks[name] = {
+                "status": status,
+                "count": exact_counts.get(name, measured_counts.get(name, 0))
+                if status == "complete" else None,
+            }
 
     log.info(
         "audit complete: categories=%s findings=%d summary=%s",
@@ -2680,9 +2738,13 @@ def purge_corrupt_semantic_recall_isolation_rows(
 
 
 @call_spans.timed("audit.semantic_recall_isolation")
-def _check_semantic_recall_isolation(vault_root: Path) -> list[AuditFinding]:
+def _check_semantic_recall_isolation(
+    vault_root: Path, *, coverage: dict[str, str] | None = None,
+) -> list[AuditFinding]:
     findings: list[AuditFinding] = []
     census = semantic_recall_isolation_census(vault_root)
+    if coverage is not None and (census.incomplete or census.truncation):
+        coverage["semantic_recall_isolation"] = "unknown" if census.incomplete else "capped"
     for item in census.safe_dicts():
         request_budget.checkpoint()
         component = item["component"]
@@ -2734,6 +2796,7 @@ def _check_semantic_recall_isolation(vault_root: Path) -> list[AuditFinding]:
                     "state": "truncated",
                     "remaining_at_least": remaining,
                 },
+                omitted_count=0,
             )
         )
     for component, code in census.incomplete.items():
@@ -2746,6 +2809,7 @@ def _check_semantic_recall_isolation(vault_root: Path) -> list[AuditFinding]:
                 detail="semantic sidecar isolation could not be proven",
                 proposed_fix="Repair or rebuild the affected derived sidecar, then rerun audit.",
                 meta={"component": component, "state": "incomplete", "code": code},
+                omitted_count=0,
             )
         )
     return findings
@@ -4696,13 +4760,19 @@ def _prior_path_findings(vault_root: Path) -> list[AuditFinding]:
 
 
 @call_spans.timed("audit.graph_drift")
-def _check_graph_drift(vault_root: Path) -> list[AuditFinding]:
+def _check_graph_drift(
+    vault_root: Path, *, coverage: dict[str, str] | None = None,
+) -> list[AuditFinding]:
     """Flag derived graph sidecar drift. Read-only and disabled-gate aware."""
     from . import epistemic_graph, recall_policy
 
+    if coverage is not None and not epistemic_graph.graph_enabled():
+        coverage["graph_drift"] = "disabled"
     findings: list[AuditFinding] = []
     for item in epistemic_graph.graph_drift(vault_root):
         request_budget.checkpoint()
+        if coverage is not None and item.get("refusal"):
+            coverage["graph_drift"] = "unknown"
         path = str(item.get("path") or managed_join(""))
         if path.lower().endswith(".md"):
             safe_path = _safe_persisted_markdown_rel(path)
@@ -4757,7 +4827,9 @@ def _check_relation_registry(vault_root: Path) -> list[AuditFinding]:
 
 
 @call_spans.timed("audit.embedding_drift")
-def _check_embedding_drift(vault_root: Path) -> list[AuditFinding]:
+def _check_embedding_drift(
+    vault_root: Path, *, coverage: dict[str, str] | None = None,
+) -> list[AuditFinding]:
     """Flag embedding drift in three forms: (1) sidecar rows whose on-disk file
     mtime is newer than the row (external edit), (2) rows whose file is gone from
     disk, and (3) on-disk embeddable files with NO sidecar row at all — never
@@ -4774,6 +4846,8 @@ def _check_embedding_drift(vault_root: Path) -> list[AuditFinding]:
 
     sidecar = index_paths.sidecar_path(vault_root)
     if not sidecar.exists():
+        if coverage is not None:
+            coverage["embedding_drift"] = "unknown"
         return findings
     import sqlite3
 
@@ -4782,6 +4856,8 @@ def _check_embedding_drift(vault_root: Path) -> list[AuditFinding]:
     try:
         conn = sqlite3.connect(sidecar)
     except sqlite3.Error:
+        if coverage is not None:
+            coverage["embedding_drift"] = "unknown"
         return findings
     try:
         try:
@@ -4789,6 +4865,8 @@ def _check_embedding_drift(vault_root: Path) -> list[AuditFinding]:
                 "SELECT file_path, MAX(file_mtime) FROM chunks GROUP BY file_path"
             ).fetchall()
         except sqlite3.Error:
+            if coverage is not None:
+                coverage["embedding_drift"] = "unknown"
             return findings
     finally:
         conn.close()
@@ -4921,6 +4999,7 @@ def _check_relevance_pairs_pending(
     logs_dir: Path | None = None,
     golden_path: Path | None = None,
     window_seconds: float = 7200.0,
+    coverage: dict[str, str] | None = None,
 ) -> list[AuditFinding]:
     """Surface real-usage (query -> cited_path) relevance signal not yet in the
     golden set — the retrieval feedback loop's unconfirmed backlog.
@@ -4935,6 +5014,8 @@ def _check_relevance_pairs_pending(
     per-vault audit stays deterministic regardless of the repo-global logs.
     """
     if os.environ.get("EVERMATTER_DISABLE_RELEVANCE_CHECK"):
+        if coverage is not None:
+            coverage["relevance_pairs_pending"] = "disabled"
         return []
     logs_dir = logs_dir or _RELEVANCE_LOGS_DIR
     golden_path = golden_path or _RELEVANCE_GOLDEN
@@ -5482,6 +5563,7 @@ def _check_derivation_double_counting(
     *,
     status_basis: lifecycle_statuses.Basis | None = None,
     resolver: Callable[[], vault_module.WikilinkResolver] | None = None,
+    coverage: dict[str, str] | None = None,
 ) -> list[AuditFinding]:
     """Walk `sources:` chains for support-collapse and circular derivation.
 
@@ -5642,6 +5724,8 @@ def _check_derivation_double_counting(
             )
 
     if truncated_reasons_seen:
+        if coverage is not None:
+            coverage["derivation_double_counting"] = "capped"
         reasons_label = " and ".join(sorted(truncated_reasons_seen))
         findings.append(
             AuditFinding(
@@ -5663,6 +5747,7 @@ def _check_derivation_double_counting(
                     "max_edges": max_edges,
                     "reasons": sorted(truncated_reasons_seen),
                 },
+                omitted_count=0,
             )
         )
 
@@ -8535,13 +8620,13 @@ def _is_active_compiled_rw(
     return True
 
 
-def _capture_audit_scope(vault_root: Path) -> tuple[Any, Any]:
+def _capture_audit_scope(vault_root: Path, *, enrich_sensing: bool = True) -> tuple[Any, Any]:
     """Capture the published release view and queue revision before page extraction."""
     from . import corpus_aware, published_admission, sensed_model, sensing
     from .governance import egress
 
     keep = egress.restricted_release_filter(vault_root)
-    if not sensing.enabled():
+    if not enrich_sensing or not sensing.enabled():
         return None, keep
     offered = published_admission.admission_of(keep)
     identity = (
@@ -9266,6 +9351,8 @@ def _check_corpus_contradictions(
     today: dt.date | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
     sense_scope: Any = None,
+    enrich_sensing: bool = True,
+    coverage: dict[str, str] | None = None,
 ) -> list[AuditFinding]:
     """The contradiction queue: authored conflicts first, then measured proximity.
 
@@ -9279,11 +9366,11 @@ def _check_corpus_contradictions(
     authored edge is strictly the stronger signal, and two rows for one decision
     would double the pair's RRF vote in `attention`.
     """
-    if sense_scope is None:
+    if enrich_sensing and sense_scope is None:
         sense_scope, _keep = _capture_audit_scope(vault_root)
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
-    pairs = contradiction_stance.asserted_pairs(vault_root)
-    if not pairs and os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
+    pairs = contradiction_stance.measured_asserted_pairs(vault_root)
+    if coverage is None and not pairs and os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
         # Nothing authored and no sidecar lane to run: keep the pre-existing
         # torch-less fast path — one indexed graph query and out, without paying
         # the eligibility walk this category used to skip entirely.
@@ -9296,9 +9383,12 @@ def _check_corpus_contradictions(
             vault_root, page, status_basis=status_basis, type_basis=type_basis
         )
     ])
-    asserted, asserted_keys = _asserted_contradictions(eligible, pairs)
+    if coverage is not None and pairs is None and len(eligible) >= 2:
+        coverage["corpus_contradictions"] = "unknown"
+    asserted, asserted_keys = _asserted_contradictions(eligible, pairs or [])
     return asserted + _proximity_contradictions(
-        vault_root, eligible, today=today, exclude=asserted_keys, sense_scope=sense_scope
+        vault_root, eligible, today=today, exclude=asserted_keys, sense_scope=sense_scope,
+        enrich_sensing=enrich_sensing, coverage=coverage,
     )
 
 
@@ -9309,6 +9399,8 @@ def _proximity_contradictions(
     today: dt.date | None = None,
     exclude: set[tuple[str, str]] | None = None,
     sense_scope: Any = None,
+    enrich_sensing: bool = True,
+    coverage: dict[str, str] | None = None,
 ) -> list[AuditFinding]:
     """Corpus-wide contradiction sweep: surface PAIRS of active read-write compiled
     conclusions whose embeddings sit in the band `[floor, dup_threshold)`.
@@ -9344,12 +9436,16 @@ def _proximity_contradictions(
     ORDERS/CAPS the review list only; it never mutates a note or touches `find`.
     """
     if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
+        if coverage is not None and len(eligible) >= 2:
+            coverage.setdefault("corpus_contradictions", "disabled")
         return []
     from . import corpus_aware
 
     floor = corpus_aware._contradiction_floor()
     ceiling = corpus_aware._dup_threshold()
     if floor >= ceiling:
+        if coverage is not None and len(eligible) >= 2:
+            coverage.setdefault("corpus_contradictions", "disabled")
         log.warning(
             "contradiction floor (%s) >= dup ceiling (%s); corpus_contradictions "
             "sweep disabled this run",
@@ -9362,18 +9458,25 @@ def _proximity_contradictions(
 
         from . import embeddings as embeddings_module
     except ImportError as e:  # numpy is core, but stay defensive
+        if coverage is not None and len(eligible) >= 2:
+            coverage.setdefault("corpus_contradictions", "unknown")
         log.debug("corpus_contradictions sweep unavailable (%s)", e)
         return []
 
     idx = embeddings_module.get_embedding_index(vault_root)
     metadata, matrix = idx.all_vectors()  # cached by the sidecar write generation
+    if coverage is not None and len(eligible) >= 2:
+        indexed = {path for path, _chunk in metadata}
+        if not eligible.keys() <= indexed:
+            coverage.setdefault("corpus_contradictions", "unknown")
     if not metadata or matrix.shape[0] == 0:
         return []
 
     # Both endpoints of a flagged pair must be active read-write compiled — the
     # caller already applied that gate when building `eligible`.
     if len(eligible) < 2:
-        _enrich_contradiction_polarity(vault_root, [], eligible, sense_scope=sense_scope)
+        if enrich_sensing:
+            _enrich_contradiction_polarity(vault_root, [], eligible, sense_scope=sense_scope)
         return []
     excluded = exclude or set()
     # Already surfaced as an authored contradiction: the stronger signal owns
@@ -9451,9 +9554,10 @@ def _proximity_contradictions(
 
     # Ledger enrichment reads this same parsed snapshot, after the structural cap.
     # Missing evidence is queued only when the existing projection accepts it.
-    _enrich_contradiction_polarity(
-        vault_root, findings, eligible, sense_scope=sense_scope, complete=not capped
-    )
+    if enrich_sensing:
+        _enrich_contradiction_polarity(
+            vault_root, findings, eligible, sense_scope=sense_scope, complete=not capped
+        )
 
     if capped:
         omitted = len(scored) - top_n
@@ -9473,6 +9577,7 @@ def _proximity_contradictions(
                 "measurement-only — nothing is mutated or auto-acted."
             ),
             meta={"truncated": omitted, "shown": top_n, "total": len(scored)},
+            omitted_count=omitted,
             )
         )
     return findings
