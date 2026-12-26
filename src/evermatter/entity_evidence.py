@@ -378,6 +378,7 @@ def sweep(
     status_basis: Any,
     make_resolver: Callable[[Iterable[tuple[str, str]]], WikilinkResolver],
     attachment_probe: Callable[[str], bool],
+    on_unreadable: Callable[[], None] | None = None,
 ) -> list[entity_recurrence.Candidate]:
     """`entity_recurrence.collect_pages` over the pages this audience may see, from the store.
 
@@ -396,7 +397,7 @@ def sweep(
         rows = _load_rows(conn)
         visible, complete, seen = _walk(vault_root, rows)
         _refresh(vault_root, conn, meta, cues, rows, visible, complete, seen)
-        return _aggregate(
+        candidates = _aggregate(
             vault_root,
             entity_types=entity_types,
             cues=cues,
@@ -405,6 +406,11 @@ def sweep(
             make_resolver=make_resolver,
             attachment_probe=attachment_probe,
         )
+        if on_unreadable is not None and (
+            not complete or any(entry.indexable and entry.evidence is None for entry in visible)
+        ):
+            on_unreadable()
+        return candidates
     finally:
         conn.close()
 

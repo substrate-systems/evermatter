@@ -748,6 +748,7 @@ def corpus_pages(
     *,
     keep: Callable[[str, bytes | None], bool],
     replaced: source_corrections.Silence | None = None,
+    on_unreadable: Callable[[], None] | None = None,
 ) -> Iterable[ParsedPage]:
     """Parse admitted corpus sources without a query or a file probe per stored page.
 
@@ -765,8 +766,11 @@ def corpus_pages(
         try:
             page = source.parse(file_page)
         except OSError:
-            continue
-        if page is not None and not replaced.covers_page(page):
+            page = None
+        if page is None:
+            if on_unreadable is not None:
+                on_unreadable()
+        elif not replaced.covers_page(page):
             yield page
 
 

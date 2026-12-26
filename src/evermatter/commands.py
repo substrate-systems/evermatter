@@ -4527,7 +4527,7 @@ def op_add(
 def op_audit(
     vault_root: Path,
     categories: list[str] | None = None,
-    detail: Literal["actionable", "full"] = "actionable",
+    detail: Literal["actionable", "full", "counts"] = "actionable",
     legacy_sample_limit: _AuditSampleLimit = audit_module.DEFAULT_LEGACY_SAMPLE_LIMIT,
 ) -> dict:
     """Audit / lint / health-check the vault: find orphans, broken wikilinks, supersession gaps, stale unprocessed sources, and stale-review candidates. Read-only.
@@ -4584,7 +4584,8 @@ def op_audit(
         categories: Optional filter; only run these checks. Each must be
             one of the categories above. Omit to run all.
         detail: `actionable` (default) groups grandfathered relation debt and
-            prioritizes current work; `full` returns every raw finding.
+            prioritizes current work; `full` returns every raw finding;
+            `counts` checks the progress of a default audit without scanning pages.
         legacy_sample_limit: Number of deterministic legacy-backlog samples in
             actionable output. Integer from 0 to 50; default 5.
 
@@ -4592,18 +4593,50 @@ def op_audit(
         Action-first findings, summary, grouped legacy backlog, and explicit
         presentation/truncation facts. Full detail preserves raw findings.
     """
-    audit_module.validate_presentation_controls(detail, legacy_sample_limit)
+    import datetime as dt
+
+    from . import audit_counts, review_pass
+    from .governance.principal import current_principal
+
+    audit_module.validate_presentation_controls(detail, legacy_sample_limit, allow_counts=True)
+    if detail == "counts" and categories is not None:
+        raise ValueError("INVALID_AUDIT_COUNTS_FILTER: omit categories when requesting audit counts")
     # Served to the owner only. Its parsed pages are admitted through RAW, but
     # its link-existence walks and index checks read every file, protected
     # captures included.
     refusal = egress_module.owner_only_aggregate(vault_root)
     if refusal is not None:
         return refusal
+    vault = audit_counts.vault_binding(vault_root) if categories is None and current_principal() is not None else None
+    prior = review_pass.request_audit_counts(vault_root, vault) if vault is not None else None
+    if detail == "counts":
+        progress = prior or audit_counts.unavailable()
+        outcome = {
+            "queued": "The default audit is queued.",
+            "running": "The default audit is running.",
+            "unavailable": "This process has no audit worker." if vault is not None
+            else "Dated default audit counts are unavailable.",
+            "failed": "The last default audit attempt failed.",
+            "abandoned": "The last default audit attempt stopped.",
+            "partial": "The last default audit stopped before every check ran.",
+            "completed": "The last default audit ran every check. A check without a count could not be measured.",
+        }[progress["status"]]
+        latest = progress["latest_attempt"]
+        if latest is not None and latest["unreadable_inputs"]:
+            outcome += (f" It could not read {latest['unreadable_inputs']} pages, folders or schema files, "
+                        "so its counts leave them out.")
+        result = {"outcome": outcome, "detail": detail, "audit_counts": progress}
+        if vault is not None and progress["latest_attempt"] is not None:
+            return audit_counts.BoundResult(result, vault)
+        return result
+
+    started = dt.datetime.now(dt.UTC)
     report = audit_module.audit(
         vault_root,
         categories=categories,
         semantic_detail=detail,
         budget=request_budget_module.current(),
+        collect_counts=True,
     )
     result = report.as_public_dict(
         detail=detail,
@@ -4613,6 +4646,21 @@ def op_audit(
     block = budget.as_response_block() if budget is not None else None
     if block is not None:
         result["budget"] = block
+    if result.get("meta", {}).get("coverage", {}).get("complete") is False:
+        unread = result["meta"]["coverage"].get("unreadable_inputs")
+        result["outcome"] = (
+            f"The audit could not read {unread['count']} pages, folders or schema files, so its counts leave them out."
+            if unread else "The audit did not measure every requested check."
+        )
+        if prior is not None:
+            result["audit_counts"] = prior
+            result["next_step"] = "Use detail='counts' to check progress and see dated results."
+    if vault is not None:
+        measurement = audit_counts.Measurement.from_report(vault, started, report)
+        if measurement is not None and measurement.every_check_ran:
+            return audit_counts.BoundResult(result, vault, measurement)
+        if "audit_counts" in result and prior["latest_attempt"] is not None:
+            return audit_counts.BoundResult(result, vault)
     return result
 
 
@@ -13472,7 +13520,7 @@ def op_review_memory(
     path: str | None = None,
     state: str = "open",
     ref: str | None = None,
-    detail: Literal["actionable", "full"] = "actionable",
+    detail: Literal["actionable", "full", "counts"] = "actionable",
     legacy_sample_limit: _AuditSampleLimit = audit_module.DEFAULT_LEGACY_SAMPLE_LIMIT,
     family: str | None = None,
     window_days: int | None = None,
@@ -13512,7 +13560,7 @@ def op_review_memory(
         family: Vocabulary family for a meaning question; an edge needs
             `relation-type/v1` and the candidate `ref`. Creates only a review
             consideration.
-        detail: Audit output detail.
+        detail: Audit findings or scan-free progress on default audit counts.
         legacy_sample_limit: Audit legacy-backlog sample count, 0 to 50.
         window_days: Dispositions effect window in days, 1 to 90; default 7.
     """
@@ -15376,7 +15424,7 @@ def op_maintain_memory(
     rebuild_graph: bool = False,
     recover: bool | None = None,
     originals_root: str | None = None,
-    detail: Literal["actionable", "full"] = "actionable",
+    detail: Literal["actionable", "full", "counts"] = "actionable",
     legacy_sample_limit: _AuditSampleLimit = audit_module.DEFAULT_LEGACY_SAMPLE_LIMIT,
     collection: str | None = None,
     apply: bool | None = None,
@@ -15456,7 +15504,7 @@ def op_maintain_memory(
         recover: capture-metadata only; match photos without a date to originals that state one.
         originals_root: capture-metadata only; absolute path of a read-only folder of original photos on a
             personal server, added to the originals; implies recover. Evermatter Cloud refuses it.
-        detail: Audit output detail.
+        detail: Audit findings or scan-free progress on default audit counts.
         legacy_sample_limit: Audit legacy-backlog sample count, 0 to 50.
         collection: Planning or Records collection for structured-files.
         apply: Omit to preview; true applies the reviewed plan.

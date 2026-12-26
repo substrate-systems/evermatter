@@ -404,6 +404,8 @@ class AuditFinding:
     #: composer instead of forming a second opinion about what it means. Only
     #: `unreflected_outcomes` sets it; see `unreflected_component`.
     component: dict | None = None
+    #: Internal: a projection marker represents these omitted findings, not an issue itself.
+    omitted_count: int | None = None
 
     def as_dict(self) -> dict:
         out: dict = {
@@ -506,11 +508,15 @@ class AuditReport:
             }
         value["presentation"] = {
             "grouped_legacy_backlog": bool(observed_count),
-            "actionable_count": len(actionable),
+            "actionable_count": None if incomplete_presentation else len(actionable),
             "upstream_findings_complete": upstream["findings_complete"],
             **incomplete_presentation,
             "upstream_omitted_count": upstream["omitted_count"],
         }
+        if incomplete_presentation:
+            value["presentation"]["returned_actionable_count"] = sum(
+                finding.omitted_count is None for finding in actionable
+            )
         if self.metadata:
             value["metadata"] = self.metadata
             if "coverage" in self.metadata:
@@ -518,9 +524,12 @@ class AuditReport:
         return value
 
 
-def validate_presentation_controls(detail: str, legacy_sample_limit: int) -> None:
-    if detail not in {"actionable", "full"}:
-        raise ValueError("INVALID_AUDIT_DETAIL: detail must be 'actionable' or 'full'")
+def validate_presentation_controls(
+    detail: str, legacy_sample_limit: int, *, allow_counts: bool = False,
+) -> None:
+    allowed = ("actionable", "full", "counts") if allow_counts else ("actionable", "full")
+    if detail not in allowed:
+        raise ValueError(f"INVALID_AUDIT_DETAIL: detail must be one of {', '.join(allowed)}")
     if (
         isinstance(legacy_sample_limit, bool)
         or not isinstance(legacy_sample_limit, int)
@@ -639,12 +648,15 @@ def audit(
     status_basis: lifecycle_statuses.Basis | None = None,
     source_context: bool = True,
     budget: request_budget.RequestBudget | None = None,
+    collect_counts: bool = False,
+    enrich_sensing: bool = True,
 ) -> AuditReport:
     """Scan the KB and return a structured findings report.
 
     `categories` filters which checks to run (default: all). Read-only.
     `today` is dependency-injectable for tests (used by unprocessed-source aging).
     `source_context=False` builds no reader context on an unprocessed-source finding.
+    `collect_counts` exposes check coverage even when running without a request budget.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     selected = set(categories) if categories else set(ALL_CATEGORIES)
@@ -665,30 +677,41 @@ def audit(
     release = _AUDIT_RELEASE_DEFAULT
     # An explicit entity-recurrence sweep reads only the pages that changed since the last one.
     from_store = selected == {"entity_recurrence"}
+    find_unreadable = collect_counts
+    collect_counts = collect_counts or budget is not None
     corpus_complete = True
+    unreadable: list[str] = []
     pages = []
     try:
         request_budget.checkpoint()
         if "corpus_contradictions" in selected:
-            sense_scope, release = _capture_audit_scope(vault_root)
+            sense_scope, release = _capture_audit_scope(vault_root, enrich_sensing=enrich_sensing)
         if selected == {CUSTODY_SOURCE}:
             # Only a custody-marked Source can produce this finding, so its
             # frontmatter mark selects the corpus before admission runs.
-            pages = _parse_all(kb, vault_root, select=_custody_marked_selector(vault_root))
+            pages = _parse_all(
+                kb, vault_root, select=_custody_marked_selector(vault_root)
+            )
         elif selected == {"source_pointer_drift"}:
             pages = _parse_all(kb, vault_root, append_only=True)
         elif not from_store and not selected <= projection_checks:
             pages = _parse_all(kb, vault_root, keep=release)
+        if find_unreadable:
+            unreadable = _unreadable_inputs(vault_root)
         request_budget.checkpoint()
     except request_budget.ReadBudgetExhausted:
         corpus_complete = False
-        budget.note_truncated("audit.corpus")
+        if budget is not None:
+            budget.note_truncated("audit.corpus")
 
     findings: list[AuditFinding] = []
     metadata: dict = {}
     role_state = None
     backfill_cursors: dict[str, str] = {}
     completed: list[str] = []
+    check_statuses: dict[str, str] = {}
+    exact_counts: dict[str, int] = {}
+    measured_coverage: dict[str, str] | None = {} if collect_counts else None
 
     @contextmanager
     def stage(names):
@@ -706,8 +729,10 @@ def audit(
                 runnable = False
         if not runnable:
             for name in names:
-                budget.note_skipped(f"audit.{name}")
+                if budget is not None:
+                    budget.note_skipped(f"audit.{name}")
                 metadata.setdefault("coverage", {})[name] = "unknown"
+                check_statuses[name] = "skipped"
             yield False
             return
         before = len(findings)
@@ -722,15 +747,21 @@ def audit(
             metadata.clear()
             metadata.update(previous_metadata)
             for name in names:
-                budget.note_truncated(f"audit.{name}")
+                if budget is not None:
+                    budget.note_truncated(f"audit.{name}")
                 metadata.setdefault("coverage", {})[name] = "unknown"
+                check_statuses[name] = "interrupted"
         else:
             for name in names:
-                coverage = metadata.get("coverage", {}).get(name, "complete")
+                producer_status = (measured_coverage or {}).get(name, "complete")
+                if producer_status != "complete":
+                    metadata.setdefault("coverage", {}).setdefault(name, producer_status)
+                coverage = metadata.get("coverage", {}).get(name, producer_status)
                 if isinstance(coverage, Mapping):
-                    coverage = coverage.get("status")
+                    coverage = coverage.get("count_status", coverage.get("status"))
                 # The producer coverage protocol proves a full check only with "complete".
-                if budget is None or coverage == "complete":
+                check_statuses[name] = coverage or "unknown"
+                if coverage == "complete":
                     completed.append(name)
 
     role_families = selected & {"artifact_role_promotion", "transient_state_review"}
@@ -748,14 +779,14 @@ def audit(
                         vault_root, role_state, authorize, status_basis=status_basis
                     )
                 findings.extend(f for f in role_findings if f.category in role_families)
-                metadata["coverage"] = {key: coverage[key] for key in sorted(role_families)}
+                metadata.setdefault("coverage", {}).update({key: coverage[key] for key in role_families})
             except Exception:  # noqa: BLE001 - measurement failure is explicit, never a write failure
                 log.debug("artifact role audit unavailable", exc_info=True)
-                metadata["coverage"] = dict.fromkeys(sorted(role_families), "unknown")
+                metadata.setdefault("coverage", {}).update(dict.fromkeys(role_families, "unknown"))
     link_categories = selected & {"broken_wikilink", "forward_reference"}
     with stage(link_categories) as run:
         if run:
-            findings.extend(_check_wikilinks(vault_root, pages, link_categories))
+            findings.extend(_check_wikilinks(vault_root, pages, link_categories, coverage=measured_coverage))
     with stage('orphan_entity') as run:
         if run:
             from . import epistemic_graph
@@ -791,10 +822,10 @@ def audit(
             findings.extend(_check_uncompiled_episodes(vault_root, pages, resolver=backlog_resolver))
     with stage('unresolved_source_citation') as run:
         if run:
-            findings.extend(_check_unresolved_source_citations(vault_root, pages))
+            findings.extend(_check_unresolved_source_citations(vault_root, pages, coverage=measured_coverage))
     with stage('index_drift') as run:
         if run:
-            findings.extend(_check_index_drift(vault_root))
+            findings.extend(_check_index_drift(vault_root, coverage=measured_coverage))
     with stage('tag_inconsistency') as run:
         if run:
             replaced = source_corrections.silence(vault_root)  # The finding lists every page that uses the tag.
@@ -816,16 +847,16 @@ def audit(
             findings.extend(_check_project_bindings(vault_root))
     with stage('embedding_drift') as run:
         if run:
-            findings.extend(_check_embedding_drift(vault_root))
+            findings.extend(_check_embedding_drift(vault_root, coverage=measured_coverage))
     with stage('graph_drift') as run:
         if run:
-            findings.extend(_check_graph_drift(vault_root))
+            findings.extend(_check_graph_drift(vault_root, coverage=measured_coverage))
     with stage('reference_identity') as run:
         if run:
             findings.extend(_check_reference_identity(vault_root))
     with stage('relevance_pairs_pending') as run:
         if run:
-            findings.extend(_check_relevance_pairs_pending())
+            findings.extend(_check_relevance_pairs_pending(coverage=measured_coverage))
     with stage('stale_review') as run:
         if run:
             findings.extend(
@@ -876,8 +907,11 @@ def audit(
                     retain_reflected=retain_reflected_observations,
                     cursors_out=backfill_cursors,
                     status_basis=status_basis,
+                    coverage=measured_coverage,
                 )
             )
+            if collect_counts and backfill_cursors:
+                metadata.setdefault("coverage", {})["unreflected_observations"] = "partial"
     with stage('supersession_integrity') as run:
         if run:
             findings.extend(
@@ -887,15 +921,16 @@ def audit(
         if run:
             findings.extend(
                 _check_corpus_contradictions(
-                    vault_root, pages, today=today, status_basis=status_basis, sense_scope=sense_scope
+                    vault_root, pages, today=today, status_basis=status_basis, sense_scope=sense_scope,
+                    enrich_sensing=enrich_sensing, coverage=measured_coverage,
                 )
             )
     with stage('entity_facet_unaddressed') as run:
         if run:
-            findings.extend(_check_entity_facets(vault_root, pages))
+            findings.extend(_check_entity_facets(vault_root, pages, coverage=measured_coverage))
     with stage('note_cohesion') as run:
         if run:
-            findings.extend(_check_note_cohesion(vault_root, pages))
+            findings.extend(_check_note_cohesion(vault_root, pages, coverage=measured_coverage))
     with stage('ownership_review') as run:
         if run:
             findings.extend(_check_ownership_review(vault_root, pages))
@@ -910,7 +945,9 @@ def audit(
     with stage('entity_recurrence') as run:
         if run:
             findings.extend(
-                _check_entity_recurrence_from_store(vault_root, kb, status_basis=status_basis)
+                _check_entity_recurrence_from_store(
+                    vault_root, kb, status_basis=status_basis, coverage=measured_coverage
+                )
                 if from_store
                 else _check_entity_recurrence(vault_root, pages, status_basis=status_basis)
             )
@@ -925,13 +962,16 @@ def audit(
             findings.extend(_check_relation_debt(vault_root, pages, status_basis=status_basis))
     with stage(RELATIONSHIP_ORPHAN) as run:
         if run:
-            findings.extend(_check_relationship_orphans(vault_root))
+            findings.extend(_check_relationship_orphans(vault_root, coverage=measured_coverage))
     with stage(RELATION_GENERIC_SHARE_CATEGORY) as run:
         if run:
             from . import relation_census
 
             review_findings, coverage = relation_census.generic_share_review(vault_root)
             findings.extend(review_findings)
+            # The cohort is a sample by design, and the review of it is whole once every log file was read.
+            if coverage.get("status") == "partial" and coverage.get("files_unreadable") == 0:
+                coverage = {**coverage, "count_status": "complete"}
             metadata.setdefault("coverage", {})[RELATION_GENERIC_SHARE_CATEGORY] = coverage
     with stage('missing_sources') as run:
         if run:
@@ -940,7 +980,8 @@ def audit(
         if run:
             findings.extend(
                 _check_derivation_double_counting(
-                    vault_root, pages, status_basis=status_basis, resolver=backlog_resolver
+                    vault_root, pages, status_basis=status_basis, resolver=backlog_resolver,
+                    coverage=measured_coverage,
                 )
             )
     with stage('governance_receipts') as run:
@@ -951,10 +992,10 @@ def audit(
             findings.extend(_check_bridge_review(vault_root, today=today))
     with stage('duplicated_sidecar') as run:
         if run:
-            findings.extend(_check_duplicated_sidecars(vault_root))
+            findings.extend(_check_duplicated_sidecars(vault_root, coverage=measured_coverage))
     with stage('semantic_recall_isolation') as run:
         if run:
-            findings.extend(_check_semantic_recall_isolation(vault_root))
+            findings.extend(_check_semantic_recall_isolation(vault_root, coverage=measured_coverage))
     with stage('path_variants') as run:
         if run:
             findings.extend(_check_path_variants(vault_root))
@@ -972,6 +1013,10 @@ def audit(
 
             found, coverage, switched_off = skill_findings.check(vault_root)
             findings.extend(found)
+            # The skill report calls a display cap partial even when it measured every kind.
+            if (collect_counts and coverage == "partial"
+                    and not any((finding.meta or {}).get("class") == skill_findings.NOT_CHECKED for finding in found)):
+                coverage = "complete"
             metadata.setdefault("coverage", {})[skill_findings.CATEGORY] = coverage
             if coverage != "unknown":
                 # Exempt files can leave no finding on which to explain the estimate.
@@ -1033,14 +1078,30 @@ def audit(
             )
             findings.extend(semantic_findings)
             metadata["semantic_contract_drift"] = semantic_metadata
+            if collect_counts:
+                truncation = semantic_metadata.get("truncation", {})
+                summary = semantic_metadata.get("semantic_category_summary")
+                if truncation.get("observation_complete") is False or (
+                    summary is None and truncation.get("findings_complete") is False
+                ):
+                    metadata.setdefault("coverage", {}).update(
+                        dict.fromkeys(semantic_categories, "unknown")
+                    )
+                elif summary is not None:
+                    exact_counts.update({name: summary.get(name, 0) for name in semantic_categories})
 
-    if budget is not None:
+    if collect_counts:
         coverage = metadata.setdefault("coverage", {})
         coverage["corpus_complete"] = corpus_complete and semantic_categories <= set(completed)
         coverage["completed_categories"] = completed
         coverage["requested_categories"] = sorted(selected)
-        coverage["complete"] = coverage["corpus_complete"] and selected <= set(completed)
-        if semantic_categories and not semantic_categories <= set(completed):
+        # A check that this deployment turned off is no part of the audit, so it holds no total back.
+        coverage["complete"] = coverage["corpus_complete"] and not unreadable and all(
+            check_statuses.get(name) in ("complete", "disabled") for name in selected
+        )
+        if unreadable:
+            coverage["unreadable_inputs"] = {"count": len(unreadable), "paths": unreadable[:5]}
+        if semantic_categories and "semantic_contract_drift" not in metadata:
             metadata["semantic_contract_drift"] = {
                 "interrupted": True,
                 "truncation": {"findings_complete": False, "observation_complete": False},
@@ -1048,8 +1109,24 @@ def audit(
 
     findings = _without_replaced_sources(findings, source_corrections.silence(vault_root))
     summary: dict[str, int] = {}
+    measured_counts: dict[str, int] = {}
     for f in findings:
         summary[f.category] = summary.get(f.category, 0) + 1
+        if collect_counts:
+            measured_counts[f.category] = measured_counts.get(f.category, 0) + (
+                1 if f.omitted_count is None else f.omitted_count
+            )
+    if collect_counts:
+        checks = coverage["checks"] = {}
+        for name in sorted(selected):
+            status = check_statuses.get(name, "unknown")
+            counted = status == "complete"
+            if counted and unreadable:
+                status = "readable_only"  # The count covers every input except the ones that could not be read.
+            checks[name] = {
+                "status": status,
+                "count": exact_counts.get(name, measured_counts.get(name, 0)) if counted else None,
+            }
 
     log.info(
         "audit complete: categories=%s findings=%d summary=%s",
@@ -1602,7 +1679,9 @@ def _check_owner_identity(vault_root: Path) -> tuple[list[AuditFinding], str]:
 
 
 @call_spans.timed("audit.duplicated_sidecars")
-def _check_duplicated_sidecars(vault_root: Path) -> list[AuditFinding]:
+def _check_duplicated_sidecars(
+    vault_root: Path, *, coverage: dict[str, str] | None = None,
+) -> list[AuditFinding]:
     """Report media sidecars carrying nested copies of themselves.
 
     Sidecars are chunked and embedded whole, so an N-times duplicated document
@@ -1618,6 +1697,8 @@ def _check_duplicated_sidecars(vault_root: Path) -> list[AuditFinding]:
         try:
             content, _guard = vault_module.read_guarded_text(vault_root, sidecar)
         except (OSError, UnicodeError, vault_module.PathGuardError):
+            if coverage is not None:
+                coverage["duplicated_sidecar"] = "unknown"
             continue
         damage = sidecar_repair.analyze(content, sidecar)
         if damage is None:
@@ -2680,9 +2761,13 @@ def purge_corrupt_semantic_recall_isolation_rows(
 
 
 @call_spans.timed("audit.semantic_recall_isolation")
-def _check_semantic_recall_isolation(vault_root: Path) -> list[AuditFinding]:
+def _check_semantic_recall_isolation(
+    vault_root: Path, *, coverage: dict[str, str] | None = None,
+) -> list[AuditFinding]:
     findings: list[AuditFinding] = []
     census = semantic_recall_isolation_census(vault_root)
+    if coverage is not None and (census.incomplete or census.truncation):
+        coverage["semantic_recall_isolation"] = "unknown" if census.incomplete else "capped"
     for item in census.safe_dicts():
         request_budget.checkpoint()
         component = item["component"]
@@ -2734,6 +2819,7 @@ def _check_semantic_recall_isolation(vault_root: Path) -> list[AuditFinding]:
                     "state": "truncated",
                     "remaining_at_least": remaining,
                 },
+                omitted_count=0,
             )
         )
     for component, code in census.incomplete.items():
@@ -2746,6 +2832,7 @@ def _check_semantic_recall_isolation(vault_root: Path) -> list[AuditFinding]:
                 detail="semantic sidecar isolation could not be proven",
                 proposed_fix="Repair or rebuild the affected derived sidecar, then rerun audit.",
                 meta={"component": component, "state": "incomplete", "code": code},
+                omitted_count=0,
             )
         )
     return findings
@@ -2924,6 +3011,50 @@ def _complete_semantic_category_summary(
 _AUDIT_RELEASE_DEFAULT = object()
 
 
+@call_spans.timed("audit.unreadable_inputs")
+def _unreadable_inputs(vault_root: Path) -> list[str]:
+    """The folders, pages and schema files that the audit cannot open or decode, as sorted vault paths.
+
+    A check skips an input that it cannot read, so its count alone cannot tell a clean vault from one it did not
+    see. This one pass finds those inputs for every check. The store's own pages are not files here. A restricted
+    caller gets none: what it may not read is absent for it.
+    """
+    from . import find_corpus, project_keys
+    from .governance import egress
+
+    if egress.caller_restricted(vault_root):
+        return []
+    found: set[str] = set()
+
+    def note(path: Path) -> None:
+        found.add(path.relative_to(vault_root).as_posix())
+
+    schema = kb_root(vault_root) / "_Schema"
+    for path in sorted(schema.glob("*.yaml")):
+        request_budget.checkpoint()
+        try:
+            # The reader of the registries: it takes the store's bytes where the store owns the file.
+            yaml.safe_load(vault_module.read_bytes_without_pinning(path, vault_root).decode("utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, vault_module.PathGuardError, UnicodeDecodeError, yaml.YAMLError):
+            note(path)
+    if not project_keys.load_project_registry(vault_root).readable:
+        found.add(project_keys.registry_relpath(vault_root))
+    skip = (lambda path: find_corpus._store_owned_path(path, vault_root)) if find_corpus.store_serves(
+        vault_root) else None
+    for path in vault_module.walk_vault_md(vault_root, skip=skip, on_unreadable=note):
+        request_budget.checkpoint()
+        foreground_priority.yield_in_bulk()
+        try:
+            path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            continue  # It moved or went away after the walk listed it.
+        except (OSError, UnicodeDecodeError):
+            note(path)
+    return sorted(found)
+
+
 @call_spans.timed("audit.parse_corpus")
 def _parse_all(
     kb: Path,
@@ -2932,6 +3063,7 @@ def _parse_all(
     keep: Any = _AUDIT_RELEASE_DEFAULT,
     append_only: bool = False,
     select: Callable[[str, bytes | None], bool] | None = None,
+    on_unreadable: Callable[[], None] | None = None,
 ) -> audit_pages.HeldPages:
     """Parse the admitted Markdown pages in the knowledge base.
 
@@ -2949,10 +3081,15 @@ def _parse_all(
     from . import find_corpus, semantic_contract
 
     pages = audit_pages.HeldPages()
+
+    def walk_pages(**walk):
+        on_error = None if on_unreadable is None else lambda _error: on_unreadable()
+        return find_module._walk_md(kb, on_error=on_error, **walk)
+
     # A page's text that the resident semantic corpus already holds is not held again.
     resident = semantic_contract.resident_pages(vault_root)
     corpus = find_corpus.corpus_pages(
-        vault_root, "kb", lambda **walk: find_module._walk_md(kb, **walk),
+        vault_root, "kb", walk_pages,
         lambda path: find_module._parse_page(path, path.stat().st_mtime, vault_root),
         keep=lambda rel, content: (select is None or select(rel, content))
         and (not append_only or in_append_only_tree(rel) is not None)
@@ -2960,6 +3097,7 @@ def _parse_all(
         and (admitted is None or admitted(rel)),
         # Checks read every stored page: a link to a replaced Source is not broken. Its own findings leave at the end.
         replaced=source_corrections.READS_REPLACED_PAGES,
+        on_unreadable=on_unreadable,
     )
     # One unit per page. A bulk pass holds no snapshot of the store here (`find_corpus.corpus_sources`).
     for page in foreground_priority.yielding_in_bulk(corpus):
@@ -3490,8 +3628,14 @@ def _check_wikilinks(
     vault_root: Path,
     pages: list[find_module.ParsedPage],
     selected: set[str],
+    *, coverage: dict[str, str] | None = None,
 ) -> list[AuditFinding]:
     findings: list[AuditFinding] = []
+
+    def unreadable(_path: Path) -> None:
+        # A page that cannot be read hides the title that a link may name.
+        if coverage is not None:
+            coverage.update(dict.fromkeys(selected, "unknown"))
 
     # Wikilinks in compiled KB notes may legitimately target curated sibling
     # folders outside the managed root (read-only material), plus `_Schema/`.
@@ -3504,7 +3648,8 @@ def _check_wikilinks(
     from . import find_corpus
 
     for source in find_corpus.corpus_sources(
-        vault_root, "vault", lambda **walk: vault_module.walk_vault_md(vault_root, **walk)
+        vault_root, "vault",
+        lambda **walk: vault_module.walk_vault_md(vault_root, on_unreadable=unreadable, **walk),
     ):
         md_path = source.path
         request_budget.checkpoint()
@@ -3521,6 +3666,7 @@ def _check_wikilinks(
         try:
             text = source.read_text()
         except (OSError, UnicodeDecodeError, vault_module.PathGuardError):
+            unreadable(md_path)
             continue
         fm, _, _ = parse_frontmatter(text)
         title = fm.get("title") if isinstance(fm, dict) else None
@@ -3672,6 +3818,7 @@ def _check_wikilinks(
 def _check_unresolved_source_citations(
     vault_root: Path,
     pages: list[find_module.ParsedPage],
+    *, coverage: dict[str, str] | None = None,
 ) -> list[AuditFinding]:
     """Report explicit compiled source claims through the writer's validator."""
     from . import memory_refs, record_governance
@@ -3691,6 +3838,8 @@ def _check_unresolved_source_citations(
         try:
             markdown, _guard = vault_module.read_guarded_text(root, page.path)
         except (OSError, UnicodeError, vault_module.PathGuardError):
+            if coverage is not None:
+                coverage["unresolved_source_citation"] = "unknown"
             continue
         inspection = source_closure.inspect_source_closure(
             root,
@@ -4103,13 +4252,19 @@ def _parse_fm_date(value) -> dt.date | None:
 
 
 @call_spans.timed("audit.index_drift")
-def _check_index_drift(vault_root: Path) -> list[AuditFinding]:
+def _check_index_drift(
+    vault_root: Path, *, coverage: dict[str, str] | None = None,
+) -> list[AuditFinding]:
     findings: list[AuditFinding] = []
     kb = kb_root(vault_root)
     top_index = kb / "index.md"
     try:
         text, _guard = vault_module.read_guarded_text(vault_root, top_index)
+    except FileNotFoundError:
+        return findings  # With no index, nothing declares a count to check.
     except (OSError, UnicodeDecodeError, vault_module.PathGuardError):
+        if coverage is not None:
+            coverage["index_drift"] = "unknown"
         return findings
     declared: dict[str, int] = {}
     for m in _COUNTS_ROW_PATTERN.finditer(text):
@@ -4696,13 +4851,19 @@ def _prior_path_findings(vault_root: Path) -> list[AuditFinding]:
 
 
 @call_spans.timed("audit.graph_drift")
-def _check_graph_drift(vault_root: Path) -> list[AuditFinding]:
+def _check_graph_drift(
+    vault_root: Path, *, coverage: dict[str, str] | None = None,
+) -> list[AuditFinding]:
     """Flag derived graph sidecar drift. Read-only and disabled-gate aware."""
     from . import epistemic_graph, recall_policy
 
+    if coverage is not None and not epistemic_graph.graph_enabled():
+        coverage["graph_drift"] = "disabled"
     findings: list[AuditFinding] = []
     for item in epistemic_graph.graph_drift(vault_root):
         request_budget.checkpoint()
+        if coverage is not None and item.get("refusal"):
+            coverage["graph_drift"] = "unknown"
         path = str(item.get("path") or managed_join(""))
         if path.lower().endswith(".md"):
             safe_path = _safe_persisted_markdown_rel(path)
@@ -4757,7 +4918,9 @@ def _check_relation_registry(vault_root: Path) -> list[AuditFinding]:
 
 
 @call_spans.timed("audit.embedding_drift")
-def _check_embedding_drift(vault_root: Path) -> list[AuditFinding]:
+def _check_embedding_drift(
+    vault_root: Path, *, coverage: dict[str, str] | None = None,
+) -> list[AuditFinding]:
     """Flag embedding drift in three forms: (1) sidecar rows whose on-disk file
     mtime is newer than the row (external edit), (2) rows whose file is gone from
     disk, and (3) on-disk embeddable files with NO sidecar row at all — never
@@ -4772,8 +4935,13 @@ def _check_embedding_drift(vault_root: Path) -> list[AuditFinding]:
     findings: list[AuditFinding] = []
     from . import index_paths
 
+    def unmeasured() -> None:
+        if coverage is not None:
+            coverage["embedding_drift"] = "unknown"
+
     sidecar = index_paths.sidecar_path(vault_root)
     if not sidecar.exists():
+        unmeasured()
         return findings
     import sqlite3
 
@@ -4782,6 +4950,7 @@ def _check_embedding_drift(vault_root: Path) -> list[AuditFinding]:
     try:
         conn = sqlite3.connect(sidecar)
     except sqlite3.Error:
+        unmeasured()
         return findings
     try:
         try:
@@ -4789,6 +4958,7 @@ def _check_embedding_drift(vault_root: Path) -> list[AuditFinding]:
                 "SELECT file_path, MAX(file_mtime) FROM chunks GROUP BY file_path"
             ).fetchall()
         except sqlite3.Error:
+            unmeasured()
             return findings
     finally:
         conn.close()
@@ -4805,6 +4975,7 @@ def _check_embedding_drift(vault_root: Path) -> list[AuditFinding]:
                 missing = not os.path.lexists(vault_root.joinpath(*PurePosixPath(safe_rel).parts))
             except OSError:
                 missing = False
+                unmeasured()
             if not missing:
                 continue
             # File removed in vault but still in sidecar: surface that too.
@@ -4821,6 +4992,7 @@ def _check_embedding_drift(vault_root: Path) -> list[AuditFinding]:
         try:
             disk_mtime = abs_path.stat().st_mtime
         except OSError:
+            unmeasured()
             continue
         if not recall_policy.is_recall_candidate(vault_root, abs_path):
             continue
@@ -4874,7 +5046,10 @@ def _check_embedding_drift(vault_root: Path) -> list[AuditFinding]:
         if scope == "vault" and not access.is_indexable(vault_root, rel):
             continue
         page = find_module._CACHE.get(md, vault_root)
-        if page is None or not embeddings_module.chunk_text(page.title, page.body):
+        if page is None:
+            unmeasured()
+            continue
+        if not embeddings_module.chunk_text(page.title, page.body):
             continue  # empty / no-chunk file — the embedder skips it too
         findings.append(
             AuditFinding(
@@ -4921,6 +5096,7 @@ def _check_relevance_pairs_pending(
     logs_dir: Path | None = None,
     golden_path: Path | None = None,
     window_seconds: float = 7200.0,
+    coverage: dict[str, str] | None = None,
 ) -> list[AuditFinding]:
     """Surface real-usage (query -> cited_path) relevance signal not yet in the
     golden set — the retrieval feedback loop's unconfirmed backlog.
@@ -4935,6 +5111,8 @@ def _check_relevance_pairs_pending(
     per-vault audit stays deterministic regardless of the repo-global logs.
     """
     if os.environ.get("EVERMATTER_DISABLE_RELEVANCE_CHECK"):
+        if coverage is not None:
+            coverage["relevance_pairs_pending"] = "disabled"
         return []
     logs_dir = logs_dir or _RELEVANCE_LOGS_DIR
     golden_path = golden_path or _RELEVANCE_GOLDEN
@@ -5122,7 +5300,9 @@ def _unit_referrer_findings(vault_root: Path, *, owner: bool) -> Iterator[AuditF
             )
 
 
-def _check_relationship_orphans(vault_root: Path, *, stored_only: bool = False) -> Iterator[AuditFinding]:
+def _check_relationship_orphans(
+    vault_root: Path, *, stored_only: bool = False, coverage: dict[str, str] | None = None,
+) -> Iterator[AuditFinding]:
     """The owner rehearsal needs every stored endpoint before the display groups detached links."""
     from . import unit_edges
     from .governance import egress
@@ -5148,6 +5328,8 @@ def _check_relationship_orphans(vault_root: Path, *, stored_only: bool = False) 
         try:
             return unit_edges._external_endpoint(vault_root, path)
         except unit_edges._RelationshipReadUnavailable:
+            if coverage is not None:
+                coverage[RELATIONSHIP_ORPHAN] = "unknown"
             return None
 
     with read.snapshot(vault_root) as view:
@@ -5482,6 +5664,7 @@ def _check_derivation_double_counting(
     *,
     status_basis: lifecycle_statuses.Basis | None = None,
     resolver: Callable[[], vault_module.WikilinkResolver] | None = None,
+    coverage: dict[str, str] | None = None,
 ) -> list[AuditFinding]:
     """Walk `sources:` chains for support-collapse and circular derivation.
 
@@ -5642,6 +5825,8 @@ def _check_derivation_double_counting(
             )
 
     if truncated_reasons_seen:
+        if coverage is not None:
+            coverage["derivation_double_counting"] = "capped"
         reasons_label = " and ".join(sorted(truncated_reasons_seen))
         findings.append(
             AuditFinding(
@@ -5663,6 +5848,7 @@ def _check_derivation_double_counting(
                     "max_edges": max_edges,
                     "reasons": sorted(truncated_reasons_seen),
                 },
+                omitted_count=0,
             )
         )
 
@@ -6714,6 +6900,7 @@ def _check_unreflected_observations(
     retain_reflected: bool = False,
     cursors_out: dict[str, str] | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
+    coverage: dict[str, str] | None = None,
 ) -> list[AuditFinding]:
     """Claimed compiled/Evidence observations with no reflecting record.
 
@@ -6766,6 +6953,8 @@ def _check_unreflected_observations(
                 )
             except Exception:  # noqa: BLE001 -- incomplete collection cannot settle the signal
                 snapshot = None
+                if coverage is not None:
+                    coverage["unreflected_observations"] = "unknown"
             cached = collection_cache[collection] = (manifest, snapshot)
         return cached
 
@@ -7725,6 +7914,7 @@ def entity_facet_claims(body: str, document: Any) -> list[semantic_units.ClaimTa
 def _check_entity_facets(
     vault_root: Path,
     pages: list[find_module.ParsedPage],
+    *, coverage: dict[str, str] | None = None,
 ) -> list[AuditFinding]:
     """Entity pages whose facet bullets carry claims nothing can address.
 
@@ -7745,7 +7935,11 @@ def _check_entity_facets(
                 vault_root, page.rel_path
             )
         except (OSError, ValueError):
+            if coverage is not None:
+                coverage["entity_facet_unaddressed"] = "unknown"
             continue
+        if coverage is not None and state.definitions_unavailable:
+            coverage["entity_facet_unaddressed"] = "unknown"
         for target in entity_facet_claims(page.body, state.document):
             item = target.item
             findings.append(
@@ -7771,6 +7965,7 @@ def _check_entity_facets(
 def _check_note_cohesion(
     vault_root: Path,
     pages: list[find_module.ParsedPage],
+    *, coverage: dict[str, str] | None = None,
 ) -> list[AuditFinding]:
     """Ask about each compiled page that has reached a size step.
 
@@ -7802,7 +7997,11 @@ def _check_note_cohesion(
             state = semantic_index.selected_parent_index_state(vault_root, page.rel_path)
         except (OSError, ValueError):
             # Unreadable or unparseable here means unjudgeable, not oversized.
+            if coverage is not None:
+                coverage["note_cohesion"] = "unknown"
             continue
+        if coverage is not None and state.definitions_unavailable:
+            coverage["note_cohesion"] = "unknown"
         found = note_cohesion.finding(
             vault_root,
             page.rel_path,
@@ -8535,13 +8734,13 @@ def _is_active_compiled_rw(
     return True
 
 
-def _capture_audit_scope(vault_root: Path) -> tuple[Any, Any]:
+def _capture_audit_scope(vault_root: Path, *, enrich_sensing: bool = True) -> tuple[Any, Any]:
     """Capture the published release view and queue revision before page extraction."""
     from . import corpus_aware, published_admission, sensed_model, sensing
     from .governance import egress
 
     keep = egress.restricted_release_filter(vault_root)
-    if not sensing.enabled():
+    if not enrich_sensing or not sensing.enabled():
         return None, keep
     offered = published_admission.admission_of(keep)
     identity = (
@@ -9075,6 +9274,7 @@ def _check_entity_recurrence_from_store(
     kb: Path,
     *,
     status_basis: lifecycle_statuses.Basis | None = None,
+    coverage: dict[str, str] | None = None,
 ) -> list[AuditFinding]:
     """`_check_entity_recurrence` over persisted evidence of the pages this audience may see.
 
@@ -9083,6 +9283,11 @@ def _check_entity_recurrence_from_store(
     store itself is bad; a busy store belongs to another worker.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
+
+    def unreadable() -> None:
+        if coverage is not None:
+            coverage["entity_recurrence"] = "unknown"
+
     try:
         candidates = entity_evidence_module.sweep(
             vault_root,
@@ -9090,13 +9295,14 @@ def _check_entity_recurrence_from_store(
             status_basis=status_basis,
             make_resolver=_entity_recurrence_resolver(vault_root),
             attachment_probe=_entity_recurrence_attachment_probe(vault_root),
+            on_unreadable=unreadable if coverage is not None else None,
         )
     except entity_evidence_module.StoreFault as fault:
         log.debug("entity evidence store unusable; running the full sweep", exc_info=True)
         if fault.reset:
             entity_evidence_module.reset(vault_root)
         return _entity_recurrence_findings(
-            vault_root, _parse_all(kb, vault_root), status_basis=status_basis
+            vault_root, _parse_all(kb, vault_root, on_unreadable=unreadable), status_basis=status_basis
         )
     return [_entity_recurrence_finding(candidate) for candidate in candidates]
 
@@ -9266,6 +9472,8 @@ def _check_corpus_contradictions(
     today: dt.date | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
     sense_scope: Any = None,
+    enrich_sensing: bool = True,
+    coverage: dict[str, str] | None = None,
 ) -> list[AuditFinding]:
     """The contradiction queue: authored conflicts first, then measured proximity.
 
@@ -9279,11 +9487,11 @@ def _check_corpus_contradictions(
     authored edge is strictly the stronger signal, and two rows for one decision
     would double the pair's RRF vote in `attention`.
     """
-    if sense_scope is None:
+    if enrich_sensing and sense_scope is None:
         sense_scope, _keep = _capture_audit_scope(vault_root)
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
-    pairs = contradiction_stance.asserted_pairs(vault_root)
-    if not pairs and os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
+    pairs = contradiction_stance.measured_asserted_pairs(vault_root)
+    if coverage is None and not pairs and os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
         # Nothing authored and no sidecar lane to run: keep the pre-existing
         # torch-less fast path — one indexed graph query and out, without paying
         # the eligibility walk this category used to skip entirely.
@@ -9296,9 +9504,12 @@ def _check_corpus_contradictions(
             vault_root, page, status_basis=status_basis, type_basis=type_basis
         )
     ])
-    asserted, asserted_keys = _asserted_contradictions(eligible, pairs)
+    if coverage is not None and pairs is None and len(eligible) >= 2:
+        coverage["corpus_contradictions"] = "unknown"
+    asserted, asserted_keys = _asserted_contradictions(eligible, pairs or [])
     return asserted + _proximity_contradictions(
-        vault_root, eligible, today=today, exclude=asserted_keys, sense_scope=sense_scope
+        vault_root, eligible, today=today, exclude=asserted_keys, sense_scope=sense_scope,
+        enrich_sensing=enrich_sensing, coverage=coverage,
     )
 
 
@@ -9309,6 +9520,8 @@ def _proximity_contradictions(
     today: dt.date | None = None,
     exclude: set[tuple[str, str]] | None = None,
     sense_scope: Any = None,
+    enrich_sensing: bool = True,
+    coverage: dict[str, str] | None = None,
 ) -> list[AuditFinding]:
     """Corpus-wide contradiction sweep: surface PAIRS of active read-write compiled
     conclusions whose embeddings sit in the band `[floor, dup_threshold)`.
@@ -9344,12 +9557,16 @@ def _proximity_contradictions(
     ORDERS/CAPS the review list only; it never mutates a note or touches `find`.
     """
     if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
+        if coverage is not None and len(eligible) >= 2:
+            coverage.setdefault("corpus_contradictions", "disabled")
         return []
     from . import corpus_aware
 
     floor = corpus_aware._contradiction_floor()
     ceiling = corpus_aware._dup_threshold()
     if floor >= ceiling:
+        if coverage is not None and len(eligible) >= 2:
+            coverage.setdefault("corpus_contradictions", "disabled")
         log.warning(
             "contradiction floor (%s) >= dup ceiling (%s); corpus_contradictions "
             "sweep disabled this run",
@@ -9362,18 +9579,25 @@ def _proximity_contradictions(
 
         from . import embeddings as embeddings_module
     except ImportError as e:  # numpy is core, but stay defensive
+        if coverage is not None and len(eligible) >= 2:
+            coverage.setdefault("corpus_contradictions", "unknown")
         log.debug("corpus_contradictions sweep unavailable (%s)", e)
         return []
 
     idx = embeddings_module.get_embedding_index(vault_root)
     metadata, matrix = idx.all_vectors()  # cached by the sidecar write generation
+    if coverage is not None and len(eligible) >= 2:
+        indexed = {path for path, _chunk in metadata}
+        if not eligible.keys() <= indexed:
+            coverage.setdefault("corpus_contradictions", "unknown")
     if not metadata or matrix.shape[0] == 0:
         return []
 
     # Both endpoints of a flagged pair must be active read-write compiled — the
     # caller already applied that gate when building `eligible`.
     if len(eligible) < 2:
-        _enrich_contradiction_polarity(vault_root, [], eligible, sense_scope=sense_scope)
+        if enrich_sensing:
+            _enrich_contradiction_polarity(vault_root, [], eligible, sense_scope=sense_scope)
         return []
     excluded = exclude or set()
     # Already surfaced as an authored contradiction: the stronger signal owns
@@ -9451,9 +9675,10 @@ def _proximity_contradictions(
 
     # Ledger enrichment reads this same parsed snapshot, after the structural cap.
     # Missing evidence is queued only when the existing projection accepts it.
-    _enrich_contradiction_polarity(
-        vault_root, findings, eligible, sense_scope=sense_scope, complete=not capped
-    )
+    if enrich_sensing:
+        _enrich_contradiction_polarity(
+            vault_root, findings, eligible, sense_scope=sense_scope, complete=not capped
+        )
 
     if capped:
         omitted = len(scored) - top_n
@@ -9473,6 +9698,7 @@ def _proximity_contradictions(
                 "measurement-only — nothing is mutated or auto-acted."
             ),
             meta={"truncated": omitted, "shown": top_n, "total": len(scored)},
+            omitted_count=omitted,
             )
         )
     return findings

@@ -387,6 +387,26 @@ def test_asserted_entries_precede_every_proximity_entry(
     assert findings[1].meta["cosine"] == 0.9
 
 
+def test_capped_contradiction_count_includes_omitted_pairs(tmp_path, monkeypatch):
+    from conftest import initialize_vault_state_offline
+
+    pairs = [
+        (_seed(tmp_path, f"Notes/Insights/a-{i}.md"),
+         _seed(tmp_path, f"Notes/Insights/b-{i}.md"), 0.9)
+        for i in range(3)
+    ]
+    initialize_vault_state_offline(tmp_path, source="audit count fixture")
+    _build_graph(tmp_path)
+    _install_vectors(tmp_path, monkeypatch, pairs)
+    monkeypatch.setenv("EVERMATTER_CONTRADICTION_TOP_N", "1")
+
+    result = commands_module.op_audit(tmp_path, categories=["corpus_contradictions"])
+    assert len(result["findings"]) == 2  # one pair and one omission marker
+    assert result["meta"]["coverage"]["checks"]["corpus_contradictions"] == {
+        "status": "complete", "count": len(pairs),
+    }
+
+
 def test_an_asserted_pair_suppresses_its_proximity_duplicate(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

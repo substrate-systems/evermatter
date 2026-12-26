@@ -397,7 +397,7 @@ class _AuditBudgetExhausted(OpError):
         super().__init__(
             "AUDIT_BUDGET_EXHAUSTED",
             "The audit could not finish fresh authorization within its request budget.",
-            "Retry the audit with fewer categories.",
+            "Use detail='counts' for default audit progress, or retry with fewer categories.",
         )
 
 

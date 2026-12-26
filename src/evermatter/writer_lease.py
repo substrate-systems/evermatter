@@ -12768,7 +12768,7 @@ def invoke_command(
     with ExitStack() as snapshot_scope, title_scope, ownership.read_scope(injected[0], check=title_check) as ownership_scope, \
             disclosure_boundary(injected[0], command.name) as collector, \
             published_admission.deciding(), companions.request_byte_proofs():
-        from . import supersession_candidates
+        from . import audit_counts, supersession_candidates
         from .cli_ops import _AuditBudgetExhausted
         from .query_engine.runtime import current_deadline, current_queued_checkpoint
 
@@ -12779,10 +12779,8 @@ def invoke_command(
             if is_preview_call(command.name, kwargs):
                 preview_checkpoint = request_budget.current_checkpoint()
         budget = request_budget.current()
-        audit_checkpoint = (
-            request_budget.ReadCheckpoint(budget)
-            if budget is not None and invocation_is_audit(command, kwargs) else None
-        )
+        audit_call = invocation_is_audit(command, kwargs)
+        audit_checkpoint = request_budget.ReadCheckpoint(budget) if budget is not None and audit_call else None
         queued_checkpoint = current_queued_checkpoint()
         checkpoint = audit_checkpoint or preview_checkpoint or queued_checkpoint
 
@@ -12811,6 +12809,8 @@ def invoke_command(
         snapshot_ready = False
         transport_release = current_records_release()
         queued_access = None
+        foreground_audit = None
+        retained_audit_vault = None
 
         @contextmanager
         def admit_disclosure():
@@ -12895,6 +12895,9 @@ def invoke_command(
                 with body_meter as measured, call_spans.span("command.body", measured, uncovered=True):
                     result = _invoke()
                 body_returned = True
+                if isinstance(result, audit_counts.BoundResult):
+                    foreground_audit = result.measurement
+                    retained_audit_vault = result.vault
                 # A save's preview reads its earlier standing choices in this request's snapshot.
                 candidates = supersession_candidates.read_preview(command.name, injected[0])
                 if detached:
@@ -12930,7 +12933,7 @@ def invoke_command(
                             result = candidates(result)
                         result = postfilter(command.name, result, injected[0], request_kwargs=kwargs,
                                             checkpoint=record_release_check or snapshot_check or checkpoint,
-                                            reprove_aggregate=audit_checkpoint is not None)
+                                            reprove_aggregate=audit_call)
                     except sqlite3.OperationalError as error:
                         if detached is not None:
                             store_connection.refuse_locked_release(error)
@@ -12944,6 +12947,12 @@ def invoke_command(
                         retained_report.require_complete_projection(result)
                 if snapshot_release is None:
                     finish_ownership(checkpoint)
+                    if retained_audit_vault is not None and "audit_counts" in result:
+                        with request_budget.checking(audit_checkpoint):
+                            if retained_audit_vault != audit_counts.vault_binding(injected[0]):
+                                result["audit_counts"] = audit_counts.unavailable()
+                                if result.get("detail") == "counts":
+                                    result["outcome"] = "Dated default audit counts are unavailable."
                 else:
                     if title_check is not None and result.get("diagnostics", {}).get("code") == "QUERY_RELEASE_CHANGED":
                         raise store_governance._StaleQueryHistoryProjection("COLLECTION_NOT_FOUND", "collection was not found")
@@ -13068,6 +13077,10 @@ def invoke_command(
         from . import call_ledger
         from .governance.egress import released_item_count
 
+        if foreground_audit is not None and "findings" in result:
+            from . import review_pass
+
+            review_pass.offer_audit_counts(injected[0], foreground_audit)
         call_ledger.note_released_items(released_item_count(collector, result))
         return result
 
