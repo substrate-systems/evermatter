@@ -684,11 +684,14 @@ def test_one_request_keeps_its_rules_when_another_process_keeps_wider_ones(vault
 
     state_paths.ensure_vault_state_dir(vault)
     _write_cfg(vault, "version: 1\nexcluded: [Private]\n")
-    live = access.policy_fingerprint(vault)
+    access.policy_fingerprint(vault)
+    live = access.bounded_policy_state(vault)
     kept = state_paths.vault_state_dir(vault) / access.KEPT_RULES_FILENAME
-    kept.write_text('{"fingerprint": "wider", "excluded": ["Health", "Private"], "readonly": []}\n', encoding="utf-8")
+    with access.bind_bounded_policy(vault, live):
+        kept.write_text('{"fingerprint": "wider", "excluded": ["Health", "Private"], "readonly": []}\n', encoding="utf-8")
+        assert access.policy_fingerprint(vault) == live[0]
 
-    assert access.publication_policy_snapshot(vault).fingerprint == access.policy_fingerprint(vault) == live
+    assert access.publication_policy_snapshot(vault).fingerprint == access.policy_fingerprint(vault) != live[0]
 
 
 @pytest.mark.parametrize("state_folder", [False, True])
@@ -942,3 +945,80 @@ def test_a_slow_process_puts_no_older_rules_back(vault: Path, monkeypatch: pytes
     _saved(config, "excluded: [Private, Health\n")
     _as_process({})
     assert access.access_tier(vault, health) == access.TIER_EXCLUDED
+
+
+@pytest.mark.parametrize("slip", ["excluded: [\n", None], ids=["the file has a fault", "the file cannot be opened"])
+def test_processes_that_remember_different_folders_close_all_of_them(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, slip: str | None
+) -> None:
+    """Catches a process that keeps its first decision about a broken file while another one closes more folders."""
+    from evermatter import state_paths
+
+    state_paths.ensure_vault_state_dir(vault)
+    config = _write_cfg(vault, "")
+    caches: dict[str, dict[str, access._Rules]] = {}
+    for folder in ("Private", "Health"):
+        _as_process({})
+        _saved(config, f"excluded: [{folder}]\n")
+        access.policy_fingerprint(vault)
+        caches[folder] = dict(access._CACHE)
+    if slip is None:
+        _install_blip(monkeypatch, "read_bytes", config, _sharing_violation()).active = True
+        _bump_signature(config)
+    else:
+        _saved(config, slip)
+
+    identities = {}
+    for folder in ("Health", "Private", "Health"):  # The first one decides again after the other one was heard.
+        _as_process(caches[folder])
+        identities[folder] = access.policy_fingerprint(vault), tuple(access.unbounded_policy_state(vault)[1]["excluded"])
+        caches[folder] = dict(access._CACHE)
+    _as_process({})
+    identities["restart"] = access.policy_fingerprint(vault), tuple(access.unbounded_policy_state(vault)[1]["excluded"])
+
+    assert len({fingerprint for fingerprint, _paths in identities.values()}) == 1, identities
+    assert all(sorted(paths) == ["Health", "Private"] for _fingerprint, paths in identities.values()), identities
+
+
+def test_two_processes_that_store_at_once_lose_no_folder(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a process that writes its folders over those that another process stored after it read the copy."""
+    from evermatter import durable_write, state_paths
+
+    state_paths.ensure_vault_state_dir(vault)
+    config = _write_cfg(vault, "")
+    caches = []
+    for folder in ("Private", "Health", "Other"):
+        _as_process({})
+        _saved(config, f"excluded: [{folder}]\n")
+        access.policy_fingerprint(vault)
+        caches.append(dict(access._CACHE))
+    _saved(config, "excluded: [\n")
+    store = durable_write.replace_text
+
+    def slowly(*args, **kwargs) -> None:  # noqa: ANN002, ANN003
+        monkeypatch.setattr(durable_write, "replace_text", store)
+        slow = dict(access._CACHE)
+        _as_process(caches[1])
+        access.policy_fingerprint(vault)
+        _as_process(slow)
+        store(*args, **kwargs)
+
+    monkeypatch.setattr(durable_write, "replace_text", slowly)
+    _as_process(caches[0])
+    access.policy_fingerprint(vault)
+
+    _as_process({})
+    assert access.access_tier(vault, "Knowledge Base/Health/secret.md") == access.TIER_EXCLUDED
+
+
+def test_a_file_without_a_fault_asks_for_no_shared_copy(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a look at the shared copy on each page that is judged under rules that were read well."""
+    from evermatter import state_paths
+
+    state_paths.ensure_vault_state_dir(vault)
+    _write_cfg(vault, "excluded: [Private]\n")
+    access.policy_fingerprint(vault)
+    asked = []
+    monkeypatch.setattr(state_paths, "vault_state_dir", lambda root: asked.append(root) or root)
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+    assert not asked

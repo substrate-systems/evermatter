@@ -82,15 +82,17 @@ class _Rules:
 
     `source` is the digest of those bytes, so that they decide the same way each time this process reads them.
     `fault` is what the owner must know when the bytes do not decide alone. `known` is False when no byte of the file
-    could be read as a rule and no earlier rules were kept, so nothing may fall back on this.
+    could be read as a rule and no earlier rules were kept, so nothing may fall back on this. `beside` is the stat of the
+    kept copy that rules beside a fault were joined with, so that they are joined again once another process moves it.
     """
 
-    signature: _PolicySignature
+    signature: _PolicySignature | str
     fingerprint: str
     tiers: dict[str, list[str]]
     source: str = ""
     fault: str | None = None
     known: bool = True
+    beside: _PolicySignature | None = None
 
 
 # The rules in force per config-file path. Find refreshes the byte fingerprint
@@ -371,6 +373,16 @@ def _joined(earlier: list[_Rules], raw: bytes, read: dict[str, list[str]]) -> tu
     return _identity(raw, tiers), tiers
 
 
+def _kept_stamp(vault_root: Path) -> _PolicySignature | None:
+    """The stat of the copy that `_kept` reads, or None when there is none."""
+    from . import state_paths
+
+    try:
+        return _policy_signature(state_paths.vault_state_dir(vault_root) / KEPT_RULES_FILENAME)
+    except (OSError, ValueError):
+        return None
+
+
 def _kept(vault_root: Path) -> _Rules | None:
     """The rules in force that a process of this vault kept last. An earlier release kept a name as it was typed."""
     from . import state_paths
@@ -388,15 +400,16 @@ def _decided(vault_root: Path, key: str, raw: bytes, signature: _PolicySignature
 
     Bytes without a fault decide alone. Beside a fault a folder stays closed that either the rules in force before or
     an entry that reads closes, so a slip opens nothing that was closed, however many slips follow each other. That
-    holds too when the same faulty bytes are saved again.
+    holds too when the same faulty bytes are saved again, and when another process keeps more folders closed.
     """
     source = hashlib.sha256(raw).hexdigest()
     cached = _CACHE.get(key)
-    if cached is not None and cached.source == source and (cached.fault is None or cached.signature == signature):
+    if cached is not None and cached.source == source and (cached.fault is None or _stands(vault_root, cached, signature)):
         return replace(cached, signature=signature)
     reading = read_config(raw)
     if reading.fault is None:
         return _Rules(signature, _identity(raw, reading.tiers), reading.tiers, source)
+    beside = _kept_stamp(vault_root)  # Before the copy is read, so a copy that moves after this is read again.
     earlier = _in_force(vault_root, key)
     fingerprint, tiers = _joined(earlier, raw, reading.tiers)
     return _Rules(
@@ -404,20 +417,32 @@ def _decided(vault_root: Path, key: str, raw: bytes, signature: _PolicySignature
         f"{ACCESS_FILENAME} has a fault: {reading.fault}. Until it is corrected, a folder is closed only if the rules"
         " in force before or another entry of the file closes it, so a folder that you mean to hide may be open.",
         known=reading.parsed or bool(earlier),
+        beside=beside,
     )
 
 
-def _keep(vault_root: Path, rules: _Rules) -> None:
+def _stands(vault_root: Path, cached: _Rules, signature: _PolicySignature) -> bool:
+    """Whether `cached` still decides for the file with this stat.
+
+    Rules that were read well do. Rules beside a fault do until another process keeps other ones.
+    """
+    return cached.signature == signature and (cached.fault is None or cached.beside == _kept_stamp(vault_root))
+
+
+def _keep(vault_root: Path, rules: _Rules, *, joined: bool) -> None:
     """Keep the rules in force for the next process. A vault without a state folder keeps none.
 
     Each process keeps what it read, the read door too, because only one may have read a file before it breaks. The
-    file is checked again just before the copy takes its place, so a slow process puts no older rules back.
+    file is checked again just before the copy takes its place, so a slow process puts no older rules back. Rules that
+    were `joined` with the copy also check the copy, so that no process writes over the folders of another one.
     """
     from . import durable_write, state_paths
 
     def unmoved() -> None:
         if policy_file_stamp(vault_root) != rules.signature:
             raise ValueError("the access file changed after it was read")
+        if joined and _kept_stamp(vault_root) != rules.beside:
+            raise ValueError("another process kept its rules")
 
     text = json.dumps({"fingerprint": rules.fingerprint, **rules.tiers}, ensure_ascii=False, sort_keys=True) + "\n"
     try:
@@ -436,11 +461,13 @@ def _degraded_state(vault_root: Path, key: str) -> _PolicyState:
     close opens; a folder that the unread bytes add stays open until the next
     successful read, and the owner is told that the file cannot be opened. With
     no rules to fall back on there is nothing safe to serve, so every path is
-    excluded until a read succeeds.
+    excluded until a read succeeds. Processes that remember different folders keep all of them for each other.
     """
+    signature, beside = policy_file_stamp(vault_root), _kept_stamp(vault_root)
     earlier = _in_force(vault_root, key)
     if earlier:
         fingerprint, tiers = _joined(earlier, b"", _empty_policy())
+        _keep(vault_root, _Rules(signature, fingerprint, tiers, beside=beside), joined=True)
         return _bound_to_areas(fingerprint), tiers, False
     return UNAVAILABLE_POLICY_FINGERPRINT, _empty_policy(), True
 
@@ -667,7 +694,7 @@ def _policy_state(vault_root: Path) -> tuple[str, dict[str, list[str]], bool]:
         )
         return _unread(vault_root, key, error)
     cached = _CACHE.get(key)
-    if cached is not None and cached.signature == signature:
+    if cached is not None and _stands(vault_root, cached, signature):
         _UNOPENED.pop(key, None)
         return _bound_to_areas(cached.fingerprint), cached.tiers, False
     try:
@@ -690,7 +717,7 @@ def _policy_state(vault_root: Path) -> tuple[str, dict[str, list[str]], bool]:
     if rules.fault is not None:
         log.warning("%s", rules.fault)
     if rules.known:
-        _keep(vault_root, rules)
+        _keep(vault_root, rules, joined=rules.fault is not None)
     _CACHE[key] = rules
     _UNOPENED.pop(key, None)
     return _bound_to_areas(rules.fingerprint), rules.tiers, False
