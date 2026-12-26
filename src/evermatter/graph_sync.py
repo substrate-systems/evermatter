@@ -842,24 +842,8 @@ class GraphLifecycleTransition:
 
     def publish_checkpoint(self) -> None:
         if self.epoch is not None:
-            if self.epoch.checkpoint.scope == "full":
-                self._record_whole_vault_debt(self.epoch)
             commit_deletion_epoch(self.epoch)
         self.completed = True
-
-    @staticmethod
-    def _record_whole_vault_debt(epoch: GraphDeletionEpoch) -> None:
-        """Raise the marker before a checkpoint that names no page, as a canonical batch does. Never raises.
-
-        A failed record does not undo the transition: the checkpoint stays unacknowledged, and the drain raises the
-        marker when it finds it.
-        """
-        from . import deferred_index
-
-        try:
-            deferred_index.enqueue_graph_checkpoint(epoch.vault_root, epoch.checkpoint)
-        except Exception:  # noqa: BLE001 - derived bookkeeping never fails a canonical transition
-            logger.warning("whole-graph debt could not be recorded; the drain will find it", exc_info=True)
 
     def abort(self) -> None:
         """Reverse a caught pre-commit transition or retain honest evidence."""
@@ -1011,34 +995,13 @@ def checkpoint_path(vault_root: Path) -> Path:
 
 
 def _resolver_requires_full_scope(
-    vault_root: Path, epoch: GraphEpochState, paths: Iterable[tuple[str, str | None]]
+    epoch: GraphEpochState, paths: Iterable[tuple[str, str | None]]
 ) -> bool:
 
     # Non-KB inputs and physical names outside the checkpoint format use full recovery.
-    return (
-        epoch.requires_full_recovery
-        or _first_build_left_unwatched(vault_root, epoch)
-        or any(
-            managed_split(rel) is None or not _is_canonical_relative_path(rel)
-            for rel, _digest in paths
-        )
-    )
-
-
-def _first_build_left_unwatched(vault_root: Path, epoch: GraphEpochState) -> bool:
-    """Whether this is the first save after a graph build that no save asked for, in a vault no file events cover.
-
-    Pages that arrived since that build are in no receipt, and the graph still reads as available. So this save
-    owes the whole vault, as a first save does where no graph exists: its checkpoint is full, which only a whole
-    build can acknowledge, and the full-rebuild marker is raised before its bytes land. The marker's raise count
-    says that such a build was made or is running; it is durable, so a restart in between changes nothing.
-    """
-    from . import deferred_index, find_corpus
-
-    return (
-        epoch.kind == "legacy"
-        and deferred_index.graph_full_rebuild_ever_raised(vault_root)
-        and not find_corpus.file_events_serve(vault_root, "kb")
+    return epoch.requires_full_recovery or any(
+        managed_split(rel) is None or not _is_canonical_relative_path(rel)
+        for rel, _digest in paths
     )
 
 
@@ -1300,6 +1263,24 @@ def acknowledged_generation(vault_root: Path) -> int:
 
 def acknowledged_checkpoint(vault_root: Path) -> GraphBuildOutcome | None:
     return acknowledgement_state(vault_root)[1]
+
+
+def first_build_unconfirmed(vault_root: Path) -> bool:
+    """Whether the graph is still one that a drain built before any save asked for it.
+
+    A page that arrived since then without a file event is in no receipt, and the graph reads as available. So a
+    save, and the repair of its pages, takes such a graph for none: the save asks for a whole build, as it does
+    where no graph exists. Both facts are durable: the full-rebuild marker was raised, and the graph acknowledges
+    no save. The whole build that ends this may run in any process. A server that drains and follows file events
+    knows each page that arrives, so there the graph counts at once.
+    """
+    from . import deferred_index, find_corpus, graph_drain
+
+    return (
+        acknowledgement_state(vault_root)[0] == "absent"
+        and deferred_index.graph_full_rebuild_ever_raised(vault_root)
+        and not (graph_drain.running() and find_corpus.file_events_serve(vault_root, "kb"))
+    )
 
 
 def _is_sqlite_contention(error: BaseException) -> bool:
@@ -1758,7 +1739,7 @@ def _epoch_writes_with_predecessor(
         mutation_id=mutation_id,
         paths=paths,
         created_paths=created_paths,
-        force_full_scope=_resolver_requires_full_scope(root, epoch, paths),
+        force_full_scope=_resolver_requires_full_scope(epoch, paths),
     )
     return (
         PlannedWrite(floor_path(root), GraphSyncGenerationFloor.create(checkpoint.generation).render()),
@@ -2132,7 +2113,7 @@ def _prepare_lifecycle_epoch(
         mutation_id=_checkpoint_mutation_id(),
         paths=paths,
         created_paths=created,
-        force_full_scope=_resolver_requires_full_scope(root, epoch, paths),
+        force_full_scope=_resolver_requires_full_scope(epoch, paths),
     )
     try:
         _write_floor(root, GraphSyncGenerationFloor.create(checkpoint.generation))
@@ -3032,7 +3013,8 @@ class GraphRebuildCoordinator:
         With a sidecar, the drain finds a stopped rebuild through its barrier or its
         availability check. Without one, it defers incremental repair, so nothing
         would build the graph until an unrelated write. The marker states the debt
-        and the drain's full convergence owns the retry.
+        and the drain's full convergence owns the retry. A first build that no save
+        has confirmed counts as no sidecar here too (`first_build_unconfirmed`).
 
         The drain raises the same marker for the same debt (`graph_drain._sidecar_missing_debt`).
         Both stay: this one raises it at once, and the drain covers a first build that was
@@ -3050,7 +3032,7 @@ class GraphRebuildCoordinator:
             assert self._required is not None
             generation = int(self._required.generation)
         try:
-            if sidecar_path(self.vault_root).exists():
+            if sidecar_path(self.vault_root).exists() and not first_build_unconfirmed(self.vault_root):
                 return
             deferred_index.mark_graph_full_rebuild(self.vault_root, generation=generation)
         except Exception:  # noqa: BLE001 - the stop must still reach waiters; a later write or reconcile recovers
@@ -3398,16 +3380,6 @@ def rebuild_in_flight(vault_root: Path, *, state_root: Path | None = None) -> bo
         return False
     with coordinator._condition:
         return coordinator._running or bool(coordinator._workers)
-
-
-def bound_to_a_service(vault_root: Path, *, state_root: Path | None = None) -> bool:
-    """Whether a server in this process holds this vault's rebuilds to its own lifetime, also while it starts."""
-    with _COORDINATORS_LOCK:
-        coordinator = _COORDINATORS.get(_registration_key(vault_root, state_root))
-    if coordinator is None:
-        return False
-    with coordinator._condition:
-        return coordinator._shutdown is not None
 
 
 def join_registered_if_settled(

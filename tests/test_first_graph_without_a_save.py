@@ -30,14 +30,12 @@ from evermatter import (
     deferred_index,
     delete_file,
     epistemic_graph,
+    find_corpus,
     graph_drain,
     graph_sync,
     index_sync,
     lexstore,
     note,
-    readiness,
-    recover_from_trash,
-    server_runtime,
     serving_vault,
     state_migration,
     unit_corrections,
@@ -333,12 +331,15 @@ def test_the_graph_does_not_read_settled_while_the_first_save_still_owes_its_who
     assert _wait(lambda: _settled(tmp_path))
     _page_arrives_unwatched(tmp_path)
     when_settled: list[set[str]] = []
+    rounds = _count_passes(monkeypatch)
     real = epistemic_graph.EpistemicGraphIndex._rebuild_all_off_boundary
 
     def after_the_drain(self, **options):
         if threading.current_thread() is not graph_drain._thread:
-            assert _wait(lambda: _settled(tmp_path))
-            when_settled.append(_graph_pages(tmp_path))
+            seen = len(rounds)
+            assert _wait(lambda: len(rounds) >= seen + 5)
+            if _settled(tmp_path):
+                when_settled.append(_graph_pages(tmp_path))
         return real(self, **options)
 
     monkeypatch.setattr(epistemic_graph.EpistemicGraphIndex, "_rebuild_all_off_boundary", after_the_drain)
@@ -378,7 +379,10 @@ def test_the_whole_build_a_first_save_owes_stays_owed_until_one_publishes(
 def test_the_whole_build_a_first_deletion_owes_survives_the_next_save_while_no_drain_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The next save's record names only its own page, and repairing that page must not end the older debt."""
+    """The next save's record names only its own page, and repairing that page must not end the older debt.
+
+    The next server follows file events, but no event named the page that arrived before it started.
+    """
     _fast(monkeypatch)
     old_page = _page(tmp_path, "old-kiln-log")
     graph_drain.start(tmp_path)
@@ -393,8 +397,9 @@ def test_the_whole_build_a_first_deletion_owes_survives_the_next_save_while_no_d
         patch.setattr(epistemic_graph.EpistemicGraphIndex, "_rebuild_all_off_boundary", full_disk)
         delete_file.delete_file(tmp_path, path=old_page, confirm=True)
         _save(tmp_path)
-    assert graph_drain.debt_pending(tmp_path) is True
+    assert deferred_index.graph_full_rebuild_pending(tmp_path) is not None, "as where no graph exists"
 
+    monkeypatch.setattr(find_corpus, "file_events_serve", lambda _root, _scope: True)
     graph_drain.start(tmp_path)
 
     assert _wait(lambda: _settled(tmp_path))
@@ -417,11 +422,19 @@ def _in_background(_root: Path, act) -> None:
         act()
 
 
-def _become(root: Path, monkeypatch: pytest.MonkeyPatch, process: str) -> None:
-    """Make this process one that runs no graph drain: a command, a standby, or a server without one."""
+def _served_once(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server's drain ran here until it had nothing left to do, and stopped before anybody saved."""
+    _fast(monkeypatch)
+    rounds = _count_passes(monkeypatch)
+    graph_drain.start(root)
+    assert _wait(lambda: len(rounds) >= 5 and not rounds[-1])
     graph_drain.stop(timeout=30)
-    server = process.startswith("server")
-    # The suite holds every vault's rebuilds to the test's lifetime, as a server does; the others hold none.
+
+
+def _become(root: Path, monkeypatch: pytest.MonkeyPatch, process: str) -> None:
+    """Make this process one that runs no graph drain: a command, or a server without one."""
+    server = process != "command"
+    # The suite holds every vault's rebuilds to the test's lifetime, as a server does; a command holds none.
     graph_sync.rebuild_coordinator(root).bind_shutdown(threading.Event() if server else None)
     if process == "server_with_the_drain_off":
         monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_DRAIN", "1")
@@ -429,316 +442,97 @@ def _become(root: Path, monkeypatch: pytest.MonkeyPatch, process: str) -> None:
         with monkeypatch.context() as patch:
             patch.setattr(graph_drain, "_run", lambda _root: None)
             graph_drain.start(root).join(60)
-    elif process == "standby":
-        server_runtime.LocalRuntimeActivation(root, deferred=True)
-    assert graph_drain.server_without_a_drain(root) is server
+    elif process == "server_whose_drain_could_not_start":
+        def no_thread_left(_thread: threading.Thread) -> None:
+            raise RuntimeError("can't start new thread")
 
-
-def _moved_vault(tmp_path: Path) -> tuple[Path, str, str]:
-    """A vault without its graph state, which lives outside it, with a page to delete and one to restore."""
-    old_page = _page(tmp_path / "old", "old-kiln-log")
-    trashed = "Knowledge Base/Notes/Insights/slab-roller.md"
-    _write(tmp_path / "old", trashed, "---\ntype: insight\nstatus: draft\n---\n\n# slab-roller\n\nBody.\n")
-    trashed = delete_file.delete_file(tmp_path / "old", path=trashed, confirm=True).trash_path
-    root = tmp_path / "moved"
-    shutil.copytree(tmp_path / "old", root)
-    return root, old_page, trashed
-
-
-def _act_first(root: Path, act: str | None, old_page: str, trashed: str) -> set[str]:
-    """The pages that the graph owes after `act`, one save and one page that no event named."""
-    if act == "deletion":
-        _as_request(root, lambda: delete_file.delete_file(root, path=old_page, confirm=True))
-    elif act == "restore":
-        _as_request(root, lambda: recover_from_trash.recover_from_trash(root, trash_path=trashed))
-    return {"glaze-firing-schedule", "Garden beans"} | {
-        None: {"old-kiln-log"}, "deletion": set(), "restore": {"old-kiln-log", "slab-roller"},
-    }[act]
+        with monkeypatch.context() as patch:
+            patch.setattr(threading.Thread, "start", no_thread_left)
+            with pytest.raises(RuntimeError):
+                graph_drain.start(root)
 
 
 @pytest.mark.parametrize(
-    ("act_before", "before", "process", "caller"),
+    ("process", "act", "caller"),
     [
-        (None, "built", "server_with_the_drain_off", _as_request),
-        (None, "stopped_build", "server_whose_drain_died", _as_request),
-        ("deletion", "built", "server_with_the_drain_off", _as_request),
-        ("restore", "built", "server_whose_drain_died", _as_request),
-        (None, "built", "server_with_the_drain_off", _in_background),
-        (None, "stopped_build", "server_whose_drain_died", _in_background),
+        ("command", "save", _as_request),
+        ("command", "deletion", _as_request),
+        ("command", "write_without_graph_input", _as_request),
+        ("server_with_the_drain_off", "save", _as_request),
+        ("server_with_the_drain_off", "save", _in_background),
+        ("server_with_the_drain_off", "deletion", _as_request),
+        ("server_whose_drain_died", "save", _as_request),
+        ("server_whose_drain_could_not_start", "save", _as_request),
     ],
 )
-def test_in_a_server_without_a_drain_the_first_save_builds_the_graph_that_is_owed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, every_build: list[float],
-    act_before: str | None, before: str, process: str, caller,
+def test_where_no_drain_runs_the_first_act_builds_the_graph_as_if_none_had_been_built(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, every_build: list[float], process: str, act: str, caller
 ) -> None:
-    """A marker left to a drain that never starts here would hide the graph for as long as the server runs."""
-    _fast(monkeypatch)
-    root, old_page, trashed = _moved_vault(tmp_path)
-    if before == "built":
-        graph_drain.start(root)
-        assert _wait(lambda: _settled(root))
-    else:
-        deferred_index.mark_graph_full_rebuild(root, generation=0)
-    _become(root, monkeypatch, process)
-    _page(root, "glaze-firing-schedule", body=f"- [preference] {POSITION} ^cool\n")
+    """The graph that an earlier server built takes no build away from the act and leaves no marker behind it."""
+    old_page = _page(tmp_path, "old-kiln-log")
+    unread = tmp_path / "Knowledge Base/_trash/slab-roller.md"
+    unread.parent.mkdir()
+    unread.write_text("# slab-roller\n", encoding="utf-8")
+    _served_once(tmp_path, monkeypatch)
+    _become(tmp_path, monkeypatch, process)
+    _page(tmp_path, "glaze-firing-schedule", body=f"- [preference] {POSITION} ^cool\n")
+    every_build.clear()
 
-    pages = _act_first(root, act_before, old_page, trashed)
-    caller(root, lambda: _save(root))
+    acts = {
+        "save": lambda: _save(tmp_path),
+        "deletion": lambda: delete_file.delete_file(tmp_path, path=old_page, confirm=True),
+        "write_without_graph_input": lambda: index_sync.upsert_after_write(tmp_path, [unread]),
+    }
+    caller(tmp_path, acts[act])
 
-    assert graph_sync.drain_active_rebuilds(timeout=600)
-    assert _available(root), "nobody else pays what this process owes"
-    assert deferred_index.graph_full_rebuild_pending(root) is None
-    assert _graph_pages(root) == pages
+    assert graph_sync.drain_active_rebuilds(timeout=600), "the wait of a command before it exits"
+    assert deferred_index.graph_full_rebuild_pending(tmp_path) is None
+    if act == "write_without_graph_input":
+        assert every_build == []
+        return
+    assert len(every_build) == 1
+    pages = {"glaze-firing-schedule", *(["old-kiln-log", "Garden beans"] if act == "save" else [])}
+    assert _settled(tmp_path)
+    assert _graph_pages(tmp_path) == pages
 
     every_build.clear()
     monkeypatch.delenv("EVERMATTER_DISABLE_GRAPH_DRAIN", raising=False)
-    rounds = _count_passes(monkeypatch)
-    graph_drain.start(root)
-    assert _wait(lambda: _settled(root) and len(rounds) >= 5)
+    _served_once(tmp_path, monkeypatch)
     assert every_build == [], "a later drain finds no whole build left to pay"
-    assert _graph_pages(root) == pages
+    assert _graph_pages(tmp_path) == pages
 
 
-@pytest.mark.parametrize(
-    ("act_before", "before", "process"),
-    [
-        (None, "built", "one_off_command"),
-        ("deletion", "built", "one_off_command"),
-        ("restore", "stopped_build", "one_off_command"),
-        (None, "built", "standby"),
-    ],
-)
-def test_a_process_that_is_not_the_vaults_server_leaves_the_owed_graph_to_a_drain(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, every_build: list[float],
-    act_before: str | None, before: str, process: str,
+@pytest.mark.parametrize("act", ["save", "deletion"])
+def test_the_first_real_command_after_a_server_stopped_builds_the_graph_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, act: str
 ) -> None:
-    """It cannot see whether a server drains this vault, and a whole build beside one would hold up saves."""
-    _fast(monkeypatch)
-    root, old_page, trashed = _moved_vault(tmp_path)
-    if before == "built":
-        graph_drain.start(root)
-        assert _wait(lambda: _settled(root))
-    else:
-        deferred_index.mark_graph_full_rebuild(root, generation=0)
-    _become(root, monkeypatch, process)
-    _page(root, "glaze-firing-schedule", body=f"- [preference] {POSITION} ^cool\n")
-    every_build.clear()
-
-    pages = _act_first(root, act_before, old_page, trashed)
-    _as_request(root, lambda: _save(root))
-
-    assert graph_sync.drain_active_rebuilds(timeout=600), "the wait of a command before it exits"
-    assert every_build == []
-    assert not _available(root), "the graph does not read as current without the save"
-    assert deferred_index.graph_full_rebuild_pending(root) is not None
-    assert "Knowledge Base/Notes/Insights/Garden beans.md" in deferred_index.list_graph_paths(root)
-
-    graph_drain.start(root)  # stands for the server that finds the marker
-
-    assert _wait(lambda: _settled(root))
-    assert len(every_build) == 1
-    assert _graph_pages(root) == pages
-
-
-@pytest.mark.parametrize(
-    ("process", "caller", "builds"),
-    [
-        ("one_off_command", _as_request, 0),
-        ("one_off_command", lambda _root, act: act(), 1),  # a direct library caller expects a current graph
-        ("server_with_the_drain_off", _as_request, 1),
-    ],
-)
-def test_a_write_without_a_graph_input_builds_the_owed_graph_unless_a_command_asks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, every_build: list[float], process: str, caller, builds: int
-) -> None:
-    _page(tmp_path, "old-kiln-log")
-    trashed = tmp_path / "Knowledge Base/_trash/slab-roller.md"
-    trashed.parent.mkdir()
-    trashed.write_text("# slab-roller\n", encoding="utf-8")
-    deferred_index.mark_graph_full_rebuild(tmp_path, generation=0)
-    _become(tmp_path, monkeypatch, process)
-
-    caller(tmp_path, lambda: index_sync.upsert_after_write(tmp_path, [trashed]))
-
-    assert len(every_build) == builds
-    assert (deferred_index.graph_full_rebuild_pending(tmp_path) is None) is bool(builds)
-
-
-def test_a_command_beside_a_server_with_a_live_drain_leaves_the_whole_build_to_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, every_build: list[float]
-) -> None:
-    """The real command in its own process. This process stands for the server: its drain lives and is held
-    before its pass, as between two polls, until the command has ended."""
-    _fast(monkeypatch)
     root = tmp_path / "vault"
     shutil.copytree(Path(epistemic_graph.__file__).parent / "_scaffold/_Schema", root / "Knowledge Base/_Schema")
     assert state_migration.bootstrap_fresh_state(root)
-    _page(root, "old-kiln-log")
-    graph_drain.start(root)
-    assert _wait(lambda: _settled(root))
-    _page_arrives_unwatched(root)
-    every_build.clear()
-    held, command_ended = threading.Event(), threading.Event()
-    real = graph_drain._work_once
-
-    def after_the_command(vault_root: Path) -> int:
-        held.set()
-        command_ended.wait()
-        return real(vault_root)
-
-    monkeypatch.setattr(graph_drain, "_work_once", after_the_command)
-    try:
-        command = subprocess.run(
-            [
-                sys.executable, "-m", "evermatter", "remember", "--json", "--title", "Garden beans",
-                "--field", "note_type=insight", "--content",
-                "Garden beans, see [[glaze-firing-schedule]].\n\n## Observations\n\n- [fact] Beans grow in the bed ^bed\n",
-            ],
-            env={**os.environ, "EVERMATTER_VAULT_PATH": str(root)}, cwd=tmp_path, capture_output=True, text=True,
-        )
-        assert command.returncode == 0, command.stdout + command.stderr
-        assert graph_drain._running() and _wait(held.is_set)
-        assert every_build == []
-        # A command waits for its own builds before it exits, and the publication of one retires the marker.
-        assert deferred_index.graph_full_rebuild_pending(root) is not None, "the command built the graph itself"
-        assert "Garden beans" not in _graph_pages(root)
-    finally:
-        command_ended.set()
-
-    assert _wait(lambda: _settled(root))
-    assert len(every_build) == 1
-    assert {"old-kiln-log", "glaze-firing-schedule", "Garden beans"} <= _graph_pages(root)
-
-
-def test_in_a_server_without_a_drain_the_next_save_pays_a_build_that_failed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _fast(monkeypatch)
-    (tmp_path / "Knowledge Base").mkdir()
-    graph_drain.start(tmp_path)
-    assert _wait(lambda: _settled(tmp_path))
-    _page_arrives_unwatched(tmp_path)
-    _become(tmp_path, monkeypatch, "server_with_the_drain_off")
-
-    def full_disk(_self, **_options):
-        raise OSError(28, "No space left on device")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(epistemic_graph.EpistemicGraphIndex, "_rebuild_all_off_boundary", full_disk)
-        _as_request(tmp_path, lambda: _save(tmp_path))
-        graph_sync.drain_active_rebuilds(timeout=600)
-    assert graph_drain.debt_pending(tmp_path) is True
-
-    _as_request(tmp_path, lambda: _save(tmp_path, "Garden peas"))
-
-    assert graph_sync.drain_active_rebuilds(timeout=600)
-    assert _settled(tmp_path)
-    assert _graph_pages(tmp_path) == {"glaze-firing-schedule", "Garden beans", "Garden peas"}
-
-
-def test_in_a_server_without_a_drain_a_save_during_the_build_ends_with_a_current_graph(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, every_build: list[float]
-) -> None:
-    """The second save lands when the build has read every page and has published nothing."""
-    _fast(monkeypatch)
-    (tmp_path / "Knowledge Base").mkdir()
-    graph_drain.start(tmp_path)
-    assert _wait(lambda: _settled(tmp_path))
-    _page_arrives_unwatched(tmp_path)
-    _become(tmp_path, monkeypatch, "server_with_the_drain_off")
-    every_build.clear()
-    has_read, second_save_ended = threading.Event(), threading.Event()
-    real = epistemic_graph.EpistemicGraphIndex._rebuild_all_pass
-
-    def held(self, *args, **options):
-        report = real(self, *args, **options)
-        has_read.set()
-        second_save_ended.wait()
-        return report
-
-    monkeypatch.setattr(epistemic_graph.EpistemicGraphIndex, "_rebuild_all_pass", held)
-    try:
-        _as_request(tmp_path, lambda: _save(tmp_path))
-        assert _wait(has_read.is_set)
-        assert len(every_build) == 1
-        _as_request(tmp_path, lambda: _save(tmp_path, "Garden peas"))
-    finally:
-        second_save_ended.set()
-
-    assert graph_sync.drain_active_rebuilds(timeout=600)
-    assert _settled(tmp_path), "no drain follows that would finish a graph published behind"
-    assert _graph_pages(tmp_path) == {"glaze-firing-schedule", "Garden beans", "Garden peas"}
-    assert len(every_build) <= 2, "the save that landed during the build owes at most one more"
-
-
-@pytest.fixture
-def starting_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, every_build: list[float]):
-    """A server that already answers saves while its workers, the drain among them, are still to start.
-
-    Another process built the graph before it, and a page has arrived since.
-    """
-    _fast(monkeypatch)
-    root = tmp_path / "vault"
-    _page(root, "old-kiln-log")
-    graph_drain.start(root)
-    assert _wait(lambda: _settled(root))
-    graph_drain.stop(timeout=30)
-    every_build.clear()
-    server = server_runtime.LocalRuntimeActivation(root)
+    old_page = _page(root, "old-kiln-log")
+    _served_once(root, monkeypatch)
     _page(root, "glaze-firing-schedule", body=f"- [preference] {POSITION} ^cool\n")
-    yield server
-    graph_drain.stop(timeout=30)
-    readiness.unmanage_runtime()
+    arguments = {
+        "save": [
+            "remember", "--title", "Garden beans", "--field", "note_type=insight", "--content",
+            "Garden beans, see [[glaze-firing-schedule]].\n\n## Observations\n\n- [fact] Beans grow in the bed ^bed\n",
+        ],
+        "deletion": ["manage_memory_file", "--operation", "delete", "--path", old_page, "--confirm"],
+    }
 
+    command = subprocess.run(
+        [sys.executable, "-m", "evermatter", *arguments[act], "--json"],
+        env={**os.environ, "EVERMATTER_VAULT_PATH": str(root)}, cwd=tmp_path, capture_output=True, text=True,
+    )
 
-ALL_SAVED = {"old-kiln-log", "glaze-firing-schedule", "Garden beans", "Garden peas"}
-
-
-def test_saves_while_a_server_starts_leave_one_build_to_the_drain_that_is_still_to_start(
-    starting_server: server_runtime.LocalRuntimeActivation, every_build: list[float]
-) -> None:
-    """A server answers saves for minutes before its drain starts; each would run a whole build of its own."""
-    root = starting_server.vault_root
-
-    for title in ("Garden beans", "Garden peas"):
-        _as_request(root, lambda title=title: _save(root, title))
-        assert graph_sync.drain_active_rebuilds(timeout=600)
-    assert every_build == []
-    assert deferred_index.graph_full_rebuild_pending(root) is not None
-
-    starting_server._start_component("graph drain", starting_server._start_graph_drain)
-
-    assert _wait(lambda: _settled(root))
-    assert len(every_build) == 1
-    assert _graph_pages(root) == ALL_SAVED
-
-
-def test_saves_in_a_server_whose_drain_cannot_start_build_the_graph_themselves(
-    starting_server: server_runtime.LocalRuntimeActivation, every_build: list[float],
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
-) -> None:
-    root = starting_server.vault_root
-    real = threading.Thread.start
-
-    def no_thread_left(thread: threading.Thread) -> None:
-        if thread.name == "exomem-graph-drain":
-            raise RuntimeError("can't start new thread")
-        real(thread)
-
-    _as_request(root, lambda: _save(root))
-    assert every_build == [], "the drain was still to start"
-    with monkeypatch.context() as patch:
-        patch.setattr(threading.Thread, "start", no_thread_left)
-        starting_server._start_component("graph drain", starting_server._start_graph_drain)
-    assert "graph drain start failed: can't start new thread" in caplog.text
-
-    _as_request(root, lambda: _save(root, "Garden peas"))
-
-    assert graph_sync.drain_active_rebuilds(timeout=600)
-    assert _available(root)
-    assert len(every_build) == 1
+    assert command.returncode == 0, command.stdout + command.stderr
     assert deferred_index.graph_full_rebuild_pending(root) is None
-    assert _graph_pages(root) == ALL_SAVED
+    saved = graph_sync.read_checkpoint(root)
+    assert saved is not None
+    assert graph_sync.acknowledged_checkpoint(root) == graph_sync.GraphBuildOutcome.covering(saved)
+    pages = _graph_pages(root)
+    assert "glaze-firing-schedule" in pages
+    assert ("Garden beans" in pages, "old-kiln-log" in pages) == ((True, True) if act == "save" else (False, False))
 
 
 def test_a_page_joins_its_topic_in_a_managed_server_when_the_recall_came_before_the_build(

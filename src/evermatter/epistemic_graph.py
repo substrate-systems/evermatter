@@ -8521,8 +8521,9 @@ class EpistemicGraphIndex:
           because paying a whole-vault rebuild for it is what made every write
           after a worker replacement cost one.
         * `graph_sync_snapshot_unusable` -- there is no sidecar, or it is not
-          this build's, or its stored checkpoint is corrupt. The scope is
-          unknown and a rebuild is the repair.
+          this build's, or its stored checkpoint is corrupt, or it is a first
+          build that no save has confirmed (`graph_sync.first_build_unconfirmed`).
+          The scope is unknown and a rebuild is the repair.
         * `graph_sync_predecessor_mismatch` / `..._absent` -- the sidecar was
           read and its acknowledgement genuinely is not this checkpoint's
           predecessor. That is a real lineage gap and a rebuild is the repair.
@@ -8539,6 +8540,8 @@ class EpistemicGraphIndex:
           that may stop at queued takes the incremental path; a standalone
           caller still rebuilds, because it has to see a converged graph.
         """
+        if graph_sync.first_build_unconfirmed(self.vault_root):
+            return ADOPTION_DECLINE_SNAPSHOT_UNUSABLE
         snapshot = self._open_read_snapshot(require_current_projection=False)
         if snapshot is None:
             return self._declined_snapshot_state()
@@ -10356,6 +10359,8 @@ class EpistemicGraphIndex:
         }
         floor = graph_sync.floor_state(self.vault_root)
         committed = graph_sync.read_checkpoint(self.vault_root)
+        if committed is not None and graph_sync.first_build_unconfirmed(self.vault_root):
+            return {**report, "requires_rebuild": 1}
         required = (
             {rel for rel, _ in committed.paths}
             if committed is not None and committed.scope == "paths" else set()
@@ -15302,19 +15307,6 @@ def _caller_can_carry_pending(
     )
 
 
-def request_outside_the_server(vault_root: Path) -> bool:
-    """Whether this caller is a request of a command or a standby, which cannot see whether a server drains the vault.
-
-    It leaves a standing full marker also when its write has no graph input. A direct library caller still
-    converges the marker: its contract is a converged graph.
-    """
-    from .writer_lease import active_manager
-
-    return not graph_sync.bound_to_a_service(vault_root) and _caller_has_pending_boundary(
-        vault_root, active_manager()._mutation_coordinator_for(vault_root)
-    )
-
-
 def _standing_marker_owns_the_pass(
     vault_root: Path,
     mutation_coordinator: mutation_lock.VaultMutationCoordinator,
@@ -15326,17 +15318,11 @@ def _standing_marker_owns_the_pass(
     checkpoint it sampled. A caller that may stop at queued therefore queues
     its own paths, advances the marker over its generation and registers no
     second pass. A standalone caller still registers and joins, and an
-    unreadable marker is not a standing one. In a server that has no drain to
-    pay the marker (`graph_drain.server_without_a_drain`), the caller registers
-    the pass, and its publication retires the marker.
+    unreadable marker is not a standing one.
     """
-    from . import graph_drain
-
-    return (
-        deferred_index.graph_full_rebuild_pending(vault_root) is not None
-        and _caller_can_carry_pending(vault_root, mutation_coordinator)
-        and not graph_drain.server_without_a_drain(vault_root)
-    )
+    return deferred_index.graph_full_rebuild_pending(
+        vault_root
+    ) is not None and _caller_can_carry_pending(vault_root, mutation_coordinator)
 
 
 def _failure_left_to_the_queue(

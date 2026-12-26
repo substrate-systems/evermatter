@@ -388,12 +388,18 @@ def _sidecar_missing_debt(vault_root: Path) -> bool:
     yet", so no receipt can repair it, and the vault would stay at
     `recovery_required` until an unrelated write.
 
-    Four epochs count: a coherent one, a pre-floor one, a recoverable one and no
-    graph state at all (`_first_build_owed`). The marker's convergence recovers
-    the checkpoint of the second and third before it builds. The debt ends with
-    the build: its publication creates the sidecar, also for a vault without
-    pages, so it is paid once and does not poll. The
-    kill switches are the ones that stop new graph work, a flight already
+    Three epochs count: a coherent one, a pre-floor one and a recoverable one.
+    The marker's convergence recovers the checkpoint of the last two before it
+    builds. For them a first build that no save has confirmed is a missing one
+    too (`graph_sync.first_build_unconfirmed`). No graph state at all, as in a
+    new install on existing notes or a moved vault, is owed its first graph only
+    where a drain runs: nothing else would build it before a save, and without
+    a drain the dreamer must not wait on it (`debt_pending`). A vault that
+    serves read-only is owed it too, because no save there could ever build it.
+    The build creates the sidecar, also for a vault without pages, so this debt
+    is paid once and does not poll.
+
+    The kill switches are the ones that stop new graph work, a flight already
     running is the rebuild this would ask for, and a store has no sidecar to
     miss (the dreamer reads this through `debt_pending`).
     """
@@ -405,50 +411,24 @@ def _sidecar_missing_debt(vault_root: Path) -> bool:
             return False
         if store_mode.store_mode_for_reads(vault_root):
             return False
-        if epistemic_graph.sidecar_path(vault_root).exists():
+        built = epistemic_graph.sidecar_path(vault_root).exists()
+        if built and not graph_sync.first_build_unconfirmed(vault_root):
             return False
         if graph_sync.rebuild_in_flight(vault_root):
             return False
         kind = graph_sync.classify_epoch(vault_root).kind
         if kind == "legacy":
-            return _first_build_owed(vault_root)
+            return not built and running()
         return kind in {"coherent", "pre_floor", "recoverable"}
     except Exception:  # noqa: BLE001 - an unreadable epoch must not kill the worker
         log.debug("graph drain: sidecar debt unreadable", exc_info=True)
         return False
 
 
-def _first_build_owed(vault_root: Path) -> bool:
-    """Whether a vault with no graph state is owed its first graph by this process.
-
-    A new install on existing notes, a moved or restored vault and lost state all look like this, and
-    until a graph exists a recall cannot serve what it reads through one. Only a running drain builds
-    it, so without one the dreamer must not wait on it (`debt_pending`). A vault that serves read-only
-    is owed it too: the graph is derived state outside the vault, and no save there could ever build it.
-    """
-    return _running()
-
-
-def _running() -> bool:
+def running() -> bool:
+    """Whether this process's drain runs."""
     thread = _thread
     return thread is not None and thread.is_alive()
-
-
-def server_without_a_drain(vault_root: Path) -> bool:
-    """Whether this process is the vault's server and its drain is switched off, could not start or died.
-
-    Whole-vault debt then waits for nobody, so a save here pays it. Every other process leaves a standing marker
-    to a drain. A one-off command and a standby cannot see whether a server drains this vault, and a whole build
-    beside that server would hold up its saves. A server that has not tried to start its drain yet will pay once
-    for all the saves that it answers before; `stop` puts it back in that state. A store-mode server has no
-    drain by design, and a whole build there is refused.
-    """
-    from . import graph_sync
-    from .vault_store import mode
-
-    if _running() or not (disabled() or _thread is not None):
-        return False
-    return graph_sync.bound_to_a_service(vault_root) and not mode.store_mode_active(vault_root)
 
 
 def _first_build_unpaid(vault_root: Path) -> bool:
@@ -456,7 +436,7 @@ def _first_build_unpaid(vault_root: Path) -> bool:
     from . import deferred_index, epistemic_graph, graph_sync
 
     return (
-        not _running()
+        not running()
         and _marker_pending(vault_root)
         and not epistemic_graph.sidecar_path(vault_root).exists()
         and graph_sync.classify_epoch(vault_root).kind == "legacy"
@@ -473,7 +453,7 @@ _FULL_REBUILD_CAUSES = {
     "barrier_external_epoch": "barrier holds an unpublished external epoch",
     "queue_stalled": "graph unreadable and its repair queue made no progress",
     "external_change_stalled": "graph unreadable behind an external change nobody repaired",
-    "sidecar_missing": "the graph sidecar does not exist",
+    "sidecar_missing": "the graph sidecar does not exist or was built before any save",
 }
 
 

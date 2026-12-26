@@ -20,7 +20,6 @@ import hashlib
 import json
 import logging
 import sqlite3
-import threading
 from pathlib import Path
 
 import pytest
@@ -37,7 +36,6 @@ from evermatter import (
     derived_receipts,
     epistemic_graph,
     freshness,
-    graph_drain,
     graph_sync,
     index_sync,
 )
@@ -531,28 +529,6 @@ def test_a_request_replay_leaves_a_standing_full_marker_to_the_daemon(
     assert result.code != "incremental_completed", result
     assert deferred_index.graph_full_rebuild_pending(root) is not None
     assert EpistemicGraphIndex(root).available() is False
-    _assert_the_daemon_drains_it_once(root)
-
-
-def test_a_background_replay_without_a_checkpoint_leaves_the_marker_standing_in_a_server_without_a_drain(
-    vault: Path, whole_vault_passes: list[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A caller with a checkpoint would register the pass there; a replay without one has none to register."""
-    root = _built(vault, whole_vault_passes)
-    _publish_past_a_stale_row(root)
-    deferred_index.advance_graph_full_rebuild(root)
-    EpistemicGraphIndex(root)._mark_unavailable()
-    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_DRAIN", "1")
-    graph_sync.rebuild_coordinator(root).bind_shutdown(threading.Event())
-    assert graph_drain.server_without_a_drain(root) is True
-
-    with graph_sync.standalone_join_waived():
-        result = _replay(root, [root / RETITLED])
-    assert graph_sync.drain_active_rebuilds(timeout=600)
-
-    assert whole_vault_passes == [], "a replay without a checkpoint built the graph"
-    assert result.code != "incremental_completed", result
-    assert deferred_index.graph_full_rebuild_pending(root) is not None
     _assert_the_daemon_drains_it_once(root)
 
 
