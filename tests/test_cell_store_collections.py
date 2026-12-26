@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 from hard_kill import kill_self
-from test_cell_store import CELL, FIRST, LEASE_VARIABLES, SECOND, SHIPPED, step
+from test_cell_store import CELL, FIRST, SECOND, SHIPPED, forget_lease, step
 from test_collection_store_migration import LEDGER_ID, legacy_vault
 from test_collection_store_service import Service, call
 from record_fixtures import ledger_item
@@ -53,8 +53,7 @@ def cell(tmp_path, monkeypatch):
 def _own_process(monkeypatch) -> None:
     """Drop what an earlier step's coordinator left, as a new process of the cell starts."""
     monkeypatch.setattr(cell_lease, "_EMBEDDED", None)
-    for name in LEASE_VARIABLES:
-        monkeypatch.delenv(name, raising=False)
+    forget_lease(monkeypatch)
 
 
 def served(root: Path, monkeypatch, *, save: str | None = None) -> set[str]:
