@@ -305,21 +305,25 @@ def test_less_room_explains_no_other_title_reason_save_or_count(worker, door, wr
     assert compare(mcp(two_saves(**worker)), mcp(two_saves(**door, **wrong)), recall=True).notice == "notice_differed"
 
 
+TELLING = "If you sent it, tell the person what failed. Otherwise leave it out of an answer about something else."
+
+
 @pytest.mark.parametrize(("form", "old", "new"), [
     (0, " Give a date.", ""),
     (1, "what failed.", "what failed and why."),
     (2, '"Harbor tide" was', "Harbor tide was"),
     (2, '"Harbor tide" was not saved.', '"Harbor tide" was not saved. It is lost.'),
     (2, "(evermatter://", "[evermatter://"),
-    (2, "\nTell the person what failed.", ""),
-    (2, "\nTell the person", "\nMore of them failed.\nTell the person"),
+    (2, f"\n{TELLING}", ""),
+    (2, TELLING, "Tell the person what failed."),
+    (2, "\nIf you sent it", "\nMore of them failed.\nIf you sent it"),
     (1, " Correct it and send it again.", " Give a date. Correct it and send it again."),
     (1, " Correct it and send it again.", " Send it again."),
     (3, "\nThis reply does not name 2 of them.", ""),
     (3, "not name 2 of", "not name 1 of"),
     (3, " lists them", " has them"),
-    (2, "\nTell the person", '\nEarlier, "Fog log" was not saved. (evermatter://queued-write/1)\nTell the person'),
-], ids=["no-reason", "why-unasked", "title-bare", "words-more", "reference", "no-tell", "line-more",
+    (2, "\nIf you sent it", '\nEarlier, "Fog log" was not saved. (evermatter://queued-write/1)\nIf you sent it'),
+], ids=["no-reason", "why-unasked", "title-bare", "words-more", "reference", "no-tell", "tell-of-another-outcome", "line-more",
         "reason-unasked", "step", "names-none", "names-count", "count-line", "twice"])
 def test_a_notice_in_words_that_no_form_has_is_a_difference(form, old, new):
     """Catches a judge that excuses a line that it cannot read."""

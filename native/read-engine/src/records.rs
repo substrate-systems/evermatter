@@ -52,7 +52,7 @@ pub(crate) struct State {
     pub(crate) ref_prefix: String,
     /// `kbdir.managed_join("")`.
     managed_prefix: String,
-    /// The symbols of `measurement_units.units`, by key.
+    /// `measurement_units.symbols`: the symbol of each unit that a stored row may be in, by key.
     units: BTreeMap<String, String>,
     limits: Limits,
     day: OwnerDay,
