@@ -86,6 +86,20 @@ def _await_ready(base_url: str, server: subprocess.Popen, log: Path) -> None:
     )
 
 
+def unwind_on_signal() -> None:
+    """Turn a stop from outside, such as a run's time limit, into an exit that unwinds, so that a unit's server stops too.
+
+    Python ends on these signals without running a ``finally``, and the server has a process group of its own.
+    """
+
+    def leave(number: int, _frame: object) -> None:
+        raise SystemExit(128 + number)
+
+    for name in ("SIGTERM", "SIGHUP"):
+        if (number := getattr(signal, name, None)) is not None:
+            signal.signal(number, leave)
+
+
 def _stop(server: subprocess.Popen) -> None:
     """End the server, then anything of its process group that outlived it."""
     for sig in (signal.SIGTERM, signal.SIGKILL):

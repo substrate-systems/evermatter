@@ -341,7 +341,7 @@ from . import (
 from .fixtures import KINDS, build_files
 from .hook_log import retrieve_fetches
 from .queued_turn import play_queued_turn, queued_delivery
-from .server import cut_the_network, lay_exomem_command, loopback_mcp
+from .server import cut_the_network, lay_exomem_command, loopback_mcp, unwind_on_signal
 from .sibling_stop import SiblingStop
 from .store import StoreUnit, store_unit
 from .turns import later_label, later_sessions, queued_turns, session_plan, transcript, user_turns
@@ -5053,4 +5053,5 @@ def main(argv: list[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
+    unwind_on_signal()
     main()

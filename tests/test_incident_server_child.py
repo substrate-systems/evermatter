@@ -7,7 +7,12 @@ incident harness tests fake their inputs.
 from __future__ import annotations
 
 import json
+import signal
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 from epistemic.journeys.f33_referent_replay import tool_calls
 from membench.outcome.incidents import server as server_module
@@ -83,3 +88,29 @@ def test_a_denied_tool_call_does_not_stop_the_session_being_read() -> None:
 
     assert [call["name"] for call in calls] == ["Bash"]
     assert calls[0]["is_error"] is True
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows ends a process without a signal handler")
+def test_a_run_stopped_from_outside_still_stops_its_server(tmp_path: Path) -> None:
+    """Defect: a run that its time limit ended left its server running, because Python ran no `finally`."""
+    stopped = tmp_path / "stopped"
+    run = subprocess.Popen(
+        [sys.executable, "-c", "\n".join((
+            "import sys, time",
+            "from pathlib import Path",
+            "from membench.outcome.incidents.server import unwind_on_signal",
+            "unwind_on_signal()",
+            "try:",
+            "    print('serving', flush=True)",
+            "    time.sleep(60)",
+            "finally:",
+            "    Path(sys.argv[1]).touch()",
+        )), str(stopped)],
+        stdout=subprocess.PIPE, text=True, cwd=Path(__file__).parents[1] / "benchmarks",
+    )
+    assert run.stdout.readline() == "serving\n"
+
+    run.send_signal(signal.SIGTERM)
+
+    assert run.wait(30) == 128 + signal.SIGTERM
+    assert stopped.exists()
