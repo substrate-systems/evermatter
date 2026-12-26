@@ -27,6 +27,7 @@ from .context_refs import parse_ref
 from .episode_capture import MAX_ABOUT_ENTRIES, MAX_DECIDED, MAX_SUBJECT_CHARS, recap_items
 from .evidence_title import MAX_TITLE_CHARS
 from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX, UPLOAD_EXCLUDED_FIELDS
+from . import file_belonging
 from .memory_refs import REF_PREFIX
 from .query_compat import public_filter_annotation
 from .semantic_authoring import LINK_NAMED_IDENTITIES_GUIDANCE
@@ -929,6 +930,8 @@ class SaveSource(Wire):
     content: str | None = Field(default=None, description="The original text. Send it or files, not both.")
     url: str | None = None
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
+    belongs_to: list[str] | None = Field(default=None, max_length=file_belonging.MAX_PAGES,
+                                         description=file_belonging.DESCRIPTION)
     upload: UploadFile | None = Field(default=None, description=(
         "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes "
         "it, so you do not. Send it with the upload block and the reply's `send` values; it saves on arrival. "
@@ -958,6 +961,13 @@ def _asks_for_fetch(wire: Mapping[str, Any]) -> bool:
 
 
 def _save_source(wire: dict[str, Any], ctx: Context) -> Translated:
+    options = wire.get("options") or {}
+    fetch_link = _asks_for_fetch(wire)
+    if wire.get("belongs_to") is not None and (refusal := file_belonging.unsupported_route(
+        {"belongs_to": wire["belongs_to"], "adoption": options.get("adoption"),
+         "correction": options.get("correction"), "upload": wire.get("upload"), "fetch_link": fetch_link},
+    )) is not None:
+        raise Refusal(refusal.code, refusal.message)
     if wire.get("upload") is not None:
         for field in ("files", "content"):
             if wire.get(field) is not None:
@@ -969,9 +979,9 @@ def _save_source(wire: dict[str, Any], ctx: Context) -> Translated:
         "title": wire["title"], "content": wire.get("content"), "url": wire.get("url"),
         "tags": wire.get("tags"), "why_captured": wire.get("why"), "source_kind": wire.get("source_kind"),
         "domain": wire.get("domain"), "files": wire.get("files"), "upload": wire.get("upload"),
-        "response_detail": wire.get("detail"),
+        "belongs_to": wire.get("belongs_to"), "response_detail": wire.get("detail"),
         "projects": wire.get("projects"), "document_form": wire.get("document_form"),
-        "sensitivity": wire.get("sensitivity"), "fetch_link": True if _asks_for_fetch(wire) else None,
+        "sensitivity": wire.get("sensitivity"), "fetch_link": True if fetch_link else None,
     }
     if leaf["fetch_link"]:
         if wire.get("detail") is not None:
@@ -994,6 +1004,8 @@ class SaveEvidence(Wire):
     name: str | None = Field(default=None, description="File name with extension, for `text`.")
     text: str | None = Field(default=None, description="The text to keep, unchanged.")
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
+    belongs_to: list[str] | None = Field(default=None, max_length=file_belonging.MAX_PAGES,
+                                         description=file_belonging.DESCRIPTION)
     upload: UploadFile | None = Field(default=None, description=(
         "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes "
         "it, so you do not. Send it with the upload block and the reply's `send` values; it saves on arrival. "
@@ -1011,6 +1023,12 @@ class SaveEvidence(Wire):
 
 
 def _save_evidence(wire: dict[str, Any], ctx: Context) -> Translated:
+    options = wire.get("options") or {}
+    if wire.get("belongs_to") is not None and (refusal := file_belonging.unsupported_route(
+        {"belongs_to": wire["belongs_to"], "adoption": options.get("adoption"),
+         "archive": options.get("archive"), "upload": wire.get("upload")},
+    )) is not None:
+        raise Refusal(refusal.code, refusal.message)
     if wire.get("upload") is not None:
         for field in ("files", "text", "name"):
             if wire.get(field) is not None:
@@ -1020,7 +1038,8 @@ def _save_evidence(wire: dict[str, Any], ctx: Context) -> Translated:
                 raise Refusal("INVALID_ARGUMENT", f"save_evidence `upload` takes no `{field}` in `options`.")
         leaf = {"scope": wire["scope"], "category": wire["category"], "upload": wire["upload"],
                 "description": wire.get("description"), "title": wire.get("title"), "domain": wire.get("domain"),
-                "sensitivity": wire.get("sensitivity"), "response_detail": wire.get("detail")}
+                "sensitivity": wire.get("sensitivity"), "belongs_to": wire.get("belongs_to"),
+                "response_detail": wire.get("detail")}
         return "preserve_artifacts", _leaf_call(wire, "options", ctx, "preserve_artifacts", "save_evidence", leaf)
     text, files = wire.get("text") is not None, wire.get("files") is not None
     if text == files or (text and wire.get("name") is None):
@@ -1028,11 +1047,13 @@ def _save_evidence(wire: dict[str, Any], ctx: Context) -> Translated:
     if files:
         leaf = {"scope": wire["scope"], "category": wire["category"], "files": wire["files"],
                 "description": wire.get("description"), "title": wire.get("title"), "domain": wire.get("domain"),
-                "sensitivity": wire.get("sensitivity"), "response_detail": wire.get("detail")}
+                "sensitivity": wire.get("sensitivity"), "belongs_to": wire.get("belongs_to"),
+                "response_detail": wire.get("detail")}
         return "preserve_artifacts", _leaf_call(wire, "options", ctx, "preserve_artifacts", "save_evidence", leaf)
     leaf = {"scope": wire["scope"], "category": wire["category"], "filename": wire["name"],
             "content": wire["text"], "description": wire.get("description"), "title": wire.get("title"),
-            "domain": wire.get("domain"), "sensitivity": wire.get("sensitivity"), "response_detail": wire.get("detail")}
+            "domain": wire.get("domain"), "sensitivity": wire.get("sensitivity"), "belongs_to": wire.get("belongs_to"),
+            "response_detail": wire.get("detail")}
     return "preserve_evidence", _leaf_call(wire, "options", ctx, "preserve_evidence", "save_evidence", leaf)
 
 
@@ -1669,7 +1690,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
     _tool("save_source", "Save source",
           # The when: chat clients get no setup-written instructions, so the tool they read at the moment of
           # choice has to say that a shown file is kept without being asked.
-          "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); "
+          "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document) "
+          "and name its people and work in belongs_to; "
           "never a repository file you work on, nor one holding a secret such as a key, token or card code. "
           "Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. "
           "To fetch a web page, document or audio file, or to save a video's captions and comments, send only title and its https url.",

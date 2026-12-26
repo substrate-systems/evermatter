@@ -570,6 +570,7 @@ def add(
     ingested_into: Sequence[str] = (),
     custody_only: bool | None = None,
     sensitivity: Sequence[str] | None = None,
+    belongs_to: Sequence[str] | None = None,
     link: Mapping[str, str] | None = None,
     discussion: str | None = None,
     derivative: dict | None = None,
@@ -809,6 +810,10 @@ def add(
             source_capture.require_authority(vault_root)
             if original_digest != capture_input_digest:
                 raise source_capture.SourceCaptureError("SOURCE_IDENTITY_CONFLICT: identity already binds different capture inputs")
+            if belongs_to is not None:
+                from .file_belonging import unsupported
+
+                raise unsupported("repeat saves")
             from . import capture_attempts, source_custody
 
             source_custody.require_publishable(vault_root, reference)
@@ -832,6 +837,10 @@ def add(
             vault_root, sha256=duplicates.text_payload_sha256(content), lane=duplicates.SOURCES, protected=False
         )
         if lookup.hit is not None:
+            if belongs_to is not None:
+                from .file_belonging import unsupported
+
+                raise unsupported("repeat saves")
             return _reused_capture(vault_root, lookup.hit, _fields_not_applied(
                 lookup.hit, declared_sensitivity=classification.classes if sensitivity is not None else None,
                 title=title, kind=kind.key, url=url, tags=_clean_tags(tags), why_captured=why_captured,
@@ -1005,6 +1014,8 @@ def add(
             (f"{link_record.DISCUSSION_FIELD}: {yaml_scalar(discussion)}",) if discussion else ()
         ), *(
             (f"sources: [{yaml_scalar(citation)}]",) if citation else ()
+        ), *(
+            (f"belongs_to: {yaml_flow_list(belongs_to)}",) if belongs_to else ()
         )),
         document_form=form_plan.key,
         identity_check=identity_check,

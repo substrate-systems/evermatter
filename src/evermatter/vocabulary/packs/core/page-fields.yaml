@@ -110,6 +110,9 @@ entries:
   text-from:
     label: Text from
     attributes: {field: text_from, role: pointer, carries: page-link}
+  belongs-to:
+    label: Belongs to
+    attributes: {field: belongs_to, role: pointer, carries: page-link, shape: list}
   sensitivity:
     label: Sensitivity
     attributes: {field: sensitivity, role: pointer, writer: classify, shape: list}

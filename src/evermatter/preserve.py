@@ -763,6 +763,7 @@ def preserve(
     tracks: Sequence[Track] | None = None,
     defer_fanout_to_terminal: bool = False,
     sensitivity: Sequence[str] | None = None,
+    belongs_to: Sequence[str] | None = None,
     title: str | None = None,
     domain: str | None = None,
     _allocation: Mapping[str, str | None] | None = None,
@@ -1099,6 +1100,7 @@ def preserve(
                 sensitivity=classification.classes,
                 title=title,
                 topics=topics,
+                belongs_to=belongs_to,
             )
             if raw_protection:
                 sidecar_md = raw_guard.protect(
@@ -1362,6 +1364,7 @@ def preserve_stream(
     tracks: Sequence[Track] | None = None,
     defer_fanout_to_terminal: bool = False,
     sensitivity: Sequence[str] | None = None,
+    belongs_to: Sequence[str] | None = None,
     title: str | None = None,
     domain: str | None = None,
 ) -> PreserveResult:
@@ -1401,6 +1404,7 @@ def preserve_stream(
         sensitivity=sensitivity,
         title=title,
         domain=domain,
+        belongs_to=belongs_to,
     )
 
 
@@ -1652,6 +1656,7 @@ def _render_sidecar(
     sensitivity: Sequence[str] = (),
     title: str | None = None,
     topics: Sequence[str] = (),
+    belongs_to: Sequence[str] | None = None,
 ) -> str:
     """Sidecar .md describing a preserved binary artifact.
 
@@ -1696,6 +1701,8 @@ def _render_sidecar(
         lines.append(f"{evidence_title.MARKER_FIELD}: {evidence_title.MARKER_VALUE}")
     lines.append(f"source_type: {_sidecar_kind(inspection)}")
     lines.append(f"captured: {date_iso}")
+    if belongs_to:
+        lines.append("belongs_to: " + yaml_flow_list(belongs_to))
     if topics:
         lines.append("topics: " + yaml_flow_list(list(topics)))
     if sensitivity:

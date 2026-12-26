@@ -2213,6 +2213,7 @@ def capture_source_artifacts(
     adoption: Mapping[str, object] | None = None,
     import_key: str | None = None,
     transcriptions: object = None,
+    belongs_to: list[str] | None = None,
     **source_fields: object,
 ) -> dict:
     """Stage remote files first, then capture each as a Source under a guard.
@@ -2255,7 +2256,7 @@ def capture_source_artifacts(
             return _commit_staged_sources(
                 vault_root, source_schema=source_schema, title=title, staged=manifest.files,
                 outcomes=manifest.refusals, source_fields=source_fields, import_key=import_key,
-                transcripts=transcripts,
+                transcripts=transcripts, belongs_to=belongs_to,
             )
         with attempt(vault_root, manifest) as prepared:
             outcomes = _source_attempt_outcomes(files, manifest, prepared)
@@ -2268,7 +2269,7 @@ def capture_source_artifacts(
     staged, outcomes = stage_source_inputs(vault_root, files)
     return _commit_staged_sources(
         vault_root, source_schema=source_schema, title=title, staged=staged, outcomes=outcomes,
-        source_fields=source_fields, import_key=import_key, transcripts=transcripts,
+        source_fields=source_fields, import_key=import_key, transcripts=transcripts, belongs_to=belongs_to,
     )
 
 
@@ -2355,6 +2356,7 @@ def _commit_staged_sources(
     import_key: str | None = None,
     correction_speech_original: Path | None = None,
     transcripts: Mapping[int, str] | None = None,
+    belongs_to: list[str] | None = None,
 ) -> dict:
     """Capture each staged file as a Source under the mutation guard, releasing the staged bytes.
 
@@ -2366,6 +2368,7 @@ def _commit_staged_sources(
     from . import add as add_module
     from . import (
         document_identity,
+        file_belonging,
         image_lineage,
         media_jobs,
         source_capture,
@@ -2374,6 +2377,7 @@ def _commit_staged_sources(
     )
 
     resolution: dict | None = None
+    links: file_belonging.Resolution | None = None
     sensitivity_reports: list[dict] = []
     manager = active_manager()
     refusals: list[OpError] = []
@@ -2431,7 +2435,9 @@ def _commit_staged_sources(
                     body_started = True
                     resumed = None
                     if import_capture is not None:
-                        previous, repaired, resumed = import_capture.lookup(vault_root, artifact)
+                        previous, repaired, resumed = import_capture.lookup(
+                            vault_root, artifact, refuses_repeat=belongs_to is not None,
+                        )
                         if repaired:
                             wrote_import_receipt = True
                             mark_active_mutation_committed()
@@ -2459,7 +2465,11 @@ def _commit_staged_sources(
                             vault_root, artifact.sha256, raw_protection=bool(source_fields.get("raw_protection")),
                             title=title, sent=source_fields,
                         )
+                    if duplicate is not None and belongs_to is not None:
+                        raise file_belonging.unsupported("repeat saves")
                     if duplicate is None:
+                        if belongs_to and links is None:
+                            links = file_belonging.resolve(vault_root, belongs_to)
                         diarize, tracks, language_pin = artifact.diarize, artifact.tracks, None
                         if (
                             correction_speech_original is not None
@@ -2491,6 +2501,7 @@ def _commit_staged_sources(
                             import_capture=import_capture,
                             _import_resume=resumed,
                             transcript=transcript,
+                            belongs_to=links.links if links is not None else None,
                             **source_fields,
                         )
                         try:
@@ -2569,6 +2580,9 @@ def _commit_staged_sources(
                     artifact.file_id, SafeFetchError(error.code, error.reason)
                 )
             except OpError as error:
+                if error.code == file_belonging.UNSUPPORTED:
+                    outcomes[index] = _failed(artifact.file_id, SafeFetchError(error.code, error.message))
+                    continue
                 if not _refused_before_commit(error, body_started=body_started):
                     raise
                 outcomes[index] = _busy_failed(artifact.file_id)
@@ -2593,6 +2607,8 @@ def _commit_staged_sources(
         out["vocabulary_resolution"] = resolution
     if sensitivity_reports:
         out["sensitivity"] = _call_sensitivity(vault_root, sensitivity_reports)
+    if links is not None:
+        out.update(links.report(vault_root, (row.get("page") for row in resolved if row["outcome"] == "stored")))
     if source_fields.get("custody_only") is True:
         # The resolved mark (a correction carries its predecessor's): the outcome line says so.
         out["custody_only"] = True
@@ -2726,6 +2742,7 @@ def preserve_artifacts(
     sensitivity: Sequence[str] | None = None,
     title: str | None = None,
     domain: str | None = None,
+    belongs_to: list[str] | None = None,
 ) -> dict:
     """Stage remote files first, then preserve each append-only artifact under a narrow guard.
 
@@ -2749,6 +2766,8 @@ def preserve_artifacts(
     With `archive="members"` each file is a held zip, kept as its members
     exactly as `/upload` with `archive=members` keeps it; see `_preserve_members`.
     """
+    from . import file_belonging
+
     if archive not in (None, "members"):
         raise OpError(
             "INVALID_PRESERVE",
@@ -2863,6 +2882,7 @@ def preserve_artifacts(
     refusals: list[OpError] = []
     body_started = False
     sensitivity_reports: list[Mapping[str, object]] = []
+    links: file_belonging.Resolution | None = None
 
     @contextmanager
     def commit_guard() -> Iterator[None]:
@@ -2911,8 +2931,11 @@ def preserve_artifacts(
                         vault_root, scope=scope, category=category, sha256=artifact.sha256, protected=protected,
                         filename=artifact.filename, description=description, sensitivity=current_sensitivity,
                         title=page_title if title is not None else None, domain=domain,
+                        refuses_repeat=belongs_to is not None,
                     )
                     if held.duplicate is None:
+                        if belongs_to and links is None:
+                            links = file_belonging.resolve(vault_root, belongs_to)
                         with artifact.path.open("rb") as stream:
                             result = preserve_stream(
                                 vault_root,
@@ -2930,6 +2953,7 @@ def preserve_artifacts(
                                 sensitivity=current_sensitivity,
                                 title=page_title,
                                 domain=domain,
+                                belongs_to=links.links if links is not None else None,
                                 **(
                                     {"text": transcription, "text_origin": "client"}
                                     if transcription
@@ -3010,6 +3034,9 @@ def preserve_artifacts(
             except (PreserveError, SafeFetchError) as error:
                 outcomes[index] = _failed(artifact.file_id, error)
             except OpError as error:
+                if error.code == file_belonging.UNSUPPORTED:
+                    outcomes[index] = _failed(artifact.file_id, SafeFetchError(error.code, error.message))
+                    continue
                 if not _refused_before_commit(error, body_started=body_started):
                     raise
                 outcomes[index] = _busy_failed(artifact.file_id)
@@ -3020,20 +3047,22 @@ def preserve_artifacts(
         # Nothing began, so the call stays retryable under its own key instead of recording a failure.
         raise refusals[0]
     result = _batch_result(outcomes)
+    if links is not None:
+        result.update(links.report(vault_root, (
+            row.get("sidecar_path") for row in result["files"] if row.get("state") == "stored"
+        )))
     if sensitivity_reports:
         result["sensitivity"] = _call_sensitivity(vault_root, sensitivity_reports)
     return result
-
-
-#: Characters that end or split a wikilink target (`#` heading, `|` alias, brackets), so a path holding one cannot be cited.
-_WIKILINK_DELIMITERS = frozenset("#|[]")
 
 
 def _add_citation(outcome: dict, page_path: object) -> None:
     """Give a kept original the wikilink that text about it carries, as an observation cites a Source."""
     if not (isinstance(page_path, str) and page_path.endswith(".md") and isinstance(outcome.get("stored_path"), str)):
         return
-    if _WIKILINK_DELIMITERS & set(page_path):
+    from .transcript_links import WIKILINK_DELIMITERS
+
+    if WIKILINK_DELIMITERS.intersection(page_path):
         outcome["warnings"] = [*(outcome.get("warnings") or []),
                                "No cite: the file name holds a wikilink delimiter; cite its page by its ref."]
         return

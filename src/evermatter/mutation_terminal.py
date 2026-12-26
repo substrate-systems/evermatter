@@ -2967,7 +2967,14 @@ def project_terminal(
     if not is_canonical_terminal(result):
         return result
     # A stored outcome whose advice its request worker never attached keeps its slots: drop them.
+    from .file_belonging import REPLY_FIELDS
+
     raw_leaf = write_advice.fill(result["leaf_result"], {})
+    if result.get("replayed") and isinstance(raw_leaf, Mapping) and any(key in raw_leaf for key in REPLY_FIELDS):
+        # A replay can outlive the caller's right to read a title from the original save.
+        raw_leaf = source_result_attribution.carry(
+            raw_leaf, {key: value for key, value in raw_leaf.items() if key not in REPLY_FIELDS},
+        )
     capture_sweep = _capture_sweep_projection(raw_leaf)
     undeclared_referents = _undeclared_referents_projection(raw_leaf)
     capture_scope = _capture_scope_projection(raw_leaf)
@@ -3368,6 +3375,11 @@ def project_terminal(
     if isinstance(cite_as, list) and cite_as and all(isinstance(page, str) for page in cite_as):
         # The saved Source pages a note cites by path; `save_source` names them (`op_capture_source`).
         compact["cite_as"] = list(cite_as)
+    if isinstance(leaf, Mapping):
+        for key in REPLY_FIELDS:
+            values = leaf.get(key)
+            if isinstance(values, list) and values and all(isinstance(value, str) for value in values):
+                compact[key] = list(values)
     if "vocabulary_sync" in result or "vocabulary_advisory" in result:
         from .vocabulary_delivery import public_projection
 

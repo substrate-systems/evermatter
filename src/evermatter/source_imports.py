@@ -166,7 +166,7 @@ class ImportCapture:
             )
 
     def lookup(
-        self, root: Path, artifact,
+        self, root: Path, artifact, *, refuses_repeat: bool = False,
     ) -> tuple[duplicates.Duplicate | None, bool, tuple[Receipt, vault.PathGuard] | None]:
         """Verify one exact committed receipt, or reconcile an interrupted file publication."""
         rel = self._path(root).relative_to(root).as_posix()
@@ -184,6 +184,10 @@ class ImportCapture:
             if duplicates.withheld(root, receipt.page):
                 raise source_capture.SourceCaptureError(f"IMPORT_RECEIPT_UNAVAILABLE: {_UNAVAILABLE}")
             self._require_same_input(receipt)
+            if refuses_repeat:
+                from .file_belonging import unsupported
+
+                raise unsupported("repeat saves")
             if receipt.derivative is not None:
                 from .vault_store import mode
 
@@ -206,6 +210,10 @@ class ImportCapture:
             if duplicates.withheld(root, receipt.page):
                 raise source_capture.SourceCaptureError(f"IMPORT_RECEIPT_UNAVAILABLE: {_UNAVAILABLE}") from None
             self._require_same_input(receipt)
+            if refuses_repeat:
+                from .file_belonging import unsupported
+
+                raise unsupported("repeat saves")
             if receipt.derivative is not None:
                 return self._recover_derivative(root, receipt, artifact), True, None
             self._recover_original(root, receipt, artifact)

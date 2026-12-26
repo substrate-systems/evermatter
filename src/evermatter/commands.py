@@ -4415,6 +4415,7 @@ def _add_source(
     document_form: str | None = None,
     custody_only: bool | None = None,
     sensitivity: Sequence[str] | None = None,
+    belongs_to: list[str] | None = None,
 ) -> dict:
     """Capture text as a source under an already-resolved kind.
 
@@ -4430,6 +4431,9 @@ def _add_source(
             holder_kind="command",
         ) if source_identity is not None or correction is not None or reuse else nullcontext()
         with guard:
+            from . import file_belonging
+
+            links = file_belonging.resolve(vault_root, belongs_to)
             result = add_module.add(
                 vault_root,
                 source_schema,
@@ -4451,6 +4455,7 @@ def _add_source(
                 document_form=document_form,
                 custody_only=custody_only,
                 sensitivity=sensitivity,
+                belongs_to=links.links if belongs_to is not None else None,
             )
     except add_module.AddError as e:
         # FastMCP serializes raised exceptions; we want a structured shape.
@@ -4458,7 +4463,10 @@ def _add_source(
     if result.capture_outcome != "reused":
         query_log.log_write_call(tool="add", written_path=None if result.path_withheld else result.path,
                                  cited_sources=[])
-    return result.as_dict()
+    payload = result.as_dict()
+    if result.capture_outcome != "reused":
+        payload.update(links.report(vault_root, (result.path,)))
+    return payload
 
 
 def op_add(
@@ -6131,6 +6139,7 @@ def op_preserve(
     sensitivity: Sequence[str] | None = None,
     title: str | None = None,
     domain: str | None = None,
+    belongs_to: list[str] | None = None,
 ) -> dict:
     """Capture a TEXT artifact to Evidence/<scope>/<category>/.
 
@@ -6179,11 +6188,12 @@ def op_preserve(
     # below: Evidence is append-only, so the same bytes in any family are one fact, and reporting the copy that is
     # already there, with the requested family added to its page, beats adding a second copy that no later
     # reader can tell apart.
-    from . import evidence_reuse
+    from . import evidence_reuse, file_belonging
 
     held = evidence_reuse.reuse(
         vault_root, scope=scope, category=category, sha256=digest, protected=raw_protection,
         filename=filename, description=description, sensitivity=sensitivity, title=title, domain=domain,
+        refuses_repeat=belongs_to is not None,
     )
     duplicate = held.duplicate
     if duplicate is not None:
@@ -6209,6 +6219,7 @@ def op_preserve(
             return receipt
         # Nothing was written, so the call settles with the request identity and no commit.
         return as_reused(receipt)
+    links = file_belonging.resolve(vault_root, belongs_to)
     try:
         result = preserve_module.preserve(
             vault_root,
@@ -6221,10 +6232,12 @@ def op_preserve(
             sensitivity=sensitivity,
             title=page_title,
             domain=domain,
+            belongs_to=links.links,
         )
     except preserve_module.PreserveError as e:
         raise ValueError(_leaf_error_message(e)) from e
     payload = result.as_dict()
+    payload.update(links.report(vault_root, (result.sidecar_path,)))
     payload["warnings"] = [*redaction_warnings, *payload.get("warnings", ())]
     if not held.available:
         from . import duplicates as duplicates_module
@@ -10958,6 +10971,7 @@ def op_capture_source(
     transcriptions: _OptionalClientTranscriptions = (),  # noqa: B006 - read-only
     upload: dict | None = None,
     fetch_link: bool = False,
+    belongs_to: list[str] | None = None,
 ) -> dict:
     """Save Source text or original files.
 
@@ -11003,7 +11017,12 @@ def op_capture_source(
             passages, adoption and transcriptions.
         fetch_link: Derived: url with no content, files or options. Evermatter fetches the link and saves what it finds.
     """
-    from . import link_record, source_imports
+    from . import file_belonging, link_record, source_imports, write_intake
+
+    if belongs_to is not None and write_intake.intake_replay_running():
+        raise file_belonging.unsupported("waiting saves")
+    if (refusal := file_belonging.unsupported_route(locals())) is not None:
+        raise refusal
 
     if derivative is not None:
         from . import image_lineage
@@ -11193,7 +11212,8 @@ def op_capture_source(
             with client_artifacts.batch_refusal(files, adoption):
                 captured = client_artifacts.capture_source_artifacts(
                     vault_root, source_schema=source_schema, title=title, files=files, adoption=adoption,
-                    correction=plan, import_key=import_key, transcriptions=transcriptions, **source_fields,
+                    correction=plan, import_key=import_key, transcriptions=transcriptions,
+                    belongs_to=belongs_to, **source_fields,
                 )
         _note_committed_artifact_targets(captured)
         out = captured
@@ -11228,10 +11248,14 @@ def op_capture_source(
             document_form=document_form,
             custody_only=custody_only,
             sensitivity=sensitivity,
+            belongs_to=belongs_to,
         )
         if source_redaction_warnings:
             source["warnings"] = [*source_redaction_warnings, *(source.get("warnings") or [])]
         out = {"source": source, "text_only": True}
+        for key in file_belonging.REPLY_FIELDS:
+            if key in source:
+                out[key] = source.pop(key)
         if isinstance(content, str) and source.get("capture_outcome") != "reused" and custody_only is not True:
             from . import table_calls
 
@@ -11786,6 +11810,7 @@ def op_preserve_evidence(
     sensitivity: Sequence[str] | None = None,
     title: str | None = None,
     domain: str | None = None,
+    belongs_to: list[str] | None = None,
 ) -> dict:
     """Preserve text as append-only proof.
 
@@ -11804,6 +11829,10 @@ def op_preserve_evidence(
         title: One line, at most <MAX_TITLE_CHARS> characters, that says what it is; else the first sentence of the description.
         domain: The subject domain, an open key such as meals; it lands in the page's topics.
     """
+    from . import file_belonging, write_intake
+
+    if belongs_to is not None and write_intake.intake_replay_running():
+        raise file_belonging.unsupported("waiting saves")
     return op_preserve(
         vault_root,
         scope=scope,
@@ -11815,6 +11844,7 @@ def op_preserve_evidence(
         sensitivity=sensitivity,
         title=title,
         domain=domain,
+        belongs_to=belongs_to,
     )
 
 
@@ -11832,6 +11862,7 @@ def op_preserve_artifacts(
     upload: dict | None = None,
     title: str | None = None,
     domain: str | None = None,
+    belongs_to: list[str] | None = None,
 ) -> dict:
     """Preserve client file handles as append-only Evidence.
 
@@ -11855,9 +11886,13 @@ def op_preserve_artifacts(
             sentence of the description. Several files keep their file names.
         domain: The subject domain, an open key such as meals; each new original's page holds it in topics.
     """
-    from . import client_artifacts
+    from . import client_artifacts, file_belonging, write_intake
     from . import due_state as due_state_module
 
+    if belongs_to is not None and write_intake.intake_replay_running():
+        raise file_belonging.unsupported("waiting saves")
+    if (refusal := file_belonging.unsupported_route(locals())) is not None:
+        raise refusal
     if upload is None and not files and adoption is None and not transcriptions and archive is None:
         raise ValueError(
             "INVALID_PRESERVE: name `files` or `upload` — `files` for a file already in hand, `upload` "
@@ -11923,6 +11958,7 @@ def op_preserve_artifacts(
             sensitivity=sensitivity,
             title=title,
             domain=domain,
+            belongs_to=belongs_to,
         )
     _note_committed_artifact_targets(result)
     # No batch deltas: Evidence blobs author no predictions, questions,
@@ -19432,6 +19468,10 @@ def refusal_before_queueing(command: Command, vault_root: Path, arguments: Mappi
         return reserved_paths_module.mutation_refusal(reserved)
     if (refusal := refusal_before_waiting(command, vault_root, arguments)) is not None:
         return refusal
+    if arguments.get("belongs_to") is not None:
+        from . import file_belonging
+
+        return file_belonging.unsupported("waiting saves")
     # Queue-only: a direct call waits on the store thread too, and keeps the writer's per-row report.
     if command.name == operation_entries.RECORDS.command:
         return record_memory_module.queue_refusal(arguments)
@@ -19451,6 +19491,11 @@ def refusal_before_waiting(command: Command, vault_root: Path, arguments: Mappin
     # the leaf never sees them, so no early check may read them as a leaf argument.
     presentation = {name for rendering in _renderings_for(command.name) for name in rendering.tool_arguments}
     arguments = {key: value for key, value in arguments.items() if key not in presentation}
+    if arguments.get("belongs_to") is not None:
+        from . import file_belonging
+
+        if (refusal := file_belonging.unsupported_route(arguments)) is not None:
+            return refusal
     rules = _ARGUMENT_RULES.get(command.name)
     operations = None if rules is None else operation_entries.register_operations(command.name)
     if rules is not None and operations is not None and operations.selector is not None:

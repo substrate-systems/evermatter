@@ -192,7 +192,7 @@ def _page_duplicate(
 def reuse(
     vault_root: Path, *, scope: str, category: str, sha256: str, protected: bool, filename: str,
     description: str | None = None, sensitivity: Sequence[str] | None = None,
-    title: str | None = None, domain: str | None = None,
+    title: str | None = None, domain: str | None = None, refuses_repeat: bool = False,
 ) -> EvidenceLookup:
     """The Evidence page that already holds these bytes, with the requested family listed on it.
 
@@ -210,14 +210,19 @@ def reuse(
         return EvidenceLookup(available=lookup.available)
     if families is None:
         return EvidenceLookup()
+    same = any(same_family(pair, wanted) for pair in families)
+    if not same and (protected or not connector_boundary.effect_admission(vault_root)(hit.path)):
+        return EvidenceLookup()
+    if refuses_repeat:
+        from .file_belonging import unsupported
+
+        raise unsupported("repeat saves")
     duplicate = _page_duplicate(
         vault_root, hit, families=families, sha256=sha256, filename=filename, description=description,
         sensitivity=sensitivity, title=title, domain=domain,
     )
-    if any(same_family(pair, wanted) for pair in families):
+    if same:
         return EvidenceLookup(duplicate)
-    if protected or not connector_boundary.effect_admission(vault_root)(hit.path):
-        return EvidenceLookup()
     extended = (*families, wanted)
     if not _add_family(vault_root, hit.path, extended, wanted):
         return EvidenceLookup()

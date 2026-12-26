@@ -523,6 +523,7 @@ def resolve_page(
     value: str,
     *,
     prefer: Callable[[str], bool] | None = None,
+    admit: Callable[[str], bool] | None = None,
     field: str = "path",
     serve_stale: bool = False,
     resolver_for: Callable[[], Any | None] | None = None,
@@ -536,7 +537,7 @@ def resolve_page(
     version. A write keeps its value literal, so it never lands on the page that left it. A value that names nothing
     is returned as the path it always was, so today's NOT_FOUND and create-missing paths still apply.
     `prefer` narrows several title matches to the pages it accepts (an edit prefers a page it can
-    edit) before the call refuses. `field` is the command argument that held `value`, which the
+    edit) before the call refuses. `admit` can narrow the visible candidates before they are counted. `field` is the command argument that held `value`, which the
     refusal's retry replaces with the id of the page the caller picks.
     `resolver_for` gives the broad resolver that the title and the no-id short-id steps read. Left out it is
     `_default_resolver`, which a cold process without a request budget builds in full, as a write may, and
@@ -548,7 +549,12 @@ def resolve_page(
     """
     root = Path(root)
     raw = str(value or "").strip()
-    visible = _nameable(root)
+    nameable = _nameable(root)
+
+    def admitted(path: str) -> bool:
+        return (nameable is None or nameable(path)) and (admit is None or admit(path))
+
+    visible = nameable if admit is None else admitted
     if not raw or memory_refs.names_reference(raw):
         return resolve_reference(root, value, serve_stale=serve_stale)
     if (named := _named_file(root, raw, visible)) is not None:
@@ -557,6 +563,8 @@ def resolve_page(
         paths = _paths_for_head(
             root, raw.split(".", 1)[0], serve_stale=serve_stale, resolver_for=resolver_for
         )
+        if admit is not None:
+            paths = [path for path in paths if admit(path)]
         if len(paths) > 1:
             # Two pages share a 35-bit head; the version the caller read tells them apart.
             paths = [
@@ -571,7 +579,7 @@ def resolve_page(
         # No page holds that id: the value may still be a title of the same shape.
     resolver = resolver_for() if resolver_for is not None else _default_resolver(root)
     if resolver is None:
-        return _page_of_stored_id(root, raw, field, serve_stale=serve_stale) or resolve_reference(root, raw)
+        return _page_of_stored_id(root, raw, field, serve_stale=serve_stale, admit=admit) or resolve_reference(root, raw)
     moved: list[str] = []
     # The resolver's own lineage steps. A short id has already won; a live stem or title wins
     # over a prior stem inside `prior_stem_pages`.
@@ -618,12 +626,14 @@ def resolve_page(
         paths = _current(root, paths) or paths
     if len(paths) > 1:
         raise _ambiguous(root, paths, field, named=named)
-    if not paths and (held := _page_of_stored_id(root, raw, field, serve_stale=serve_stale)) is not None:
+    if not paths and (held := _page_of_stored_id(root, raw, field, serve_stale=serve_stale, admit=admit)) is not None:
         return held
     return resolve_reference(root, paths[0] if paths else raw)
 
 
-def _page_of_stored_id(root: Path, raw: str, field: str, *, serve_stale: bool) -> str | None:
+def _page_of_stored_id(
+    root: Path, raw: str, field: str, *, serve_stale: bool, admit: Callable[[str], bool] | None = None,
+) -> str | None:
     """The page this caller may see whose stored id `raw` is, without its scheme, or whose stored id has the head
     `raw`, a short id without its version; None when no such page holds it.
 
@@ -633,6 +643,8 @@ def _page_of_stored_id(root: Path, raw: str, field: str, *, serve_stale: bool) -
     """
     if page_ids.is_part_head(raw):
         paths = sorted(_owners_for_head(root, raw, serve_stale=serve_stale).values())
+        if admit is not None:
+            paths = [path for path in paths if admit(path)]
         if len(paths) > 1:
             raise _ambiguous(root, paths, field, named=f"have an id that starts with {raw}")
         return resolve_reference(root, paths[0], serve_stale=serve_stale) if paths else None
