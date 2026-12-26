@@ -138,7 +138,8 @@ def ensure(raw: sqlite3.Connection) -> None:
 def present(conn: Connection) -> bool:
     """Whether the store holds a marker. A store that no writer of this release has opened has no table."""
     try:
-        return conn.execute(f"SELECT 1 FROM {MARKERS} LIMIT 1").fetchone() is not None  # noqa: S608 - a fixed name
+        # Every id is above 0. The bound makes this a lookup by key, which a store-mode reader has to show for each read.
+        return conn.execute(f"SELECT 1 FROM {MARKERS} WHERE id > 0 LIMIT 1").fetchone() is not None  # noqa: S608 - a fixed name
     except sqlite3.OperationalError:
         if conn.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (MARKERS,)).fetchone():
             raise
