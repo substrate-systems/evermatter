@@ -356,7 +356,7 @@ Change a collection's shape with one call:
 `plans.restructure` for Planning. Each step is one of `add_field`, `retire_field`, `restore_field`, `rename_field`,
 `retype_field`, `rekey`, `merge_into`, `split_out`, `retitle`, `retire` or `restore`; the server refuses by name a
 step it cannot apply to that collection. `add_field` takes a `type` and, as a manifest declares them, a `unit`,
-`references` or an enum's `enum` values. `merge_into` copies every row into the collection that `target` names and
+`references`, an enum's `enum` values or an array's `items`. `merge_into` copies every row into the collection that `target` names and
 retires this one, which stays readable and points to it. `split_out` moves the rows that `where` selects into a new
 collection called `title`. The call is lossless: before it commits, the server applies the steps and their inverse,
 and refuses, naming the step and the rows, if anything differs. `retire_field` and `retire` keep every value and can
@@ -365,7 +365,8 @@ the shape-history entry that `inspect` lists.
 
 A restructure you start yourself follows `proactive_capture`, as a creation does. Pass `automatic: true` and no
 `origin`. Under `silent` the server applies it and records the origin `automatic` when every bound holds: no step
-changes what the user chose or designed; a change that adds fields leaves at most 24 that no saved import fills; the
+changes what the user chose or designed; none puts away, retitles or sets aside a detail of a list that the user
+made or approved; a change that adds fields leaves at most 24 that no saved import fills; the
 collection had fewer than 3 automatic restructures in the last 24 hours (an undo and an added field do not count);
 and a split's new collection passes the creation bounds. Otherwise it refuses `AUTOMATIC_RESTRUCTURE_REFUSED`, names
 the bound and changes nothing: propose the change in plain words, and call again without `automatic` after the user

@@ -26,7 +26,8 @@ from pathlib import Path
 import pytest
 from hook_requests import answer_requests
 
-from evermatter import context_refs, server
+from evermatter import context_refs, prominence, server
+from evermatter._hooks import evermatter_capture_nudge as capture_hook
 from evermatter._hooks import evermatter_retrieve_nudge as hook
 
 SESSION = "native-session"
@@ -195,16 +196,22 @@ def test_a_later_prompt_gets_only_the_block_that_changed(
     assert second.endswith(hook._mcp_activation_context())
 
 
-def test_the_capture_policy_comes_first(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("policy", [
+    pytest.param({"say": "Capture is explicit-only."}, id="legacy"),
+    pytest.param({**prominence.capture_policy("off", "advisory"), "rules": "é" * 2401}, id="off"),
+    pytest.param({**prominence.capture_policy("silent", "advisory"), "rules": " \n "}, id="blank"),
+])
+def test_capture_policy_without_applicable_rules_comes_first(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], policy: dict
 ) -> None:
     """The agent reads its authority before its context, as in working-set mode."""
-    _serve(monkeypatch, _packet(capture_policy={"say": "Capture is explicit-only."}))
+    _serve(monkeypatch, _packet(capture_policy=policy))
 
     context = _prompt(monkeypatch, capsys)
 
-    assert context.startswith(hook._CAPTURE_POLICY_HEADER)
-    assert context.index("Capture is explicit-only.") < context.index("Depot Ledger")
+    assert context.startswith(f"{hook._CAPTURE_POLICY_HEADER}\n{policy['say']}\n")
+    assert "Depot Ledger" in context
+    assert "capture rules" not in context
 
 
 @pytest.mark.parametrize("pasted", ["", "log line\n" * 8000], ids=["short", "over-64KiB"])
@@ -213,7 +220,16 @@ def test_a_checkpoint_binding_keeps_the_session_context_the_prompt_hook_serves(
 ) -> None:
     """Installing the checkpoint binding replaces the prompt hook's entry; it must not drop the map or the policy,
     also when the person pastes a long log into the prompt."""
-    _serve(monkeypatch, _packet(capture_policy={"say": "Capture is explicit-only."}))
+    policy = prominence.capture_policy("silent", "advisory")
+    rules = "x" * 2400
+    skills = {"state": "ready", "items": [
+        {"name": f"skill-{at:03d}", "summary": "Stock control. " * 16, "ref": f"exomem://skill/{at}"}
+        for at in range(120)
+    ]}
+    _serve(monkeypatch, _packet(capture_policy={**policy, "rules": rules}, skills=skills))
+    reason = "[Evermatter pending] " + "Check the file. " * 35
+    assert capture_hook._defer_reminder(SESSION, reason)
+    assert hook._deferred_capture_reminder({"session_id": SESSION}, max_chars=32) == ""
     event = {
         "hook_event_name": "UserPromptSubmit",
         "prompt": SUBJECT + "\n" + pasted,
@@ -227,8 +243,10 @@ def test_a_checkpoint_binding_keeps_the_session_context_the_prompt_hook_serves(
 
     context = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
 
-    assert "Capture is explicit-only." in context
-    assert "Depot Ledger" in context
+    assert len(context) <= 10_000
+    assert policy["say"] in context and rules in context
+    assert "Depot Ledger" in context and "skill-000" in context
+    assert reason in context
 
 
 def _state_files(tmp_path: Path) -> list[str]:
@@ -858,6 +876,184 @@ def test_the_skill_names_are_bounded_and_say_how_many_are_left_out() -> None:
     assert len(line) < hook._SKILLS_NAMES_FLOOR + 100
     assert f"and {101 - line.count('tide-method-')} more" in line
     assert hook._skill_names_only({"state": "unchanged", "items": []}) == ""
+
+
+def _crowded_skills() -> dict:
+    return {"state": "ready", "generation": "skills-1", "items": [
+        {"name": f"skill-{at:03d}", "summary": "Stock control. " * 10, "ref": f"exomem://skill/{at}"}
+        for at in range(40)
+    ]}
+
+
+@pytest.mark.parametrize("client", ["claude", "codex"])
+@pytest.mark.parametrize("changed", [False, True], ids=["same-policy", "changed-policy"])
+@pytest.mark.parametrize("extra", [0, 80], ids=["described", "described-and-name-only"])
+def test_the_bounded_skill_catalogue_and_delivered_policy_stay_held(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], client: str, changed: bool, extra: int,
+) -> None:
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    policy = prominence.capture_policy("silent", "advisory")
+    skills = _crowded_skills()
+    if extra:
+        skills["names"] = {"skill": [f"directory-skill-{at:03d}" for at in range(extra)]}
+    last_name = "directory-skill-079" if extra else "skill-039"
+    packet = _packet(capture_policy=policy, skills=skills)
+    bodies = _serve(monkeypatch, packet)
+
+    first = _prompt(monkeypatch, capsys)
+    assert policy["rules"] in first and last_name in first
+    assert "- skills, by name:" in first and "Omit `continuity`" in first
+
+    packet.update(map={**MAP, "unchanged": True}, stance={"state": "unchanged"}, skills={"state": "unchanged"})
+    del packet["capture_policy"]
+    updated = prominence.capture_policy("advisory", "advisory")
+    if changed:
+        packet.update(capture_policy=updated, continuity="token-2")
+
+    second = _prompt(monkeypatch, capsys)
+    assert "skill-000" not in second and policy["say"] not in second
+    if changed:
+        assert updated["say"] in second
+        del packet["capture_policy"]
+    else:
+        assert second == hook._mcp_activation_context()
+
+    assert _prompt(monkeypatch, capsys) == hook._mcp_activation_context()
+    assert [body.get("continuity") for body in bodies] == [None, "token-1", "token-2" if changed else "token-1"]
+
+    packet.update(_packet(capture_policy=updated if changed else policy, skills=skills))
+    compacted = _session_start(monkeypatch, capsys, source="compact")
+    assert "continuity" not in bodies[-1]
+    assert last_name in compacted and packet["capture_policy"]["say"] in compacted
+
+
+@pytest.mark.parametrize("client", ["claude", "codex"])
+@pytest.mark.parametrize("only_collections", [False, True], ids=["mixed", "collections-only"])
+def test_complete_compact_collection_names_have_a_distinct_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], client: str, only_collections: bool,
+) -> None:
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    skills = _crowded_skills()
+    for item in skills["items"] if only_collections else skills["items"][-1:]:
+        item.update(kind="collection", name=f"Dépôt {item['name'][-3:]}")
+    skills["names"] = {"collection": ["Réserve côtière"]}
+    packet = _packet(capture_policy=prominence.capture_policy("silent", "advisory"), skills=skills)
+    bodies = _serve(monkeypatch, packet)
+
+    context = _prompt(monkeypatch, capsys)
+    collections = next(line for line in context.splitlines() if line.startswith("- collections, by name:"))
+    assert "Dépôt 039" in collections and "Réserve côtière" in collections
+    skill_lines = [line for line in context.splitlines() if line.startswith("- skills, by name:")]
+    if only_collections:
+        assert not skill_lines
+    else:
+        assert "skill-038" in skill_lines[0] and "Dépôt" not in skill_lines[0] and "Réserve" not in skill_lines[0]
+    _prompt(monkeypatch, capsys)
+    assert bodies[-1]["continuity"] == "token-1"
+
+
+@pytest.mark.parametrize("client", ["claude", "codex"])
+def test_a_truncated_preview_does_not_attest_missing_skill_names(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], client: str,
+) -> None:
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 7600)
+    skills = _crowded_skills()
+    long_names = [f"instrument-maintenance-at-the-warehouse-station-{at:03d}" for at in range(80)]
+    skills["names"] = {"skill": long_names}
+    packet = _packet(capture_policy=prominence.capture_policy("silent", "advisory"), skills=skills)
+    bodies = _serve(monkeypatch, packet)
+
+    context = _prompt(monkeypatch, capsys)
+    catalogue = next(line for line in context.splitlines() if line.startswith("- skills, by name:"))
+    assert "; and " in catalogue and " more." in catalogue
+    assert long_names[-1] not in context and "Omit `continuity`" in context
+    _prompt(monkeypatch, capsys)
+    assert "continuity" not in bodies[-1]
+
+
+@pytest.mark.parametrize("client", ["claude", "codex"])
+def test_non_ascii_names_are_attested_only_when_the_clients_unit_fits(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], client: str,
+) -> None:
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    skills = _crowded_skills()
+    names = ["倉庫" * 10 + f" {at:03d}" for at in range(80)]
+    skills["names"] = {"collection": names}
+    packet = _packet(capture_policy=prominence.capture_policy("silent", "advisory"), skills=skills)
+    bodies = _serve(monkeypatch, packet)
+
+    context = _prompt(monkeypatch, capsys)
+    assert (names[-1] in context) == (client == "claude")
+    _prompt(monkeypatch, capsys)
+    assert bodies[-1].get("continuity") == ("token-1" if client == "claude" else None)
+
+
+@pytest.mark.parametrize("client", ["claude", "codex"])
+def test_a_catalogue_with_no_names_shown_remains_owed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], client: str,
+) -> None:
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    policy = prominence.capture_policy("silent", "advisory")
+    _serve(monkeypatch, _packet())
+    _prompt(monkeypatch, capsys)
+    packet = _packet(capture_policy=policy, skills=_crowded_skills(), continuity="token-2")
+    bodies = _serve(monkeypatch, packet)
+
+    with monkeypatch.context() as narrowed:
+        narrowed.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 5900)
+        omitted = _prompt(monkeypatch, capsys)
+
+    recovered = _prompt(monkeypatch, capsys)
+    assert "skill-000" not in omitted and "Omit `continuity`" in omitted
+    assert "skill-000" in recovered and policy["rules"] in recovered
+    assert [body.get("continuity") for body in bodies] == ["token-1", "token-1"]
+
+
+@pytest.mark.parametrize("client", ["claude", "codex"])
+@pytest.mark.parametrize("extra", [0, 1], ids=["fits", "too-long"])
+def test_capture_rules_arrive_whole_or_explain_how_to_read_them(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], client: str, extra: int
+) -> None:
+    """A newer service can outgrow an installed hook. A partial rule can change what the agent saves."""
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    policy = prominence.capture_policy("silent", "advisory")
+    # Fill the allowance in the client's own units. One extra unit must not strand half a rule.
+    head = "é" * 1200
+    head_size = len(head.encode()) if client == "codex" else len(head)
+    rules = head + "a" * (2400 - head_size + extra)
+    skills = {"state": "ready", "items": [
+        {"name": f"skill-{at:03d}", "summary": "Stock control. " * 8, "ref": f"exomem://skill/{at}"}
+        for at in range(120)]}
+    packet = _packet(capture_policy={**policy, "rules": rules}, skills=skills)
+    bodies = _serve(monkeypatch, packet)
+
+    context = _prompt(monkeypatch, capsys)
+    _prompt(monkeypatch, capsys, "And the winter schedule for the depot")
+
+    assert context.startswith(f"{hook._CAPTURE_POLICY_HEADER}\n{policy['say']}\n")
+    assert context.endswith(hook._mcp_activation_context())
+    size = len(context.encode()) if client == "codex" else len(context)
+    assert size <= 10_000
+    assert "skill-000" in context
+    rule_line = context.splitlines()[2]
+    if extra:
+        assert "é" not in context
+        assert "capture rules" in rule_line and "recall_context" in rule_line
+        assert "current turn" in rule_line and "`response_detail` to full" in rule_line
+        assert "Omit `continuity`" in rule_line
+    else:
+        assert rule_line == rules
+        assert hook._CONTEXT_CUT_LINE in context
+    assert bodies[1].get("continuity") == (None if extra else "token-1")
+    if extra:
+        packet.update(capture_policy=policy, continuity="token-2")
+        recovered = _prompt(monkeypatch, capsys)
+        assert policy["rules"] in recovered
+        packet.update(map={**MAP, "unchanged": True}, stance={"state": "unchanged"}, skills={"state": "unchanged"})
+        del packet["capture_policy"]
+        assert _prompt(monkeypatch, capsys) == hook._mcp_activation_context()
+        assert bodies[-1]["continuity"] == "token-2"
 
 
 def test_codex_context_fits_its_cap_in_bytes(
