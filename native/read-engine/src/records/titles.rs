@@ -139,7 +139,7 @@ pub(super) fn serve(query: &Query, lookup: &Lookup, wanted: &Wanted) -> Result<(
     if query.exists("SELECT 1 FROM collections LIMIT 1 OFFSET ?", [lookup.max_collections])? {
         return Err(Reason::CollectionShape);
     }
-    let only = wanted.collection.as_ref().map(|name| query.collection(name)).transpose()?.map(|named| named.id);
+    let only = wanted.collection.as_ref().map(|name| query.without_tables(name)).transpose()?.map(|named| named.id);
     let mut statement = query
         .conn
         .prepare(
@@ -172,7 +172,7 @@ pub(super) fn serve(query: &Query, lookup: &Lookup, wanted: &Wanted) -> Result<(
             continue;
         };
         let name = header_text(&manifest, "title", query.control).ok_or_else(refused)?;
-        let collection = query.collection(&Name::Id(id))?;
+        let collection = query.without_tables(&Name::Id(id))?;
         if !query.released_whole(&collection)? {
             return Err(Reason::Governance);
         }
