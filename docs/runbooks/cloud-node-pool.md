@@ -23,8 +23,8 @@ server with encrypted local cell storage), follow
   [Rotate the agent token](cloud-dedicated-host.md#rotate-the-agent-token), with
   step 6's first-selection credentials.
 - Pick an unused private address in the subnet (not the fleet server's
-  `10.50.1.10`), and a type from the allow-list: `cpx42`, `ccx23`, `ccx33`
-  or `ccx43`. A `cx33` (4 CPU / 8 GiB) is permitted only with a nonempty
+  `10.50.1.10`), and a type from the allow-list: `cx43`, `cpx42`, `ccx23`,
+  `ccx33` or `ccx43`. A `cx33` (4 CPU / 8 GiB) is permitted only with a nonempty
   exact `dedicated_cell_id`, reserving the node for that one cell and zero
   general slots. Check actual same-location availability and obtain saved-plan
   cost authority before purchase; a list price does not prove stock.

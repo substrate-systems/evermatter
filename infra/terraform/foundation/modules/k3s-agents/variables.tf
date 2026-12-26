@@ -30,10 +30,10 @@ variable "nodes" {
     # is restricted to one reserved cell and contributes no general slots.
     condition = alltrue([
       for node in values(var.nodes) :
-      contains(["cpx42", "ccx23", "ccx33", "ccx43"], node.server_type) ||
+      contains(["cx43", "cpx42", "ccx23", "ccx33", "ccx43"], node.server_type) ||
       (node.server_type == "cx33" && node.dedicated_cell_id != "")
     ])
-    error_message = "General agents require cpx42, ccx23, ccx33 or ccx43; CX33 requires a dedicated cell reservation."
+    error_message = "General agents require cx43, cpx42, ccx23, ccx33 or ccx43; CX33 requires a dedicated cell reservation."
   }
 
   validation {

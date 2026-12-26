@@ -333,6 +333,17 @@ run "rejects_a_global_admin_ssh_cidr" {
   expect_failures = [var.admin_ssh_cidrs]
 }
 
+run "accepts_a_general_cx43" {
+  command = plan
+  variables {
+    nodes = { "01" = { private_ip = "10.50.1.31", server_type = "cx43" } }
+  }
+  assert {
+    condition     = hcloud_server.agent["01"].server_type == "cx43"
+    error_message = "A CX43 has 16 GiB, so it may serve as a general agent."
+  }
+}
+
 run "dedicated_cx33_preserves_reservation_output" {
   command = plan
   variables {

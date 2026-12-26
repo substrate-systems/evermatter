@@ -117,7 +117,7 @@ def test_agent_module_is_keyed_disposable_and_exposes_only_443_and_admin_ssh() -
 
     assert "cidrhost(var.subnet_cidr, 0)" in variables
     assert "!contains(var.reserved_private_ips, node.private_ip)" in variables
-    assert '["cpx42", "ccx23", "ccx33", "ccx43"]' in variables
+    assert '["cx43", "cpx42", "ccx23", "ccx33", "ccx43"]' in variables
 
 
 def test_agent_module_carries_an_exact_hcloud_lock_and_its_own_offline_tests() -> None:
