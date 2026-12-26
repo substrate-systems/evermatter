@@ -1,4 +1,4 @@
 ---
 title: Ask what was kept on a day
 ---
-Ask your assistant what it kept today, yesterday or last week, and it lists your notes, facts, files and records by name and says how many saves of that app failed.
+Ask your assistant what it kept on a day to see your notes, facts, files and records, with more pages for busy days and a summary of what the list can miss.

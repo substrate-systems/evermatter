@@ -7,7 +7,10 @@ cannot show. It names nothing that is gone and nothing in a closed folder.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import json
 import re
+import sqlite3
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
@@ -24,6 +27,7 @@ from . import (
     vault,
 )
 from .cli_ops import OpError
+from .collection_store.connection import CollectionStoreError, CollectionStoreUnavailable
 from .kbdir import managed_join
 from .obsidian_links import link_label
 from .saves_of_days import (
@@ -36,6 +40,7 @@ from .saves_of_days import (
     LogReading,
     Page,
     Thing,
+    key_of,
     read_log,
 )
 from .saves_of_days_rows import Item, Rows
@@ -50,11 +55,16 @@ _KEPT_KINDS = (("note", "notes"), ("fact", "facts"), ("file", "files"), ("row", 
 _CHANGED_KINDS = (("page", "pages"), ("fact", "facts"), ("row", "rows"))  # nosemgrep: ep-word-set -- the reply's own closed kinds, singular and plural.
 
 _LOST_PAGE = "a page that can no longer be found"
-_IMPORT_NOTE = "The number counts the files as they were filed in these days, also those closed or deleted since."
+_NOT_COVERED = (
+    "The list can miss saves without a log entry or with an unreadable entry, evidence under raw protection, "
+    "older imports without file paths, waiting uploads, and waiting or failed saves from other sign-ins."
+)
+_UNCERTAIN = "The page is not certain."
+_STORE_READ_FAILURES = (CollectionStoreError, CollectionStoreUnavailable, sqlite3.Error)
 
 
 def reply(vault_root: Path, first: str | None = None, last: str | None = None,
-          now: dt.datetime | None = None) -> dict[str, Any]:
+          now: dt.datetime | None = None, *, continuation: str | None = None) -> dict[str, Any]:
     """What was kept and changed from `first` to `last`, two dates in the owner's time zone; by default today."""
     from . import write_intake
     from .governance.principal import effective_principal
@@ -63,37 +73,78 @@ def reply(vault_root: Path, first: str | None = None, last: str | None = None,
     review = capabilities.active_call_text("review_memory", {"mode": "queued-write"})
     who = effective_principal()
     _require_owner(root, who, review)
+    cursor = _cursor(continuation)
+    if cursor:
+        first = cursor["from"] if first is None else first
+        last = cursor["to"] if last is None else last
     zone = time_zone_setting.current(root)
     days, today = _asked_days(first, last, zone, now or dt.datetime.now(dt.UTC))
     excluded = access.outside_excluded(root, None)
     pages = _Pages(root, excluded or (lambda _path: True))
 
-    log = read_log(root, days)
+    try:
+        log = read_log(root, days)
+    except _STORE_READ_FAILURES:
+        log = LogReading(whole=False, store_unread=True)
     rows = saves_of_days_rows.read_rows(root, days, log.rows, pages.open)
     start, end = days.bounds()
     queue = write_intake.accepted_saves(root, who, start.timestamp(), end.timestamp())
-    kept, changed, removed, items = _read_pages(pages, log.pages)
-    items += rows.items
-    if log.imports:
-        kept["file"] += sum(found.files or 0 for found in log.imports)
-        items.append(_import_item(log.imports))
-    others = rows.others + sum(pages.shows(title) for title in log.others)
-
-    items.sort(key=lambda item: item.stamp.order, reverse=True)
+    try:
+        kept, changed, removed, items = _read_pages(pages, log.pages)
+        imports = _visible_imports(root, pages, log.imports, log.pages)
+        others = (0 if rows.unread else rows.others) + sum(pages.shows(title) for title in log.others)
+        if imports:
+            kept["file"] += imports.fields()["count"]
+            items.append(imports)
+        shown = [_shown(item) for item in sorted([*items, *rows.items], key=lambda item: item.stamp.order, reverse=True)]
+    except _STORE_READ_FAILURES:
+        log.whole = False
+        log.store_unread = True
+        kept, changed, removed, others, shown = Counter(), Counter(), 0, 0, []
     result: dict[str, Any] = {
         "outcome": " ".join((
             _lead(_when(days, today), days, log, rows, kept, changed, removed, others), *_queue_sentences(queue))),
         "from": days.first.isoformat(),
         "to": days.last.isoformat(),
         "time_zone": zone.name or "UTC",
-        "items": [_shown(item) for item in items[:MOST_ITEMS]],
+        "not_covered": _NOT_COVERED,
     }
-    if len(items) > MOST_ITEMS:
-        result["not_listed"] = len(items) - MOST_ITEMS
-    result["limits"] = list(_limits(root, log, rows, zone, result.get("not_listed", 0)))
+    result["limits"] = list(_limits(log, rows, zone))
+    _page_result(result, shown, cursor)
     if any(count for name, count in queue.items() if name != "state"):
         result["next_call"] = review
     return result
+
+
+def _cursor(continuation: str | None) -> dict[str, Any]:
+    if continuation is None:
+        return {}
+    try:
+        cursor = json.loads(continuation)
+        if (isinstance(cursor, dict) and set(cursor) == {"from", "to", "snapshot", "offset"}
+                and all(isinstance(cursor[key], str) for key in ("from", "to", "snapshot"))
+                and type(cursor["offset"]) is int and cursor["offset"] > 0):
+            return cursor
+    except (TypeError, ValueError):
+        pass
+    raise OpError("INVALID_SAVED_DAYS_CONTINUATION", "the continuation is invalid",
+                  "Start the list again with the dates you want.")
+
+
+def _page_result(result: dict[str, Any], shown: list[dict[str, Any]], cursor: dict[str, Any]) -> None:
+    """Resume only if the visible list still has the same contents and order."""
+    scope = {"from": result["from"], "to": result["to"]}
+    offset = cursor.get("offset", 0)
+    end = offset + MOST_ITEMS
+    if cursor or end < len(shown):
+        snapshot = hashlib.sha256(json.dumps([result, shown], sort_keys=True).encode()).hexdigest()
+        if cursor and (cursor != {**scope, "offset": offset, "snapshot": snapshot} or offset >= len(shown)):
+            raise OpError("STALE_SAVED_DAYS_SNAPSHOT", "the list changed since the previous reply",
+                          "Start the list again with the same dates.")
+        if end < len(shown):
+            result["not_listed"] = len(shown) - end
+            result["continuation"] = json.dumps({**scope, "offset": end, "snapshot": snapshot}, sort_keys=True)
+    result["items"] = shown[offset:end]
 
 
 def _require_owner(root: Path, who: Any, review: str) -> None:
@@ -155,17 +206,22 @@ class _Pages:
         """Whether a title of the log may be counted, whichever path it stands for."""
         return all(self.open(path) for path in _places(key))
 
-    def find(self, page: Page) -> str | None:
+    def find(self, page: Page) -> tuple[str | None, bool]:
         """The present path of a page, or of the page that speaks for a replaced Source; None when there is none."""
         from .vault_store import read as store_read
 
         if page.removed:
-            return None
-        path = next((path for path in _places(page.key) if store_read.holds_file(self._root, path)), None)
+            return None, False
+        paths = [path for path in _places(page.key) if store_read.holds_file(self._root, path)]
+        if len(paths) != 1:
+            return None, len(paths) > 1
+        path = paths[0]
+        if not self.open(path):
+            return path, False
         try:
-            return path and source_corrections.speaking_path(self._root, path)
+            return source_corrections.speaking_path(self._root, path), False
         except source_corrections.SourceCorrectionUnavailable:
-            return None
+            return None, False
 
     def is_file(self, page: Page, path: str | None) -> bool:
         """Whether a saved thing is a file: its save was one, or the page of a saved Source keeps an original."""
@@ -200,6 +256,9 @@ class _Pages:
 
 def _places(key: str) -> tuple[str, ...]:
     """The paths that a title of the log can stand for: a page or a file, below the managed root or outside it."""
+    if key.startswith("./"):
+        full = key[2:]
+        return f"{full}.md", full
     below = managed_join(key)
     return f"{below}.md", below, f"{key}.md", key
 
@@ -210,11 +269,12 @@ def _read_pages(pages: _Pages, found: Iterable[Page]) -> tuple[Counter, Counter,
     changed: Counter = Counter()
     removed = 0
     items: list[Item] = []
-    placed = [(page, pages.find(page)) for page in found]
+    placed = [(page, *pages.find(page)) for page in found
+              if (page.stamp or page.facts) and pages.shows(page.home)]
     # A replaced Source and the page that speaks for it are one saved thing.
-    shown = {path for page, path in placed if page.stamp is not None and path in _places(page.key)}
-    for page, path in placed:
-        if not (pages.shows(page.home) if path is None else pages.open(path)):
+    shown = {path for page, path, _ in placed if page.stamp is not None and path in _places(page.key)}
+    for page, path, uncertain in placed:
+        if path is not None and not pages.open(path):
             continue
         speaks_for_another = path is not None and path not in _places(page.key)
         if page.stamp is not None and not (speaks_for_another and path in shown):
@@ -225,14 +285,16 @@ def _read_pages(pages: _Pages, found: Iterable[Page]) -> tuple[Counter, Counter,
                 kept["file" if pages.is_file(page, path) else "note"] += 1
             else:
                 changed["page"] += 1
-            items.append(Item(page.stamp, lambda page=page, path=path: _page_fields(pages, page, path)))
+            items.append(Item(page.stamp, lambda page=page, path=path, uncertain=uncertain:
+                              _page_fields(pages, page, path, uncertain)))
         for fact in page.facts.values():
             gone = page.removed or fact.removed and not _still_there(pages, fact, path)
             if gone:
                 removed += 1
             else:
                 (changed if fact.kept is None else kept)["fact"] += 1
-            items.append(Item(fact.stamp, lambda fact=fact, path=path, gone=gone: _fact_fields(pages, fact, path, gone)))
+            items.append(Item(fact.stamp, lambda fact=fact, path=path, gone=gone, key=page.key if uncertain else None:
+                              _fact_fields(pages, fact, path, gone, key)))
     return kept, changed, removed, items
 
 
@@ -247,19 +309,23 @@ def _did(thing: Thing) -> str:
     return CHANGED if thing.kept is None else KEPT
 
 
-def _page_fields(pages: _Pages, page: Page, path: str | None) -> dict[str, Any]:
+def _page_fields(pages: _Pages, page: Page, path: str | None, uncertain: bool) -> dict[str, Any]:
     if page.removed:
         return {"did": REMOVED, "kind": "file" if page.is_file else "page"}
     if path is None:
+        if uncertain:
+            return {"did": _did(page), "kind": "page", "name": page.key, "note": _UNCERTAIN}
         return {"did": _did(page), "kind": "page", "name": _LOST_PAGE}
     kind = "page" if page.kept is None else "file" if pages.is_file(page, path) else "note"
     return {"did": _did(page), "kind": kind, "name": pages.title(path)}
 
 
-def _fact_fields(pages: _Pages, fact: Fact, path: str | None, gone: bool) -> dict[str, Any]:
+def _fact_fields(pages: _Pages, fact: Fact, path: str | None, gone: bool, uncertain_key: str | None) -> dict[str, Any]:
     if gone:
         return {"did": REMOVED, "kind": "fact"}
     said = {"did": _did(fact), "kind": "fact"}
+    if uncertain_key is not None:
+        return {**said, "name": "a fact", "page": uncertain_key, "note": _UNCERTAIN}
     if path is None:
         return {**said, "name": f"a fact on {_LOST_PAGE}"}
     title = pages.title(path)
@@ -288,16 +354,36 @@ def _fact_words(content: str) -> str:
     return text
 
 
-def _import_item(imports: Sequence[Import]) -> Item:
-    fields: dict[str, Any] = {"did": KEPT, "kind": "import", "name": "files that an import copied"}
-    if any(found.files is not None for found in imports):
-        fields["count"] = sum(found.files or 0 for found in imports)
-    fields["note"] = _IMPORT_NOTE
-    return Item(max((found.stamp for found in imports), key=lambda stamp: stamp.order), lambda: fields)
+def _visible_imports(root: Path, pages: _Pages, imports: Sequence[Import], tracked: Iterable[Page]) -> Item | None:
+    from .governance import egress
+
+    if not imports:
+        return None
+    may_read = egress.release_walk_filter(root)
+    history = {page.origin: page for page in tracked}
+    shown = {}
+    for entry in imports:
+        for path in entry.paths:
+            key = key_of(path)
+            page = history.get(key, Page(key, key))
+            if not pages.shows(page.home):
+                continue
+            current, uncertain = pages.find(page)
+            if current is not None and not uncertain and pages.open(current) and (may_read is None or may_read(current)):
+                previous = shown.get(current)
+                if previous is None or entry.stamp.order > previous.order:
+                    shown[current] = entry.stamp
+    if not shown:
+        return None
+    return Item(max(shown.values(), key=lambda stamp: stamp.order), lambda: {
+        "did": KEPT, "kind": "import", "name": "files that an import copied", "count": len(shown)})
 
 
 def _shown(item: Item) -> dict[str, Any]:
     fields = item.fields()
+    for key in ("name", "page", "collection"):
+        if isinstance(value := fields.get(key), str) and len(value) > MOST_FACT_CHARS:
+            fields[key] = value[:MOST_FACT_CHARS - 1].rstrip() + "…"
     did = fields.pop("did")
     return {"day": item.stamp.day.isoformat(), "time": item.stamp.time or "time not recorded",
             "did": "since removed" if did == REMOVED else did, **fields}
@@ -307,6 +393,8 @@ def _lead(when: str, days: Days, log: LogReading, rows: Rows, kept: Counter, cha
           others: int) -> str:
     """The sentence of counts. A record that could not be read gives no number, and the sentence says so."""
     if not log.whole:
+        if log.store_unread:
+            return f"{when}: the number of saves is not known, because the store could not be read."
         return f"{when}: the number of saves is not known, because a file of the log of saves could not be read."
     unknown = "The number of rows is not known, because not every collection could be read." if rows.unread else ""
     if not unknown:
@@ -314,8 +402,6 @@ def _lead(when: str, days: Days, log: LogReading, rows: Rows, kept: Counter, cha
         removed += rows.counts[REMOVED]
     clauses = [f"{things} {how}" for counts, kinds, how in ((kept, _KEPT_KINDS, KEPT), (changed, _CHANGED_KINDS, CHANGED))
                if (things := _and([_number(counts[one], one, many) for one, many in kinds if counts[one]]))]
-    if any(found.files is None for found in log.imports):
-        clauses.append("an import kept without a number of its files")
     if removed:
         clauses.append(f"{_number(removed, 'thing', 'things')} since removed")
     if others:
@@ -360,31 +446,16 @@ def _queue_sentences(queue: Mapping[str, Any]) -> Iterable[str]:
             yield f"{subject} were refused, and later saves changed the same places. The review shows whether they still matter."
 
 
-def _limits(root: Path, log: LogReading, rows: Rows, zone: time_zone_setting.Zone, not_listed: int) -> Iterable[str]:
-    if not log.whole:
+def _limits(log: LogReading, rows: Rows, zone: time_zone_setting.Zone) -> Iterable[str]:
+    if log.store_unread:
+        yield "The store could not be read, so the list can lack items."
+    elif not log.whole:
         yield "A file of the log of saves could not be read, so the list can lack items."
-    if log.undated:
-        yield f"{_number(log.undated, 'entry of the log has', 'entries of the log have')} no date that can be read and no place here."
     if rows.unread:
         yield "A collection could not be read, so the list can lack rows."
-    if not_listed:
-        yield f"{_number(not_listed, 'older item is', 'older items are')} not listed. A shorter range lists more of them."
     if zone.name is None:
         yield f"The days are in UTC, because {zone.why}."
-    yield "Failed saves of other apps are not counted here."
-    yield "Files under raw protection are not listed."
-    if _some_leave_no_entry(root):
-        yield "A login with limited access may leave no entry in the log, and its saves are then not listed."
-
-
-def _some_leave_no_entry(root: Path) -> bool:
-    """Whether this memory has logins that may not write its log."""
-    from .governance import connector_boundary, policy
-
-    try:
-        return connector_boundary.snapshot(root) is not None or not policy.load(root).empty
-    except (OSError, ValueError, OpError):
-        return True
+    yield "Read not_covered before drawing a conclusion about a missing save."
 
 
 def _number(count: int, one: str, many: str) -> str:

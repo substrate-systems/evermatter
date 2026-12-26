@@ -643,6 +643,8 @@ def _canonical_original(vault_root: Path, manifest: Mapping[str, Any]) -> None:
 
 def _write_pages(vault_root: Path, manifest: Mapping[str, Any], *, undo: bool) -> int:
     """Commit every page that still holds the state the step starts from, in one atomic batch."""
+    from .governance import raw_protection
+
     start, end = ("after", "before") if undo else ("before", "after")
     writes: list[vault.PlannedWrite] = []
     for row in manifest["pages"]:
@@ -660,6 +662,20 @@ def _write_pages(vault_root: Path, manifest: Mapping[str, Any], *, undo: bool) -
         writes.append(vault.PlannedWrite(vault_root / row["path"], updated, guard=guard, expected_hash=actual))
     if not writes:
         return 0
+    page_count = len(writes)
+    if not raw_protection.marked(manifest["canonical"]):
+        op = curation.UNFOLD_DUPLICATE_STEP_KIND if undo else curation.FOLD_DUPLICATE_STEP_KIND
+        copy = manifest["pages"][1]
+        log = vault.plan_log_writes(
+            vault_root,
+            date_iso=dt.datetime.now(dt.UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
+            op=op,
+            rel_path_no_ext=manifest["canonical"].removesuffix(".md"),
+            body="Undid a duplicate merge." if undo else "Updated the retained page in a duplicate merge.",
+            operation_token=f"{op}:{copy['path']}:{copy[start]}:{copy[end]}",
+            provenance={"before_hash": copy[start], "after_hash": copy[end]},
+        )
+        writes.extend(log.writes)
     batch_writer = None
     if effect := manifest.get("unit_effects"):
         from .vault_store import read
@@ -689,7 +705,7 @@ def _write_pages(vault_root: Path, manifest: Mapping[str, Any], *, undo: bool) -
     except vault.ContentHashMismatchError as error:
         raise fold_leaf.refuse("CURATION_BINDING_STALE", "a page changed while the fold wrote it") from error
     add.deferred_fanout(vault_root, list(committed), created_paths=[], publication_intents=intents)
-    return len(writes)
+    return page_count
 
 
 def fold(vault_root: Path, binding: Mapping[str, Any]) -> dict[str, Any]:

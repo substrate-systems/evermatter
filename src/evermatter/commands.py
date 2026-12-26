@@ -18103,17 +18103,19 @@ def op_inspect_saved_days(
     vault_root: Path,
     from_day: Annotated[str | None, Field(max_length=10)] = None,
     to_day: Annotated[str | None, Field(max_length=10)] = None,
+    continuation: Annotated[str | None, Field(max_length=512)] = None,
 ) -> dict:
     """List what this memory kept and changed on some days: notes, facts, files, rows and changed pages.
 
     Answers "what did you keep today?" and "did you save X last week?". The first and the last day are dates in the
     owner's time zone, at most 31 days; without them it is today. outcome is the sentence to repeat: it counts each
     thing once, and this app's saves that failed, wait or are not confirmed. items lists the newest 50 by their
-    present names, and limits says what the records do not show. Only an owner login without limits may ask.
+    present names. Pass continuation to read the next 50. Read not_covered and limits before answering whether a
+    specific thing was saved. Only an owner login without limits may ask.
     """
     from . import saves_of_days_reply
 
-    return saves_of_days_reply.reply(vault_root, from_day, to_day)
+    return saves_of_days_reply.reply(vault_root, from_day, to_day, continuation=continuation)
 
 
 def op_inspect_capture_erasure_policy(

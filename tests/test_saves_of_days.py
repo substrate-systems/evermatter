@@ -54,8 +54,9 @@ class Memory:
     def entry(self, date: str, op: str, key: str, body: str = "Saved.", *, archive: str | None = None,
               machine: bool = False, provenance: dict | None = None) -> None:
         text = self.log if archive is None else "# Log\n\n---\n"
+        path_key = key[2:] if key.startswith("./") else f"{KB}/{key}"
         text = vault_module.prepend_log_entry(
-            text, date_iso=date, op=op, rel_path_no_ext=key, body=body, machine_generated=machine, provenance=provenance)
+            text, date_iso=date, op=op, rel_path_no_ext=path_key, body=body, machine_generated=machine, provenance=provenance)
         if archive is None:
             self.log = text
         else:
@@ -174,9 +175,9 @@ def test_a_replaced_source_is_one_saved_thing_under_the_name_of_its_successor(me
         return save(title, correction={
             "supersedes": old, "expected_hash": vault_module.content_hash(text), "reason": "Part of it is left out."})
 
-    first = save("Odile joins the choir")
-    second = replace(first, "Odile sings")
-    last = replace(second, "Odile and dinner")
+    first = save("Sparrows join the choir")
+    second = replace(first, "Sparrows sing")
+    last = replace(second, "Sparrows and dinner")
     alone = save("A plain talk")
     for date, path in (("24", first), ("24", second), ("25", last), ("24", alone)):
         memory.entry(f"2026-12-{date}T08:00:00Z", "add", saves_of_days.key_of(path))
@@ -185,8 +186,8 @@ def test_a_replaced_source_is_one_saved_thing_under_the_name_of_its_successor(me
     for days in (("2026-12-24", None), ("2026-12-24", "2026-12-25")):
         said = memory.ask(*days)
         assert "2 notes" in said["outcome"]
-        assert sorted(item["name"] for item in said["items"]) == ["A plain talk", "Odile and dinner"]
-        assert "choir" not in json.dumps(said) and "sings" not in json.dumps(said)
+        assert sorted(item["name"] for item in said["items"]) == ["A plain talk", "Sparrows and dinner"]
+        assert "choir" not in json.dumps(said) and "sing" not in json.dumps(said)
 
 
 def test_a_moved_page_is_shown_under_its_present_title(memory: Memory) -> None:
@@ -286,6 +287,8 @@ def test_a_fact_that_was_added_and_removed_shows_none_of_its_words(memory: Memor
     (present,) = memory.heads("Notes/Insights/Kiln")
     for head in ("abcdefg", present):
         memory.fact("2026-12-24T08:00:00Z", "Notes/Insights/Kiln", head)
+        if head != present:
+            memory.log = memory.log.replace(f"observe | ./{KB}/", "observe | ", 1)
         memory.fact("2026-12-24T09:00:00Z", "Notes/Insights/Kiln", head, "remove")
     memory.serve()
 
@@ -297,19 +300,23 @@ def test_a_fact_that_was_added_and_removed_shows_none_of_its_words(memory: Memor
 
 
 def test_an_import_is_one_item_with_the_sum_of_its_files(memory: Memory) -> None:
-    for chunk, files in (("one", 120), ("one", 120), ("two", 80)):
-        memory.entry("2026-12-24T08:00:00Z", "adopt-copy", "Imports/Old drive",
-                     f"Copied {files} selected file(s) into Imports/Old drive.",
-                     provenance={"import_chunk": chunk, "files": files})
+    for name in ("Clay", "Glaze", "Hidden"):
+        memory.page(f"Imports/{name}")
+    for chunk, hour, names in (("one", "08", ("Clay",)), ("one", "08", ("Clay",)),
+                               ("two", "09", ("Glaze",)), ("three", "10", ("Hidden",))):
+        memory.entry(f"2026-12-24T{hour}:00:00Z", "adopt-copy", "Imports/Old drive",
+                     provenance={"version": 1, "import_chunk": chunk,
+                                 "paths": [f"{KB}/Imports/{name}.md" for name in names]})
     memory.entry("2026-12-24T09:00:00Z", "adopt-copy", "Imports/Older", "Copied 4 selected file(s) into Imports/Older.")
+    (memory.root / KB / "_access.yaml").write_text(f"excluded:\n  - {KB}/Imports/Hidden.md\n", encoding="utf-8")
     memory.serve()
 
     said = memory.ask()
 
-    assert said["outcome"] == "On 24 December: 204 files kept."
+    assert said["outcome"] == "On 24 December: 2 files kept."
     (item,) = said["items"]
-    assert (item["kind"], item["count"]) == ("import", 204)
-    assert "also those closed or deleted since" in item["note"]
+    assert (item["kind"], item["count"], item["time"]) == ("import", 2, "09:00")
+    assert "older imports without file paths" in said["not_covered"]
     assert "Old" not in json.dumps(said)
 
 
@@ -335,7 +342,7 @@ def test_a_bare_date_counts_for_that_date_and_an_unreadable_one_for_none(memory:
 
     assert said["outcome"] == "On 24 December: 1 note kept."
     assert said["items"][0]["time"] == "time not recorded"
-    assert any(limit.startswith("1 entry of the log has no date") for limit in said["limits"])
+    assert "unreadable entry" in said["not_covered"]
 
 
 def test_a_day_that_stands_in_an_archive_is_read_and_its_later_removal_in_the_live_log_too(memory: Memory) -> None:
@@ -375,7 +382,62 @@ def test_a_range_lists_the_newest_fifty_and_says_how_many_are_left_out(memory: M
 
     assert said["outcome"] == "From 24 to 25 December: 53 notes kept."
     assert (len(said["items"]), said["not_listed"], said["items"][0]["name"]) == (50, 3, "Glaze 52")
-    assert any(limit.startswith("3 older items are not listed") for limit in said["limits"])
+    with library_scope():
+        rest = saves_of_days_reply.reply(memory.root, continuation=said["continuation"], now=NOW)
+    assert [item["name"] for item in rest["items"]] == ["Glaze 02", "Glaze 01", "Glaze 00"]
+    assert not rest.get("continuation")
+    page = memory.root / KB / "Notes/Insights/Glaze 52.md"
+    with library_scope(), backend_writer(memory.root):
+        body = f"# {'Grains' * 100}\n\nAbout it.\n"
+        vault_module.batch_atomic_write([vault_module.PlannedWrite(page, body)], vault_root=memory.root)
+    with library_scope(), pytest.raises(saves_of_days_reply.OpError, match="changed"):
+        saves_of_days_reply.reply(memory.root, continuation=said["continuation"], now=NOW)
+    assert len(memory.ask("2026-12-24", "2026-12-25")["items"][0]["name"]) <= 160
+
+
+def test_fall_back_hour_orders_by_instant(memory: Memory, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(time_zone_setting, "current", lambda root: time_zone_setting.Zone("Europe/London", None))
+    for when, name in (("00:50", "Earlier"), ("01:10", "Later")):
+        memory.page(f"Notes/Insights/{name}")
+        memory.entry(f"2026-10-25T{when}:00Z", "note", f"Notes/Insights/{name}")
+    memory.serve()
+    assert [(item["name"], item["time"]) for item in memory.ask("2026-10-25")["items"]] == [
+        ("Later", "01:10"), ("Earlier", "01:50")]
+
+
+def test_a_merge_is_a_change_and_untracked_saves_are_named(memory: Memory) -> None:
+    memory.page("Notes/Insights/Glaze")
+    memory.entry("2026-12-24T08:00:00Z", "fold-duplicate", "Notes/Insights/Glaze")
+    memory.serve()
+    said = memory.ask()
+    assert [_shown(item) for item in said["items"]] == [("changed", "page", "Glaze", None)]
+    assert "waiting uploads" in said["not_covered"]
+
+
+def test_log_heading_distinguishes_two_paths_and_leaves_old_ones_uncertain(memory: Memory) -> None:
+    memory.page("Shared", title="Inner")
+    (memory.root / "Shared.md").write_text("# Outer\n", encoding="utf-8")
+    memory.entry("2026-12-24T07:00:00Z", "note", "./Shared")
+    memory.entry("2026-12-24T08:00:00Z", "note", "Shared")
+    memory.log += "\n## [2026-12-24T09:00:00Z] edit | Shared\n\n> Old.\n"
+    memory.serve()
+    said = memory.ask()
+    assert {item["name"] for item in said["items"]} == {"Inner", "Outer", "Shared"}
+    assert next(item for item in said["items"] if item["name"] == "Shared")["note"] == "The page is not certain."
+
+
+def test_store_log_snapshot_failure_is_unknown(memory: Memory, monkeypatch: pytest.MonkeyPatch) -> None:
+    from evermatter.collection_store.connection import CollectionStoreUnavailable
+
+    memory.serve()
+
+    def unavailable(root):
+        raise CollectionStoreUnavailable("The store could not be read.", "Try again.")
+
+    monkeypatch.setattr(vault_module, "operation_log_files", unavailable)
+    said = memory.ask()
+    assert "not known" in said["outcome"]
+    assert said["items"] == []
 
 
 # Access and records that cannot be read
@@ -476,11 +538,11 @@ def test_the_rows_of_a_collection_in_files_come_from_the_log(firings: Memory) ->
 
     said = firings.ask()
 
-    assert said["outcome"] == "On 24 December: 1 row kept, 1 row changed, 1 thing since removed."
+    assert said["outcome"] == "On 24 December: 2 rows kept, 1 row changed."
     assert sorted((item["time"], *_shown(item)) for item in said["items"]) == [
         ("time not recorded", "changed", "row", "Glaze firing", "Firings"),
         ("time not recorded", "kept", "row", "Bisque firing", "Firings"),
-        ("time not recorded", "since removed", "row", None, None),
+        ("time not recorded", "kept", "row", "a row not found now", None),
     ]
 
 
@@ -491,7 +553,19 @@ def test_a_collection_in_files_that_is_closed_moved_or_unreadable(firings: Memor
 
     (firings.root / FIRINGS_PATH).write_bytes(b"---\ntype: collection\n---\n")
     said = firings.ask()
-    assert "row kept" not in said["outcome"]
+    assert "number of rows is not known" in said["outcome"]
+    assert said["items"] == []
+
+
+def test_a_closed_file_row_leaves_no_name_time_or_count(firings: Memory) -> None:
+    firings.row("2026-12-24T08:00:00Z", _key(1))
+    firings.row("2026-12-24T09:00:00Z", _key(2))
+    (firings.root / KB / "_access.yaml").write_text(
+        f"excluded:\n  - {KB}/Records/Firings/Items/2.md\n", encoding="utf-8")
+    firings.serve()
+    said = firings.ask()
+    assert said["outcome"] == "On 24 December: 1 row kept."
+    assert [(item["name"], item["time"]) for item in said["items"]] == [("Bisque firing", "08:00")]
 
 
 def test_the_rows_of_a_closed_collection_are_neither_named_nor_counted(firings: Memory) -> None:
@@ -502,14 +576,16 @@ def test_the_rows_of_a_closed_collection_are_neither_named_nor_counted(firings: 
 
 
 @pytest.fixture
-def stored(memory: Memory, monkeypatch: pytest.MonkeyPatch):
+def stored(memory: Memory, request: pytest.FixtureRequest):
     """The memory with a collection whose rows stand in the store, and the writer of it."""
     from test_collection_store_writer import manifest_path, manifest_text
 
     from evermatter.collection_store import connection, preview
     from evermatter.collection_store.writer import CollectionWriter
 
-    text = manifest_text("records").replace("storage:\n", "view_mode: summary\nstorage:\n", 1)
+    text = manifest_text("records")
+    if getattr(request, "param", "summary") == "summary":
+        text = text.replace("storage:\n", "view_mode: summary\nstorage:\n", 1)
     memory.serve()
     with library_scope(), backend_writer(memory.root):
         writer = preview.bound_writer(memory.root)
@@ -558,3 +634,24 @@ def test_many_rows_of_one_collection_are_one_item(stored) -> None:
     said = memory.ask(None, now=dt.datetime.now(dt.UTC))
     (item,) = said["items"]
     assert (item["kind"], item["count"], item["collection"]) == ("rows", 13, "Work")
+
+
+@pytest.mark.parametrize("stored", ["items"], indirect=True)
+def test_stored_rows_use_the_same_admission_as_query(stored) -> None:
+    from test_collection_store_writer import CID
+
+    from evermatter import commands
+    from evermatter.collection_store import preview
+
+    memory, writer = stored
+    for number, title in enumerate(("Open glaze", "Closed glaze"), 1):
+        writer.append_record(CID, item={"title": title}, item_key=_key(number), why="log")
+    path = writer.connection.execute("SELECT view_path FROM items WHERE collection_id=? AND item_key=?",
+                                     (CID, _key(2))).fetchone()[0]
+    (memory.root / KB / "_access.yaml").write_text(f"excluded:\n  - {path}\n", encoding="utf-8")
+    with preview.preview_store(memory.root, writer.handle):
+        queried = commands.op_record_memory(memory.root, "query", collection=CID)
+    assert [row["title"] for row in queried["rows"]] == ["Open glaze"]
+    said = memory.ask(None, now=dt.datetime.now(dt.UTC))
+    assert said["outcome"].endswith(": 1 row kept.")
+    assert [item["name"] for item in said["items"]] == ["Open glaze"]

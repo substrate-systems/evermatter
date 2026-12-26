@@ -14,6 +14,12 @@
 - [x] 3.4 Test closed folders, removed and moved facts and pages, rows that are gone, imports, other logins, the owner inside a read of the store, archives, bare dates, the time zone and a record that cannot be read. Test each row of the table of marks in decision 3: a queued note followed by its own call and by a corrected note, a queued fact followed by a different one, and a refused fact followed by its own call and by another change on its page.
 - [x] 3.5 Measure the reply on a large made-up memory.
 - [x] 3.6 Real assistant: the proof of the design. The marks are met; the design names what the runs did not show.
+- [x] 3.7 Check each row's admission in both storage kinds and count only readable import destinations.
+- [x] 3.8 Record duplicate merges as changes and state which saves the list can miss.
+- [x] 3.9 Write vault-relative headings and show uncertainty for ambiguous older headings.
+- [x] 3.10 Distinguish unreadable history, missing rows and recorded removals.
+- [x] 3.11 Order by instant and preserve the day of a date-only entry.
+- [x] 3.12 Resume the same snapshot with a continuation, bound names and batch row reads per collection.
 
 ## 4. Delivery
 

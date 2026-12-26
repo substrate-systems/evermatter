@@ -18,7 +18,7 @@ from test_name_pages_by_title import _keyed, _tool
 from test_saves_of_days import Memory
 from test_write_intake_notice import _keep_as
 
-from evermatter import disk_report
+from evermatter import disk_report, saves_of_days_reply
 from evermatter import server as server_module
 from evermatter.__main__ import main
 from evermatter.governance import egress, principal
@@ -101,9 +101,15 @@ def test_the_instructions_name_the_arguments_that_the_door_takes(connector) -> N
     _run(connector, scene)
 
 
-def test_a_login_with_limits_is_sent_to_its_own_saves(connector, monkeypatch: pytest.MonkeyPatch) -> None:
-    caller = RequestPrincipal(audience_id="external", surface="mcp", issuer_family="example-issuer")
+@pytest.mark.parametrize("owner", [False, True])
+def test_a_login_with_limits_is_sent_to_its_own_saves(connector, monkeypatch: pytest.MonkeyPatch, owner: bool) -> None:
+    from evermatter.governance import connector_boundary
+
+    caller = (local_owner_principal(surface="mcp") if owner else
+              RequestPrincipal(audience_id="external", surface="mcp", issuer_family="example-issuer"))
     monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: caller)
+    if owner:
+        monkeypatch.setattr(connector_boundary, "unrestricted", lambda *args, **kwargs: False)
 
     async def scene(client: Client) -> None:
         said = await _tool(client, "inspect_memory", {"operation": "saves.on_day", "arguments": {}})
@@ -126,16 +132,19 @@ def test_the_owner_is_answered_inside_a_read_of_the_store(vault: Path, vault_bac
         assert (egress.restricted_release_filter(vault) is not None) == (vault_backend == "store")
         said = reply(vault, "2026-12-24")
     assert said["items"][0]["name"] == "Clay"
-    assert any(limit.startswith("A login with limited access may leave no entry") for limit in said["limits"])
+    assert "saves without a log entry" in said["not_covered"]
 
 
 def test_mcp_rest_and_cli_give_one_answer(
     vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     memory = Memory(vault)
+    memory.page("Notes/Insights/Ash")
     memory.page("Notes/Insights/Clay")
+    memory.entry("2026-12-24T07:00:00Z", "note", "Notes/Insights/Ash")
     memory.entry("2026-12-24T08:00:00Z", "note", "Notes/Insights/Clay")
     memory.serve()
+    monkeypatch.setattr(saves_of_days_reply, "MOST_ITEMS", 1)
     monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
     for name, value in {"EVERMATTER_REST_API_KEY": "fixture-days-key", "EVERMATTER_VAULT_PATH": str(vault),
                         "EVERMATTER_DISABLE_FILE_WATCHER": "1"}.items():
@@ -152,8 +161,13 @@ def test_mcp_rest_and_cli_give_one_answer(
 
     for said in (through_mcp.structured_content, through_rest.json()["data"], through_cli["data"]):
         assert said["outcome"].startswith("From 24 to 25 December"), said
-        assert "1 note kept." in said["outcome"]
+        assert "2 notes kept." in said["outcome"]
         assert [item["name"] for item in said["items"]] == ["Clay"]
+
+    next_page = asyncio.run(mcp.call_tool(*public_call("inspect_memory", {
+        "operation": "saves.on_day", "arguments": {"continuation": through_cli["data"]["continuation"]}}),
+        run_middleware=True))
+    assert [item["name"] for item in next_page.structured_content["items"]] == ["Ash"]
 
 
 def test_the_failed_saves_of_the_app_follow_the_counts_and_name_the_review(vault: Path) -> None:

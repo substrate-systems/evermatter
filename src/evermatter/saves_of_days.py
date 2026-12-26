@@ -13,13 +13,14 @@ import ast
 import datetime as dt
 import json
 import re
+import sqlite3
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import page_ids
-from .kbdir import managed_split
+from .kbdir import managed_join, managed_relative
 
 KEPT, CHANGED, REMOVED, NEITHER = "kept", "changed", "removed", "neither"
 #: Entries whose body says what they did: a fact by its operation, a row by its audit event.
@@ -40,6 +41,8 @@ LOG_OPERATIONS = {  # nosemgrep: ep-word-dict -- the log protocol's closed opera
     "append_to_file": CHANGED,
     "create_file (overwrite)": CHANGED,
     "set_frontmatter_field": CHANGED,
+    "fold-duplicate": CHANGED,
+    "unfold-duplicate": CHANGED,
     "observe": FACT,
     "record_memory": ROW,
     "plan_memory": ROW,
@@ -52,6 +55,7 @@ LOG_OPERATIONS = {  # nosemgrep: ep-word-dict -- the log protocol's closed opera
     "schema_memory": NEITHER,
     "maintain_memory": NEITHER,
     "adopt": NEITHER,
+    "sample": NEITHER,
 }
 
 #: What each operation of an `observe` entry counts as.
@@ -101,14 +105,16 @@ class Days:
     def __contains__(self, stamp: Stamp) -> bool:
         return self.first <= stamp.day <= self.last
 
-    def stamp(self, written: str, after: dt.datetime | None = None) -> Stamp:
-        """The stamp of a written date or instant; a bare date sorts behind what was written before it."""
+    def stamp(self, written: str) -> Stamp:
+        """A bare date has no instant to display and sorts at the start of its recorded day."""
         if "T" in written:
-            local = dt.datetime.fromisoformat(written).astimezone(self.zone)
-            return Stamp(local, local.date(), f"{local:%H:%M}")
+            instant = dt.datetime.fromisoformat(written)
+            if instant.tzinfo is None:
+                raise ValueError("log timestamp has no offset")
+            local = instant.astimezone(self.zone)
+            return Stamp(local.astimezone(dt.UTC), local.date(), f"{local:%H:%M}")
         day = dt.date.fromisoformat(written)
-        start = self._midnight(day)
-        return Stamp(start if after is None else max(start, after), day, None)
+        return Stamp(self._midnight(day).astimezone(dt.UTC), day, None)
 
     def bounds(self) -> tuple[dt.datetime, dt.datetime]:
         """The first instant of the days and the first one after them."""
@@ -128,8 +134,9 @@ class Thing:
 
     def count(self, how: str, stamp: Stamp) -> None:
         if how == CHANGED:
-            self.changed = stamp
-        elif self.kept is None:
+            if self.changed is None or stamp.order > self.changed.order:
+                self.changed = stamp
+        elif self.kept is None or stamp.order < self.kept.order:
             self.kept = stamp
 
     @property
@@ -145,7 +152,7 @@ class Fact(Thing):
 
 @dataclass(eq=False)
 class Page(Thing):
-    #: Its path as the log writes it: below the managed root, without `.md`.
+    #: Its current key. Old headings may lack the managed-root prefix.
     key: str
     #: Its last path outside the trash.
     home: str
@@ -153,6 +160,10 @@ class Page(Thing):
     is_file: bool = False
     is_source: bool = False
     facts: dict[object, Fact] = field(default_factory=dict)
+    origin: str = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.origin = self.key
 
 
 @dataclass(eq=False)
@@ -160,12 +171,12 @@ class Row(Thing):
     collection_id: str
     key: str
     manifest_path: str
+    canonical_path: str | None = None
 
 
 class Import(NamedTuple):
     stamp: Stamp
-    #: None when the entry holds no number.
-    files: int | None
+    paths: tuple[str, ...]
 
 
 @dataclass
@@ -173,41 +184,60 @@ class LogReading:
     """What the log says of the asked days. `whole` is false when a file of it could not be read."""
 
     whole: bool
+    store_unread: bool = False
     pages: list[Page] = field(default_factory=list)
     rows: list[Row] = field(default_factory=list)
     imports: list[Import] = field(default_factory=list)
     #: The titles of the entries whose operation the table does not name.
     others: list[str] = field(default_factory=list)
-    #: The entries whose date cannot be read, which no day can count.
-    undated: int = 0
 
 
 def key_of(path: str) -> str:
-    """The title that an entry gives a vault path."""
-    below = managed_split(path)
-    return (path if below is None else below).removesuffix(".md")
+    """The marked vault-relative key of a new log entry."""
+    return "./" + path.removeprefix("./").removesuffix(".md")
+
+
+def _entry_key(entry: Mapping[str, Any]) -> str:
+    return key_of(entry["vault_path"]) if "vault_path" in entry else entry["path"]
 
 
 #: The two paths in the body of an entry that moves, trashes or recovers something, each written by `repr`.
 _REPR = r"""('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")"""
 _BOTH_ENDS = re.compile(rf"\w+ (directory )?{_REPR} → {_REPR} via ")
-#: Imports older than their provenance say their number in their fixed sentence.
-_IMPORTED = re.compile(r"Copied (\d+) selected file")
+#: Older import entries can carry one destination per line in their body.
+_IMPORT_PATH = re.compile(r"- .+ -> (.+) sha256=[0-9a-f]{64}")
 
 
 class _Tracks:
     """The pages that the log speaks of, each under its present key."""
 
-    def __init__(self) -> None:
+    def __init__(self, vault_root: Path) -> None:
+        self.root = vault_root
         self.pages: dict[str, Page] = {}
         self.seen: list[Page] = []
 
-    def at(self, key: str) -> Page:
+    def get(self, key: str) -> Page | None:
         page = self.pages.get(key)
+        if page is None and key.startswith("./"):
+            legacy = managed_relative(key[2:])
+            if legacy in self.pages and self._legacy_matches(key, legacy):
+                page = self.pages.pop(legacy)
+                self.pages[key] = page
+                page.key = page.home = key
+        return page
+
+    def at(self, key: str) -> Page:
+        page = self.get(key)
         if page is None:
             page = self.pages[key] = Page(key, key)
             self.seen.append(page)
         return page
+
+    def _legacy_matches(self, exact: str, legacy: str) -> bool:
+        from .vault_store import read as store_read
+
+        alternate = managed_join(legacy) if exact[2:] == legacy else legacy
+        return not any(store_read.holds_file(self.root, path) for path in (alternate + ".md", alternate))
 
     def follow(self, entry: Mapping[str, Any], how: str) -> None:
         """Move what an entry moved. The trash is a place like any other, from which a recovery brings a page back."""
@@ -216,8 +246,16 @@ class _Tracks:
             return
         old, new = key_of(ast.literal_eval(ends[2])), key_of(ast.literal_eval(ends[3]))
         if how == RESTORED:
-            new = entry["path"]
-        for key in self._below(old, folder=ends[1] is not None or " kind=directory" in entry["body"]):
+            new = _entry_key(entry)
+        folder = ends[1] is not None or " kind=directory" in entry["body"]
+        keys = self._below(old, folder=folder)
+        legacy = managed_relative(old.removeprefix("./"))
+        for key in self._below(legacy, folder=folder):
+            exact = old + key[len(legacy):]
+            if exact not in self.pages and self._legacy_matches(exact, key):
+                self.at(exact)
+                keys.append(exact)
+        for key in keys:
             page = self.pages.pop(key)
             page.key = new + key[len(old):]
             page.removed = how == TRASHED
@@ -234,45 +272,56 @@ class _Tracks:
 def read_log(vault_root: Path, days: Days) -> LogReading:
     """The pages, facts, rows and imports that the log says were kept or changed in `days`, as they stand now."""
     from . import vault
+    from .collection_store.connection import CollectionStoreError, CollectionStoreUnavailable
 
-    files = list(vault.operation_log_files(vault_root))
-    reading = LogReading(whole=None not in files)
-    tracks = _Tracks()
+    files = []
+    store_unread = False
+    try:
+        files.extend(vault.operation_log_files(vault_root))
+    except (CollectionStoreError, CollectionStoreUnavailable, sqlite3.Error):
+        store_unread = True
+        files.append(None)
+    except (OSError, ValueError):
+        files.append(None)
+    reading = LogReading(whole=None not in files, store_unread=store_unread)
+    tracks = _Tracks(vault_root)
     rows: dict[tuple[str, str], Row] = {}
     chunks: set[str] = set()
-    clock: dt.datetime | None = None
     for entry in _oldest_first(files):
         try:
-            stamp = days.stamp(entry["date"], clock)
+            stamp = days.stamp(entry["date"])
         except ValueError:
-            reading.undated += 1
             continue
-        clock = stamp.order
         how, inside = LOG_OPERATIONS.get(entry["op"]), stamp in days
         if how in (MOVED, TRASHED, RESTORED):
             tracks.follow(entry, how)
         elif how == FACT:
             how = _read_fact(tracks, entry, stamp, inside)
         elif how == ROW:
-            how = _read_row(rows, entry, stamp) if inside else NEITHER
+            how = _read_row(rows, entry, stamp, inside)
         elif entry["op"] == "adopt-copy":
             provenance = entry.get("provenance") or {}
             chunk = provenance.get("import_chunk")
-            if inside and (chunk is None or chunk not in chunks):
-                stated = _IMPORTED.match(entry["body"])
-                files_filed = provenance.get("files", int(stated[1]) if stated else None)
-                reading.imports.append(Import(stamp, files_filed if type(files_filed) is int else None))
-            chunks.add(chunk)
+            if inside and (not isinstance(chunk, str) or chunk not in chunks):
+                paths = provenance.get("paths")
+                if not isinstance(paths, list):
+                    paths = [match[1] for line in entry["body"].splitlines() if (match := _IMPORT_PATH.fullmatch(line))]
+                named = tuple(path for path in paths if isinstance(path, str))
+                reading.imports.append(Import(stamp, named))
+                for path in named:
+                    tracks.at(key_of(path))
+            if isinstance(chunk, str):
+                chunks.add(chunk)
         elif how in (KEPT, CHANGED) and (inside or entry["op"] == "add"):
-            page = tracks.at(entry["path"])
+            page = tracks.at(_entry_key(entry))
             if inside:
                 # A revision of a Source logs `add` once more.
                 page.count(CHANGED if page.is_source else how, stamp)
             page.is_source = page.is_source or entry["op"] == "add"
             page.is_file = page.is_file or entry["op"] == "preserve"
         if inside and how is None:
-            reading.others.append(entry["path"])
-    reading.pages = [page for page in tracks.seen if page.stamp or any(fact.stamp for fact in page.facts.values())]
+            reading.others.append(_entry_key(entry))
+    reading.pages = tracks.seen
     reading.rows = [row for row in rows.values() if row.stamp]
     return reading
 
@@ -282,7 +331,7 @@ def _oldest_first(files: list[list[dict[str, Any]] | None]) -> Iterator[dict[str
 
     New entries stand on top, but at the end of a log that has no line of dashes under its head.
     """
-    live, *archives = [entries or [] for entries in files]
+    live, *archives = [entries or [] for entries in files] or [[]]
     archives.sort(key=lambda entries: max((entry["date"] for entry in entries), default=""))
     for entries in (*archives, live):
         times = [entry["date"] for entry in entries if "T" in entry["date"]]
@@ -294,28 +343,41 @@ def _read_fact(tracks: _Tracks, entry: Mapping[str, Any], stamp: Stamp, inside: 
     operation, head = fact_of_entry(entry["body"])
     how = FACT_OPERATIONS.get(operation)
     if how == REMOVED:
-        page = tracks.pages.get(entry["path"])
+        page = tracks.get(_entry_key(entry))
         if head is not None and page is not None and head in page.facts:
             page.facts[head].removed = True
     elif inside and how in (KEPT, CHANGED):
-        facts = tracks.at(entry["path"]).facts
+        facts = tracks.at(_entry_key(entry)).facts
         fact = facts.setdefault(object() if head is None else head, Fact(head))
         fact.count(how, stamp)
         fact.removed = False
     return how
 
 
-def _read_row(rows: dict[tuple[str, str], Row], entry: Mapping[str, Any], stamp: Stamp) -> str | None:
-    """Count the audit event of one row; returns what it counts as, None when the event cannot be read."""
+def _read_row(rows: dict[tuple[str, str], Row], entry: Mapping[str, Any], stamp: Stamp, inside: bool) -> str:
+    """Count a readable audit event. Without its identity there is no row to admit."""
     try:
         event = json.loads(entry["body"][entry["body"].index("{"):])
         collection_id, key, manifest_path = event["collection_id"], event["item_key"], event["manifest_path"]
         before, after = event["before_item_hash"], event["after_item_hash"]
     except (ValueError, KeyError, TypeError):
-        return None
-    if key is None or after is None:
         return NEITHER
-    row = rows.setdefault((collection_id, key), Row(collection_id, key, manifest_path))
+    if key is None:
+        return NEITHER
+    if not all(isinstance(value, str) for value in (collection_id, key, manifest_path)):
+        return NEITHER
+    identity = collection_id, key
+    row = rows.get(identity)
+    if row is None:
+        if not inside or after is None:
+            return NEITHER
+        row = rows[identity] = Row(collection_id, key, manifest_path)
+    row.manifest_path = manifest_path
+    if isinstance(canonical := event.get("canonical_path"), str) and canonical:
+        row.canonical_path = canonical
+    row.removed = after is None and before is not None
+    if row.removed or after is None or not inside:
+        return NEITHER
     how = KEPT if before is None else CHANGED
     row.count(how, stamp)
     return how

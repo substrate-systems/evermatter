@@ -7,6 +7,7 @@ entries of the log, which `saves_of_days.read_log` hands over. Both give the row
 from __future__ import annotations
 
 import datetime as dt
+import json
 import sqlite3
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
@@ -56,21 +57,25 @@ class Rows:
     others: int = 0
     unread: int = 0
 
-    def add(self, title: str, found: Iterable[Thing], label: Callable[[Any], str | None]) -> None:
-        """Count the rows of one collection and make their items; `label` names a row that is still there."""
-        by_state: dict[str, list[Thing]] = {}
+    def add(self, title: str, found: Iterable[Thing], labels: Callable[[list], dict], present: Callable) -> None:
+        """Count the admitted rows and fetch labels in a batch for rows listed individually."""
+        by_state: dict[tuple[str, bool], list[Thing]] = {}
         for row in found:
-            by_state.setdefault(REMOVED if row.removed else KEPT if row.kept else CHANGED, []).append(row)
-        for state, rows in by_state.items():
+            state = REMOVED if row.removed else KEPT if row.kept else CHANGED
+            by_state.setdefault((state, present(row)), []).append(row)
+        named = labels([row for (state, exists), rows in by_state.items()
+                        if exists and state != REMOVED and len(rows) <= MOST_ALONE for row in rows])
+        for (state, exists), rows in by_state.items():
             self.counts[state] += len(rows)
-            where = {} if state == REMOVED else {"collection": title}
+            where = {"collection": title} if exists and state != REMOVED else {}
             if len(rows) > MOST_ALONE:
                 newest = max((row.stamp for row in rows), key=lambda stamp: stamp.order)
-                self.items.append(_item(newest, {"did": state, "kind": "rows", "count": len(rows), **where}))
+                missing = {"name": "rows not found now"} if not exists and state != REMOVED else {}
+                self.items.append(_item(newest, {"did": state, "kind": "rows", "count": len(rows), **where, **missing}))
                 continue
             for row in rows:
-                named = {} if state == REMOVED else {"name": label(row) or "a row"}
-                self.items.append(_item(row.stamp, {"did": state, "kind": "row", **named, **where}))
+                name = {} if state == REMOVED else {"name": (named.get(row) or "a row") if exists else "a row not found now"}
+                self.items.append(_item(row.stamp, {"did": state, "kind": "row", **name, **where}))
 
 
 def _item(stamp: Stamp, fields: dict[str, Any]) -> Item:
@@ -100,7 +105,8 @@ def read_rows(vault_root: Path, days: Days, logged: Iterable[Row], visible: Call
             rows = stored
         except (runtime.QueryError, connection.CollectionStoreError, connection.CollectionStoreUnavailable,
                 collections.CollectionError, sqlite3.Error, OSError):
-            rows.unread += 1
+            # A file-mode audit can predate a move into the store. Without the store, its projection proves no row.
+            return Rows(unread=1)
     for collection_id, found in by_collection.items():
         if visible(found[0].manifest_path):
             _read_files(vault_root, collection_id, found, visible, rows)
@@ -110,22 +116,22 @@ def read_rows(vault_root: Path, days: Days, logged: Iterable[Row], visible: Call
 def _read_store(session: Any, days: Days, logged: Mapping[str, list[Row]], visible: Callable[[str], bool],
                 rows: Rows) -> dict[str, list[Row]]:
     """Read the rows of the store into `rows`; returns the logged rows of the collections that it does not hold."""
-    from .collection_store import receipt_names
     from .query_engine import runtime
 
     conn = session.connection
     held = {row[0] for row in conn.execute("SELECT collection_id FROM collections")}
     found: dict[str, dict[int, _StoredRow]] = {}
     unnamed: Counter = Counter()
-    for txn_id, collection_id, operation, stamp in _transactions(conn, days):
+    for collection_id, operation, stamp, row_id, effect, first, retracted in _transactions(conn, days):
         how = _operation_count(operation)
         if how is None:
             unnamed[collection_id] += 1
-        elif how == ROW:
+        elif how == ROW and row_id is not None:
             in_collection = found.setdefault(collection_id, {})
-            for row_id, effect in _effects(conn, txn_id):
-                in_collection.setdefault(row_id, _StoredRow(row_id)).count(effect, stamp)
-    for collection_id in {*found, *unnamed, *logged} & held:
+            if effect in ("insert", "update", "resume"):
+                effect = KEPT if effect == "insert" or effect == "resume" and first else CHANGED
+                in_collection.setdefault(row_id, _StoredRow(row_id, removed=retracted)).count(effect, stamp)
+    for collection_id in sorted({*found, *unnamed, *logged} & held):
         try:
             admitted = session.admit_lookup(collection_id, visit_rows=False)
         except runtime.QueryError as error:
@@ -140,13 +146,9 @@ def _read_store(session: Any, days: Days, logged: Mapping[str, list[Row]], visib
         for row in _logged_rows(conn, admitted, logged.get(collection_id, ())):
             earlier = in_collection.setdefault(row.row_id, row)
             earlier.kept, earlier.changed = row.kept or earlier.kept, earlier.changed or row.changed
-        _mark_removed(conn, in_collection)
-        fields = receipt_names.related_pages.subject_fields(manifest)
-
-        def label(row: _StoredRow, collection_id=collection_id, manifest=manifest, fields=fields) -> str | None:
-            return receipt_names.row_label(manifest, session.lookup_values(collection_id, row.row_id, fields))
-
-        rows.add(manifest.title, in_collection.values(), label)
+        released = _released_rows(session, collection_id, in_collection, visible)
+        rows.add(manifest.title, released, lambda wanted, manifest=manifest: _store_labels(session, manifest, wanted),
+                 lambda row: not row.removed)
     return {collection_id: found for collection_id, found in logged.items() if collection_id not in held}
 
 
@@ -156,32 +158,64 @@ def _operation_count(operation: str) -> str | None:
     return NEITHER if operation in mutation_terminal.CONTROL_OPERATIONS else ROW_OPERATIONS.get(operation)
 
 
-def _transactions(conn: sqlite3.Connection, days: Days) -> list[tuple[int, str, str, Stamp]]:
+def _transactions(conn: sqlite3.Connection, days: Days) -> Iterable[tuple]:
     """The transactions of the days, oldest first, found from the newest one back."""
     start, end = days.bounds()
+    start, end = start.astimezone(dt.UTC), end.astimezone(dt.UTC)
     inside = []
-    for txn_id, collection_id, operation, committed_at in conn.execute(
-            "SELECT txn_id, collection_id, operation, committed_at FROM txns ORDER BY txn_id DESC"):
+    row_operations = json.dumps([operation for operation, how in ROW_OPERATIONS.items() if how == ROW])
+    for collection_id, operation, committed_at, row_id, effect, first, retracted in conn.execute(
+            "SELECT t.collection_id, t.operation, t.committed_at, e.row_id, e.effect, e.version_before IS NULL, "
+            "r.retracted_txn IS NOT NULL "
+            "FROM txns t LEFT JOIN audit_effects e ON e.txn_id=t.txn_id "
+            "AND t.operation IN (SELECT value FROM json_each(?)) "
+            "AND e.effect IN ('insert', 'update', 'resume') "
+            "LEFT JOIN item_rows r ON r.row_id=e.row_id ORDER BY t.txn_id DESC", (row_operations,)):
         stamp = days.stamp(committed_at)
         if stamp.order < start - _CLOCK_MARGIN:
             break
         if start <= stamp.order < end:
-            inside.append((txn_id, collection_id, operation, stamp))
-    return inside[::-1]
+            inside.append((collection_id, operation, stamp, row_id, effect, first, bool(retracted)))
+    return reversed(inside)
 
 
-def _effects(conn: sqlite3.Connection, txn_id: int) -> Iterable[tuple[int, str]]:
-    """Each row that a transaction added or changed. A held candidate and a retraction are neither."""
-    for row_id, effect, first in conn.execute(
-            "SELECT row_id, effect, version_before IS NULL FROM audit_effects "
-            "WHERE txn_id = ? AND row_id IS NOT NULL AND effect IN ('insert', 'update', 'resume')", (txn_id,)):
-        yield row_id, KEPT if effect == "insert" or effect == "resume" and first else CHANGED
+def _released_rows(session, collection_id: str, found: Mapping[int, _StoredRow], visible: Callable) -> list[_StoredRow]:
+    """Apply the canonical decision to each row, including a retained row with a recorded retraction."""
+    from .governance import egress
+
+    if not found:
+        return []
+    retracted = {row_id for row_id, row in found.items() if row.removed}
+    session.charge_visits(len(found))
+    released = []
+    for ids, retained in ((found.keys() - retracted, False), (retracted, True)):
+        if not ids:
+            continue
+        for subject in session.authorization.iter_subjects(collection_id, row_ids=ids, retained=retained):
+            session.check()
+            if visible(subject.basis.subject.path) and session.authorization.decision(subject).level >= egress.LEVEL_FULL:
+                released.append(found[subject.row_id])
+    return released
 
 
-def _mark_removed(conn: sqlite3.Connection, found: Mapping[int, _StoredRow]) -> None:
-    for row in found.values():
-        row.removed = conn.execute(
-            "SELECT 1 FROM item_rows WHERE row_id = ? AND retracted_txn IS NULL", (row.row_id,)).fetchone() is None
+def _store_labels(session, manifest, wanted: list[_StoredRow]) -> dict[_StoredRow, str | None]:
+    from .collection_store import receipt_names, typed_storage
+    from .query_engine.runtime import QueryError
+
+    if not wanted or not session.reads_every_field(manifest.collection_id):
+        return {}
+    targets = {row.row_id: row for row in wanted}
+    conn = session.connection
+    values = [dict(zip(("row_id", "collection_id", "encoding", "values_json"), record, strict=True))
+              for record in conn.execute(
+                  "SELECT row_id,collection_id,encoding,values_json FROM items "
+                  "WHERE collection_id=? AND row_id IN (SELECT value FROM json_each(?))",
+                  (manifest.collection_id, json.dumps(list(targets))))]
+    try:
+        return {targets[record["row_id"]]: receipt_names.row_label(manifest, json.loads(record["values_json"]))
+                for record in typed_storage.hydrate(conn, values, check=session.check)}
+    except (typed_storage.TypedStorageError, ValueError, TypeError) as error:
+        raise QueryError("QUERY_UNAVAILABLE") from error
 
 
 def _logged_rows(conn: sqlite3.Connection, admitted: Any, logged: Iterable[Row]) -> Iterable[_StoredRow]:
@@ -191,33 +225,48 @@ def _logged_rows(conn: sqlite3.Connection, admitted: Any, logged: Iterable[Row])
     wanted = {row.key: row for row in logged}
     if not wanted:
         return
-    for row_id, raw in conn.execute(
-            "SELECT row_id, item_key FROM item_rows WHERE collection_id = ?", (admitted.collection_id,)):
+    for row_id, raw, retracted in conn.execute(
+            "SELECT row_id, item_key, retracted_txn IS NOT NULL FROM item_rows WHERE collection_id = ?",
+            (admitted.collection_id,)):
         if (row := wanted.get(typed_rows.decode_item_key(admitted.layout, raw))) is not None:
-            yield _StoredRow(row_id, kept=row.kept, changed=row.changed)
+            yield _StoredRow(row_id, kept=row.kept, changed=row.changed, removed=bool(retracted))
 
 
 def _read_files(vault_root: Path, collection_id: str, found: list[Row], visible: Callable[[str], bool],
                 rows: Rows) -> None:
     """Read the rows of one collection in files into `rows`."""
-    from . import record_formats
+    from . import record_formats, record_governance
     from .collection_store import receipt_names
 
-    title, manifest, present = "", None, {}
+    default_authorize = record_governance.full_release_filter(vault_root)
     try:
         manifest = _file_collection(vault_root, collection_id, found[0].manifest_path)
-        if manifest is not None:
-            if not visible(manifest.path):
-                return
-            title = manifest.title
-            present = {record.identity.key: record.values
-                       for record in record_formats.read_served_snapshot(vault_root, manifest).records}
+        if manifest is None:
+            rows.unread += 1
+            return
+        if not (visible(manifest.path) and default_authorize(manifest.path) and visible(manifest.storage.source)):
+            return
+        authorize = record_governance.full_release_filter(vault_root, items_under=manifest.storage.source)
+        denied = set()
+
+        def admits(path: str) -> bool:
+            if visible(path) and authorize(path):
+                return True
+            denied.add(path)
+            return False
+
+        if not admits(manifest.storage.source):
+            return
+        present = {record.identity.key: record.values for record in
+                   record_formats.read_served_snapshot(vault_root, manifest, authorize_path=admits).records}
     except (collections.CollectionError, OSError, ValueError):
         rows.unread += 1
         return
-    for row in found:
-        row.removed = row.key not in present
-    rows.add(title, found, lambda row: receipt_names.row_label(manifest, present[row.key]))
+    released = [row for row in found if row.key in present or
+                (admits(row.canonical_path) if row.canonical_path is not None else not denied)]
+    rows.add(manifest.title, released,
+             lambda wanted: {row: receipt_names.row_label(manifest, present[row.key]) for row in wanted},
+             lambda row: row.key in present)
 
 
 def _file_collection(vault_root: Path, collection_id: str, path: str) -> collections.CollectionManifest | None:

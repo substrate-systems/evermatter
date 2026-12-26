@@ -1123,7 +1123,7 @@ def test_preserve_appends_to_log(vault: Path, newline: str) -> None:
         today=TODAY,
     )
     text = _read(log_file)
-    assert "## [2026-05-25] preserve | Evidence/Rental/logged/logged.txt" in text
+    assert "## [2026-05-25] preserve | ./Knowledge Base/Evidence/Rental/logged/logged.txt" in text
     assert "Why preserved" in text
     assert text.index("## [2026-05-25] preserve") < text.index("Older log entry")
     if newline == "\r\n":

@@ -2135,7 +2135,8 @@ def _released_log(
         entry = _LOG_ENTRY_HEADING.fullmatch(heading.rstrip())
         if entry is None or _LOG_STAMP.fullmatch(entry.group("stamp")) is None or withholds(section):
             continue
-        path = released_path(_spellings(entry.group("title").strip()))
+        title = entry.group("title").strip()
+        path = released_path((title[2:],) if title.startswith("./") else _spellings(title))
         # A span that names no page, such as other code, withholds the entry too, which only thins the log.
         if path is None or any(released_path(_spellings(name)) is None for name in _code_spans(body)):
             continue

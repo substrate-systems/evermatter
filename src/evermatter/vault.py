@@ -13209,15 +13209,13 @@ def prepend_log_entry(
 ) -> str:
     """Insert a `## [date] <op> | <rel>` block after the log's `---` separator.
 
-    `rel_path_no_ext` is vault-relative POSIX without `.md`. The leading
-    the managed root is stripped from the title for compactness (matches
-    the existing add/edit/preserve log style); paths outside KB keep the
-    full vault-relative form so curated-tree writes stay traceable.
+    `rel_path_no_ext` is vault-relative POSIX without `.md`. The `./` marker distinguishes a full
+    path from older headings that stripped the managed-root prefix.
 
     Every command that writes the log builds its entry here. The test suite refuses an `op` that
     `saves_of_days.LOG_OPERATIONS` does not hold.
     """
-    title = managed_relative(rel_path_no_ext)
+    title = "./" + rel_path_no_ext.removeprefix("./")
     newline = document_newline(log_text)
     rendered_body = escape_wikilinks_for_log(body)
     # Only server-serialized audit events opt out; caller prose cannot mint log structure.
@@ -13522,6 +13520,9 @@ def _operation_log_entries(text: str, parser: MarkdownIt) -> list[dict[str, Any]
         stop = sections[index + 1] if index + 1 < len(sections) else len(tokens)
         end = tokens[stop].map[0] if stop < len(tokens) else len(lines)
         entry: dict[str, Any] = {"date": stamp, "op": op, "path": title}
+        if title.startswith("./"):
+            entry["vault_path"] = title[2:]
+            entry["path"] = managed_relative(title[2:])
         for token in tokens[at:stop]:
             # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
             if token.type != "fence" or token.info != "exomem-operation-v1" or token.level != 0:
@@ -13814,6 +13815,7 @@ def read_log_entries(vault_root: Path, rel_path_no_ext: str) -> list[dict[str, s
     title = rel_path_no_ext
     if title.endswith(".md"):
         title = title[: -len(".md")]
+    exact = "./" + title.removeprefix("./")
     title = managed_relative(title)
 
     log_file = kb_root(vault_root) / "log.md"
@@ -13829,7 +13831,7 @@ def read_log_entries(vault_root: Path, rel_path_no_ext: str) -> list[dict[str, s
     matches = list(_LOG_ENTRY_HEADER_RE.finditer(text))
     entries: list[dict[str, str]] = []
     for i, m in enumerate(matches):
-        if m.group(3).strip() != title:
+        if m.group(3).strip() not in (title, exact):
             continue
         body_start = m.end()
         body_end = matches[i + 1].start() if i + 1 < len(matches) else len(text)

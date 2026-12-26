@@ -92,7 +92,6 @@ from .vault import (
     canonical_vault_rel,
     content_hash,
     ensure_canonical_h1,
-    escape_wikilinks_for_log,
     filename_adjusted_warning,
     find_body_wikilinks,
     fit_filename,
@@ -104,6 +103,7 @@ from .vault import (
     numbered_stem,
     parse_frontmatter,
     plan_log_entries,
+    prepend_log_entry,
     read_guarded_text,
     render_wikilink_target,
     resolve_filename_slug,
@@ -1914,17 +1914,7 @@ def _resolve_source_path(vault_root: Path, kb_relative: str) -> Path | None:
 
 
 def _prepend_log_entry(text: str, *, date_iso: str, verb: str, rel_path: str, body: str) -> str:
-    """Insert `## [<date>] <verb> | <kb-relative-path>` entry just after the
-    log's `---` separator (newest entries at top)."""
-    title = managed_relative(rel_path)
-    new_entry = f"## [{date_iso}] {verb} | {title}\n\n{escape_wikilinks_for_log(body)}\n"
-    if new_entry in text:
-        return text
-    sep_idx = text.find(indexes.LOG_SEPARATOR)
-    if sep_idx == -1:
-        return text.rstrip() + "\n\n" + new_entry + "\n"
-    insertion_point = sep_idx + len(indexes.LOG_SEPARATOR)
-    return text[:insertion_point] + "\n" + new_entry + "\n" + text[insertion_point:]
+    return prepend_log_entry(text, date_iso=date_iso, op=verb, rel_path_no_ext=rel_path, body=body)
 
 
 def _activity_summary(

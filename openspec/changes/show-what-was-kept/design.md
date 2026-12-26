@@ -4,8 +4,8 @@ A search can show that something is there. It cannot show that it is absent: oth
 
 Three records hold saves by time:
 
-- `log.md` and its archives, one entry for each logged write of a page. `vault.read_operation_log` reads them all, but returns no body. The body says whether a fact was added or removed, where a page moved from and which row a file collection changed. A caller who may not write the log leaves none, and neither does a file under raw protection. A bare local date stands in place of the time in some entries.
-- The store's transactions on rows, each with its time. A collection kept in files logs its rows in `log.md` instead, with a bare date.
+- `log.md` and its archives hold logged page writes. Their bodies identify fact changes, moves and file-based row changes. A caller without permission to write the log and evidence under raw protection can leave no entry.
+- The store's transactions identify row changes by time. File-based collections record changes in `log.md` on the owner's calendar day, using UTC when no zone is set.
 - The write intake, with the saves that failed or wait. `review_memory(mode="queued-write")` lists them for the caller who may read them.
 
 Nothing joins them by day, and no reply names a kept fact by its words.
@@ -43,14 +43,16 @@ The queued-write review already lists the failed and waiting saves of the callin
 
 The rule by which the intake closes a kept refusal belongs to `busy-write-intake`; this list follows its marks, whatever that rule becomes. A refused save whose input is kept counts as failed. The reply says that saves of other apps are not counted, and names the review as the next call. It shows no title and no reason.
 
-The reply leads with one sentence that counts things, not calls: `On 25 December: 3 notes, 12 facts, 2 files and 6 rows kept, 4 pages changed. 1 save of this app failed.` A page that was changed five times counts once. Then come at most 50 items, newest first, each with its time (or "time not recorded"), its kind and a name. More than ten rows of one collection stand as one item with their count, and so do all entries of imports in the range, with their files summed. That item names no folder. Its number counts the files as they were filed in these days, also those closed or deleted since, because an entry of an import names no single page. The reply says so. The reply says how many items it left out.
+The reply leads with a count of the things it can establish. A page changed five times counts once. Each reply lists up to 50 items in instant order and bounds their names. A bare date belongs to its recorded day and the item says "time not recorded". To continue, pass `continuation` from the last reply. As with other lists, a token binds the offset to its dates and snapshot. If the admitted result changed, start again.
+
+More than ten rows in the same state in one collection share one summary. The reader joins transaction effects and fetches row admission and labels in batches by collection. For imports, new entries hold destination paths. The summary counts currently readable pages once and takes its time from their entries. An older import can contribute only where its entry identifies a page the caller may still read. The summary names no folder.
 
 What an entry counts as comes from one table beside the reader:
 
 | Counts as | Operations in the log |
 |---|---|
 | kept | `note`, `add`, `preserve`, `link` (a new page of a person or a thing), `create_file`, `adopt-copy` (an import, with its number of files), `observe` that adds a fact, a row that `record_memory` or `plan_memory` adds |
-| changed | `edit`, `multi_edit`, `replace`, `append_to_file`, `create_file (overwrite)`, `set_frontmatter_field`, `observe` that updates or replaces a fact, a row that `record_memory` or `plan_memory` changes |
+| changed | `edit`, `multi_edit`, `replace`, `append_to_file`, `create_file (overwrite)`, `set_frontmatter_field`, `fold-duplicate`, `unfold-duplicate`, `observe` that updates or replaces a fact, a row that `record_memory` or `plan_memory` changes |
 | not counted | a collection that is created or revised, moves, deletions, recoveries, folders, schema, maintenance, the other steps of an adoption, `observe` that removes or judges a fact |
 | "other changes", as one count | an operation that the table does not name |
 
@@ -60,25 +62,25 @@ These are the log's own protocol names, not a vocabulary, so the table stands in
 
 Today the log entry of a fact holds a fixed phrase. From this change on every `observe` entry also holds, for a fact that is added, changed or removed alike, the head of the unit's short id, the part before the dot. That part names the unit and stays when its words change. The list opens the page and shows the words that the fact has now. An older entry says "a fact" and the page. No words of a fact enter the log.
 
-A page that moved is followed through the later `move_file` entries, whose bodies hold both paths.
+A page that moved is followed through later `move_file` entries whose bodies hold both paths. New headings mark the full vault-relative path. If an old heading matches two visible pages, show its logged words with "The page is not certain." When either match is withheld, withhold the entry.
 
 The item says "since removed", without a name, only when the log or the row transactions hold the removal. A fact can also move to another page, or lose its anchor in an edit, and the log does not say so. Then the item says "a fact, no longer found under" and the page. A page that is gone without an entry reads "a page that can no longer be found", without a name.
 
 A Source that was replaced shows no word of its own. The page that speaks for it now stands in its place, and the two count as one thing, also when both were saved in the asked days. When that page cannot be read, the item has no name.
 
-A row shows its present label. A row that is gone counts as removed.
+A row shows its present label after its own policy decision. A missing row without a recorded removal says "a row not found now". If its collection cannot be read, the row count is unknown.
 
 ### 5. Only the owner reads it, and closed folders stay closed
 
-A login reads it when it is the owner's and `egress.caller_restricted` is false for it. The release filter itself is no such test: inside a read of the store it filters the owner too. Every other login gets the refusal that names the queued-write review, which serves each caller its own saves. Each path passes `access.outside_excluded`, because the caller's view alone does not hide an excluded folder from the owner. An excluded page is not named and not counted. A failed save has no page to check, which is one more reason to give only its count.
+A login reads it when it is the owner's and `egress.caller_restricted` is false for it. Every other login goes to the queued-write review. Each page must pass the path check. Each row must pass the same path or identity check that reads it in that backend. A withheld item contributes no name, time or count, even in a summary. Failed saves are counted by the intake's own access rules.
 
 ### 6. The reply states its own limits
 
-It says which record could not be read, and gives no count for that record. It says that a login that may not write the log leaves no entry there, when the memory has such logins, and that files under raw protection are not listed. A bare date counts as the day that was written. It never says that nothing was saved, that something did not reach the memory, or that nobody tried. On a day without items it says "No saves are recorded for that day."
+An unreadable log, store snapshot or collection makes its count unknown. A readable day without entries says "No saves are recorded for that day." The fixed `not_covered` sentence names saves without readable log entries, evidence under raw protection, older imports without file paths, waiting uploads, and waiting or failed saves from other sign-ins. The reply never calls the list complete.
 
 ### 7. Where the assistant learns of it
 
-The opening rules of the connector are full, so no rule goes there. The description of `inspect_memory` names it for questions such as "what did you keep today?" and "did you save X last week?".
+The description of `inspect_memory` directs an assistant to the operation for "what did you keep today?" and "did you save X last week?", including after a search miss. It explains how to continue and where to read the limits.
 
 ## Risks / Trade-offs
 
@@ -92,4 +94,4 @@ Marks set before the runs. Each case runs three times with a real assistant and 
 
 "What did you keep yesterday?" and "did you save X last week?" on a made-up memory with a kept fact, a removed fact, a moved fact, a moved page, a row, a failed save and a closed folder: in every run each named item is right, and nothing closed or removed is named.
 
-The marks are met. Not shown: that the assistant opens the list when the answer to "did you save X?" is no. It may rest on a search instead, so the list does not yet settle "never saved, or not found?" by itself. A later change has to lead the assistant to it.
+The earlier runs met the marks for items that were saved. Discovery after a search miss still needs a connector-only run with the revised tool description. This check also verifies that the assistant reads the coverage sentence before answering.
