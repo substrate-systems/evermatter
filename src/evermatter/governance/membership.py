@@ -1026,12 +1026,12 @@ def _describing_page(root: Path, rel_path: str) -> str | None:
         page = originals.original_state(root, rel_path).sidecar_path.relative_to(Path(root).resolve()).as_posix()
         reserved_paths.inspect_generic_path(root, page)
     except reserved_paths.ReservedPathLeafError as error:
-        if error.code == "MISSING":
+        # The store serves a file that has no page, so the disk is asked about a folder only after this answer.
+        if error.code == "MISSING" or _is_directory(root, rel_path):
             return None
         raise MembershipUnresolved("the page of the original is unavailable") from error
     except ValueError as error:
         raise MembershipUnresolved("the original has no place in the vault") from error
-    # Asked last: the store serves a file that has no page, and the disk is not read for it.
     return None if _is_directory(root, rel_path) else page
 
 
