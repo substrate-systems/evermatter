@@ -21,6 +21,17 @@ The system SHALL read each entry of `readonly` and `excluded` in `_access.yaml` 
 - **WHEN** a file hides pages that an earlier release left open
 - **THEN** its identity differs from the one that the earlier release gave it, so no index of that release counts as current
 
+### Requirement: An entry holds its folder whatever the registries name
+In the `root` layout, where a note area or a home is a top folder, an entry `Notes/<X>/...` SHALL hold both `Notes/<X>/...` and `<X>/...`, whether or not a registry names `<X>` as an area or a home. An `<X>` that is a name of the product's own SHALL be the exception: `Notes/Sources` holds nothing in `Sources/`. So no change of a registry opens a folder. In the `nested` layout an entry SHALL hold the place as written.
+
+#### Scenario: A tool adds or removes the home of a closed folder
+- **WHEN** the file says `excluded: [Notes/Diary]`, and a registry then gains or loses a home with the folder `Notes/Diary`
+- **THEN** the pages below `Notes/Diary/` and below `Diary/` are excluded, before and after
+
+#### Scenario: An index from before both places counted
+- **WHEN** a `root` vault has an entry `Notes/Diary`
+- **THEN** the file's identity differs from the one that the earlier release gave it, and each other vault keeps its identity
+
 ### Requirement: A fault in the access file opens nothing that was closed
 Whatever `_access.yaml` says beyond entries of `readonly` and `excluded` SHALL be a fault, an unknown key, an entry that names no folder and an entry with a YAML tag other than `!!str` included. While the file has a fault, the system SHALL keep closed each folder that either the rules in force before or a readable entry of the file closes, also after a restart. With no earlier rules, the readable entries SHALL apply alone.
 
@@ -65,8 +76,8 @@ In a Cloud cell, where the owner has neither way, the system SHALL let the owner
 - **THEN** the call is refused, and the file keeps its bytes
 
 #### Scenario: A tool names the folder around an entry
-- **WHEN** the file has `excluded: [Notes/Diary]` and a call saves `excluded: [Notes]`
-- **THEN** the file changes, because `Notes/Diary` stays excluded
+- **WHEN** the file has `excluded: [Sources/Diary]` and a call saves `excluded: [Sources]`
+- **THEN** the file changes, because `Sources/Diary` stays excluded
 
 #### Scenario: A tool moves the file away
 - **WHEN** a call moves, deletes or restores the file, or deletes the folder that holds the file that `_access.yaml` links to

@@ -319,7 +319,7 @@ def _publication_policy_evidence(
         return None
     # The same identity as `policy_fingerprint`: a recall checkpoint is published only while the two agree.
     rules = _decided(root, str(path), raw)
-    return PublicationPolicySnapshot(_bound_to_areas(rules.fingerprint)), rules.tiers if rules.known else None
+    return PublicationPolicySnapshot(_bound_to_areas(rules)), rules.tiers if rules.known else None
 
 
 def _policy_signature(path: Path) -> _PolicySignature:
@@ -333,12 +333,18 @@ def _policy_signature(path: Path) -> _PolicySignature:
     )
 
 
-def _bound_to_areas(fingerprint: str) -> str:
-    """The identity of exact policy bytes, bound to the areas that read its tiers in a `root` vault."""
+def _bound_to_areas(rules: _Rules) -> str:
+    """The identity of exact policy bytes, bound to the areas that read its tiers in a `root` vault.
+
+    An earlier release read an entry below `Notes/` there at one place alone, so its indexes do not count as current.
+    """
     # layout imports modules that import access, so it waits for the first call.
     from . import layout
 
-    return layout.fold_selector_identity(fingerprint)
+    bound = layout.fold_selector_identity(rules.fingerprint)
+    if all(layout.tier_selectors(tuple(tier)) == layout.read_selectors(tuple(tier)) for tier in rules.tiers.values()):
+        return bound
+    return hashlib.sha256(f"{bound}\0every place".encode()).hexdigest()
 
 
 def _empty_policy() -> dict[str, list[str]]:
@@ -419,7 +425,7 @@ def _degraded_state(vault_root: Path, key: str) -> _PolicyState:
     """
     kept = _in_force(vault_root, key)
     if kept is not None:
-        return _bound_to_areas(kept.fingerprint), kept.tiers, False
+        return _bound_to_areas(kept), kept.tiers, False
     return UNAVAILABLE_POLICY_FINGERPRINT, _empty_policy(), True
 
 
@@ -623,7 +629,7 @@ def _policy_state(vault_root: Path) -> tuple[str, dict[str, list[str]], bool]:
     cached = _CACHE.get(key)
     if cached is not None and cached.signature == signature:
         _UNOPENED.pop(key, None)
-        return _bound_to_areas(cached.fingerprint), cached.tiers, False
+        return _bound_to_areas(cached), cached.tiers, False
     try:
         raw = path.read_bytes()
     except OSError as error:
@@ -647,7 +653,7 @@ def _policy_state(vault_root: Path) -> tuple[str, dict[str, list[str]], bool]:
         _keep(vault_root, rules)
     _CACHE[key] = rules
     _UNOPENED.pop(key, None)
-    return _bound_to_areas(rules.fingerprint), rules.tiers, False
+    return _bound_to_areas(rules), rules.tiers, False
 
 
 def _kb_relative(rel_path: str, translated_for: Layout | None = None) -> str:
@@ -688,7 +694,7 @@ def _matches(prefixes: list[str], kb_rel: str, *, translated: bool = False) -> b
     from . import layout
 
     # A tier is authored against the wrapper; the served layout reads it, and the file stays as written.
-    values = prefixes if translated else layout.read_selectors(tuple(prefixes))
+    values = prefixes if translated else layout.tier_selectors(tuple(prefixes))
     places = layout.tier_places(kb_rel)
     return any(_under(p, place) for p in values for place in places)
 
@@ -718,7 +724,7 @@ def matches_below(prefixes: list[str], folder: str) -> bool | None:
     if form and _matches(prefixes, form.rstrip("/")):
         return True
     # A tier is authored against the wrapper: its prefixes are read in the served layout, as `_matches` reads them.
-    inside = (prefix.replace("\\", "/").strip("/") for prefix in layout.read_selectors(tuple(prefixes)))
+    inside = (prefix.replace("\\", "/").strip("/") for prefix in layout.tier_selectors(tuple(prefixes)))
     return None if any(prefix and prefix.startswith(form) for prefix in inside) else False
 
 
@@ -883,12 +889,12 @@ def rules_refusal(vault_root: Path, rel_path: str, text: str | None) -> str | No
     if _owns_this_cell():
         return None
     _fingerprint, now, fail_closed = _policy_state(root)
-    closed = {_place(entry) for entry in layout.read_selectors(tuple(after.tiers["excluded"]))}
-    held = closed | {_place(entry) for entry in layout.read_selectors(tuple(after.tiers["readonly"]))}
+    closed = {_place(entry) for entry in layout.tier_selectors(tuple(after.tiers["excluded"]))}
+    held = closed | {_place(entry) for entry in layout.tier_selectors(tuple(after.tiers["readonly"]))}
     if fail_closed or any(
         entry and not _within(entry, kept)
         for tier, kept in (("excluded", closed), ("readonly", held))
-        for entry in layout.read_selectors(tuple(now[tier]))
+        for entry in layout.tier_selectors(tuple(now[tier]))
     ):
         return (f"the new text of `{ACCESS_FILENAME}` no longer closes or protects a folder that the file covers now. "
                 f"Keep every entry in its list and add the new one. {PERSON_OPENS}")
