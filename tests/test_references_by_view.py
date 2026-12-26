@@ -1318,9 +1318,10 @@ def test_the_answer_and_the_error_of_every_command_pass_the_gate(tmp_path: Path,
     assert wrong == [], wrong[:3]
 
 
-def test_the_owner_reads_every_reference_that_no_rule_withholds_from_them(tmp_path, hidden_by):
-    """An entry that names no file, or names one in another spelling, is no withheld page. A list that is read without
-    it is written back without it. The access file closes a page and withholds no text of an open one from the owner."""
+def test_the_owner_reads_every_reference_that_leads_to_no_hidden_page(tmp_path):
+    """An entry that names no file, or names an open one in another spelling, is no hidden page. A list that is read
+    without it is written back without it. A page that a rule withholds from the owner's session, or whose folder
+    `_access.yaml` closes, is in no reply, so no list names it."""
     kept = [
         "Notes/lonely.md", "[[Notes/lonely]]", "[[Notes/lonely#part|Lonely]]", f"{NOTES}/lonely.md", "lonely.md",
         "Notes/never.md", "[[Notes/never]]", "docs/setup.md", "../setup.md", "https://example.org/a.md",
@@ -1340,7 +1341,7 @@ def test_the_owner_reads_every_reference_that_no_rule_withholds_from_them(tmp_pa
 
     assert "__error__" in _call(vault, owner, "read_memory", path=f"{WITHHELD_DIR}/{NAME}.md")
     read = _call(vault, owner, "read_memory", path=PROBE)["frontmatter"]
-    assert read["sources"] == (kept if hidden_by == "rule" else listed)
+    assert read["sources"] == kept
     assert read["transcripts"] == kept
     assert _call(vault, owner, "read_memory", path=f"{NOTES}/one.md")["frontmatter"]["superseded_by"] == kept[0]
 
