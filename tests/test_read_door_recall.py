@@ -15,6 +15,7 @@ import sqlite3
 import threading
 import time
 from contextlib import closing, suppress
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import httpx
@@ -711,6 +712,24 @@ def test_a_worker_without_titles_explains_only_what_it_could_not_say(worker, eng
     assert found.verdict == verdict and named in found.classes
     assert bool(forbidding(found.verdict, found.classes)) is (verdict == "differs")
     assert asks_again(found) is (verdict == "told_apart")
+
+
+@pytest.mark.parametrize(("worker", "engine", "marked"), [
+    ({**{name: value for name, value in packet(omitted=["map"]).items() if name != "map"}, "vocabulary_delta": WORDS}, packet(), []),
+    (leads(lead(0), lead(1)), leads(lead(2), lead(0)), [read_door.mark({"kind": read_door.COLD_LEADS})]),
+], ids=["a cut beside a part told once", "no titles for the leads"])
+def test_a_clock_that_ticks_beside_a_cut_says_nothing_of_the_engine(worker, engine, marked):
+    """Catches a right recall that counts as wrong, and takes the command from the engine, because its rows were read a
+    second after the worker's."""
+    def said(reply, second):
+        row = {"read_at": f"2030-01-02T03:04:{second:02d}Z", "summary": "Two boats, read at 03:04 UTC"}
+        return mcp({**reply, "records": {"entries": [row]}})
+
+    began = datetime(2030, 1, 2, 3, 4, tzinfo=UTC).timestamp()
+    windows = (began + 5, began + 5.9), (began + 6, began + 6.9)
+    judged = lambda second: compare(said(worker, 5), said(engine, second), (marked, []), recall=True, observed=windows)  # noqa: E731
+    assert judged(6).verdict == "told_apart" and not forbidding(judged(6).verdict, judged(6).classes)
+    assert judged(40).verdict == "differs", "a time of outside its own read is no clock"
 
 
 @pytest.mark.parametrize("again", [False, True])

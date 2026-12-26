@@ -643,7 +643,7 @@ that it handed back is no answer, because Python answers its caller. The count s
 bypassed the door or served replies outside the sample.
 
 Require at least 1,000 full comparisons of at least 100 different requests, with no blocking difference.
-Check `same.count * 1000 >= compared * 999`. The share beside it, `not_wholly_compared.share`, is of the
+Check `same.count * 1000 >= (same.count + differs.count) * 999`. The share beside it, `not_wholly_compared.share`, is of the
 `answers`. It includes lost samples, unproven titles and replies with even one unchecked part, and stays at or
 under one in ten. Look at its reasons before a switch: nobody knows whether those answers were right. A
 replay on a copy that nothing changes asks the same requests without them. A successful retry gives no extra

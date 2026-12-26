@@ -10245,7 +10245,7 @@ def _show_links_by_title(vault_root: Path, result: dict) -> dict:
     if note_types.Basis(vault_root).selects(str(frontmatter.get("type") or "").casefold(), note_types.raw):
         return result
     visible = egress_module.visible_page_filter(vault_root)
-    resolver = find_module.borrow_query_resolver(vault_root, visible, schedule_rebuild=False)
+    resolver = find_module.borrow_page_titles(vault_root, visible, schedule_rebuild=False)
     if resolver is None:
         read_door_module.left_to_record(read_door_module.COLD_TITLES)
         return result

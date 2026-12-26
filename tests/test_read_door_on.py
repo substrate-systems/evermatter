@@ -844,6 +844,24 @@ def test_a_wrong_reply_that_the_door_served_is_found_after_the_caller_has_it(on,
     assert "Monday" not in str(said) and "Hidden" not in str(said)
 
 
+def test_a_wrong_reply_stays_counted_when_the_door_hands_the_second_look_back(on):
+    """Catches a served reply that was wrong and that no count holds any more, because the second look ended otherwise."""
+    async def scenario():
+        async with on:
+            def engine(attempt):
+                if len(on.in_door) == 1:
+                    return leaves(WRONG)(attempt)
+                attempt.reason, attempt.kept_back = "withheld", {"withheld:x": "withheld $.links[]"}
+
+            on.engine = engine
+            assert await on.read(gets=WRONG) == "served"
+            return await on.compared()
+
+    found = asyncio.run(scenario())
+    assert (found["sampled"], found["differs"]["count"], found["only_the_door_kept_back"]) == (1, 1, 0), found
+    assert "truth" in found["blocks_a_switch"]
+
+
 def test_a_launcher_that_compares_nothing_is_served_nothing_and_told_so(on, command, monkeypatch):
     """Catches a new door behind the ingress of an older launcher, which serves every read while nobody compares one and
     the status reads as on a healthy first day. An upgrade replaces the door, and not the launcher."""
@@ -1508,7 +1526,7 @@ def test_a_page_too_many_that_nobody_decided_keeps_a_withdrawn_command_in_the_sh
     """Catches a command that comes back by itself although a read of this release may have shown what the caller may not
     see. It forbids no switch that a person makes, and here no person looks."""
     async def then(door):
-        monkeypatch.setattr(read_door_shadow, "EQUAL_IN_A_THOUSAND", 750)
+        monkeypatch.setattr(read_door_shadow, "NOT_COMPARED_IN_A_HUNDRED", 100)
         door.shadow.keep([read_door_shadow.Read(
             "read_memory", compared=read_door_shadow.Compared("store_moved", ("governance",)), moved=True)], [])
         for _ in range(3):
@@ -1516,7 +1534,7 @@ def test_a_page_too_many_that_nobody_decided_keeps_a_withdrawn_command_in_the_sh
             await on.compared()
         found = door.status()
         assert found["withdrawn"]["read_memory"]["blocks_a_switch"] == [
-            "governance differences that no second read decided: 1"]
+            "governance differences that no second read confirmed: 1"]
         assert found["shadow"]["read_memory"]["this_release"]["blocks_a_switch"] == [], "control: nothing else is left"
         assert found["on_unproven"] == {}, "the status says it in one line"
 

@@ -10812,6 +10812,26 @@ def await_query_resolver_build(vault_root: Path, seconds: float):
     return None
 
 
+#: How long a page read that only compares the two readers waits for a current table of titles. Nobody waits for its reply.
+COMPARED_TITLES_SECONDS = 5.0
+
+
+def borrow_page_titles(vault_root: Path, visible: Callable[[str], bool] | None = None, *, schedule_rebuild: bool = True):
+    """`borrow_query_resolver` for the links and pictures that a page read shows.
+
+    A caller's own read never waits: with no current table it shows the links as stored. The read that repeats a
+    comparison (`read_door.asked_again`) waits for the one build, because only a current table can show whether the
+    read engine named the titles right.
+    """
+    from . import read_door
+
+    root = Path(vault_root)
+    resolver = borrow_query_resolver(root, visible, schedule_rebuild=schedule_rebuild)
+    if resolver is None and read_door.asked_again():
+        return await_query_resolver_build(root, COMPARED_TITLES_SECONDS)
+    return resolver
+
+
 def await_store_title_resolver(vault_root: Path, seconds: float):
     """Use the store service's existing corpus publisher for a cold title read."""
     from . import semantic_contract

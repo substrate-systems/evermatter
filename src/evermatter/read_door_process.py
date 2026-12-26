@@ -69,9 +69,9 @@ BUSY_SECONDS = 30.0
 
 #: What a reply says somewhere when it is an error. Text of a page holds these quotes only behind a backslash.
 _ERROR = re.compile(rb'"isError"\s*:\s*true|"error"\s*:')  # nosemgrep: ep-word-regex -- the protocol's own member names
-#: How many replies wait for the worker's answer at most: the copies of recalls that the ingress sends at a time, and one
-#: sample.
-HELD_REPLIES = 9
+#: How many replies wait for the worker's second answer at most: the copies of recalls and those of the other commands
+#: that the ingress sends at a time, and one sample.
+HELD_REPLIES = 17
 
 
 @dataclass(frozen=True)
@@ -611,8 +611,8 @@ class Gate:
                         if again:
                             compared = dataclasses.replace(compared, notice=read_door_shadow.told_of_saves(
                                 worker.body, self._body(newer) if later.served else None, rest=scope["path"] != "/mcp"))
-                    # A second answer cannot clear a page shown only by the first one.
-                    at_once = sampled or first is not None or not let_in or command in ("read_memory", "record_memory")
+                    # Nobody got this reply, so a second read may decide whether a change explains a page too many.
+                    at_once = sampled or first is not None or not let_in
                     compared = read_door_shadow.settled(
                         compared, moved=moved, marked=marks is not None, again=again, at_once=at_once)
             wrong = [] if compared is None or not sampled else read_door_shadow.forbidding(
@@ -644,7 +644,8 @@ class Gate:
                 decision = read_door_shadow.Compared(read_door_shadow.LOGIN_ENDED, (login,))
             elif gone:
                 decision = read_door_shadow.Compared(read_door_shadow.FIRST_REPLY_GONE, earlier.classes)
-            elif earlier is not None and compared is not None and not ended_since:
+            elif earlier is not None and compared is not None and not ended_since and (confirmed or not doubted):
+                # A first reply that was wrong stands as it is, unless the second one confirms it.
                 if compared.verdict in ("differs", read_door_shadow.ONLY_THE_DOOR):
                     # Preserve a first blocking class even when the second reply fails differently.
                     prior = read_door_shadow.forbidding(earlier.verdict, earlier.classes)

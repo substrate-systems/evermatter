@@ -19,8 +19,9 @@ which begins with the command in the shadow.
 
 A change of the store between the two reads explains a difference as well as a fault does, and so does a save that failed
 between them, which each process tells the caller of. Both then read once more. Keep both observations and count the
-request only once, with its original timings. A governance difference counts at once in a page read, a records query,
-a reply that a caller got or a second read.
+request only once, with its original timings. A governance difference counts at once in a reply that a caller got, and in a
+second read. In the first read of a shadow, a change of the store or of a rule has both read once more: a page that was
+saved or closed to the caller between the two reads looks like one that the engine should have kept back.
 
 After a save the worker serves the map of an earlier build until its next one is ready, and the engine reads the rows as
 they stand. That excuses nothing: a difference beside such a map only waits (``WORKER_BEHIND``). The worker answers once
@@ -144,7 +145,7 @@ _ASKED_AGAIN = (TITLES_UNKNOWN, STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, SU
 #: comparison either.
 WORKER_WARMING = "worker_warming"
 #: The classes that name another verdict beside a difference that it does not explain. None forbids a switch by itself.
-_EXCUSES = (read_door.COLD_TITLES, WORKER_WARMING, TOLD_APART, WORKER_CUT, WORKER_BEHIND, SUMMARY_UNKNOWN)
+_EXCUSES = (read_door.COLD_TITLES, TITLES_UNKNOWN, WORKER_WARMING, TOLD_APART, WORKER_CUT, WORKER_BEHIND, SUMMARY_UNKNOWN)
 #: What such a worker says in place of the list. No other key stands beside the state.
 _NOT_COUNTED = ({"state": "unavailable"}, {"state": "warming"})
 #: The fields of a skill's block that such a worker has no answer for.
@@ -744,7 +745,8 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         uneven = uneven or notice or quotes or any(name in _omitted(reply) for reply in (mine, its) for name in TOLD_ONCE)
         if (squeezed or uneven) and (whole := uncut(mine, its, squeezed)):
             excused[TOLD_APART] = found
-            found = [*_differences(*whole, left, kept), *_differences(*_in_both(mine, its))]
+            found = [*_differences(*whole, left, kept, observed=observed),
+                     *_differences(*_in_both(mine, its), observed=observed)]
     if quotes:
         excused[WORKER_WARMING] = quotes
     if ours.refused != theirs.refused:
@@ -783,8 +785,8 @@ def settled(compared: Compared, *, moved: bool, marked: bool, again: bool, at_on
     no comparison, however often, and neither is a summary that nobody could compare beside such saves (``SUMMARY_UNKNOWN``).
     Unknown marks explain no difference: they only keep equal replies from counting as equal.
 
-    A page that the caller may not see counts ``at_once`` for page reads, records queries, served replies and repeats.
-    A first search or recall in shadow can wait for a second read beside a change.
+    A page that the caller may not see counts ``at_once`` in a reply that somebody got and in a second read. The first
+    read of a shadow waits for a second one beside a change: the page may have been saved or closed between the two.
     """
     verdict, classes, notice = compared.verdict, compared.classes, compared.notice
     missing = () if marked else (_NOT_COMPARED + "marks",)
@@ -1073,8 +1075,12 @@ class Shadow:
 
     def keep(self, reads: list[Read], tallies: list[Tally], *, retry_of: str | None = None,
              decision: Compared | None = None) -> None:
-        """A retry supplies evidence for the original request. It earns no count, input or timing of its own."""
+        """A retry supplies evidence for the original request. It earns no count, input or timing of its own, unless this
+        release and this rule hold no row of that request: an upgrade lay between the two reads. Its answer is then the
+        only one that they can count."""
         now = time.time()
+        if retry_of is not None and self.compared(retry_of, judged=False) is None:
+            retry_of = None
         rows = [(
             now, __version__, read.command, read.copy, read.canary, read.reason, read.moved,
             read.request, read.input, read.worker_ms, read.door_ms,
@@ -1115,13 +1121,13 @@ class Shadow:
             self._connection.executemany("DELETE FROM reads WHERE id = ?", [row[:1] for row in old])
         return counted
 
-    def compared(self, copy: str) -> Compared | None:
-        """What the row of this copy says, if there is one."""
+    def compared(self, copy: str, *, judged: bool = True) -> Compared | None:
+        """What the row of this copy says, if there is one. Unless ``judged``, also a row without a comparison."""
         with self._lock:
             row = self._connection.execute(
                 "SELECT verdict, classes FROM reads WHERE copy = ? AND judge = ? AND release = ? AND retry_of IS NULL",
                 (copy, JUDGE, __version__)).fetchone()
-        return None if row is None or row[0] is None else Compared(row[0], tuple(json.loads(row[1] or "[]")))
+        return None if row is None or judged and row[0] is None else Compared(row[0] or "", tuple(json.loads(row[1] or "[]")))
 
     def withdrawn(self) -> dict[str, dict[str, Any]]:
         """The commands that a door gave back to the worker: where a served reply was wrong, and since when. One that
@@ -1185,9 +1191,9 @@ class Shadow:
 
     def against_return(self, command: str) -> list[str]:
         """What forbids that a withdrawn command is served again with nobody looking: also a read that may have shown a
-        page too many and that no second read decided."""
+        page too many and that no second read confirmed."""
         found = self._this_release(command)
-        undecided = f"{reply_judge.GOVERNANCE} differences that no second read decided: {found['undecided']}"
+        undecided = f"{reply_judge.GOVERNANCE} differences that no second read confirmed: {found['undecided']}"
         return [*found["blocks_a_switch"], *([undecided] if found["undecided"] else [])]
 
     def _this_release(self, command: str) -> dict[str, Any]:
@@ -1264,8 +1270,8 @@ class Shadow:
         kinds = [cls for cls in (*reply_judge.BLOCKING, NOTICE) if cls in found]
         others = sorted(found.difference(kinds))
         why = ", ".join(f"{verdict} {count}" for verdict, count in sorted(uncompared.items(), key=lambda item: (-item[1], item[0])))
-        # A page too many beside a change waits for a second read. Where none decided, nothing here forbids a switch, so
-        # a person has to look at those reads first.
+        # A page too many beside a change waits for a second read. Where none confirmed it, nothing here forbids a switch,
+        # so a person has to look at those reads first.
         undecided = sum(seen[reply_judge.GOVERNANCE] for verdict, seen in classes.items() if verdict not in JUDGED)
         more = []
         if verdicts["same"] * 1000 < told * EQUAL_IN_A_THOUSAND:
@@ -1293,7 +1299,7 @@ class Shadow:
                 f"{verdicts['same']} of {judged} full comparisons are equal"
                 f"; {uncompared.total()} of {answers} answers were not wholly compared" + (f" ({why})" if why else "")
                 + (f"; in {undecided} of them the engine may have sent what the caller may not see"
-                   f" ({reply_judge.GOVERNANCE}), and no second read decided it: look at them before a switch"
+                   f" ({reply_judge.GOVERNANCE}), and no second read confirmed it: look at them before a switch"
                    if undecided else "")
                 + (f"; what forbids a switch: {'; '.join(said)}" if said else "; nothing here forbids a switch")),
             "since": None if since is None else datetime.fromtimestamp(since, UTC).isoformat(timespec="seconds"),
@@ -1321,7 +1327,7 @@ class Shadow:
             # share of equal replies, too few comparisons or different requests to say, and too many reads that could not
             # be compared.
             "blocks_a_switch": [*kinds, *others, *more],
-            # The reads with a ``governance`` difference that no second read decided: a person looks at them.
+            # The reads with a ``governance`` difference that no second read confirmed: a person looks at them.
             "undecided": undecided,
             # From here on only the rows that are still kept: a dropped row can only lower the number of requests.
             "distinct_inputs": inputs,

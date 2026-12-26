@@ -391,8 +391,9 @@ When two replies differ beside a change of the store, settings or access rules, 
 
 #### Scenario: Only the first answer shows a page
 
-- **WHEN** only the core names a page in the first pair of a page read or records query
-- **THEN** the judge counts that difference in what a caller may see even if a rule changed and the second pair agrees
+- **WHEN** a page is saved or closed between the two reads of a shadow, only the core names it, and the second pair agrees
+- **THEN** the status counts that read as undecided and as one without a full comparison, and it forbids no switch by itself
+- **AND** it forbids the switch when the second pair names the page again
 
 #### Scenario: An earlier message or a date differs
 
