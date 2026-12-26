@@ -777,12 +777,13 @@ def acquire(
 def _wait_for_comments(vault_root: Path, address: Address, principal: Any, *, deadline: float) -> None:
     """Hold a repeat save until the open comments job of its video ends or `deadline` comes, so the reply can say that they are there.
 
-    Only the owner waits: any other caller gets the same quick answer whether or not somebody saved the video.
+    Only a caller that nothing could be withheld from waits: any other gets the same quick answer whether or not somebody
+    saved the video.
     """
     from . import link_comments
-    from .governance import raw_protection
+    from .governance import egress
 
-    if raw_protection.is_owner(principal):
+    if not egress.caller_restricted(vault_root, principal=principal):
         acquirer_for(vault_root).wait(
             link_comments.record_id(address.canonical), max(0.0, deadline - time.monotonic()))
 
@@ -793,14 +794,15 @@ def _after_open_comments(
     """The result of a repeat save of a video without captions while its comments are read, or None when nothing reads them.
 
     The reply of the first save says that saving the link again waits for the comments. So this call waits for them, and
-    it does not read the video from the site again: that read is minutes old at most.
+    it does not read the video from the site again: that read is minutes old at most. The job belongs to every caller, so a
+    caller that something could be withheld from saves as if there were no such job.
     """
     from . import link_comments
-    from .governance import raw_protection
+    from .governance import egress
 
     job_id = link_comments.record_id(address.canonical)
     acquirer = acquirer_for(vault_root)
-    if not raw_protection.is_owner(principal) or not acquirer.running(job_id):
+    if egress.caller_restricted(vault_root, principal=principal) or not acquirer.running(job_id):
         return None
     if link_only is not None:
         parts = link_comments.parts(vault_root, address.canonical, link_only["path"])

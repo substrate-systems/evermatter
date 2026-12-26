@@ -785,12 +785,14 @@ def parts_for(vault_root: Path, canonical: str, pages: Sequence[tuple[Mapping[st
     """
     from . import document_forms, originals
     from .governance import egress
+    from .governance.principal import effective_principal
 
     item = policy.item_of(canonical)
     if item is None or not names_video(canonical):
         return None
-    # The job record speaks of every Source, so a caller that anything could be withheld from does not get it.
-    owner = not egress.caller_restricted(vault_root)
+    # The job record speaks of every Source, so a caller that anything could be withheld from does not get it, and
+    # neither does a call that names no caller.
+    owner = not egress.caller_restricted(vault_root, principal=effective_principal())
     record = _record(vault_root, canonical) if owner else None
     stored = _captions_part(pages, media_text.caption_filename(item.item_id))
     if stored is not None:

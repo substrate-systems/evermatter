@@ -222,23 +222,82 @@ def test_discussion_visibility_comes_from_the_comments_read(saves, video, availa
         assert sources_by_url.lookup(saves.vault, ADDRESS)["parts"]["comments"]["state"] == "not_fetched"
 
 
+CONNECTOR = principal.RequestPrincipal(
+    "owner", surface="mcp", issuer_family="mcp-oauth:fixture", remote_owner=True,
+    client_binding=principal.ClientBinding("urn:fixture:issuer", "a-client"),
+    origin_session=principal.OriginSessionBinding("fixture-session", "fixture-generation", "fixture-audience"))
+
+
+def _set_a_ceiling(monkeypatch) -> None:
+    denied = connector_boundary.Snapshot(
+        revision="fixture", default_denied_scope_ids=frozenset({"01ARZ3NDEKTSV4RRFFQ69G5FAV"}), clients=(), capture_paths=())
+    monkeypatch.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: denied)
+
+
 def test_a_connector_with_a_ceiling_gets_the_parts_of_the_sources_it_may_read_only(saves, video, monkeypatch):
     """The job record speaks of every Source, so a limited sign-in of the owner reads none of it."""
     video.behave(answers={"text": text_answer(), "comments": comments_answer(1)})
     saves.save()
     saves.discussion()
-    owner = principal.RequestPrincipal(
-        "owner", surface="mcp", issuer_family="mcp-oauth:fixture", remote_owner=True,
-        client_binding=principal.ClientBinding("urn:fixture:issuer", "a-client"),
-        origin_session=principal.OriginSessionBinding("fixture-session", "fixture-generation", "fixture-audience"))
     unseen = {"captions": link_comments._UNSEEN, "comments": link_comments._UNSEEN}
-    with principal.request_scope(owner):
+    with principal.request_scope(CONNECTOR):
         assert link_comments.parts_for(saves.vault, ADDRESS, []) != unseen
-        denied = connector_boundary.Snapshot(
-            revision="fixture", default_denied_scope_ids=frozenset({"01ARZ3NDEKTSV4RRFFQ69G5FAV"}), clients=(), capture_paths=())
-        monkeypatch.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: denied)
+        _set_a_ceiling(monkeypatch)
 
         assert link_comments.parts_for(saves.vault, ADDRESS, []) == unseen
+
+
+def test_a_call_with_no_bound_caller_gets_no_parts(saves, video):
+    saves.save()
+    saves.discussion()
+
+    assert principal.current_principal() is None
+    assert link_comments.parts_for(saves.vault, ADDRESS, []) == {
+        "captions": link_comments._UNSEEN, "comments": link_comments._UNSEEN}
+
+
+@pytest.mark.parametrize("with_captions", [False, True])
+def test_a_connector_with_a_ceiling_saves_beside_an_open_comments_job_and_waits_for_none(
+        saves, video, monkeypatch, with_captions):
+    """The open job is another caller's save, so a limited sign-in learns neither what it holds nor that it runs."""
+    video.behave(answers={"text": text_answer(with_captions=with_captions), "comments": comments_answer(1)})
+    real, parked, go_on = link_comments._Job._read, threading.Event(), threading.Event()
+
+    def held(job, *args):
+        parked.set()
+        go_on.wait(60)
+        return real(job, *args)
+
+    monkeypatch.setattr(link_comments._Job, "_read", held)
+    try:
+        first = saves.save(title="the other save's title")
+        assert parked.wait(30)
+        job = link_comments.record_id(ADDRESS)
+        waited = []
+        wait = link_acquisition.Acquirer.wait
+        monkeypatch.setattr(link_acquisition.Acquirer, "wait",
+                            lambda self, job_id, seconds: (waited.append(job_id), wait(self, job_id, min(seconds, 1.0)))[1])
+        address = link_acquisition.validate_address(ADDRESS)
+        source = {"ref": first["source"]["id"], "path": saves.sources()[0].relative_to(saves.vault).as_posix()}
+        deadline = time.monotonic() + 1.0
+        with principal.request_scope(CONNECTOR):
+            link_acquisition._wait_for_comments(saves.vault, address, CONNECTOR, deadline=deadline)
+            assert waited == [job]  # with nothing withheld, the owner's connector waits as before
+            _set_a_ceiling(monkeypatch)
+            waited.clear()
+
+            link_acquisition._wait_for_comments(saves.vault, address, CONNECTOR, deadline=deadline)
+            found = link_acquisition._after_open_comments(
+                saves.vault, address, CONNECTOR, None if with_captions else source, deadline=deadline)
+            monkeypatch.setattr(link_acquisition, "WAIT_SECONDS", 1.0)
+            reply = link_acquisition.acquire(saves.vault, title="the caller's own title", url=ADDRESS)
+
+        assert found is None and job not in waited
+        # `source` is the stored page, which this sign-in may read; details in the reply would come from its own read.
+        assert "the other save's title" not in json.dumps({key: value for key, value in reply.items() if key != "source"})
+        assert reply["parts"]["comments"] == link_comments._UNSEEN
+    finally:
+        go_on.set()
 
 
 def test_a_share_link_honours_the_canonical_host_setting(saves, video, monkeypatch):
