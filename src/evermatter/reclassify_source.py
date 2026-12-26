@@ -1078,12 +1078,13 @@ class _Written:
 def _visible_inbound(vault_root: Path, rel: str) -> list[InboundLink]:
     """Inbound links over the caller's view, as in a vault without the pages
     withheld from it: a writer other than the owner never learns of a link
-    from a page it may not see."""
-    visible = egress.visible_page_filter(vault_root)
+    from a page it may not see, and no caller of one from an `excluded` folder."""
+    reader = egress.visible_page_filter(vault_root)
+    visible = access.outside_excluded(vault_root, reader)
     return [
         hit
         for hit in find_inbound_wikilinks(
-            vault_root, rel, visible=visible, lineage=False, governed=visible is not None,
+            vault_root, rel, visible=visible, lineage=False, governed=reader is not None,
         )
         if visible is None or visible(hit.path)
     ]
@@ -1102,7 +1103,7 @@ def _managed_preview_inbound(
         # the governed reader would admit by the wrong caller, so this keeps the full read and its
         # loop.
         inbound = vault.cached_inbound_wikilinks(
-            vault_root, rel, visible=visible, read_hashes=read_hashes,
+            vault_root, rel, visible=access.outside_excluded(vault_root, visible), read_hashes=read_hashes,
             candidate_limit=candidate_limit,
         )
     except vault.InboundCandidatesExceeded:
