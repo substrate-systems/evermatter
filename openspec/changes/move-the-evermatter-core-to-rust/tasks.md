@@ -69,6 +69,9 @@ Each task closes when its piece's own change archives. That change holds the pie
   stored vector changes its reply. The engine ordered such copies by path, and the worker orders them otherwise.
   - Proof: a search and a recall over two pages with one text, in `native/test_vector_search_parity.py` and
     `native/test_recall_work_parity.py`, are Python's or are handed back.
+- [ ] 4.8 Under the cell resource policy, use the worker's loaded encoder for one query and rank passages in bounded blocks.
+  Compare searches, recall packets, restricted reads and handbacks with Python. Check the effect of a missed save on the list of collections.
+- [ ] 4.9 Before enabling this policy, verify latency and combined memory with the served model under the cell's limits, including a busy worker.
 
 ## 5. Reads 3, recall (design D10)
 
