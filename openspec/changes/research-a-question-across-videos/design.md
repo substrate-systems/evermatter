@@ -205,7 +205,7 @@ A later change adds search on Cloud after `transcribe-youtube-links-on-cloud` is
 - **Credit states.** Each step's credits read as charged, reserved ("at most"), pending or unknown. The month's balance reads as "at most N left" while a charge is open.
 - **Query privacy.** The query is never kept in the credit ledger, the shared cache, the logs or the diagnostics. The privacy notice names the supplier that receives it.
 - **Failures.** The follow-up answers a cell where the feature is off, a busy queue, a fleet stop, the balance floor, an unknown balance and an empty result. It says whether an empty result was charged, and that a pasted link costs credits too.
-- **Platforms.** Other people's TikTok posts stay link-only on Cloud, so the follow-up offers no TikTok search there.
+- **Platforms.** The follow-up names the platforms that Cloud searches. This change sets no platform limit for it.
 - **Proof.** The real-model run uses a loopback supplier for the Cloud replies, and adds an allowance that stops in the middle of a question.
 
 ## Risks / Trade-offs
