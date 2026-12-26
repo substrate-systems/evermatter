@@ -24,7 +24,7 @@ from test_collection_store_service import DAILY, DAILY_PATH, DAILY_TEXT, Service
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes
 
-from evermatter import cell_lease, cell_store, writer_lease
+from evermatter import cell_lease, cell_store, vault, writer_lease
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import (
     admission,
@@ -386,3 +386,25 @@ def test_the_cells_start_prints_the_code_of_a_store_event():
         "sys.exit(cli._cell_init_main(['--vault', '/an-invented-vault']))\n")], capture_output=True, text=True, timeout=120)
     assert run.returncode == 1
     assert "event=cell_store_not_opened code=OSError" in run.stderr and "private" not in run.stderr
+
+
+@pytest.mark.parametrize("folder", ["_trash/2026-01-02", "Notes"])
+def test_a_page_whose_front_matter_does_not_parse_moves_and_comes_back_byte_for_byte(cell, monkeypatch, folder):
+    """A lost line break ran a nested value into the next key: the move keeps the page as it is and refuses nothing."""
+    root, host = cell
+    broken = f"Knowledge Base/{folder}/Broken.md"
+    body = b"---\ntitle: Broken\ntype: note\nsource:\n    label: some text readytags: [a, b]\n  other: x: y\n---\n# Broken\n\nBody.\n"
+    with pytest.raises(vault.FrontmatterError):
+        vault.parse_frontmatter(body.decode(), custody=True)
+    (root / broken).parent.mkdir(parents=True, exist_ok=True)
+    (root / broken).write_bytes(body)
+    build_indexes(root)
+
+    assert step(root, host, f"migrate:{FIRST}", monkeypatch)["mode"] == mode.STORE_MODE
+    with closing(sqlite3.connect(connection.store_path(root))) as db:
+        assert db.execute("SELECT body, frontmatter_json FROM store_pages WHERE path = ?", (broken,)).fetchone() == (body, None)
+    assert served(root, monkeypatch, save="after") >= {"after"}
+
+    _own_process(monkeypatch)
+    assert step(root, host, f"rollback:{SECOND}", monkeypatch)["mode"] == mode.FILE_MODE
+    assert (root / broken).read_bytes() == body
