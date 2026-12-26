@@ -9,7 +9,7 @@ Skills are vault pages in the Agent Skills format. The `make-skills-dynamic` cha
 - The route that agents try first saves a recognised skill, and a mistaken call names that route.
 - Every skill page can be reverted after its first recorded edit.
 - An owner controls how a skill is offered with the keys that Agent Skills clients already read.
-- A recall that starts after a skill write that Evermatter committed in this process lists the write, or says that its listing may be behind. A change made outside Evermatter is listed once a fold sees it.
+- A recall that starts after a skill write that Evermatter committed in this process lists the write, or says that its listing may be behind, when the caller may see the page and its folder is not `excluded`. A change made outside Evermatter is listed once a fold sees it.
 - A write cannot leave a skill that reads as on while the agent reports it off.
 
 **Non-Goals:**
@@ -76,10 +76,10 @@ Approval is the procedure mechanism, and a skill page has none. A revoke or a qu
 
 In a managed runtime a recall that holds a map serves the context catalogue's stored rows and leaves the fold to a background pass, so a skill written a moment earlier was missing from a listing that said `ready`. The store's derivation already folds the skill pages of each batch (`context_catalogue.fold_paths`). A file-mode write now does the same after it commits: `context_catalogue.fold_written_skills` takes the paths that `vault._batch_atomic_write_locked` replaced or that `reserved_paths.move_generic_path` moved, keeps the `SKILL.md` pages and folds them. Inside a governed command the fold runs once the terminal record is durable and before the reply, through `writer_lease.defer_housekeeping_until_terminal_persisted`; the write's own fold never waits for, or relies on, a recall. This change does not alter when a recall itself folds. These two primitives carry every file-mode create, edit, move, delete and recovery of a page. The fold reads the vault as it now stands, so a path that a later step rolled back folds to its current state.
 
-A fold that fails never fails the write. The recall serves the skills block in state `behind` on any of three signals:
+A fold that fails never fails the write. The recall serves the skills block in state `behind` on any of three signals. Each counts only a page that the caller may see, outside the `excluded` folders (`skills_context.waits_on_skill`):
 
 1. The process mark. A write marks its skill pages in the process before it folds, and a fold that covers them clears the mark: the named fold itself, or a later whole fold that started after the mark (`context_catalogue.skill_rows_unconfirmed`). It covers the window between a skill write's commit and its fold.
-2. The pending list. Any skill page on the context catalogue's pending list marks the listing: an upgrade's migration, a deferred fold, or a page that changed during a fold (`skills_context.compile_listing`). The listing leaves such a page out until a fold covers it.
+2. The pending list. Such a skill page on the context catalogue's pending list marks the listing: an upgrade's migration, a deferred fold, or a page that changed during a fold (`skills_context.compile_listing`). The listing leaves such a page out until a fold covers it.
 3. A store-mode request that stopped waiting for derivation while the derivation queue still holds a `SKILL.md` page at or below the request's revision, pending or failed (`vault_store.read.request_held_back_files`, `derivation.held_back_files`).
 
 Lag on other pages marks nothing. A `behind` block is never `unchanged`, so marking on every lagging page would resend the whole listing on every recall. A `behind` block lists the stored rows, carries a `note` that names the read call for a skill's current text, and is never `unchanged`, so a caller holds none of it. A marked vault also schedules the background whole fold, so the mark cannot outlive a fold that never ran. A recall that abstains because the index or the catalogue is still warming carries a `behind` block with no items. The compact reply keeps `note`, because it drops the block's state; the hook renders a `behind` listing with its note.

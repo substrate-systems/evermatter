@@ -42,6 +42,52 @@ Without room for the catalogue, a compact connector reply SHALL keep in `turn_it
 - **WHEN** the vault sets `skills_names_max_chars` to 0 and a compact connector recall of the default size has no room for the list
 - **THEN** the reply names no skill outside `turn_items`, and the note counts them
 
+### Requirement: The catalogue is session context with vault-owned bounds
+
+The catalogue SHALL count against its own bound, `skills_max_chars`, and SHALL NOT reduce the response's `max_chars`.
+`skills_max_chars` and `skill_summary_max_chars` SHALL be vault-owned `budgets`, defaults 8000 and 200, whole numbers in 0..8000 and 40..1000.
+State SHALL be `ready` with items, `empty` without, `unchanged` when the caller holds the generation, `behind` when a propagation signal marks the rows, `unavailable` when compilation fails; map, stance and turn context stay available.
+
+#### Scenario: A vault sets its own catalogue bounds
+
+- **WHEN** a vault's activation-conventions override sets `budgets.skills_max_chars` and `budgets.skill_summary_max_chars`
+- **THEN** the catalogue fits within that size and cuts each summary at that length, and a vault with no override keeps 8000 and 200
+
+#### Scenario: A vault's skills are all listed under the shipped bound
+
+- **WHEN** a vault with no override holds 25 visible, live skills, each with a 200-character summary and none with a `when_to_use` line, and two collections
+- **THEN** the catalogue lists all 25 skills with their summaries before any collection
+
+#### Scenario: A when_to_use line counts in the same bound
+
+- **WHEN** a vault with no override holds live skills whose lines each carry a `when_to_use` of the summary's length
+- **THEN** the catalogue fits fewer skills with their summaries than it does without that line, and names the rest
+
+#### Scenario: An invalid bound keeps the shipped value
+
+- **WHEN** an override sets a bound that is not a whole number inside its range
+- **THEN** the shipped value applies and `generation.conventions_findings` names the rejected bound
+
+#### Scenario: The first turn of a conversation receives the catalogue
+
+- **WHEN** a caller with no continuity token activates context in a vault with three visible skills
+- **THEN** `skills.state` is `ready` and the block lists three items in name order
+
+#### Scenario: A later turn does not repeat an unchanged catalogue
+
+- **WHEN** the caller's continuity token records the current catalogue generation
+- **THEN** `skills.state` is `unchanged`, the block carries the generation and no items, and it spends no catalogue allowance
+
+#### Scenario: A listing that may miss a skill write is behind
+
+- **WHEN** the stored rows may not show a skill write that Evermatter committed before the request, because its fold failed or waits, a skill page is still owed to the catalogue, or a store-mode request stopped waiting for a queued `SKILL.md` derivation, and the caller may see that page outside the `excluded` folders
+- **THEN** `skills.state` is `behind`, the block lists the stored rows with a `note`, and it is never `unchanged`
+
+#### Scenario: An edited skill reaches the next turn
+
+- **WHEN** a skill's description changes through Evermatter after the caller received the catalogue, and the change's fold has completed
+- **THEN** the next response carries a new generation and the full current catalogue
+
 ## ADDED Requirements
 
 ### Requirement: The note about a late skills list follows what the caller may see

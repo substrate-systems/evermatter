@@ -17,7 +17,7 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 - **AND** `selection` SHALL be `semantic` when the vector reading ran, `lexical` when it could not run and only the keyword reading did, and `none` when neither reading could run.
 - **AND** For a caller who sees only part of the vault, each reading SHALL score only the profile pages that caller can see, and the keyword reading SHALL take its statistics over those pages, so that no hidden page moves a score.
 - **AND** It SHALL make no model call.
-- **AND** It SHALL hold no list of domains or words, and no limit, in code.
+- **AND** The selection SHALL hold no list of domains or words, and no limit, in code. The bound on the names of profiles without room is not part of the selection.
 - **AND** A turn that touches no domain with a profile, by selection or as a working subject, SHALL receive no domain profile.
 
 #### Scenario: The profile block fits within its own budget
@@ -164,9 +164,9 @@ A compact connector recall of at least the default size SHALL bring every line o
 - **WHEN** a caller asked for less than the default size and then recalls at the default size about the same product
 - **THEN** the second reply holds every line of the profile
 
-### Requirement: A compact connector recall names few of the profiles without room
+### Requirement: A compact connector recall names few of the profiles that it leaves out
 
-A compact connector recall of any size SHALL name at most 3 profiles without room, the strongest first, and SHALL count the others in `omitted_more`. Both fields SHALL stand after `profiles`; only the definitions of categories and the note on the profiles' subject may follow them. Every other reply SHALL name each such profile.
+A compact connector recall of any size SHALL name at most 3 of the profiles that it leaves out, in the order of the packet's list, and SHALL count the others in `omitted_more`. That list holds first the profiles that had no room and then the selected products past `budgets.profile_domains_max`. Both fields SHALL stand after `profiles`; only the definitions of categories and the note on the profiles' subject may follow them. Every other reply SHALL name each such profile.
 
 #### Scenario: Many products match one message
 - **WHEN** a compact connector recall, of the default size or one character less, matches 80 products and has room for two of their profiles

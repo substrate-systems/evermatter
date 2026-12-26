@@ -8,8 +8,9 @@ The same reply also cuts the list of the person's own skills down to a count. Th
 
 - A connector recall of the default size or more asks the engine for whole profiles, through a budget of its own.
 - The profiles stand beside the size that the caller asked for, last in the reply, and the fit no longer takes them away.
-- A profile that is still cut says how many lines are missing.
-- A reply names at most three profiles that had no room, after the goals, and counts the others.
+- In such a recall, a profile that is still cut says how many lines are missing.
+- A message about more than two products brings the profiles of the two that fit it best. An owner can raise that number (`profile_domains_max`).
+- A reply names at most three of the profiles that it leaves out, after the goals, and counts the others.
 - When the skills' descriptions do not fit, the reply names the skills.
 - Every connector reply begins with its summary, its limits and the next step, so that a client that cuts a long reply keeps them.
 
@@ -19,7 +20,7 @@ The same reply also cuts the list of the person's own skills down to a count. Th
 
 - `domain-profiles`: a connector recall of the default size or more has its own profile budget.
 - `context-activation`: profiles and skill names stand beside the caller's size, and a connector reply begins with its outcome.
-- `vault-skills`: a short reply names the skills that it does not describe.
+- `vault-skills`: a short reply names the skills that it does not describe, and only a page that the caller may see marks the list as late.
 
 ## Impact
 
