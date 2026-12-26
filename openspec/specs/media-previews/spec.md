@@ -147,12 +147,26 @@ Where `read_media` is offered, its preview action SHALL accept the canonical ori
 
 ### Requirement: Preview reads can draw the first page of a PDF
 
-After the live original and pixel checks pass, the preview action SHALL render page one of a stored PDF as one JPEG in the existing bounded decoder child, with the same output byte and pixel limits as an image preview. The action SHALL return an unavailable status and the reason when the renderer is absent or the PDF is encrypted, empty, damaged or oversized. For an authorized original of a format without a preview, it SHALL name the format and point to `download_files` in the unavailable result.
+After the live original and pixel checks pass, the preview action SHALL render page one of a stored PDF as one JPEG in the existing bounded decoder child, with the output limits of an image preview. When the renderer is absent, or the PDF is encrypted, empty, damaged or oversized, the action SHALL return an unavailable status and the reason.
 
 #### Scenario: An authorized original has several PDF pages
 
 - **WHEN** the caller selects a stored multipage PDF by its original or companion path
 - **THEN** the reply contains one JPEG showing its first page
+
+#### Scenario: The PDF cannot be drawn
+
+- **WHEN** the caller selects an encrypted, empty, damaged or oversized PDF, or the server has no renderer
+- **THEN** the reply has no image and says which of these it is
+
+### Requirement: A format without a preview says so
+
+For an authorized original of a format without a preview, the preview action SHALL return an unavailable status that names the format and points to `download_files`.
+
+#### Scenario: An authorized original has no preview format
+
+- **WHEN** the caller selects a stored file that is no image, video or PDF
+- **THEN** the reply names the file's format and how to download the original
 
 #### Scenario: The caller cannot see the original or its pixels
 
