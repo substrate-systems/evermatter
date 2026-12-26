@@ -86,6 +86,9 @@ DEFAULT_ATTENTION_CATEGORIES: tuple[str, ...] = (
     # is authored work waiting on its author, so it is in the default union; a vault with
     # no store collection never sees it.
     "collection_view_corrections",
+    # A write that a collection refused: the fact is in no row, and only its saved copy holds it.
+    # A vault whose collections took every write never sees it.
+    "held_record_writes",
     # A person's outside edit keeps its own bytes; this is the one place that says which
     # registered spelling a governed write would have used, without changing the edit.
     audit_module.OUTSIDE_NAME_ADVICE,

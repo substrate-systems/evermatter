@@ -5566,6 +5566,8 @@ class HeldCensus:
     unreadable: int
     #: Those that loaded, bounded by how many the census was willing to open.
     candidates: tuple[HeldCandidate, ...]
+    #: False when the directory could not be listed, so `held` is not a count.
+    listed: bool = True
 
 
 def hold_candidate(
@@ -5708,7 +5710,7 @@ def held_census(
     try:
         entries = sorted(entry.name for entry in directory.iterdir() if entry.is_file())
     except OSError:
-        return HeldCensus(0, 0, ())
+        return HeldCensus(0, 0, (), listed=False)
     references: list[str] = []
     for name in entries:
         if not name.endswith(".md"):

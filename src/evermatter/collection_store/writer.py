@@ -1011,7 +1011,7 @@ class CollectionWriter:
             pending += len(pending_history) - len(published_history)
             pending += sum(digest != published_history[path] for path, digest in context.digests(published_history))
         held = self.connection.execute(
-            "SELECT held_id, updated_at, candidate_json, diagnostics_json, kind, code "
+            "SELECT held_id, updated_at, candidate_json, diagnostics_json, kind, code, view_path "
             f"FROM held_candidates WHERE collection_id = ? AND held_id IN ({','.join('?' for _ in held_ids)}) ORDER BY held_id",
             (manifest.collection_id, *sorted(held_ids)),
         ).fetchall()
@@ -1087,9 +1087,11 @@ class CollectionWriter:
                 "held_refs": [
                     {"held_id": candidate[0], "held_at": candidate[1],
                      "attempted_action": json.loads(candidate[2]).get("action", "update"),
-                     "diagnostics": record_governance._diagnostics_summary(json.loads(candidate[3]))}
+                     "diagnostics": record_governance._diagnostics_summary(json.loads(candidate[3])),
+                     "path": candidate[6]}
                     for candidate in held[:record_governance._HELD_REFERENCE_LIMIT]
                 ],
+                "held_refs_omitted": max(0, len(held) - record_governance._HELD_REFERENCE_LIMIT),
                 **record_governance.observation_coverage(manifest, observations, held=len(held)),
             },
             "projection": {"pending_views": pending, "held_view_corrections": len(corrections)},

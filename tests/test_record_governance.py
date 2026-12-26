@@ -23,6 +23,7 @@ from record_presentation_fixtures import ITEM_KEY, manifest_text, setup_collecti
 from record_presentation_fixtures import values as observation
 
 from evermatter import (
+    audit,
     context_refs,
     freshness,
     memory_refs,
@@ -3727,6 +3728,8 @@ def test_inspect_reports_coverage_for_committed_and_held(tmp_path: Path) -> None
     reference = coverage["held_refs"][0]
     assert reference["attempted_action"] == "append"
     assert reference["held_at"].startswith("20")
+    assert (tmp_path / reference["path"]).is_file()
+    assert coverage["held_refs_omitted"] == 0
     # A caller-supplied key may itself be a value in the wrong position, so the
     # summary counts the undeclared fields rather than echoing their names.
     assert reference["diagnostics"] == "SCHEMA_UNKNOWN_FIELD: 1 undeclared fields"
@@ -3754,6 +3757,11 @@ def test_inspect_bounds_held_references(tmp_path: Path) -> None:
 
     assert coverage["held"] == 21
     assert len(coverage["held_refs"]) == 20
+    assert coverage["held_refs_omitted"] == 1
+    # The review queue names every one of them.
+    report = audit.audit(tmp_path, categories=["held_record_writes"], collect_counts=True)
+    assert len({finding.path for finding in report.findings}) == 21
+    assert report.metadata["coverage"]["checks"]["held_record_writes"] == {"status": "complete", "count": 21}
 
 
 def _clone_held_files(
@@ -3808,6 +3816,10 @@ def test_a_held_file_that_cannot_be_loaded_is_reported_not_hidden(tmp_path: Path
     assert coverage["held"] == 2
     assert coverage["unreadable"] == 1
     assert [reference["held_id"] for reference in coverage["held_refs"]] == [readable]
+    assert coverage["held_refs_omitted"] == 1
+    report = audit.audit(tmp_path, categories=["held_record_writes"], collect_counts=True)
+    assert [finding.meta["held_id"] for finding in report.findings] == [readable]
+    assert report.metadata["coverage"]["checks"]["held_record_writes"] == {"status": "unknown", "count": None}
 
 
 def test_a_count_only_inventory_never_reads_a_held_body(

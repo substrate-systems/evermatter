@@ -649,7 +649,11 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
                 "held candidates are not items: they are not counted, queried, recalled "
                 "or hashed into the audit chain, and holding never advances the audit head"
             ),
-            "coverage": "inspect reports coverage.committed, coverage.held and coverage.held_refs",
+            "coverage": (
+                "inspect reports coverage.committed, coverage.held and coverage.held_refs, where path is the "
+                "readable saved copy; coverage.held_refs_omitted counts the held candidates that the list leaves "
+                "out, and the held_record_writes review category lists every one"
+            ),
         },
         "item_identity": {
             "item_key": "the internal UUID identity of an item, not its natural key",

@@ -1562,6 +1562,37 @@ def test_an_on_disk_item_edit_becomes_one_governed_view_edit_and_a_stale_save_is
     assert counted(root, "Served") == 7 and len(store_rows(root, edits)) == 1
 
 
+def test_a_refused_write_waits_in_the_default_review_until_it_is_finished(served):
+    """Defect: a row that the collection refused is kept, but no list a person or agent reads by habit names it."""
+    from test_governance_egress import _external, write_rule, write_scope
+
+    root = served.root
+    with pytest.raises(Exception, match="SCHEMA_FIELD_TYPE"):
+        owner(root, "record_memory", action="append", collection=CID, why="capture",
+              item={"title": "Lamp", "count": "three"})
+
+    def waiting(principal=None):
+        queue = (owner(root, "review_memory", mode="attention") if principal is None
+                 else call_as(principal, root, "review_memory", mode="attention"))
+        return [(item["path"], reason) for item in queue["items"] for reason in item["reasons"]
+                if reason["category"] == "held_record_writes"]
+
+    [(path, reason)] = waiting()
+    held = reason["meta"]["held_id"]
+    [listed] = owner(root, "record_memory", action="inspect", collection=CID)["coverage"]["held_refs"]
+    assert (listed["held_id"], listed["path"]) == (held, path)
+    assert "three" not in json.dumps(reason) and reason["meta"]["attempted_action"] == "append"
+    until(lambda: (root / path).is_file())
+    assert "three" in json.dumps(owner(root, "read_memory", path=path))
+
+    write_scope(root, paths="Knowledge Base/Records/**")
+    write_rule(root, ceiling=0)
+    assert waiting(_external()) == []
+
+    owner(root, "record_memory", action="append", collection=CID, held=held, item={"count": 3}, why="corrected")
+    assert waiting() == [] and counted(root, "Lamp") == 3
+
+
 def test_an_edit_made_while_the_service_is_stopped_is_applied_after_it_starts(served):
     """Defect: an offline edit is never classified, or the projector overwrites it at startup."""
     root = served.root

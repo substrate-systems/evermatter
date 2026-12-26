@@ -256,6 +256,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "artifact_role_promotion",
     "transient_state_review",
     "collection_view_corrections",
+    "held_record_writes",
     "collection_import_gaps",
     HOLD_REVIEW_CATEGORY,
     "original_fixity",
@@ -1044,6 +1045,12 @@ def audit(
             findings.extend(correction_findings)
             if correction_coverage is not None:
                 metadata.setdefault("coverage", {})["collection_view_corrections"] = correction_coverage
+    with stage('held_record_writes') as run:
+        if run:
+            refused_findings, refused_coverage = _check_held_record_writes(vault_root)
+            findings.extend(refused_findings)
+            if refused_coverage is not None:
+                metadata.setdefault("coverage", {})["held_record_writes"] = refused_coverage
     with stage('collection_import_gaps') as run:
         if run:
             gap_findings, gap_coverage = _check_collection_import_gaps(vault_root)
@@ -1198,6 +1205,65 @@ def _check_collection_view_corrections(vault_root: Path) -> tuple[list[AuditFind
     from .collection_store import edit_back
 
     return edit_back.attention_findings(vault_root)
+
+
+def held_write_finding(
+    *, path: str, collection: str, collection_id: str, held_id: str, held_at: str, action: str, problem: str
+) -> AuditFinding:
+    """One write that a collection refused: it names the saved copy and the field at fault, never a value."""
+    return AuditFinding(
+        category="held_record_writes", severity="warn", path=path,
+        detail=f"A write to this collection was refused and is not in it ({problem}). This page is the saved copy.",
+        proposed_fix=(
+            "Read this page and compare it with the collection's rows. When a row already holds these facts, "
+            "discard the copy with a reason. When the correct value is known, repeat the refused action with this "
+            "held reference and only the corrected field. Otherwise ask the user; never guess a value."
+        ),
+        meta={"collection": collection, "collection_id": collection_id, "held_id": held_id, "held_at": held_at,
+              "attempted_action": action},
+    )
+
+
+@call_spans.timed("audit.held_record_writes")
+def _check_held_record_writes(vault_root: Path) -> tuple[list[AuditFinding], str | None]:
+    """Writes that a collection refused and that nobody finished or discarded, in the store and in plain files.
+
+    A store, a manifest or a saved copy that cannot be read leaves the queue's coverage unknown.
+    """
+    from . import record_governance, records, structured_collections
+    from .collection_store import edit_back
+
+    root = Path(vault_root)
+    try:
+        proof = ownership.current(root)
+    except Exception:  # noqa: BLE001 - unavailable ownership leaves the queue's coverage unknown
+        return [], "unknown"
+    findings: list[AuditFinding] = []
+    coverage: str | None = None
+    if proof.marker is not None:
+        findings, coverage = edit_back.attention_findings(root, refused=True)
+    authorize = _release_filter(root) or (lambda _path: True)
+    unreadable: list[structured_collections.UnreadableManifest] = []
+    try:
+        manifests = structured_collections.discover_file_manifests(root, proof, authorize, unreadable)
+    except structured_collections.CollectionError:
+        return findings, "unknown"
+    if unreadable:
+        coverage = "unknown"
+    for manifest in manifests:
+        request_budget.checkpoint()
+        census = records.held_census(root, manifest, authorize_path=authorize)
+        if not census.listed or census.held != len(census.candidates):
+            coverage = "unknown"
+        findings.extend(
+            held_write_finding(
+                path=held.path, collection=str(manifest.path), collection_id=str(manifest.collection_id),
+                held_id=held.held_id, held_at=held.held_at, action=held.attempted_action,
+                problem=record_governance._diagnostics_summary(held.diagnostics),
+            )
+            for held in census.candidates
+        )
+    return findings, coverage
 
 
 @call_spans.timed("audit.collection_import_gaps")

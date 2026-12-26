@@ -90,6 +90,21 @@ A `VIEW_INVALID` edit kept in place, or a `VIEW_DELETED` view, resolves when the
 view or when you discard it. Discarding an invalid view that is still in place renders the view from the store
 again.
 
+## Refused Record writes
+
+`held_record_writes` lists each write that a collection refused and that nobody finished or discarded. The fact is in
+no row; the finding's `path` is the saved copy, which `read_page` opens. `meta` carries the `collection`, the `held_id`,
+the time and the attempted action. The category is part of the default review surface and lists only copies you may
+read. `records.inspect` names at most 20 saved copies of one collection, and `coverage.held_refs_omitted` counts the
+rest, so never call that list complete while the count is above zero.
+
+1. Read the saved copy, then query the collection for the same item.
+2. When a row already holds these facts, discard the copy with
+   `manage_memory(operation="records.discard", arguments={"collection": ..., "held": <meta.held_id>, "why": ...})`.
+3. When the correct value is known from the copy, the user or a saved page, repeat the attempted action with
+   `add_record(..., held=<meta.held_id>)` or `edit_record(..., held=<meta.held_id>)` and only the corrected field.
+4. Otherwise leave the copy and ask the user. Never guess a value to close the item.
+
 ## Outside name advice
 
 `outside_name_advice` lists outside edits in a store-mode vault that use a spelling the vault does not register. An

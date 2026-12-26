@@ -938,6 +938,7 @@ def _inspection_coverage(value: Any) -> dict[str, Any] | None:
         "committed",
         "held",
         "held_refs",
+        "held_refs_omitted",
         "unreadable",
         "unreflected",
         "unreflected_refs",
@@ -959,6 +960,7 @@ def _inspection_coverage(value: Any) -> dict[str, Any] | None:
         or not 0 <= unreadable <= held
         or not isinstance(references, list)
         or len(references) > _HELD_REFERENCE_LIMIT
+        or value["held_refs_omitted"] != held - len(references)
         or len(references) > held
         or not _observation_count(unreflected, unreflected_refs)
         or not _observation_count(pending, pending_refs)
@@ -979,15 +981,17 @@ def _inspection_coverage(value: Any) -> dict[str, Any] | None:
             "held_at",
             "attempted_action",
             "diagnostics",
+            "path",
         }:
             return None
+        path = _inspection_string(reference.get("path"), maximum=1024)
         held_id = _inspection_identifier(reference.get("held_id"))
         held_at = _inspection_string(reference.get("held_at"), maximum=64)
         action = reference.get("attempted_action")
         summary = _inspection_string(
             reference.get("diagnostics"), maximum=256, nonempty=False
         )
-        if held_id is None or held_at is None or action not in {"append", "update"}:
+        if held_id is None or held_at is None or path is None or action not in {"append", "update"}:
             return None
         if summary is None:
             return None
@@ -997,6 +1001,7 @@ def _inspection_coverage(value: Any) -> dict[str, Any] | None:
                 "held_at": held_at,
                 "attempted_action": action,
                 "diagnostics": summary,
+                "path": path,
             }
         )
     return {
@@ -1004,6 +1009,7 @@ def _inspection_coverage(value: Any) -> dict[str, Any] | None:
         "held": held,
         "unreadable": unreadable,
         "held_refs": normalized,
+        "held_refs_omitted": value["held_refs_omitted"],
         "unreflected": unreflected,
         "unreflected_refs": list(unreflected_refs),
         "pending": pending,
@@ -2848,9 +2854,12 @@ def _collection_coverage(
                 "held_at": candidate.held_at,
                 "attempted_action": candidate.attempted_action,
                 "diagnostics": _diagnostics_summary(candidate.diagnostics),
+                "path": candidate.path,
             }
             for candidate in census.candidates[:_HELD_REFERENCE_LIMIT]
         ]
+        # The list stops at its limit and leaves out a copy that cannot be read, so it says how many it does not name.
+        coverage["held_refs_omitted"] = census.held - len(coverage["held_refs"])
     return coverage
 
 

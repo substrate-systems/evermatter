@@ -1080,8 +1080,10 @@ class EditBack:
         return True
 
 
-def attention_findings(vault_root) -> tuple[list, str | None]:
+def attention_findings(vault_root, *, refused: bool = False) -> tuple[list, str | None]:
     """The held view corrections the caller may see, for the attention queue of a store vault.
+
+    With ``refused`` it reports the writes that a collection's rules refused instead.
 
     Returns the findings and None, or no findings and ``"unknown"`` when the store that
     holds them cannot answer. Withheld corrections are absent, as if they did not exist.
@@ -1093,21 +1095,23 @@ def attention_findings(vault_root) -> tuple[list, str | None]:
     writer = bound_writer(root)
     try:
         if writer is not None:
-            return _findings(writer), None
+            return _findings(writer, refused), None
         server = _server(root)
         if server is None:
             return [], "unknown"
         connection.load_store_libraries()
         # A read of the last commit beside the store thread, so a held thread never makes the queue say "unknown".
-        return server.read_beside(lambda: _findings(bound_writer(root)), initial=None, progress=False, borrow=False), None
+        return server.read_beside(lambda: _findings(bound_writer(root), refused), initial=None, progress=False, borrow=False), None
     except Exception:  # noqa: BLE001 - an unavailable store is reported as unknown, never as none
         return [], "unknown"
 
 
-def _findings(writer):
-    from ..audit import AuditFinding
+def _findings(writer, refused):
+    from ..audit import AuditFinding, held_write_finding
+    from ..record_governance import _diagnostics_summary
     from . import capability
 
+    kind = "write-refusal" if refused else "view-correction"
     findings = []
     with writer.read_snapshot():
         operation = writer._operation
@@ -1122,9 +1126,17 @@ def _findings(writer):
             ids = sorted(subject.row_id for subject in released if isinstance(subject.row_id, str))
             if not ids:
                 continue
-            for held, path, code in writer.connection.execute(
-                    "SELECT held_id,view_path,code FROM held_candidates WHERE collection_id=? AND kind='view-correction' "
-                    "AND held_id IN (SELECT value FROM json_each(?)) ORDER BY held_id", (cid, json.dumps(ids))):
+            for held, path, code, held_at, diagnostics, candidate in writer.connection.execute(
+                    "SELECT held_id,view_path,code,updated_at,diagnostics_json,candidate_json FROM held_candidates "
+                    "WHERE collection_id=? AND kind=? "
+                    "AND held_id IN (SELECT value FROM json_each(?)) ORDER BY held_id", (cid, kind, json.dumps(ids))):
+                if refused:
+                    findings.append(held_write_finding(
+                        path=path, collection=manifest.path, collection_id=cid, held_id=held, held_at=held_at,
+                        action=json.loads(candidate or "{}").get("action", "update"),
+                        problem=_diagnostics_summary(json.loads(diagnostics or "[]")) or code,
+                    ))
+                    continue
                 findings.append(AuditFinding(
                     category="collection_view_corrections", path=path, severity="warn",
                     detail=f"{code}: an owner edit of a collection view is held for review",
