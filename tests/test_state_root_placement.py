@@ -57,6 +57,7 @@ def _constructor_map():
         served_context,
         source_imports,
         state_paths,
+        voice_prints,
         voice_profiles,
         write_intake,
     )
@@ -122,6 +123,7 @@ def _constructor_map():
         "read-door-shadow": (lambda root: state_paths.vault_state_dir(root) / read_door_shadow.SIDECAR_NAME,),
         "source-import-intents": (source_import._pending_path,),
         "voice-profile-store": (voice_profiles.voice_profiles_path,),
+        "voice-prints": (voice_prints.store_path,),
         "face-deletion": (face_store.deletion_receipt_path,),
         "face-index": (face_store.index_path,),
         "face-people": (face_store.people_path,),
@@ -194,6 +196,7 @@ _SOURCE_DESCRIBED_EXTERNAL_FAMILIES = {
     "read-door-shadow",
     "source-import-intents",
     "voice-profile-store",
+    "voice-prints",
     "brief-watermarks",
     "record-words",
     "write-intake-store",

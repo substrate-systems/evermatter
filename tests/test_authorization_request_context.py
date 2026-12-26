@@ -83,9 +83,9 @@ def test_governance_variants_have_one_closed_credential_rule(
 
 
 def _expected_rule(command_name: str) -> str:
-    """Owner-only approvals, face operations, pack operations and the agenda census take matrix row 4; every other
-    non-governance command is optional."""
-    return ("non_authorizing" if command_name in {"approve_procedure", "manage_faces", "manage_packs", "read_agenda"}
+    """Owner-only approvals, face operations, voice-print answers, pack operations and the agenda census take matrix
+    row 4; every other non-governance command is optional."""
+    return ("non_authorizing" if command_name in {"approve_procedure", "manage_faces", "manage_voice_prints", "manage_packs", "read_agenda"}
             else "optional")
 
 

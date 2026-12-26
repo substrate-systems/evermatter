@@ -1,0 +1,8 @@
+schema_version: 1
+registry: speech-terms
+# Terms that a reader of the vault's transcripts should spell as the vault spells them: the names of
+# people, places, products and other words a recording may say that a general speech model does not
+# know. Each entry's label is the term as it is spelled. The pack ships empty: a vault adds its own
+# terms in `_Schema/speech-terms.yaml` through schema_memory(subject='speech-terms'). A read or a
+# search that returns a recording's transcript text carries the leading terms in registry order.
+entries: {}
