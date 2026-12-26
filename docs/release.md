@@ -601,10 +601,12 @@ The engine runs only once the service's owner has switched it on. That takes two
   EVERMATTER_READ_DOOR_RECORD_MEMORY=shadow
   EVERMATTER_READ_DOOR_ASK_MEMORY=shadow
   EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT=shadow
+  EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT_REST=shadow
+  EVERMATTER_READ_DOOR_ASK_MEMORY_REST=shadow
   ```
 
-  The last four are for page reads, records queries, searches and recalls. A command without its line is off. The launcher
-  and the worker must both be of a release that has the command's setting.
+  The last two switches cover the hook's recalls and searches over REST. Each is independent of its MCP switch.
+  A command without its line is off. Both the launcher and the worker need a release that knows the setting.
 
   Without the memory grant no engine starts, and the status gives the reason `no_memory_grant`.
   `EVERMATTER_READ_DOOR_MEMORY_MB` limits the door and has a default.
@@ -628,10 +630,10 @@ with the next try or upgrade.
 
 **On, and back.** In `shadow` the engine answers nobody, and the status counts how its replies compare with Python's.
 `blocks_a_switch` under `this_release` names what still forbids a switch. `if_on_ms` says how long callers would have
-waited at most with the command `on`, for each of four time limits, and `worker` in it how long they did wait. The time
-to write the receipt is not in it, because a copy writes none. The limit of this release is 2,000 ms (`budget_2000`) for
-searches and recalls, 1,000 ms (`budget_1000`) for page reads and records queries, and 300 ms (`budget_300`) for the
-recalls over REST that the hook of a coding agent makes (`activate_context_rest`). `means` names the limit of the
+waited at most with the command `on`, for each time limit, and `worker` in it how long they did wait. The time
+to write the receipt is not in it, because a copy writes none. Over MCP the limit is 2,000 ms (`budget_2000`) for
+searches and recalls and 1,000 ms (`budget_1000`) for page reads and records queries. Over REST the limit is
+300 ms (`budget_300`) for recalls and 180 ms (`budget_180`) for searches. `means` names the limit of the
 command, and no setting changes it. Switch a command on only when, in `if_on_ms` under `this_release`, the `p95` of its
 limit is under one second, and neither it nor the `p50` is above that of `worker`. Design D10 of
 `move-the-evermatter-core-to-rust` names what else to look at first, such as the memory of the door.
@@ -646,7 +648,8 @@ limit is under one second, and neither it nor the `p50` is above that of `worker
    ```
 
    `$socket` is `read_door.socket` in the answer of `evermatter.service_upgrade --status`. The other commands
-   are `record_memory`, `ask_memory`, `activate_context` and `activate_context_rest`. The answer lists the command under `withdrawn`. This holds
+   are `record_memory`, `ask_memory`, `activate_context`, `activate_context_rest` and `ask_memory_rest`.
+   The answer lists the command under `withdrawn`. This holds
    after a restart too, for the rest of the release. The service does the same by itself when it finds and confirms a
    wrong reply.
 

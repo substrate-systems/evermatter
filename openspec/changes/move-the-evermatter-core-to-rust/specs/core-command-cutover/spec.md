@@ -743,3 +743,17 @@ The core's program SHALL ship in a package of its own, at the version of the mai
 - **WHEN** the index holds a file of the package at the release's version, and it is not the GitHub release's copy
 - **THEN** the release run fails and names the file
 - **AND** the main package still goes out
+
+### Requirement: The hook's REST searches switch independently
+
+The door SHALL default `ask_memory_rest` to off and keep its shadow, rest and withdrawal separate from MCP and recall. For POST on `/api/search_memory` and `/api/ask_memory` it SHALL use Python's REST access checks and return the same complete REST reply or pass the request to Python within half the shortest hook timeout. All other methods SHALL stay with Python.
+
+#### Scenario: An unsupported filter
+
+- **WHEN** a search asks for a date filter the engine cannot apply
+- **THEN** Python answers the original request with the filter intact
+
+#### Scenario: A wrong answer on one path
+
+- **WHEN** the comparison confirms a wrong REST search reply
+- **THEN** Python answers searches on both REST paths and the MCP switch stays unchanged
