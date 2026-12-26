@@ -22,6 +22,7 @@ behind instead of serving a stale row as current.
 from __future__ import annotations
 
 import contextvars
+import functools
 import hashlib
 import heapq
 import json
@@ -29,12 +30,11 @@ import logging
 import secrets
 import sqlite3
 import threading
-import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import closing, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import (
     activation,
@@ -65,6 +65,9 @@ from .kbdir import managed_split
 from .state_paths import vault_state_dir
 from .vocabulary import registry as vocabulary_registry
 from .working_set_runtime import READY
+
+if TYPE_CHECKING:
+    from . import epistemic_graph
 
 log = logging.getLogger(__name__)
 
@@ -117,6 +120,9 @@ READ_BATCH_ROWS = 500
 #: unloaded, so a subject larger than the cap costs the cap and one chunk, not the subject.
 SHARING_CHUNK = 64
 
+#: How many graph files the process remembers the token of (`_graph_seen`).
+GRAPHS_SEEN = 64
+
 #: Most pages an inline update folds before leaving the rest to the background
 #: pass. A resource bound: a request thread folds a burst, not a vault.
 INLINE_FOLD_LIMIT = 200
@@ -129,9 +135,6 @@ FOLD_INLINE = "inline"
 FOLD_DEFER = "defer"
 FOLD_BACKGROUND = "background"
 FOLD_MODES = (FOLD_INLINE, FOLD_DEFER, FOLD_BACKGROUND)
-
-#: `_graph_token` when another reader's proof of the graph sidecar is running, or a managed request has handed it to the background.
-GRAPH_UNPROVEN = "unproven"
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,6 +266,8 @@ class ContextCatalogue:
         # `path` builds a catalogue elsewhere, to compare it with the vault's own.
         self._path: Path | None = path
         self._conn: sqlite3.Connection | None = None
+        #: The reader that opened this catalogue found the graph past the stored membership edges (`_take_owed_edges`).
+        self.edges_owed = False
 
     # -- lifecycle ---------------------------------------------------------- #
 
@@ -492,8 +497,15 @@ class ContextCatalogue:
         ]
 
     def graph_state(self) -> str:
-        """What the last membership-edge pull saw: `available`, `warming` or `temporarily_unavailable`."""
-        return self._meta("graph_state") or ""
+        """What the last membership-edge pull saw: `available`, `warming` or `temporarily_unavailable`.
+
+        `warming` too while the reader that opened this catalogue found the graph past that pull (`edges_owed`).
+        """
+        return EDGES_WARMING if self.edges_owed else self._meta("graph_state") or ""
+
+    def graph_token(self) -> str:
+        """The graph that answered the last membership-edge pull (`_token_text`); "" when none did."""
+        return self._meta("graph_token") or ""
 
     def _meta(self, key: str) -> str | None:
         conn = self._connect()
@@ -1007,45 +1019,6 @@ class ContextCatalogue:
             prove=prove,
         )
 
-    def pull_edges(self) -> bool:
-        """Bring the membership edges alone to the graph; False while the graph still has none to give.
-
-        A fold that met a graph without its edges has brought the pages forward and owes only these. This reads the
-        graph and the stored rows, and no page.
-        """
-        foreground_priority.check_cancelled()
-        conn = self._connect()
-        if conn is None:
-            return False
-        for _attempt in range(WRITE_ATTEMPTS):
-            token = sidecar_store.read_meta_token(conn)
-            asked = time.monotonic()
-            graph_token = _graph_token(self.vault_root)  # before the edges, as in `_Fold._read_edges`
-            state, edges = _membership_edges(self.vault_root)
-            _rest_after(self.vault_root, state, asked)
-            if state != EDGES_AVAILABLE:
-                return False
-            sources = {str(entry_id) for (entry_id,) in conn.execute("SELECT entry_id FROM entries WHERE entry_id = path")}
-            changes = _edge_changes(conn, edges, sources, yielding=True)
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-                if sidecar_store.read_meta_token(conn) != token:
-                    conn.rollback()  # a fold committed other entries while this read the graph
-                    continue
-                if _write_edges(conn, changes):
-                    sidecar_store.bump_meta(conn, "generation")
-                conn.executemany(
-                    "INSERT OR REPLACE INTO catalogue_meta (key, value) VALUES (?, ?)",
-                    [("graph_state", state), ("graph_token", graph_token)],
-                )
-                conn.commit()
-            except sqlite3.Error:
-                conn.rollback()
-                log.warning("context catalogue edge write failed", exc_info=True)
-                return False
-            return True
-        return False
-
     def _write(
         self,
         *,
@@ -1091,6 +1064,7 @@ class ContextCatalogue:
                 return {"generation": token[1], "changed": False, "folded": 0, "owed": True}
             foreground_priority.check_cancelled()
             log_entry = working_set_index.log_entry_at(self.vault_root, freshness_stamp)
+            plan.leave_edges_of_a_moved_graph()
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 if sidecar_store.read_meta_token(conn) != token:
@@ -1405,40 +1379,28 @@ class _Fold:
     def _read_edges(self) -> None:
         """Pull the membership edges from the graph, unless it has not moved since the last pull.
 
-        The graph's generation token is read first, so a graph write between the
-        token and the pull leaves an older token stored and the next fold pulls
-        again. A page entry the catalogue does not hold yet is pulled for
-        whatever the token says: the graph may have indexed it before the
-        catalogue did.
+        The edges and the token that names their graph come from one snapshot, so a graph that is rebuilt beside
+        this fold never leaves its token on the edges of another (`relation_edges`). A page entry the catalogue
+        does not hold yet is pulled for whatever the token says: the graph may have indexed it before the
+        catalogue did. A graph that has no proven snapshot to give leaves the stored edges as they are.
         """
-        with call_spans.span("recall.working_set.catalogue.graph"):
-            self._pull_edges()
-
-    def _pull_edges(self) -> None:
-        asked = time.monotonic()
-        try:
-            self._ask_graph()
-        finally:
-            _rest_after(self.root, self.edge_state, asked)
-
-    def _ask_graph(self) -> None:
-        token = _graph_token(self.root, self.prove)
-        if token == GRAPH_UNPROVEN:
-            # Another reader's proof, or the background proof a managed request started, is running: keep the stored edges and pull at the next fold.
-            self.edge_state, self.graph_token = EDGES_WARMING, ""
-            return
         new_source = any(entry_id == entry.path and entry_id not in self.stored for entry_id, entry in self.new.items())
-        if (
-            token
-            and not new_source
-            and self.meta.get("graph_state") == EDGES_AVAILABLE
-            and self.meta.get("graph_token") == token
-        ):
-            self.edge_state, self.graph_token = EDGES_AVAILABLE, token
-            return  # the stored edges are the graph's edges at this token
-        self.edge_state, self.edges = _membership_edges(self.root, self.prove)
-        self.edges_read = True
-        self.graph_token = token if self.edge_state == EDGES_AVAILABLE else ""
+        held = "" if new_source or self.meta.get("graph_state") != EDGES_AVAILABLE else self.meta.get("graph_token", "")
+        with call_spans.span("recall.working_set.catalogue.graph"):
+            pulled = _membership_edges(self.root, self.prove, held)
+        self.edge_state, self.graph_token = pulled.status, _token_text(pulled.token)
+        if pulled.status == EDGES_AVAILABLE:
+            self.edges = list(pulled.edges)
+            self.edges_read = not pulled.unmoved
+
+    def leave_edges_of_a_moved_graph(self) -> None:
+        """Before the commit: keep the stored edges when the graph moved on from the ones this fold read.
+
+        The pages are committed all the same. The state says that the edges are owed, and a read asks again.
+        """
+        if self.edges_read and self.graph_token != _graph_now(self.root):
+            self.edge_changes = ([], [])
+            self.edge_state, self.graph_token = EDGES_WARMING, ""
 
     def _diff_edges(self) -> None:
         """Compare the pulled edges with every stored edge, as the commit will leave the entries.
@@ -1454,7 +1416,15 @@ class _Fold:
         paths = {entry_id: row.path for entry_id, row in self.stored.items() if entry_id not in dropped}
         paths.update((entry_id, entry.path) for entry_id, entry in self.new.items())
         sources = {entry_id for entry_id, path in paths.items() if entry_id == path}
-        self.edge_changes = _edge_changes(self.conn, self.edges, sources, dropped, yielding=self.paced)
+        desired = {(src, dst) for src, dst in self.edges if src in sources}
+        stored = {
+            (str(src), str(dst))
+            for src, dst in _selected(
+                self.conn, "SELECT entry_id, target_path FROM membership_edges", "entry_id", None, yielding=self.paced
+            )
+            if str(src) not in dropped
+        }
+        self.edge_changes = (sorted(stored - desired), sorted(desired - stored))
 
     def _relative(self, path: str | Path) -> str:
         candidate = Path(path)
@@ -1747,7 +1717,12 @@ class _Fold:
         return True
 
     def _commit_edges(self, conn: sqlite3.Connection) -> bool:
-        return _write_edges(conn, self.edge_changes)
+        deleted, inserted = self.edge_changes
+        if not deleted and not inserted:
+            return False
+        conn.executemany("DELETE FROM membership_edges WHERE entry_id = ? AND target_path = ?", deleted)
+        conn.executemany("INSERT INTO membership_edges (entry_id, target_path) VALUES (?, ?)", inserted)
+        return True
 
     def _meta_updates(self, freshness_stamp: str | None, log_entry: str) -> dict[str, str]:
         updates = {
@@ -1761,7 +1736,7 @@ class _Fold:
         }
         if self.full:
             updates["entry_tags_filled"] = "1"
-        # The stamp is the pages' alone. Edges that the graph did not have yet stay owed by `graph_state`.
+        # The stamp is the pages' alone. The graph's token says which edges are stored (`_edges_owed`).
         if freshness_stamp is not None:
             updates |= {"freshness_key": freshness_stamp, "freshness_entry": log_entry}
         return updates
@@ -1943,61 +1918,63 @@ def _collections(vault_root: Path, token: tuple[int, int, int]) -> dict[str, tup
     }
 
 
-def _graph_token(vault_root: Path, prove: bool | str = True) -> str:
-    """The graph sidecar's content generation as a string, `GRAPH_UNPROVEN` while another reader or the background proves it, or "" when it has none to read."""
-    from . import epistemic_graph
-
-    try:
-        token = epistemic_graph.cache_token(vault_root, prove=prove)
-    except Exception:  # noqa: BLE001 - an unreadable graph token means the edges are pulled
-        log.debug("context catalogue: graph token unavailable", exc_info=True)
-        return ""
-    if token == epistemic_graph.UNPROVEN_TOKEN:
-        return GRAPH_UNPROVEN
+def _token_text(token: tuple[str | None, ...] | None) -> str:
+    """A graph token as the catalogue stores it; "" for a graph that named none."""
     return json.dumps(list(token)) if token else ""
 
 
-def _membership_edges(vault_root: Path, prove: bool | str = True) -> tuple[str, list[tuple[str, str]]]:
-    """The authored edges of every relation kind with the membership behaviour, or why there are none to read."""
+def _graph_now(vault_root: Path) -> str:
+    """The token of the graph rows as they are now, with no proof that a read may use them; "" when there are none."""
+    from . import epistemic_graph
+
+    try:
+        return _token_text(epistemic_graph.EpistemicGraphIndex(vault_root).stored_token())
+    except Exception:  # noqa: BLE001 - a graph that cannot be read has nothing to give yet
+        log.debug("context catalogue: graph token unavailable", exc_info=True)
+        return ""
+
+
+def _graph_seen(vault_root: Path) -> str:
+    """`_graph_now` for a check on every read: a graph file that no write touched since is not opened again."""
+    from . import epistemic_graph
+    from .vault_store import mode as store_mode
+
+    if store_mode.store_mode_for_reads(vault_root):
+        return _graph_now(vault_root)
+    if not epistemic_graph.graph_enabled():
+        return ""
+    # Sampled before the graph is opened, so a write after the sample has an identity of its own.
+    identity = epistemic_graph._sidecar_file_identity(epistemic_graph.sidecar_path(vault_root))
+    try:
+        return _graph_of_file(vault_root, identity)
+    except LookupError:
+        return ""
+
+
+@functools.lru_cache(maxsize=GRAPHS_SEEN)
+def _graph_of_file(vault_root: Path, identity: tuple[Any, ...]) -> str:
+    """The token of the graph file with this `identity`; a graph that gives none raises, so it is asked again."""
+    token = _graph_now(vault_root)
+    if not token:
+        raise LookupError(identity)
+    return token
+
+
+def _membership_edges(vault_root: Path, prove: bool | str = True, held: str = "") -> epistemic_graph.RelationEdgeResult:
+    """The authored edges of every relation kind with the membership behaviour, or why there are none to read.
+
+    `held` is the token of the edges that the catalogue stores: a graph that still has it answers `unmoved`.
+    """
     from . import epistemic_graph, relation_registry
 
     registry = relation_registry.load_registry(vault_root)
     keys = sorted(registry.keys_with("membership"))
     try:
-        result = epistemic_graph.EpistemicGraphIndex(vault_root, prove_cold_snapshots=prove).relation_edges(keys)
+        return epistemic_graph.EpistemicGraphIndex(vault_root, prove_cold_snapshots=prove).relation_edges(
+            keys, unless=tuple(json.loads(held)) if held else None)
     except Exception:  # noqa: BLE001 - a graph miss leaves the stored edges as they were
         log.debug("context catalogue: membership edges unavailable", exc_info=True)
-        return "temporarily_unavailable", []
-    return result.status, list(result.edges)
-
-
-_EdgeChanges = tuple[list[tuple[str, str]], list[tuple[str, str]]]
-
-
-def _edge_changes(
-    conn: sqlite3.Connection, edges: Iterable[tuple[str, str]], sources: Collection[str], dropped: Collection[str] = (),
-    *, yielding: bool = False,
-) -> _EdgeChanges:
-    """The edge rows to delete and to insert, so that the entries `sources` hold the graph's `edges`.
-
-    The rows of a `dropped` entry go with it, so they are in neither list.
-    """
-    desired = {(src, dst) for src, dst in edges if src in sources}
-    stored = {
-        (str(src), str(dst))
-        for src, dst in _selected(
-            conn, "SELECT entry_id, target_path FROM membership_edges", "entry_id", None, yielding=yielding
-        )
-        if str(src) not in dropped
-    }
-    return sorted(stored - desired), sorted(desired - stored)
-
-
-def _write_edges(conn: sqlite3.Connection, changes: _EdgeChanges) -> bool:
-    deleted, inserted = changes
-    conn.executemany("DELETE FROM membership_edges WHERE entry_id = ? AND target_path = ?", deleted)
-    conn.executemany("INSERT INTO membership_edges (entry_id, target_path) VALUES (?, ?)", inserted)
-    return bool(deleted or inserted)
+        return epistemic_graph.RelationEdgeResult(status="temporarily_unavailable")
 
 
 def _stored(conn: sqlite3.Connection, ids: list[str] | None = None, *, yielding: bool = False) -> list[_Stored]:
@@ -2222,9 +2199,11 @@ def ensure_unlisted(
     (`FOLD_MODES`). A reader that can serve the rows it has, and has another
     thread to bring them forward, passes `defer`: any movement of the vault
     then answers unlisted with no fold and no scheduling. The scheduled pass
-    itself passes `background`. Membership edges that the graph did not have at
-    the last fold are no movement of the vault: every mode asks for them
-    (`_pull_owed_edges`), and the rows count as current meanwhile.
+    itself passes `background`. A graph that moved past the stored membership
+    edges is no movement of the vault: every mode asks for them
+    (`_take_owed_edges`), and the rows count as current meanwhile. After a first
+    installation, the topics that a page inherits can therefore follow the graph
+    by up to about 40 seconds.
 
     `abstains_on_lag` says the reader answers warming while the catalogue is
     behind by unlisted work, so a background build scheduled for that lag
@@ -2267,7 +2246,7 @@ def ensure_unlisted(
             freshness_stamp and catalogue.freshness_stamp() == freshness_stamp
             and not catalogue.pending() and catalogue.tags_filled() and _rules_hold(root, catalogue)
         ):
-            _pull_owed_edges(root, catalogue, fold)
+            _take_owed_edges(root, catalogue, fold)
             return READY, catalogue, index_stale
         with _inline_lock(root.absolute()):
             result = catalogue.update(freshness_stamp=freshness_stamp or None, fill_tags=True)
@@ -2275,54 +2254,54 @@ def ensure_unlisted(
     if index_stale and abstains_on_lag and working_set_runtime.fold_after_held_index(root):
         return READY, catalogue, True  # its reader needs that index build too, and a fold before it would not mirror it
     unlisted = _advance(root, catalogue, index, freshness_stamp, fold, visible, registry_visible, cold=abstains_on_lag)
-    if not unlisted:  # else the pass that brings the pages forward asks the graph too
-        _pull_owed_edges(root, catalogue, fold)
+    if not unlisted:  # else the fold that brings the pages forward asks the graph too
+        _take_owed_edges(root, catalogue, fold)
     return READY, catalogue, unlisted or index_stale
 
 
-#: The share of its time that a vault may spend on asking a graph that has no edges to give yet: one part in this many.
-#: The question can be a proof of the whole graph, so its cost decides how long the next one waits.
-EDGE_REST_FACTOR = 20
-#: The longest wait between two such questions, in seconds.
-EDGE_REST_MAX_SECONDS = 300.0
-#: When each vault may next ask, on the monotonic clock. A graph that gave its edges has no entry.
-_EDGE_RESTS: dict[Path, float] = {}
+def _edges_owed(root: Path, catalogue: ContextCatalogue) -> bool:
+    """Whether the graph has moved past the snapshot that the stored membership edges were read from.
 
-
-def _rest_after(vault_root: Path, edge_state: str, asked: float) -> None:
-    """Record what the graph answered to a question put at `asked`, for `_pull_owed_edges`."""
-    key = Path(vault_root).absolute()
-    if edge_state == EDGES_AVAILABLE:
-        _EDGE_RESTS.pop(key, None)
-        return
-    now = time.monotonic()
-    _EDGE_RESTS[key] = now + min((now - asked) * EDGE_REST_FACTOR, EDGE_REST_MAX_SECONDS)
-
-
-def _pull_owed_edges(root: Path, catalogue: ContextCatalogue, fold: str) -> None:
-    """Fetch the membership edges that the last fold could not, for a catalogue whose pages are current.
-
-    Nothing else would: the vault has not moved, so no fold is due. A managed request leaves the question to the
-    background slot in every mode, `defer` too, since a graph that becomes ready moves no page.
+    Asked on every read, so it reads the two tokens alone. A pull that asked for no relation at all is available and
+    names no graph: nothing is owed until the relation registry, which moves the vault, declares one.
     """
-    from . import epistemic_graph
+    now, held = _graph_seen(root), catalogue.graph_token()
+    return bool(now) and held != now and (bool(held) or catalogue._meta("graph_state") != EDGES_AVAILABLE)
 
-    if (
-        catalogue.graph_state() == EDGES_AVAILABLE
-        or time.monotonic() < _EDGE_RESTS.get(root.absolute(), 0.0)
-        or not epistemic_graph.graph_enabled()
-    ):
+
+def _take_owed_edges(root: Path, catalogue: ContextCatalogue, fold: str) -> None:
+    """Fold the membership edges of a graph that moved while no page did: an ordinary fold that names no page.
+
+    A managed request leaves it to the background slot in every mode, `defer` too, since a graph that becomes ready
+    moves no page. What is owed is asked again where the fold starts, so a second reader or a pending rerun folds
+    nothing. A graph with no proven snapshot to give is left alone until the next read: its verdict is remembered
+    for as long as the graph is the same (`availability_state`), and a managed runtime proves it in the background.
+    """
+    catalogue.edges_owed = _edges_owed(root, catalogue)
+    if not catalogue.edges_owed:
         return
     if _managed() and fold != FOLD_BACKGROUND:
-        def pull() -> None:
+        def take() -> None:
             with closing(ContextCatalogue(root)) as own:
-                own.pull_edges()
+                _take_owed_edges(root, own, FOLD_BACKGROUND)
 
-        working_set_runtime._schedule_build(root, job=pull, label="context catalogue edges")
+        working_set_runtime._schedule_build(root, job=take, label="context catalogue edges")
         return
+    # In the catalogue's own scope, as `fold_paths`: the caller's may hide pages, and every caller shares the rows.
+    catalogue.edges_owed = contextvars.Context().run(_fold_owed_edges, root, catalogue)
+
+
+def _fold_owed_edges(root: Path, catalogue: ContextCatalogue) -> bool:
+    """Whether the edges are owed still."""
+    from . import epistemic_graph
+
+    # Before the lock: this may prove the whole graph, once for each state of it.
+    if epistemic_graph.EpistemicGraphIndex(root).availability_state(prove=epistemic_graph.SINGLE_FLIGHT) != "available":
+        return True
     with _inline_lock(root.absolute()):
-        # In the catalogue's own scope, as `fold_paths`: the caller's may hide pages, and every caller shares the rows.
-        contextvars.Context().run(catalogue.pull_edges)
+        if _edges_owed(root, catalogue):
+            catalogue.update((), (), prove=False)
+        return _edges_owed(root, catalogue)
 
 
 def _advance(

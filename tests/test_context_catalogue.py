@@ -13,10 +13,10 @@ import itertools
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -357,99 +357,191 @@ def test_ensure_builds_inline_when_unmanaged_and_in_the_background_when_managed(
     assert state == cc.READY and catalogue is not None and catalogue.built() and not stale
 
 
-def _late_graph(vault: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[list[bool], list[threading.Thread]]:
-    """A graph that gives no edges until the first list is emptied, and the thread of each question put to it."""
-    _seed(vault)
-    _graph(vault)
-    warming, asked = [True], []
-    pull, token = cc._membership_edges, cc._graph_token
+ROSTER, MOORING = f"{INSIGHTS}/dock-roster.md", f"{INSIGHTS}/mooring-lines.md"
 
-    def edges(*args: Any) -> tuple[str, list[tuple[str, str]]]:
+
+def _recall(vault: Path, stamp: str = "one", fold: str = cc.FOLD_INLINE) -> cc.ContextCatalogue:
+    """What one read of an unchanged vault opens, once the background work that it asked for is done."""
+    state, catalogue, unlisted = cc.ensure_unlisted(vault, freshness_stamp=stamp, fold=fold)
+    working_set_runtime.join_builds(vault)
+    assert state == cc.READY and catalogue is not None and not unlisted
+    return catalogue
+
+
+def _pulls(monkeypatch: pytest.MonkeyPatch) -> list[threading.Thread]:
+    """The thread of each question for the edges of the graph."""
+    asked: list[threading.Thread] = []
+    relation_edges = epistemic_graph.EpistemicGraphIndex.relation_edges
+
+    def pull(self: Any, *args: Any, **named: Any) -> Any:
         asked.append(threading.current_thread())
-        return (cc.EDGES_WARMING, []) if warming else pull(*args)
+        return relation_edges(self, *args, **named)
 
-    monkeypatch.setattr(cc, "_membership_edges", edges)
-    monkeypatch.setattr(cc, "_graph_token", lambda *args: "" if warming else token(*args))
-    return warming, asked
+    monkeypatch.setattr(epistemic_graph.EpistemicGraphIndex, "relation_edges", pull)
+    return asked
 
 
 @pytest.mark.parametrize("fold", cc.FOLD_MODES)
 @pytest.mark.parametrize("managed", [False, True], ids=["unmanaged", "managed"])
-def test_a_graph_that_is_ready_late_brings_its_edges_with_no_walk_of_the_pages(
+def test_a_graph_that_is_ready_late_brings_its_edges_and_no_page_is_read_again(
     vault: Path, monkeypatch: pytest.MonkeyPatch, managed: bool, fold: str
 ) -> None:
     """Catches a page that stays out of the topic it inherits until the vault moves again."""
-    warming, asked = _late_graph(vault, monkeypatch)
-    monkeypatch.setattr(cc, "EDGE_REST_FACTOR", 0)
-    first = cc.ensure_unlisted(vault, freshness_stamp="one", fold=cc.FOLD_BACKGROUND)[1]
-    assert first is not None and first.built() and first.freshness_stamp() == "one", "the pages are folded"
-    folds = []
-    monkeypatch.setattr(cc.ContextCatalogue, "_write", lambda *_args, **_named: folds.append("fold") or {})
+    _seed(vault)
+    first = _recall(vault, fold=cc.FOLD_BACKGROUND)
+    assert first.graph_state() == cc.EDGES_WARMING and first.freshness_stamp() == "one", "the pages are folded"
     monkeypatch.setattr(working_set_runtime, "warm_coalesce_seconds", lambda: 0.0)
     monkeypatch.setattr(cc, "_managed", lambda: managed)
+    monkeypatch.setattr(cc, "_read_page", lambda path, _root: pytest.fail(f"read {path} again"))
+    asked = _pulls(monkeypatch)
+    before = first.generation()
 
-    def ensure() -> cc.ContextCatalogue:
-        catalogue = cc.ensure_unlisted(vault, freshness_stamp="one", fold=fold)[1]
-        working_set_runtime.join_builds(vault)
-        assert catalogue is not None
-        return catalogue
-
-    asked.clear()
-    before = ensure().generation()
-    assert ensure().graph_state() == cc.EDGES_WARMING and len(asked) == 2
-    warming.clear()
-    catalogue = ensure()
+    assert _recall(vault, fold=fold).graph_state() == cc.EDGES_WARMING
+    assert asked == [], "a graph with no rows is not asked for edges"
+    _graph(vault)
+    _recall(vault, fold=fold)
+    catalogue = _recall(vault, fold=fold)
 
     assert catalogue.graph_state() == cc.EDGES_AVAILABLE and catalogue.generation() > before
-    assert catalogue.membership_edges()[f"{INSIGHTS}/dock-roster.md"] == (f"{INSIGHTS}/mooring-lines.md",)
-    ensure()
-    assert len(asked) == 3 and folds == [], "one question brings the edges, and none follows it"
+    assert catalogue.memberships().topics[ROSTER] == ("harbour",)
     on_request = [thread is threading.current_thread() for thread in asked]
-    assert on_request == [not managed or fold == cc.FOLD_BACKGROUND] * 3, "no managed request reads the graph itself"
+    assert on_request == [not managed or fold == cc.FOLD_BACKGROUND], "one question, and never on a managed request"
 
 
-def test_a_graph_that_stays_unready_is_asked_for_a_small_share_of_the_time(
+def test_a_graph_that_no_proof_admits_costs_one_proof_and_no_fold(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a proof of the whole graph, or a fold, in front of every recall while a graph is not ready."""
+    _seed(vault)
+    _recall(vault)
+    _graph(vault)
+    epistemic_graph.clear_publication_memos()
+    freshness.clear()  # another process published the graph, so this one proves it from the page bytes
+    proofs: list[str] = []
+    asked = _pulls(monkeypatch)
+    with monkeypatch.context() as unready:
+        unready.setattr(
+            epistemic_graph.EpistemicGraphIndex, "_snapshot_sources_match_disk",
+            lambda *_args, **_named: proofs.append("proof") or False,
+        )
+        for _read in range(5):
+            assert _recall(vault).graph_state() == cc.EDGES_WARMING
+    assert (len(proofs), asked) == (1, [])
+
+    _graph(vault)
+    assert _recall(vault).memberships().topics[ROSTER] == ("harbour",)
+
+
+def test_a_graph_that_is_rebuilt_beside_the_fold_is_asked_again(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches the edges of one graph stored under the token of another, which no later read of the same vault asks for."""
+    _seed(vault)
+
+    def stamp() -> str:
+        return working_set_runtime.name_lookup_stamp(freshness.recall_checkpoint(vault, "kb"))
+
+    original = stamp()
+    _recall(vault, original)
+    _graph(vault)
+    relation_edges = epistemic_graph.EpistemicGraphIndex.relation_edges
+    without: list[bool] = []
+
+    def pull_from_a_rebuilt_graph(self: Any, *args: Any, **named: Any) -> Any:
+        if not without:
+            (vault / INSIGHTS).rename(tmp_path / "held")
+            _graph(vault)
+            without.append(True)
+        return relation_edges(self, *args, **named)
+
+    with monkeypatch.context() as rebuilt:
+        rebuilt.setattr(epistemic_graph.EpistemicGraphIndex, "relation_edges", pull_from_a_rebuilt_graph)
+        assert _recall(vault, original).memberships().topics[ROSTER] == ()
+    assert without
+    (tmp_path / "held").rename(vault / INSIGHTS)
+    _graph(vault)
+    assert stamp() == original, "no read after this one sees that the vault moved"
+
+    catalogue = _recall(vault, original)
+    assert catalogue.graph_state() == cc.EDGES_AVAILABLE
+    assert catalogue.memberships().topics[ROSTER] == ("harbour",)
+
+
+def test_edges_of_a_graph_that_moved_before_the_commit_are_not_stored(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Catches a proof of the whole graph in front of every recall while a large graph is still being built."""
-    warming, asked = _late_graph(vault, monkeypatch)
-    clock = [1000.0]
-    monkeypatch.setattr(cc, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    edges = cc._membership_edges
-    monkeypatch.setattr(cc, "_membership_edges", lambda *args: clock.__setitem__(0, clock[0] + 2.0) or edges(*args))
+    _seed(vault)
+    _recall(vault)
+    _graph(vault)
+    compare = cc._Fold._diff_edges
+    moves = [lambda: _graph(vault)]
 
-    for _recall in range(5):
-        cc.ensure_unlisted(vault, freshness_stamp="one")
-    assert len(asked) == 1, "the first build asked, for two seconds"
-    clock[0] += 2.0 * cc.EDGE_REST_FACTOR
-    for _recall in range(5):
-        cc.ensure_unlisted(vault, freshness_stamp="one")
-    assert len(asked) == 2
-    warming.clear()
-    clock[0] += cc.EDGE_REST_MAX_SECONDS
-    catalogue = cc.ensure_unlisted(vault, freshness_stamp="one")[1]
-    assert catalogue is not None and catalogue.graph_state() == cc.EDGES_AVAILABLE
+    def compare_then_rebuild(fold: Any) -> None:
+        compare(fold)
+        if moves:
+            moves.pop()()
+
+    monkeypatch.setattr(cc._Fold, "_diff_edges", compare_then_rebuild)
+    refused = _recall(vault)
+    assert (refused.graph_state(), refused.membership_edges()) == (cc.EDGES_WARMING, {})
+    settled = _recall(vault)
+    assert settled.graph_state() == cc.EDGES_AVAILABLE
+    assert settled.membership_edges()[ROSTER] == (MOORING,)
 
 
-def test_a_fold_beside_the_late_edges_loses_neither_rows_nor_edges(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Catches edges compared with entries that another writer replaced before they were stored."""
-    warming, _asked = _late_graph(vault, monkeypatch)
-    catalogue = cc.ContextCatalogue(vault)
-    catalogue.rebuild(freshness_stamp="one")
-    warming.clear()
-    page = _page(vault, "mooring-lines", "topics: [harbour]\nsummary: Folded in between.\n")
-    late = cc._membership_edges
-    between = [cc.ContextCatalogue(vault)]
+def test_two_readers_and_a_pending_rerun_take_owed_edges_once(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a reader that found edges owed and folds them after another reader already has."""
+    _seed(vault)
+    _recall(vault)
+    _graph(vault)
+    asked = _pulls(monkeypatch)
+    lock, both_found_them_owed = cc._inline_lock, threading.Barrier(2, timeout=60)
 
-    def edges(*args: Any) -> tuple[str, list[tuple[str, str]]]:
-        if between:
-            between.pop().update([page])
-        return late(*args)
+    def enter(root: Path) -> threading.Lock:
+        both_found_them_owed.wait()
+        return lock(root)
 
-    monkeypatch.setattr(cc, "_membership_edges", edges)
-    assert catalogue.pull_edges() is True
-    assert catalogue.membership_edges()[f"{INSIGHTS}/dock-roster.md"] == (page,)
-    assert next(entry for entry in catalogue.entries() if entry.path == page).description == "Folded in between."
+    with monkeypatch.context() as together:
+        together.setattr(cc, "_inline_lock", enter)
+        with ThreadPoolExecutor(max_workers=2) as readers:
+            states = list(readers.map(lambda _reader: _recall(vault).graph_state(), range(2)))
+    assert (states, len(asked)) == ([cc.EDGES_AVAILABLE] * 2, 1)
+
+    _graph(vault)
+    jobs: list[Any] = []
+    monkeypatch.setattr(cc, "_managed", lambda: True)
+    monkeypatch.setattr(working_set_runtime, "_schedule_build", lambda _root, *, job, **_named: jobs.append(job))
+    for _reader in range(2):
+        assert _recall(vault).graph_state() == cc.EDGES_WARMING, "the stored edges are an earlier graph's"
+    for job in jobs:
+        job()
+    assert (len(jobs), len(asked)) == (2, 2)
+    assert _recall(vault).graph_state() == cc.EDGES_AVAILABLE
+
+
+def test_a_page_removed_beside_the_owed_edges_leaves_no_edge_behind(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches edges stored for an entry that another writer removed after they were compared with it."""
+    _seed(vault)
+    _recall(vault)
+    _graph(vault)
+    compare = cc._Fold._diff_edges
+    pages = [vault / ROSTER]
+
+    def compare_then_remove_the_member(fold: Any) -> None:
+        compare(fold)
+        if pages:
+            assert (ROSTER, MOORING) in fold.edge_changes[1]
+            pages.pop().unlink()
+            cc.fold_paths(vault, [ROSTER])  # a write's own fold, which reads no graph
+
+    with monkeypatch.context() as beside:
+        beside.setattr(cc._Fold, "_diff_edges", compare_then_remove_the_member)
+        catalogue = _recall(vault)
+    assert pages == [] and ROSTER not in {entry.path for entry in catalogue.entries()}
+    assert ROSTER not in catalogue.membership_edges(), "an entry that is gone holds no edge"
+
+    _graph(vault)
+    assert _recall(vault).membership_edges() == {
+        f"{INSIGHTS}/chain-first.md": (f"{INSIGHTS}/chain-second.md",), f"{INSIGHTS}/chain-second.md": (MOORING,),
+    }
 
 
 def test_stopping_the_runtime_abandons_a_running_catalogue_pass(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:

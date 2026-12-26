@@ -660,11 +660,17 @@ class RelationEdgeResult:
     `edges` are `(source_page, destination_page)` as stored, in source order — a
     symmetric relation is still one row, so callers normalize. `status` carries the
     same never-false-empty contract as `RelationFilterResult`.
+
+    `token` names the graph that the edges were read from, in the same read transaction
+    (`snapshot_cache_token`). `unmoved` says that it is the token the caller already holds
+    edges for, so `edges` is empty and the caller's own are the answer.
     """
 
     status: str
     edges: tuple[tuple[str, str], ...] = ()
     reason: str | None = None
+    token: tuple[str | None, ...] | None = None
+    unmoved: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -3974,6 +3980,22 @@ class EpistemicGraphIndex:
             conn.close()
             return "available"
         return "unproven" if outcome else "unavailable"
+
+    def stored_token(self) -> tuple[str | None, ...] | None:
+        """`snapshot_cache_token` of the graph rows as they are now; None when there are none.
+
+        It proves nothing and does not say that a read may use the rows (`availability_state`).
+        It tells a reader that keeps a result of an earlier snapshot whether the graph moved.
+        """
+        conn = self._open_read_snapshot(require_current_projection=False, prove=False)
+        if conn is None:
+            return None
+        try:
+            return snapshot_cache_token(conn)
+        except sqlite3.Error:
+            return None
+        finally:
+            conn.close()
 
     def _open_published_read(
         self, visible: Callable[[str], bool], *, deadline: float,
@@ -11873,7 +11895,8 @@ class EpistemicGraphIndex:
         )
 
     def relation_edges(
-        self, keys: Iterable[str], *, registry_scope: str | None = None
+        self, keys: Iterable[str], *, registry_scope: str | None = None,
+        unless: tuple[str | None, ...] | None = None,
     ) -> RelationEdgeResult:
         """Every typed edge whose canonical `relation_type` or `parent_relation` is
         in `keys`, resolved to its two page endpoints, in ONE query.
@@ -11892,6 +11915,9 @@ class EpistemicGraphIndex:
         means the sidecar is missing or stale, "temporarily_unavailable" means the
         graph index is disabled or the query's definitions are unavailable. It
         never scans the corpus and never false-empties.
+
+        `unless` is the token that the caller holds edges for. A snapshot that still
+        has it answers `unmoved` and reads no edge.
         """
         requested_keys = [str(k) for k in keys if k]
         if not requested_keys:
@@ -11907,17 +11933,20 @@ class EpistemicGraphIndex:
             return RelationEdgeResult(status="warming")
         view = GraphView(self.vault_root, conn)
         try:
+            token = snapshot_cache_token(conn)
+            if token is not None and token == unless:
+                return RelationEdgeResult(status="available", token=token, unmoved=True)
             meaning = _relation_meaning(view, anchor=None, registry_scope=registry_scope)
             if meaning is None:
                 return RelationEdgeResult(
-                    status="temporarily_unavailable", reason="registry_unavailable"
+                    status="temporarily_unavailable", reason="registry_unavailable", token=token
                 )
             instance, registry = meaning
             plan = traversal_profiles.relation_query_plan(
                 registry, requested_keys, instance_id=instance
             )
             if not plan.exact_keys:
-                return RelationEdgeResult(status="available")
+                return RelationEdgeResult(status="available", token=token)
             rows = _matched_rows(
                 view, _relation_candidates(conn, view, plan, registry, slim=True), plan, slim=True,
             )
@@ -11937,7 +11966,7 @@ class EpistemicGraphIndex:
                 continue
             seen.add(edge)
             edges.append(edge)
-        return RelationEdgeResult(status="available", edges=tuple(edges))
+        return RelationEdgeResult(status="available", edges=tuple(edges), token=token)
 
     def _store_reader_resolver(
         self, request: Callable[[], vault_module.WikilinkResolver] | None
@@ -14960,14 +14989,17 @@ def snapshot_cache_token(conn: sqlite3.Connection) -> tuple[str | None, ...] | N
 
     Every write of graph rows bumps `generation` in its own transaction (`_bump_generation`),
     so a reader that keeps a result of its transaction under this token reads again after any
-    write, however small. A store lend reports the store revision as `generation`.
+    write, however small. A store lend reports the store revision as `generation`, with the newest
+    entry of the store's change log behind it: a revision is a count, and a store that was put back
+    from a copy counts through the same numbers again.
     """
     from .vault_store import read as store_read
 
     values = store_read.snapshot_identity(conn, _CACHE_TOKEN_KEYS)
     if values.get("generation") is None:
         return None
-    return tuple(values.get(key) for key in _CACHE_TOKEN_KEYS)
+    entry = store_read.newest_log_entry(conn)
+    return (*(values.get(key) for key in _CACHE_TOKEN_KEYS), *([entry] if entry else []))
 
 
 def cache_token(vault_root: Path, *, prove: bool | str = True) -> tuple | None:

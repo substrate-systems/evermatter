@@ -1564,9 +1564,9 @@ def test_a_link_counts_as_authored_unless_it_is_a_derivation(fixture_vault: Path
 
 
 def _members(vault: Path) -> list[str]:
-    status, edges = context_catalogue._membership_edges(vault)
-    assert status == "available"
-    return sorted(_short(source) for source, _target in edges)
+    pulled = context_catalogue._membership_edges(vault)
+    assert pulled.status == "available"
+    return sorted(_short(source) for source, _target in pulled.edges)
 
 
 def test_the_catalogue_reads_a_member_of_edge_and_its_extension_as_membership(
