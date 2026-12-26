@@ -16,7 +16,7 @@ import record_fixtures
 from fastmcp import Client
 from lifecycle_fixtures import PLANNING_PATH, planning_manifest
 
-from evermatter import call_ledger, markdown_regions, writer_lease
+from evermatter import call_ledger, markdown_regions, public_tools, writer_lease
 from evermatter import server as server_module
 
 LISTED = {
@@ -189,6 +189,27 @@ async def _new_note(client, title: str) -> dict:
         "title": title, "type": "insight", "unlinked_reason": "A standalone test note.",
         "content": f"# {title}\n\n## Observations\n\n- [finding] Original wording #reliability\n",
     })
+
+
+def test_the_add_observation_example_commits_its_link_and_a_link_without_kind_does_not(build) -> None:
+    """A client with only the tool list copies the example, so the example must be a call that commits."""
+    example = public_tools.TOOLS["add_observation"].example
+    link = example["links"][0]
+
+    async def scenario(client):
+        await _new_note(client, example["note"])
+        await _new_note(client, link["page"])
+        without_kind = await _call(
+            client, "add_observation", {key: value for key, value in example.items() if key != "kind"})
+        saved = await _call(client, "add_observation", dict(example))
+        page = await client.call_tool("read_page", {"page": example["note"]}, raise_on_error=False)
+        return without_kind, saved, json.dumps(page.structured_content)
+
+    without_kind, saved, page = _session(build(), scenario)
+
+    assert without_kind["error"]["code"] == "COMPACT_RELATIONS_REQUIRE_RICH_KIND", without_kind
+    assert "error" not in saved, saved
+    assert example["text"] in page and link["relation"] in page
 
 
 def test_an_agent_adds_an_observation_then_edits_it_by_unit_id(build, vault) -> None:
