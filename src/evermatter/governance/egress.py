@@ -7258,6 +7258,21 @@ def _release_level_for_markdown_snapshot(
     return decision.level
 
 
+def _direct_release(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Recheck host policy and companion claims after the read, before releasing its contents.
+
+    The terminal filter can redact a reference but cannot take back the body or rows it names.
+    A nested resolution scope alone would still share the preflight's host configuration.
+    """
+    @functools.wraps(function)
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        with deciding(own=True), state_paths.outside_resolution_scope(), state_paths.resolution_scope():
+            return function(*args, **kwargs)
+
+    return wrapped
+
+
+@_direct_release
 def annotate_page(
     vault_root: Path,
     page: dict[str, Any],
@@ -9949,6 +9964,7 @@ def assert_alias_projectors_registered(
 # ---------------------------------------------------------------------------
 
 
+@_direct_release
 def annotate_dataset(
     vault_root: Path,
     payload: Mapping[str, Any],
@@ -13989,6 +14005,7 @@ def preview_may_materialize(vault_root: Path, path: str, who: RequestPrincipal) 
     )
 
 
+@_direct_release
 def release_allows_download(
     vault_root: Path,
     rel_path: str,
@@ -14250,6 +14267,7 @@ def released_frontmatter_matches(released: Mapping[str, Any], frontmatter: Mappi
     return shown == frontmatter or shown == capture_metadata.without_position(frontmatter)
 
 
+@_direct_release
 def release_allows_frames(
     vault_root: Path,
     rel_path: str,

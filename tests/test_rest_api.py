@@ -194,6 +194,30 @@ def test_rest_read_memory_not_found(vault, monkeypatch: pytest.MonkeyPatch) -> N
     assert r.status_code == 404, r.text
 
 
+def test_rest_page_closed_before_release_is_not_found(vault, monkeypatch: pytest.MonkeyPatch) -> None:
+    from evermatter.governance import egress, principal
+
+    caller = principal.resolve_rest_principal("cf-access:fixture")
+    monkeypatch.setattr(principal, "resolve_rest_principal", lambda scope: caller)
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="fixture")
+    path = "Notes/Insights/progressive-disclosure-without-mode-fragmentation.md"
+    original = egress.annotate_page
+    reached = False
+
+    def close(root, page, **kwargs):
+        nonlocal reached
+        reached = True
+        assert egress.content_permits(root, page["path"], caller)
+        (root / "Knowledge Base/_access.yaml").write_text(f"excluded: [{path}]\n")
+        return original(root, page, **kwargs)
+
+    monkeypatch.setattr(egress, "annotate_page", close)
+    response = client.post("/api/read_memory", json={"path": path}, headers={"Authorization": "Bearer fixture"})
+    assert reached, response.text
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "NOT_FOUND"
+
+
 def test_rest_remember_write_roundtrip(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.post(

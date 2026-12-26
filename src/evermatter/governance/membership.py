@@ -35,6 +35,7 @@ from .. import (
     memory_refs,
     originals,
     project_membership,
+    published_admission,
     reserved_paths,
     sensitivity_classes,
 )
@@ -863,7 +864,12 @@ def _path_only_outcome(
             if identity is not None and identity.kind == "directory":
                 return MembershipOutcome("classified", frozenset(matched))  # a directory never takes the residual scope
         try:
-            companion = proposed_companion if proposed_companion is not None else companions.classify(vault_root, rel_path, artifact_copy=artifact_copy)
+            companion = proposed_companion
+            if companion is None:
+                # An assignment can release a file when its descriptor is missing. Only a
+                # fresh walk can establish that absence for the fallback below.
+                with published_admission.deciding(own=True) if assigned is not None else nullcontext():
+                    companion = companions.classify(vault_root, rel_path, artifact_copy=artifact_copy)
             _require_open_companion(companion, rel_path)
         except companions.CompanionClassificationError as error:
             # A portable assignment supplies registry metadata only when no

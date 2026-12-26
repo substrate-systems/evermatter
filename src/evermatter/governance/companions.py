@@ -355,8 +355,20 @@ def classify_proposed_sibling(artifact_path: str, *, artifact_sha256: str,
 _DISK_CARD_LIMIT = 4096
 
 
-def _reopen_dataset_documents(root: Path, inventory, view, declared: frozenset[str]):
-    """Recheck disk files at their physical spellings and read claims from the pinned store."""
+def _dataset_frontmatter(data: bytes, artifact_path: str):
+    # YAML spells a key with its own characters or with backslash escapes.
+    if b"data_file" not in data and b"\\" not in data:
+        return None
+    try:
+        frontmatter, _body, marker = vault.parse_frontmatter(data.decode("utf-8"), strict=True)
+    except (UnicodeDecodeError, vault.FrontmatterError):
+        return None
+    return frontmatter if marker is not None and frontmatter.get("data_file") == artifact_path else None
+
+
+def _disk_claim(root: Path, inventory, artifact_path: str) -> bool:
+    """Reopen every known disk page. A changed or unreachable page cannot prove absence."""
+    found = False
     for path, identity, digest in inventory:
         try:
             document = reserved_paths.read_generic_bytes(root, path, physical=True)
@@ -364,18 +376,9 @@ def _reopen_dataset_documents(root: Path, inventory, view, declared: frozenset[s
             raise CompanionClassificationError("companion_unsafe") from error
         if document.identity != identity or _digest(document) != digest:
             raise CompanionClassificationError("companion_unsafe")
-        yield path, document
-
-    # Apply the same root, reserved-name and Markdown checks as the original merged listing.
-    for path in declared:
-        if not path.startswith(managed_join("")) or not path.casefold().endswith(".md"):
-            continue
-        if reserved_paths.classify_logical(path).blocked:
-            continue
-        page = view.page(path)
-        if page is None:
-            raise CompanionClassificationError("companion_unsafe")
-        yield path, reserved_paths.GenericFileSnapshot(page.body, None, page.meta.mtime)
+        if _dataset_frontmatter(document.data, artifact_path) is not None:
+            found = True
+    return found
 
 
 def _dataset_documents(vault_root, artifact_path: str, pages: tuple[str, ...] | None):
@@ -398,8 +401,10 @@ def _dataset_documents(vault_root, artifact_path: str, pages: tuple[str, ...] | 
         with read.snapshot(root) as view:
             declared = view.pages_declaring("data_file", artifact_path)
             if kept is not None and kept[0] == binding:
-                yield from _reopen_dataset_documents(root, kept[1], view, declared)
-                return
+                # A cached miss can only withhold. A possible release needs a fresh walk:
+                # another name may have arrived, or a folder may have become unreadable.
+                if not _disk_claim(root, kept[1], artifact_path) and not declared:
+                    return
             others = view.page_paths() - declared
 
         def select(entries):
@@ -433,17 +438,9 @@ def _dataset_cards(vault_root, artifact_path: str, pages: tuple[str, ...] | None
         tuple[str, dict[str, object], reserved_paths.GenericFileSnapshot]
     ] = []
     for path, snapshot in _dataset_documents(vault_root, artifact_path, pages):
-        try:
-            text = snapshot.data.decode("utf-8")
-            if "data_file" not in text and "\\" not in text:
-                continue  # YAML spells a key with its own characters or with backslash escapes.
-            frontmatter, _body, marker = vault.parse_frontmatter(text, strict=True)
-        except (UnicodeDecodeError, vault.FrontmatterError):
-            continue
-        if (
-            marker is not None
-            and declares_dataset(type_basis, frontmatter.get("type"), frontmatter.get("source_type"))
-            and frontmatter.get("data_file") == artifact_path
+        frontmatter = _dataset_frontmatter(snapshot.data, artifact_path)
+        if frontmatter is not None and declares_dataset(
+            type_basis, frontmatter.get("type"), frontmatter.get("source_type"),
         ):
             cards.append((path, frontmatter, snapshot))
     return cards
