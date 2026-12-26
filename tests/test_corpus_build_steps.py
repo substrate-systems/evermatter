@@ -181,6 +181,30 @@ def test_a_repeated_link_target_resolves_as_each_page_alone_resolves_it(tmp_path
     assert len(seen) == 8
 
 
+def test_a_relation_shared_by_a_batch_keeps_each_pages_project_and_type(tmp_path: Path) -> None:
+    """Defect: the second page takes the first one's answer for a relation that its own project or type does not allow."""
+    registry = relation_registry.load_registry(proposal={"schema_version": 1, "extensions": {
+        "harbour.moors": {"parent": "supports", "description": "Moors", "scope": {"projects": ["alpha"]}},
+        "harbour.charts": {"parent": "supports", "description": "Charts", "scope": {"page_types": ["insight"]}},
+    }})
+    root = _notes(tmp_path, {"Pier": "Wood."})
+    headers = {"Alpha": ("insight", "project: alpha\n"), "Beta": ("insight", "project: beta\n"), "Gamma": ("pattern", "")}
+    for name, (page_type, project) in headers.items():
+        (root / "Knowledge Base" / "Notes" / "Insights" / f"{name}.md").write_text(
+            f"---\ntype: {page_type}\ntitle: {name}\n{project}---\n\n## Relations\n"
+            "- harbour.moors [[Pier]]\n- harbour.charts [[Pier]]\n", encoding="utf-8")
+    context = semantic_contract.build_corpus_context(root, registry=registry)
+    refused = {
+        (PurePosixPath(fact.logical_source_path).stem, fact.raw_relation): fact.registry_status == "scope_violation"
+        for fact in context.relation_facts
+    }
+    assert refused == {
+        ("Alpha", "harbour.moors"): False, ("Alpha", "harbour.charts"): False,
+        ("Beta", "harbour.moors"): True, ("Beta", "harbour.charts"): False,
+        ("Gamma", "harbour.moors"): True, ("Gamma", "harbour.charts"): True,
+    }
+
+
 @pytest.mark.parametrize("rel", [
     "Knowledge Base/Notes/Insights/Tide.md", "Knowledge Base/Notes/index.md", "Knowledge Base/Notes/LOG.md",
     "Knowledge Base/Notes/closed/Tide.md", "Knowledge Base/Notes/held/Tide.md", "Elsewhere/Tide.md",

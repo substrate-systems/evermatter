@@ -337,9 +337,11 @@ class AdmittedView:
         header = self._header
         if header is None:
             with state_paths.pinned_lookups(self._lookups):
-                # Read before the header is set, which tells another thread of the request that both are there.
+                # The header is read first, so no membership from older storage areas is kept under a newer header.
+                # It is set last, which tells another thread of the request that both are there.
+                header = page_admission.scope_header(self._root, basis.policy)
                 self._assigner = membership.registry_assigner(self._root, basis.policy)
-                header = self._header = page_admission.scope_header(self._root, basis.policy)
+                self._header = header
         # Only a class policy reads the classes, so any other policy keys every page as unclassified. A caller from
         # whom nothing is withheld reads a page whose classes are unproven as unclassified (`_classes_decide`).
         if not basis.policy.class_scope_ids or (classes is None and not self._classes_decide):
