@@ -8,6 +8,7 @@ proposal and token bounds, current membership, durable receipts, and recovery.
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import hmac
 import json
@@ -16,12 +17,13 @@ import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, TypeVar
 
 import yaml
 
@@ -41,8 +43,10 @@ from .. import (
     semantic_contract,
     vault,
 )
-from ..kbdir import managed_files
+from ..kbdir import managed_files, managed_root
 from ..restore_journal import CONTINUITY_EVIDENCE, MEMBERSHIP_EVIDENCE
+from ..vault_store import mode as store_mode
+from ..vault_store import read as store_read
 from . import (
     admission_memo,
     authorization_custody,
@@ -705,6 +709,9 @@ def _canonical_json(value: Any) -> str:
     )
 
 
+_T = TypeVar("_T")
+
+
 def _digest(value: Any) -> str:
     return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
 
@@ -714,6 +721,63 @@ def _content_hash(path: Path) -> str:
         return hashlib.sha256(path.read_bytes()).hexdigest()
     except FileNotFoundError:
         return "absent"
+
+
+def _page_hash(vault_root: Path, rel: str) -> str:
+    """The hash of the content at ``rel`` as a reader gets it, "absent" when there is none."""
+    try:
+        return tokens_module.item_hash(vault_root, rel)
+    except FileNotFoundError:
+        return "absent"
+
+
+@contextmanager
+def _one_store_view(vault_root: Path) -> Iterator[None]:
+    """Read every page of one comparison from one revision of the store, opened now and not at the request's start.
+
+    A commit compares under its own lock, so it must see what was saved after its request began.
+    """
+    if store_read.pinned_view(vault_root) is not None or not store_mode.store_mode_for_reads(vault_root):
+        yield
+        return
+    with store_read.snapshot(vault_root, join_request=False) as view, store_read.pinned(vault_root, view):
+        yield
+
+
+def _in_one_store_view(compare: Callable[..., _T]) -> Callable[..., _T]:
+    @functools.wraps(compare)
+    def run(vault_root: Path, *args: Any, **kwargs: Any) -> _T:
+        with _one_store_view(vault_root):
+            return compare(vault_root, *args, **kwargs)
+
+    return run
+
+
+def _files_as_read(vault_root: Path, folder: str, files: Iterable[Path]) -> list[Path]:
+    """The content below ``folder`` in path order, given the ``files`` that a walk of the disk found there.
+
+    In store mode the store says which pages exist. A saved page counts before its file is written, and the file
+    of a page that the store does not hold does not count, as no reader gets it.
+    """
+    found = {candidate.relative_to(vault_root).as_posix(): candidate for candidate in files}
+    held: list[str] = []
+    if store_mode.store_mode_for_reads(vault_root):
+        prefix = f"{folder}/" if folder else ""
+        held = [prefix + name for name in store_read.listing(vault_root, folder, True).pages]
+        owned = store_read.owned_as_pages(vault_root, [*found, *held])
+        found = {rel: path for rel, path in found.items() if not owned[rel]}
+        held = [rel for rel in held if owned[rel]]
+    found = {rel: path for rel, path in found.items() if path.is_file()} | {rel: vault_root / rel for rel in held}
+    return [found[rel] for rel in sorted(found)]
+
+
+def _content_files(vault_root: Path) -> Iterator[tuple[str, Path]]:
+    """Every content file below the managed root that a scope can hold, with its vault path."""
+    folder = managed_root(vault_root).relative_to(vault_root).as_posix()
+    for candidate in _files_as_read(vault_root, "" if folder == "." else folder, managed_files(vault_root)):
+        rel = candidate.relative_to(vault_root).as_posix()
+        if not policy_module.is_governance_path(rel) and not _is_operational_membership_path(vault_root, candidate):
+            yield rel, candidate
 
 
 def _canonical_documents(documents: Any) -> dict[str, str]:
@@ -766,10 +830,16 @@ class _FileMembership:
     scope_ids: frozenset[str]
     #: The policy has a class scope and the store cannot prove the file's classes: only the owner gets a decision.
     unproven: bool = False
+    #: For a file whose classes are unproven, the scopes that it would be in with the classes of each key. The key ()
+    #: holds the scopes that its path and its text prove, which `scope_ids` lacks when no rule names the owner. None
+    #: stands for scopes that nothing can tell, such as those of a page with a broken header under a tag scope.
+    assumed: Mapping[tuple[str, ...], frozenset[str] | None] = field(default_factory=dict)
 
     def within(self, policy: policy_module.Policy) -> frozenset[str]:
         """Every scope that the file can be in, so that a change of one can move it."""
-        return self.scope_ids | policy.class_scope_ids if self.unproven else self.scope_ids
+        if None in self.assumed.values():
+            return frozenset(policy.scopes)
+        return self.scope_ids.union(*self.assumed.values(), policy.class_scope_ids if self.unproven else ())
 
     def decide(self, *, audience: str, purpose: str | None, policy: policy_module.Policy) -> decisions.Decision:
         """What a reader of `audience` gets of the file, as `egress` decides it."""
@@ -778,18 +848,70 @@ class _FileMembership:
         return decisions.decide(self.scope_ids, audience=audience, purpose=purpose, policy=policy)
 
 
+def _class_cases(*policies: policy_module.Policy) -> tuple[tuple[str, ...], ...]:
+    """The classes that a file with unproven classes is compared with: none, each one that a policy names, and all."""
+    named = sorted({name for policy in policies for key in policy.class_scope_ids for name in policy.scopes[key].sensitivity})
+    return tuple(dict.fromkeys(((), *((name,) for name in named), tuple(named))))
+
+
+def _outcome_pairs(
+    before: tuple[_FileMembership, policy_module.Policy], after: tuple[_FileMembership, policy_module.Policy],
+    *, audience: str, before_purpose: str | None, after_purpose: str | None,
+) -> list[tuple[decisions.Decision, decisions.Decision]]:
+    """What a change gives the reader of one file, before and after it.
+
+    A file whose classes are unproven is withheld until the store has read it, before and after the change alike.
+    That comparison alone would hide what the change opens or closes once the classes are known, so each class
+    that a policy names is compared too.
+
+    Where nothing can tell the file's scopes, each scope is compared alone. A decision is the strictest of its scopes'
+    decisions, so a change that opens the file in any set of scopes opens it in one of them. When the scopes themselves
+    change, the file can also leave or enter each of them.
+    """
+    (old_file, old_policy), (new_file, new_policy) = before, after
+    cases = _class_cases(old_policy, new_policy) if old_file.unproven or new_file.unproven else ()
+    sets = [(old_file.assumed.get(case, old_file.scope_ids), new_file.assumed.get(case, new_file.scope_ids)) for case in cases]
+    known = [(old, new) for old, new in sets if old is not None and new is not None]
+    if len(known) < len(sets):
+        nowhere: frozenset[str] = frozenset()
+        for key in sorted({*old_policy.scopes, *new_policy.scopes}):
+            alone = frozenset((key,))
+            old, new = alone & old_policy.scopes.keys(), alone & new_policy.scopes.keys()
+            known.append((old, new))
+            if old_policy.scopes != new_policy.scopes:
+                known += [(old, nowhere), (nowhere, new)]
+
+    def decided(scope_ids: frozenset[str], purpose: str | None, policy: policy_module.Policy) -> decisions.Decision:
+        return decisions.decide(scope_ids, audience=audience, purpose=purpose, policy=policy)
+
+    now = (old_file.decide(audience=audience, purpose=before_purpose, policy=old_policy),
+           new_file.decide(audience=audience, purpose=after_purpose, policy=new_policy))
+    return [now, *((decided(old, before_purpose, old_policy), decided(new, after_purpose, new_policy)) for old, new in known)]
+
+
 def _file_membership(
     candidate: policy_module.Policy, evaluate: Callable[[frozenset[str] | None], frozenset[str]],
+    cases: Sequence[tuple[str, ...]],
 ) -> _FileMembership:
     try:
         return _FileMembership(evaluate(None))
     except membership.ClassesUnproven:
         counted = membership.unproven_class_scopes(candidate, OWNER_AUDIENCE)
-        return _FileMembership(frozenset() if counted is None else evaluate(counted), unproven=True)
+
+        def scopes_with(classes: tuple[str, ...]) -> frozenset[str] | None:
+            try:
+                return evaluate(membership.class_scopes(candidate, classes))
+            except membership.MembershipUnresolved:
+                return None
+
+        return _FileMembership(
+            frozenset() if counted is None else evaluate(counted), unproven=True,
+            assumed={classes: scopes_with(classes) for classes in cases},
+        )
 
 
 def _memberships_for_path(
-    vault_root: Path, path: Path, candidate: policy_module.Policy
+    vault_root: Path, path: Path, candidate: policy_module.Policy, cases: Sequence[tuple[str, ...]] = ((),)
 ) -> _FileMembership:
     rel = path.relative_to(vault_root).as_posix()
     if layout.at_former_place(rel):
@@ -799,13 +921,13 @@ def _memberships_for_path(
         try:
             return _file_membership(candidate, lambda unproven: membership.evaluate_path_only(
                 vault_root, rel, candidate, unproven=unproven
-            ).require_classified())
+            ).require_classified(), cases)
         except membership.MembershipUnresolved as exc:
             raise GovernanceError(
                 "MEMBERSHIP_UNRESOLVED", "cannot resolve exact non-Markdown membership"
             ) from exc
     try:
-        page = find_corpus.parse_page(path, path.stat().st_mtime, vault_root)
+        page = find_corpus.parse_page(path, find_corpus.page_stat(path, vault_root).st_mtime, vault_root)
         unread = None
     except (OSError, UnicodeError) as exc:
         page, unread = None, exc
@@ -817,7 +939,7 @@ def _memberships_for_path(
             "readable",
         ) from unread
     try:
-        return _file_membership(candidate, lambda unproven: membership.evaluate(page, candidate, unproven=unproven))
+        return _file_membership(candidate, lambda unproven: membership.evaluate(page, candidate, unproven=unproven), cases)
     except (OSError, UnicodeError, membership.MembershipUnresolved) as exc:
         raise GovernanceError(
             "MEMBERSHIP_UNRESOLVED", f"cannot resolve exact membership for {rel!r}"
@@ -886,6 +1008,7 @@ def _is_operational_membership_path(vault_root: Path, candidate: Path) -> bool:
     )
 
 
+@_in_one_store_view
 def _membership_manifest(
     vault_root: Path,
     current: policy_module.Policy,
@@ -895,19 +1018,12 @@ def _membership_manifest(
     affected = _affected_scope_ids(current, prospective, document_paths)
     rows: dict[str, str] = {}
     if affected:
-        for candidate in managed_files(vault_root):
-            if not candidate.is_file():
-                continue
-            rel = candidate.relative_to(vault_root).as_posix()
-            if policy_module.is_governance_path(rel):
-                continue
-            if _is_operational_membership_path(vault_root, candidate):
-                continue
+        for rel, candidate in _content_files(vault_root):
             union = _memberships_for_path(
                 vault_root, candidate, current
             ).within(current) | _memberships_for_path(vault_root, candidate, prospective).within(prospective)
             if union & affected:
-                rows[rel] = _content_hash(candidate)
+                rows[rel] = _page_hash(vault_root, rel)
 
     # Release proposals bind concrete bridge/dependency identities, not scope
     # membership.  Include both their declared paths and every live page that
@@ -941,15 +1057,13 @@ def _membership_manifest(
         if (identity := memory_refs.parse_memory_ref(ref)) is not None
     }
     for rel in expected_paths:
-        rows[rel] = _content_hash(vault_root / rel)
+        rows[rel] = _page_hash(vault_root, rel)
     if wanted_ids:
-        for candidate in sorted(vault_root.rglob("*.md")):
-            if not candidate.is_file():
-                continue
+        for candidate in _files_as_read(vault_root, "", vault_root.rglob("*.md")):
             try:
                 parsed = find_corpus.parse_page(
                     candidate,
-                    candidate.stat().st_mtime,
+                    find_corpus.page_stat(candidate, vault_root).st_mtime,
                     vault_root,
                 )
             except OSError:
@@ -958,7 +1072,7 @@ def _membership_manifest(
                 continue
             identity = memory_refs.read_identity(parsed.frontmatter).id
             if identity in wanted_ids:
-                rows[parsed.rel_path] = _content_hash(candidate)
+                rows[parsed.rel_path] = _page_hash(vault_root, parsed.rel_path)
     for path, basis in field_bases.items():
         # One path can bind both canonical fields and file membership; neither authority may overwrite the other.
         rows[path] = hashlib.sha256(json.dumps([rows.get(path), basis]).encode()).hexdigest()
@@ -1027,6 +1141,7 @@ def _compared_audiences(
     )
 
 
+@_in_one_store_view
 def _proposal_analysis(
     vault_root: Path,
     current: policy_module.Policy,
@@ -1043,6 +1158,7 @@ def _proposal_analysis(
     purposes = [None, *purposes]
     before: dict[str, tuple[int, str]] = {}
     after: dict[str, tuple[int, str]] = {}
+    counts = {"narrowed": 0, "widened": 0, "unchanged": 0}
     rule_ids: set[str] = set()
     # `target_ceiling` remains the highest level the proposal leaves an
     # AUTHORED audience at. The default has its own owner-visible ceiling so the
@@ -1050,11 +1166,12 @@ def _proposal_analysis(
     named_after: list[int] = []
     unnamed_after: list[int] = []
     all_open = True
+    cases = _class_cases(current, prospective)
     for row in manifest:
         rel = str(row["path"])
         try:
-            current_file = _memberships_for_path(vault_root, vault_root / rel, current)
-            prospective_file = _memberships_for_path(vault_root, vault_root / rel, prospective)
+            current_file = _memberships_for_path(vault_root, vault_root / rel, current, cases)
+            prospective_file = _memberships_for_path(vault_root, vault_root / rel, prospective, cases)
         except GovernanceError:
             return (
                 {"narrowed": 0, "widened": 0, "unchanged": 0},
@@ -1067,45 +1184,38 @@ def _proposal_analysis(
             )
         for audience in audiences:
             for purpose in purposes:
-                key = f"{audience}:{purpose or '-'}:{rel}"
-                old = current_file.decide(audience=audience, purpose=purpose, policy=current)
-                new = prospective_file.decide(audience=audience, purpose=purpose, policy=prospective)
-                before[key] = _decision_direction_state(old)
-                after[key] = _decision_direction_state(new)
-                if audience != UNNAMED_AUDIENCE_PROBE:
-                    named_after.append(new.level)
-                else:
-                    unnamed_after.append(new.level)
-                rule_ids.update(old.rule_ids)
-                rule_ids.update(new.rule_ids)
+                pairs = _outcome_pairs((current_file, current), (prospective_file, prospective),
+                                       audience=audience, before_purpose=purpose, after_purpose=purpose)
+                moves = []
+                for number, (old, new) in enumerate(pairs):
+                    key = f"{audience}:{purpose or '-'}:{number}:{rel}"
+                    before[key] = _decision_direction_state(old)
+                    after[key] = _decision_direction_state(new)
+                    moves.append(_move(before[key], after[key]))
+                    (unnamed_after if audience == UNNAMED_AUDIENCE_PROBE else named_after).append(new.level)
+                    rule_ids.update(old.rule_ids)
+                    rule_ids.update(new.rule_ids)
+                    all_open = (
+                        all_open
+                        and old.level == policy_module.DISCLOSURE_MAX
+                        and new.level == policy_module.DISCLOSURE_MAX
+                        and old.release_reason is None
+                        and new.release_reason is None
+                    )
+                # A file counts once for each reader, by the most open thing that the change can do to it.
+                counts[max(moves, key=_openness)] += 1
                 rule_ids.update(
                     grant.id
                     for grant in (*current.grants, *prospective.grants)
                     if grant.audience == audience
                     and bool(set(grant.scope_ids) & (current_file.within(current) | prospective_file.within(prospective)))
                 )
-                all_open = (
-                    all_open
-                    and old.level == policy_module.DISCLOSURE_MAX
-                    and new.level == policy_module.DISCLOSURE_MAX
-                    and old.release_reason is None
-                    and new.release_reason is None
-                )
-    consequences = {
-        "narrowed": sum(after[key][0] < before[key][0] for key in before),
-        "widened": sum(
-            after[key][0] > before[key][0]
-            or (after[key][0] == before[key][0] and after[key][1] != before[key][1])
-            for key in before
-        ),
-        "unchanged": sum(after[key] == before[key] for key in before),
-    }
     direction = classify_transition_direction(before, after)
     if current.release_grants != prospective.release_grants:
         direction = "widening"
     samples = [str(row["path"]) for row in manifest[:5]] if all_open else []
     return (
-        consequences,
+        counts,
         samples,
         direction,
         sorted(rule_ids),
@@ -1115,6 +1225,7 @@ def _proposal_analysis(
     )
 
 
+@_in_one_store_view
 def _purpose_direction(
     vault_root: Path, *, audience: str, before_purpose: str | None, after_purpose: str
 ) -> str:
@@ -1135,17 +1246,13 @@ def _purpose_direction(
     before: dict[str, int] = {}
     after: dict[str, int] = {}
     try:
-        for candidate in managed_files(vault_root):
-            if not candidate.is_file():
-                continue
-            rel = candidate.relative_to(vault_root).as_posix()
-            if policy_module.is_governance_path(rel):
-                continue
-            if _is_operational_membership_path(vault_root, candidate):
-                continue
-            found = _memberships_for_path(vault_root, candidate, policy)
-            before[rel] = found.decide(audience=audience, purpose=before_purpose, policy=policy).level
-            after[rel] = found.decide(audience=audience, purpose=after_purpose, policy=policy).level
+        cases = _class_cases(policy)
+        for rel, candidate in _content_files(vault_root):
+            found = (_memberships_for_path(vault_root, candidate, policy, cases), policy)
+            for number, (old, new) in enumerate(_outcome_pairs(
+                found, found, audience=audience, before_purpose=before_purpose, after_purpose=after_purpose
+            )):
+                before[f"{number}:{rel}"], after[f"{number}:{rel}"] = old.level, new.level
     except GovernanceError:
         return "widening"
     return classify_transition_direction(before, after)
@@ -1386,6 +1493,18 @@ def _decision_direction_state(decision: decisions.Decision) -> tuple[int, str]:
             }
         ),
     )
+
+
+def _openness(move: str) -> int:
+    """A sort key for `_move`: the more a change can open, the higher."""
+    return 2 if move == "widened" else int(move == "narrowed")
+
+
+def _move(before: tuple[int, str], after: tuple[int, str]) -> str:
+    """How one decision moves: a decision of the same level with other terms counts as widened."""
+    if after == before:
+        return "unchanged"
+    return "narrowed" if after[0] < before[0] else "widened"
 
 
 def classify_transition_direction(
@@ -2184,7 +2303,7 @@ def _grant_v4(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
             canonical = resolve_bound_membership(vault_root, path, bound_policy, context.logical_vault_id)
             if canonical is None:
                 canonical = authorization_session_authority.SessionMembership(
-                    path=path, fingerprint=_content_hash(vault_root / path),
+                    path=path, fingerprint=_page_hash(vault_root, path),
                     scope_ids=tuple(_resolved_membership_manifest(vault_root, bound_policy, (path,))[0]["scope_ids"]),
                 )
             current_membership.append(canonical)
@@ -2795,6 +2914,7 @@ def _revoke_v4(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
         connection.close()
 
 
+@_in_one_store_view
 def _effective_transition_direction(
     vault_root: Path, documents: Mapping[str, str | None]
 ) -> str:
@@ -2824,29 +2944,19 @@ def _effective_transition_direction(
         ]
         before: dict[str, tuple[int, str]] = {}
         after: dict[str, tuple[int, str]] = {}
+        cases = _class_cases(current, prospective)
         for row in manifest:
             rel = str(row["path"])
-            current_file = _memberships_for_path(vault_root, vault_root / rel, current)
-            prospective_file = _memberships_for_path(
-                vault_root, vault_root / rel, prospective
-            )
+            current_file = _memberships_for_path(vault_root, vault_root / rel, current, cases)
+            prospective_file = _memberships_for_path(vault_root, vault_root / rel, prospective, cases)
             for audience in audiences:
                 for purpose in purposes:
-                    key = f"{audience}:{purpose or '-'}:{rel}"
-                    before[key] = _decision_direction_state(
-                        current_file.decide(
-                            audience=audience,
-                            purpose=purpose,
-                            policy=current,
-                        )
-                    )
-                    after[key] = _decision_direction_state(
-                        prospective_file.decide(
-                            audience=audience,
-                            purpose=purpose,
-                            policy=prospective,
-                        )
-                    )
+                    for number, (old, new) in enumerate(_outcome_pairs(
+                        (current_file, current), (prospective_file, prospective),
+                        audience=audience, before_purpose=purpose, after_purpose=purpose,
+                    )):
+                        key = f"{audience}:{purpose or '-'}:{number}:{rel}"
+                        before[key], after[key] = _decision_direction_state(old), _decision_direction_state(new)
     except (GovernanceError, OSError, TypeError, ValueError):
         return "widening"
     return classify_transition_direction(before, after)
@@ -6581,7 +6691,7 @@ def _undo(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
     for grant_id, raw_paths, raw_fingerprints, raw_membership in grant_rows:
         paths = [str(path) for path in json.loads(str(raw_paths))]
         fingerprints = [str(value) for value in json.loads(str(raw_fingerprints))]
-        current = [_content_hash(vault_root / path) for path in paths]
+        current = [_page_hash(vault_root, path) for path in paths]
         restored_membership = _resolved_membership_manifest(
             vault_root, restored_policy, paths
         )
