@@ -220,6 +220,11 @@ Near categories SHALL be counted on a clock of at most 1.5 seconds, ending the d
 - **WHEN** an owner asks `list_categories` in a vault with more categories in use than the 64 it counts
 - **THEN** `categories_beyond_pool` holds how many it did not count, and the first line says to name them in `categories` to count them
 
+#### Scenario: The counted pool has no matches in the scope
+- **WHEN** the vault has categories beyond the pool and none of its most used categories is used in the requested scope
+- **THEN** the first line says that none of the most used categories in the vault is used in this scope
+- **AND** it says how many categories lie beyond the pool and to name them in `categories` to count them
+
 #### Scenario: Text has no true count
 - **WHEN** a request sets `list_categories` and the query text `oven`
 - **THEN** it is refused with `INVALID_ARGUMENT`, naming the query text to leave out

@@ -237,10 +237,12 @@ def list_entries(counts: Mapping[str, int]) -> list[dict[str, Any]]:
 def list_line(entries: Sequence[Mapping[str, Any]], beyond: int, not_counted: int = 0) -> str:
     """The first line of a `list_categories` reply: the first `MAX_NEAR` entries, and what was not counted."""
     if not entries:
-        line = (
-            "No categories are in use in this scope." if not not_counted
-            else "The time ran out before any category in use was counted."
-        )
+        if not_counted:
+            line = "The time ran out before any category in use was counted."
+        elif beyond:
+            line = "None of the most used categories in the vault is used in this scope."
+        else:
+            line = "No categories are in use in this scope."
     else:
         shown = ", ".join(f"{entry['category']} ({entry['count']})" for entry in entries[:MAX_NEAR])
         more = ", and more" if len(entries) > MAX_NEAR else ""

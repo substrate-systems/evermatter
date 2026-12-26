@@ -584,6 +584,32 @@ def test_a_list_says_how_many_categories_lie_beyond_the_counted_pool(
 
 
 @needs_fts5
+def test_an_empty_counted_pool_does_not_claim_the_scope_is_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = _vault(tmp_path, {
+        "shop-aims": ("aim", 1, "shop"),
+        "goals": ("goal", 2, "yard"),
+        "rules": ("rule", 2, "yard"),
+    })
+    monkeypatch.setattr(category_counts, "POOL_CAP", 2)
+
+    reply = _search(vault, query="", projects=["shop"], list_categories=True)
+
+    assert reply == {
+        "user_summary": (
+            "None of the most used categories in the vault is used in this scope."
+            " 1 category less used in the vault was not counted; name them in categories to count them."
+        ),
+        "categories_in_use": [],
+        "categories_beyond_pool": 1,
+        "categories_not_counted": 0,
+    }
+    named = _search(vault, query="", categories=["aim"], projects=["shop"], list_categories=True)
+    assert named["categories_in_use"] == [{"category": "aim", "count": 1}]
+
+
+@needs_fts5
 def test_a_list_that_names_categories_counts_those_within_the_request(tmp_path: Path) -> None:
     """Catches named categories lost to the most-used pool, or counted outside the scope."""
     vault = _shop_vault(tmp_path)
