@@ -1581,6 +1581,25 @@ def test_each_category_of_an_anonymous_unit_is_part_of_its_reference() -> None:
     assert len({reference("fact"), reference("fact, idea"), reference("fact, insight"), reference("idea, fact")}) == 4
 
 
+def test_repeated_anonymous_units_compute_each_fingerprint_once(monkeypatch) -> None:
+    candidates = semantic_units.scan_semantic_units("- [fact] The harbour log.\n" * 40)
+    units = list(semantic_units.candidate_units(candidates))
+    assert len(units) == 40
+    fingerprint = semantic_units.fingerprint_semantic_unit
+    computed = []
+
+    def count(unit, *, occurrence=None):
+        computed.append(occurrence)
+        return fingerprint(unit, occurrence=occurrence)
+
+    monkeypatch.setattr(semantic_units, "fingerprint_semantic_unit", count)
+    facts = semantic_units._identity_facts(units)
+
+    expected = [fingerprint(units[0], occurrence=number) for number in range(1, 41)]
+    assert [row["fingerprints"] for row in facts.values()] == [expected[:size] for size in range(1, 41)]
+    assert computed == list(range(1, 41))
+
+
 def test_the_structural_summary_carries_every_category_to_body_free_readers() -> None:
     markdown = "## Notes\n- [fact, preference] Prefers the morning ferry\n## Decision\n- category: fact, preference\n\nShip.\n"
     registry = semantic_language_registry.core_registry()

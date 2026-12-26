@@ -183,3 +183,17 @@ def test_stop_during_a_rest_returns_at_once(monkeypatch, tmp_path, clock):
         drain.stop(timeout=5.0)  # raises when the worker is still running
 
     assert began == [0.0]
+
+
+def test_the_log_says_once_that_the_rests_begin_and_once_that_they_end(monkeypatch, tmp_path, clock, caplog):
+    loads = iter([BUSY, BUSY, 0.0, 0.0])
+    monkeypatch.setattr(os, "getloadavg", lambda: (next(loads), 0.0, 0.0), raising=False)
+    drain, _began = worker(monkeypatch, tmp_path, clock, *[(2.0, True, True)] * 4, LAST)
+
+    with caplog.at_level("INFO", logger=semantic_drain.log.name):
+        drain._run()
+
+    told = [record.getMessage() for record in caplog.records if "rest between turns" in record.getMessage()]
+    assert told == [
+        "store-mode vectors rest between turns: the machine is overloaded", "store-mode vectors no longer rest between turns",
+    ]

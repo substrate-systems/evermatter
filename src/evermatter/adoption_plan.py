@@ -11,6 +11,7 @@ second pass over the whole item set.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -19,7 +20,7 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Set
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -792,8 +793,19 @@ def link_references(body: str) -> list[dict[str, Any]]:
     return refs
 
 
+def _out_of_open_files(error: BaseException | None) -> bool:
+    """Whether a refusal began with the process or the machine having no room for another open file."""
+    while error is not None:
+        if isinstance(error, OSError) and error.errno in {errno.EMFILE, errno.ENFILE}:
+            return True
+        error = error.__cause__ or getattr(error, "cause", None)
+    return False
+
+
 def source_failure(error: Exception) -> dict[str, str]:
     """Map the held-filesystem error protocol without exposing host paths."""
+    if _out_of_open_files(error):
+        return {"code": "TOO_MANY_OPEN_FILES", "reason": "Too many files are open. Retry with a smaller batch."}
     code = getattr(error, "code", "IO_REFUSED")
     if isinstance(error, FileNotFoundError):
         code = "MISSING"
@@ -1475,6 +1487,37 @@ def resolve_links(
                 ],
                 "unresolved": item["links"]["unresolved"],
             }
+
+
+def without_links_to(item: dict[str, Any], targets: Set[str]) -> dict[str, Any]:
+    """The planned item with each link to one of the pages `targets` unresolved, as `resolve_links` leaves a link that found no page."""
+
+    def unlinked(links: Mapping[str, Any]) -> dict[str, Any]:
+        lost = [link for link in links["resolved"] if link["target_path"] in targets]
+        return {
+            "resolved": [link for link in links["resolved"] if link["target_path"] not in targets],
+            "unresolved": [
+                *links["unresolved"],
+                *({"raw": link["raw"], "embed": link["embed"], "reason": _UNRESOLVED_NOT_FOUND} for link in lost),
+            ],
+        }
+
+    changed = dict(item)
+    if item.get("links"):
+        changed["links"] = unlinked(item["links"])
+    if (item.get("note") or {}).get("links"):
+        changed["note"] = {**item["note"], "links": unlinked(item["note"]["links"])}
+    return changed
+
+
+def note_counts(items: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    """How many of the planned items make a draft note, have one already, or follow one that an earlier version made."""
+    items = list(items)
+    return {
+        "to_create": sum(1 for item in items if item.get("note")),
+        "existing": sum(1 for item in items if item.get("existing_note")),
+        "previous": sum(1 for item in items if item.get("previous_note")),
+    }
 
 
 # --------------------------------------------------------------------------- #
