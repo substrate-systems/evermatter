@@ -390,7 +390,7 @@ def test_the_owner_is_told_why_a_page_in_a_readonly_tree_cannot_be_edited(vault:
     answer = cli_ops.error_dict(refused.value)
     assert answer["code"] == "WRITE_REFUSED"
     assert "`readonly` tree (_access.yaml)" in answer["message"]
-    assert "Edit the page in the vault directly" in answer["remediation"]
+    assert "A person can edit the page in the vault directly" in answer["remediation"]
     assert "The completed round." not in (vault / _STABLE_ID_PAGE).read_text(encoding="utf-8")
 
 

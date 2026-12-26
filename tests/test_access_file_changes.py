@@ -14,7 +14,7 @@ from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
 from test_access_doors import KB, NOTES, RULES, _ask, _build, _file
 
-from evermatter import access, cloud_cell
+from evermatter import access, cli_ops, cloud_cell, vocabulary_auxiliaries
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
 RULES_FILE = f"{KB}/_access.yaml"
@@ -223,3 +223,18 @@ def test_the_rules_in_force_count_while_the_file_has_a_fault(ruled: Path) -> Non
     assert (ruled / RULES_FILE).read_text(encoding="utf-8") == slip, answer
     answer = _asked(ruled, "mcp", _save(f"{RULES}  - Notes/Later\n"))
     assert (ruled / RULES_FILE).read_text(encoding="utf-8") == f"{RULES}  - Notes/Later\n", answer
+
+
+@pytest.mark.parametrize("in_a_cell", [False, True])
+def test_the_advice_after_a_refused_write_says_who_opens_the_folder(
+    ruled: Path, in_a_cell: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if in_a_cell:
+        monkeypatch.setenv(cloud_cell.CLOUD_MODE_ENV, "1")
+    with request_scope(owner_principal(surface="mcp")):
+        page = vocabulary_auxiliaries.protected_target_refusal(ruled, f"{NOTES}/Frozen/page.md", "closed")
+        advice = (cli_ops.error_dict(page)["remediation"], cli_ops.remediation_for("MEDIA_PATH_ACCESS_DENIED"))
+
+    for said in advice:
+        assert access.ACCESS_FILENAME in said
+        assert said.endswith(access.OWNER_OF_A_CELL_OPENS if in_a_cell else access.PERSON_OPENS)
