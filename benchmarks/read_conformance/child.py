@@ -12,7 +12,6 @@ import argparse
 import asyncio
 import json
 import os
-import resource
 import sys
 import time
 from collections.abc import Iterator, Sequence
@@ -212,7 +211,11 @@ async def run(arguments: argparse.Namespace) -> int:
                 out.write(json.dumps(result, sort_keys=True, ensure_ascii=False) + "\n")
                 out.flush()
     # The child's own high-water mark, in MiB (ru_maxrss is KiB on Linux): what a profile costs in memory.
-    peak_mib = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
+    peak_mib = None
+    if os.name != "nt":  # Windows has no `resource` module, so no high-water mark to report.
+        import resource
+
+        peak_mib = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
     print(json.dumps({"fixture": arguments.fixture, "profile": arguments.profile, "cases": len(cases), "warm": warm,
                       "peak_rss_mib": peak_mib}))
     return 0

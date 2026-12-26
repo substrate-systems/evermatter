@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
-import fcntl
 import hashlib
 import json
 import os
@@ -28,6 +27,11 @@ import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 #: Off only for the control run that compares a unit's stages with and without the template.
 ENABLED = True
@@ -84,11 +88,19 @@ def _digest(files: Mapping[str, str]) -> str:
 def _locked(path: Path) -> Iterator[None]:
     """One maker per template: a second runner that wants it waits for the first and then reads it."""
     with path.open("w") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        if os.name == "nt":
+            # Windows has no flock: lock the file's first byte, which LK_LOCK retries for about ten seconds.
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             yield
         finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+            if os.name == "nt":
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def _verified(folder: Path, key: str) -> dict | None:
