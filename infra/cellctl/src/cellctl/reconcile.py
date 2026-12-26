@@ -3984,9 +3984,13 @@ _STORE_TARGET_MODE = {STORE_MIGRATE: cell_readiness.VAULT_MODE_STORE, STORE_ROLL
 
 
 def _store_attempts(rows: Iterable[CellRow]) -> dict[str, dict]:
-    """Each cell's store attempt that no read of its mode has confirmed yet."""
-    found = {row.cell_id: json.loads(row.custody_observation or "{}").get(STORE_ATTEMPT_RECORD) for row in rows}
-    return {cell_id: attempt for cell_id, attempt in found.items() if attempt}
+    """Each cell's store attempt that no read of its mode has confirmed yet.
+
+    It reads every row before any row's own error boundary. A record that is no object names no attempt here, and stops
+    only its own cell later, not the pass."""
+    records = ((row.cell_id, json.loads(row.custody_observation or "{}")) for row in rows)
+    found = ((cell_id, record.get(STORE_ATTEMPT_RECORD)) for cell_id, record in records if isinstance(record, dict))
+    return {cell_id: attempt for cell_id, attempt in found if attempt}
 
 
 def _open_store_attempt(
