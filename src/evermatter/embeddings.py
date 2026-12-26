@@ -40,6 +40,7 @@ from . import (
     call_spans,
     embedding_backend,
     index_paths,
+    media_open,
     mode,
     model_cache,
     recall_policy,
@@ -740,8 +741,7 @@ def _sample_video_keyframes(
         raise ClipUnavailable(f"PyAV not installed: {e}") from e
     cap = _max_video_keyframes()
     frames: list[tuple[float, object]] = []
-    av_source = path if hasattr(path, "read") else str(path)
-    with av.open(av_source) as container:
+    with media_open.open_media(path) as container:
         if not container.streams.video:
             return frames
         stream = container.streams.video[0]
@@ -946,7 +946,7 @@ def _iter_iframe_metrics(path: Path) -> list[tuple[float, int, np.ndarray]]:
     except ImportError as e:
         raise ClipUnavailable(f"PyAV not installed: {e}") from e
     out: list[tuple[float, int, np.ndarray]] = []
-    with av.open(str(path)) as container:
+    with media_open.open_media(path) as container:
         if not container.streams.video:
             return out
         stream = container.streams.video[0]
@@ -987,12 +987,11 @@ def _decode_frames_at(
     each time is a keyframe's own (`_keyframe_at`).
     """
     try:
-        import av
+        import av  # noqa: F401 - says what is missing before the reader opens
     except ImportError as e:
         raise ClipUnavailable(f"PyAV not installed: {e}") from e
     images: list[object] = []
-    av_source = path if hasattr(path, "read") else str(path)
-    with av.open(av_source) as container:
+    with media_open.open_media(path) as container:
         if not container.streams.video:
             if hashes is not None:
                 hashes.extend([None] * len(ts_list))

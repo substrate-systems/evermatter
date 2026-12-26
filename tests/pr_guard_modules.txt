@@ -12,6 +12,7 @@ tests/test_corpus_context_flight_join.py
 tests/test_epistemic_projector.py
 tests/test_lazy_imports.py
 tests/test_mcp_schema_fidelity.py
+tests/test_media_openers.py
 tests/test_membench_tool_selection_canonical.py
 tests/test_membench_utility_cell_fixture.py
 tests/test_page_deciders.py

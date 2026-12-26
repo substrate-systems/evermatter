@@ -24,7 +24,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
 
-from . import bm25, media_models, semantic_segments
+from . import bm25, media_models, media_open, semantic_segments
 
 log = logging.getLogger(__name__)
 
@@ -210,7 +210,7 @@ def _read_windows(path: Path, shortest: float) -> tuple[float, list[tuple[float,
     import numpy as np
 
     rate = _sample_rate()
-    with av.open(str(path)) as container:
+    with media_open.open_media(path) as container:
         if not container.streams.audio:
             return None
         stream = container.streams.audio[0]

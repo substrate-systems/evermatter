@@ -68,6 +68,8 @@ MANIFEST_SCHEMA_VERSION = 1
 MAX_MANIFEST_BYTES = MAX_ENTRIES * 512
 #: Fixed so the same member always gzips to the same blob; 6 trades little size for speed.
 _GZIP_LEVEL = 6
+#: The compression methods a member may use: a read of these returns no more than the size it asks for.
+READ_METHODS = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
 #: Bit 0 of a zip entry's general-purpose flags: the entry is encrypted (APPNOTE 4.4.4).
 _ZIP_FLAG_ENCRYPTED = 0x1
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")  # the format of a member's name in the pool
@@ -213,6 +215,10 @@ def central_directory(zip_file: zipfile.ZipFile, *, max_entries: int | None = No
                 continue
             if info.flag_bits & _ZIP_FLAG_ENCRYPTED:
                 raise ArchiveError(INVALID, "the archive has an encrypted entry")
+            if info.compress_type not in READ_METHODS:
+                method = zipfile.compressor_names.get(info.compress_type, f"method {info.compress_type}")
+                raise ArchiveError(
+                    INVALID, f"an archive member is compressed with {method}; only stored and deflated members are read")
             mode = stat.S_IFMT(info.external_attr >> 16)
             # ZIP entry modes are closed filesystem protocol values; no device or link is a document.
             if entry_is_symlink(info) or (portable_paths and mode not in (0, stat.S_IFREG, stat.S_IFDIR)):
