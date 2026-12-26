@@ -1,4 +1,4 @@
 ---
-title: An unusual archive names its format
+title: Unusual archives are named, not opened
 ---
-When an archive is packed in an unusual compression format, Evermatter now names that format, so you can pack the files again as an ordinary zip.
+Evermatter no longer opens an archive packed in an unusual compression format. It names the format, so you can pack the files again as an ordinary zip.

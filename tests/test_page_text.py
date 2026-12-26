@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import gzip
 import importlib.util
+import io
+import zipfile
 import zlib
 
 import pytest
@@ -13,8 +15,20 @@ from evermatter import extract, page_text
 PAGE = "<html><head><meta charset='{}'></head><body><p>Café 潮 tide</p></body></html>"
 
 
+def _stored_zip() -> bytes:
+    """An archive whose first bytes are valid UTF-8: one stored text member, with a date and checksum that fit it."""
+    held = io.BytesIO()
+    with zipfile.ZipFile(held, "w") as archive:
+        archive.writestr(zipfile.ZipInfo("empty.txt", (1980, 1, 1, 0, 0, 0)), b"")
+    data = held.getvalue().replace(b"\x80\x01", b"\x20\x01")
+    data[:page_text.HEAD_BYTES].decode("utf-8")
+    return data
+
+
 @pytest.mark.parametrize(("body", "expected"), [
     (PAGE.encode(), True),
+    (PAGE.replace(" tide", "\x0btide").encode(), True),
+    (_stored_zip(), False),
     (b"", True),
     ("é".encode() * page_text.HEAD_BYTES, True),  # the last character of the first bytes is cut in two
     (PAGE.encode("utf-16"), True),
