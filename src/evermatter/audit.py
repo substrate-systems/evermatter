@@ -272,10 +272,12 @@ ALL_CATEGORIES: tuple[str, ...] = (
 )
 # The two exact-duplicate checks (`duplicate_audit`). Selectable through `audit` and `attention`, and out of the default union.
 DUPLICATE_CATEGORIES: tuple[str, ...] = ("duplicate_content", "duplicate_source_url")
+ROW_LINK_REACH = "row_link_reach"
 OPTIONAL_CATEGORIES: tuple[str, ...] = (
     "relation_registry",
     "missing_sources",
     "derivation_double_counting",
+    ROW_LINK_REACH,
     "semantic_contract_drift",
     "semantic_malformed_unit",
     "semantic_category_governance",
@@ -659,7 +661,7 @@ def audit(
     # These read the catalogue's columns and re-read their own members, so none parses the corpus first.
     projection_checks = _SEMANTIC_AUDIT_CATEGORIES | {
         RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN, HOLD_REVIEW_CATEGORY,
-        "owner_identity", "skill_findings", "project_binding",
+        "owner_identity", "skill_findings", "project_binding", ROW_LINK_REACH,
     } | set(DUPLICATE_CATEGORIES)
     sense_scope = None
     release = _AUDIT_RELEASE_DEFAULT
@@ -732,6 +734,17 @@ def audit(
                 # The producer coverage protocol proves a full check only with "complete".
                 if budget is None or coverage == "complete":
                     completed.append(name)
+
+    if ROW_LINK_REACH in selected:
+        from . import row_link_audit
+
+        with stage(ROW_LINK_REACH) as run:
+            if run:
+                row_link_findings, row_link_report = row_link_audit.check(vault_root)
+                findings.extend(row_link_findings)
+                metadata[ROW_LINK_REACH] = row_link_report
+                metadata.setdefault("coverage", {})[ROW_LINK_REACH] = row_link_report["status"]
+        metadata.setdefault(ROW_LINK_REACH, row_link_audit.unchecked_inventory())
 
     role_families = selected & {"artifact_role_promotion", "transient_state_review"}
     with stage(role_families) as run:

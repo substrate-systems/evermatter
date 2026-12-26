@@ -18,7 +18,13 @@ from test_collection_store_writer import store as store  # noqa: F401
 from test_governance_egress import _external, write_rule, write_scope
 from test_records_bulk_upsert import EVIDENCE, _evidence
 
-from evermatter import context_refs, memory_refs, record_governance, record_history
+from evermatter import (
+    context_refs,
+    memory_refs,
+    record_governance,
+    record_history,
+    semantic_contract,
+)
 from evermatter import structured_collections as collections
 from evermatter.collection_store import connection, reference_index, typed_storage
 from evermatter.collection_store.preview import preview_store
@@ -498,6 +504,34 @@ def test_a_restricted_reader_gets_no_field_for_a_withheld_page_or_a_missing_one(
     assert rows["c1"].keys() == rows["c2"].keys()
     assert "links_without_page" not in reply
     assert rows["c3"]["page"] == memory_refs.memory_ref(ALPHA), "a page the reader may see still links"
+
+
+def test_a_saved_page_ref_reads_back_while_its_owners_cannot_be_read(world, monkeypatch):
+    """The owner's stored value is no less theirs for an index that is behind: it reads as saved text."""
+    append(world, {"page": "Alpha"})
+    monkeypatch.setattr(memory_refs, "reference_owner_lookup", lambda *args, **kwargs: lambda identity: None)
+    assert _by_label(_reply_as(world, owner_principal()))["c1"]["page"] == memory_refs.memory_ref(ALPHA)
+
+
+@pytest.mark.parametrize("indexed", [True, False])
+def test_a_hidden_file_and_an_absent_one_answer_alike(world, monkeypatch, indexed):
+    """The one state that may not differ by whether the file exists is "not checked"."""
+    hidden = world.root / "Knowledge Base/Private/scan.pdf"
+    hidden.parent.mkdir(parents=True, exist_ok=True)
+    hidden.write_bytes(b"%PDF-1.4")
+    (world.root / "Knowledge Base/loose.pdf").write_bytes(b"%PDF-1.4")
+    if not indexed:
+        monkeypatch.setattr(semantic_contract, "borrow_link_snapshot", lambda root, **kwargs: (None, "warming"))
+    with world.read_collection(LOG, facade_profile="records") as manifest:
+        pass
+    projector = _LinkProjector.create(world.root, manifest, cold_index="never", authorize_path=lambda path: ".pdf" not in path)
+
+    def answer(value):
+        return projector.resolve(value), projector.withheld_unchecked(value), projector.identity_unread(value)
+
+    for there, gone in (("Knowledge Base/Private/scan.pdf", "Knowledge Base/Private/none.pdf"),
+                        ("[[Private/scan.pdf]]", "[[Private/none.pdf]]"), ("[[loose.pdf]]", "[[none.pdf]]")):
+        assert answer(there) == answer(gone)
 
 
 def test_a_restricted_owner_connection_gets_no_field_for_a_page_its_boundary_hides(world, tmp_path, monkeypatch):

@@ -71,11 +71,10 @@ class RowLabels:
         except (collections.CollectionError, ValueError, TypeError, StopIteration):
             return {}  # A collection that cannot be read reads like a withheld one, as a session's `_manifest` reads it.
         keys = sorted(ref[2] for ref in refs if ref[0] == manifest.semantic_profile)
-        if manifest.derived or plan.item_key_withheld or not keys:
+        if not reference_resolution.admits_item_keys(manifest, plan):
             return {}
-        rows = dict(writer.connection.execute(
-            "SELECT item_key,row_id FROM items WHERE collection_id=? AND item_key IN (SELECT value FROM json_each(?))",
-            (collection_id, json.dumps(keys))).fetchall())
+        rows = reference_resolution.row_ids_for_keys(
+            writer.connection, "items", collection_id, keys, check=request_budget.checkpoint)
         if not rows:
             return {}
         # The read's own allowance, which also bounds the per-row fallback: the check the flat read runs between rows.

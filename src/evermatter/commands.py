@@ -283,6 +283,10 @@ _QueryFilters = _public_filter_annotation()
 
 _CONNECT_MEMORY_DEFAULT_OPERATION = "suggest-links"
 _ADOPT_VAULT_DEFAULT_MODE = "scan-only"
+_AuditCategories = Annotated[
+    list[str] | None,
+    Field(description=f"Audit category filter. Use {audit_module.ROW_LINK_REACH} to find stored row links that lead nowhere."),
+]
 _AuditSampleLimit = Annotated[
     StrictInt,
     Field(
@@ -4526,7 +4530,7 @@ def op_add(
 
 def op_audit(
     vault_root: Path,
-    categories: list[str] | None = None,
+    categories: _AuditCategories = None,
     detail: Literal["actionable", "full"] = "actionable",
     legacy_sample_limit: _AuditSampleLimit = audit_module.DEFAULT_LEGACY_SAMPLE_LIMIT,
 ) -> dict:
@@ -4540,6 +4544,7 @@ def op_audit(
       Skips wikilinks inside fenced code blocks and inline code spans.
       Bare names resolve against filename stems AND frontmatter `title:`
       (so date-prefixed sources with a title match are not flagged).
+    - `row_link_reach` (opt-in): declared links in stored rows, with confirmed failures and coverage gaps.
     - `orphan_entity`: `Entities/...` file with no inbound wikilinks
     - `unprocessed_source`: source without a live citing derivative (no page
       in its `ingested_into:` is live and cites it in its own `sources:`)
@@ -4609,6 +4614,10 @@ def op_audit(
         detail=detail,
         legacy_sample_limit=legacy_sample_limit,
     )
+    if row_links := (report.metadata or {}).get(audit_module.ROW_LINK_REACH):
+        from . import row_link_audit
+
+        result = {"user_summary": row_link_audit.summary(row_links), **result}
     budget = request_budget_module.current()
     block = budget.as_response_block() if budget is not None else None
     if block is not None:
@@ -15370,7 +15379,7 @@ def op_maintain_memory(
         "held-resolve",
         "unit-reference-resolve",
     ] = "audit",
-    categories: list[str] | None = None,
+    categories: _AuditCategories = None,
     dry_run: bool | None = None,
     rebuild_embeddings: bool = False,
     rebuild_graph: bool = False,

@@ -15,6 +15,7 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
+from functools import partial
 from math import isfinite
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, cast, get_args
@@ -1370,6 +1371,8 @@ class _LinkProjector:
     # corpus coming or a walk that stopped short withheld: a top-level field by name, and a child column
     # by `id`, because two child tables may declare equal columns (`_link_fields` reads both).
     unchecked_values: set[str] = dataclass_field(default_factory=set)
+    # Page references whose owners could not be read. A read shows such a value as saved text; an audit must not call it dead.
+    unread_identities: set[str] = dataclass_field(default_factory=set)
     unchecked: set[str | int] = dataclass_field(default_factory=set)
     # The values shown as saved text because they name no page; `create` always sets it.
     link_text: LinkText | None = None
@@ -1511,6 +1514,10 @@ class _LinkProjector:
         """Whether `value` was withheld for want of an index, so that "it names no page" was never found."""
         return value.strip() in self.unchecked_values
 
+    def identity_unread(self, value: str) -> bool:
+        """Whether `value` is a page reference whose owners could not be read, so it proves no missing page."""
+        return value.strip() in self.unread_identities
+
     def page_with_identity(self, identity: str) -> str | None:
         """The one page this reader may see holding the memory identity, else None.
 
@@ -1519,7 +1526,7 @@ class _LinkProjector:
         """
         return self._memory_target(identity) if self._candidate_index_available() else None
 
-    def resolve(self, value: str) -> LinkResolution:
+    def resolve(self, value: str, *, with_label: bool = True) -> LinkResolution:
         """What one link value names for this reader: one visible page or row, several pages, or none.
 
         It decides as a read does, through `_decide`, so a write and a later read cannot disagree. A
@@ -1528,7 +1535,7 @@ class _LinkProjector:
         raw = value.strip()
         if self._allowed(raw):
             if raw in self.named_rows:
-                return LinkResolution("row", label=self.named_rows[raw]())
+                return LinkResolution("row", label=self.named_rows[raw]() if with_label else None)
             page = self.named_pages.get(raw)
             return LinkResolution("page", page) if page is not None else LinkResolution("none")
         candidates = self.ambiguous_pages.get(raw)
@@ -1554,13 +1561,15 @@ class _LinkProjector:
             self.retired_links = aliases.LinkTargets(self.root)
         return self.retired_links(target)
 
-    def _memory_target(self, identity: str) -> str | None:
+    def _memory_target(self, identity: str, *, raw: str | None = None) -> str | None:
         """The one page this reader may see holding `identity`, else None."""
         if self.owners_of is None:
             matches = self.memory_targets.get(identity, ())
             return matches[0] if len(matches) == 1 else None
         owners = self.owners_of(identity)
         if owners is None:
+            if raw is not None:
+                self.unread_identities.add(raw)
             return None
         # Visibility is applied before uniqueness: a page the reader cannot see
         # neither makes a visible one ambiguous nor tells the reader it exists.
@@ -1691,13 +1700,16 @@ class _LinkProjector:
         for row in rows:
             for name, spec in self.manifest.schema.fields.items():
                 if name in row:
-                    self._link_values(row[name], spec, values)
+                    values.update((raw, None) for raw, _ in self._link_values(row[name], spec)
+                                  if raw not in self.by_value)
             for table in self.manifest.child_tables:
                 children = row.get(table.field)
                 for child in children if isinstance(children, list) else ():
                     if isinstance(child, Mapping):
                         for column in table.columns:
-                            self._link_values(child.get(column.field), collections.FieldSpec(column.type), values)
+                            values.update((raw, None) for raw, _ in self._link_values(
+                                child.get(column.field), collections.FieldSpec(column.type)
+                            ) if raw not in self.by_value)
         if prime is not None:
             refs = {ref for raw in values if (ref := collections.parse_row_ref(raw)) is not None
                     and self._names_row(raw, ref)}
@@ -1710,17 +1722,18 @@ class _LinkProjector:
         canonical = collections._profile_item_ref(*ref)  # noqa: SLF001
         return context_refs.stored(raw) == context_refs.stored(canonical)
 
-    def _link_values(self, value: Any, spec: collections.FieldSpec, values: dict[str, None]) -> None:
-        """Add to `values` each stripped link value in `value` that this projector has not decided yet."""
+    @staticmethod
+    def _link_values(value: Any, spec: collections.FieldSpec) -> Iterator[tuple[str, str | None]]:
+        """Yield stripped link values and their declared kinds, including nested array and object members."""
         if spec.type == "array" and spec.items is not None and isinstance(value, list | tuple):
             for item in value:
-                self._link_values(item, spec.items, values)
+                yield from _LinkProjector._link_values(item, spec.items)
         elif spec.type == "object" and isinstance(value, Mapping):
             for name, member in spec.properties.items():
                 if name in value:
-                    self._link_values(value[name], member, values)
-        elif spec.type == "link" and type(value) is str and (raw := value.strip()) not in self.by_value:
-            values[raw] = None
+                    yield from _LinkProjector._link_values(value[name], member)
+        elif spec.type == "link" and type(value) is str:
+            yield value.strip(), spec.link_kind
 
     def prime_links(self, values: Iterable[str]) -> None:
         """Decide together whether this reader may see the pages that the stripped link `values` name.
@@ -1855,7 +1868,7 @@ class _LinkProjector:
                 identity = memory_refs.canonical_id(raw)
                 if identity is None:
                     return False
-                target = self._memory_target(identity)
+                target = self._memory_target(identity, raw=raw)
                 if target is None:
                     return self._remember(f"memory:{identity}", False)
             elif (row := collections.parse_row_ref(raw)) is not None:
@@ -1875,46 +1888,50 @@ class _LinkProjector:
                 if not inner or inner.count("|") > 1:
                     return False
                 target_text = inner.split("|", 1)[0].strip().split("#", 1)[0].strip()
-                bare = "/" not in target_text
-                if bare and not self._candidate_index_available():
-                    return self._unchecked(raw)
-                # A bare title resolves over the borrowed generation filtered to the pages
-                # this reader may see. A path-shaped link never reads the borrowed index, so
-                # its verdict does not depend on which value came first; the pages that claim
-                # its path through their lineage count only when this reader may see them.
-                lend = self.borrowed is not None and bare
-                resolver = self.borrowed.resolver if lend else self.resolver
-                visible = self._visible if lend or not bare else None
-                try:
-                    canonical, _warning = vault.normalize_wikilink(
-                        inner.split("|", 1)[0].strip(),
-                        self.root,
-                        resolver=resolver,
-                        targeted_namespace_contains=self._names_file,
-                        strict=True,
-                        visible=visible,
-                    )
-                except vault.UnresolvedWikilinkError:
-                    canonical, _warning = vault.normalize_wikilink(
-                        inner.split("|", 1)[0].strip(), self.root, resolver=resolver,
-                        targeted_namespace_contains=self._names_file,
-                        visible=visible, retired=self._retired_target,
-                    )
-                except vault.AmbiguousWikilinkError as error:
-                    self.ambiguous_pages[raw] = error.candidates
-                    return False
-                except vault.WikilinkError:
-                    return False
-                target = canonical.split("#", 1)[0] + ".md"
+                target = self._attachment_path(target_text)
+                if target is None:
+                    bare = "/" not in target_text
+                    if bare and not self._candidate_index_available():
+                        return self._unchecked(raw)
+                    # A bare title resolves over the borrowed generation filtered to the pages
+                    # this reader may see. A path-shaped link never reads the borrowed index, so
+                    # its verdict does not depend on which value came first; the pages that claim
+                    # its path through their lineage count only when this reader may see them.
+                    lend = self.borrowed is not None and bare
+                    resolver = self.borrowed.resolver if lend else self.resolver
+                    visible = self._visible if lend or not bare else None
+                    try:
+                        canonical, _warning = vault.normalize_wikilink(
+                            inner.split("|", 1)[0].strip(),
+                            self.root,
+                            resolver=resolver,
+                            targeted_namespace_contains=self._names_file,
+                            strict=True,
+                            visible=visible,
+                        )
+                    except vault.UnresolvedWikilinkError:
+                        canonical, _warning = vault.normalize_wikilink(
+                            inner.split("|", 1)[0].strip(), self.root, resolver=resolver,
+                            targeted_namespace_contains=self._names_file,
+                            visible=visible, retired=self._retired_target,
+                        )
+                    except vault.AmbiguousWikilinkError as error:
+                        self.ambiguous_pages[raw] = error.candidates
+                        return False
+                    except vault.WikilinkError:
+                        return False
+                    target = canonical.split("#", 1)[0] + ".md"
             elif "/" in raw and not raw.startswith(("/", "\\")):
-                canonical, _warning = vault.normalize_wikilink(
-                    raw, self.root, resolver=self.resolver,
-                    targeted_namespace_contains=self._names_file, visible=self._visible,
-                    retired=self._retired_target,
-                )
-                if not canonical or "#" in canonical:
-                    return False
-                target = canonical + ".md"
+                target = self._attachment_path(raw)
+                if target is None:
+                    canonical, _warning = vault.normalize_wikilink(
+                        raw, self.root, resolver=self.resolver,
+                        targeted_namespace_contains=self._names_file, visible=self._visible,
+                        retired=self._retired_target,
+                    )
+                    if not canonical or "#" in canonical:
+                        return False
+                    target = canonical + ".md"
             else:
                 return self._as_wikilink(raw)
             with call_spans.span("records.link_path_validation"):
@@ -1938,10 +1955,11 @@ class _LinkProjector:
             # see as far as that collection's governed rows release it (design §17).
             # Only a path names a retired item, which sits under its collection's folder; a bare title never
             # does, so it costs no store lookup.
-            return self._remember(
-                f"forward:{relative}",
-                "/" in target and self._retired_target(vault.wikilink_page_key(relative)) is not None,
-            )
+            retired = self._retired_target(vault.wikilink_page_key(relative)) if "/" in target else None
+            allowed = self._remember(f"forward:{relative}", retired is not None)
+            if allowed and retired is not None:
+                self.named_rows[raw] = partial(str, retired)
+            return allowed
         except (memory_refs.ReferenceError, vault.PathGuardError):
             return False
         if relative in self.verdicts:
@@ -1967,6 +1985,25 @@ class _LinkProjector:
                     connection.track_release_held(conn, entry["collection_id"])
             self.named_pages[raw] = relative
         return allowed
+
+    def _attachment_path(self, target: str) -> str | None:
+        """An explicit file name can open an attachment without the Markdown index.
+
+        A file that this reader may not see is passed over, so the link goes on to answer as one to no file does.
+        """
+        from .get_page import spellings
+
+        suffix = Path(target).suffix
+        if not suffix or suffix.lower() == ".md":
+            return None
+        for path in spellings(target):
+            try:
+                _, relative = vault.resolve_under_vault(self.root, path, must_exist=True, must_be_file=True)
+            except vault.VaultPathError:
+                continue
+            if self._visible(relative):
+                return relative
+        return None
 
     def _as_wikilink(self, raw: str) -> bool:
         """Decide a bare value as the wikilink `[[raw]]`, as a write does, so a title saved before its page
