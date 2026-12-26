@@ -2037,6 +2037,7 @@ class CollectionWriter:
                         except history.Paused:
                             paused.add(manifest.collection_id)
                             batch.pending = True
+                            result["paused"] = True
                             continue
                         context.pause = None  # nothing below keeps a place to go on from
                         requested = {row["path"] for row in rows
