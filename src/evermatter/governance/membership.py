@@ -699,14 +699,9 @@ def evaluate_path_only(
     # A writer's proposed file is new material: a label must not stop it from being kept (`connector_boundary`).
     if not policy.class_scope_ids or proposed_companion is not None:
         return outcome
-    from ..vault_store import sensitivity_lineage
-
     # The scopes the item could hold, when the caller asked for them: None stays None, which callers withhold.
     possible = outcome.scope_ids if outcome.state == "classified" else outcome.possible_scope_ids
-    try:
-        lineage = class_scopes(policy, sensitivity_lineage.file_classes(Path(vault_root), rel_path))
-    except MembershipUnresolved:
-        lineage = unproven
+    lineage = _file_class_scopes(Path(vault_root), rel_path, policy, unproven)
     if lineage is None:
         return MembershipOutcome(
             "unresolved", outcome.scope_ids | policy.class_scope_ids, _LINEAGE_UNPROVEN,
@@ -718,6 +713,18 @@ def evaluate_path_only(
         outcome, scope_ids=outcome.scope_ids | lineage, subjects=tuple(scopes | lineage for scopes in outcome.subjects),
         possible_scope_ids=None if outcome.possible_scope_ids is None else outcome.possible_scope_ids | lineage,
     )
+
+
+def _file_class_scopes(
+    root: Path, rel_path: str, policy: Policy, unproven: frozenset[str] | None,
+) -> frozenset[str] | None:
+    """The class scopes of a file, or `unproven` when the store cannot prove its classes."""
+    from ..vault_store import sensitivity_lineage
+
+    try:
+        return class_scopes(policy, sensitivity_lineage.file_classes(root, rel_path))
+    except MembershipUnresolved:
+        return unproven
 
 
 def _path_only_outcome(
@@ -941,19 +948,23 @@ def _describing_scopes(
     found = () if page is None else (evaluate_snapshot(page, policy, content_hash=page.snapshot_hash, unproven=unproven),)
     if (video := companions.scene_video(rel_path)) is None:
         return found
-    # A picture of a scene shows its video. The place of the video and its page say what restricts it: its bytes, which
-    # can be many gigabytes, are not read for that, so the labels on the page count without a proof.
+    # A picture of a scene shows its video. The place of the video, its page and its classes say what restricts it: its
+    # bytes, which can be many gigabytes, are not read for that, so the labels on the page count without a proof.
     _require_open_parent(video)
-    matched, undecided = _binary_selectors(video, policy, _registry_assignment(root, video, policy))
-    if (shown := _open_describing_page(root, video, None)) is not None:
-        try:
-            labels = companions.recorded_labels(shown.frontmatter)
-        except companions.CompanionClassificationError as error:
-            raise MembershipUnresolved(error.reason) from error
-        if labels is not None:
-            matched |= _match_companion(undecided, labels)
+    shown = _open_describing_page(root, video, None)
+    try:
+        labels = companions.recorded_labels({} if shown is None else shown.frontmatter)
+    except companions.CompanionClassificationError as error:
+        raise MembershipUnresolved(error.reason) from error
+    own = evaluate_path_only(root, video, policy, proposed_companion=labels, unproven=unproven).require_classified()
+    if policy.class_scope_ids:
+        classes = _file_class_scopes(root, video, policy, unproven)
+        if classes is None:
+            raise ClassesUnproven("the classes of the video are not proven")
+        own |= classes
+    if shown is not None:
         found += (evaluate_snapshot(shown, policy, content_hash=shown.snapshot_hash, unproven=unproven),)
-    return (*found, frozenset(matched))
+    return (*found, own)
 
 
 def _open_describing_page(root: Path, rel_path: str, companion: companions.BoundCompanion | None) -> ParsedPage | None:

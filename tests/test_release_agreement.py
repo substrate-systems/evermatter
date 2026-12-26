@@ -296,3 +296,17 @@ def test_an_excluded_video_keeps_the_pictures_of_its_scenes(vault, guest, exclud
     assert _download(vault, picture, guest)
     (vault / "Knowledge Base/_access.yaml").write_text(f"excluded:\n  - Evidence/work/exports/{excluded}\n", encoding="utf-8")
     assert not _download(vault, picture, guest)
+
+
+def test_a_picture_of_a_scene_takes_the_rest_that_holds_its_video(vault, guest):
+    video = _saved(vault, b"\x00" * 64, "clip.mp4")
+    picture = f"{video.path}.frames/scene-001-t0ms.jpg"
+    (vault / picture).parent.mkdir()
+    (vault / picture).write_bytes(b"picture")
+    place = "Evidence/work/exports/clip.mp4"
+    _add_scope(vault, f'paths: ["{place}", "{place}.md", "{place}.frames/**"]')
+    _select(vault, "residual: true")
+    assert _download(vault, picture, guest)
+    _add_scope(vault, f'paths: ["{place}.md", "{place}.frames/**"]')
+    assert not _download(vault, video.path, guest)
+    assert not _download(vault, picture, guest)

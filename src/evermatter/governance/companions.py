@@ -189,10 +189,12 @@ def _semantics(value: object) -> dict[str, tuple[str, ...]]:
     return result
 
 
-def recorded_labels(fields: Mapping[str, object]) -> BoundCompanion | None:
+def recorded_labels(fields: Mapping[str, object]) -> BoundCompanion:
     """The labels that a page records for its original, without a proof of its bytes: they may only restrict it."""
     descriptor = fields.get(originals.GOVERNANCE_COMPANION)
-    return BoundCompanion(**_semantics(descriptor.get("semantics"))) if isinstance(descriptor, dict) else None
+    if not isinstance(descriptor, dict):
+        return BoundCompanion((), (), (), ())
+    return BoundCompanion(**_semantics(descriptor.get("semantics")))
 
 
 def _descriptor(raw: bytes) -> dict[str, object]:
