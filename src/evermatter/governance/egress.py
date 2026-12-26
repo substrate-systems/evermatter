@@ -15255,8 +15255,9 @@ def filter_withheld_entries(
 
         A view or a connector ceiling holds files. It holds no address, so the page behind the address decides. One
         page that the caller may see is enough: a refusal would tell them that a withheld page holds the same id.
+        A file whose own name has the sign of a fragment is no statement of another page, so its own text decides.
         """
-        if proven_by_hash:
+        if proven_by_hash or _resolve_vault_item(value):
             return False
         page = value.split("#", 1)[0]
         if page not in addressed:

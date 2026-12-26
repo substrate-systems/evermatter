@@ -905,3 +905,21 @@ def test_the_first_line_of_a_search_counts_the_hits_that_the_release_check_leave
             reply = egress.postfilter(
                 "ask_memory", commands._agent_search_reply(found, internals=False, vault_root=vault), vault)
         assert (len(reply["hits"]), reply["user_summary"]) == (int(count[0]), f"Found {count}.")
+
+
+def test_a_page_with_a_number_sign_in_its_name_is_no_statement_of_another_page(vault):
+    """The part before the sign can name an open page. The whole name is a page of its own, so its own text decides."""
+    _declare(vault)
+    scope = vault / SCOPES / "memory.yaml"
+    scope.write_text(scope.read_text(encoding="utf-8").replace(
+        'paths: ["Notes/Insights/**"]', "tags: [harbour]"), encoding="utf-8")
+    inside = "Knowledge Base/Notes/Insights/harbour-tides.md"
+    outside = f"{inside}#draft.md"
+    for path, tag in ((inside, "harbour"), (outside, "quarry")):
+        (vault / path).write_text(
+            f"---\ntype: insight\ntitle: Tides\nstatus: active\ntags: [{tag}]\n---\n\n# Tides\n\n{TEXT}", encoding="utf-8")
+    statement = f"{inside}#crew"
+    with principal.request_scope(principal.owner_principal(surface="mcp").with_read_view(VIEW)):
+        reply = egress.postfilter(
+            "ask_memory", {"hits": [{"path": path} for path in (inside, outside, statement)]}, vault)
+    assert [hit["path"] for hit in reply["hits"]] == [inside, statement]
