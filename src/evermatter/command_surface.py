@@ -1274,9 +1274,8 @@ def bind_vault(
                 invocation_read_only = False
             from . import call_ledger
 
-            call_ledger.note_call_access(
-                invocation_read_only and not invocation_writes_outside_writer(command, kwargs)
-            )
+            reads_only = invocation_read_only and not invocation_writes_outside_writer(command, kwargs)
+            call_ledger.note_call_access(reads_only)
             request_id = mcp_request_id()
             tool_name = command.name
             # Computed at most once per call, and only for a mutation: a
@@ -1301,6 +1300,16 @@ def bind_vault(
             t0 = time.perf_counter()
             returned_from_invoke = False
             try:
+                if not reads_only and not principal_module.sign_in_allows_writes():
+                    # Before the dispatcher, so no queue and no store takes custody of the call.
+                    raise cli_ops.OpError(
+                        "SIGN_IN_READS_ONLY",
+                        "Nothing was saved: this app is signed in to read only.",
+                        "The person can connect the app again, with the scope `exomem:write` too.",
+                        details={"committed": False, "user_summary": (
+                            "This app may only read your memory, so nothing was saved. "
+                            "To let it save, connect it again and allow it to write.")},
+                    )
                 from .collection_store import connection
                 from .collection_store.governance import _StaleQueryHistoryProjection
 

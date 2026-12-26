@@ -557,7 +557,7 @@ def admit_destination(
     root = Path(vault_root)
     relative = target.relative_to(root)
     try:
-        connector_boundary.require_create(root, relative.as_posix(), directory=directory)
+        connector_boundary.require_create(root, relative.as_posix(), directory=directory, adds=directory)
     except ValueError:
         _raise("WRITE_REFUSED", [], _UNAVAILABLE)
     if (protected := access.writable_reason(root, relative.as_posix())) is not None:

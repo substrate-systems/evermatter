@@ -49,7 +49,7 @@ def _session(root: Path) -> dict[str, Any]:
         "append_only": sorted(area.casefold() for area in access.append_only_areas()),
         # The folders whose pages nobody may write (`access.tier_in`). An unread policy or a hidden folder: Python serves.
         "closed_folders": None if unreadable or tiers["excluded"] else [
-            folder for written in layout.read_selectors(tuple(tiers["readonly"]))
+            folder for written in layout.tier_selectors(tuple(tiers["readonly"]))
             if (folder := written.replace("\\", "/").strip("/"))
         ],
         # A page without a status is in force (`lifecycle_statuses.canonical_class`).
