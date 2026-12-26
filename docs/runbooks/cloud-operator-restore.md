@@ -81,10 +81,10 @@ replicas and does not restore that copy again. `cloud_restore.sh` refuses a cell
 
 1. Choose another snapshot of the cell, with a drill that passes: `infra/scripts/cloud_restore.sh drill "$CELL_ID" "$SNAPSHOT"`.
    A snapshot from before the failed attempt loses the saves made after it. Tell the owner which time it holds.
-2. Mint a break-glass identity for the cell and set up `kubectl` as the import runbook's step 5 does. Set `CELL_ID` and
-   `SNAPSHOT`, then run the first block. It pauses cellctl and starts the restore Job. Expect `condition met`.
-   If the Job fails, stop here: the cell stays stopped and nothing is marked.
-3. Run the second block. It marks the hold's own restore point as restored, which means that the volume is good, and
+2. On the K3s server, as root and from a checkout of the reviewed release, set `CELL_ID` and `SNAPSHOT`, then run the
+   first block. It pauses cellctl and starts the restore Job. Expect `condition met`. If the Job fails, do not run the
+   second block: the cell stays stopped. Resume cellctl with `kubectl -n exomem-cloud scale deployment cellctl --replicas=1`.
+3. Run the second block in the same shell. It marks the hold's own restore point as restored, which means that the volume is good, and
    resumes cellctl. cellctl then starts the cell on its earlier image, ends the hold and clears the code.
 4. Expect the cell Ready. Recall one note through its connector, then make one governed write and read it back.
 5. Remove the mark: `kubectl -n "$NS" annotate statefulset cell exomem.io/restored-snapshot-`.
@@ -92,7 +92,14 @@ replicas and does not restore that copy again. `cloud_restore.sh` refuses a cell
 
 ```bash
 : "${CELL_ID:?the cell ID}" "${SNAPSHOT:?the ID of the good snapshot}"
-NS="exo-cell-$CELL_ID"
+export ADMIN_KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+TOOLS=$(mktemp -d /dev/shm/cell-repair.XXXXXX)
+printf '#!/bin/sh\nexec k3s kubectl "$@"\n' > "$TOOLS/kubectl" && chmod 700 "$TOOLS/kubectl"
+export PATH="$TOOLS:$PATH"
+kubectl() { command kubectl --kubeconfig "$ADMIN_KUBECONFIG" "$@"; }
+# A cell has exactly one namespace, under the old or the new name.
+NS=$(kubectl get namespace -l "exomem.io/cloud-cell=$CELL_ID" -o name | sed -n 's|^namespace/\(e[xv][om]-cell-.*\)$|\1|p')
+echo "$NS"   # expect one name; otherwise stop here
 kubectl -n exomem-cloud scale deployment cellctl --replicas=0
 kubectl -n exomem-cloud wait --for=delete pod -l app.kubernetes.io/name=cellctl --timeout=120s
 kubectl -n "$NS" get pods   # expect no pod in phase Running
