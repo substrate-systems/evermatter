@@ -121,6 +121,7 @@ def test_a_redeem_whose_only_link_expired_returns_the_save_to_kept_and_says_that
     assert error.code == "SOURCE_ATTACHMENTS_FAILED"
     assert error.details["committed"] is False
     assert [(file["file_id"], file["code"]) for file in error.details["files"]] == [("expired", "SAFE_FETCH_FAILED")]
+    assert error.details["files"][0]["reason"] in error.message
     assert "obtain a fresh one" in error.remediation
     assert error.kept["ref"] == ref
     assert write_intake.read(vault, ref)["queued_write"]["state"] == "kept"
@@ -187,6 +188,9 @@ def test_a_failed_redeem_of_the_missing_file_leaves_the_earlier_partial_answer_a
         _redeem(vault, ref, {"files": [{
             "file_id": "expired", "file_name": "expired.txt", "download_url": "https://files.example/again"}]})
     assert refused.value.code == write_intake.NO_FILE_STORED
+    row = write_intake.read(vault, ref)["queued_write"]
+    assert (row["state"], row["error"]["code"]) == ("failed", write_intake.INCOMPLETE_SAVE)
+    assert row["error"]["unapplied"] == {"count": 1, "positions": [1]}
 
     _answering(monkeypatch, 200)
     assert _redeem(vault, ref)["redeemed"]["state"] == "failed"
@@ -194,9 +198,10 @@ def test_a_failed_redeem_of_the_missing_file_leaves_the_earlier_partial_answer_a
     assert originals() == stored
 
 
-def test_an_adoption_that_cannot_be_verified_is_no_proof_that_nothing_is_stored():
+@pytest.mark.parametrize("code", ["ADOPTION_REPLAY_UNVERIFIABLE", "IMPORT_RECEIPT_UNAVAILABLE"])
+def test_a_file_whose_earlier_copy_could_not_be_checked_is_no_proof_that_nothing_is_stored(code):
     failed = {"files": [{"outcome": "failed", "code": "SAFE_FETCH_FAILED"}], "summary": {"stored": 0, "failed": 1}}
-    unproven = {**failed, "files": [{"outcome": "failed", "code": "ADOPTION_REPLAY_UNVERIFIABLE"}]}
+    unproven = {**failed, "files": [{"outcome": "failed", "code": code}]}
 
     assert write_intake.all_source_files_failed("capture_source", {"files": [{}]}, failed)
     assert not write_intake.all_source_files_failed("capture_source", {"files": [{}]}, unproven)

@@ -264,6 +264,11 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                 if changed is not None:
                     _finish(vault_root, intake_id, claim, restore=taken.state, committed=False)
                     raise changed from None
+            if taken.state == write_intake.FAILED and getattr(error, "code", None) == write_intake.NO_FILE_STORED:
+                # An earlier redeem stored a part. Its answer stays on the row: it names what is left, and the whole
+                # batch sent again would store a protected file twice.
+                _finish(vault_root, intake_id, claim, restore=taken.state, committed=False)
+                raise
             _finish(vault_root, intake_id, claim, _returned(error, taken, overrides),
                     restore=taken.state, committed=False)
             raise _kept(error, intake_id, taken, overrides) from None

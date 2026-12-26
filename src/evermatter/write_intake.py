@@ -2383,12 +2383,14 @@ def _incomplete_save(
 
 #: The refusal of a Source whose every file failed before any commit: nothing of it is stored.
 NO_FILE_STORED = "SOURCE_ATTACHMENTS_FAILED"
+#: Failures of a file whose earlier copy could not be checked: its original may be stored already.
+_EARLIER_COPY_UNCHECKED = ("ADOPTION_REPLAY_UNVERIFIABLE", "IMPORT_RECEIPT_UNAVAILABLE")
 
 
 def all_source_files_failed(command: str, arguments: Mapping[str, Any], result: Any) -> bool:
     """Only a complete per-file refusal proves that this Source saved no supplied file.
 
-    An adoption replay that cannot be verified is no such refusal: its original may be there already.
+    A file whose earlier copy could not be checked gives no such proof.
     """
     if command != "capture_source" or not isinstance(result, Mapping):
         return False
@@ -2397,7 +2399,7 @@ def all_source_files_failed(command: str, arguments: Mapping[str, Any], result: 
             and 0 < len(requested) == len(files) == summary.get("failed")
             and summary.get("stored") == 0 and not summary.get("already_stored")
             and all(isinstance(file, Mapping) and file.get("outcome") == "failed"
-                    and file.get("code") != "ADOPTION_REPLAY_UNVERIFIABLE" for file in files))
+                    and file.get("code") not in _EARLIER_COPY_UNCHECKED for file in files))
 
 
 def no_source_file_stored(result: Mapping[str, Any], *, commit_reached: bool) -> dict[str, Any]:
@@ -2405,10 +2407,12 @@ def no_source_file_stored(result: Mapping[str, Any], *, commit_reached: bool) ->
     from .write_intake_inputs import compact_source_outcome
 
     code = "MUTATION_OUTCOME_UNKNOWN" if commit_reached else NO_FILE_STORED
+    # A compact reply carries the message and not the rows, so the message says why.
+    reasons = "; ".join(dict.fromkeys(str(file.get("reason"))[:120] for file in result["files"] if file.get("reason")))
     return {
         "code": code,
         "message": ("the service could not prove which attachments were stored" if commit_reached
-                    else "no supplied attachment was stored"),
+                    else f"no supplied attachment was stored{f': {reasons[:300]}' if reasons else ''}"),
         "remediation": ("Check the saved Source before retrying." if commit_reached else
                         "Check the file refusals before retrying. For an expired link, obtain a fresh one."),
         "committed": None if commit_reached else False,
