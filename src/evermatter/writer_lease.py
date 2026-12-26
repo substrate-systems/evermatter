@@ -8541,7 +8541,9 @@ class LeaseManager:
                         nullcontext() if worker_terminal else write_advice.suspended(),
                         write_advice.unserved() as unserved,
                         save_settle.serving(partial(self.idempotency.ask_core, key) if key else None,
-                                            request_id, receipt, command.name),
+                                            request_id, receipt, command.name,
+                                            call=save_settle.call_digest(kept_capture.scope, digest)
+                                            if kept_capture is not None else None),
                     ):
                         leaf_result = command.leaf(*injected, **kwargs)
                     if vocabulary_binding is not None and not _ACTIVE_MUTATION_COMMITTED.get():

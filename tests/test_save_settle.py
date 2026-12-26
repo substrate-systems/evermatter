@@ -10,7 +10,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from evermatter import save_protocol, save_settle, writer_lease
+from evermatter import (
+    save_protocol,
+    save_settle,
+    write_intake_kept,
+    write_intake_sweep,
+    writer_lease,
+)
 from evermatter.cli_ops import OpError
 from evermatter.governance.principal import library_scope
 from evermatter.vault_store import read
@@ -66,6 +72,52 @@ def test_a_swept_rollback_still_binds_the_key_to_its_input(store, claims, tmp_pa
     with pytest.raises(OpError, match="IDEMPOTENCY_KEY_REUSED"):
         claims.run(key, "changed", _unexpected)
     assert claims.run(key, "input", lambda: "saved", commit_evidence=_unexpected) == "saved"
+
+
+@pytest.mark.parametrize("later_proof", ["unattributed", "none", "same_call", "other_scope"])
+def test_sweep_distinguishes_a_rollback_from_an_uncertain_resend(
+    store, claims, tmp_path, monkeypatch, later_proof,
+):
+    capture = write_intake_kept.Capture(
+        "observe_memory", {"text": "The beacon flashed"}, "leaf", None, {}, None, "owner", "Beacon", "attempt",
+    )
+    token = _interrupt(claims, "key", tmp_path, claim_input=(capture.encode(), str(tmp_path)))
+    if later_proof != "none":
+        scope = capture.scope if later_proof == "same_call" else "another owner"
+        marker = None if later_proof == "unattributed" else save_settle.call_digest(scope, "input")
+        # A previous release's proof supplies no link to this call.
+        later = save_settle.Proof(f"{int(token[:12], 16) + 1:012x}{token[12:]}", "later", "receipt", marker)
+        with store:
+            later.begin(store)
+            later.finish(store, 12, {"path": "Notes/Beacon.md"})
+
+    kept = []
+
+    def keep(_root, attempt):
+        kept.append(attempt)
+        return SimpleNamespace(intake_id="receipt")
+
+    monkeypatch.setattr(write_intake_kept, "claims_named", lambda *_: set())
+    monkeypatch.setattr(write_intake_kept, "keep", keep)
+    manager = SimpleNamespace(
+        idempotency=claims, exact_commit_evidence=_unexpected,
+        config=writer_lease.LeaseConfig(state_dir=tmp_path),
+    )
+    assert write_intake_sweep._sweep_claims(tmp_path, manager, 1) == 1
+    (row,) = kept
+    if later_proof == "same_call":
+        assert row.state == "applied" and not row.keeps_input
+        assert row.outcome["settled_by_resend"]
+        return
+    assert row.arguments == capture.arguments and row.keeps_input
+    if later_proof == "unattributed":
+        assert row.outcome["outcome_unknown"] and row.read_first
+        assert "later attempt" in row.error["message"]
+        assert "Send the save again." not in row.error["remediation"]
+    else:
+        assert row.outcome["committed"] is False
+        assert row.error["message"] == "The save did not commit."
+        assert row.error["remediation"] == "Send the save again."
 
 
 def test_a_live_owner_can_still_commit_after_a_retry(claims):

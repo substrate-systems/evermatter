@@ -99,13 +99,14 @@ def _sweep_claims(root: Path, manager: Any, limit: int) -> int:
     for key, row, stored in claims:
         if key in owned:
             continue  # its open receipt or its redeem settles it
+        captured = write_intake_kept.Capture.decode(stored)
         key_digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
         evidence = partial(manager.exact_commit_evidence, root, key_digest)
         token = row[8]
         proof = None
         if save_settle.current(token, manager.idempotency.clock()):
             try:
-                proof = save_settle.settle(root, token)
+                proof = save_settle.settle(root, token, call=save_settle.call_digest(captured.scope, row[0]))
             except OpError:
                 continue  # Keep the input on the open claim until the store can answer.
         committed = proof.saved if proof is not None else manager.idempotency.claim_committed(row, evidence)
@@ -116,7 +117,8 @@ def _sweep_claims(root: Path, manager: Any, limit: int) -> int:
         def within_window(start: float = started, end: float = expires) -> bool:
             return start <= manager.idempotency.clock() <= end
 
-        if not _keep_claim(root, key, stored, committed, within_window=within_window, proven=proof is not None):
+        if not _keep_claim(root, key, captured, committed, within_window=within_window,
+                           proven=proof is not None, later=proof.later if proof is not None else False):
             continue  # no row was written: the claim keeps its input for the next pass
         if proof is None:
             manager.idempotency.settle_dead_claim(key, evidence)
@@ -126,27 +128,30 @@ def _sweep_claims(root: Path, manager: Any, limit: int) -> int:
     return settled
 
 
-def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
-                within_window: Callable[[], bool], proven: bool = False) -> bool:
+def _keep_claim(vault_root: Path, key: str, captured: Any, committed: bool, *,
+                within_window: Callable[[], bool], proven: bool = False, later: bool | None = False) -> bool:
     """Write the claim's row; whether the row exists now.
 
-    Commit evidence gives `applied` with no input. A target that holds what the save sent gives
-    `applied`, inferred, with its input. An authoritative absent create target gives a safe resend.
+    Proof of this attempt or an identical later save gives `applied` with no input.
+    A matching target gives inferred `applied` with its input. A rollback with no later proof in doubt,
+    or an authoritative absent create target, gives a safe resend.
     """
     from . import cli_ops, write_intake, write_intake_kept, write_intake_settle, writer_lease
 
-    captured = write_intake_kept.Capture.decode(stored)
     unknown = writer_lease._mutation_outcome_unknown_error()  # noqa: SLF001
     ended = cli_ops.public_refusal(unknown) or {}
     target = "unknown" if committed or proven else _target_verdict(vault_root, captured, within_window=within_window)
-    if committed:
+    if committed or later is True:
+        outcome = {"swept": True, "committed": True}
+        if later is True:
+            outcome["settled_by_resend"] = True
         attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.APPLIED,
-                                     outcome={"swept": True, "committed": True})
+                                     outcome=outcome)
         attempt = replace(attempt, keeps_input=False)
     elif target == "match":
         attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.APPLIED,
                                      outcome={"swept": True, "inferred": True})
-    elif proven or (target == "absent" and within_window()):
+    elif (proven and later is False) or (target == "absent" and within_window()):
         uncommitted = cli_ops.OpError(
             write_intake_settle.NOT_LANDED_CODE, "The save did not commit." if proven else "The save did not create its destination.",
             "Send the save again.", details={"committed": False},
@@ -154,10 +159,14 @@ def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
         attempt = captured.attempted(cli_ops.public_refusal(uncommitted) or {}, told=False, claim_key=key,
                                      state=write_intake.FAILED, outcome={"swept": True, "committed": False})
     else:
+        if later is None:
+            ended = {"code": unknown.code, "message": "A later attempt may have saved the change.",
+                     "remediation": "Read the target to see whether it holds the change."}
         attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.FAILED,
                                      outcome={"swept": True, "outcome_unknown": True})
         # Classified while the call is in memory (OpenSpec settle-unknown-save-outcomes, decision 3).
-        attempt = replace(attempt, read_first=write_intake_kept.read_first_of(captured.command, captured.leaf()))
+        attempt = replace(attempt, read_first=later is None
+                          or write_intake_kept.read_first_of(captured.command, captured.leaf()))
     # A crash row records how its save ended even past a cap, without its input (`Attempt.ending`).
     return write_intake_kept.keep(vault_root, replace(attempt, ending=True)).intake_id is not None
 

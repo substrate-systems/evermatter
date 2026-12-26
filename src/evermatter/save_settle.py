@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import time
@@ -22,6 +23,7 @@ BY_PYTHON = '{"terminal": null, "intents": [], "by": "python"}'
 CLAIM_SECONDS = 6 * 86_400.0
 _KEPT_MS = 7 * 86_400_000
 _INSERT = "INSERT INTO store_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING"
+_LATER_SAVE_LIMIT = 32
 
 
 @dataclass(frozen=True)
@@ -30,6 +32,13 @@ class Settled:
     saved: bool
     result: dict[str, Any] | None = None
     intents: list[dict[str, Any]] = field(default_factory=list)
+    # For a rolled-back attempt: True if the same call landed later, None if a newer proof cannot be attributed.
+    later: bool | None = False
+
+
+def call_digest(scope: str, digest: str) -> str:
+    """Identify a covered call across retry keys, within its intake caller scope."""
+    return hashlib.sha256(f"{scope}\0{digest}".encode()).hexdigest()
 
 
 def asked_at(token: str) -> float:
@@ -50,7 +59,7 @@ def not_known() -> OpError:
     )
 
 
-def settle(vault_root: Path, token: str) -> Settled:
+def settle(vault_root: Path, token: str, *, call: str | None = None) -> Settled:
     """Read both rows in a fresh snapshot after the claim owner has died."""
     from .vault_store import read
 
@@ -58,15 +67,39 @@ def settle(vault_root: Path, token: str) -> Settled:
         with read.snapshot(vault_root, join_request=False) as view:
             found = dict(view.connection.execute("SELECT key, value FROM store_meta WHERE key IN (?, ?)",
                                                  (OUTCOME + token, RESULT + token)))
-        outcome = found.get(OUTCOME + token)
-        if outcome != SAVED:
-            if outcome not in (None, CANCELLED) or RESULT + token in found:
-                raise ValueError("inconsistent save outcome")
-            return Settled(token, False)
+            outcome = found.get(OUTCOME + token)
+            if outcome != SAVED:
+                if outcome not in (None, CANCELLED) or RESULT + token in found:
+                    raise ValueError("inconsistent save outcome")
+                later = _later_save(view.connection, token, call) if call is not None else False
+                return Settled(token, False, later=later)
         kept = json.loads(found.get(RESULT + token, BY_PYTHON))
         return Settled(token, True, kept["terminal"], kept["intents"])
     except Exception as error:  # noqa: BLE001 - a failed read must never authorise another write
         raise not_known() from error
+
+
+def _later_save(tx: sqlite3.Connection, token: str, call: str) -> bool | None:
+    """Check newer commits in the same snapshot. Legacy or truncated proof leaves the outcome open."""
+    stamp = token[:12]
+    later = tx.execute(
+        "SELECT o.key, o.value, r.value FROM store_meta o "
+        "LEFT JOIN store_meta r ON r.key = ? || substr(o.key, ?) "
+        "WHERE o.key >= ? AND o.key < ? ORDER BY o.key DESC LIMIT ?",
+        (RESULT, len(OUTCOME) + 1, OUTCOME + stamp, OUTCOME + "g", _LATER_SAVE_LIMIT + 1),
+    ).fetchall()
+    uncertain = len(later) > _LATER_SAVE_LIMIT
+    for key, outcome, raw in later[:_LATER_SAVE_LIMIT]:
+        if outcome != SAVED:
+            continue
+        try:
+            marker = json.loads(raw).get("call_digest")
+        except (AttributeError, TypeError, ValueError):
+            marker = None
+        if marker == call and key[len(OUTCOME):len(OUTCOME) + 12] > stamp:
+            return True
+        uncertain |= not isinstance(marker, str) or marker == call
+    return None if uncertain else False
 
 
 def forget(tx: sqlite3.Connection) -> None:
@@ -85,6 +118,7 @@ class Proof:
     token: str
     request_id: str
     receipt: str
+    call: str | None = None
 
     def begin(self, tx: sqlite3.Connection) -> None:
         """Reserve the token with the first write, before the transaction can change any page or row."""
@@ -98,6 +132,8 @@ class Proof:
 
         terminal = committed_terminal(leaf, request_id=self.request_id, receipt_id=self.receipt, idempotency_key=None)
         kept = {"terminal": terminal, "intents": [], "revision": revision, "by": "python"}
+        if self.call is not None:
+            kept["call_digest"] = self.call
         tx.execute("INSERT INTO store_meta(key, value) VALUES (?, ?)", (RESULT + self.token, json.dumps(kept)))
         forget(tx)
 
@@ -128,6 +164,7 @@ class _Serving:
     request_id: str
     receipt: str
     command: str
+    call: str | None
     token: str | None = None
 
 
@@ -136,8 +173,8 @@ _SERVING: ContextVar[_Serving | None] = ContextVar("evermatter_save_served", def
 
 @contextmanager
 def serving(register: Callable[[str, Path], bool] | None, request_id: str, receipt: str | None,
-            command: str) -> Iterator[None]:
-    save = _Serving(register, request_id, receipt, command) if register and receipt else None
+            command: str, *, call: str | None = None) -> Iterator[None]:
+    save = _Serving(register, request_id, receipt, command, call) if register and receipt else None
     bound = _SERVING.set(save)
     try:
         yield
@@ -166,4 +203,4 @@ def prepare(root: Path, *, record: bool = False, requested: bool = False) -> Pro
         if not save.register(token, root):
             raise not_known()
         save.token = token
-    return Proof(save.token, save.request_id, save.receipt)
+    return Proof(save.token, save.request_id, save.receipt, save.call)

@@ -28,7 +28,7 @@ from test_single_purpose_tools_mcp import _call
 from test_vault_store_default_migration import vault_root  # noqa: F401
 from test_vault_store_migration import SHORT_LEASE_TTL
 
-from evermatter import graph_sync, server, write_intake, writer_lease
+from evermatter import graph_sync, server, write_intake, write_intake_sweep, writer_lease
 from evermatter.collection_store import connection, runtime, typed_storage
 from evermatter.governance.principal import library_scope
 from evermatter.init import init_vault
@@ -39,6 +39,7 @@ CHANGED = "The inner buoy flashed once"
 SLUG = "buoy-report"
 TITLE = "Harbour signals"
 NOTE = "Knowledge Base/Notes/Insights/Alpha.md"
+REPLY_CUTS = ("retry", "lost", "retry-then-sweep", "sweep-only")
 
 
 @pytest.fixture
@@ -136,6 +137,10 @@ def _snapshot(root: Path):
 
 async def _serve(root, tool, cut, key):
     server.load_dotenv = lambda *a, **k: None
+    sweeping = cut in ("retry-then-sweep", "sweep-only")
+    sweep = write_intake_sweep.sweep
+    if sweeping:
+        write_intake_sweep.run = lambda *_: None  # The test orders the sweep after the resend.
     app = server.build_server(require_auth=False)
     async with Client(app) as client:
         _until(lambda: runtime.store_open(root), seconds=20)
@@ -143,18 +148,23 @@ async def _serve(root, tool, cut, key):
         async def send(text=TEXT):
             return await _call(client, tool, _arguments(tool, text), key=key)
 
-        if cut not in ("retry", "lost"):
+        if cut not in REPLY_CUTS:
             _arm(root, tool, cut)
             raise AssertionError(f"Missed {cut}: {await send()}")
         # Withhold the first result from the caller. Only the test gets it for comparison.
         first = await send() if cut == "lost" else None
-        answer = await send()
+        answer = None if cut == "sweep-only" else await send()
         _until(lambda: _projected(root), seconds=20)
         with library_scope():
+            swept = sweep(root) if sweeping else None
             # The deliberately changed call can legitimately earn its own failure.
             failed = write_intake.read(root)["items"]
         report = {"first": first, "answer": answer, "failed": failed}
-        if key:
+        if sweeping:
+            report["swept"] = swept
+            with library_scope():
+                report["reviews"] = [write_intake.read(root, ref=item["ref"]) for item in failed]
+        elif key:
             before = _snapshot(root)
             report["changed"] = await send(CHANGED)
             report["unchanged"] = before == _snapshot(root)
@@ -165,7 +175,7 @@ def _process(environment, root, tool, cut, key):
     os.environ.clear()
     os.environ.update(environment)
     os.chdir(root.parent)
-    if cut not in ("retry", "lost"):
+    if cut not in REPLY_CUTS:
         os.environ["EVERMATTER_WRITER_LEASE_TTL"] = SHORT_LEASE_TTL
     os.environ["EVERMATTER_CALL_LEDGER_DIR"] = str(root.parent / "ledger")
     # Leaving the client drains the real service projector, including work owed at startup.
@@ -185,7 +195,7 @@ def _child(root, tool, cut, key):
         child.kill()
         child.join()
         pytest.fail(f"{cut} did not finish")
-    expected = 0 if cut in ("retry", "lost") else KILLED
+    expected = 0 if cut in REPLY_CUTS else KILLED
     assert child.exitcode == expected
 
 
@@ -250,3 +260,35 @@ def test_repeat_save(stored, tmp_path, tool, cut, key):
     if cut == "lost":
         # The replay flag describes delivery. Everything in the save reply must agree.
         assert {k: v for k, v in answer.items() if k != "replayed"} == report["first"]
+
+
+@pytest.mark.timeout(110)
+@pytest.mark.parametrize("tool", ["create_note", "edit_note", "add_observation"])
+@pytest.mark.parametrize("key", ["save", None], ids=["keyed", "implicit"])
+def test_sweep_after_resending_a_rolled_back_save(stored, tmp_path, tool, key):
+    _child(stored, tool, "before", key)
+    with closing(sqlite3.connect(connection.store_path(stored))) as db:
+        assert not _effects(db, tool)
+    coordinator = writer_lease.LeaseCoordinatorClient(writer_lease.LeaseConfig.from_env())
+    _until(lambda: (coordinator.status().expires_at or 0) < time.time(), seconds=15)
+    _child(stored, tool, "retry-then-sweep", key)
+    report = json.loads((tmp_path / "reply.json").read_text())
+    assert "error" not in report["answer"], report["answer"]
+    with closing(sqlite3.connect(connection.store_path(stored))) as db:
+        _check_effect(db, stored, tool, report)
+    if key is None:
+        assert report["swept"] >= 1, report
+    assert not report["failed"], report["reviews"]
+
+
+@pytest.mark.timeout(110)
+def test_sweep_of_a_rolled_back_save_without_a_resend(stored, tmp_path):
+    _child(stored, "create_note", "before", "save")
+    _child(stored, "create_note", "sweep-only", "save")
+    report = json.loads((tmp_path / "reply.json").read_text())
+    assert report["swept"] == 1
+    (review,) = report["reviews"]
+    row = review["queued_write"]
+    assert row["state"] == "failed" and row["input_kept"]
+    assert "The save did not commit." in json.dumps(review)
+    assert "Send the save again." in json.dumps(review)
