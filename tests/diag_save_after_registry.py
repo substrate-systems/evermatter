@@ -52,8 +52,7 @@ from evermatter.vault_store import derive, projector, rederive, write
 
 stored = read_write.stored
 PLAIN = f"{KB}/Notes/Insights/Plain.md"
-LIMIT = float(os.environ.get("DIAG_LIMIT", "600"))
-SCENES = os.environ.get("DIAG_SCENES", "all")
+LIMIT = float(os.environ.get("DIAG_LIMIT", "300"))
 
 
 class Trees:
@@ -203,11 +202,13 @@ class Bench:
                 save()
             except OpError as error:
                 code = error.code
+            except Exception as error:  # noqa: BLE001 - the scene ends, the others still run
+                code = f"FAILED {type(error).__name__} {error}"[:160]
             ended = time.monotonic()
             print(f"A {name}|{number}|at {began - zero:.1f}|{ended - began:.2f} s|{code}", flush=True)
             if number <= trees or code == "SAVED":
                 self.trees.show(self.thread, least=max(0.01, 0.02 * (ended - began)))
-            if code == "SAVED" or ended - zero > LIMIT:
+            if code == "SAVED" or code.startswith("FAILED") or ended - zero > LIMIT:
                 return
             time.sleep(0.75)
 
@@ -325,6 +326,15 @@ def run_scenes(root, monkeypatch):
     after = bench.resident()
     fields = [f.name for f in dataclasses.fields(before[1])
               if f.compare and getattr(before[1], f.name) != getattr(after[1], f.name)]
+    if "pages" in fields:
+        old, new = before[1].pages, after[1].pages
+        parts = defaultdict(int)
+        for path in set(old) | set(new):
+            one, two = old.get(path), new.get(path)
+            if one != two:
+                parts["one side only" if one is None or two is None else ",".join(
+                    f.name for f in dataclasses.fields(one) if f.compare and getattr(one, f.name) != getattr(two, f.name))] += 1
+        print("X pages that differ", dict(parts))
     moved = sorted({item[0] for item in set(before[0]) ^ set(after[0])})
     print(f"X corpus rebuilt {before[1] is not after[1]}, fields that differ {fields}, census entries that differ {moved[:6]}", flush=True)
 
