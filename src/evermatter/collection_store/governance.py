@@ -1262,12 +1262,14 @@ def _store_stamp(conn, *, include_sensitivity):
     pattern = "key IN (?, ?, ?, ?)"
     keys = (META_STORE_ID, META_INSTANCE_ID, META_LINEAGE, META_SCHEMA_VERSION)
     if include_sensitivity:
-        from ..vault_store import sensitivity_lineage
+        from ..vault_store import rederive, sensitivity_lineage
 
         # Classes can spread to items that the transaction head leaves unchanged.
+        # A class scope can go live during a page batch and make history depend on its pending lineage.
         rows_stamps = sensitivity_lineage.ROWS_STAMP
-        pattern += " OR key = ? OR (key > ? AND key < ?)"
-        keys += (sensitivity_lineage.PAGES_STAMP, rows_stamps, rows_stamps[:-1] + chr(ord(rows_stamps[-1]) + 1))
+        pattern += " OR key IN (?, ?) OR (key > ? AND key < ?)"
+        keys += (rederive.BATCH_REVISION, sensitivity_lineage.PAGES_STAMP,
+                 rows_stamps, rows_stamps[:-1] + chr(ord(rows_stamps[-1]) + 1))
     meta = conn.execute(
         f"SELECT key, value FROM store_meta WHERE {pattern} ORDER BY key", keys,
     ).fetchall()
