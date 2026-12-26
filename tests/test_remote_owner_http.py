@@ -123,7 +123,7 @@ async def _issue(harness: _Harness, user_id: int) -> str:
     return token
 
 
-async def _call(client: httpx.AsyncClient, bearer: str, request_id: int) -> dict[str, Any]:
+async def _call(client: httpx.AsyncClient, bearer: str, request_id: int, *, refused: bool = False) -> Any:
     response = await client.post(
         "/mcp",
         headers={
@@ -154,8 +154,8 @@ async def _call(client: httpx.AsyncClient, bearer: str, request_id: int) -> dict
     )
     assert response.status_code == 200, response.text
     result = response.json()["result"]
-    assert result["isError"] is False, result
-    return result["structuredContent"]
+    assert result["isError"] is refused, result
+    return result["content"] if refused else result["structuredContent"]
 
 
 def _remote_scope(user_id: int) -> str:
@@ -231,9 +231,8 @@ async def test_removing_the_binding_applies_to_the_next_request_of_a_live_sessio
 async def test_forged_bearer_on_loopback_http_is_never_the_owner(
     loopback_harness: _Harness, bound_host: pytest.MonkeyPatch, credential: str
 ) -> None:
+    """Only the service's own key names a caller there, so the tool does not run for another bearer."""
     async with _client(loopback_harness) as client:
-        seen = await _call(client, credential, 6)
+        answer = await _call(client, credential, 6, refused=True)
 
-    assert seen["audience_id"] != principal_module.OWNER_AUDIENCE
-    assert seen["principal_kind"] == "principal"
-    assert seen["remote_owner"] is False
+    assert [part["text"] for part in answer] == ["authorization session is unavailable"]
