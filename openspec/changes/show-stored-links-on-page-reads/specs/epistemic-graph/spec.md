@@ -23,7 +23,7 @@ In store mode, `list_inbound_links` SHALL lead its reply with `stored_links` whe
 
 ### Requirement: The inbound read continues its stored links
 
-`incoming` on an inbound read SHALL hold at most as many items as the call's `limit`. When more links follow, it SHALL hold `next_after` after `total`. A call with that value as `continuation` SHALL return the next stored links alone, with the same total. A continuation of derived mentions SHALL keep its meaning, and neither kind of continuation SHALL be read as the other.
+`incoming` on an inbound read SHALL hold at most as many items as the call's `limit`. When more links follow, it SHALL hold `next_after` after `total`. A call with that value as `continuation` SHALL return the next stored links alone, with the same total. A continuation of derived mentions SHALL keep its meaning. A continuation of stored links that cannot be read SHALL be refused as `INVALID_CONTINUATION`, whatever the target is.
 
 #### Scenario: More stored links than the limit
 
@@ -35,14 +35,29 @@ In store mode, `list_inbound_links` SHALL lead its reply with `stored_links` whe
 - **WHEN** a caller continues the derived mentions of a target that has stored links too
 - **THEN** the reply holds the next mentions and no stored links
 
+#### Scenario: A damaged continuation of stored links
+
+- **WHEN** a restricted caller sends a continuation that has the mark of stored links and no readable place, for a visible, a withheld and a missing target
+- **THEN** the three calls get the same `INVALID_CONTINUATION` refusal
+
 ### Requirement: The inbound read finds the page of a linked file
 
-The inbound read SHALL find the stored links of a file by the path of its page, by the path of the file itself and by a name that fits one page. A target that is missing, withheld or ambiguous SHALL get neither `stored_links` nor `stored_links_unchecked`.
+The inbound read SHALL find the stored links of a file by the path of its page, by the path of the file itself and by a name that fits one page. This SHALL hold for every kind of kept file, a Markdown file included. For an earlier version it SHALL list the stored links of the page that answers. A target that is missing, withheld or ambiguous SHALL get neither `stored_links` nor `stored_links_unchecked`.
 
 #### Scenario: The target is given by the path of the file itself
 
-- **WHEN** a caller lists the links to a file by its own path, and then by the path of its page
+- **WHEN** a unit links the page of a kept file, and a caller lists the links to the file by its own path and then by the path of its page
 - **THEN** both replies hold the same `stored_links`
+
+#### Scenario: The target is a kept Markdown file
+
+- **WHEN** a unit links `guide-notes.md`, the page of the kept Markdown file `guide.md`, and a caller lists the links to `guide.md`
+- **THEN** the reply leads with `stored_links`, whose `incoming` names the unit
+
+#### Scenario: The target is an earlier version
+
+- **WHEN** a unit links a Source that a correction then replaced, and a caller lists the links to the old path and to the path of the successor
+- **THEN** both replies hold the same `stored_links`, which name the unit
 
 #### Scenario: The target is a name that fits two pages
 
@@ -53,6 +68,31 @@ The inbound read SHALL find the stored links of a file by the path of its page, 
 
 - **WHEN** a restricted caller lists the links to a withheld file that a visible page links with a stored link, and to a missing path
 - **THEN** both replies are the same empty success, with neither `stored_links` nor `stored_links_unchecked`
+
+### Requirement: A delete names the lines that link what it removes
+
+In store mode, the reply to a delete SHALL lead with `stored_links` when stored links from other pages ended on the deleted page and the caller may see them. It SHALL hold `outcome` and `incoming`, with the parts that a page read gives them. For a folder, `incoming` SHALL hold the links that start outside the folder. `inbound_link_count` SHALL keep counting written links, and a stored link SHALL stop no delete. When the store cannot tell, the reply SHALL lead with `stored_links_unchecked`.
+
+#### Scenario: A person deletes a page that only a line links
+
+- **WHEN** a stored link of one unit ends on a page, no page writes a link to it, and a person deletes the page
+- **THEN** the delete succeeds, and its reply leads with `stored_links`, whose `incoming` names the unit
+- **AND** `inbound_link_count` is 0 and stands after `stored_links`
+
+#### Scenario: A person deletes a folder
+
+- **WHEN** a unit outside a folder links one page in it, a unit inside links another, and a person deletes the folder
+- **THEN** `incoming` names the unit outside the folder only
+
+#### Scenario: The linking page is withheld from the caller who deletes
+
+- **WHEN** a restricted caller deletes a page that only a unit of a withheld page links
+- **THEN** the reply equals the one from a vault without the withheld page
+
+#### Scenario: The store is behind for a delete
+
+- **WHEN** the store cannot tell which stored links a page has, and a person deletes the page
+- **THEN** the delete succeeds, and its reply leads with `stored_links_unchecked`
 
 ### Requirement: Graph context serves a stored link as it serves an authored one
 
@@ -77,6 +117,26 @@ In store mode, `graph_context` SHALL return the edge of a stored link under the 
 
 - **WHEN** a restricted caller asks for the graph around the project's page, and one of the three files is withheld from the caller
 - **THEN** the reply equals the one from a vault without that file and its link
+
+### Requirement: A view that derives a page again keeps its stored links
+
+A reader's view derives the written links of a page again when a page that the view leaves out could change where they lead. The stored links of the page SHALL then stay in the view. Each SHALL pass the checks at both ends that it passes in every other view. A stored link to a page that the view leaves out SHALL count in no limit. This SHALL hold for every reader that takes its links from the graph.
+
+#### Scenario: A written link to a withheld page beside a stored link
+
+- **WHEN** a page writes a link to a withheld page, a unit of it has a stored link to a visible page, and a restricted caller asks for the graph around the page
+- **THEN** the reply holds the edge of the stored link
+- **AND** it equals the reply from a vault without the withheld page
+
+#### Scenario: A stored link to the withheld page too
+
+- **WHEN** a second stored link of the unit ends on the withheld page
+- **THEN** the reply does not change, and it says of no limit that it was reached
+
+#### Scenario: The other readers of the graph
+
+- **WHEN** the restricted caller asks for a brief of the page, searches by a relation, asks recall for connections and opens the map
+- **THEN** each reply equals the one from a vault without the withheld page, and it holds the stored link where that one does
 
 ### Requirement: Link suggestions count a stored link as a link
 

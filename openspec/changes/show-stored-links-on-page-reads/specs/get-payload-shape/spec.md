@@ -57,7 +57,7 @@ The page read SHALL take the stored links from the store's relationship rows, in
 
 ### Requirement: The stored links field has fixed parts, order and place
 
-On a page read, `stored_links` SHALL stand directly before `frontmatter`. It SHALL hold `outcome`, `outgoing` and `incoming`. Each direction SHALL hold `status`, `total` and `items`. Each item SHALL hold `id`, `kind`, `source_path`, `source_anchor`, `target_path` and `target_anchor`, and then the dates of its source unit, as an exact unit read gives them in `stored_relationships`. The keys SHALL stand in the order of this text.
+On a page read, `stored_links` SHALL stand directly before `frontmatter`. It SHALL hold `outcome`, `outgoing` and `incoming`. Each direction SHALL hold `status`, `total` and `items`. Each item SHALL hold `id`, `kind`, `source_path`, `source_anchor`, `target_path` and `target_anchor`. A link to an earlier version SHALL then hold `linked_version`. The dates of the source unit SHALL follow, as an exact unit read gives them in `stored_relationships`. The keys SHALL stand in this order.
 
 #### Scenario: The parts stand in their order
 
@@ -105,7 +105,7 @@ On a page read, `stored_links` SHALL stand directly before `frontmatter`. It SHA
 
 ### Requirement: No reply implies that a linked page is unused
 
-A read of a page or a file that has a stored link the caller may see SHALL NOT lead with words that say or imply that nothing links to it or that nothing uses it. No empty list and no zero count of links SHALL stand before `stored_links` in the reply.
+A read or a delete of a page or a file that has a stored link the caller may see SHALL NOT lead with words that say or imply that nothing links to it or that nothing uses it. No empty list and no zero count of links SHALL stand before `stored_links` in the reply.
 
 #### Scenario: A file that only a line uses
 
@@ -115,7 +115,7 @@ A read of a page or a file that has a stored link the caller may see SHALL NOT l
 
 ### Requirement: A page read says when its stored links could not be checked
 
-When the store cannot tell which stored links a page has, the page read SHALL still answer. It SHALL then carry `stored_links_unchecked` in the place of `stored_links`: one sentence that says that the page may have links that are not shown. For a caller from whom nothing is withheld, a page that no active stored relationship touches SHALL carry no such sentence.
+When the store cannot tell which stored links a page has, the page read SHALL still answer. It SHALL then carry `stored_links_unchecked` in the place of `stored_links`: one sentence that says that the page may have links that are not shown. When nothing is withheld from the caller, and the store can still tell that the page has no stored link to count, the sentence SHALL be left out.
 
 #### Scenario: The store is behind for a linked page
 
@@ -129,8 +129,8 @@ When the store cannot tell which stored links a page has, the page read SHALL st
 
 #### Scenario: The look itself fails
 
-- **WHEN** the look for stored links raises an error
-- **THEN** the page is served with `stored_links_unchecked`
+- **WHEN** the look for stored links raises an error, on a page with stored links and on a page without any
+- **THEN** each page is served with `stored_links_unchecked`, because the store told nothing about it
 
 ### Requirement: A direction that was not read to its end says so
 
@@ -147,16 +147,37 @@ When the store can read one direction and not the other, and the first has a lin
 - **WHEN** a page has no outgoing stored link, and the read of its incoming links runs out of its time
 - **THEN** the reply carries `stored_links_unchecked` and no `stored_links`
 
-### Requirement: A stored link shows only to a caller that may see both ends
+### Requirement: Both ends decide whether a stored link shows
 
-The page read, the inbound read and the link suggestions SHALL use a stored link only when:
+The page read, the inbound read, the delete reply and the link suggestions SHALL judge both ends of a stored link, whichever end they start from. They SHALL use it only when:
 
-- the page of each linked unit is released to the caller in full;
-- the caller may see a page that the link ends on;
-- each linked anchor names exactly one unit of its page;
-- the registry of the source page defines the relation type;
-- recall leaves out neither page, as it leaves out a replaced Source;
-- each page still has the stable identity that the link was saved with, if it holds one.
+- each page stands, with the identity that the link holds, if any;
+- each linked unit stands: its anchor names exactly one unit of its page;
+- the caller may see each page, and the page of a linked unit in full;
+- recall leaves out neither page;
+- no correction replaced the source page, and its registry defines the type.
+
+#### Scenario: A linked line was removed
+
+- **WHEN** an edit removed a line that had stored links, inside or outside Evermatter, and a caller reads its page and each linked file
+- **THEN** no reply shows or counts a link of the removed line
+- **AND** the links of the other lines of the page stay in the replies
+
+#### Scenario: The linked end was removed
+
+- **WHEN** a line has a stored link to a line of another page, and the other line was removed
+- **THEN** neither the read of the first page nor the read of the other page shows the link
+
+#### Scenario: A linked line was edited
+
+- **WHEN** an edit changes the words of a linked line and keeps its anchor
+- **THEN** the read of each page shows the link as before
+
+#### Scenario: An edit changed the anchor of a linked line
+
+- **WHEN** an edit outside Evermatter changes the anchor of a linked line, and a later edit restores it
+- **THEN** no read shows the link after the first edit, from either end
+- **AND** the read of each page shows the link again after the second
 
 #### Scenario: A linking page is released below full
 
@@ -175,13 +196,58 @@ The page read, the inbound read and the link suggestions SHALL use a stored link
 
 #### Scenario: Another page stands at a linked path
 
-- **WHEN** a linked page was removed and a page with another stable identity now stands at its path
+- **WHEN** a linked page was removed and a page with another identity now stands at its path
 - **THEN** the read of the new page does not show the link
+
+### Requirement: A link to an earlier version counts for the page that answers
+
+An earlier version is a page for which the page read serves another page: a Source that a correction replaced, or a superseded copy. A stored link to it SHALL count as a link to the page that answers this caller, on that page and on the page of the line. The caller SHALL be able to see both versions. `target_path` SHALL name the page that answers. `linked_version` SHALL name the earlier version by its memory reference, or by its path when it has none.
 
 #### Scenario: A linked Source was replaced
 
-- **WHEN** a correction replaced the Source that a unit links, and a caller reads the unit's page
-- **THEN** `stored_links` does not name the replaced Source
+- **WHEN** a correction replaced the Source that a unit links, and a caller reads the old path and the path of the successor
+- **THEN** both replies serve the successor, and `incoming` names the unit
+- **AND** the item names the replaced Source in `linked_version` only, and by its reference
+
+#### Scenario: A linked copy was superseded
+
+- **WHEN** a unit links the page of a file that is now a superseded copy, and a caller reads the page of the true original
+- **THEN** `incoming` names the unit, and `linked_version` names the copy
+
+#### Scenario: The page of a line that links an earlier version
+
+- **WHEN** a caller reads the page of a unit that links a replaced Source, and then reads that unit alone
+- **THEN** both replies name the successor in `target_path` and the replaced Source in `linked_version`
+- **AND** the links in neither reply hold a word, the title or the path of the replaced Source
+
+#### Scenario: A line links a unit of an earlier version
+
+- **WHEN** a stored link ends on a unit of a replaced Source
+- **THEN** `target_anchor` names that unit, and `linked_version` names the page that it stands on
+
+#### Scenario: The earlier version is withheld
+
+- **WHEN** a restricted caller may see the successor of a linked Source but not the replaced Source
+- **THEN** each reply equals the one from a vault without the link
+
+#### Scenario: A read of the exact old version
+
+- **WHEN** a caller reads a replaced Source with `follow_corrections=false`
+- **THEN** `incoming` lists the links to that version, without `linked_version`
+
+### Requirement: A kept Markdown file and its page share their stored links
+
+A Markdown file that is kept as an original has a page beside it, and a stored link can end on either. Such a link SHALL count for both. The read of each SHALL list it, and `target_path` SHALL name the one that the link ends on.
+
+#### Scenario: A line links a Markdown file
+
+- **WHEN** a unit has a stored link to the Markdown file `guide.md`, whose page is `guide-notes.md`, and a caller reads each of the two
+- **THEN** `incoming` of both replies names the unit and has `guide.md` in `target_path`
+
+#### Scenario: A line links the page of a Markdown file
+
+- **WHEN** the unit has its link to `guide-notes.md` instead, and a caller reads each of the two
+- **THEN** `incoming` of both replies names the unit and has `guide-notes.md` in `target_path`
 
 ### Requirement: A withheld stored link leaves no trace
 
@@ -198,6 +264,11 @@ A stored link that the caller may not see SHALL count in no item, total, outcome
 - **WHEN** the caller may see none of the pages whose units link the file
 - **THEN** the reply carries neither `stored_links` nor `stored_links_unchecked`
 
+#### Scenario: A withheld linking page is behind
+
+- **WHEN** a unit of a withheld page links the file, the store has not yet derived the last save of that page, and a restricted caller reads the file's page
+- **THEN** the reply equals the one from a vault without the withheld page, and it carries no `stored_links_unchecked`
+
 ### Requirement: An unchecked reply does not tell which pages have links
 
 When the store cannot answer at all, a restricted caller SHALL get `stored_links_unchecked` on every page read that could carry `stored_links`, whether or not a stored relationship touches the page.
@@ -209,16 +280,21 @@ When the store cannot answer at all, a restricted caller SHALL get `stored_links
 
 ### Requirement: Every route of a page read decides about stored links
 
-A read engine that does not build `stored_links` SHALL leave a page read to the route that builds it when an active stored relationship starts on a unit of the page, ends on a unit of it or ends on the page. The engine SHALL look for such a relationship in the snapshot from which it would serve the page. This SHALL hold for the text, `include_raw` and `units` forms and for each window of a long extracted text.
+A read engine that does not build `stored_links` SHALL leave a page read to the route that builds it when an active stored relationship starts on a unit of the page, ends on a unit of it or ends on the page. It SHALL also leave a page that counts the links of another page. It SHALL look in the snapshot from which it would serve the page. This SHALL hold for the text, `include_raw` and `units` forms and for each window of a long extracted text.
 
 #### Scenario: The engine meets a linked page
 
 - **WHEN** the read engine receives a page read in the text, `include_raw` or `units` form, or for a window, and a stored relationship touches the page at any of the three places
 - **THEN** the engine leaves the read, and the caller gets the reply that carries `stored_links`
 
+#### Scenario: The engine meets a page that counts the links of another page
+
+- **WHEN** the read engine receives the read of a page that answers for an earlier version, or of a kept Markdown file or its page
+- **THEN** the engine leaves the read, whether or not a stored link ends on the other page
+
 #### Scenario: The engine meets a page without stored links
 
-- **WHEN** no active stored relationship touches the page, or each one that did is retired
+- **WHEN** no active stored relationship touches the page, or each one that did is retired, and the page counts no links of another page
 - **THEN** the engine may answer the read, and its reply equals the other route's reply byte for byte
 
 #### Scenario: The engine meets a frontmatter-only read

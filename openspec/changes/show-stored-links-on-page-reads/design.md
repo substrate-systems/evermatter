@@ -12,7 +12,9 @@ Today these readers behave as follows:
 - A page read calls no reader of these rows, except for the replacement pairs within the page that its unit list uses (`current_supersessions`).
 - The inbound read measures wikilinks and derived mentions. For a page that only stored links reach, it answers with an empty `inbound` and a `count` of 0.
 - `suggest_links` leaves out only the pages that the note's wikilinks name.
+- The reply to a delete counts written links in `inbound_link_count`. For a page that only stored links reach, a person reads 0.
 - Graph context drops every stored link. The derived edge exists, but it lacks three stamps that `graph_context` requires of a unit's edge (D7).
+- For a restricted caller, every reader of the graph can lose the stored links of a page that also writes links (D7).
 
 ## Goals and non-goals
 
@@ -20,23 +22,41 @@ Today these readers behave as follows:
 
 **Non-goals.** These keep their present behaviour:
 
-- the audit of Entity pages without links, `ingested_into` and `cited_by`;
-- the previews of a move or a delete;
-- a brief, which reads its links from the graph;
-- the exact unit read, which lists outgoing links only;
+- the audits of pages without links, `ingested_into`, `cited_by` and `pictures`;
+- the `neighborhood` and `provenance` of a context pack. They hold wikilinks only, as "One-Hop Wikilink Neighbourhood Ranked By Co-Citation" says;
+- the preview of a move, because stored links follow the page (`move_page`);
+- a delete that a fold or a curation step makes. The audit names each lost end;
+- the graph's treatment of a replaced Source: it drops a stored link there, as it drops an authored one;
+- the exact unit read lists outgoing links only;
 - `read_guarded_note`, a service command that reads one note to guard a write;
 - the vocabulary: the change adds no relation type and branches on none.
+
+## How each reader judges a stored link
+
+One rule holds for every reader. A link shows exactly when both of its ends stand, are current and are visible to the caller. When one of them is not, no reply differs in any other way. The table gives the state after this change.
+
+| Reader | How it judges each end | A removed line | A replaced file | A withheld end |
+|---|---|---|---|---|
+| Page read in each form, inbound read, delete reply, link suggestions | `page_links` judges both ends (D1) | No link | The link counts for the page that answers (D11) | No link and no trace |
+| Exact unit read | The unit that was asked for must stand. `_visible_relationships` judges the other end | No link to a removed unit | As in the page read (D11) | No link and no trace |
+| Unit list of a page | Both units must stand on the page (`same_page_supersessions`) | No pair | Does not arise, as both ends are on one page | A restricted caller gets no list |
+| Graph context, brief, search by a relation, recall connections, map | `GraphView.edge` and `_edge_recall_allowed` judge both ends | No edge | No edge, as for an authored link | No edge and no trace (D7) |
+| Audit of lost ends (`_check_relationship_orphans`) | It names each end that no longer stands | Named, with the way to repair it | Not named | Its stored part is served to the owner only |
+| Relations block of a page's file on disk | It is the owner's own file and no reply | Kept, as the store keeps the link | Kept | Does not arise |
+| The other readers in the non-goals | They read no stored link | – | – | – |
 
 ## Decisions
 
 ### D1. One function reads the rows when the page is read
 
-To be built: `unit_edges.page_links`, beside `relationship_page`. It reads both directions of one page. For each direction it returns the visible items, the exact total, the next cursor and the set of linked pages. The page read, the inbound read and `suggest_links` call it.
+To be built: `unit_edges.page_links`, beside `relationship_page`. It reads both directions of one page, with the other pages whose links that page counts (D11). For each direction it returns the visible items, the exact total, the next cursor and the set of linked pages. The page read, the inbound read, the delete and `suggest_links` call it.
 
 - It uses the frame of `relationship_page`: the read budget, the release decision context, the request snapshot and the parser check.
-- Outgoing rows come from `units_on` and `outgoing_unit_batch`, which exist.
-- To be built: `relationships.incoming_at`, for the incoming rows. It seeks `store_relationships_by_target_unit` and `store_relationships_by_target_page` in the item order of "Each direction gives an exact total and its first ten links". `incident` reads the same rows, but in no order and without a bound.
-- `_visible_relationships` judges the target end only. To be built: a parameter that names the end to judge, so that incoming rows are judged at their source end. `_write_visible_edges` judges both ends already, for writes.
+- Outgoing rows come from `identities_at` and `outgoing_unit_batch`. The first is asked for the anchors that stand on the page now, as `_relationship_edge_batches` asks it for the graph. `units_on` does not serve here, because it also gives units that were removed.
+- To be built: `relationships.incoming_at`, for the incoming rows of one or more paths. It seeks `store_relationships_by_target_unit` and `store_relationships_by_target_page` in the item order of "Each direction gives an exact total and its first ten links". `incident` reads the same rows, but in no order and without a bound.
+- `_visible_relationships` judges the target end only. To be built: a parameter that names the end to judge, so that incoming rows are judged at their source end. The end on the page that is read is judged there too. `_RelationshipEndpoint.from_units` gives the anchors that name exactly one unit, for either end.
+
+A stored link outlives its line: "Removing a unit keeps its stored relationships" in `make-vault-store-canonical` promises that. A line keeps its links as long as its anchor stands, whatever its words. `require_kept` already refuses an edit that drops a linked anchor, unless the edit retires that unit by name. A link can therefore lose its line through such an edit, an edit outside Evermatter or a delete.
 
 The links come from the rows, but the check of an end reads the parser's row of that page, as the unit read does (`_current_parent`). When that row lags behind the page, the direction is unchecked.
 
@@ -61,35 +81,44 @@ A cap on the rows that are read, with a mark that more exist, is not used. With 
 
 ### D4. The field stands before the frontmatter
 
-A page read opens with `title`, `id` and `ref`. The frontmatter of a file's page can hold an empty `ingested_into`, and an agent can read that as "nothing uses this file". The field therefore stands before the frontmatter.
+A page read opens with `title`, `id` and `ref`. A window, and a Source without its readings, hold no `id` and open with `path`. In every form the frontmatter follows, and that of a file's page can hold an empty `ingested_into`. An agent can read that as "nothing uses this file". The field therefore stands before the frontmatter.
 
 The page read gets no sentence at its very top. An agent would then tell the person about links on each read of a page.
 
 ### D5. A cheap look comes first when nothing is withheld
 
-For a caller from whom nothing is withheld, the read first asks the three indexes whether an active row touches the page. When none does, nothing more is read. A page without links pays for that look only.
+For a caller from whom nothing is withheld, the read first asks the three indexes whether an active row touches the page. It asks the same for each other page whose links the page counts (D11). When none does, nothing more is read. A page without links pays for that look only. A look that fails has told nothing, so the page then gets the sentence.
 
-The engine's look (D8) asks the same question. The two routes therefore agree on which pages can have the field or the sentence. A store without the table `store_relationships` can hold no stored link, so both looks find none.
+The engine's look (D8) leaves every page for which this look can find a row. The engine therefore never answers for a page that can have the field or the sentence. A store without the table `store_relationships` can hold no stored link, so both looks find none.
 
 A restricted caller gets no such look, because its result would show in the reply. "An unchecked reply does not tell which pages have links" is the requirement behind this. The read budget remains a side channel: many withheld rows can use it up. The unit read has the same property today. The blind review with the privacy lens decides whether it is acceptable here.
 
 ### D6. The inbound read lists and continues
 
-`limit` and `continuation` exist on `list_inbound_links` and serve derived mentions. Stored links use the same two arguments. A mention cursor is the path of a page. The new cursor carries a prefix that no page path has, such as `stored:`, followed by the relation type and the link id.
+`limit` and `continuation` exist on `list_inbound_links` and serve derived mentions. Stored links use the same two arguments. A mention cursor is the path of a page. The new cursor carries a prefix that no page path has, such as `stored:`, followed by the relation type and the link id. When the rest cannot be read, `invalid_continuation` gives the refusal that every continuation shares. The read refuses before it looks at the target, so the refusal tells nothing about the target.
 
-In a vault without a sharing policy, the read finds the target's pages only for a bare name or an Entity path. `_link_target_pages` finds the page of any path, the path of a file included, and the stored part calls it in every vault.
+In a vault without a sharing policy, the read finds the target's pages only for a bare name or an Entity path. The stored part therefore looks for itself, in every vault:
+
+1. `_link_target_pages` gives the Markdown files that the target names. For `guide.md` it gives that file, and not its page `guide-notes.md`. For a path that is no Markdown file, the path itself goes on.
+2. `originals.bound_companion` gives the page beside a kept file. It knows each form of that page's name and confirms that the page names the file, so it serves every kind of kept file. A target without such a page is the page itself.
 
 `suggest_links` replies with a list, which has no place for a sentence. It therefore gives its suggestions without one when the store cannot answer. A second save of a link that exists adds no row.
 
-### D7. The graph edge takes the stamps of its source page
+### D7. Two repairs keep a stored link in the graph
 
-`stored_relationship_edge` writes no `parent_generation`, `parent_source_hash` or `parser_version`. `_interpreted` marks the edge as a semantic unit's, and `_current_record` then drops it as `invalid_generation_stamp`. No test in `tests/test_vault_store_relationships.py` calls graph context, so none shows this.
+**The stamps.** `stored_relationship_edge` writes no `parent_generation`, `parent_source_hash` or `parser_version`. `_interpreted` marks the edge as a semantic unit's, and `_current_record` then drops it as `invalid_generation_stamp`. No test in `tests/test_vault_store_relationships.py` calls graph context, so none shows this.
 
 The repair gives the edge the three stamps from the structural row of its source page when the edge is interpreted. That row holds them (`structural_metadata`), and `_interpreted` has the page in hand. `_current_record` then judges the edge as it judges an authored one. The derived rows do not change, so nothing is derived again. Leaving the check out for stored links is simpler, but it would serve an edge of a page that has moved on.
+
+**The second derivation.** When a written link could lead to a page that the view leaves out, `GraphView._derive` derives the links of its page again. `_merge_rederived` then drops the rows of that page whose origin is a resolved link. A stored link has such an origin, `semantic_relation`. `_derive` brings back name mentions only (`derived_edge_sql`). The visible stored link vanishes, and its absence tells the caller that a page is withheld.
+
+The seam is the statement of `_derive` that brings back the name mentions. It gets the page's stored links too, known by `stored_relationship` in their metadata. It leaves out each row whose `bound_target_path` the view leaves out, so that no such row counts in a limit. Each row that it brings back still passes `GraphView.edge`, which judges both ends. Every reader of the graph takes these rows from `_derive`, through `_merge_rederived` or `authored_edges`. One statement therefore repairs them all.
 
 ### D8. The engine leaves a linked page to Python, and does so first
 
 The read engine serves page reads as text, raw and units, and a shadow compares its whole reply with Python's. `units::unlinked` refuses the read of one linked unit with `Reason::UnitLinks`. The engine gets the same refusal for a page, with the look that "Every route of a page read decides about stored links" describes. The engine already leaves every vault with a sharing policy to Python, so it never answers a restricted caller.
+
+A page that counts the links of another page (D11) is left whether or not a link ends on the other page. That spares the engine a walk from one page to the other. A superseded copy itself it leaves already (`superseded`).
 
 `native/test_read_units_parity.py` compares unit lists of pages that hold stored links ("stored", "told twice" and "an address that is taken"). With the Python part first, those comparisons fail. The engine part therefore merges first, and the three cases become refusals. This order is safe: a refusal costs time and changes no reply.
 
@@ -105,9 +134,32 @@ The engine's owner ports the field later, outside this change. "The stored links
 
 The present lookups run first, in their present order. When they find nothing and the typed name ends in `.md`, the title lookup runs once more with the name as typed. No link that resolves today can change its target. A link that was saved unresolved stays so until the next save of its page. The engine holds three copies of the name rule, and they change in the same pull request.
 
+### D11. A page counts the links of its earlier versions, and a Markdown file those of its page
+
+`op_get` answers for a replaced Source with its successor, and for a superseded copy with the true original. "A replaced Source speaks in no reply" in `durable-source-capture` promises the first. Without this decision, a link to the earlier version would be missing on the page that answers.
+
+Both ways between the versions are bounded:
+
+- **From the line to the page that answers.** `speaking_path` follows the corrections, and it fails when the caller may not see a page on the way. `true_original` follows superseded copies, for eight steps at most.
+- **From a Source back to those it replaced.** A successor names the Source that it replaces in `supersedes`. `_corrected_paths` follows these names through visible pages, for `MAX_HOPS` steps at most. `Silence.covers` confirms each one.
+- **From an original back to its superseded copies.** No reader does this today. To be built: `canonicity.superseded_copies`, a seek of the index `store_canonicity_by_parent` by the hash of the original, repeated for eight steps at most. `true_original` confirms each copy.
+
+The promise allows no title and no path of a replaced Source, so `linked_version` holds its reference. A read of the exact old version is outside the promise ("The replaced file stays visible to an exact look").
+
+`_visible_relationships` finds the page that answers, so the exact unit read follows the rule too. Today that read names a replaced Source by its path, against the promise.
+
+Only a Markdown file can be a kept file and a page at once, so only there can a link end on the file itself. `bound_companion` gives the page of the file, and `bound_path` gives the file of the page.
+
+### D12. A delete tells about stored links, and refuses for none
+
+`op_delete` serves the delete of a file and of a folder. It calls `page_links` before anything moves to the trash, and adds the field to the reply when the delete has succeeded. For a folder it passes the paths of the folder's pages, and it leaves out the links that start in the folder.
+
+A refusal `INBOUND_LINKS` protects the text of other pages, which a delete would leave with a dead link. A delete breaks no text through a stored link. The store keeps the link, the audit names its lost end, and the page can come back from the trash. So the reply tells the person, and no new argument is needed to pass a refusal.
+
 ## Risks
 
 - **The check of the source end is new code that decides what a caller may see.** Each way to fail has a scenario, and a blind review with a privacy lens reads that code.
+- **A Source with a long line of corrections costs one page read for each step back.** The steps share the read budget, and `source_coverage` pays the same cost today.
 - **A page that very many lines link can cost the whole read budget on each read.** The reply then says that one direction could not be checked. The test for a page with very many links measures this.
 - **One linked page whose parser row lags makes its whole direction unchecked.** The unit read has the same rule today, because a partial total would be a wrong number. A read after the row has followed is complete.
 - **An agent may repeat the outcome too often.** The sentence stands in the field and not at the top of the page read.
@@ -132,48 +184,71 @@ G is the `get-payload-shape` delta, E is `epistemic-graph` and S is `semantic-wr
 | | Each form of the page read | 2.1 |
 | | A read that serves no page body | 2.1 |
 | | A page without stored links | 2.1 |
-| | A vault in file mode | 2.8 |
+| | A vault in file mode | 2.11 |
 | G: A stored link shows whichever release saved it | A link that an earlier release saved | 2.3 |
 | | A link whose graph edge does not exist yet | 2.3 |
 | G: The stored links field has fixed parts, order and place | The parts stand in their order | 2.1 |
 | G: Each stored link stands in one direction | A link between two units of one page | 2.2 |
 | | A link to a page and a link to one of its units | 2.2 |
 | | A kind that only this vault defines | 2.2 |
-| G: Each direction gives an exact total and its first ten links | A page with very many links | 2.5 |
+| G: Each direction gives an exact total and its first ten links | A page with very many links | 2.7 |
 | G: A reply with stored links leads with them | A page with links in one direction | 2.1 |
 | G: No reply implies that a linked page is unused | A file that only a line uses | 2.1 |
-| G: A page read says when its stored links could not be checked | The store is behind for a linked page | 2.6 |
-| | The store is behind for a page without links | 2.6 |
-| | The look itself fails | 2.6 |
-| G: A direction that was not read to its end says so | Time runs out in one direction | 2.6 |
-| | Time runs out and the other direction is empty | 2.6 |
-| G: A stored link shows only to a caller that may see both ends | A linking page is released below full | 2.4 |
-| | A line links a withheld file | 2.4 |
+| G: A page read says when its stored links could not be checked | The store is behind for a linked page | 2.8 |
+| | The store is behind for a page without links | 2.8 |
+| | The look itself fails | 2.8 |
+| G: A direction that was not read to its end says so | Time runs out in one direction | 2.8 |
+| | Time runs out and the other direction is empty | 2.8 |
+| G: Both ends decide whether a stored link shows | A linked line was removed | 2.4 |
+| | The linked end was removed | 2.4 |
+| | A linked line was edited | 2.4 |
+| | An edit changed the anchor of a linked line | 2.4 |
+| | A linking page is released below full | 2.5 |
+| | A line links a withheld file | 2.5 |
 | | A link that the source page can no longer explain | 2.4 |
 | | Another page stands at a linked path | 2.4 |
-| | A linked Source was replaced | 2.4 |
-| G: A withheld stored link leaves no trace | One of two linking pages is withheld | 2.4 |
-| | Every linking page is withheld | 2.4 |
-| G: An unchecked reply does not tell which pages have links | The store is behind for a restricted caller | 2.6 |
+| G: A link to an earlier version counts for the page that answers | A linked Source was replaced | 2.6 |
+| | A linked copy was superseded | 2.6 |
+| | The page of a line that links an earlier version | 2.6 |
+| | A line links a unit of an earlier version | 2.6 |
+| | The earlier version is withheld | 2.5 |
+| | A read of the exact old version | 2.6 |
+| G: A kept Markdown file and its page share their stored links | A line links a Markdown file | 2.6 |
+| | A line links the page of a Markdown file | 2.6 |
+| G: A withheld stored link leaves no trace | One of two linking pages is withheld | 2.5 |
+| | Every linking page is withheld | 2.5 |
+| | A withheld linking page is behind | 2.5 |
+| G: An unchecked reply does not tell which pages have links | The store is behind for a restricted caller | 2.8 |
 | G: Every route of a page read decides about stored links | The engine meets a linked page | 1.1 |
+| | The engine meets a page that counts the links of another page | 1.1 |
 | | The engine meets a page without stored links | 1.1 |
 | | The engine meets a frontmatter-only read | 1.1 |
 | | A link is saved between two reads | 1.3 |
-| E: The inbound read lists stored links apart from wikilinks | A file that only a line uses | 2.7 |
-| | Written and stored links to one page | 2.7 |
-| | The store is behind for the inbound read | 2.6 |
-| E: The inbound read continues its stored links | More stored links than the limit | 2.7 |
-| | A continuation of derived mentions | 2.7 |
-| E: The inbound read finds the page of a linked file | The target is given by the path of the file itself | 2.7 |
-| | The target is a name that fits two pages | 2.7 |
-| | A target that the caller may not see | 2.4 |
-| E: Graph context serves a stored link as it serves an authored one | The graph around a line with stored links | 2.9 |
-| | The graph around a linked file | 2.9 |
-| | The source page is not current | 2.9 |
-| | One linked file is withheld | 2.9 |
-| E: Link suggestions count a stored link as a link | A page that a line already links | 2.10 |
-| | More linked pages than a page read shows | 2.10 |
-| | The store is behind for suggestions | 2.10 |
+| E: The inbound read lists stored links apart from wikilinks | A file that only a line uses | 2.9 |
+| | Written and stored links to one page | 2.9 |
+| | The store is behind for the inbound read | 2.8 |
+| E: The inbound read continues its stored links | More stored links than the limit | 2.9 |
+| | A continuation of derived mentions | 2.9 |
+| | A damaged continuation of stored links | 2.9 |
+| E: The inbound read finds the page of a linked file | The target is given by the path of the file itself | 2.9 |
+| | The target is a kept Markdown file | 2.9 |
+| | The target is an earlier version | 2.9 |
+| | The target is a name that fits two pages | 2.9 |
+| | A target that the caller may not see | 2.5 |
+| E: A delete names the lines that link what it removes | A person deletes a page that only a line links | 2.10 |
+| | A person deletes a folder | 2.10 |
+| | The linking page is withheld from the caller who deletes | 2.10 |
+| | The store is behind for a delete | 2.10 |
+| E: Graph context serves a stored link as it serves an authored one | The graph around a line with stored links | 2.12 |
+| | The graph around a linked file | 2.12 |
+| | The source page is not current | 2.12 |
+| | One linked file is withheld | 2.12 |
+| E: A view that derives a page again keeps its stored links | A written link to a withheld page beside a stored link | 2.13 |
+| | A stored link to the withheld page too | 2.13 |
+| | The other readers of the graph | 2.13 |
+| E: Link suggestions count a stored link as a link | A page that a line already links | 2.14 |
+| | More linked pages than a page read shows | 2.14 |
+| | The store is behind for suggestions | 2.14 |
 | S: Store mode keeps the relations of a compact observation on its unit | A mixed call in store mode keeps each link in one place | 5.1 |
 | | A rich unit edited without its kind in store mode | 5.2 |
 | S: Rich-Kind Refusals Name The Governed Kinds | Links on a compact unit name the valid kinds | 5.1 |
@@ -187,19 +262,25 @@ G is the `get-payload-shape` delta, E is `epistemic-graph` and S is `semantic-wr
 
 ## Existing names
 
-Each name was read at its line. A name that D1 to D10 call "to be built" does not exist yet.
+Each name was read at its line. A name that D1 to D12 call "to be built" does not exist yet.
 
 | Name | File and line | What it does |
 |---|---|---|
 | `RelationshipPage`, `as_dict` | `src/evermatter/unit_edges.py` 61, 68 | Holds one page of a unit's links and gives its reply form |
 | `relationship_page` | `src/evermatter/unit_edges.py` 88 | Reads the outgoing links of one unit, with an exact visible total |
 | `_current_parent` | `src/evermatter/unit_edges.py` 210 | Gives the parser's row of a page, or fails when the row lags behind the page |
+| `_RelationshipEndpoint.from_units` | `src/evermatter/unit_edges.py` 229 | Keeps the anchors that name exactly one unit of a page |
 | `_visible_relationships` | `src/evermatter/unit_edges.py` 268 | Keeps the links whose target end the caller may see |
 | `_write_visible_edges` | `src/evermatter/unit_edges.py` 368 | Judges both ends of a link for a write |
 | `current_supersessions` | `src/evermatter/unit_edges.py` 593 | Gives the replacement pairs within one page |
 | `incident` | `src/evermatter/vault_store/relationships.py` 130 | Streams all active links that touch a page, in no order |
-| `units_on` | `src/evermatter/vault_store/relationships.py` 200 | Gives the stored unit identities of a page |
+| `identities_at` | `src/evermatter/vault_store/relationships.py` 180 | Gives the stored identities of the units at given anchors |
+| `units_on` | `src/evermatter/vault_store/relationships.py` 200 | Gives every stored unit identity of a page, removed units included |
 | `outgoing_unit_batch` | `src/evermatter/vault_store/relationships.py` 291 | Seeks the outgoing links of several units, from a cursor |
+| `move_page` | `src/evermatter/vault_store/relationships.py` 619 | Lets stored links follow a page that moves |
+| `_relationship_edge_batches` | `src/evermatter/vault_store/derive.py` 907 | Derives graph edges for the anchors that stand on a page |
+| `require_kept` | `src/evermatter/unit_references.py` 323 | Refuses an edit that drops a linked anchor |
+| `same_page_supersessions` | `src/evermatter/working_set_currency.py` 87 | Pairs the units of one page that replace each other |
 | `store_unit_ids`, `store_relationships` | `src/evermatter/collection_store/schema.py` 1372, 1380 | The tables of unit identities and stored relationships |
 | `store_relationships_by_source` | `src/evermatter/collection_store/schema.py` 1392 | The index of active links by source unit |
 | `store_relationships_by_target_unit` | `src/evermatter/collection_store/schema.py` 1394 | The index of active links by target unit |
@@ -207,11 +288,23 @@ Each name was read at its line. A name that D1 to D10 call "to be built" does no
 | `READ_WAIT_SECONDS` | `src/evermatter/vault_store/derivation.py` 84 | The time that `relationship_page` may take |
 | `require_current_parser` | `src/evermatter/vault_store/read.py` 1003 | Withholds an exact answer while pages await a new parser |
 | `request_snapshot` | `src/evermatter/vault_store/read.py` 1504 | Holds one store snapshot for a request |
+| `resolve_current`, `speaking_path` | `src/evermatter/source_corrections.py` 614, 474 | Give the page that answers for a replaced Source |
+| `silence`, `Silence.covers` | `src/evermatter/source_corrections.py` 450, 339 | Tell whether a correction replaced a page |
+| `MAX_HOPS` | `src/evermatter/source_corrections.py` 22 | The most steps along a line of corrections |
+| `_corrected_paths` | `src/evermatter/source_coverage.py` 176 | Gives the Sources that a Source replaced, nearest first |
+| `true_original` | `src/evermatter/vault_store/canonicity.py` 338 | Gives the original that answers for a superseded copy |
+| `store_canonicity_by_parent` | `src/evermatter/vault_store/canonicity.py` 26 | The index of copies by the hash of their original |
+| `bound_path`, `bound_companion` | `src/evermatter/originals.py` 123, 741 | Give the file of a page, and the page of a file |
+| `_sidecar_name` | `src/evermatter/preserve.py` 387 | Names the page beside a kept file |
+| `invalid_continuation` | `src/evermatter/context_views.py` 266 | Makes the refusal that every continuation shares |
 | `_unasked_stored_relationships` | `src/evermatter/commands.py` 2909 | Adds a unit's links, or the unchecked sentence, to a unit read |
 | `op_suggest_links` | `src/evermatter/commands.py` 4119 | Suggests pages to link, as a list |
 | `op_graph_context` | `src/evermatter/commands.py` 4199 | Serves graph context |
+| `op_get` | `src/evermatter/commands.py` 5014 | Reads a page, and answers for an earlier version with another page |
+| `op_delete` | `src/evermatter/commands.py` 7100 | Serves the delete of a file or a folder |
+| `inbound_link_count` | `src/evermatter/delete_file.py` 81, `delete_directory.py` 72 | Counts the written links to what a delete removes |
 | `op_list_inbound_links` | `src/evermatter/commands.py` 7343 | Serves the inbound read |
-| `_link_target_pages` | `src/evermatter/commands.py` 7468 | Finds the pages that a target names, also by the path of a file |
+| `_link_target_pages` | `src/evermatter/commands.py` 7468 | Gives the Markdown files that a target names |
 | `_without_readings` | `src/evermatter/commands.py` 9568 | Drops the hash from a Source read that leaves the readings out |
 | `_window_extracted_text` | `src/evermatter/commands.py` 9591 | Serves a long extracted text as a window without a hash |
 | `read_memory_stored` | `src/evermatter/commands.py` 9787 | Reads a page or a unit in one snapshot |
@@ -221,6 +314,12 @@ Each name was read at its line. A name that D1 to D10 call "to be built" does no
 | `graph_context`, `_current_record` | `src/evermatter/epistemic_graph.py` 14011, 14159 | Builds the graph around a seed, and checks the stamps of a unit's record |
 | `stored_relationship_edge` | `src/evermatter/epistemic_graph.py` 16701 | Makes the derived graph edge of a stored link |
 | `GraphView._interpreted` | `src/evermatter/epistemic_graph.py` 18769 | Reads an edge in the meaning of its source page |
+| `GraphView.edge` | `src/evermatter/epistemic_graph.py` 18753 | Serves an edge only when both of its ends stand and may be seen |
+| `authored_edges`, `_derive` | `src/evermatter/epistemic_graph.py` 19159, 19222 | Derive the links of a page again for one reader |
+| `derived_edge_sql` | `src/evermatter/epistemic_graph.py` 13409 | Selects the rows of name mentions |
+| `_merge_rederived` | `src/evermatter/epistemic_graph.py` 19654 | Puts the rows that were derived again in the place of the stored ones |
+| `_edge_recall_allowed` | `src/evermatter/epistemic_graph.py` 19870 | Drops an edge with an end that recall leaves out |
+| `_check_relationship_orphans` | `src/evermatter/audit.py` 5125 | Names the stored links whose end is lost |
 | `structural_metadata` | `src/evermatter/semantic_index.py` 573 | Gives the structural row of a page, with the three stamps |
 | `full_release_among`, `reader_view` | `src/evermatter/governance/egress.py` 10088, 13902 | Decide which pages a caller sees, in full or at all |
 | `caller_restricted` | `src/evermatter/governance/egress.py` 13423 | Says whether anything could be withheld from the caller |
@@ -231,6 +330,7 @@ Each name was read at its line. A name that D1 to D10 call "to be built" does no
 | `_normalize_wikilink` | `src/evermatter/vault.py` 12502 | Resolves a link name to a page for a save |
 | `arguments` | `native/read-engine/src/read.rs` 490 | Names the forms of a read that the engine takes |
 | `units::unlinked` | `native/read-engine/src/units.rs` 1109 | Refuses the read of one linked unit |
+| `superseded` | `native/read-engine/src/read.rs` 1444 | Tells whether a page is a superseded copy |
 | `Reason::UnitLinks` | `native/read-engine/src/protocol.rs` 125 | The reason of that refusal, `unit_links` on the wire |
 | the engine's name rule | `native/read-engine/src/shown.rs` 531, `links.rs` 207, `search/links.rs` 146 | The three copies of the link name rule |
 | the parity cases | `native/test_read_units_parity.py` 339, 364, 369 | Compare unit lists of pages that hold stored links |

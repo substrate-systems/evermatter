@@ -11,8 +11,10 @@ The links are in the store already. The readers of a page do not look for them.
 - Lead each of these replies with a sentence that names the stored links, so that no reply opens as if nothing used the page.
 - Say so in one sentence when the store cannot tell which links a page has.
 - Count a stored link as a link when Evermatter suggests pages to link.
-- Return stored links in the graph around a page, as links that the text holds are returned.
-- Show a stored link only to a caller that may see both ends.
+- Return stored links in the graph around a page, as links that the text holds are returned. Keep them there for a caller from whom another page is withheld.
+- Show a stored link only while both of its ends stand, and only to a caller that may see both.
+- Count a link to an earlier version of a file for the version that answers now, and name the version that the line links.
+- Name the lines that link a page in the reply that deletes it. Today that reply can say 0.
 - Keep the read engine from answering for a linked page until it builds the field itself.
 - State what a one-line observation with several kinds of link does in store mode. The specification says that it refuses; the store keeps the links.
 - Find a page whose title ends in `.md` when a link names it by that title. This repairs a promise that the specification makes already.
@@ -29,13 +31,13 @@ None.
 
 ### Modified Capabilities
 
-- `get-payload-shape`: owns the field on a page read, the sentence for an unchecked page, the rule for both ends and the duty of every route.
-- `epistemic-graph`: owns stored links on the inbound read, in graph context and in link suggestions.
+- `get-payload-shape`: owns the field on a page read, the sentence for an unchecked page and the duty of every route. It also owns the rule for both ends and for an earlier version.
+- `epistemic-graph`: owns stored links on the inbound read, in the reply to a delete, in the graph and in link suggestions.
 - `semantic-write-contract`: says in which mode an observation refuses links that are not source citations, and what the store does with them.
 
 ## Impact
 
-- **Code:** the store's relationship reads, the page read, the inbound read, link suggestions, graph context, link name resolution, and the read engine.
+- **Code:** the store's relationship reads, the page read, the inbound read, the delete reply, link suggestions, the graph view, link name resolution, and the read engine.
 - **Replies:** every file-mode reply keeps its bytes. So does a read of a page without stored links, as long as the store can answer.
 - **Order:** the engine's part reaches `main` before the Python part (see `design.md`, "D8").
 - **Later work outside this change:** the owner of the read engine ports the field.
