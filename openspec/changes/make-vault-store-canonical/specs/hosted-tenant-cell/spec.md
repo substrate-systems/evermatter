@@ -2,7 +2,7 @@
 
 ### Requirement: A store-mode cell coordinates its writers on its own volume
 
-Every cell process that writes the vault store SHALL run an embedded writer-lease coordinator over a database on the cell's volume, including cell-init's migration and an import's claim release. So does each process of a file-mode cell that opens a collection store, because a move that stops after its collection step, and a rollback, leave Records and Planning collections in the store. The serving process of a cell without a store SHALL run no coordinator. Two processes on one volume SHALL NOT both hold the writer lease: the second SHALL be refused with `WRITER_LEASE_REQUIRED`.
+Every cell process that writes the vault store SHALL run an embedded writer-lease coordinator over a database on the cell's volume, including cell-init's migration, an import's claim release and a file-mode cell whose store still holds collections. A cell without a store SHALL run no coordinator. Two processes on one volume SHALL NOT both hold the writer lease: the second SHALL be refused with `WRITER_LEASE_REQUIRED`.
 
 #### Scenario: A second writer on the same volume is refused
 
