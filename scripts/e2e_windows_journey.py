@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -151,7 +153,7 @@ def _kill_tree(process: subprocess.Popen) -> None:
         process.wait(timeout=STOP_SECONDS)
 
 
-def _run(command: list[str], cwd: Path, env: dict[str, str], journey: Journey) -> None:
+def _run(command: list[str], cwd: Path, env: dict[str, str], journey: Journey) -> str:
     # Output goes to files, not pipes, so a descendant that keeps a pipe open cannot hold the journey.
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         journey.remaining()  # raises before anything starts once the budget is spent
@@ -186,6 +188,16 @@ def _run(command: list[str], cwd: Path, env: dict[str, str], journey: Journey) -
         raise RuntimeError(
             f"{Path(command[0]).name} {command[1]} exited {result.returncode}\n{output}"
         )
+    return stdout
+
+
+def printed_client_entry(output: str) -> dict:
+    """The server entry that setup prints for a person to paste where it finds no client to register with."""
+    start = re.search(r'\{\s*"mcpServers"', output)
+    if start is None:
+        raise RuntimeError(f"setup printed no client configuration\n{_tail(output)}")
+    (entry,) = json.JSONDecoder().raw_decode(output, start.start())[0]["mcpServers"].values()
+    return entry
 
 
 async def _stop_server(process, windows: bool, journey: Journey) -> None:
@@ -211,15 +223,15 @@ async def _stop_server(process, windows: bool, journey: Journey) -> None:
 
 
 @asynccontextmanager
-async def _server(executable: Path, root: Path, env: dict[str, str], journey: Journey):
-    args = ["--transport", "stdio"]
+async def _server(entry: dict, root: Path, env: dict[str, str], journey: Journey):
+    command, args, env = entry["command"], entry["args"], {**env, **entry["env"]}
     windows = sys.platform == "win32"
     with (root / "server.stderr").open("ab") as stderr:
         if windows:
-            process = await create_windows_process(str(executable), args, env, stderr, root)
+            process = await create_windows_process(command, args, env, stderr, root)
         else:
             process = await anyio.open_process(
-                [str(executable), *args], env=env, stderr=stderr, cwd=root, start_new_session=True
+                [command, *args], env=env, stderr=stderr, cwd=root, start_new_session=True
             )
 
         incoming, read_stream = anyio.create_memory_object_stream(0)
@@ -296,10 +308,10 @@ async def _found(client: ClientSession, word: str, ref: str, timeout: float) -> 
     return any(hit.get("ref") == ref for hit in hits)
 
 
-async def _exercise(executable: Path, root: Path, env: dict[str, str], journey: Journey) -> None:
+async def _exercise(entry: dict, root: Path, env: dict[str, str], journey: Journey) -> None:
     async with AsyncExitStack() as servers:
         journey.start("connect")
-        client = await servers.enter_async_context(_server(executable, root, env, journey))
+        client = await servers.enter_async_context(_server(entry, root, env, journey))
         journey.passed()
 
         journey.start("save")
@@ -336,7 +348,7 @@ async def _exercise(executable: Path, root: Path, env: dict[str, str], journey: 
 
         journey.start("restart")
         await servers.aclose()
-        client = await servers.enter_async_context(_server(executable, root, env, journey))
+        client = await servers.enter_async_context(_server(entry, root, env, journey))
         if not await _found(client, ORIGINAL_WORD, ref, journey.call_limit()):
             raise RuntimeError("search did not find the note after restarting the server")
         journey.passed()
@@ -406,14 +418,13 @@ def main(argv: list[str] | None = None) -> int:
 
             journey.start("setup")
             env = _product_env(root, executable)
-            _run(
-                [str(executable), "setup", "--yes", "--vault", env["EVERMATTER_VAULT_PATH"]],
-                root,
-                env,
-                journey,
+            # The server learns the vault only from what setup tells the client, as it does for a person.
+            vault = env.pop("EVERMATTER_VAULT_PATH")
+            entry = printed_client_entry(
+                _run([str(executable), "setup", "--yes", "--vault", vault], root, env, journey)
             )
             journey.passed()
-            anyio.run(_exercise, executable, root, env, journey)
+            anyio.run(_exercise, entry, root, env, journey)
         except Exception as error:  # noqa: BLE001 - turn the first failure into the CI result
             print(step_line(journey.name, 0, error=_failure_text(error)), flush=True)
             stderr = root / "server.stderr"

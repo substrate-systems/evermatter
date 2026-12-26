@@ -48,6 +48,13 @@ def test_a_failed_step_also_reports_a_failed_clean_up():
     ]
 
 
+def test_the_server_starts_from_what_setup_prints():
+    printed = 'add this:\n{\n  "mcpServers": {\n    "evermatter": {"command": "e", "args": ["-x"], "env": {}}\n  }\n}\ndone'
+    assert journey.printed_client_entry(printed.replace("\n", "\r\n")) == {"command": "e", "args": ["-x"], "env": {}}
+    with pytest.raises(RuntimeError, match="no client configuration"):
+        journey.printed_client_entry("[failed: route]")
+
+
 def test_one_call_never_takes_the_whole_budget():
     assert journey.Journey(420).call_limit() == journey.CALL_SECONDS
     assert journey.Journey(30).call_limit() <= 30

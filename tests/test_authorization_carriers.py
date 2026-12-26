@@ -382,6 +382,7 @@ def test_stdio_refuses_invalid_utf8_without_normalizing_it(monkeypatch) -> None:
     assert second.message.id == 2
 
 
+@pytest.mark.timeout(180)  # longer than the test's own deadline, so a stall fails with its reason
 def test_a_child_process_never_waits_on_the_client_pipe() -> None:
     # The server waits for the next message while a tool call starts a child that inherits descriptor 0. The
     # child reads the end of an empty input at once, and the later message still reaches the server.
