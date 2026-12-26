@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import importlib.util
 import re
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -77,6 +79,87 @@ def test_cell_images_bake_and_serve_the_model_their_cells_encode_with() -> None:
     assert "HF_HOME=/opt/exomem-cloud-models" in cloud_builder
     assert "COPY --from=builder-cloud-model /opt/exomem-cloud-models /opt/exomem-models" in cloud
     assert "COPY --from=builder-hosted /opt/exomem-models" not in cloud
+
+
+def test_every_image_that_reads_heic_carries_the_decode_only_build() -> None:
+    """The PyPI wheel has the name and version of our build and carries x265, so an image that kept it would pass unseen."""
+    text = _read("Dockerfile")
+
+    def stage(name: str) -> str:
+        return text.split(f" AS {name}\n", 1)[1].split("\nFROM ", 1)[0]
+
+    build = stage("heif-lgpl")
+    # libheif turns these on by default. A library in the build environment would then join the build.
+    for option in ("ENABLE_PLUGIN_LOADING", "WITH_X265", "WITH_X264", "WITH_AOM_ENCODER", "WITH_AOM_DECODER",
+                   "WITH_OpenH264_DECODER", "WITH_UNCOMPRESSED_CODEC", "WITH_LIBSHARPYUV"):
+        assert f"-D{option}=OFF" in build
+    assert build.count("ADD --checksum=sha256:") == 3
+    # The images decode with the binding that uv.lock selects for everyone else.
+    locked = next(item for item in tomllib.loads(_read("uv.lock"))["package"] if item["name"] == "pillow-heif")
+    assert f"ARG PILLOW_HEIF_VERSION={locked['version']}\n" in build
+    assert f"ARG PILLOW_HEIF_SHA256={locked['sdist']['hash'].removeprefix('sha256:')}\n" in build
+
+    for builder, image in (("builder-ml", "ml"), ("builder-cuda", "cuda"), ("cloud", "cloud")):
+        assert "pillow_heif-*.whl" in stage(builder)
+        assert "from=heif-lgpl,source=/wheels" in stage(builder)
+        # A build refuses to mount a stage that the file defines later.
+        assert text.index(" AS heif-lgpl\n") < text.index(f" AS {builder}\n")
+        final = stage(image)
+        assert "COPY --from=heif-lgpl /rootfs/ /\nRUN ldconfig\n" in final
+        gate = next(run for run in final.split("\nRUN ") if "/heif-gate.py /heif-sample.heic" in run)
+        assert gate.startswith("--network=none")
+        assert "source=scripts/check-heif-codec.py" in gate
+    for builder in ("builder-ml", "builder-cuda"):
+        assert "uv pip uninstall --python /app/.venv/bin/python pillow-heif" in stage(builder)
+    assert "--no-emit-package=pillow-heif" in stage("cloud")
+    assert "!scripts/check-heif-codec.py" in _read(".dockerignore").splitlines()
+
+    # The sample check runs as a cell too. It passes a photo that waits, so its report must say that it was read.
+    samples = next(run for run in stage("cloud").split("\nRUN ") if " /media-gate.py /samples" in run)
+    assert samples.count(" python /media-gate.py /samples ") == 2
+    cell = samples.split("EVERMATTER_CLOUD_CELL=1 python /media-gate.py /samples ", 1)[1]
+    assert "> /tmp/cell-gate.txt" in cell and "&& grep -q '^ok ocr-eng.heic ' /tmp/cell-gate.txt" in cell
+
+
+GATE = ROOT / "scripts" / "check-heif-codec.py"
+LIBRARIES = Path("/opt/heif-lgpl/lib")
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ({}, None),
+        ({"versions": {"libheif": "1.24.0", "libde265": "1.2.0"}}, None),
+        ({"versions": {"libheif": "1.23.6", "libde265": "1.1.3"}}, "libheif 1.23.6 is older than 1.23.7"),
+        ({"versions": {"libheif": "1.23.7", "libde265": "1.1.2"}}, "libde265 1.1.2 is older than 1.1.3"),
+        ({"encoders": {"mask": "mask", "x265": "x265 HEVC encoder"}}, "holds encoders: x265"),
+        ({"decoders": {"libde265": "", "dav1d": ""}}, "not libde265 alone"),
+        ({"loaded": [LIBRARIES / "libheif.so.1.23.7"]}, "libde265 was not loaded"),
+        ({"loaded": [Path("/x/pillow_heif.libs/libheif.so.1"), LIBRARIES / "libde265.so.0"]}, "libheif was not loaded"),
+        ({"bundled": ["pillow_heif.libs/libheif-1a.so.1"]}, "packages hold pillow_heif.libs/libheif-1a.so.1"),
+        ({"bundled": ["av.libs/libx264-1a.so"]}, "packages hold av.libs/libx264-1a.so"),
+    ],
+    ids=["good", "newer", "old-libheif", "old-libde265", "encoder", "second-decoder", "no-libde265", "bundled-libheif",
+         "wheel-left-behind", "x264"],
+)
+def test_the_image_check_refuses_an_old_or_unexpected_libheif(tmp_path, change, expected):
+    from evermatter import image_codecs
+
+    spec = importlib.util.spec_from_file_location("check_heif_codec", GATE)
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    info = {"encoders": {"mask": "mask"}, "decoders": {"libde265": ""}} | change
+    loaded = info.pop("loaded", [LIBRARIES / "libheif.so.1.23.7", LIBRARIES / "libde265.so.0.2.3"])
+    versions = info.pop("versions", {"libheif": "1.23.7", "libde265": "1.1.3"})
+    for name in ["pillow_heif/__init__.py", "av.libs/libavcodec.so", *info.pop("bundled", [])]:
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).touch()
+
+    assert gate.MINIMUM["libheif"] >= image_codecs._MIN_LIBHEIF  # an image must not ship what the product refuses
+
+    found = gate.problems(info, versions, loaded, LIBRARIES, gate.bundled_libraries(tmp_path))
+
+    assert [expected in problem for problem in found] == ([] if expected is None else [True])
 
 
 def test_dockerfile_cloud_target_sets_pod_local_log_dir_and_disables_fastmcp_egress() -> None:
