@@ -44,7 +44,7 @@ async def run_download_ticket(ctx: Context) -> dict[str, Any]:
     async with ctx.resolver.async_client(timeout=120.0) as http:
         async with client.mcp() as session:
             handoff = await session.call(
-                "save_source", {"title": title, "upload": {"path": "/tmp/buoy.bin", "filename": "buoy.bin"}},
+                "save_source", {"title": title, "source_kind": "note", "upload": {"path": "/tmp/buoy.bin", "filename": "buoy.bin"}},
             )
         send = handoff.structured.get("send")
         _ok(isinstance(send, dict), f"save_source gave no send values: {handoff.error_code or sorted(handoff.structured)}")
