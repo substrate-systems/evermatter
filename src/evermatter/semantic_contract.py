@@ -36,6 +36,7 @@ from . import (
     foreground_priority,
     freshness,
     kind_move,
+    life_dates,
     lifecycle_statuses,
     memory_refs,
     memory_schema,
@@ -9016,6 +9017,35 @@ def _self_mark_findings(
     return findings
 
 
+def _life_date_findings(
+    page: SemanticPageState, root: Path, before: SemanticPageState | None,
+) -> list[ContractFinding]:
+    if page_fields.SHIPPED_LIFE_DATE_FIELDS.isdisjoint(page.frontmatter) or page_role(page) != "entity":
+        return []
+    fields = page_fields.life_date_fields(root)
+    if before is not None and (
+        page.page_type == before.page_type
+        and page.frontmatter.get("entity_type") == before.frontmatter.get("entity_type")
+        and all(
+            (key in page.frontmatter) == (key in before.frontmatter)
+            and type(page.frontmatter.get(key)) is type(before.frontmatter.get(key))
+            and page.frontmatter.get(key) == before.frontmatter.get(key)
+            for key in fields.values()
+        )
+    ):
+        return []
+    try:
+        life_dates.check_page(root, page.path, page.frontmatter, fields, life_dates.owner_day(root))
+    except life_dates.LifeDateError as error:
+        return [ContractFinding(
+            code=life_dates.INVALID_LIFE_DATE, severity="error", path=page.path, span=None,
+            detail=error.detail, remediation=error.remediation,
+            governed_element_identity=("frontmatter", error.field),
+            resolved_rule=("semantic_contract", error.field, page_fields.LIFE_DATE_ROLE),
+        )]
+    return []
+
+
 def _raw_findings(
     page: SemanticPageState,
     contracts: memory_schema.ResolvedMemoryContracts,
@@ -9055,6 +9085,7 @@ def _raw_findings(
             resolved_rule=("semantic_contract", "stance", "boolean"),
         ))
     findings.extend(_self_mark_findings(page, corpus, before))
+    findings.extend(_life_date_findings(page, corpus.vault_root, before))
     findings.extend(_profile_topic_findings(page, corpus.vault_root))
     findings.extend(_diagnostic_findings(page))
     minimum_finding = _missing_semantic_unit_finding(page)

@@ -26,10 +26,12 @@ from . import (
     capabilities,
     entity_candidates,
     indexes,
+    life_dates,
     markdown_relations,
     memory_refs,
     note_types,
     origin_bindings,
+    page_fields,
     promotions,
     provenance,
     relation_barrier,
@@ -213,28 +215,39 @@ def _validated_facets(
     registry: EntityTypeRegistry,
     definition: EntityTypeDefinition,
     facets: object,
+    *,
+    date_fields: Mapping[str, str],
 ) -> list[tuple[str, str, list[str], bool]]:
     """Check `facets` against the type's declarations; wikilinks stay raw.
 
-    Returns `(name, value_kind, values, multi)` in declaration order. Only
-    declared facets are accepted, so a facet can never set a core writer field.
+    Returns `(name, value_kind, values, multi)`. A life date uses the page field's
+    format even if the vault already declared a facet with that name.
     """
     if facets is None:
         return []
     if not isinstance(facets, dict) or any(not isinstance(key, str) for key in facets):
         raise _facet_error("facets must be an object of declared facet names")
     declared = {facet.name: facet for facet in registry.facets_for(definition.id)}
-    undeclared = sorted(set(facets) - set(declared))
+    undeclared = sorted(set(facets) - set(declared) - set(date_fields))
     if undeclared:
         raise LinkError(
             "ENTITY_FACET_UNDECLARED",
             ["facets"],
             f"entity_type {definition.id!r} declares no facet {undeclared}; "
-            f"declared: {sorted(declared)}. Declare it in the registry's `facets` first.",
+            f"accepted names: {sorted(set(declared) | set(date_fields))}. "
+            "Declare the facet in the registry's `facets` first.",
         )
     out: list[tuple[str, str, list[str], bool]] = []
+    for name, bound in date_fields.items():
+        if name in facets:
+            value = facets[name]
+            try:
+                date = life_dates.parse_field(value, name, bound)
+            except life_dates.LifeDateError as error:
+                raise LinkError(life_dates.INVALID_LIFE_DATE, [name], str(error)) from error
+            out.append((name, page_fields.LIFE_DATE_ROLE, [value if isinstance(value, str) else date.period], False))
     for name, facet in declared.items():
-        if name not in facets:
+        if name not in facets or name in date_fields:
             continue
         raw = facets[name]
         if facet.cardinality == "single":
@@ -995,7 +1008,12 @@ def check_entity_page(
     if invalid is not None:
         raise LinkError(invalid.code, invalid.missing, invalid.reason)
     facets = {facet.name for facet in registry.facets_for(definition.id)}
-    _validated_facets(registry, definition, {key: frontmatter[key] for key in facets if key in frontmatter})
+    dates = set(page_fields.life_date_fields(vault_root).values()) if facets else set()
+    _validated_facets(
+        registry, definition,
+        {key: frontmatter[key] for key in facets - dates if key in frontmatter},
+        date_fields={},
+    )
     aliases = frontmatter.get("aliases")
     checked = check_entity_names(
         vault_root,
@@ -1114,7 +1132,12 @@ def link(
     )
     if err is not None:
         raise LinkError(err.code, err.missing, err.reason)
-    declared_facets = _validated_facets(registry, definition, facets)
+    date_fields = (
+        {field: bound for bound, field in page_fields.life_date_fields(vault_root).items()}
+        if isinstance(facets, dict) and not page_fields.SHIPPED_LIFE_DATE_FIELDS.isdisjoint(facets)
+        else {}
+    )
+    declared_facets = _validated_facets(registry, definition, facets, date_fields=date_fields)
     from . import project_keys as project_keys_module
 
     try:

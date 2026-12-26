@@ -23,7 +23,9 @@ from . import (
     capabilities,
     epistemic_graph,
     kind_move,
+    life_dates,
     memory_refs,
+    note_types,
     page_fields,
     page_ids,
     page_lineage,
@@ -209,6 +211,17 @@ def set_frontmatter_field(
         raise SetFrontmatterError(error.code, error.reason) from error
 
     old_value = _read_yaml_field(fm_text, field)
+    if (
+        not drop and field in page_fields.SHIPPED_LIFE_DATE_FIELDS
+        and note_types.Basis(vault_root).selects(front.get("type"), note_types.entity_role)
+    ):
+        # An impossible day can fail in the YAML writer before semantic preflight.
+        for bound, name in page_fields.life_date_fields(vault_root).items():
+            if field == name:
+                try:
+                    life_dates.parse_field(value, field, bound)
+                except life_dates.LifeDateError as error:
+                    raise SetFrontmatterError(life_dates.INVALID_LIFE_DATE, str(error)) from error
     fm_text = _remove_yaml_key(fm_text, field)
     if not drop:
         fm_text = fm_text.rstrip() + "\n" + _format_yaml_line(field, value)

@@ -4,14 +4,26 @@ from __future__ import annotations
 
 import re
 from calendar import monthrange
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
+from pathlib import Path
+from typing import Any
 
-from .page_fields import LIFE_DATE_END
+from .page_fields import LIFE_DATE_END, LIFE_DATE_START
 
 # The ISO spellings separate the three precisions. The calendar validates the values.
 # nosemgrep: ep-word-regex -- ISO date syntax, not words or meaning.
 _ISO_PERIOD = re.compile(r"[0-9]{4}(?:-[0-9]{2}(?:-[0-9]{2})?)?")
+INVALID_LIFE_DATE = "INVALID_LIFE_DATE"
+
+
+class LifeDateError(ValueError):
+    def __init__(self, field: str, detail: str, remediation: str) -> None:
+        self.field = field
+        self.detail = detail
+        self.remediation = remediation
+        super().__init__(f"{detail} {remediation}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +86,61 @@ def parse(value: object, bound: str) -> LifeDate:
     except ValueError as exc:
         raise ValueError(forms(bound)) from exc
     return LifeDate(date.min if upper_bound else earliest, latest, period, estimated, upper_bound)
+
+
+def parse_field(value: object, field: str, bound: str) -> LifeDate:
+    try:
+        return parse(value, bound)
+    except ValueError as exc:
+        raise LifeDateError(field, f"{field} has an invalid date.", forms(bound)) from exc
+
+
+def owner_day(root: Path) -> date:
+    from . import agenda, temporal
+
+    return agenda.local_day(root, temporal.now()).today
+
+
+def check_page(
+    root: Path, path: str, front: Mapping[str, Any], fields: Mapping[str, str], today: date,
+) -> dict[str, LifeDate]:
+    """Check the dates of an entity page against its type, each other and the local day."""
+    from .kind_move import page_entity_types
+
+    parsed = {
+        bound: parse_field(front[field], field, bound)
+        for bound, field in fields.items()
+        if field in front
+    }
+    if not parsed:
+        return parsed
+    types = page_entity_types(root, path, front)
+    type_name = str(front.get("entity_type") or "")
+    definition = types.resolve(type_name)
+    facets = types.facets_for(definition.id) if definition else ()
+    allows_dates = types.has_life_span(type_name) or any(
+        facet.name in fields.values() for facet in facets
+    )
+    for bound, value in parsed.items():
+        field = fields[bound]
+        if not allows_dates:
+            raise LifeDateError(
+                field, f"{field} is not allowed on entity type {type_name!r} with life_span: false.",
+                f"Remove {field} or use an entity type that allows life dates.",
+            )
+        if value.earliest > today:
+            raise LifeDateError(
+                field, f"{field} starts after the owner's local day ({today}).",
+                f"Set {field} to a date or period that starts on or before {today}. {forms(bound)}",
+            )
+    birth, death = parsed.get(LIFE_DATE_START), parsed.get(LIFE_DATE_END)
+    if birth is not None and death is not None and death.latest < birth.earliest:
+        start, end = fields[LIFE_DATE_START], fields[LIFE_DATE_END]
+        raise LifeDateError(
+            end, f"{end} ends before the earliest day of {start}.",
+            f"Set {end} to a date or period that can reach {birth.earliest}. {forms(LIFE_DATE_END)}",
+        )
+    return parsed
 
 
 def _full_years(birth: date, through: date) -> int:

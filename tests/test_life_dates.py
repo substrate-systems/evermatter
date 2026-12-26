@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from evermatter import entity_types, life_dates, page_fields
+from evermatter import audit, commands, entity_types, life_dates, page_fields, vault as vault_module
+from evermatter.cli_ops import OpError
 from evermatter.vocabulary import registry
 
 
@@ -124,3 +125,119 @@ def test_age_uses_full_years_at_both_ends(birth, death, today, expected) -> None
     parsed_birth = life_dates.parse(birth, "start")
     parsed_death = life_dates.parse(death, "end") if death else None
     assert life_dates.age(parsed_birth, parsed_death, date.fromisoformat(today)) == expected
+
+
+_PERSON = "Knowledge Base/Entities/People/Rin Fallow.md"
+_ORGANIZATION = "Knowledge Base/Entities/Organizations/Rin Fallow.md"
+_BODY = "# Rin Fallow\n\n## Summary\n\nA fictional entity.\n"
+_FRONT = {"type": "entity", "entity_type": "person", "title": "Rin Fallow", "status": "active"}
+
+
+def _page(root: Path, path: str, frontmatter: dict) -> Path:
+    page = root / path
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(
+        f"---\n{vault_module.serialize_frontmatter(frontmatter)}\n---\n\n{_BODY}", encoding="utf-8"
+    )
+    return page
+
+
+def _front(page: Path) -> dict:
+    return vault_module.parse_frontmatter(page.read_text(encoding="utf-8"))[0]
+
+
+@pytest.mark.parametrize("writer", ["edit", "link", "create", "overwrite", "move"])
+def test_writers_agree_on_a_life_date_and_its_refusal(vault: Path, writer: str) -> None:
+    if writer == "edit":
+        _page(vault, _PERSON, _FRONT)
+    elif writer == "overwrite":
+        _page(vault, _PERSON, _FRONT)
+    elif writer == "move":
+        _page(vault, _ORGANIZATION, {**_FRONT, "entity_type": "organization"})
+        (vault / _PERSON).parent.mkdir(parents=True, exist_ok=True)
+
+    def write(value: str) -> dict:
+        if writer == "edit":
+            return commands.op_edit_memory(
+                vault, path=_PERSON, why="Correct the date.", field="birth_date", value=value,
+            )
+        if writer == "link":
+            return commands.op_link(
+                vault, entity_type="person", name="Rin Fallow", summary="A fictional person.",
+                facets={"birth_date": value},
+            )
+        if writer == "move":
+            return commands.op_move_file(
+                vault, old_path=_ORGANIZATION, new_path=_PERSON,
+                fields={"entity_type": "person", "birth_date": value},
+            )
+        if writer == "overwrite":
+            return commands.op_create_file(
+                vault, path=_PERSON, overwrite=True,
+                content=f"---\n{vault_module.serialize_frontmatter(_FRONT)}\nbirth_date: {value}\n---\n\n{_BODY}",
+            )
+        (vault / _PERSON).parent.mkdir(parents=True, exist_ok=True)
+        return commands.op_create_file(
+            vault, path=_PERSON, content=_BODY, frontmatter={**_FRONT, "birth_date": value},
+        )
+
+    with pytest.raises((ValueError, OpError)) as refused:
+        write("2011-02-30")
+    assert "birth_date has an invalid date." in str(refused.value)
+    assert "Use YYYY-MM-DD, YYYY-MM or YYYY. Add ~ for an estimate (for example 2011~)." in str(refused.value)
+    if writer in {"edit", "overwrite"}:
+        assert _front(vault / _PERSON) == _FRONT
+    else:
+        assert not (vault / _PERSON).exists()
+    result = write("2011~")
+    path = result.get("path") if writer == "link" else _PERSON
+    assert _front(vault / path)["birth_date"] == "2011~"
+
+
+def test_kind_move_to_a_type_without_life_span_refuses(vault: Path) -> None:
+    person = _page(vault, _PERSON, {**_FRONT, "birth_date": "2011~"})
+    (vault / _ORGANIZATION).parent.mkdir(parents=True, exist_ok=True)
+    with pytest.raises((ValueError, OpError), match="birth_date.*organization.*life_span: false"):
+        commands.op_move_file(
+            vault, old_path=_PERSON, new_path=_ORGANIZATION, fields={"entity_type": "organization"},
+        )
+    assert _front(person)["birth_date"] == "2011~"
+    assert not (vault / _ORGANIZATION).exists()
+
+
+def test_unrelated_edits_keep_old_entity_values_and_ordinary_note_keys(vault: Path) -> None:
+    person = _page(vault, _PERSON, {**_FRONT, "birth_date": "spring 2011"})
+    commands.op_edit_memory(vault, path=_PERSON, why="Add detail.", new_body=_BODY + "\nNew detail.\n")
+    assert "New detail." in person.read_text(encoding="utf-8")
+    assert _front(person)["birth_date"] == "spring 2011"
+    note = "Knowledge Base/Loose note.md"
+    ordinary = _page(vault, note, {"title": "Loose note", "birth_date": "12/05/1990"})
+    commands.op_edit_memory(vault, path=note, why="Correct metadata.", field="birth_date", value="12/06/1990")
+    assert _front(ordinary)["birth_date"] == "12/06/1990"
+
+
+def test_writes_check_the_owner_day_and_which_dates_can_overlap(vault: Path, monkeypatch) -> None:
+    monkeypatch.setattr(life_dates, "owner_day", lambda root: date(2026, 3, 1))
+    person = _page(vault, _PERSON, {**_FRONT, "birth_date": "2015"})
+    commands.op_edit_memory(vault, path=_PERSON, why="Record the death.", field="death_date", value="2015-03-01")
+    with pytest.raises(ValueError, match="death_date ends before the earliest day of birth_date"):
+        commands.op_edit_memory(vault, path=_PERSON, why="Correct the death.", field="death_date", value="../2014-12-31")
+    assert _front(person)["death_date"] == "2015-03-01"
+    with pytest.raises(ValueError, match="birth_date starts after the owner's local day"):
+        commands.op_edit_memory(vault, path=_PERSON, why="Correct the birth.", field="birth_date", value="2026-03-02")
+
+
+def test_declared_facet_keeps_working_on_an_opted_out_type(vault: Path) -> None:
+    proposal = entity_types.empty_proposal()
+    proposal["facets"] = {"concept": {"birth_date": {"cardinality": "single", "value": "date"}}}
+    saved = entity_types.save_registry(vault, proposal, expected_hash=None, observed_ids=())
+    assert not entity_types.load_entity_types(vault).findings
+
+    page = commands.op_link(
+        vault, entity_type="concept", name="Rin Fallow", summary="A fictional entity.",
+        facets={"birth_date": "2011~", "death_date": "../2026-03-01"},
+    )
+    assert _front(vault / page["path"])["birth_date"] == "2011~"
+    entity_types.save_registry(vault, proposal, expected_hash=saved["content_hash"], observed_ids=())
+    report = audit.audit(vault, categories=["frontmatter_compliance"])
+    assert any("birth_date" in finding.detail and "no longer needed" in finding.detail for finding in report.findings)

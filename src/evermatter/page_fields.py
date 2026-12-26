@@ -266,6 +266,12 @@ SHIPPED_IDENTITY_FIELDS = frozenset(
     if entry.attributes.get("role") == IDENTITY_ROLE
 )
 
+SHIPPED_LIFE_DATE_FIELDS = frozenset(
+    entry.attributes["field"]
+    for entry in registry.pack_entries(PACK)
+    if entry.attributes.get("role") == LIFE_DATE_ROLE
+)
+
 
 def life_date_fields(vault_root: Path | None) -> dict[str, str]:
     """The active life-date frontmatter keys, indexed by bound."""

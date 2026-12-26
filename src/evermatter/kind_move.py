@@ -422,7 +422,7 @@ def _refuse_claimed_aliases(vault_root: Path, old_rel: str, fields: Mapping[str,
 
 
 def _refuse_governed(vault_root: Path, fields: Mapping[str, Any]) -> None:
-    """Refuse a page field that the registry gives a role: its own writer checks what a move cannot.
+    """Refuse a page field whose own writer checks what a move cannot.
 
     A pointer, provenance or identity field changes only through the writer that its role names
     (`page_fields`), so `fields` never sets one past those checks, such as a sensitivity class.
@@ -431,7 +431,7 @@ def _refuse_governed(vault_root: Path, fields: Mapping[str, Any]) -> None:
 
     governed = sorted(
         key
-        for role in page_fields.ROLES
+        for role in page_fields.ROLES - {page_fields.LIFE_DATE_ROLE}
         for key in page_fields.fields_with_role(vault_root, role)
         if key in fields
     )
