@@ -1968,8 +1968,9 @@ def run(
                 "the bind host is loopback, EVERMATTER_BASE_URL is unset, and "
                 "EVERMATTER_REST_API_KEY is set. /api/* and the MCP endpoints take that key as "
                 "the bearer token. Every address answers only a request sent to 127.0.0.1, "
-                "[::1] or localhost, and only a page from one of them. Any local process "
-                "that has the key can use them, so give it only to clients that you trust. "
+                "[::1] or localhost, and a page only from a loopback origin. Any local process "
+                "that has the key can use them, and is the owner on /api/*, so give it only to "
+                "clients that you trust. "
                 "Set EVERMATTER_BASE_URL and the GitHub OAuth block for a remote connector.",
                 resolved_host,
             )

@@ -2994,7 +2994,7 @@ _LOOPBACK_SERVICE_HINT = (
     "`evermatter --transport http --host 127.0.0.1 --port 8765`, then point each MCP "
     "client at http://127.0.0.1:8765/mcp instead of launching its own stdio server. Set the "
     "key as the bearer token in the client's own configuration, because `evermatter setup` "
-    "stores none, and give it only to clients that you trust."
+    "stores none. Give it only to clients that you trust, because on /api/* it is the owner."
 )
 
 def _check_runtime_processes() -> DoctorCheck | None:

@@ -22,7 +22,6 @@ from key_value.aio.stores.memory import MemoryStore
 from evermatter import command_surface, server
 from evermatter.auth_sessions import SessionAuthority, SessionIdentity
 from evermatter.governance import principal as principal_module
-from evermatter.governance.authorization_request import AuthorizationCallerUnknown
 from evermatter.governance.authorization_transport import AuthorizationSessionMiddleware
 from evermatter.session_oauth import EvermatterSessionOAuthProxy
 
@@ -245,7 +244,9 @@ async def test_forged_bearer_on_loopback_http_is_never_the_owner(
     async with _client(loopback_harness) as client:
         answer = await _call(client, credential, 6, refused=True)
 
-    assert [part["text"] for part in answer] == [str(AuthorizationCallerUnknown())]
+    (told,) = [part["text"] for part in answer]
+    assert "authorization session is unavailable" in told
+    assert "EVERMATTER_REST_API_KEY, as the bearer token" in told
 
 
 @pytest.mark.anyio
@@ -269,4 +270,4 @@ async def test_without_sign_in_a_resource_or_prompt_answers_only_the_services_ke
 
     served = credential == "test-only-key"
     assert (MATERIAL in answer.text) is served, answer.text
-    assert ("EVERMATTER_REST_API_KEY" in answer.text) is not served, answer.text
+    assert ("EVERMATTER_REST_API_KEY, as the bearer token" in answer.text) is not served, answer.text
