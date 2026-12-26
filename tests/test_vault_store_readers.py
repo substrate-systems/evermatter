@@ -144,6 +144,7 @@ def test_filter_preserves_served_refusal_and_offline_oracle(
         with pytest.raises(structured_filters.FilterError) as file_error:
             commands.op_ask_memory(vault, **arguments)
         assert file_error.value.code == "UNSUPPORTED_FILTER_FIELD"
+        assert "page.source_kind" in file_error.value.remediation
     else:
         expected = commands.op_ask_memory(vault, **arguments)
     assert migrate_apply(vault) == 0
