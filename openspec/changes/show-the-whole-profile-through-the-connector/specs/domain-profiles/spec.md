@@ -34,7 +34,7 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 - **AND** For other callers, the fitter SHALL consider each directly touched domain immediately followed by its ancestors, nearest first, the turn's selected domains before the working subject's.
 - **AND** The block SHALL keep the fitter's order and include each domain once.
 - **AND** When unrestricted source access changes the fitting order of a nonempty block, the packet guard and command release SHALL recheck access. If access has narrowed, the fitted reply, its continuation and its compiled generation SHALL be withheld. The dispatcher SHALL recheck collection ownership and full-source access before recording served context or one-time notices.
-- **AND** A profile that does not fit SHALL be listed in `omitted` with its `domain`, `label`, `ref` and `basis`, so the agent can read it on demand. A compact connector recall bounds that list, under the requirement "A compact connector recall names few of the profiles without room".
+- **AND** A profile that does not fit SHALL be listed in `omitted` with its `domain`, `label`, `ref` and `basis`, so the agent can read it on demand. A compact connector recall bounds that list, under the requirement "A compact connector recall names few of the profiles that it leaves out".
 - **AND** Lines SHALL follow page path and unit order.
 - **AND** When several profile pages exist for one domain, their lines SHALL be joined in page path order.
 
@@ -166,8 +166,12 @@ A compact connector recall of at least the default size SHALL bring every line o
 
 ### Requirement: A compact connector recall names few of the profiles that it leaves out
 
-A compact connector recall of any size SHALL name at most 3 of the profiles that it leaves out, in the order of the packet's list, and SHALL count the others in `omitted_more`. That list holds first the profiles that had no room and then the selected products past `budgets.profile_domains_max`. Both fields SHALL stand after `profiles`; only the definitions of categories and the note on the profiles' subject may follow them. Every other reply SHALL name each such profile.
+A compact connector recall of any size SHALL name at most 3 of the profiles that it leaves out, in the order of the packet's list, and SHALL count the others in `omitted_more`. Both fields SHALL stand after `profiles`; only the definitions of categories and the note on the profiles' subject may follow them. Every other reply SHALL name each such profile.
+
+#### Scenario: The order of the names
+- **WHEN** a recall leaves out profiles that had no room and products past a cap
+- **THEN** the profiles that had no room are named first, then the selected products past `budgets.profile_domains_max`, then a bound project's own past `budgets.profile_subject_domains_max`
 
 #### Scenario: Many products match one message
-- **WHEN** a compact connector recall, of the default size or one character less, matches 80 products and has room for two of their profiles
+- **WHEN** a compact connector recall, of the default size or one character less, matches 80 products and serves the profiles of two
 - **THEN** the reply holds the goals of those two, then the names of 3 others, then the count of the remaining 75

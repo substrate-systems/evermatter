@@ -181,7 +181,7 @@ A write that sets or changes `disable-model-invocation` or `user-invocable` on a
 
 ### Requirement: A recall after a skill write lists it or says it may be behind
 
-A recall that starts after a skill write that Evermatter committed in this process SHALL list that write, or SHALL serve its skills block `behind` with a `note` naming the call that reads a skill's current text. A file-mode write SHALL fold its `SKILL.md` pages before its reply, without relying on a recall; a failed fold SHALL NOT fail the write. A recall SHALL NOT serve `ready` or `unchanged` while one of the signals below marks its rows.
+A recall that starts after a skill write that Evermatter committed in this process, on a page that the caller may see outside `excluded` folders, SHALL list it, or SHALL serve its skills block `behind` with a `note` naming the call that reads a skill's current text. A file-mode write SHALL fold its `SKILL.md` pages before its reply; a failed fold SHALL NOT fail the write. A recall SHALL NOT serve `ready` or `unchanged` while one of the signals below marks its rows.
 
 #### Scenario: A created skill is listed on the next recall
 
