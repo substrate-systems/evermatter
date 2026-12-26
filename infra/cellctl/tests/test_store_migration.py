@@ -491,6 +491,8 @@ def test_store_creation_survives_restart_and_consumes_only_the_original_claim() 
     complete, consumed = creation(row, rollout, dataclasses.replace(claim, pod_init_completed=True), persisted)
     assert not complete.store_create
     assert not creation(row, rollout, claim, consumed)[0].store_create
+    rerun = dataclasses.replace(claim, init_rerun=True)
+    assert not creation(row, rollout, rerun, persisted)[0].store_create
 
 
 def test_store_creation_never_recruits_an_old_cell_or_a_restore() -> None:
@@ -502,6 +504,7 @@ def test_store_creation_never_recruits_an_old_cell_or_a_restore() -> None:
         old = dataclasses.replace(row, **history)
         assert reconcile._creation_record(old, ClusterObservation(), {}, (IMAGE_B,)) is None
     assert reconcile._creation_record(row, ClusterObservation(pvc_exists=True), {}, (IMAGE_B,)) is None
+    assert reconcile._creation_record(row, ClusterObservation(), {"retained_volumes": [{}]}, (IMAGE_B,)) is None
     with pytest.raises(ValueError, match="immutable"):
         dataclasses.replace(_cluster_config(), store_creation_images=("registry.example/cell:latest",))
 
@@ -547,3 +550,44 @@ def test_store_migration_adds_conversion_time_only_to_the_target(local) -> None:
                           now=NOW + timedelta(seconds=elapsed), cell_image=IMAGE_B, start_upgrade=False, config=config,
                           **({"storage": MIGRATING} if local else {}))
         assert decision.hold_kind == expected
+
+
+async def test_store_creation_reconciles_the_durable_row_before_starting_a_pod(monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    row = fresh()
+    cluster = FakeClusterGateway()
+    config = dataclasses.replace(_cluster_config(), store_creation_images=(IMAGE_B,))
+
+    async def persist(connection, cell, updates):
+        nonlocal row
+        assert cell == row.cell_id
+        row = dataclasses.replace(row, **updates)
+
+    monkeypatch.setattr(reconcile.db, "write_observed", persist)
+    monkeypatch.setattr(reconcile.db, "read_import", AsyncMock(return_value=None))
+    monkeypatch.setattr(reconcile.db, "read_exports", AsyncMock(return_value=[]))
+    monkeypatch.setattr(reconcile.db, "write_rollout", AsyncMock())
+    material = {"bearer_current": "sample", "backup_password": "sample", "volume_passphrase": "sample"}
+    monkeypatch.setattr(reconcile, "_resolve_secret_material", AsyncMock(return_value=(material, 1)))
+
+    async def advance(observation):
+        # A fresh loop on each pass has only the durable row and the objects applied to the fake cluster.
+        await reconcile._reconcile_row(
+            None, cluster, FakeHetznerVolumeProvider(), _secrets_config(), config, CONFIG, NOW,
+            row, observation, RolloutRow(), IMAGE_B, observation.statefulset_render_digest or "",
+            start_upgrade=False, start_backup=False, is_render_digest_candidate=False, refusal_parked=False,
+            memory=reconcile.LoopMemory(), fleet_observations={CELL: observation}, managed_work=set(),
+            default_backup_retention=reconcile.DefaultBackupRetention(cluster, qualified=False))
+        manifests = list(cluster.applied.values())
+        return statefulset(manifests)["spec"]["replicas"], secret_data(manifests).get("store-create")
+
+    assert await advance(ClusterObservation()) == (0, None)
+    assert json.loads(row.custody_observation)["store_creation"] == {"pending": True}
+    claim = _observed_from_applied(cluster, CELL, pvc_exists=True, pod_ready=False, pod_exists=False)
+    assert await advance(claim) == (1, "1")
+    assert json.loads(row.custody_observation)["store_creation"]["claim"] == claim.pvc_uid
+    running = _observed_from_applied(cluster, CELL, pvc_exists=True, pod_init_completed=True)
+    assert await advance(running) == (1, None)
+    assert row.ready and row.observed_image == IMAGE_B
+    assert json.loads(row.custody_observation)["store_creation"] == {"pending": False}

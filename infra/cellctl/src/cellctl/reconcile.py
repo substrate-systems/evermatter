@@ -1067,7 +1067,7 @@ class ClusterConfig:
         estimate = self.store_migration_estimates.get(cell_id)
         action = observation.statefulset_store_migration
         if (not estimate or observation.statefulset_hold_kind != "upgrade" or not action
-                or action.partition(":")[0] != "migrate" or not observation.statefulset_store_restore_point):
+                or action.partition(":")[0] != STORE_MIGRATE or not observation.statefulset_store_restore_point):
             return config
         room = config.upgrade_rebuild_deadline - config.upgrade_ready_deadline
         extra = estimate["pages"] * estimate["millisecondsPerPage"]
@@ -3911,7 +3911,8 @@ def _creation_record(
         or row.last_backup_snapshot is not None or row.last_backup_at is not None
         or row.relocation_old_volume_id is not None or row.hold_kind is not None
         or observation.statefulset_hold_kind is not None or observation.statefulset_restored_snapshot is not None
-        or observation.pod_ready or observation.pod_init_completed
+        or observation.pod_ready or observation.pod_init_completed or observation.init_rerun
+        or row.observed_state in ("running", "read_only") or bool(previous.get("retained_volumes"))
     )
     if record is None:
         if (not images or used or row.observed_generation is not None or row.observed_storage_pvc_uid
@@ -3922,7 +3923,8 @@ def _creation_record(
         return {"pending": True}
     if used or not record.get("pending"):
         return {"pending": False}
-    if "claim" not in record and observation.pvc_uid:
+    if ("claim" not in record and observation.pvc_uid and observation.statefulset_exists
+            and observation.statefulset_replicas == 0 and not observation.pod_exists):
         return {"pending": True, "claim": observation.pvc_uid}
     return record
 

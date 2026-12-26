@@ -200,10 +200,10 @@ POD_SECURITY_VERSION = "v1.35"
 
 # D5: the Secret key that tells cell-init the cell has a recorded backup.
 BACKED_UP_KEY = "backed-up"
-# hosted-tenant-cell: the Secret key and cell-init variable that carry "<action>:<restic id>" to cell-init alone.
+STORE_CREATE_KEY = "store-create"
+# Only cell-init reads "<action>:[<failure reference>:]<restic id>".
 # The variable renders under the cell image's prefix (CellManifestSpec.env_name). src/evermatter/cell_store.py
 # reads it, and tests/test_cell_store.py parses this render with it so the two copies cannot drift.
-STORE_CREATE_KEY = "store-create"
 STORE_MIGRATION_KEY = "store-migration"
 STORE_MIGRATION_ENV = "EXOMEM_CLOUD_STORE_MIGRATION"
 # The store migration actions a hold can pin: the closed set that cell-init's key protocol fixes.
@@ -1236,6 +1236,21 @@ def _init_env(spec: CellManifestSpec) -> list[dict]:
     return env
 
 
+def _cell_init_env(spec: CellManifestSpec) -> list[dict]:
+    # The import, export and pause Jobs share _init_env. Only cell-init receives store authority.
+    env = _init_env(spec)
+    if spec.store_create or spec.store_create_ref:
+        env.append({
+            "name": spec.env_name("EXOMEM_CLOUD_STORE_CREATE"),
+            "valueFrom": {"secretKeyRef": {"name": spec.secret_name, "key": STORE_CREATE_KEY, "optional": True}},
+        })
+    env.append({
+        "name": spec.env_name(STORE_MIGRATION_ENV),
+        "valueFrom": {"secretKeyRef": {"name": spec.secret_name, "key": STORE_MIGRATION_KEY, "optional": True}},
+    })
+    return env
+
+
 def _containment_env(spec: CellManifestSpec) -> list[dict]:
     """The anchors a Job that moves a cell's data checks its grant and presigned URLs against
     (src/evermatter/cloud_grant.py names them). An anchor that is not configured is not rendered."""
@@ -1408,17 +1423,7 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
                             "imagePullPolicy": "IfNotPresent",
                             "command": _cell_command(["exomem", "cell-init"]),
                             "args": ["--vault", "/data/vault", "--json"],
-                            # Not in _init_env: the import, export and pause Jobs reuse it, and only
-                            # cell-init may read the store migration key.
-                            "env": [*_init_env(spec), *([{
-                                "name": spec.env_name("EXOMEM_CLOUD_STORE_CREATE"),
-                                "valueFrom": {"secretKeyRef": {
-                                    "name": spec.secret_name, "key": STORE_CREATE_KEY, "optional": True}},
-                            }] if spec.store_create or spec.store_create_ref else []), {
-                                "name": spec.env_name(STORE_MIGRATION_ENV),
-                                "valueFrom": {"secretKeyRef": {
-                                    "name": spec.secret_name, "key": STORE_MIGRATION_KEY, "optional": True}},
-                            }],
+                            "env": _cell_init_env(spec),
                             # A store migration or rollback runs here at serving size. Init and serving
                             # containers run one after the other, so the pod's request does not grow.
                             "resources": {

@@ -98,6 +98,11 @@ cell-init SHALL record each key's restore-point id before it acts, in a record o
 
 On a Cloud cell, the readiness answer SHALL carry a `vault_store` block. Its `mode` SHALL come from the store: `file`, `store` or `unknown`. Its `last_outcome` SHALL be the last outcome in the volume's cell-init record: a `CELL_STORE_*` code, or the code of the refusal that stopped the attempt. It SHALL be null when this volume's record holds no attempt, and `unknown` when the record cannot be read. cellctl SHALL treat any other mode, or an outcome that is not code-shaped, as unknown.
 
+#### Scenario: An operator needs to authorize another attempt
+
+- **WHEN** a cell reports a recorded failure with a consumed restore point
+- **THEN** readiness supplies an opaque `retry_after` reference for that attempt and omits the snapshot ID
+
 #### Scenario: A migrated cell answers readiness
 
 - **WHEN** cellctl reads the readiness answer of a cell that migrated
@@ -124,12 +129,12 @@ A cell backup SHALL carry the vault store database and the cell's coordinator da
 
 #### Scenario: A later-generation marker meets a fresh coordinator
 
-- **WHEN** a restored vault holds a generation-2 marker and its coordinator database is absent
+- **WHEN** a vault restored without store backup checks holds a generation-2 marker and its coordinator database is absent
 - **THEN** the cell refuses with `COLLECTION_STORE_MARKER_CONFLICT` and changes no byte
 
 #### Scenario: A generation-1 marker meets a fresh coordinator
 
-- **WHEN** a restored vault holds a generation-1 marker and its coordinator database is absent
+- **WHEN** a vault restored without store backup checks holds a generation-1 marker and its coordinator database is absent
 - **THEN** an operator-credentialed process may take the first fence cut and the cell serves
 
 #### Scenario: An incomplete snapshot fails before retention runs
