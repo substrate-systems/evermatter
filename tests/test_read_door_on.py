@@ -1123,6 +1123,8 @@ def recalls(on, monkeypatch):
             if len(on.in_worker) == 2:
                 meanwhile()
             assert read_door.asked_again() and read_door.asked_anew() is (len(on.in_worker) == 2)
+            if isinstance(reply, int):
+                return reply
             if reply["map"]["stale"]:
                 read_door.left_behind()
             return framed(reply)
@@ -1227,6 +1229,18 @@ def test_a_login_that_ends_between_the_two_reads_is_no_fault_of_the_door(on, the
 def test_a_recall_that_the_worker_cannot_answer_without_its_earlier_map_is_not_compared(on, recalls):
     """Catches a difference that counts, or one that is forgotten, while nobody knows which of the two is right."""
     assert recalls(LATER, EARLIER, EARLIER) == {"worker_behind": 1, "same": 0, "differs": 0}
+    assert DOOR.status()["withdrawn"] == {}
+
+
+@pytest.mark.parametrize("path", ["/mcp", HOOK], ids=["over MCP", "of the hook"])
+@pytest.mark.parametrize(("engine", "first", "counts"), [
+    (LATER, EARLIER, {"worker_behind": 1, "same": 0, "differs": 0}),
+    (mapped(FOG), mapped(MOORINGS), {"same": 0, "differs": 1}),
+], ids=["a right reply", "a wrong reply"])
+def test_a_login_that_ends_before_the_second_answer_confirms_nothing(on, recalls, path, engine, first, counts):
+    """Catches a right engine that loses its recall for the rest of a release because a login ended while the worker was
+    asked again, and a wrong reply that such an end takes out of the count."""
+    assert recalls(engine, first, 401, path=path) == counts
     assert DOOR.status()["withdrawn"] == {}
 
 

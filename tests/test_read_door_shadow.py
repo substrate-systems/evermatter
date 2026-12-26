@@ -1373,12 +1373,13 @@ def recalled(halves, monkeypatch):
     ((), [LATER], (200, LATER), {"same": 1}),
     ((), [DROPPED], (200, LATER), {"differs": 1}),
     ((), [LATER], (500, b""), {"worker_behind": 1}),
+    ((), [LATER], (401, b""), {"worker_behind": 1}),
     ((False, False), [DROPPED, LATER], (200, LATER), {"first_reply_gone": 1}),
     ((False, False), [LATER, DROPPED], (200, LATER), {"differs": 1}),
     ((False, False), [LATER, None], (200, LATER), {"worker_behind": 1}),
     ((True, False), [DROPPED, LATER], (200, LATER), {"first_reply_gone": 1}),
     ((True, False), [DROPPED, LATER], (500, b""), {"store_moved": 1}),
-], ids=["equal", "a first reply that was wrong", "no worker", "equal after a commit", "wrong after a commit",
+], ids=["equal", "a first reply that was wrong", "no worker", "the login ended", "equal after a commit", "wrong after a commit",
         "no door after a commit", "equal, and a commit in the first read", "no worker, and a commit in the first read"])
 def test_a_recall_beside_an_earlier_map_is_judged_by_the_worker_without_that_map(
         recalled, monkeypatch, commits, door, again, counts):
