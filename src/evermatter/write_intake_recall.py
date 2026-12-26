@@ -175,8 +175,7 @@ def agree(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool | None:
 #: What a form without the refusals leaves out of what it says of a save, and what one without the steps does.
 _REASONS = ("refusal", "refused")  # nosemgrep: ep-word-set -- the closed field names of `_entry` and `read_recall_lines`
 _STEPS = ("step", "redeem", "fill", "resend", "next_step", write_intake_kept.OVERRIDES_NOT_KEPT)  # nosemgrep: ep-word-set -- the same
-#: How the block's summary says how to redeem a kept save, and how it says that no part of the reply names a save.
-_REDEEM_STEP = re.compile(r": fix what the refusal named, then redeem (?:it|each one) [^.]+(?=\.)")
+#: How the block's summary says that no part of the reply names a save.
 _NOT_NAMED = re.compile(r" ?This reply does not name (\d+) of these\.")
 
 
@@ -245,8 +244,7 @@ class _Told:
         self.entries = {}
 
     def gives(self, parts: tuple[str, ...]) -> bool:
-        return any(part in save for save in (*self.lines.values(), *self.entries.values()) for part in parts) or (
-            parts is _STEPS and self.rest is not None and _REDEEM_STEP.search(self.rest.get("summary", "")) is not None)
+        return any(part in save for save in (*self.lines.values(), *self.entries.values()) for part in parts)
 
     def leave(self, parts: tuple[str, ...]) -> None:
         """As a form without these parts tells it."""
@@ -255,8 +253,6 @@ class _Told:
                 told[ref] = {part: value for part, value in save.items() if part not in parts}
         if parts is _STEPS and self.rest is not None:
             self.rest.pop("redeem_call", None)
-            if "summary" in self.rest:
-                self.rest["summary"] = _REDEEM_STEP.sub("", self.rest["summary"])
 
 
 def _outcome(entry: Mapping[str, Any]) -> str | None:
@@ -296,14 +292,10 @@ def _worded(block: dict[str, Any], level: int, *, named: frozenset[str], alone: 
     once = len(alike) > 1
     if once:
         saves = [{**save, "redeem": write_intake_kept.REDEEM_OPERATION} if save["ref"] in alike else save for save in saves]
-    redeem = None if level >= NO_STEPS else "with redeem_call and its ref" if once else "with the call in its entry"
-    if once and any(save.get("redeem", write_intake_kept.REDEEM_OPERATION) != write_intake_kept.REDEEM_OPERATION
-                    for save in saves):
-        redeem = "with the call in its entry, or redeem_call and its ref"
     say = partial(write_intake._unsettled_sentence, **facts.wording)  # noqa: SLF001
     # Each title stands beside its reference, so the summary only counts.
     counted = partial(say, names=(), kept_names=(), later_names=())
-    summary = counted(past=facts.past, redeem=redeem, unnamed=max(0, facts.current - len(saves)) if alone else 0)
+    summary = counted(past=facts.past, unnamed=max(0, facts.current - len(saves)) if alone else 0)
     route = write_intake.review_route()
     if facts.cloud and facts.current:
         summary += f" Check a save that is not confirmed with {route} before you call it saved."

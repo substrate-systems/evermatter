@@ -32,7 +32,6 @@ from evermatter import (
     agent_refusal,
     cli_ops,
     client_artifacts,
-    mutation_terminal,
     write_intake,
     write_intake_redeem,
     write_intake_sweep,
@@ -263,16 +262,18 @@ def test_a_save_that_lands_without_one_of_its_relations_keeps_its_input(vault: P
     same call lost the only copy of that link."""
     writer, holder = managers
     connect = _command("connect_memory")
-    _send(connect, vault, _person("Ben Quay"))
+    _send(connect, vault, _person("Ben Quay", slug="ben-quay"))
     (ben,) = vault.glob("Knowledge Base/Entities/**/ben-quay.md")
-    sent = _person("Cy Dock", connections=[f"[[{ben.relative_to(vault).with_suffix('').as_posix()}]]"])
+    sent = _person("Cy Dock", slug="cy-dock", connections=[f"[[{ben.relative_to(vault).with_suffix('').as_posix()}]]"])
     with _Hold(holder, vault), pytest.raises(OpError) as refused:
         _send(connect, vault, sent)
     ref, before = refused.value.kept["ref"], _row(vault)["arguments"]
     assert "ben-quay" in before
 
     if again:
-        assert "ben-quay" in str(mutation_terminal.relations_not_saved(_send(connect, vault, sent)))
+        _send(connect, vault, sent)
+        (saved,) = vault.glob("Knowledge Base/Entities/**/cy-dock*.md")
+        assert "ben-quay" not in saved.read_text(encoding="utf-8")
     else:
         reply = _redeem(vault, ref)
         assert reply["redeemed"]["state"] == write_intake.FAILED, reply

@@ -527,7 +527,7 @@ def test_a_recall_states_the_redeem_call_once_for_several_kept_saves(
     assert block["redeem_call"] == kept.redeem_call("<ref>")
     assert block["saves"] == [
         {"ref": ref, "state": kept.KEPT, "redeem": kept.REDEEM_OPERATION} for ref in reversed(refs)]
-    assert "redeem_call and its ref" in block["summary"]
+    assert "Compare the two before you send" in block["summary"] and "redeem" not in block["summary"]
 
 
 def test_a_compiled_recall_beside_kept_and_older_failed_saves_returns_what_the_turn_reached(

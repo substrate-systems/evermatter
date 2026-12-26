@@ -374,7 +374,7 @@ def test_a_statement_superseded_with_its_refused_label_corrected_replaces_the_re
     assert "error" not in created, created
     edit = {"note": "Ladder", "action": "supersede_observation", "span": "The ladder is red.",
             "text": "The ladder is blue.", "why": "it was painted"}
-    _refused(mcp, "edit_note", {**edit, "kind": "no such kind"})
+    _refused(mcp, "edit_note", {**edit, "kind": "unlisted"})
     assert _open_kept(vault) == 1
 
     saved = _mcp_call(mcp, "edit_note", {**edit, **landed})
@@ -418,13 +418,13 @@ _PASSED = {"text": "The ladder was inspected and passed.", "category": "event", 
 
 @pytest.mark.parametrize(("refused", "landed", "still_open"), [
     # Refused for its label: another date is another event.
-    ({"as_of": "2026-03-01", "kind": "no such kind"}, {"as_of": "2026-09-01"}, 1),
-    ({"as_of": "2026-03-01", "kind": "no such kind"}, {"as_of": "2026-03-01"}, 0),
+    ({"as_of": "2026-03-01", "kind": "unlisted"}, {"as_of": "2026-09-01"}, 1),
+    ({"as_of": "2026-03-01", "kind": "unlisted"}, {"as_of": "2026-03-01"}, 0),
     # Refused for the date, or for a tag: that field was corrected.
     ({"as_of": "March"}, {"as_of": "2026-03-01"}, 0),
     ({"as_of": "March"}, {}, 1),
     ({"as_of": "March", "tags": ["tool"]}, {"as_of": "2026-03-01", "tags": ["fence"]}, 1),
-    ({"tags": ["two words"]}, {"tags": ["two-words"]}, 0),
+    ({"tags": ["two words"]}, {"tags": ["two-words"]}, 1),
     # Refused for no label: the same text in another category is a second statement.
     ({"as_of": "March"}, {"as_of": "2026-03-01", "category": "finding"}, 1),
 ], ids=["another-date", "same-date", "corrected-date", "date-left-out", "corrected-date-other-tags", "corrected-tag",

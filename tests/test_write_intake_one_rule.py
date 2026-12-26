@@ -48,8 +48,6 @@ NOT_STORED = {
     "draft_hash": "a preview issued it",
     "draft_token": "a preview issued it",
     "identity_decision": "it lets a save through that resembles another page",
-    "retire_units": "it lets an edit through that takes units out",
-    "allow_curated": "it lets an edit of a curated field through",
     "expected_sha256": "it checks the bytes that were sent",
     "capture_reservation": "a capture issued it",
 }
@@ -382,11 +380,13 @@ def _cases(call: Mapping[str, Any]) -> Iterator[Case]:
         yield Case(argument, "left out", _with(call, argument, without=True), frozenset(refused))
 
 
-def _changed_part(name: str, value: Any) -> str:
-    """The name of the part of a value that `_another` changes."""
+def _changes_text(name: str, value: Any) -> bool:
+    """Whether the example that `_another` changes holds words to keep."""
     if isinstance(value, list):
-        return _changed_part(name, value[-1])
-    return _changed_part(*list(value.items())[-1]) if isinstance(value, dict) else name
+        return _changes_text(name, value[-1])
+    if isinstance(value, dict):
+        return _changes_text(*list(value.items())[-1])
+    return name in SAID or isinstance(value, Text) or isinstance(value, str) and " " in value
 
 
 def _closes(custody: operation_entries.Custody, case: Case, call: Mapping[str, Any], *, refused: bool) -> bool:
@@ -398,13 +398,16 @@ def _closes(custody: operation_entries.Custody, case: Case, call: Mapping[str, A
     if path in custody.target:
         # The id of a relation suggestion stands for its reference, which the committed save names.
         return False
+    if path[0] == "operation" and case.change == "left out":
+        if OPERATION_MODELS[call["operation"]["kind"]].model_fields[name].is_required():
+            return False  # The edit cannot land without a required argument, even a version check.
     if path in {*(guard.path for guard in custody.guard), *custody.pins}:
         return True  # a version that the call checked is no value that it saves
     if custody.binding == "relation_review" and name == "item_id":
         return True  # another name of the same suggestion, which the committed save names by its reference
     if not refused or name in PLACES or name in (custody.deletes, "edits", "field") or isinstance(value, bool):
         return False
-    if isinstance(value, Text) or _changed_part(name, value) in SAID:
+    if _changes_text(name, value):
         return case.change == "marked"
     return case.change == "changed"
 
@@ -455,6 +458,43 @@ def patient(monkeypatch) -> None:
     """A busy machine is no reason for a row to stay."""
     for bound in ("WRITE_BOUND_SECONDS", "REFUSED_BOUND_SECONDS"):
         monkeypatch.setattr(write_intake_kept, bound, 60.0)
+
+
+@pytest.mark.usefixtures("patient")
+@pytest.mark.parametrize(("field", "before", "after", "closes"), [
+    ("remark", "Keep both keys", "Keep", False),
+    ("remark", "Keep both keys", "-", False),
+    ("remark", "Keep both keys", "Keep keys both", False),
+    ("title", "Keep both keys", "Keep", False),
+    ("remark", "鍵を二つとも残す", "鍵", False),
+    ("remark", "shutt", "-", False),
+    ("count", -2, "-", False),
+    ("count", -2, 2, True),
+    ("date", "2026-02-30", "2026-02-28", True),
+    ("remark", "shutt", "shut", True),
+    ("remark", "Keep both keys", "Keep [[both keys]]", True),
+])
+def test_a_refused_field_keeps_its_words(vault: Path, field: str, before: Any, after: Any, closes: bool) -> None:
+    call = {**_calls("record_memory", "update")[0], "changes": {field: before}}
+    kept = _Kept(vault, "record_memory", call)
+    assert kept.is_closed_by({**call, "changes": {field: after}}, frozenset({field})) is closes
+
+
+@pytest.mark.usefixtures("patient")
+def test_a_refused_page_can_gain_a_link(vault: Path) -> None:
+    call = _calls("remember", "0")[0]
+    kept = _Kept(vault, "remember", call)
+    assert kept.is_closed_by({**call, "content": BODY.replace("gate", "[[gate]]")}, frozenset({"content"}))
+
+
+def test_an_open_save_prompts_a_comparison_before_a_second_copy(vault: Path, monkeypatch) -> None:
+    monkeypatch.setattr(write_intake_kept, "GRACE_SECONDS", 0)
+    write_intake_kept.keep(vault, _owner_attempt())
+    with request_scope(local_owner_principal(surface="mcp")):
+        block = write_intake.with_unsettled_writes(vault, {})["unsettled_writes"]
+    assert block["kept"] == 1
+    assert "A later save to the same place may already include" in block["summary"]
+    assert "Compare the two before you send" in block["summary"]
 
 
 @pytest.mark.usefixtures("patient")

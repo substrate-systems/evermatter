@@ -9707,7 +9707,9 @@ class LeaseManager:
             redeeming.effect = effect
             redeeming.already_stored = already_stored
             redeeming.stored = write_intake_pins.all_bytes(write_intake_pins.stored_contents())
-            redeeming.left_out = left_out
+            # The compact reply omits the relations that the page was saved without.
+            if left_out:
+                redeeming.left_out = result["leaf_result"] if is_canonical_terminal(result) else result
             redeeming.answered = answers_for_its_files(stored_result)
         if not worker_terminal:
             return present(result)

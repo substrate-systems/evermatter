@@ -4880,17 +4880,20 @@ class UnsettledFacts:
     landed: frozenset[str]
 
 
+_KEPT_CHECK = ("A later save to the same place may already include this input. "
+               "Compare the two before you send it again.")
+
+
 def _unsettled_sentence(names: Sequence[str], own: int, can_gather: bool = False,
                         kept_names: Sequence[str] = (), kept: int = 0, *, cloud: bool = False,
                         later_names: Sequence[str] = (), later: int = 0, past: int = 0,
-                        for_person: bool = False, redeem: str | None = "with the call in its entry",
-                        unnamed: int = 0) -> str:
+                        for_person: bool = False, unnamed: int = 0) -> str:
     """What the reply says about the caller's own saves; failed saves it cannot act on are in the diagnostics.
 
     `past` counts failed and kept saves whose naming window has ended: the sentence counts them and names the review
     that lists them, with no title or reference. Only when it counts nothing else does it say when to tell the person.
-    `for_person` leaves out how the agent redeems a kept save, and `redeem` says where its call stands, None when
-    nowhere. With no names a sentence counts its saves, and `unnamed` says how many of them the reply leaves unnamed.
+    `for_person` leaves out the instructions to the agent. With no names a sentence counts its saves, and `unnamed`
+    says how many of them the reply leaves unnamed.
     """
     sentences = []
     if own:
@@ -4919,12 +4922,11 @@ def _unsettled_sentence(names: Sequence[str], own: int, can_gather: bool = False
         listed = ", ".join(kept_names)
         if kept_names and kept > len(kept_names):
             listed += f" and {kept - len(kept_names)} more"
-        each = _plural(kept, "it", "each one")
-        step = "." if for_person or redeem is None else f": fix what the refusal named, then redeem {each} {redeem}."
         led = f"Not saved earlier: {listed}." if kept_names else (
             f"{kept} earlier {_plural(kept, 'save is', 'saves are')} not saved.")
-        sentences.append(f"{led} The input is kept{step}")
+        sentences.append(f"{led} The input is kept.")
         if not for_person:
+            sentences.append(_KEPT_CHECK)
             it = _plural(kept, "it", "them")
             sentences.append(f"If you sent {it}, tell the person. Otherwise leave {it} out of an answer about "
                              "something else.")
@@ -6403,8 +6405,7 @@ def read(
             APPLYING: "Being applied now, not confirmed yet.",
             APPLIED: "Saved: the queued save was applied.",
             FAILED: "The queued save failed. Check its outcome and the refusal below before sending it again.",
-            KEPT: "Not saved: the save was refused, and its input is kept. Fix what the refusal "
-                  "below names, then redeem it with the call below.",
+            KEPT: f"Not saved: the save was refused, and its input is kept. {_KEPT_CHECK}",
             REDEEMING: "Being redeemed now, not confirmed yet.",
         }
         summary = summaries[view["state"]]

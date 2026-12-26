@@ -1,10 +1,7 @@
-"""Whether a save that landed holds everything that a kept save would have saved.
+"""A later save closes a refused save only if it keeps every value (keep-every-write-attempt, decision 15).
 
-One rule decides when a refused save leaves the save notice because of a later save (OpenSpec
-keep-every-write-attempt, decision 15): the later save is the same kind of save on the same target, and it gives each
-value of the refused one under the same name, as an equal JSON value. Only the one value that the refusal was about
-(`write_intake_refused`) may be another one, and `_corrected` says how far. Nothing here recognises a rewording: a row
-that stays open is told once more and lands by its redeem, but a value that is lost is lost for good.
+For the same kind of save on the same target, compare JSON values by name. Only one value named by the refusal
+may change (`_corrected`). In doubt, keep the row open. Another notice costs less than losing the person's words.
 """
 
 from __future__ import annotations
@@ -15,6 +12,7 @@ from typing import Any, NamedTuple
 
 from pydantic_core import to_jsonable_python
 
+from . import text_scripts
 from .edit_operations import OPERATION_MODELS, BatchReplaceItem
 from .operation_entries import Custody
 
@@ -22,7 +20,7 @@ from .operation_entries import Custody
 #: shape its answer. The id of a draft is among them, because the server issues it for a page that does not exist yet.
 _ACCOUNT = frozenset({  # nosemgrep: ep-word-set -- closed argument names shared by the save commands.
     "response_detail", "relation_review_hash", "transition_token", "target_fingerprints", "draft_id", "draft_hash",
-    "draft_token", "identity_decision", "retire_units", "allow_curated", "expected_sha256", "capture_reservation",
+    "draft_token", "identity_decision", "expected_sha256", "capture_reservation",
 })
 
 #: The arguments that hold a text of the page.
@@ -104,13 +102,16 @@ def _corrected(part: _Part, refused: frozenset[str]) -> bool:
     if not any(f".{path}".endswith(f".{name}") for path in (part.path, *part.lists) for name in refused):
         return False
     kept, landed = part.kept, part.landed
-    if isinstance(landed, str) and not landed.strip() or landed is None or landed in (_ABSENT, [], {}):
+    # A dash in the place of a value says nothing.
+    if isinstance(landed, str) and not any(map(str.isalnum, landed)) or landed is None or landed in (_ABSENT, [], {}):
         return False
-    if isinstance(kept, bool | list | Mapping):
-        return False  # the other truth value is the opposite, and a longer or shorter list is another list
-    if part.path.rpartition(".")[2] in TEXTS | _SENTENCES or isinstance(kept, str) and "\n" in kept.strip():
-        return isinstance(kept, str) and isinstance(landed, str) and _stands_in(kept, landed)
-    return True
+    if not isinstance(kept, str):
+        return type(kept) in (int, float)  # a switch is not a number
+    # Any field can hold a sentence. Dates and single words have no spaces, and neither has a sentence in some scripts.
+    if (part.path.rpartition(".")[2] in TEXTS | _SENTENCES or any(map(str.isspace, kept))
+            or text_scripts.contains_scriptio_continua(kept)):
+        return isinstance(landed, str) and _stands_in(kept, landed)
+    return bool(kept)
 
 
 # --------------------------------------------------------------------------- a corrected text
@@ -153,12 +154,12 @@ def _only_adds(line: str, other: str) -> bool:
 def _values(custody: Custody, leaf: Mapping[str, Any]) -> dict[str, Any]:
     """The values that a call saves, by name. Each field of a row and each value of a page edit stands alone, because a
     later save may set more of them."""
-    # The target is the same one already, but a page is found by its path alone, so the statement in it is compared. A
-    # version that the call checked is no value that it saves.
+    # A page is found by its path alone. Its unit still selects a place even when it also checks a version.
     target = [("path",)] if custody.names_a_page else [*custody.target]
     if custody.binding == "relation_review":
         target.append(("item_id",))  # another name of the same suggestion (`write_intake_target`)
-    call = _without(to_jsonable_python(leaf, fallback=str), [*target, *(guard.path for guard in custody.guard), *custody.pins])
+    versions = (guard.path for guard in custody.guard if guard.path not in custody.target)
+    call = _without(to_jsonable_python(leaf, fallback=str), [*target, *versions, *custody.pins])
     fields: dict[str, Any] = {}
     if custody.values is not None and isinstance(call.get(custody.values), Mapping):
         fields = {f"{custody.values}.{name}": value for name, value in call.pop(custody.values).items()}

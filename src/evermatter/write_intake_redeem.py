@@ -87,8 +87,8 @@ class Running:
     effect: WriteEffect | None = None
     #: The files that a call which wrote nothing found stored already (`mutation_terminal.files_already_stored`).
     already_stored: int | None = None
-    #: Whether the reply names input that the vault does not hold (`mutation_terminal.left_input_out`).
-    left_out: bool = False
+    #: The reply that names input the vault does not hold, before it is shortened for the caller.
+    left_out: Mapping[str, Any] | None = None
     #: The bytes of the files that the merged call stored or found stored (`write_intake_pins.stored_contents`).
     stored: frozenset[str] = frozenset()
     #: Whether the merged call left out a file that the row keeps (`_sent_every_file`).
@@ -307,7 +307,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         return result
     whole = running.effect is writer_lease.WriteEffect.COMPLETE
     if running.effect is writer_lease.WriteEffect.PARTIAL or (whole and (running.left_out or running.unsent)):
-        incomplete = incomplete_save(leaf, result)
+        incomplete = incomplete_save(leaf, running.left_out if whole and running.left_out else result)
         if whole and running.unsent:
             incomplete = _without_a_file(incomplete, running.finds_copies)
         if incomplete is not None and "unapplied" in incomplete and _overrides_the_batch(taken.arguments, overrides):

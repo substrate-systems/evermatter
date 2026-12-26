@@ -494,7 +494,7 @@ def test_a_refused_create_whose_target_takes_one_save_keeps_what_it_said(client:
     recap = {"subject": "The gate", "decided": ["Oil it in spring."], "sensitivity": ["health"]}
     episode = client.land("save_episode", {**recap, "summary": "We looked at the gate."})["episode"]
     fixed = {**recap, "episode": episode, "summary": "We fixed the gate."}
-    refused = {**fixed, "sensitivity": ["no such class"]}
+    refused = {**fixed, "sensitivity": ["unlisted"]}
     assert client.lists("SENSITIVITY_CLASS_UNKNOWN", "save_episode", refused,
                         {**fixed, "summary": "We painted the gate."})
     assert not client.lists("SENSITIVITY_CLASS_UNKNOWN", "save_episode", refused, fixed)
@@ -536,14 +536,14 @@ def test_a_refused_list_may_correct_one_entry_and_not_lose_or_replace_another(cl
     code, tags = "INVALID_SEMANTIC_TAG", ["tool", "lent to Tamlin"]
     assert client.lists(code, "add_observation", {**lent, "tags": tags}, {**lent, "tags": ["tool"]})
     assert client.lists(code, "add_observation", {**old, "tags": tags}, {**old, "tags": ["blue", "lent-to-tamlin"]})
-    assert not client.lists(code, "add_observation", {**oak, "tags": tags}, {**oak, "tags": ["tool", "lent-to-tamlin"]})
+    assert client.lists(code, "add_observation", {**oak, "tags": tags}, {**oak, "tags": ["tool", "lent-to-tamlin"]})
 
     def cites(*titles: str) -> dict:
         return {"note": "Ladder", "action": "set_fields", "fields": {"sources": list(titles)}, "why": "it cites it"}
 
     code = "UNRESOLVED_SOURCE_CITATION"
     assert client.lists(code, "edit_note", cites("No such page", "Receipt"), cites("Receipt"))
-    assert not client.lists(code, "edit_note", cites("No such page"), cites("Ticket"))
+    assert not client.lists(code, "edit_note", cites("Missing"), cites("Ticket"))
 
 
 @pytest.mark.usefixtures("served")
@@ -561,7 +561,7 @@ def test_a_row_keeps_the_date_that_its_refused_edit_stated(service, monkeypatch)
     first, second = "2026-03-02", "2026-03-05"
     assert client.lists("INVALID_ARGUMENT", "edit_record", counted(4, first, **_REFUSED), counted(4, second))
     assert not client.lists("INVALID_ARGUMENT", "edit_record", counted(5, first, **_REFUSED), counted(5, first))
-    assert not client.lists("EFFECTIVE_AT_INVALID", "edit_record", counted(6, "in March"), counted(6, second))
+    assert client.lists("EFFECTIVE_AT_INVALID", "edit_record", counted(6, "in March"), counted(6, second))
     service.stop(deadline=time.monotonic() + 60)  # the default time to publish the rows is short on a busy machine
 
 
@@ -603,7 +603,7 @@ def test_an_edit_of_a_statement_is_found_under_another_name_of_its_page(client: 
 def test_a_recap_without_an_episode_is_found_by_its_subject(client: _Client) -> None:
     """Defect: a refused recap that named no episode had no target, so its corrected retry left it listed for good."""
     recap = {"summary": "We fixed the gate.", "subject": "The gate", "decided": ["Oil it in spring."]}
-    code, refused = "SENSITIVITY_CLASS_UNKNOWN", {**recap, "sensitivity": ["no such class"]}
+    code, refused = "SENSITIVITY_CLASS_UNKNOWN", {**recap, "sensitivity": ["unlisted"]}
     assert client.lists(code, "save_episode", refused, {
         **recap, "sensitivity": ["health"], "decided": ["Paint it in autumn."]})
     assert not client.lists(code, "save_episode", refused, {**recap, "sensitivity": ["health"]})
@@ -613,7 +613,7 @@ def test_a_label_beside_the_refused_one_stays_equal(client: _Client) -> None:
     """Defect: a refused kind let the category differ, so a decision was closed by an option with the same words."""
     _page(client.mcp)
     rungs = {"note": "Ladder", "text": "Use oak for the rungs.", **_ALONE}
-    refused = {**rungs, "category": "decision", "kind": "no such kind"}
+    refused = {**rungs, "category": "decision", "kind": "unlisted"}
     code = "UNSUPPORTED_SEMANTIC_KIND"
     assert client.lists(code, "add_observation", refused, {**rungs, "category": "option", "kind": "decision"})
     # A value that the later save leaves out is not corrected.
