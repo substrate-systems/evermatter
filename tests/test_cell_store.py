@@ -19,7 +19,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, RELEASED, queue_writes, vault  # noqa: F401
 
 from evermatter import __main__ as cli
-from evermatter import cell_init, cell_lease, cell_store, lexstore, warmup
+from evermatter import cell_init, cell_lease, cell_store, cloud_import, cloud_import_job, lexstore, warmup
 from evermatter.collection_store import capability, custody
 from evermatter.vault_store import availability, mode
 
@@ -181,6 +181,23 @@ def test_a_vault_with_a_sync_plugin_migrates_on_a_cell_and_still_refuses_locally
     monkeypatch.delenv("EVERMATTER_CLOUD_CELL")
     found = custody.verify(root)
     assert not found.verified and "remotely-save" in found.reason
+
+
+def test_a_whole_vault_import_into_a_moved_cell_is_refused_before_anything_moves(cell, tmp_path, monkeypatch):
+    """Defect: a restored archive replaces a store vault with files, silently or after the first rename."""
+    root, host = cell
+    archive = tmp_path / "staging"
+    shutil.copytree(root, archive)
+    step(root, host, f"migrate:{FIRST}", monkeypatch)
+    before = sorted(path.relative_to(root.parent) for path in root.parent.rglob("*"))
+    request = cloud_import_job.CloudImportRequest.model_construct(import_id="0" * 32, kind="restore")
+
+    with pytest.raises(cloud_import.ArchiveRefused) as refused:
+        cloud_import_job._restore(root, archive, request)
+
+    assert refused.value.code == "IMPORT_REPLACES_STORE_VAULT" and "nothing was changed" in refused.value.member
+    assert sorted(path.relative_to(root.parent) for path in root.parent.rglob("*")) == before
+    assert mode.store_mode_active(root)
 
 
 def test_low_space_keeps_file_mode_with_its_code(cell, monkeypatch):

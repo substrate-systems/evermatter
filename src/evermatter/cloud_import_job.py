@@ -55,6 +55,10 @@ from .vault_store import cli_fence
 CHUNK_BYTES = 1024 * 1024
 _IMPORT_KEYS = ".import-keys"
 _IDENTITY_NAME = "identity"
+_REPLACES_STORE_VAULT = (
+    "This vault keeps its notes in the store, so an import cannot replace it as a whole yet. "
+    "Import the notes as a folder instead; nothing was changed."
+)
 _IMPORT_IDENTITY_BYTES = 1024
 _RECIPIENT_TIMEOUT_SECONDS = 2
 
@@ -398,6 +402,13 @@ def _restore(vault_root: Path, staging: Path, request: CloudImportRequest) -> No
         staging = staging / "vault"
     if not _is_vault(staging):
         raise ArchiveRefused("ARCHIVE_MEMBER_REFUSED", "vault")
+    from .vault_store import mode
+
+    if mode.store_mode_active(vault_root):
+        # The replacement would put the cell back on files. Refused before any rename, so the vault stays whole.
+        refused = ArchiveRefused("IMPORT_REPLACES_STORE_VAULT", "store_vault")
+        refused.member = _REPLACES_STORE_VAULT
+        raise refused
     _prove_restore_collections(staging)
     from .collection_store import replica
     from .vault_store import import_release
