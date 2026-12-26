@@ -28,7 +28,7 @@ use crate::derive::pyjson;
 use crate::engine::thread_cpu_ms;
 use crate::json::J;
 use crate::protocol::{FileIdentity, Reason, StoreRef};
-use crate::store::{hold_gate_under, PROGRESS_STEPS, STORE_FILE, STORE_SCHEMA};
+use crate::store::{hold_gate_under, PROGRESS_STEPS, STORE_FILE, STORE_SCHEMAS};
 
 /// How long a save waits for its turn, and how long it may then keep every other writer out.
 const WAIT: Duration = Duration::from_millis(250);
@@ -303,7 +303,7 @@ fn admitted(tx: &Transaction, store: &StoreRef) -> Result<i64, Refusal> {
     {
         return Err(Reason::IdentityMismatch.into());
     }
-    if meta("schema_version")?.as_deref() != Some(STORE_SCHEMA) {
+    if !meta("schema_version")?.is_some_and(|schema| STORE_SCHEMAS.contains(&schema.as_str())) {
         return Err(Reason::StoreSchema.into());
     }
     unfenced(tx)?;

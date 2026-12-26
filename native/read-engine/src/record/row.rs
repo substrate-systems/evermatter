@@ -51,13 +51,19 @@ impl Present {
     /// Take the row out of the present state in transaction `txn`, with its natural key and its entries in the indexes.
     /// Its versions stay (`tables.RETRACT_ITEM`, `typed_storage.forget_current`, `index_migrations.forget_item`).
     pub fn retract(&self, tx: &Connection, target: &Target, txn: i64) -> Result<(), Refusal> {
-        let Stored::Native(layout) = &target.found.stored else { return Err(back(CollectionShape)) };
         let left = "UPDATE item_rows SET natural_key=NULL,retracted_txn=? WHERE row_id=? AND row_version=? \
                     AND retracted_txn IS NULL";
         require(tx.execute(left, params![txn, self.row, self.version])? == 1, StoreError)?;
-        // The indexes over the current rows are kept through functions that read the formats that `cells` stored.
-        operand::register_for(tx, layout.table())?;
-        require(tx.execute(&format!("DELETE FROM {} WHERE row_id=?", layout.table()), [self.row])? == 1, StoreError)?;
+        match (&target.found.stored, &target.index) {
+            (Stored::Native(layout), _) => {
+                // The indexes over the current rows are kept through functions that read the formats that `cells` stored.
+                operand::register_for(tx, layout.table())?;
+                let left = format!("DELETE FROM {} WHERE row_id=?", layout.table());
+                require(tx.execute(&left, [self.row])? == 1, StoreError)?;
+            }
+            (Stored::Document, Some(index)) => index.forget(tx, self.row)?,
+            (Stored::Document, None) => {}
+        }
         count(tx, &target.found.id, &[], None)?;
         for index in ["item_references", "item_dates"] {
             tx.execute(&format!("DELETE FROM {index} WHERE row_id=?"), [self.row])?;
@@ -89,7 +95,6 @@ pub struct Before {
 impl Before {
     /// The last version of the row `key`, if there ever was one. A version that cites a source is Python's to go on from.
     pub fn read(conn: &Connection, target: &Target, key: &str) -> Result<Option<Before>, Refusal> {
-        let Stored::Native(layout) = &target.found.stored else { return Err(back(CollectionShape)) };
         let found = conn.query_row(
             "SELECT i.row_id,i.row_version,i.payload_hash,i.governance_json,COALESCE(e.dependency_current_complete,0),\
              EXISTS(SELECT 1 FROM version_source_bindings b WHERE b.row_id=i.row_id AND b.row_version=i.row_version),\
@@ -102,8 +107,8 @@ impl Before {
         type Row = (i64, i64, String, String, bool, bool, bool);
         let found: Option<Row> = found.optional()?;
         let Some((row, version, payload, governance, is_complete, cites, is_retracted)) = found else { return Ok(None) };
-        let (values, body) =
-            read(conn, &target.found.stored, layout, &Memo::default(), row, version)?.ok_or_else(|| back(CollectionShape))?;
+        let read = read(conn, &target.found.stored, &Memo::default(), row, version)?;
+        let (values, body) = read.ok_or_else(|| back(CollectionShape))?;
         require(!cites && super::is_plain(&body), CollectionShape)?;
         Ok(Some(Before { row, key: key.to_owned(), version, payload, values, body, governance, is_complete, is_retracted }))
     }
@@ -126,8 +131,13 @@ impl Version<'_> {
 
     /// Store the version in transaction `txn`, and what the audit says of it. Gives the id of its row.
     pub fn store(&self, tx: &Connection, txn: i64) -> Result<i64, Refusal> {
-        let Stored::Native(layout) = &self.target.found.stored else { return Err(back(CollectionShape)) };
         let id = &self.target.found.id;
+        let values = J::Obj(self.values.to_vec());
+        // A row of cells keeps no document beside them.
+        let (encoding, document) = match &self.target.found.stored {
+            Stored::Native(_) => ("typed-v2", None),
+            Stored::Document => ("json-v1", Some(values.canonical())),
+        };
         let governance = &governance::row_metadata(
             self.target.unicode, &self.target.found.fields, self.values, &self.target.governance,
         )?;
@@ -135,11 +145,11 @@ impl Version<'_> {
             None => {
                 tx.execute(
                     "INSERT INTO item_rows(collection_id,item_key,natural_key,row_version,schema_version,body,\
-                     payload_hash,created_txn,updated_txn,governance_json,encoding) \
-                     VALUES(?,?,?,1,?,?,?,?,?,?,'typed-v2')",
+                     payload_hash,created_txn,updated_txn,governance_json,encoding,values_json) \
+                     VALUES(?,?,?,1,?,?,?,?,?,?,?,?)",
                     params![
                         id, self.key, self.natural_key, self.target.schema_version, self.body, self.payload, txn, txn,
-                        governance,
+                        governance, encoding, document,
                     ],
                 )?;
                 tx.last_insert_rowid()
@@ -152,10 +162,10 @@ impl Version<'_> {
                     tx.execute(stale, [id])?;
                 }
                 let moved = tx.execute(
-                    "UPDATE item_rows SET natural_key=?,row_version=?,values_json=NULL,body=?,payload_hash=?,\
+                    "UPDATE item_rows SET natural_key=?,row_version=?,values_json=?,body=?,payload_hash=?,\
                      updated_txn=?,governance_json=?,retracted_txn=NULL WHERE row_id=? AND row_version=?",
                     params![
-                        self.natural_key, self.number(), self.body, self.payload, txn, governance, before.row,
+                        self.natural_key, self.number(), document, self.body, self.payload, txn, governance, before.row,
                         before.version,
                     ],
                 )?;
@@ -163,7 +173,10 @@ impl Version<'_> {
                 before.row
             }
         };
-        self.payload(tx, layout, row, txn)?;
+        match &self.target.found.stored {
+            Stored::Native(layout) => self.payload(tx, layout, row, txn)?,
+            Stored::Document => self.document(tx, &values, row, txn)?,
+        }
         count(tx, id, self.values, self.replaced().map(|before| before.values.as_slice()))?;
         let (current, prior) = self.complete();
         let (effect, label) = if self.replaced().is_some() { ("update", Some("correction")) } else { ("insert", None) };
@@ -182,6 +195,16 @@ impl Version<'_> {
             ],
         )?;
         Ok(row)
+    }
+
+    /// The document of the version, among all of them, and its sort keys. The store itself notes which version it is, as it
+    /// takes the document in (`item_versions_mint_identity`).
+    fn document(&self, tx: &Connection, values: &J, row: i64, txn: i64) -> Result<(), Refusal> {
+        tx.execute(
+            "INSERT INTO item_versions(row_id,row_version,values_json,body,payload_hash,txn_id) VALUES(?,?,?,?,?,?)",
+            params![row, self.number(), values.canonical(), self.body, self.payload, txn],
+        )?;
+        self.target.index.as_ref().map_or(Ok(()), |index| index.put(tx, row, self.key, self.number(), values))
     }
 
     /// The cells of the version, in the table of the current rows and in the one that keeps every version.
@@ -228,11 +251,17 @@ impl Version<'_> {
 /// The values and the body of a stored version.
 type Contents = (Vec<(String, J)>, String);
 
-/// The contents of one stored version, or none where the layout does not hold it.
-pub fn read(
-    conn: &Connection, stored: &Stored, layout: &Layout, memo: &Memo, row: i64, version: i64,
-) -> Result<Option<Contents>, Refusal> {
-    let (columns, versions) = (stored.row_columns(), layout.versions());
+/// The contents of one stored version, or none where the store does not hold it in a way that this engine reads. A version
+/// stays as it was written, so a collection that keeps cells now may have older ones as documents
+/// (`typed_storage.version_values`).
+pub fn read(conn: &Connection, stored: &Stored, memo: &Memo, row: i64, version: i64) -> Result<Option<Contents>, Refusal> {
+    let written = "SELECT encoding FROM version_identity WHERE row_id=? AND row_version=?";
+    let written: Option<String> = conn.query_row(written, [row, version], |row| row.get(0)).optional()?;
+    let is_document = written.as_deref() == Some("json-v1");
+    let (stored, versions, columns) = match stored {
+        Stored::Native(layout) if !is_document => (stored, layout.versions(), stored.row_columns()),
+        _ => (&Stored::Document, "item_versions".to_owned(), "q.values_json".to_owned()),
+    };
     let mut kept = conn.prepare(&format!("SELECT q.body,{columns} FROM {versions} q WHERE q.row_id=? AND q.row_version=?"))?;
     let found = kept
         .query_row([row, version], |row| {

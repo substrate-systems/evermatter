@@ -88,3 +88,52 @@ def test_a_save_of_the_engine_stores_and_answers_what_python_does(
             "checked_pages_equal" if audit["saves"] else "no_saves", {}, 0), (audit["examples"], audit)
     assert sum(sum(audit["saves"].values()) for audit in audits) == by_core > 0
     assert any(audit["saves"].get(command) and audit["commands"][command]["rows"]["checked"] for audit in audits)
+
+
+def test_each_engine_save_exposes_another_wrong_write_count_in_a_root_vault(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Replay the actual captures with one extra tick per engine save, including saves that owe no tick."""
+    from write_conformance.score import score
+
+    from evermatter import due_state, save_route
+    from evermatter.stored_rows import Address
+
+    cases = (
+        "add_observation/plain", "create_note/plain", "edit_note/replace_text", "supersede_note/plain",
+        "save_episode/new_and_revised", "add_record/plain", "edit_record/plain", "add_plan_item/plain",
+        "edit_plan_item/plain", "change_records/retract", "manage_memory_file/append", "save_source/plain",
+        "save_evidence/plain_text",
+    )
+    selection = [arg for case in cases for arg in ("--case", case)]
+    code = cli.main(["--candidate", "served", "--layout", "root", *selection, "--out", str(tmp_path)])
+    reference, candidate = [pickle.loads((tmp_path / "root" / "open" / f"{side}.pickle").read_bytes())
+                            for side in ("reference", "candidate")]
+    due = Address("state", "file", (due_state.STATE_FILENAME,))
+    ledger = Address("state", "file", (due_state.EMISSION_FILENAME,))
+    for twin in (reference, candidate):
+        assert json.loads(twin["opening"][due][0])["categories"]
+
+    # Keep the error across reads and hand-backs. Every later tick widens the same discrepancy.
+    original = candidate["opening"].get(ledger)
+    seeded = {}
+    for step in candidate["steps"]:
+        changed = step["changed"]
+        original = changed.get(ledger, original)
+        if step["python_made"] is None:
+            seeded[step["at"]] = step["routed"]
+        elif ledger not in changed or not seeded:
+            continue
+        assert original is not None
+        section = json.loads(original[0])
+        section["writes"] += len(seeded)
+        changed[ledger] = (json.dumps(section).encode(),)
+
+    replay = score("open", reference, candidate, "served")
+    caught = {tuple(step.at) for step in replay.steps if any(
+        diff.cls == "state.bytes.writes:value" and due_state.EMISSION_FILENAME in diff.example for diff in step.diffs
+    )}
+    assert caught == set(seeded)
+    assert set(seeded.values()) == set(save_route.commands())
+    assert len(seeded) > 1
+    assert code == 0, "\n".join(capsys.readouterr())

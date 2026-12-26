@@ -218,7 +218,7 @@ def test_a_store_of_a_newer_release_is_not_read(engine, store):
     path, pin = store
     client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
     client.reopen_store(1)
-    for number, reason in ((schema.SCHEMA_VERSION + 1, "store_schema"), (schema.SCHEMA_VERSION, UNREAD)):
+    for number, reason in ((max(schema.SCHEMA_VERSION, 26) + 1, "store_schema"), (26, UNREAD), (schema.SCHEMA_VERSION, UNREAD)):
         with closing(sqlite3.connect(path)) as conn, conn:
             conn.execute("UPDATE store_meta SET value = ? WHERE key = 'schema_version'", (str(number),))
         reply = ask(client, pin())

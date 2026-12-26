@@ -23,8 +23,8 @@ import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import closing, contextmanager, suppress
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextlib import closing, contextmanager, nullcontext, suppress
 from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -66,6 +66,7 @@ from evermatter.collection_store import (
     history,
     native_operands,
     tokens,
+    typed_storage,
     version_sources,
     views,
     writer,
@@ -357,26 +358,37 @@ def unknown_sources(*args: Any, plan: Any = version_sources.plan, **named: Any) 
     return bindings, [(ordinal, False, prior) for ordinal, _, prior in known]
 
 
-@pytest.fixture
-def served(vault_root, tmp_path, monkeypatch):  # noqa: F811
+@contextmanager
+def documents(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Make each collection as an older release did, which kept a row as one document. It stays so until it is converted."""
+    with monkeypatch.context() as older:
+        older.setattr(typed_storage, "migrate_batch", lambda *args, **named: "ready")
+        yield
+
+
+@pytest.fixture(params=[typed_storage.TYPED_V2, typed_storage.JSON_V1])
+def served(request, vault_root, tmp_path, monkeypatch):  # noqa: F811
     async def prepare(server: Client) -> None:
-        await collection(server, WORKS, VESSELS, [])
-        await collection(server, PILOTS, LINKS, [])
-        with monkeypatch.context() as older:
-            older.setattr(version_sources, "plan", unknown_sources)
-            await collection(server, BOOK, TIDES, [{"vessel": "Skua"}])
-        await asyncio.to_thread(save, vault_root, "Knowledge Base/_Schema/planning-values.yaml", VALUES)
-        await plans(server)
+        with documents(monkeypatch) if request.param == typed_storage.JSON_V1 else nullcontext():
+            await collection(server, WORKS, VESSELS, [])
+            await collection(server, PILOTS, LINKS, [])
+            with monkeypatch.context() as older:
+                older.setattr(version_sources, "plan", unknown_sources)
+                await collection(server, BOOK, TIDES, [{"vessel": "Skua"}])
+            await asyncio.to_thread(save, vault_root, "Knowledge Base/_Schema/planning-values.yaml", VALUES)
+            await plans(server)
+        with closing(sqlite3.connect(connection.store_path(vault_root))) as conn:
+            assert conn.execute("SELECT DISTINCT encoding FROM collections").fetchall() == [(request.param,)]
 
     return captured(vault_root, tmp_path / "saves", monkeypatch, CASES, prepare)
 
 
 def captured(
     vault_root: Path, held: Path, monkeypatch: pytest.MonkeyPatch, cases: list[Case],  # noqa: F811
-    prepare: Callable[[Client], Awaitable[None]],
+    prepare: Callable[[Client], Awaitable[None]], ahead: Mapping[str, Callable[[], None]] | None = None,
 ) -> Path:
     """What Python did for each of the ``cases``, in the folder that it gives the engine, once ``prepare`` made the
-    collections."""
+    collections. ``ahead`` has what is done to the store before the case of that name."""
     held.mkdir()
     now: dict[str, Any] = {}
     publish, terminal = views.PublicationBatch.publish, writer_lease.committed_terminal
@@ -449,6 +461,8 @@ def captured(
             refused: dict[str, str] = {}
             corrected = {case.corrects for case in cases}
             for case in cases:
+                if ahead and case.name in ahead:
+                    await asyncio.to_thread(ahead[case.name])
                 args = case.args.get("arguments", case.args)
                 if case.row is not None:
                     row = await row_id(server, args["collection"], case.row)
@@ -628,13 +642,17 @@ OVERTAKEN = {
     "times": "INSERT INTO field_span_state(collection_id,field_path,encoding_hash,built_through,ready) "
              "SELECT collection_id,'crew','',0,0 FROM collections",
     "next_encoding": "INSERT INTO typed_encoding_mappings(collection_id,generation,state,layout_json,layout_hash) "
-                     "SELECT collection_id,generation+1,'building',layout_json,layout_hash FROM typed_encoding_mappings "
-                     "WHERE state='ready'",
+                     "SELECT c.collection_id,coalesce(max(m.generation),0)+1,'building',coalesce(m.layout_json,'{}'),"
+                     "coalesce(m.layout_hash,'') FROM collections c LEFT JOIN typed_encoding_mappings m "
+                     "ON m.collection_id=c.collection_id GROUP BY c.collection_id",
     "next_table": "INSERT INTO query_projection_mappings(collection_id,generation,state,plan_json,plan_hash) "
                   "SELECT collection_id,generation+1,'building',plan_json,plan_hash FROM query_projection_mappings",
     # The save would go on in the table and in the encoding that readers have left.
     "other_table": "UPDATE query_projection_mappings SET generation=generation+1",
-    "no_encoding": "UPDATE typed_encoding_mappings SET state='retired' WHERE state='ready'",
+}
+LEFT = {
+    typed_storage.TYPED_V2: "UPDATE typed_encoding_mappings SET state='retired' WHERE state='ready'",
+    typed_storage.JSON_V1: f"UPDATE collections SET encoding='{typed_storage.TYPED_V2}'",
 }
 
 
@@ -642,7 +660,10 @@ def test_a_save_stores_what_python_stores(served, binary):  # noqa: F811
     """Catches a wrong byte in any row that a save writes, a row that it leaves out, a chain that Python cannot follow,
     and a call that the engine would commit although Python refuses it or stores something else for it. Catches a save
     over a change that came in between, and one that throws away what somebody wrote in the page of a refused row."""
-    for name, change in OVERTAKEN.items():
+    with closing(sqlite3.connect(served / "one_field.sqlite")) as conn:
+        ((encoding,),) = conn.execute("SELECT DISTINCT encoding FROM collections")
+    overtaken = {**OVERTAKEN, "left_encoding": LEFT[encoding]}
+    for name, change in overtaken.items():
         _again(served, f"overtaken_{name}", "change_one_field", between=change)
     kept = _again(served, "written_in", "its_resumption")
     (page,) = (served / "written_in.files").rglob(f"{kept['args']['held']}.md")
@@ -651,7 +672,7 @@ def test_a_save_stores_what_python_stores(served, binary):  # noqa: F811
     subprocess.run(asked, check=True, env={**os.environ, "EVERMATTER_RECORD_CAPTURES": str(served)})  # noqa: S603
     calls = {case.name: json.loads((served / f"{case.name}.json").read_text(encoding="utf-8")) for case in CASES}
     found = {case.name: compared(calls[case.name], case, served) for case in CASES}
-    for name, reason in (("written_in", "collection_shape"), *((f"overtaken_{name}", "conflict") for name in OVERTAKEN)):
+    for name, reason in (("written_in", "collection_shape"), *((f"overtaken_{name}", "conflict") for name in overtaken)):
         assert json.loads((served / f"{name}.made").read_text(encoding="utf-8")) == {"refused": reason}, name
     with closing(sqlite3.connect(served / "one_field.sqlite")) as conn:
         kept_by = [sql for (sql,) in conn.execute("SELECT sql FROM sqlite_schema WHERE type='index' AND sql IS NOT NULL")]

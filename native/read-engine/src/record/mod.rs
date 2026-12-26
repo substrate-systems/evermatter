@@ -14,6 +14,7 @@ mod edit;
 mod fields;
 mod governance;
 mod held;
+mod index;
 mod keys;
 mod linked;
 mod links;
@@ -43,7 +44,7 @@ use crate::json::J;
 use crate::note::{back, require};
 use crate::protocol::Reason::{ArgsUnported, BadFrame, CollectionShape, RegistrySkew};
 use crate::records::{self, Collection, Kept, State};
-use crate::rows::{Layout, Stored};
+use crate::rows::Stored;
 use crate::save::plan::{Plan, Stage, Turn};
 use crate::save::{terminal, Decision, Refusal, Request};
 use crate::store::Control;
@@ -51,11 +52,14 @@ use crate::yaml::Y;
 
 use dates::Dates;
 use held::Held;
+use index::Index;
 use row::Before;
 use totals::Moved;
 
 /// `structured_collections.SQLITE_STORAGE`: the rows of a collection that has no files.
 const SQLITE: &str = "sqlite";
+/// `structured_collections.LIFECYCLE_RETIRED`, which Python knows from schema 26 on.
+const RETIRED: &str = "retired";
 /// `records._MAX_WHY_BYTES` and `_MAX_VALUE_BYTES`.
 const MAX_WHY_BYTES: usize = 512;
 const MAX_BODY_BYTES: usize = 32 * 1024;
@@ -124,6 +128,8 @@ struct Target {
     /// Whether the manifest gives each row a file of its own. The store holds the rows of such a collection too, and Python
     /// still proves that the header of a file would give the values of a row back.
     is_filed: bool,
+    /// The index over the rows, where they are kept as documents and a field has one.
+    index: Option<Index>,
 }
 
 type Decided = fn(&Request, &Connection) -> Result<Save, Refusal>;
@@ -218,6 +224,12 @@ fn header_value(manifest: &str, name: &str, control: &Control) -> Result<Option<
     records::header_value(manifest, name, control).ok_or_else(|| back(control.refusal(CollectionShape)))
 }
 
+/// Whether the store keeps the history of each collection's shape, as every store from schema 26 on does.
+fn keeps_shapes(conn: &Connection) -> rusqlite::Result<bool> {
+    let kept = "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='collection_shape_history')";
+    conn.query_row(kept, [], |row| row.get(0))
+}
+
 /// `records._validate_why`, and no space at the ends.
 fn is_reason(why: &str) -> bool {
     !why.is_empty() && why.trim() == why && why.len() <= MAX_WHY_BYTES && !why.chars().any(char::is_control)
@@ -229,24 +241,24 @@ fn is_plain(body: &str) -> bool {
     body.len() <= MAX_BODY_BYTES && !body.contains("<!--")
 }
 
-/// Whether the collection has totals of a form that this engine does not know, or a change of the layout of its rows under
-/// way, which Python carries on with each row.
-fn is_kept_by_python(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM rollup_definitions WHERE collection_id=?1 \
-                       AND json_extract(definition_json,'$.version') IS NOT 1) \
-         OR EXISTS(SELECT 1 FROM typed_encoding_mappings WHERE collection_id=?1 AND state='building') \
-         OR EXISTS(SELECT 1 FROM query_projection_mappings WHERE collection_id=?1 AND state='building')",
+/// Why the collection is Python's to go on with, if it is: an index or a layout of its rows that is still being built, which
+/// Python carries on with each row, or totals of a form that this engine does not know.
+fn unsettled(conn: &Connection, id: &str) -> rusqlite::Result<Option<Refusal>> {
+    let (is_building, is_unknown): (bool, bool) = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM typed_encoding_mappings WHERE collection_id=?1 AND state='building') \
+         OR EXISTS(SELECT 1 FROM query_projection_mappings WHERE collection_id=?1 AND state='building'),\
+         EXISTS(SELECT 1 FROM rollup_definitions WHERE collection_id=?1 AND json_extract(definition_json,'$.version') IS NOT 1)",
         [id],
-        |row| row.get(0),
-    )
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(if is_building { Some(Refusal::IndexBuilding) } else { is_unknown.then(|| back(CollectionShape)) })
 }
 
 impl Target {
     fn load(
         store: &Connection, control: &Control, found: Collection, profile: Profile, unicode: Unicode,
     ) -> Result<Target, Refusal> {
-        require(found.kept == Kept::Summary && matches!(found.stored, Stored::Native(_)), CollectionShape)?;
+        require(found.kept == Kept::Summary, CollectionShape)?;
         let (manifest_version, audit_head, governance, manifest): (i64, Option<String>, String, String) = store.query_row(
             "SELECT c.manifest_version,c.audit_head,m.governance_json,m.manifest_text FROM collections c \
              JOIN collection_manifests m ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version \
@@ -254,17 +266,26 @@ impl Target {
             [&found.id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
-        require(!is_kept_by_python(store, &found.id)?, CollectionShape)?;
+        if let Some(refusal) = unsettled(store, &found.id)? {
+            return Err(refusal);
+        }
+        let index = match found.stored {
+            Stored::Document => Index::ready(store, &found.id)?,
+            Stored::Native(_) => None,
+        };
         let Some(Y::Int(schema_version)) = header_value(&manifest, "schema_version", control)? else {
             return Err(back(CollectionShape));
         };
+        // A store with such a history has collections that take no row any more, and Python says where the row can go.
+        let is_retired = keeps_shapes(store)? && header_value(&manifest, "lifecycle", control)? == Some(Y::Str(RETIRED.into()));
+        require(!is_retired, ArgsUnported)?;
         let storage = header_value(&manifest, "storage", control)?.ok_or_else(|| back(CollectionShape))?;
         Ok(Target {
             is_filed: storage.get("strategy") != Some(&Y::Str(SQLITE.into())),
             pages: views::pages(store, control, &found.id, &found.source, &manifest)?,
             dates: Dates::declared(&manifest, control, &found.fields, profile)?,
             audit_head: audit_head.ok_or_else(|| back(CollectionShape))?,
-            governance, profile, manifest_version, schema_version, unicode, found,
+            governance, profile, manifest_version, schema_version, unicode, found, index,
         })
     }
 
@@ -291,14 +312,20 @@ impl Target {
 
     /// Whether the collection is still in the state that the decision read.
     fn stands(&self, tx: &Connection) -> Result<bool, Refusal> {
-        let now = "SELECT manifest_version=?2 AND generation=?3 AND audit_head=?4 FROM collections WHERE collection_id=?1";
+        let now = "SELECT manifest_version=?2 AND generation=?3 AND audit_head=?4,encoding FROM collections WHERE collection_id=?1";
         let held = params![self.found.id, self.manifest_version, self.found.revision, self.audit_head];
-        if tx.query_row(now, held, |row| row.get(0)).optional()? != Some(true) || is_kept_by_python(tx, &self.found.id)? {
+        let now = tx.query_row(now, held, |row| Ok((row.get::<_, bool>(0)?, row.get::<_, String>(1)?))).optional()?;
+        let Some((true, encoding)) = now else { return Ok(false) };
+        if unsettled(tx, &self.found.id)?.is_some() {
             return Ok(false);
         }
-        let Stored::Native(before) = &self.found.stored else { return Ok(false) };
-        let is_same = |now: Layout| now.generation() == before.generation() && now.table() == before.table();
-        Ok(Layout::ready(tx, &self.found.id)?.is_some_and(is_same))
+        Ok(match (&self.found.stored, Stored::open(tx, &self.found.id, &encoding)?) {
+            (Stored::Native(before), Some(Stored::Native(now))) => {
+                now.generation() == before.generation() && now.table() == before.table()
+            }
+            (Stored::Document, Some(Stored::Document)) => Index::ready(tx, &self.found.id)? == self.index,
+            _ => false,
+        })
     }
 }
 

@@ -42,6 +42,10 @@ def _with_tables(schema: dict[str, Any], manifest: str) -> dict[str, Any]:
     return schema
 
 
+#: The clock of a drawn instant. A row that is kept as a document has it as the caller wrote it.
+_CLOCKS = ("T10:00:00Z", " 10:00:00,120+02:00", "T10:00:00.5-00:00")
+
+
 class _Draw:
     """One store's pages and collections, and the saves on them."""
 
@@ -81,7 +85,7 @@ class _Draw:
             return self._chance.choice(choices)
         day = f"2026-11-{1 + number % 28:02d}"
         made: dict[str, Callable[[], Any]] = {
-            "string": lambda: f"Invented entry {number}", "date": lambda: day, "datetime": lambda: f"{day}T10:00:00Z",
+            "string": lambda: f"Invented entry {number}", "date": lambda: day, "datetime": lambda: f"{day}{_CLOCKS[number % len(_CLOCKS)]}",
             "integer": lambda: number, "number": lambda: number + 0.5, "boolean": lambda: number % 2 == 0,
             "link": self._link, "object": lambda: self._cells(field, number), "array": lambda: [self._value(field["items"], number)] if "items" in field else [],
         }
@@ -90,8 +94,11 @@ class _Draw:
         return made[field["type"]]()
 
     def _cells(self, field: dict[str, Any], number: int) -> dict[str, Any]:
-        """An object with a value for most of the names that are declared for it, in any order."""
-        names = [name for name in field.get("properties") or () if self._chance.random() < 0.8]
+        """An object with a value for most of the names that are declared for it, in any order, or one that no name is
+        declared for, which a store that keeps a cell for each value keeps apart from them."""
+        if field.get("properties") is None:
+            return {"zone": {"y": -0.0, "x": [number, None]}, "Zone": number + 0.5, "anchors": {}}
+        names = [name for name in field["properties"] if self._chance.random() < 0.8]
         self._chance.shuffle(names)
         return {name: self._value(field["properties"][name], number) for name in names}
 

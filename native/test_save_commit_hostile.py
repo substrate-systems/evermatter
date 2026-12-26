@@ -210,7 +210,7 @@ STANDS_IN_THE_WAY: dict[str, tuple[str, list[Statement], str]] = {
     "the linked page is another one now": ("unit", [("UPDATE store_pages SET revision = 6 WHERE path = ?", LINKED)], "conflict"),
     "the store is one of two that went apart": ("note", [_meta("replica_divergence", "{}")], "store_diverged"),
     "a newer release changed the store's form": (
-        "note", [_meta("schema_version", str(schema.SCHEMA_VERSION + 1))], "store_schema"),
+        "note", [_meta("schema_version", str(max(schema.SCHEMA_VERSION, 26) + 1))], "store_schema"),
     "a newer release changed the catalogue's form": (
         "note", [("UPDATE meta SET value = '24' WHERE key = 'schema_version'",)], "store_schema"),
     "the store was restored from a copy": ("note", [_meta("instance_id", "another one")], "identity_mismatch"),
@@ -353,6 +353,13 @@ def test_a_save_keeps_what_the_rows_of_its_pages_said_before(saves: dict[str, Pl
     for table in ("sensitivity_owed", "store_unit_referrer_reviews", "store_unit_anchor_requests"):
         assert unit.sql(f"SELECT * FROM {table}") == [], table  # noqa: S608
     assert len(unit.sql("SELECT DISTINCT value FROM graph_meta WHERE key IN ('generation', 'unit_links_generation')")) == 1
+
+
+def test_a_save_is_made_in_a_store_that_keeps_the_history_of_shapes(saves: dict[str, Planned]) -> None:
+    """Every save of a vault would go back to Python from the day on which its store gets schema 26."""
+    note = saves["note"]
+    note.fresh(_meta("schema_version", "26"))
+    assert "revision" in note.save()
 
 
 def test_a_save_beside_a_page_that_python_still_owes_is_made(saves: dict[str, Planned]) -> None:
