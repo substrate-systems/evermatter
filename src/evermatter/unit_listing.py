@@ -1,8 +1,8 @@
 """A complete, paged list of the units that an owner's exact filter search matches.
 
 A unit search through an exact category, kind or unit filter, with no query or in keyword mode,
-orders its hits by a key alone, so a page can continue from the last key shown (a keyset seek):
-no page repeats a unit, and no page reads the units before it. A ranked search (hybrid or
+orders its hits by a key alone, so a page can continue from the last key shown (a keyset seek).
+While the list stays still, every unit appears once. A ranked search (hybrid or
 vector) has no such key and gets no list.
 
 A key is `(demoted, updated, parent_path, source_order)`: a demoted (superseded) unit after every
@@ -310,6 +310,7 @@ def reply_fields(listing: UnitListing | None) -> dict[str, Any]:
 #: The `next_action` states of a list's reply; `ranked_paging` shares MORE_STATE.
 MORE_STATE = "more_results"
 CHANGED_STATE = "list_changed"
+CHANGED_SUMMARY = "The memory changed since the first page, so matches may repeat or be missing."
 
 
 def next_state(packet: Mapping[str, Any]) -> str | None:
@@ -323,14 +324,14 @@ def next_state(packet: Mapping[str, Any]) -> str | None:
 
 def next_say(state: str, packet: Mapping[str, Any], search_call: str) -> str:
     """What the agent does next on a page of a complete list, in words that name the call."""
-    again = "To include a match saved or edited since the first page, "
+    again = "without more to get the whole list."
     if state == MORE_STATE:
         text = (
             f"More match. Call {search_call} again with the same arguments and more set to this "
             "reply's continuation for the next page."
         )
-        return text + f" {again}search again without more." if packet.get("list_changed") else text
-    return f"The memory changed since the first page. {again}call {search_call} again without more."
+        return text + f" Search again {again}" if packet.get("list_changed") else text
+    return f"The memory changed since the first page. Call {search_call} again {again}"
 
 
 def _count(value: object) -> bool:

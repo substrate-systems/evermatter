@@ -8406,7 +8406,7 @@ def _listing_summary(shown: int, envelope: Mapping[str, Any]) -> str:
         # A widened list counts each tier in its first line.
         summary = f"{summary.removesuffix('.')}: {tiers['exact']} exact, {tiers['related']} related."
     if envelope.get("list_changed"):
-        summary += " The memory changed since the first page, so a match saved or edited since then may be missing."
+        summary += f" {unit_listing_module.CHANGED_SUMMARY}"
     return summary
 
 

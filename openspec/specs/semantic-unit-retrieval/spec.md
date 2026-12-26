@@ -322,7 +322,7 @@ Where the complete list of a unit filter search runs, a widened search SHALL kee
 
 #### Scenario: A tie saved between pages is said
 - **WHEN** a tie is saved between the first and second page of a widened search and adds matches
-- **THEN** the second page carries `list_changed` and says that a match saved or edited since the first page may be missing
+- **THEN** the second page carries `list_changed` and says that matches may repeat or be missing
 
 ### Requirement: A Widened Reply Counts Each Tier
 A widened reply SHALL add `tiers` with the `exact` and `related` counts, whose sum is `total`, and its first line SHALL state both counts.
@@ -376,7 +376,7 @@ A request that names `options.categories` and sets both `widen_categories` and `
 
 ### Requirement: An Exact Unit Filter Search Lists Every Match
 
-An owner's `search_memory` search whose hits are units through a complete exact category, kind or unit filter plan, with an empty query or in keyword mode, SHALL give a complete list: the reply SHALL carry `total` and `total_exact`, and, while more matches follow, `continuation` and `next_action`. Every match SHALL be reachable page after page, past 100, with at most 100 hits on a page and no unit on two pages of one walk.
+An owner's `search_memory` search whose hits are units through a complete exact category, kind or unit filter plan, with an empty query or in keyword mode, SHALL give a complete list: the reply SHALL carry `total` and `total_exact`, and, while more matches follow, `continuation` and `next_action`. A page SHALL hold at most 100 hits. While the list stays unchanged, every match SHALL appear on exactly one page of the walk, including matches past 100.
 
 #### Scenario: A cut first page says how many match in all
 
@@ -386,7 +386,7 @@ An owner's `search_memory` search whose hits are units through a complete exact 
 
 #### Scenario: Every match is fetched past 100
 
-- **WHEN** 230 units match and the agent follows each reply's `continuation` with `limit=100`
+- **WHEN** 230 units match and the agent follows each reply's `continuation` with `limit=100` while the list stays unchanged
 - **THEN** it receives 100, 100 and 30 units, each once, in the search's order
 - **AND** each continued page carries `offset`, the number of matches before it
 - **AND** the last page has no `continuation` and `total_exact` true
@@ -438,14 +438,14 @@ A `more` value SHALL continue only the search that returned it. A value from a s
 
 ### Requirement: A Continued Unit List Says When The Memory Changed
 
-A continued page SHALL start after the last unit shown. When the memory changed since the first page of the walk, the reply SHALL carry `list_changed: true`, `user_summary` SHALL say that a match saved or edited since then may be missing, and `next_action` SHALL say to search again without `more`: inside the `more_results` move while a `continuation` follows, else as a move with state `list_changed`.
+A continued page SHALL start after the saved order key of the last unit shown. When the memory changed since the first page of the walk, the reply SHALL carry `list_changed: true` and `user_summary` SHALL say that matches may repeat or be missing. The `next_action` SHALL say that searching again without `more` gives the whole list. This instruction belongs in the `more_results` move while a `continuation` follows, and otherwise in a move with state `list_changed`.
 
-#### Scenario: A save between pages is said, not hidden
+#### Scenario: A save between pages can move a match past the saved key
 
-- **WHEN** a page of the list moves to the top of the order after the first page was returned, and the agent sends that page's `continuation`
-- **THEN** the next page starts after the last unit shown and repeats none
-- **AND** the reply carries `list_changed: true` and says that a match saved or edited since then may be missing
-- **AND** a last page with no `continuation` carries the move `list_changed`, which says to search again without `more` to include it
+- **WHEN** a save moves a match across the saved order key and the agent sends the first page's `continuation`
+- **THEN** the next page starts after the saved key
+- **AND** the reply carries `list_changed: true` and says that matches may repeat or be missing
+- **AND** a last page with no `continuation` carries the move `list_changed`, which says to search again without `more` to get the whole list
 
 ### Requirement: A Statement Without A Vector Takes The Rank Of Its Words
 A filter is exact when the index names every statement that it admits, as for a category or a kind. In a statement search with an exact filter, each statement without a current vector that matches by any word SHALL take its word rank for the vector lane too. Hybrid mode SHALL add that rank's contribution to the fused score. Vector mode SHALL merge the two orders by place, the better word match first on the same place. The other statements SHALL keep their vector ranks.

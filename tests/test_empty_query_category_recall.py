@@ -17,6 +17,7 @@ whenever the plan carries a unit (category/kind) predicate.
 
 from __future__ import annotations
 
+import json
 import uuid
 from pathlib import Path
 from typing import Any
@@ -487,7 +488,7 @@ def test_a_continued_page_opens_only_the_pages_it_shows(tmp_path: Path, monkeypa
 
 @needs_fts5
 def test_a_save_between_pages_continues_after_the_last_unit_shown_and_says_so(tmp_path: Path) -> None:
-    """Catches a continued page that repeats a unit, or hides that the memory changed under it."""
+    """Catches a continued page that hides that the memory changed under it."""
     vault = _listing_vault(tmp_path, pages=6, units=2)
     first = _search_page(vault, limit=4)
     # The oldest page is saved again with today's date: it moves ahead of the cursor.
@@ -498,22 +499,50 @@ def test_a_save_between_pages_continues_after_the_last_unit_shown_and_says_so(tm
     third = _search_page(vault, limit=4, more=second["continuation"])
 
     assert _labels(first) == ["p005 u0", "p005 u1", "p004 u0", "p004 u1"]
-    # No unit twice; the moved page is the one the sentence says may be missing.
+    # The moved page falls before the saved key.
     assert _labels(second) + _labels(third) == ["p003 u0", "p003 u1", "p002 u0", "p002 u1", "p001 u0", "p001 u1"]
     assert (second["list_changed"], third["list_changed"]) == (True, True)
     assert second["user_summary"] == (
         "Showing matches 5 to 8 of up to 12. The memory changed since the first page, "
-        "so a match saved or edited since then may be missing."
+        "so matches may repeat or be missing."
     )
     assert second["next_action"]["state"] == "more_results"
     assert second["next_action"]["say"].endswith(
-        "To include a match saved or edited since the first page, search again without more."
+        "Search again without more to get the whole list."
     )
     # The last page has nothing to continue, so its move is only the way to include the moved unit.
     assert "continuation" not in third and third["next_action"]["state"] == "list_changed"
     assert third["next_action"]["say"].startswith("The memory changed since the first page.")
     unchanged = _search_page(vault, limit=4, more=_search_page(vault, limit=4)["continuation"])
     assert "list_changed" not in unchanged
+
+
+@needs_fts5
+def test_a_backdated_match_can_repeat_and_the_new_search_gives_the_whole_list(tmp_path: Path) -> None:
+    from evermatter import read_door_search, read_engine_client, read_engine_search_state
+
+    vault = _listing_vault(tmp_path, pages=3, units=1)
+    first = _search_page(vault, limit=1)
+    _write_listing_page(vault, 2, 1, updated="2025-12-31")
+    _refresh_catalog(vault)
+
+    second = _search_page(vault, limit=1, more=first["continuation"])
+    third = _search_page(vault, limit=1, more=second["continuation"])
+    last = _search_page(vault, limit=1, more=third["continuation"])
+
+    assert _labels(first) == _labels(last) == ["p002 u0"]
+    assert last["list_changed"] is True
+    assert "matches may repeat or be missing" in last["user_summary"]
+    assert last["next_action"]["say"].endswith("without more to get the whole list.")
+    labels, _ = _walk(vault, limit=1)
+    assert labels == ["p001 u0", "p000 u0", "p002 u0"]
+
+    frame = read_engine_search_state._paging(None)
+    assert json.loads(frame["list_changed"]) == last["next_action"]
+    engine_reply = read_engine_client.EngineReply(
+        status="served", reason=None, reply={**last, "user_summary": "The worker's first line."},
+    )
+    assert read_door_search.packed(vault, engine_reply, [], {}, None) == last
 
 
 @needs_fts5
