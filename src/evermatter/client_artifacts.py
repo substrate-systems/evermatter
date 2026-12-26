@@ -1283,7 +1283,7 @@ def _schedule_media(  # noqa: ANN001
                 commit_guard=_media_commit_guard(manager, vault_root, operation),
                 defer_fanout_to_terminal=True,
             )
-    except Exception:  # noqa: BLE001 - the committed original remains authoritative and recoverable
+    except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - the committed original stays, recoverable
         # The warning tells the caller; the log keeps the cause, which the warning cannot carry.
         _log.warning("media reconciliation failed after %s for %s", operation, stored, exc_info=True)
         warnings.append(f"media reconciliation failed; {kept} remains recoverable")
@@ -2307,8 +2307,9 @@ def stage_source_inputs(
     *,
     directory: Path | None = None,
     reserve_bytes: Callable[[int], None] | None = None,
+    lane: str = "source",
 ) -> tuple[dict[int, StagedArtifact], list[dict | None]]:
-    """Stage one validated list of Source handles with its file-by-file refusals."""
+    """Stage one validated list of file handles for a save of ``lane``, with its file-by-file refusals."""
     budget = fetch_budget()
     batch_deadline = _monotonic() + _BATCH_DEADLINE_SECONDS
     staged: dict[int, StagedArtifact] = {}
@@ -2324,7 +2325,7 @@ def stage_source_inputs(
             _content_type(file.get("mime_type"))
             target = {} if directory is None else {"directory": directory, "reserve_bytes": reserve_bytes}
             staged[index] = stage_artifact(
-                file, budget, batch_deadline=batch_deadline, vault_root=vault_root, lane="source", index=index, **target,
+                file, budget, batch_deadline=batch_deadline, vault_root=vault_root, lane=lane, index=index, **target,
             )
         except SafeFetchError as error:
             file_id = str(file.get("file_id") or "") if isinstance(file, Mapping) else ""
@@ -2827,7 +2828,12 @@ def preserve_artifacts(
     batch_deadline = _monotonic() + _BATCH_DEADLINE_SECONDS
     staged: dict[int, StagedArtifact] = {}
     outcomes: list[dict | None] = [None] * len(files)
-    for index, file in enumerate(files):
+    from .write_intake_inputs import BorrowedSource, current_source_attempt
+
+    if is_claimed := isinstance(borrowed := current_source_attempt(vault_root), BorrowedSource):
+        # The save core's door claimed the upload before it asked the core (`save_state_files.hold_evidence`).
+        staged, outcomes = {**borrowed.files}, borrowed.refusals
+    for index, file in enumerate([] if is_claimed else files):
         if not isinstance(file, Mapping):
             outcomes[index] = _failed("", SafeFetchError("INVALID_FILE", "file handle is invalid"))
             continue
