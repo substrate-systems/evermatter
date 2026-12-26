@@ -45,6 +45,13 @@ int64 keeps Helm from printing a large JSON number as 1.073741824e+09.
 {{- $storage := include "exomem.cellStorage" . | fromJson }}
 {{- $local := .Values.cellStorage.local.enabled }}
 {{- $relocation := or $local (ne .Values.cloudStorage.perCellClassName "") }}
+{{- range $system, $cells := .Values.cellctl.sourceErasureCellIds }}
+{{- range $cells }}
+{{- if has . $.Values.cellctl.storeMigrationCellIds }}
+{{- fail "cellctl.storeMigrationCellIds names a cell of cellctl.sourceErasureCellIds: store mode refuses every erasure" }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- /* The snapshot renderer fixes the clone name format for each storage mode. */ -}}
 {{- $cloneClaimPattern := `^cell-clone-[0-9a-f]{10}$` }}
 {{- if and $local $storage.local.reservations }}
