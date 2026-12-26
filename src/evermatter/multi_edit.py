@@ -25,7 +25,7 @@ from typing import Annotated
 
 from pydantic import BeforeValidator
 
-from . import guards, semantic_writes, temporal, unit_references
+from . import guards, semantic_contract, semantic_writes, temporal, unit_references
 from .edit import (
     WHY_REQUIRED,
     EditError,
@@ -174,6 +174,8 @@ def multi_edit(
     now = today or temporal.now()
     date_iso = _resolve_date_iso(semantic_transition_token, now)
 
+    if not validate_only:
+        semantic_contract.require_store_corpus_for_save(vault_root)
     editable = load_editable(
         vault_root, path, expected_hash=expected_hash, allow_frontmatterless=True
     )

@@ -253,6 +253,7 @@ def observe_memory(
         expected_hash=expected_hash, expected_fingerprint=expected_fingerprint,
     )
     proposal_mode = _proposal_mode(op, unit_ref=unit_ref, unit=unit)
+    semantic_contract.require_store_corpus_for_save(vault_root)
 
     origin_block = None
     if content is not None:

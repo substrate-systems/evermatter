@@ -5510,6 +5510,19 @@ def _rereading(cache_key: tuple[str, str]) -> dict[str, str]:
     return {"lead": "Memory is re-reading the notes after a change."} if resident else {}
 
 
+def require_store_corpus_for_save(root: Path) -> None:
+    """Check before a semantic save reads its target or builds a one-use resolver.
+
+    The shared resolver also serves callers that never need a semantic preflight. Only
+    the store worker with a background publisher would refuse this save later anyway.
+    """
+    from .collection_store import runtime
+
+    if (runtime.worker_writes_enabled() and corpus_context_cache_enabled() and runtime.on_store_thread(root)
+            and _store_census_owns(root) is not None and not corpus_is_resident(root)):
+        raise _store_corpus_warming(root)
+
+
 def _store_corpus_warming(root: Path) -> OpError:
     from .collection_store.runtime import request_corpus_warm
 
@@ -5775,6 +5788,19 @@ def build_corpus_context_with_census(
                 report["kept"] = "prospective"
                 emit_enrichment()
                 return context, census
+        # A save racing publication would otherwise repeat the whole warm here. Only a
+        # retryable store attempt can hand the wait back to its request thread.
+        if (writer_preflight and memo is None and not restricted
+                and find_module.writer_enrichment_in_flight(root) is not None):
+            from . import writer_lease
+            from .collection_store import runtime
+
+            if runtime.on_store_thread(root) and writer_lease._active_capture_preparation_retry() is not None:
+                raise CorpusBehind(
+                    "MUTATION_WARMING", "the store is preparing the changed definitions for saves",
+                    "Retry the same save after the definitions are ready.",
+                    details={"status": "retryable", "committed": False, "retry_after_ms": 750},
+                )
         # A filter decides every page: as one set, under one snapshot.
         admit_started = time.perf_counter()
         cache = None if visible is None else _bound_release_cache(root)

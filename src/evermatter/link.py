@@ -1151,6 +1151,7 @@ def link(
                 reason += " A distinct identity needs its own `slug`."
             raise LinkError("ENTITY_EXISTS", ["name"], reason)
         _refuse_reserved(vault_root, rel_entity, newest=not validate_only)
+    semantic_contract.require_store_corpus_for_save(vault_root)
     if title_check.vault_wide or title_check.held(entity_path.stem):
         numbered = title_check.unique_page_path(folder, entity_path.stem)
         if numbered != entity_path or rel_entity is None:

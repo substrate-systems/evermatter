@@ -291,6 +291,8 @@ def edit(
     now = today or temporal.now()
     date_iso = _resolve_date_iso(semantic_transition_token, now)
 
+    if not validate_only or not surgical:
+        semantic_contract.require_store_corpus_for_save(vault_root)
     editable = load_editable(
         vault_root,
         path,
@@ -506,6 +508,7 @@ def revert(
     from . import compiled_history
 
     date_iso = _resolve_date_iso(semantic_transition_token, today or temporal.now())
+    semantic_contract.require_store_corpus_for_save(vault_root)
     editable = load_editable(vault_root, path, expected_hash=expected_hash, allow_frontmatterless=True)
     kept = compiled_history.revision(vault_root, path=editable.rel_path, version=revision)
     if kept is None:
