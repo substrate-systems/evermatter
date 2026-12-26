@@ -778,16 +778,20 @@ def _identity_facts(units: list[SemanticUnit]) -> dict[str, dict[str, Any]]:
     """
     facts: dict[str, dict[str, Any]] = {}
     seen: dict[str, int] = {}
+    anonymous: dict[str, list[str]] = {}
     for unit in sorted(units, key=lambda item: (item.span.start_offset, item.form)):
         signature = hashlib.sha256(
             _stable_json(_semantic_unit_signature(unit)).encode("utf-8")
         ).hexdigest()
         earlier = seen.get(signature, 0)
         seen[signature] = earlier + 1
-        fingerprints = (
-            [fingerprint_semantic_unit(unit)] if unit.anchor else
-            [fingerprint_semantic_unit(unit, occurrence=number) for number in range(1, earlier + 2)]
-        )
+        if unit.anchor:
+            fingerprints = [fingerprint_semantic_unit(unit)]
+        else:
+            shared = anonymous.setdefault(signature, [])
+            shared.extend(fingerprint_semantic_unit(unit, occurrence=number)
+                          for number in range(len(shared) + 1, earlier + 2))
+            fingerprints = shared.copy()
         facts[occurrence_key(unit.form, unit.span, unit.source_hash)] = {
             "signature": signature, "fingerprints": fingerprints,
         }

@@ -29,6 +29,7 @@ from evermatter import (
     graph_sync,
     init,
     kbdir,
+    latency_watch,
     prominence,
     review_state,
 )
@@ -442,6 +443,7 @@ def test_a_restricted_caller_gets_the_same_receipt_and_activation_whether_a_same
         with monkeypatch.context() as restricted:
             _as(restricted, "restricted-session")  # a later session: it would see a promotion notice that leaked
             capture_sweep.reset_state()  # the sweep's quiet interval is per process and vault, not per session
+            latency_watch.reset()  # so are the slow calls, which a long test run collects
             writer = _restricted_writer(vault, tmp_path / variant, restricted, inbox="Notes/Inbox/restricted")
             restricted.setattr(principal_module, "resolve_mcp_principal", lambda: writer)
             if entity_type is not None:
