@@ -100,6 +100,7 @@ class _Served:
 def arms(tmp_path, monkeypatch):
     """Two running servers over two vaults, and the Authorization headers each saw."""
 
+    monkeypatch.setattr(server, "load_dotenv", lambda *_args, **_kwargs: None)  # A checkout's own file may name a key.
     monkeypatch.setenv("EVERMATTER_REST_API_KEY", SERVICE_KEY)
     built = []
     for name in ("local", "cloud"):
