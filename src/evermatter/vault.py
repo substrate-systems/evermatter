@@ -9661,8 +9661,8 @@ def yaml_scalar(value: Any) -> str:
     s = str(value)
     try:
         parsed = yaml.load(s, Loader=scalar_loader(s))  # noqa: S506 - safe schema only
-    except (yaml.YAMLError, UnicodeError):
-        parsed = None
+    except FRONTMATTER_PARSE_ERRORS:
+        parsed = None  # A date that no calendar has, or a bare tag: no reader gives such a text back without quotes.
     needs_quote = (
         not isinstance(parsed, str)
         or parsed != s
@@ -11577,14 +11577,19 @@ def _machinery_markdown(vault_root: Path) -> list[str]:
     return found
 
 
+def _machinery_on_disk(root: Path) -> Mapping[str, list[str]]:
+    """The basename index of the files below the machinery folders, listed again only after `machinery_changed`."""
+    if (on_disk := _MACHINERY_ON_DISK.get(root)) is None:
+        on_disk = _MACHINERY_ON_DISK[root] = obsidian_links.build_index(_machinery_markdown(root))
+    return on_disk
+
+
 def _machinery_index(vault_root: Path) -> Mapping[str, list[str]]:
     """The basename index of every Markdown file below a machinery folder: the kept listing of the disk, and in a
     store-mode vault the stored pages too, read from the store's path index each time because a store commit
     changes them with no writer hook. Obsidian lists a stored page's file as well, so the two lists are joined."""
     root = Path(vault_root)
-    on_disk = _MACHINERY_ON_DISK.get(root)
-    if on_disk is None:
-        on_disk = _MACHINERY_ON_DISK[root] = obsidian_links.build_index(_machinery_markdown(root))
+    on_disk = _machinery_on_disk(root)
     stored = _machinery_stored(root)
     if not stored:
         return on_disk
@@ -13248,9 +13253,10 @@ def prepend_log_entry(
 # Rotate when the live log exceeds 128 KiB. Every write rewrites the whole live log, and a save that arrives
 # meanwhile waits for that rewrite, so the live log stays small.
 LOG_ROTATE_BYTES_DEFAULT = 128 * 1024
-# A rotation keeps the newest entries that fit in a quarter of the threshold, and at least this many, which
-# index.md's recent-activity list reads, while they fit in half the threshold.
+# Keep one recent-activity window while it fits in half the byte budget. Leave another
+# window for growth so short entries do not cause a rotation on every save.
 LOG_ROTATE_KEEP_ENTRIES = 50
+LOG_ROTATE_ENTRIES = 2 * LOG_ROTATE_KEEP_ENTRIES
 
 _LOG_ENTRY_START_RE = re.compile(r"^## \[", re.MULTILINE)
 
@@ -13299,24 +13305,24 @@ def plan_log_content(
 
     threshold = _log_rotate_bytes()
     log_bytes = log_text.encode("utf-8")
-    sep_idx, separator = _find_log_separator(log_text) if len(log_bytes) > threshold else (-1, "")
+    over_bytes = len(log_bytes) > threshold
+    candidate = over_bytes or log_text.count("\n## [") > LOG_ROTATE_ENTRIES
+    sep_idx, separator = _find_log_separator(log_text) if candidate else (-1, "")
     keep = 0
     starts: list[int] = []
     if sep_idx != -1:
         head_end = sep_idx + len(separator)
         entries_text = log_text[head_end:]
         starts = [match.start() for match in _LOG_ENTRY_START_RE.finditer(entries_text)]
-        fit_quarter = fit_half = 0
-        if starts:
+        if starts and (over_bytes or len(starts) > LOG_ROTATE_ENTRIES):
             kept_bytes = len(log_text[: head_end + starts[0]].encode("utf-8"))
             for start, end in zip(starts, [*starts[1:], len(entries_text)], strict=True):
                 kept_bytes += len(entries_text[start:end].encode("utf-8"))
-                if kept_bytes > threshold // 2:
+                if kept_bytes > threshold // 2 or keep == LOG_ROTATE_KEEP_ENTRIES:
                     break
-                fit_half += 1
-                fit_quarter += kept_bytes <= threshold // 4
-        # The entry floor stops at half the threshold, so every rotation moves at least half of it.
-        keep = max(fit_quarter, min(LOG_ROTATE_KEEP_ENTRIES, fit_half))
+                keep += 1
+        else:
+            keep = len(starts)
     rotate = len(starts) > keep
     if operation_token is None:
         if not rotate:
@@ -13471,7 +13477,7 @@ def plan_log_writes(
 
 
 def _operation_log_paths(vault_root: Path) -> list[Path]:
-    """The live log, then the rotated archives oldest first."""
+    """The live log, then archives in stable filename order. Token hashes tell no time."""
     root = kb_root(vault_root)
     from .vault_store import ownership
     from .vault_store import read as store_read
@@ -13565,19 +13571,17 @@ def read_operation_log(vault_root: Path) -> dict[str, Any]:
 def latest_operation_id(vault_root: Path, path: str) -> str | None:
     """The `operation_id` of the newest logged write to `path`, or None when none carries one.
 
-    "Newest" is the largest server time among the provenance fences of the first log file
-    that holds one for `path`. Files are read newest first, the live log and then the
-    archives from the latest down, because rotation moves only the oldest entries out of the
-    live log. The scan stops at that file, so a recent write never reads the archives.
+    Rotation moves only the oldest entries, so a live match needs no archive reads.
+    Otherwise compare server times across all the archives.
     """
     paths = _operation_log_paths(vault_root)
     parser = MarkdownIt("commonmark")
-    for log_path in (paths[0], *reversed(paths[1:])):
+    newest: tuple[str, str] | None = None
+    for log_path in paths:
         try:
             text, _guard = read_guarded_text(vault_root, log_path)
         except (OSError, UnicodeError, ValueError):
             continue
-        newest: tuple[str, str] | None = None
         for entry in _operation_log_entries(text, parser):
             data = entry.get("provenance")
             if not isinstance(data, dict) or data.get("path") != path:
@@ -13586,9 +13590,9 @@ def latest_operation_id(vault_root: Path, path: str) -> str | None:
             if isinstance(stamp, str) and isinstance(operation_id, str) and operation_id:
                 if newest is None or stamp > newest[0]:
                     newest = (stamp, operation_id)
-        if newest is not None:
+        if log_path == paths[0] and newest is not None:
             return newest[1]
-    return None
+    return newest[1] if newest is not None else None
 
 
 def operation_log_lines(
@@ -13624,7 +13628,7 @@ def operation_log_lines(
                 remaining = max_archive_bytes - archive_bytes
                 if remaining <= 0:
                     return lines, False
-                # Tiny segments still cost a file open. Charge the minimum that default rotation moves.
+                # Even a tiny segment costs a file open. Keep the same charge for a count-based rotation.
                 archive_bytes += min_archive_cost
                 data, _guard = read_bounded_guarded_bytes(
                     vault_root, relative_posix(log_path, vault_root), limit=remaining,
@@ -13665,18 +13669,10 @@ def plan_log_writes_many(
 
 
 def rotate_log_if_needed(vault_root: Path) -> str | None:
-    """Size-triggered rotation of `<managed root>/log.md`.
+    """Rotate the live log when it exceeds either its byte limit or its entry limit.
 
-    Every write op reads + rewrites log.md WHOLE (append-only feed, newest
-    first), so an unbounded log makes every write O(log size). Past
-    `EVERMATTER_LOG_ROTATE_BYTES` (default `LOG_ROTATE_BYTES_DEFAULT`) every entry older than the
-    newest ones that fit in a quarter of the threshold moves — byte-exact — to
-    `<managed root>/_archive/logs/log-<token-hash>.md`. `_archive/` is excluded
-    from find/index walks AND from every incremental index path (the
-    exclusion-parity guard), so archives are inert; nothing is ever deleted.
-    At least `LOG_ROTATE_KEEP_ENTRIES` stay while they fit in half the threshold; they
-    preserve index.md's cap-50 Recent-activity derivation and
-    recent `get(include_history)` reads; older history lives on in the archive files.
+    The newest entries stay up to the recent-activity cap and half the byte limit.
+    Older entries move byte for byte to `_archive/logs/log-<token-hash>.md`.
 
     Returns a one-line note when rotation ran (callers may surface it), None
     otherwise. Best-effort by contract: any failure logs and leaves log.md
@@ -13684,9 +13680,10 @@ def rotate_log_if_needed(vault_root: Path) -> str | None:
     """
     log_file = kb_root(vault_root) / "log.md"
     try:
-        if not log_file.exists() or log_file.stat().st_size <= _log_rotate_bytes():
+        try:
+            text, live_guard = read_guarded_text(vault_root, log_file)
+        except FileNotFoundError:
             return None
-        text, live_guard = read_guarded_text(vault_root, log_file)
         plan = plan_log_content(vault_root, log_text=text, live_guard=live_guard)
         if plan.rotation_note is None:
             return None
