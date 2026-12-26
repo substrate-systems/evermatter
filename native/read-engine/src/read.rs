@@ -2154,6 +2154,7 @@ mod tests {
             ("Quay.md", "missing", Some(id_head(None, "Quay.md"))),
             ("Pier.md", "missing", None),
             ("Mole.md", "valid", Some(id_head(None, "Mole.md"))),
+            ("New berth.md", "missing", Some(id_head(None, "Old berth.md"))),
         ] {
             conn.execute("INSERT INTO identities(path, status, path_head) VALUES (?, ?, ?)", (path, status, head)).unwrap();
         }
@@ -2161,7 +2162,8 @@ mod tests {
         assert_eq!(hashed("Pier.md"), Ok("Pier.md".into()), "a row that an older release wrote");
         assert_eq!(hashed("Buoy.md"), Ok("Buoy.md".into()), "a page that waits for its rows");
         assert_eq!(hashed("Mole.md"), Err(Reason::NameUnresolved), "a page with an id of its own");
-        assert_eq!(hashed("Reef.md"), Err(Reason::NameUnresolved), "no page");
+        assert_eq!(hashed("Reef.md"), Err(Reason::NameUnresolved), "no row, so Python looks further");
+        assert_eq!(hashed("Old berth.md"), Err(Reason::NameUnresolved), "a row that an older release moved");
     }
 
     /// Catches an engine that answers for a unit whose links Python shows, or of which Python says that it cannot tell.

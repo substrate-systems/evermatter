@@ -2269,18 +2269,10 @@ def store_owners_by_prefix(vault_root: Path, prefix: str) -> tuple[str, ...] | N
     derivation trails its stored bytes, so a page saved a moment ago is found by its id at once.
     """
     root = Path(vault_root)
-    # The first string after every one that starts with ``prefix``, for an index range.
-    end = prefix[:-1] + chr(ord(prefix[-1]) + 1)
+    end = _prefix_end(prefix)
 
     def owners(conn: sqlite3.Connection) -> tuple[str, ...]:
-        rows = [
-            (str(exomem_id), str(path))
-            for exomem_id, path in conn.execute(
-                f"SELECT exomem_id, path FROM {_identities(conn)} "  # noqa: S608
-                "WHERE status = 'valid' AND exomem_id >= ? AND exomem_id < ?",
-                (prefix, end),
-            )
-        ]
+        rows = _rows_by_prefix(conn, prefix)
         # A row of a pending page is stale: the page's bytes decide, as in ``_owners_at``.
         pending = _underived_identities(conn, root, {path for _id, path in rows})
         found = {exomem_id for exomem_id, path in rows if path not in pending}
@@ -2294,12 +2286,40 @@ def store_owners_by_prefix(vault_root: Path, prefix: str) -> tuple[str, ...] | N
     return _from_store_identities(vault_root, owners)
 
 
+def _prefix_end(prefix: str) -> str:
+    """The first string after every one that starts with ``prefix``, for an index range."""
+    return prefix[:-1] + chr(ord(prefix[-1]) + 1)
+
+
+def _rows_by_prefix(conn: sqlite3.Connection, prefix: str) -> list[tuple[str, str]]:
+    """The id and path of each identity row whose well-formed id starts with ``prefix``, by the id index."""
+    return [
+        (str(exomem_id), str(path))
+        for exomem_id, path in conn.execute(
+            f"SELECT exomem_id, path FROM {_identities(conn)} "  # noqa: S608
+            "WHERE status = 'valid' AND exomem_id >= ? AND exomem_id < ?",
+            (prefix, _prefix_end(prefix)),
+        )
+    ]
+
+
+def sidecar_owners_by_prefix(vault_root: Path, prefix: str) -> tuple[str, ...]:
+    """The well-formed ids in a file-mode vault's reference sidecar that start with ``prefix``."""
+    conn = ReferenceIndex(Path(vault_root))._current_readonly_connection()
+    if conn is None:
+        return ()
+    with contextlib.closing(conn):
+        return tuple(sorted({exomem_id for exomem_id, _path in _rows_by_prefix(conn, prefix)}))
+
+
 def paths_by_path_head(vault_root: Path, head: str) -> tuple[str, ...] | None:
     """The pages that hold no well-formed id and whose path hashes to ``head`` (``page_ids.id_head``),
     from the store's identity rows or the reference sidecar; None when a file-mode vault has no sidecar.
 
     One seek of the path-head index, whatever the number of pages. In store mode a page whose
-    derivation trails its stored bytes answers from those bytes, as in ``store_owners_by_prefix``.
+    derivation trails its stored bytes answers from those bytes, as in ``store_owners_by_prefix``;
+    past ``derivation.UNDERIVED_CAP`` waiting pages, one that has no row yet is not looked for.
+    No answer does not prove that no page has the head: a page outside the managed folder has no row.
     The sidecar can trail a file, so its answer is a candidate that the caller checks.
     """
     root = Path(vault_root)
@@ -2308,11 +2328,13 @@ def paths_by_path_head(vault_root: Path, head: str) -> tuple[str, ...] | None:
         from .vault_store import derivation
 
         rows = set(_paths_headed(conn, head))
+        queued = conn.execute(
+            "SELECT path FROM store_derivation_queue WHERE operation = ? LIMIT ?",
+            (derivation.DERIVE, derivation.UNDERIVED_CAP + 1),
+        ).fetchall()
         waiting = {
             str(path)
-            for (path,) in conn.execute(
-                "SELECT path FROM store_derivation_queue WHERE operation = ?", (derivation.DERIVE,)
-            )
+            for (path,) in (queued if len(queued) <= derivation.UNDERIVED_CAP else ())
             if page_ids.id_head(None, path) == head
         }
         pending = _underived_identities(conn, root, rows | waiting)
@@ -2330,19 +2352,21 @@ def paths_by_path_head(vault_root: Path, head: str) -> tuple[str, ...] | None:
 
 
 def _paths_headed(conn: sqlite3.Connection, head: str) -> list[str]:
-    """The paths of the identity rows without a well-formed id whose path hashes to ``head``."""
+    """The paths of the identity rows without a well-formed id whose path hashes to ``head``.
+
+    Each path is hashed again: a release without the column moves a row and leaves the head of its old path.
+    """
     select = f"SELECT path FROM {_identities(conn)} WHERE status <> 'valid' AND"  # noqa: S608
     try:
-        found = [str(path) for (path,) in conn.execute(f"{select} path_head = ?", (head,))]
+        rows = conn.execute(f"{select} path_head = ?", (head,)).fetchall()
         # Rows that a release without the column wrote since the last writer opened: usually none.
-        unknown = conn.execute(f"{select} path_head IS NULL")
+        rows += conn.execute(f"{select} path_head IS NULL")
     except sqlite3.OperationalError as error:
         if "path_head" not in str(error):
             raise
         # No writer of this release has opened the file yet: the id index still narrows the rows.
-        found, unknown = [], conn.execute(f"{select} exomem_id IS NULL")
-    found.extend(str(path) for (path,) in unknown if page_ids.id_head(None, path) == head)
-    return found
+        rows = conn.execute(f"{select} exomem_id IS NULL").fetchall()
+    return [str(path) for (path,) in rows if page_ids.id_head(None, path) == head]
 
 
 def _identities(conn: sqlite3.Connection) -> str:
