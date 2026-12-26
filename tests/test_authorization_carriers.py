@@ -380,3 +380,76 @@ def test_stdio_refuses_invalid_utf8_without_normalizing_it(monkeypatch) -> None:
     assert isinstance(first, authorization_transport.AuthorizationEnvelopeUnavailable)
     assert isinstance(second, SessionMessage)
     assert second.message.id == 2
+
+
+@pytest.mark.timeout(180)  # longer than the test's own deadline, so a stall fails with its reason
+def test_a_child_process_never_waits_on_the_client_pipe() -> None:
+    # The server waits for the next message while a tool call starts a child that inherits descriptor 0. The
+    # child reads the end of an empty input at once, and the later message still reaches the server.
+    import subprocess
+    import sys
+    import threading
+
+    script = """
+import subprocess, sys
+import anyio
+from evermatter.governance.authorization_transport import sanitized_stdio_server
+
+async def main():
+    async with sanitized_stdio_server() as (reader, writer):
+        first = await reader.receive()
+        child = await anyio.to_thread.run_sync(lambda: subprocess.run(
+            [sys.executable, "-c", "import sys; print(repr(sys.stdin.read()))"],
+            stdout=subprocess.PIPE, text=True, timeout=30,
+        ))
+        print(first.message.id, child.stdout.strip(), file=sys.stderr, flush=True)
+        second = await reader.receive()
+        print(second.message.id, file=sys.stderr, flush=True)
+        await writer.aclose()
+
+anyio.run(main)
+"""
+    server = subprocess.Popen(
+        [sys.executable, "-c", script],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+    )
+    deadline = threading.Timer(90, server.kill)  # ends the first read when the server stalls before it prints
+    deadline.start()
+    try:
+        server.stdin.write('{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
+        server.stdin.flush()
+        lines = []
+        for line in server.stderr:
+            lines.append(line.strip())
+            if line.startswith("1 "):
+                break
+        assert lines[-1:] == ["1 ''"], lines
+        _, rest = server.communicate('{"jsonrpc":"2.0","id":2,"method":"ping"}\n', timeout=60)
+        assert "2" in rest.split(), rest
+        assert server.returncode == 0, rest
+    finally:
+        deadline.cancel()
+        server.kill()
+        server.wait()
+
+
+def test_the_private_copy_of_stdin_is_not_inherited_and_is_closed() -> None:
+    import subprocess
+    import sys
+
+    script = """
+import os
+from evermatter.governance.authorization_transport import _private_stdin
+
+with _private_stdin() as pipe:
+    private = pipe.fileno()
+    print(private != 0, os.get_inheritable(private), os.read(0, 1), pipe.readline())
+try:
+    os.fstat(private)
+except OSError:
+    print("closed", os.read(0, 5))
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", script], input=b"first\n", capture_output=True, timeout=60,
+    )
+    assert done.stdout.decode().splitlines() == ["True False b'' b'first\\n'", "closed b''"], done.stderr

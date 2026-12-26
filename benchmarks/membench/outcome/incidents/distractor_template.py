@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
-import fcntl
 import hashlib
 import json
 import os
@@ -28,6 +27,14 @@ import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
+
+if os.name == "nt":
+    from filelock import FileLock
+else:
+    import fcntl
+
+#: How long a Windows runner waits for another runner's template before it plants directly.
+WINDOWS_LOCK_SECONDS = 900
 
 #: Off only for the control run that compares a unit's stages with and without the template.
 ENABLED = True
@@ -83,6 +90,13 @@ def _digest(files: Mapping[str, str]) -> str:
 @contextlib.contextmanager
 def _locked(path: Path) -> Iterator[None]:
     """One maker per template: a second runner that wants it waits for the first and then reads it."""
+    if os.name == "nt":
+        # Windows has no flock. A bounded wait ends in filelock's Timeout, which `lay` turns into a direct planting,
+        # also where the cache folder refuses the lock file.
+        with FileLock(str(path), timeout=WINDOWS_LOCK_SECONDS):
+            yield
+        return
+    # Elsewhere the lock stays the flock on a file that is never removed, which earlier runners also take.
     with path.open("w") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:

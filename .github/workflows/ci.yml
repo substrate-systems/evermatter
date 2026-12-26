@@ -523,7 +523,8 @@ jobs:
     name: Windows held filesystem (native NTFS)
     if: *not-release-pr
     runs-on: windows-latest
-    timeout-minutes: 12
+    # The collection step and the installed journey take up to fourteen of these minutes.
+    timeout-minutes: 26
     steps:
       - uses: actions/checkout@v4
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
@@ -584,6 +585,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "failed to verify per-volume 8.3 alias creation"
           }
+      - name: Every test module loads on Windows
+        if: needs.scope.outputs.docs_only != 'true'
+        # A module-level import of a POSIX-only name (fcntl, resource, signal.SIGHUP) stops the
+        # whole cross-platform run at collection, so no Windows test runs at all. Collecting
+        # here names such an import on the pull request that adds it.
+        timeout-minutes: 6
+        env:
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
+          EVERMATTER_DISABLE_CLIP: "1"
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_WARMUP: "1"
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: uv run --frozen --python 3.13 python -m pytest --collect-only -qq -p no:cacheprovider tests
       - name: Personal crop links on Windows
         if: needs.scope.outputs.full == 'true' || contains(needs.scope.outputs.changed_tests, 'tests/test_derivative_links.py')
         run: >-
@@ -661,6 +675,12 @@ jobs:
           or test_caller_supplied_completed_text_backfills_missing_provenance_in_place
           or test_bounded_reconcile_skips_converged_prefix_and_advances_later_work"
           --session-timeout=600
+      - name: Installed journey on Windows
+        if: needs.scope.outputs.docs_only != 'true'
+        # A person's first use on Windows: install this tree's wheel into a fresh environment,
+        # set it up, save, find it again, restart, and see an edit made outside the product.
+        timeout-minutes: 8
+        run: uv run --frozen --python 3.13 python scripts/e2e_windows_journey.py --budget-seconds 420
       # The Windows reading of the stat floor that OpenSpec change drop-store-mode-tree-walks gates its listing
       # cache on (task 1.1b). It measures and never gates. The change's second pull request removes both steps.
       - name: Owned-folder walk share and stat floor (measurement)
@@ -717,14 +737,20 @@ jobs:
         with: *setup-uv-inputs
       - name: Save a link end to end against a local site
         # The lean matrix has no `link` extra, so the link modules skip there; this job opts in.
-        run: uv run --frozen --extra link python -m pytest tests/test_link_save.py tests/test_link_save_file.py tests/test_link_resolver_child.py tests/test_link_acquisition_media_text.py tests/test_link_acquisition_media_text_store.py -q
-      - name: Batched speech decode on the locked engine, with planted answers
+        # The remux case of the media readers needs yt-dlp too, so the frame-codecs job skips it.
+        run: |
+          uv run --frozen --extra link python -m pytest tests/test_link_save.py tests/test_link_save_file.py tests/test_link_resolver_child.py tests/test_link_acquisition_media_text.py tests/test_link_acquisition_media_text_store.py -q
+          uv run --frozen --extra link python -m pytest tests/test_media_open.py -m frame_codecs -k link_save -q
+      - name: Page text, and batched speech decode on the locked engine with planted answers
         # No other pull request job installs the speech engine, so this module skips there. It runs in this job
         # because the engine shares PyAV with the link extra. The CUDA wheels stay out: they are over 1 GB, and
-        # the test loads no model.
+        # the test loads no model. The media extra also brings the page-text extractor, which the link extra leaves out.
         run: |
           uv sync --frozen --extra media --no-install-package nvidia-cublas-cu12 --no-install-package nvidia-cudnn-cu12 --no-install-package nvidia-cuda-nvrtc-cu12
-          uv run --frozen --no-sync python -m pytest tests/test_batched_speech.py -q
+          uv run --frozen --no-sync python -m pytest tests/test_batched_speech.py tests/test_page_text.py -q
+      - name: PDF previews with the PDF reader
+        # The decoder job installs no PDF reader, so these cases skip there. The step above installed it.
+        run: uv run --frozen --no-sync python -m pytest tests/test_media_previews.py -k pdf -m frame_codecs -q
 
   product-e2e:
     needs: scope
@@ -809,7 +835,7 @@ jobs:
           -o faulthandler_timeout=100
           tests/test_cloud_video_frames.py tests/test_video_frames.py tests/test_audio_read.py tests/test_audio_excerpt.py
           tests/test_cloud_image_view.py tests/test_image_view.py tests/test_derivative_links.py
-          tests/test_media_previews.py tests/test_camera_raw.py tests/test_heic.py
+          tests/test_media_previews.py tests/test_media_open.py tests/test_camera_raw.py tests/test_heic.py
           tests/test_media_preview_recovery.py tests/test_capture_metadata.py
           tests/test_capture_backfill.py tests/test_capture_backfill_store.py tests/test_capture_recovery.py tests/test_capture_match.py
           tests/test_speech_attach_door.py tests/test_speech_track_containers.py tests/test_speech_track_door.py

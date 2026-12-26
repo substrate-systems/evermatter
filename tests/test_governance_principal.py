@@ -120,6 +120,34 @@ def test_http_request_with_only_excluded_headers_is_not_stdio_owner() -> None:
     assert resolve_mcp_principal().issuer_family == "mcp-local-stdio"
 
 
+@pytest.mark.parametrize(
+    ("key", "authorization", "resolved"),
+    [
+        pytest.param("own-key", b"Bearer own-key", True, id="own-key"),
+        pytest.param("own-key", b"Bearer another-value", False, id="another-value"),
+        pytest.param("own-key", b"Bearer own-key\xe9", False, id="not-ascii"),
+        pytest.param("", b"Bearer own-key", False, id="no-key-set"),
+    ],
+)
+def test_without_sign_in_only_the_services_own_key_is_an_identity(
+    monkeypatch: pytest.MonkeyPatch, key: str, authorization: bytes, resolved: bool
+) -> None:
+    from fastmcp.server.dependencies import _current_http_request
+    from starlette.requests import Request
+
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", key)
+    request = Request({"type": "http", "method": "POST", "path": "/mcp", "headers": [(b"authorization", authorization)]})
+    token = _current_http_request.set(request)
+    try:
+        who = resolve_mcp_principal()
+    finally:
+        _current_http_request.reset(token)
+    assert who.resolved is resolved
+    # The key's own identity is the one that existing grants for this caller name.
+    expected = normalize_audience(subject=key, issuer="bearer") if resolved else MOST_RESTRICTIVE_AUDIENCE
+    assert who.audience_id == expected
+
+
 def test_stdio_authorization_request_stays_the_local_owner() -> None:
     """The stdio transport binds its own header-less request; that is not HTTP."""
     from fastmcp.server.dependencies import _current_http_request

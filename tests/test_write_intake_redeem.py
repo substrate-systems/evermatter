@@ -282,15 +282,16 @@ def test_a_refused_status_move_is_redeemed_with_the_changes_that_it_lacked(vault
     seed_vault(vault)
     added, _ = _inbox_item(mcp)
     refused = _mcp_call(mcp, "edit_plan_item", {
-        "collection": PLANNING_PATH, "plan_item": added["id"], "why": "it is back", "status": "completed"})["error"]
+        "collection": PLANNING_PATH, "plan_item": added["id"], "why": "it is back", "status": "planned"})["error"]
     assert refused["code"] == "INVALID_PLAN"
 
     saved = _mcp_call(mcp, "manage_memory", _redeem(refused["kept"]["ref"], {
-        "changes": {"commitment": "committed", "horizon": "week", "lifecycle": "archived"}}))
+        "changes": {"commitment": "considering", "horizon": "week"}}))
 
     assert "error" not in saved, saved["error"]["message"]
     assert saved["redeemed"]["state"] == "applied"
-    assert (_plan_row(mcp)["status"], _plan_row(mcp)["lifecycle"]) == ("completed", "archived")
+    row = _plan_row(mcp)
+    assert (row["status"], row["commitment"], row["horizon"]) == ("planned", "considering", "week")
 
 
 @pytest.mark.parametrize("by_id", [False, True], ids=["title", "page-id"])

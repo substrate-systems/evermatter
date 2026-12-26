@@ -1245,11 +1245,11 @@ def _spool_original(vault_root: Path, path: str, who):
         return original_path, file_name, suffix, descriptor["sha256"], spool, store
 
 
-def _child_environment(spool_dir: Path) -> dict[str, str]:
-    # The child gets an allow-listed environment; `_CHILD_ENV_KEYS` names the constraint.
+def child_environment(scratch: Path) -> dict[str, str]:
+    """The allow-listed environment of a decode child; `_CHILD_ENV_KEYS` names the constraint."""
     env = {name: os.environ[name] for name in _CHILD_ENV_KEYS if os.environ.get(name)}
     # A codec's scratch lands beside the spool: private, and disk-backed for the same reason.
-    env["TMPDIR"] = str(spool_dir)
+    env["TMPDIR"] = str(scratch)
     env["OPENBLAS_NUM_THREADS"] = env["OMP_NUM_THREADS"] = env["MKL_NUM_THREADS"] = "1"
     return env
 
@@ -1611,7 +1611,7 @@ def _decode_in_child(
                         str(deadline + CHILD_ALARM_GRACE_SECONDS),
                     ],
                     stdin=spool, stdout=output, stderr=subprocess.DEVNULL,
-                    env=_child_environment(store), start_new_session=os.name == "posix",
+                    env=child_environment(store), start_new_session=os.name == "posix",
                 )
             except OSError as error:
                 # A fork the cell cannot make is the same answer again: the original

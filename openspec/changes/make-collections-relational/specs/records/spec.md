@@ -70,7 +70,7 @@
 
 #### Scenario: The manifest is drafted from the row
 - **WHEN** the server drafts the collection from the row
-- **THEN** the title is `collection`, the declared natural key is required, each key of `item` is a field typed from its value's JSON shape (string, number for every JSON number, boolean, or date for an ISO calendar-date string, or from a measured value `{value, unit}`, which types a number field with that `unit`), the manifest declares no saved views, rollups or derived rows, and declares a reference on each field that `references` names, and storage is the vault's default
+- **THEN** the title is `collection`, the declared natural key is required, each key of `item` is a field typed from its value's JSON shape (string, number for every JSON number, boolean, or date for an ISO calendar-date string, or from a measured value `{value, unit}`, which types a number field with that `unit`; the row's own `sensitivity` classes type an array of strings), the manifest declares no saved views, rollups or derived rows, and declares a reference on each field that `references` names, and storage is the vault's default
 
 #### Scenario: The receipt names the creation and the row
 - **WHEN** the call commits
@@ -209,7 +209,7 @@
 - **THEN** the field is declared as a number and both rows commit
 
 #### Scenario: A field that cannot be typed from one row is refused
-- **WHEN** `new_fields` names an undeclared field whose value is null, a list or an object other than a measured value
+- **WHEN** `new_fields` names an undeclared field whose value is null, a list other than the row's own `sensitivity` classes, or an object other than a measured value
 - **THEN** the call is refused naming the field type and the collection is unchanged
 
 #### Scenario: A field is added after a last field written as a block

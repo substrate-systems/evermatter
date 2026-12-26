@@ -866,6 +866,9 @@ def inspect(
 # a page must not serialize every other page's unit/dependency descriptors.
 STORE_VERSION = 4
 MAX_SERVED_ORIGINS = 64
+#: How long a whole pass waits for the write of another one. Two passes can end together, and one that gives up here
+#: throws away all that it read.
+PERSIST_WAIT_SECONDS = 10.0
 
 
 def store_path(root: Path) -> Path:
@@ -880,7 +883,7 @@ def persist(root: Path, index: Mapping[str, Any]) -> dict[str, Any]:
     from . import state_paths
 
     state_paths.ensure_vault_state_dir(root)
-    with sqlite3.connect(store_path(root), timeout=0.1) as connection:
+    with sqlite3.connect(store_path(root), timeout=PERSIST_WAIT_SECONDS) as connection:
         connection.executescript("""
             CREATE TABLE IF NOT EXISTS rows (section TEXT, key TEXT, payload TEXT,
                 PRIMARY KEY(section,key));

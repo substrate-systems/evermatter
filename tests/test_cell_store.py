@@ -26,6 +26,8 @@ from evermatter.vault_store import availability, mode
 CELL = "abcdefghijklmnop"
 FIRST, SECOND = "0123abcd", "4567ef01"
 CELL_RELEASED = RELEASED | {capability.VAULT_STORE_CLOUD_V1}
+#: What this build ships, read before any fixture replaces it.
+SHIPPED = capability.RELEASED
 #: Every variable that an embedded coordinator sets, so the test's monkeypatch restores each one.
 LEASE_VARIABLES = (
     "EVERMATTER_WRITER_LEASE_URL", "EVERMATTER_WRITER_LEASE_TOPOLOGY", "EVERMATTER_WRITER_LEASE_VAULT_ID",
@@ -69,6 +71,15 @@ def test_cell_init_migrates_on_its_key_through_the_entry(cell, monkeypatch, caps
     report = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert report["vault_store"] == {"mode": mode.STORE_MODE, "last_outcome": cell_store.MIGRATED}
     assert mode.store_mode_active(root)
+
+
+def test_the_shipped_build_moves_only_a_cell_that_has_a_key(cell, monkeypatch):
+    """Defect: the release refuses the key that its controller renders, or moves a cell that nobody named."""
+    root, host = cell
+    monkeypatch.setattr(capability, "RELEASED", SHIPPED)
+    assert step(root, host, None, monkeypatch) == {"mode": mode.FILE_MODE, "last_outcome": None}
+    assert step(root, host, f"migrate:{FIRST}", monkeypatch) == {
+        "mode": mode.STORE_MODE, "last_outcome": cell_store.MIGRATED}
 
 
 def test_a_start_without_a_key_keeps_the_last_code(cell, monkeypatch):

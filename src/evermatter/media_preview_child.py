@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import signal
 import struct
 import sys
 import time
+from contextlib import closing
+from enum import IntEnum
 from typing import BinaryIO
 
 MAX_SIDE = 512
@@ -15,25 +18,56 @@ MAX_SIDE = 512
 _MAX_VIDEO_PIXELS = 16_000_000
 
 
-def _video_poster(source: BinaryIO, inline_bytes: int) -> bytes:
-    import av
+class PdfFailure(IntEnum):  # nosemgrep: ep-word-set -- fixed exit codes of the PDF preview child
+    NO_RENDERER = 2
+    ENCRYPTED = 3
+    UNREADABLE = 4
+    TOO_LARGE = 5
 
+
+def _pdf_poster(source: BinaryIO, inline_bytes: int) -> bytes | PdfFailure:
+    try:
+        import pypdfium2 as pdfium
+    except (ImportError, OSError):
+        return PdfFailure.NO_RENDERER
+
+    from .image_view import _jpeg, _TooLarge, fit_jpeg
+
+    try:
+        with pdfium.PdfDocument(source) as document:
+            if pdfium.raw.FPDF_GetSecurityHandlerRevision(document) >= 0:
+                return PdfFailure.ENCRYPTED
+            if not pdfium.raw.FPDF_DocumentHasValidCrossReferenceTable(document) or not len(document):
+                return PdfFailure.UNREADABLE
+            with closing(document[0]) as page:
+                width, height = page.get_size()
+                if not all(math.isfinite(side) and side > 0 for side in (width, height)):
+                    return PdfFailure.UNREADABLE
+                # PDFium rounds the raster up to whole pixels.
+                scale = min(1.0, math.nextafter(MAX_SIDE / max(width, height), 0.0))
+                with closing(page.render(scale=scale)) as bitmap, closing(bitmap.to_pil()) as image:
+                    return fit_jpeg(image, inline_bytes, _jpeg)[0]
+    except pdfium.PdfiumError as error:
+        if error.err_code in (pdfium.raw.FPDF_ERR_PASSWORD, pdfium.raw.FPDF_ERR_SECURITY):
+            return PdfFailure.ENCRYPTED
+        return PdfFailure.UNREADABLE
+    except (MemoryError, _TooLarge):
+        return PdfFailure.TOO_LARGE
+
+
+def _video_poster(source: BinaryIO, inline_bytes: int) -> bytes:
+    from . import media_open
     from .video_frames import _encode_jpeg
 
-    def refuse_secondary_open(*_args):
-        raise OSError("preview decoding permits only the original")
-
     codec_options = {"max_pixels": str(_MAX_VIDEO_PIXELS), "threads": "1"}
-    with av.open(
+    with media_open.open_media(
         source,
         options={
             **codec_options,
-            "protocol_whitelist": "none",
             "probesize": str(1024 * 1024),
             "analyzeduration": "1000000",
             "max_probe_packets": "64",
         },
-        io_open=refuse_secondary_open,
     ) as container:
         if not container.streams.video:
             raise ValueError("no video stream")
@@ -151,6 +185,12 @@ def main() -> int:
         from .image_view import render_preview
 
         jpeg = render_preview(source, suffix, max_side=MAX_SIDE, inline_bytes=inline_bytes)
+    elif kind == "pdf":
+        # A PDFium allocation abort must not write the original into a core dump.
+        _limit(resource.RLIMIT_CORE, 0)
+        jpeg = _pdf_poster(source, inline_bytes)
+        if isinstance(jpeg, PdfFailure):
+            return int(jpeg)
     else:
         jpeg = _video_poster(source, inline_bytes)
     if not jpeg or len(jpeg) > max_bytes:

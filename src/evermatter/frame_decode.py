@@ -22,7 +22,7 @@ from contextlib import contextmanager
 from fractions import Fraction
 from typing import BinaryIO
 
-from . import media_clock, mode
+from . import media_clock, media_open, mode
 
 # Settings, read like the other media settings (`EVERMATTER_<NAME>`, else the machine's config key, else the
 # default). The cap is a frame count chosen from the synthetic probe's 1080p H.264 scene-cut-only cell
@@ -137,10 +137,9 @@ class Timeline:
 def open_timeline(source: BinaryIO, *, cap: int | None = None, deadline: float | None = None,
                   stats: Stats | None = None) -> Iterator[Timeline | None]:
     """The source's first video stream as a `Timeline`, or None when it has none."""
-    import av
 
     source.seek(0)
-    with av.open(source) as container:
+    with media_open.open_media(source) as container:
         if not container.streams.video:
             yield None
             return

@@ -119,6 +119,9 @@ LOCALHOST_SELECTOR = ("kubernetes.io/arch=amd64,"
                       "node-restriction.kubernetes.io/exomem-seccomp-cellctl-0123456789ab=installed,"
                       "node-role.kubernetes.io/control-plane=true")
 
+#: Windows has no SIGHUP; the tests that send it run on Linux only, but their parameters are read on import.
+_SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
+
 
 def seccomp_node(ready: str, *, unschedulable: bool = False) -> dict:
     return {"metadata": {"name": "node-1"}, "spec": {"unschedulable": unschedulable},
@@ -1616,7 +1619,7 @@ class Signalled(Recorded):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="SIGHUP and SIGTERM semantics are POSIX")
-@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP], ids=["sigterm", "sighup"])
+@pytest.mark.parametrize("number", [signal.SIGTERM, _SIGHUP], ids=["sigterm", "sighup"])
 def test_a_sigterm_or_sighup_during_an_apply_ends_the_approval_and_exits_with_the_signals_status(
     tmp_path: Path, number: int
 ) -> None:
@@ -2307,7 +2310,7 @@ def test_a_run_whose_upgrade_fails_ends_the_approval_and_waits_for_no_canary(
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="SIGHUP and SIGTERM semantics are POSIX")
-@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP], ids=["sigterm", "sighup"])
+@pytest.mark.parametrize("number", [signal.SIGTERM, _SIGHUP], ids=["sigterm", "sighup"])
 def test_a_sigterm_or_sighup_while_a_run_upgrades_ends_the_approval_and_never_undoes(
     tmp_path: Path, no_waiting, number: int
 ) -> None:
@@ -2330,7 +2333,7 @@ def test_a_sigterm_or_sighup_while_a_run_upgrades_ends_the_approval_and_never_un
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="SIGHUP and SIGTERM semantics are POSIX")
-@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP], ids=["sigterm", "sighup"])
+@pytest.mark.parametrize("number", [signal.SIGTERM, _SIGHUP], ids=["sigterm", "sighup"])
 def test_a_sigterm_or_sighup_while_a_run_waits_for_the_canary_ends_nothing_and_says_the_outcome_is_unknown(
     tmp_path: Path, no_waiting, capsys, number: int
 ) -> None:
@@ -2558,7 +2561,7 @@ def test_a_stop_in_the_settings_after_the_scope_is_set_runs_the_end_command_once
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="SIGHUP and SIGTERM semantics are POSIX")
-@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP], ids=["sigterm", "sighup"])
+@pytest.mark.parametrize("number", [signal.SIGTERM, _SIGHUP], ids=["sigterm", "sighup"])
 def test_a_signal_before_the_scope_is_set_prints_the_line_and_exits_with_the_signals_status(
     tmp_path: Path, monkeypatch, capsys, number: int
 ) -> None:
@@ -2647,7 +2650,7 @@ def test_an_end_command_that_hangs_after_a_finished_step_holds_the_process_only_
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="SIGTERM semantics are POSIX")
-@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP], ids=["sigterm", "sighup"])
+@pytest.mark.parametrize("number", [signal.SIGTERM, _SIGHUP], ids=["sigterm", "sighup"])
 def test_a_signal_while_the_end_command_runs_after_a_finished_step_stops_the_process_at_once(
     tmp_path: Path, monkeypatch, capsys, number: int
 ) -> None:
