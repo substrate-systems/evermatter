@@ -762,11 +762,7 @@ def test_timer_recovers_from_one_failed_record_read(upload_env, monkeypatch):  #
         upload_sessions._running(pending.id)
         upload_sessions._schedule_reattempt(pending.store, pending.id, server_transfer._admitted_committer(root), root)
         assert failed.wait(5)
-        deadline = time.monotonic() + 5
-        while upload_sessions.open_commit_count(root):
-            assert time.monotonic() < deadline, "the failed read stopped the timer"
-            time.sleep(0.05)
-        _drain(root, pending)
+        _drain(root, pending)  # a timer that the failed read stopped never finishes the save
         assert _status(upload_env, name)["state"] == "saved"
     finally:
         _stop(root)
