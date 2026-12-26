@@ -1910,3 +1910,73 @@ def test_what_only_the_door_kept_back_of_a_recall_over_rest_counts(hooks):
     asyncio.run(hooks.read(enveloped(RECALL), path=HOOK_PATHS[0]))
     found = hooks.counted(read_door.RECALL_REST)
     assert found["only_the_door_kept_back"] == 1 and found["blocks_a_switch"][0] == "governance"
+
+
+@pytest.mark.parametrize(("worker", "door"), [
+    ({"body": "generated_at: 2020Z"}, {"body": "generated_at: 2021Z"}),
+    ({"rows": [{"generated_at": "2030-01-02T03:04:05Z"}]}, {"rows": [{"generated_at": "2031-01-02T03:04:05Z"}]}),
+    ({"records": {"entries": [{"read_at": "2030-01-02T03:04:05Z"}]}}, {"records": {"entries": [{}]}}),
+    ({"records": {"entries": [{"read_at": "broken"}]}}, {"records": {"entries": [{"read_at": None}]}}),
+    ({"records": {"entries": [{"read_at": "2030-01-02T03:04:05Z", "summary": "Due 03:04, read at 03:04 UTC"}]}},
+     {"records": {"entries": [{"read_at": "2030-01-02T04:05:06Z", "summary": "Due 04:05, read at 04:05 UTC"}]}}),
+    ({"coverage": {"computed_at": "2030-01-02T03:04:05Z", "last_success": "unknown", "last_success_age_seconds": "unknown"}},
+     {"coverage": {"last_success": "unknown"}}),
+    ({"coverage": {"computed_at": "2030-01-02T03:04:05Z", "last_success": "2030-01-02T03:04:00Z", "last_success_age_seconds": 5}},
+     {"coverage": {"computed_at": "2030-01-02T04:04:05Z", "last_success": "2030-01-02T03:04:00Z", "last_success_age_seconds": 3605}}),
+    ({"disk_warning": "A queued save has waited 40 minutes."}, {}),
+], ids=["body", "column", "missing", "invalid", "due", "coverage", "another hour", "warning"])
+def test_a_clock_cannot_hide_a_fact(worker, door):
+    assert compare(mcp(worker), mcp(door)).verdict == "differs"
+
+
+@pytest.mark.parametrize(("worker", "door"), [
+    (mcp(REPLY), mcp({"body": "A different answer"}, sse=True) + mcp(REPLY, sse=True)),
+    (mcp(REPLY), mcp(REPLY, text=json.dumps(dict(reversed(REPLY.items()))))),
+    (mcp(None, error="NOT_FOUND: missing"), mcp(None, error="NOT_FOUND: different reason")),
+    (mcp(REPLY, wrapped=True), mcp(REPLY, wrapped=True).replace(b'"structuredContent": {', b'"structuredContent": {"more": 1, ')),
+], ids=["earlier answer", "presentation order", "refusal detail", "extra wrapped field"])
+def test_the_caller_sees_more_than_the_last_result(worker, door):
+    assert compare(worker, door).verdict == "differs"
+
+
+@pytest.mark.parametrize("first", [WRONG, A_PAGE_TOO_MANY, UNTOLD], ids=["body", "page", "notice"])
+def test_recovery_keeps_both_observations_and_never_earns_a_match(halves, monkeypatch, first):
+    worker = TOLD if first == UNTOLD else mcp(REPLY)
+    moves(monkeypatch, first != UNTOLD, False)
+    halves.answer = lambda attempt: first if len(halves.asked) == 1 else worker
+    halves.again = 200, worker
+    asyncio.run(halves.read(reply=worker))
+    found = halves.counted()
+    assert found["reads"] == 1 and found["same"]["count"] == 0
+    assert ("governance" in found["blocks_a_switch"]) == (first == A_PAGE_TOO_MANY)
+    rows = halves.shadow._connection.execute("SELECT copy, verdict FROM reads ORDER BY id").fetchall()
+    assert len(rows) == 2 and rows[0][0] != rows[1][0] and rows[1][1] == "same"
+
+
+def test_a_cold_worker_checks_the_first_link_against_its_own_titles(halves, monkeypatch):
+    moves(monkeypatch, False, False)
+    cold = read_door.mark({"kind": read_door.COLD_TITLES})
+    monkeypatch.setattr(DOOR.link, "marks", lambda copy: [cold] if not halves.repeats else [])
+    halves.again = 200, mcp({**REPLY, "body": SHOWN})
+    halves.answer = lambda attempt: (mcp({**REPLY, "body": SHOWN.replace("Retries", "Invented")})
+                                      if len(halves.asked) == 1 else halves.again[1])
+    asyncio.run(halves.read(reply=mcp({**REPLY, "body": STORED})))
+    assert "truth" in halves.counted()["blocks_a_switch"]
+
+
+@pytest.mark.parametrize("reason", ["cold", "partial", "busy", "late", "lost"])
+def test_unchecked_reads_spend_the_same_allowance_as_known_differences(shadow, reason):
+    score = "$.reply.hits[].signals.vector_score:last_place"
+    shadow.keep(reads("same", 999) + reads("differs", 1, score), [])
+    assert not shadow.against("read_memory")
+    extra = {
+        "cold": Read("read_memory", compared=Compared(read_door.COLD_TITLES)),
+        "partial": Read("read_memory", compared=Compared("same", ("not_compared:upkeep", "not_compared:episode_due"))),
+        "busy": Read("read_memory", compared=Compared("worker_busy")),
+        "late": Read("read_memory", reason="late"),
+    }
+    shadow.keep([extra[reason]] if reason in extra else [], [] if reason in extra else [Tally("read_memory", "slots")])
+    assert shadow.against("read_memory")
+    found = shadow.summary()["read_memory"]["this_release"]
+    assert found["not_wholly_compared"]["count"] == 1
+    assert found["same"]["count"] == 999
