@@ -197,23 +197,23 @@ def _take_snapshot(cell_id: str, *, collects: bool, tag: str | None) -> str | No
 
 
 def _verify_store(snapshot: str) -> bool:
+    """Whether the snapshot holds each file of the volume's store. Raises when restic cannot list the snapshot."""
     try:
         required = cell_backup_store.members(DATA, DATA / "vault")
-        if not required:
-            return True
-        directory = Path(next(iter(required))).parent
-        with tempfile.TemporaryFile() as output:
-            if _run(["restic", "ls", "--json", snapshot, str(directory)], stdout=output).returncode:
-                return False
-            output.seek(0)
-            for line in output:
-                node = json.loads(line)
-                path = node.get("path")
-                if path in required and node.get("type") == "file" and node.get("size") == required[path]:
-                    del required[path]
-        return not required
-    except Exception:  # noqa: BLE001 - neither an unreadable source nor an incomplete listing proves a backup
+    except Exception:  # noqa: BLE001 - a snapshot of an unreadable or incomplete source is no backup
         return False
+    if not required:
+        return True
+    directory = Path(next(iter(required))).parent
+    with tempfile.TemporaryFile() as output:
+        _run(["restic", "ls", "--json", snapshot, str(directory)], stdout=output).check_returncode()
+        output.seek(0)
+        for line in output:
+            node = json.loads(line)
+            path = node.get("path")
+            if path in required and node.get("type") == "file" and node.get("size") == required[path]:
+                del required[path]
+    return not required
 
 
 def _store_damaged() -> bool:
@@ -271,7 +271,11 @@ def backup_main(argv: list[str]) -> int:
         return _fail("BACKUP_FAILED")
     if snapshot is None:
         return _fail("BACKUP_SNAPSHOT_ID_FAILED")
-    if not _verify_store(snapshot):
+    try:
+        complete = _verify_store(snapshot)
+    except Exception:  # noqa: BLE001 - a failed listing says nothing against the snapshot, so it stays
+        return _fail("BACKUP_FAILED")
+    if not complete:
         # This snapshot alone: left in place, it would hold a retention slot and look like a restore point.
         _run(["restic", "forget", snapshot])
         return _fail("BACKUP_STORE_INCOMPLETE")

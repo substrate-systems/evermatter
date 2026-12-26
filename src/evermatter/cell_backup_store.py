@@ -155,6 +155,8 @@ def damaged(required: dict[str, int]) -> bool:
 
 def check_restore(root: Path, vault: Path) -> None:
     try:
-        members(root, vault)
+        broken = damaged(members(root, vault))
     except Exception as error:  # noqa: BLE001 - a missing or unreadable store must leave the restore held
         raise IncompleteStore from error
+    if broken:
+        raise IncompleteStore

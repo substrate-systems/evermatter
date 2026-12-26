@@ -428,22 +428,38 @@ def test_an_incomplete_snapshot_is_forgotten_and_no_other(job, monkeypatch, rete
     assert [entry["argv"] for entry in calls(job) if entry["argv"][0] == "forget"] == [["forget", SNAPSHOT]]
 
 
-@pytest.mark.parametrize("name", ["collections.sqlite", "writer-leases.sqlite"])
-def test_a_damaged_store_stops_the_prune_and_keeps_its_snapshot(job, monkeypatch, name):
-    """Defect: one readable row and the right size pass a store with a broken page, and the prune drops good copies."""
+def test_a_snapshot_that_cannot_be_listed_is_kept(job, monkeypatch):
+    """Defect: a listing that failed on the network counted as an incomplete snapshot, and a good one was forgotten."""
+    store_volume(job, monkeypatch)
+    monkeypatch.setenv("RESTIC_FAIL", "ls")
+    assert main(["cell-backup", "--retention", "daily", "--captured-at", CAPTURED]) == 1
+    assert (job / "report").read_text() == "BACKUP_FAILED"
+    assert all(entry["argv"][0] != "forget" for entry in calls(job))
+
+
+def fill(path):
     import sqlite3
     from contextlib import closing
 
-    path = store_volume(job, monkeypatch) / name
-    monkeypatch.setattr(cell_backup, "_verify_store", lambda snapshot: True)
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("CREATE TABLE sample(body TEXT)")
         db.executemany("INSERT INTO sample VALUES (?)", [("text" * 500,)] * 50)
-    assert backed_up(job, "daily") == SNAPSHOT
-    size = path.stat().st_size
+
+
+def break_last_page(path):
     with path.open("r+b") as raw:
-        raw.seek(size - 4096)
+        raw.seek(path.stat().st_size - 4096)
         raw.write(b"\xff" * 4096)
+
+
+@pytest.mark.parametrize("name", ["collections.sqlite", "writer-leases.sqlite"])
+def test_a_damaged_store_stops_the_prune_and_keeps_its_snapshot(job, monkeypatch, name):
+    """Defect: one readable row and the right size pass a store with a broken page, and the prune drops good copies."""
+    path = store_volume(job, monkeypatch) / name
+    monkeypatch.setattr(cell_backup, "_verify_store", lambda snapshot: True)
+    fill(path)
+    assert backed_up(job, "daily") == SNAPSHOT
+    break_last_page(path)
     (job / "calls").unlink()
     assert main(["cell-backup", "--retention", "daily", "--captured-at", CAPTURED]) == 1
     assert (job / "report").read_text() == "BACKUP_STORE_DAMAGED"
@@ -484,10 +500,17 @@ def test_a_store_manifest_without_its_store_fails_a_restic_restore(job, reposito
     assert (job / "report").read_text() == "RESTORE_STORE_INCOMPLETE"
 
 
-@pytest.mark.parametrize("missing", ["collections.sqlite", "writer-leases.sqlite", ".state-migration.json"])
-def test_an_incomplete_store_clone_leaves_the_destination_alone(job, monkeypatch, missing):
-    directory = store_volume(job, monkeypatch)
-    (directory / missing).unlink()
+@pytest.mark.parametrize(("name", "damage"), [
+    ("collections.sqlite", "missing"), ("writer-leases.sqlite", "missing"), (".state-migration.json", "missing"),
+    ("collections.sqlite", "broken page"), ("writer-leases.sqlite", "broken page"),
+])
+def test_an_incomplete_or_damaged_store_clone_leaves_the_destination_alone(job, monkeypatch, name, damage):
+    path = store_volume(job, monkeypatch) / name
+    if damage == "missing":
+        path.unlink()
+    else:
+        fill(path)
+        break_last_page(path)
     (job / "data").rename(job / "clone")
     (job / "data/host").mkdir(parents=True)
     (job / "data/vault").mkdir()

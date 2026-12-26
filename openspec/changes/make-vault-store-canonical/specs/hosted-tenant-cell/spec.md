@@ -41,6 +41,12 @@ With store creation enabled, cellctl SHALL record first provisioning durably bef
 - **WHEN** the selected initial image, including a pin or paused rollout fallback, is outside the configured set of store-capable digests
 - **THEN** the cell waits without starting that image
 
+#### Scenario: The operator turns creation off while a new cell waits
+
+- **WHEN** the operator names no creation image any more and no pod of a new cell has started
+- **THEN** cellctl ends that cell's creation record and starts it on files
+- **AND** an image named later grants that cell nothing
+
 #### Scenario: A new cell comes up on files despite its grant
 
 - **WHEN** a new cell completes its first initialization with a creation grant and its readiness reports file mode, or no mode

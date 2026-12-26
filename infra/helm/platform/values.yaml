@@ -217,7 +217,8 @@ cellctl:
   storeBackupChecks: false
   # A nonempty list lets the first start of a new cell create a store. Include only qualified, digest-pinned images.
   # A paused rollout needs a qualified last-good image or the new cell waits. A new cell that came up on files is not
-  # ready and reports STORE_CREATION_WRONG_MODE. An empty list accepts it on files.
+  # ready and reports STORE_CREATION_WRONG_MODE. An empty list accepts it on files, and starts a new cell on files
+  # that still waits for its first pod.
   storeCreationImages: []
   # Map each admitted cell ID to {pages: <count>, millisecondsPerPage: <budget>}.
   # Keep the estimate in place through the hold. The rebuild deadline remains the absolute cap.
