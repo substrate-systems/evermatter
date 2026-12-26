@@ -111,7 +111,7 @@ def _refuse_protected(vault_root: Path, rel_path: str, *, allow_curated: bool) -
     except lifecycle.LifecycleError as error:
         raise DeleteDirectoryError(code=error.code, reason=error.reason, details=error.details) from error
 
-    if (protected := access.writable_reason(vault_root, rel_path)) is not None:
+    if (protected := access.writable_reason_among(vault_root, (rel_path,))) is not None:
         raise DeleteDirectoryError("READONLY_PROTECTED", protected)
     if access.protects_below(vault_root, rel_path):
         raise DeleteDirectoryError(

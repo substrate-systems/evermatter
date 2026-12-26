@@ -412,6 +412,19 @@ def test_the_access_tier_of_a_page_that_the_plan_renames_changes_when_the_prefix
     assert tiers["files_by_tier_today"]["excluded"] == tiers["files_by_tier_after"]["excluded"] == 1
 
 
+def test_the_report_counts_a_page_that_an_entry_holds_only_after_the_move(governed_vault, capsys):
+    """In `root` an entry `Notes/Later` holds `Later/` too, so a page of that top folder changes its tier."""
+    access = governed_vault / KB / "_access.yaml"
+    access.write_text("excluded:\n  - Notes/Later\n", encoding="utf-8")
+    page = governed_vault / KB / "Later" / "page.md"
+    page.parent.mkdir()
+    page.write_text("---\ntype: insight\ntitle: Page\n---\n", encoding="utf-8")
+
+    (change,) = disclosure_of(capsys, governed_vault)["access_tiers"]["changes"]
+
+    assert (change["from"], change["to"], change["files"]) == ("read-write", "excluded", 1)
+
+
 def test_a_tier_change_is_counted_for_every_file_while_its_sample_stays_short(
     governed_vault, capsys
 ):

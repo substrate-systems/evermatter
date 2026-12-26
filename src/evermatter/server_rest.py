@@ -456,7 +456,7 @@ def register_rest_facade(
                     return True, None
                 if upload_tokens.verify(presented, rest_api_key, scope="rest"):
                     return True, None
-        if transfer_config.cf_jwks is not None:
+        if transfer_config.cf_jwks is not None and not cf_access.from_another_site(request.headers):
             claims = cf_access.verified_claims(
                 request.headers.get("cf-access-jwt-assertion"),
                 jwks_client=transfer_config.cf_jwks,

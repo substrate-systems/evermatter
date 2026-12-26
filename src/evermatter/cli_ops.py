@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import TypeAdapter, ValidationError
 
-from . import capabilities, guards, media_capacity
+from . import access, capabilities, guards, media_capacity
 
 if TYPE_CHECKING:
     from .commands import Param
@@ -87,6 +87,11 @@ def _unresolved_source_remediation() -> str:
     return source_closure.UNRESOLVED_REMEDIATION
 
 
+def _closed_media_folder_remediation() -> str:
+    return (f"Move the artifact to a writable governed subtree, or retry once its folder is out of "
+            f"{access.ACCESS_FILENAME}. {access.who_opens()}")
+
+
 #: A search the request's deadline stopped inside a read that its answer needs (`find.SearchDeadlineReached`).
 SEARCH_DEADLINE_REACHED = "SEARCH_DEADLINE_REACHED"
 
@@ -95,8 +100,8 @@ RECALL_NEEDS_ROOM = "RECALL_NEEDS_ROOM"
 
 # Stable, machine-readable codes → a one-line remediation. Only the codes worth a
 # pointer are listed; everything else carries `remediation: null`. An entry that
-# names a tool is a function, called when the error renders inside the call, so it
-# names the tool the serving surface lists.
+# depends on the caller is a function, called when the error renders inside the call:
+# it names the tool the serving surface lists, or who may do what it says.
 _REMEDIATION: dict[str, str | Callable[[], str]] = {
     "UNKNOWN_PARAM": (
         "Remove the unknown field; run with --help or see /api/openapi.json for the "
@@ -220,9 +225,7 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
     "UNSUPPORTED_MEDIA": "Use a supported audio, video, image, document, or text-media extension.",
     "MEDIA_NOT_FOUND": "Check the governed path and original filename.",
     "MEDIA_PATH_OUTSIDE_KB": "Choose a media artifact inside the managed root.",
-    "MEDIA_PATH_ACCESS_DENIED": (
-        "Move the artifact to a writable governed subtree or update _access.yaml policy."
-    ),
+    "MEDIA_PATH_ACCESS_DENIED": _closed_media_folder_remediation,
 }
 
 # Error codes whose HTTP status is NOT the default 400.
@@ -644,6 +647,15 @@ def _with_kept(payload: dict[str, Any], exc: BaseException) -> dict[str, Any]:
             "kept_diagnostics": exc.kept_diagnostics, **({"kept_lead": lead} if lead else {}),  # type: ignore[attr-defined]
             # The answer budget ended this save (`save_answer.busy_answer`): the reply gives it the busy form.
             **({"busy_answer": True} if getattr(exc, "busy_answer", False) else {})}
+
+
+def one_line(value: Any) -> Any:
+    """`value` with a space for each control character of its texts, so that a stored title or path fills one line."""
+    if isinstance(value, str):
+        return re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", value)
+    if isinstance(value, Mapping):
+        return {key: one_line(item) for key, item in value.items()}
+    return [one_line(item) for item in value] if isinstance(value, (list, tuple)) else value
 
 
 def person_fate(err: Mapping[str, Any]) -> str | None:

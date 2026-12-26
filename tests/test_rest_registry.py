@@ -617,6 +617,48 @@ def test_cf_access_principals_isolate_explicit_rest_idempotency(
     assert calls == ["write", "write"]
 
 
+@pytest.mark.parametrize(
+    ("browser", "status"),
+    [
+        pytest.param({}, 200, id="command-line"),
+        pytest.param({"sec-fetch-site": "same-origin", "origin": "https://kb.example"}, 200, id="own-page"),
+        pytest.param({"sec-fetch-site": "cross-site", "origin": "https://other.example"}, 401, id="other-site"),
+        pytest.param({"sec-fetch-site": "same-site", "origin": "https://pages.kb.example"}, 401, id="sibling-name"),
+        pytest.param({"origin": "https://other.example"}, 401, id="other-site-by-origin"),
+    ],
+)
+def test_cf_access_requests_come_from_the_services_own_page_or_no_page(
+    vault, monkeypatch: pytest.MonkeyPatch, browser: dict[str, str], status: int
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(commands, "op_create_file", lambda *a, **k: calls.append("write") or {"sequence": 1})
+    monkeypatch.setattr("evermatter.cf_access.make_jwks_client", lambda _team: object())
+    monkeypatch.setattr(
+        "evermatter.cf_access.verified_claims",
+        lambda token, **_kwargs: {"iss": "https://team.cloudflareaccess.com", "sub": token} if token else None,
+    )
+    client = _client(
+        vault,
+        monkeypatch,
+        EVERMATTER_BASE_URL="https://kb.example",
+        EVERMATTER_REST_API_KEY="sekret",
+        EVERMATTER_CF_ACCESS_TEAM_DOMAIN="team.cloudflareaccess.com",
+        EVERMATTER_CF_ACCESS_AUD="rest-audience",
+    )
+
+    def send(credential: dict[str, str]) -> int:
+        return client.post(
+            "/api/manage_memory_file",
+            json={"operation": "create", "path": "Knowledge Base/Notes/Insights/a.md", "content": "a"},
+            headers={**credential, **browser},
+        ).status_code
+
+    assert send({"cf-access-jwt-assertion": "alice"}) == status
+    assert bool(calls) is (status == 200)
+    # The key that a page sends itself is accepted from every page.
+    assert send(_auth()) == 200
+
+
 def test_remember_route_preserves_unicode_title_and_explicit_slug(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:

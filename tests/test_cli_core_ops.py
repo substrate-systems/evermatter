@@ -10,6 +10,8 @@ import importlib
 import json
 import logging
 import os
+import sys
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -648,6 +650,164 @@ def test_adopt_human_renderer_reads_the_leaf_of_a_reply_that_acknowledges_derive
 
     assert "Mode: copy" in out
     assert "Scan: 2 files, 2 markdown, 1 folders" in out
+
+
+#: A window title for the terminal, a colour, one byte that starts such a code, and a return to the line's start.
+_CODED = "Plan\x1b]0;other\x07 \x1b[31mred \x9b2J \x7f\rend"
+_SHOWN = "Plan ]0;other   [31mred  2J   end"
+
+
+@pytest.mark.parametrize(
+    ("result", "op"),
+    [
+        ([{"path": f"{_CODED}.md", "title": _CODED}], None),
+        ({"path": _CODED, "text": "a\tb"}, None),
+        ({"hits": [{"path": "a.md", "title": _CODED}], "referents": {"resolved": [{"title": _CODED}]}}, None),
+        ({"user_summary": "Found 1.", "hits": [{"path": "a.md", "title": _CODED}], "notice": _CODED}, None),
+        ({"items": [{"path": _CODED, "title": _CODED, "key": _CODED, "state": _CODED}]}, "review_memory"),
+    ],
+)
+def test_a_command_prints_plain_text_for_a_person(result, op, capsys) -> None:
+    from evermatter.__main__ import _print_human
+
+    _print_human(result, op=op)
+    out = capsys.readouterr().out
+
+    assert "end" in out
+    assert [char for char in out if char != "\n" and unicodedata.category(char) == "Cc"] == []
+
+
+def test_plain_text_keeps_every_other_character(capsys) -> None:
+    from evermatter.__main__ import _print_human
+
+    _print_human([{"path": "Notes/Über.md", "title": f"{_CODED} 東京 \N{PARTY POPPER}"}])
+
+    assert capsys.readouterr().out == f"Notes/Über.md  {_SHOWN} 東京 \N{PARTY POPPER}\n"
+
+
+#: A saved text that would add a line of its own to a list, and move the rest of it to the next column.
+_BROKEN = "Plan\n2. [HIGH] other\tend"
+
+
+@pytest.mark.parametrize(
+    ("result", "op", "lines"),
+    [
+        ([{"path": f"{_BROKEN}.md", "title": _BROKEN}], None, 1),
+        ({"user_summary": "Found 1.", "hits": [{"path": "a.md", "title": _BROKEN}], "notice": _BROKEN}, None, 2),
+        ({"hits": [{"path": "a.md", "title": _BROKEN}], "referents": {"resolved": [{"title": _BROKEN}]}}, None, 2),
+        ({"path": _BROKEN, "ref": "r", "state": "updated"}, "triage_memory", 3),
+    ],
+)
+def test_a_saved_text_stays_on_its_line_for_a_person(result, op, lines, capsys) -> None:
+    from evermatter.__main__ import _print_human
+
+    _print_human(result, op=op)
+    out = capsys.readouterr().out
+
+    assert "Plan 2. [HIGH] other end" in out
+    assert len(out.splitlines()) == lines and "\t" not in out
+
+
+@pytest.mark.parametrize("as_json", (False, True), ids=("text", "json"))
+def test_a_finding_of_the_backup_keeps_its_path_on_one_line(as_json, monkeypatch, tmp_path: Path, capsys) -> None:
+    from evermatter import vault_backup, vault_backup_cli
+
+    outcome = {"state": "ok", "at": None}
+    block = {
+        "state": vault_backup.CONFIGURED, "repository_id": "r", "include_originals": True, "keep": {},
+        "last_backup": outcome, "last_retention": outcome, "last_check": outcome, "last_sampled_restore": outcome,
+        "next_due": dict.fromkeys(("backup", "check", "sampled_restore")), "last_error": None,
+        "findings": [{"activity": "sample", "path": _BROKEN, "code": "C"}],
+    }
+    monkeypatch.setattr(vault_backup_cli, "_vault", lambda _raw: tmp_path)
+    monkeypatch.setattr(vault_backup, "status", lambda *_args, **_more: block)
+
+    assert vault_backup_cli.main(["status", *(["--json"] if as_json else [])]) == 0
+    out = capsys.readouterr().out
+    if as_json:
+        assert json.loads(out)["findings"][0]["path"] == _BROKEN
+    else:
+        assert [line for line in out.splitlines() if "Plan" in line or "other" in line] == [
+            "  finding: sample  Plan 2. [HIGH] other end C"]
+
+
+def test_the_proposal_of_access_rules_keeps_a_folder_name_on_its_line() -> None:
+    from evermatter import personalize
+
+    lines: list[str] = []
+    proposal = personalize.FolderProposal(
+        folder=_BROKEN, classification=personalize.CLASS_READONLY, reason="r", files=1, markdown=1, binary=0, junk=0,
+        already_configured=None)
+    report = personalize.PersonalizeReport(
+        vault="v", access_path="_access.yaml", proposals=(proposal,), add_readonly=(_BROKEN,), add_excluded=(),
+        wrote=False, cap_omitted=0)
+    personalize._render_proposals(report, lines.append)
+
+    assert lines == [f"  Plan 2. [HIGH] other end/  -> {personalize.CLASS_READONLY}  (r)"]
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_a_refusal_is_plain_text_for_a_person_and_whole_in_json(as_json, monkeypatch, vault: Path, capsys) -> None:
+    from evermatter import cli_ops, product_invoke
+
+    def refuse(*_args, **_kwargs):
+        raise cli_ops.OpError("EXAMPLE", _CODED, _CODED)
+
+    monkeypatch.setattr(product_invoke, "invoke_prepared", refuse)
+    code, out, err = _run(["ask_memory", "progressive", *(["--json"] if as_json else [])], capsys)
+
+    assert code == 1
+    if as_json:
+        assert json.loads(out)["error"]["message"] == _CODED
+    else:
+        assert err == f"Error [EXAMPLE]: {_SHOWN}\n{_SHOWN}\n"
+
+
+def test_a_folder_name_is_plain_text_in_every_line_of_a_command(tmp_path: Path, capsys) -> None:
+    root = tmp_path / _CODED
+    (root / "Knowledge Base").mkdir(parents=True)
+    (root / f"Reference {_CODED}").mkdir()
+    (root / f"Reference {_CODED}" / "note.md").write_text("# Note\n", encoding="utf-8")
+    code, out, _err = _run(["personalize", "--vault", str(root), "--dry-run"], capsys)
+
+    assert (code, out.count(_SHOWN)) == (0, 2), out
+    assert [char for char in out if char != "\n" and unicodedata.category(char) == "Cc"] == []
+
+
+@pytest.mark.parametrize(
+    ("argv", "shown"),
+    [
+        (["doctor"], _SHOWN),
+        (["doctor", "--json"], _CODED),
+        (["intake", "status"], _CODED),
+        (["maintain"], _SHOWN),
+        (["maintain", "--json"], _CODED),
+    ],
+)
+def test_a_command_prints_plain_text_unless_it_prints_json(argv, shown, monkeypatch, capsys) -> None:
+    from evermatter import __main__ as cli
+
+    def told(_argv) -> int:
+        print(_CODED)
+        sys.stderr.writelines([_CODED, "\n"])
+        return 0
+
+    monkeypatch.setattr(cli, "_COMMANDS", {"doctor": told, "intake": told})
+    monkeypatch.setattr(cli, "_simple_maintain_main", told)
+
+    assert cli._dispatch_main(argv) == 0
+    said = capsys.readouterr()
+    # What a command says on stderr is for a person each time.
+    assert (said.out, said.err) == (f"{shown}\n", f"{_SHOWN}\n")
+
+
+def test_a_command_that_draws_a_screen_writes_to_the_terminal_itself(monkeypatch, capsys) -> None:
+    from evermatter import __main__ as cli
+
+    streams = sys.stdout, sys.stderr
+    monkeypatch.setitem(cli._COMMANDS, "tui", lambda _argv: int((sys.stdout, sys.stderr) != streams))
+
+    assert cli._dispatch_main(["tui"]) == 0
 
 
 def test_edit_memory_value_plain_string(vault: Path, capsys) -> None:

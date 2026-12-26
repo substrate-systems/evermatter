@@ -813,8 +813,10 @@ def _is_writable_page(root: Path, path: str, ceiling: WriteCeiling, *, missing_a
     return bool(sets) and all(_writable(ceiling, scopes) for scopes in sets)
 
 
-def _is_policy_storage(root: Path, path: str) -> bool:
+def _is_policy_storage(root: Path, path: str, *, adds: bool = False) -> bool:
     """Whether `path` holds rules about what a caller may do: the policy tree, the manifest or the access file.
+
+    A folder that the access file links into holds them too, except for a call that only `adds` a file to the folder.
 
     No writable scope admits it, because these files confine the writer.
     """
@@ -822,11 +824,14 @@ def _is_policy_storage(root: Path, path: str) -> bool:
         policy.is_governance_path(path)
         or Path(root) / path == activation_manifest.manifest_path(root)
         or access.holds_access_rules(root, path)
+        or not adds and access.holds_linked_rules(Path(root), path)
     )
 
 
-def _target_admitted(root: Path, path: str, ceiling: WriteCeiling, *, existing: bool, directory: bool = False) -> bool:
-    if _is_policy_storage(root, path):
+def _target_admitted(
+    root: Path, path: str, ceiling: WriteCeiling, *, existing: bool, directory: bool = False, adds: bool = False,
+) -> bool:
+    if _is_policy_storage(root, path, adds=adds):
         return False
     inbox = _in_inbox(root, path, ceiling, directory=directory)
     if inbox and (not existing or directory or not ceiling.compiled.class_scope_ids):
@@ -836,7 +841,7 @@ def _target_admitted(root: Path, path: str, ceiling: WriteCeiling, *, existing: 
 
 
 def _require_target(
-    root: Path, path: str, *, existing: bool, directory: bool = False, moving_tree: bool = False,
+    root: Path, path: str, *, existing: bool, directory: bool = False, moving_tree: bool = False, adds: bool = False,
 ) -> None:
     """Refuse a registry path, then a target outside the caller's ceiling.
 
@@ -851,7 +856,7 @@ def _require_target(
         raise RegistryStorageRefused(registry.name)
     try:
         ceiling = write_ceiling(root, effective_principal())
-        if ceiling is None or _target_admitted(root, path, ceiling, existing=existing, directory=directory):
+        if ceiling is None or _target_admitted(root, path, ceiling, existing=existing, directory=directory, adds=adds):
             return
     except BoundaryUnavailable:
         pass
@@ -859,9 +864,14 @@ def _require_target(
     raise target_unavailable()
 
 
-def require_create(root: Path, path: str, *, replace_existing: bool = False, directory: bool = False) -> None:
-    """Decide destination eligibility before revealing existence or allocating names."""
-    _require_target(root, path, existing=replace_existing, directory=directory)
+def require_create(
+    root: Path, path: str, *, replace_existing: bool = False, directory: bool = False, adds: bool = False,
+) -> None:
+    """Decide destination eligibility before revealing existence or allocating names.
+
+    `adds` says that the call puts a new file into the folder `path` and leaves the folder as it is.
+    """
+    _require_target(root, path, existing=replace_existing, directory=directory, adds=adds)
 
 
 def require_no_rules(root: Path, paths: Iterable[str]) -> None:

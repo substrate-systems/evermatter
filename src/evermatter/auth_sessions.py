@@ -54,6 +54,10 @@ from .session_validation_cache import (
 
 logger = logging.getLogger(__name__)
 
+# The scope names stay `exomem:*` (D0): registered clients and stored consents hold them.
+READ_SCOPE = "exomem:read"
+WRITE_SCOPE = "exomem:write"
+
 
 @dataclass
 class _ValidationCacheWorker:
@@ -338,6 +342,11 @@ class SessionIdentity:
         object.__setattr__(self, "github_login", login)
 
 
+def _names_reading_alone(scopes: Sequence[str]) -> bool:
+    """Whether the scopes allow reading and not writing. `offline_access` alone says nothing about either."""
+    return READ_SCOPE in scopes and WRITE_SCOPE not in scopes
+
+
 SessionStatus = Literal["active", "revoked"]
 
 
@@ -359,10 +368,14 @@ class SessionRecord:
     family_id: str | None = None
     revoked_at: float | None = None
     revocation_reason: str | None = None
+    #: Decided when the session is made. An earlier session has no such field and keeps what it had.
+    reads_only: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         value = asdict(self)
         value["scopes"] = list(self.scopes)
+        if not self.reads_only:
+            del value["reads_only"]  # every other session keeps its stored shape
         return value
 
     @classmethod
@@ -395,6 +408,7 @@ class SessionRecord:
                     if value.get("revocation_reason") is None
                     else str(value["revocation_reason"])
                 ),
+                reads_only=value.get("reads_only") is True,
             )
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError("invalid session record") from error
@@ -456,12 +470,16 @@ class RefreshFamilyRecord:
     revocation_reason: str | None = None
     #: Set only for an `issue_expiring` family; the family is inactive from then on.
     expires_at: float | None = None
+    #: Decided at the sign-in. Each session of the family takes it over, whatever scopes its renewal names.
+    reads_only: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         value = asdict(self)
         value["scopes"] = list(self.scopes)
         if self.expires_at is None:
             del value["expires_at"]  # every other family keeps its stored shape
+        if not self.reads_only:
+            del value["reads_only"]
         return value
 
     @classmethod
@@ -488,6 +506,7 @@ class RefreshFamilyRecord:
                     else str(value["revocation_reason"])
                 ),
                 expires_at=None if value.get("expires_at") is None else float(value["expires_at"]),
+                reads_only=value.get("reads_only") is True,
             )
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError("invalid refresh family record") from error
@@ -1059,6 +1078,7 @@ class SessionAuthority:
                 issued_at=float(self.clock()),
                 generation=generation,
                 status="active",
+                reads_only=_names_reading_alone(normalized_scopes),
             )
             created = await self._storage.put_if_absent(
                 session_id,
@@ -1110,6 +1130,10 @@ class SessionAuthority:
         normalized_scopes = self._normalize_scopes(scopes)
         if any(scope not in family.scopes for scope in normalized_scopes):
             raise InvalidRefreshToken("refresh scopes exceed the family grant")
+        # A renewal can give up writing. An earlier family that names reading alone keeps what it could do.
+        reads_only = family.reads_only or (
+            _names_reading_alone(normalized_scopes) and not _names_reading_alone(family.scopes)
+        )
         for _ in range(_MAX_ISSUANCE_ATTEMPTS):
             issued_at = float(self.clock())
             bearer, session_id, digest = issued if issued is not None else self.access_codec.issue()
@@ -1128,6 +1152,7 @@ class SessionAuthority:
                 status="active",
                 expires_at=issued_at + ACCESS_TOKEN_TTL_SECONDS if expires_at is None else expires_at,
                 family_id=family.family_id,
+                reads_only=reads_only,
             )
             created = await self._storage.put_if_absent(
                 session_id,
@@ -1176,6 +1201,7 @@ class SessionAuthority:
                 created_at=float(self.clock()),
                 generation=generation,
                 status="active",
+                reads_only=_names_reading_alone(normalized_scopes),
             )
             created = await self._storage.put_if_absent(
                 family_id,
@@ -1237,6 +1263,7 @@ class SessionAuthority:
             generation=generation,
             status="active",
             expires_at=expires_at,
+            reads_only=_names_reading_alone(normalized_scopes),
         )
         if not await self._storage.put_if_absent(
             family_id, family.to_dict(), collection=self.refresh_families_collection,

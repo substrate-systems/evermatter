@@ -3197,7 +3197,8 @@ def register_transfer_routes(
                     presented, config.upload_token
                 ):
                     return True
-        if config.cf_jwks is not None:
+        # A download changes nothing and is also opened from a link on another page.
+        if config.cf_jwks is not None and (scope == "download" or not cf_access.from_another_site(request.headers)):
             if cf_access.verify(
                 request.headers.get("cf-access-jwt-assertion"),
                 jwks_client=config.cf_jwks,

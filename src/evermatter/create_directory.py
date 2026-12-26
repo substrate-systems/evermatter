@@ -79,7 +79,7 @@ def create_directory(
     # _access.yaml is a hard refusal (no override). create_directory does a
     # raw mkdir (no batch_atomic_write), so no later check repeats this one;
     # it replaces the old hardcoded curated-tree list (now empty).
-    access_reason = access.writable_reason(vault_root, rel_path)
+    access_reason = access.writable_reason_among(vault_root, (rel_path,))
     if access_reason is not None:
         raise CreateDirectoryError(code="READONLY_PROTECTED", reason=access_reason)
     # Reads open such a name as written, so a folder created under one would hold pages no writer reaches. It

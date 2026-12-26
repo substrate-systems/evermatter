@@ -31,6 +31,8 @@ def summary_line(block: dict[str, Any]) -> str:
 
 
 def _print_status(block: dict[str, Any]) -> None:
+    from .cli_ops import one_line
+
     print(f"vault backup: {block.get('message') or block['state']}")
     if block["state"] != vault_backup.CONFIGURED:
         for key in ("code", "field"):
@@ -60,7 +62,7 @@ def _print_status(block: dict[str, Any]) -> None:
     if block["findings"] == vault_backup.UNKNOWN:
         print("  findings: unknown")
     for finding in [] if block["findings"] == vault_backup.UNKNOWN else block["findings"]:
-        print(f"  finding: {finding['activity']} {finding.get('kind', '')} {finding.get('path', '')} {finding['code']}")
+        print(one_line(f"  finding: {finding['activity']} {finding.get('kind', '')} {finding.get('path', '')} {finding['code']}"))
 
 
 def _vault(raw: str | None) -> Path:

@@ -39,3 +39,29 @@ issued, refreshed, validated or revoked.
 #### Scenario: Revoke all ends both kinds
 - **WHEN** the operator runs `exomem auth revoke --all`
 - **THEN** public and local sessions both stop validating
+
+### Requirement: A session writes only when its scopes allow it
+The system SHALL refuse over MCP each call that writes, as the command registry classifies the invocation, when the session has `exomem:read` and not `exomem:write`. The refusal SHALL come before the command runs, and SHALL name the missing scope. Calls that read, previews and downloads SHALL stay available. A session with neither scope, a session issued before this rule and its renewals, and every other way to sign in SHALL keep what they could do.
+
+#### Scenario: An app with the read scope alone saves
+- **WHEN** a session with only `exomem:read` calls a command that writes
+- **THEN** the reply says that nothing was saved and names `exomem:write`, and the vault does not change
+
+#### Scenario: An app with the read scope alone reads
+- **WHEN** the same session lists a folder, or checks a save with `validate_only`
+- **THEN** it gets the ordinary reply
+
+#### Scenario: An app that asks for renewal alone
+- **WHEN** a session whose only scope is `offline_access` calls a command that writes
+- **THEN** the command runs, because the session names no scope of this service
+
+#### Scenario: A session from before the rule
+- **WHEN** a session that an earlier release issued calls a command that writes, before or after a renewal
+- **THEN** the command runs as before
+
+### Requirement: A sign-in for reading alone stays so
+A sign-in that allows reading alone SHALL stay so through every renewal, whatever scopes the renewal names.
+
+#### Scenario: A renewal that does not name the read scope
+- **WHEN** a sign-in with `offline_access` and `exomem:read` is renewed for `offline_access` alone, once or again, and calls a command that writes
+- **THEN** the call is refused as before the renewal

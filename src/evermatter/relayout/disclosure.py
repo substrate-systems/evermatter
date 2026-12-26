@@ -307,6 +307,14 @@ def _translate(values: Iterable[str], registry: layout.Registry, target: layout.
     return tuple(layout.translate_path(value, target, registry) for value in values)
 
 
+def _tier_places(cfg: Mapping[str, list[str]], registry: layout.Registry, target: layout.Layout) -> dict[str, list[str]]:
+    """The folders that each tier of `_access.yaml` holds in the `target` layout."""
+    return {
+        name: [place for value in cfg[name] for place in layout.entry_places(value, target, registry)]
+        for name in ("readonly", "excluded")
+    }
+
+
 def _translated_policy(
     policy: governance_policy.Policy, registry: layout.Registry, target: layout.Layout,
 ) -> governance_policy.Policy:
@@ -770,8 +778,8 @@ def _tiers(
     result = Tiers(cfg_state, cfg_detail)
     if cfg_state == STATE_UNKNOWN:
         return result
-    original = {name: list(_translate(cfg[name], plan.registry, plan.current)) for name in ("readonly", "excluded")}
-    translated = {name: list(_translate(cfg[name], plan.registry, plan.target)) for name in ("readonly", "excluded")}
+    original = _tier_places(cfg, plan.registry, plan.current)
+    translated = _tier_places(cfg, plan.registry, plan.target)
     members = {}
     for current, new in sorted(_disclosure_paths(plan).items()):
         after_tier = access.tier_in(translated, new, translated_for=plan.target)
@@ -1024,7 +1032,7 @@ def require_membership(
         for path, digest in audit["binding_membership"].items():
             if _member_digest(sorted(tree.members(path))) != digest:
                 raise _differs(f"The binding for {path} reaches different files after relayout.")
-        translated = {name: list(_translate(cfg[name], registry, selected)) for name in ("readonly", "excluded")}
+        translated = _tier_places(cfg, registry, selected)
         tiers = [(path, access.tier_in(translated, path, translated_for=selected)) for path in sorted(eligible)]
         if _member_digest(tiers) != audit["tier_membership"]:
             raise _differs("The committed layout has different access tiers.")

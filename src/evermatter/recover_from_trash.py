@@ -1133,7 +1133,7 @@ def _restore_destination(
             ),
         )
 
-    if (protected := access.writable_reason(vault_root, restore_rel)) is not None:
+    if (protected := access.writable_reason_among(vault_root, (restore_rel,))) is not None:
         raise RecoverError("READONLY_PROTECTED", protected)
     if folder and access.protects_below(vault_root, restore_rel):
         raise RecoverError(
