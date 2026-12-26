@@ -3770,7 +3770,7 @@ def _select_indexed_unit_records(
             raise
         # Kept after a deadline refusal too: it reads only the found hits' parents, a bounded read.
         return _hydrate_indexed_unit_records(
-            vault_root, indexed, plan=plan, stale_out=stale_out, parent_reads=parent_reads,
+            vault_root, _outside_navigation(indexed), plan=plan, stale_out=stale_out, parent_reads=parent_reads,
             type_basis=type_basis,
         )
     records = {}
@@ -3999,6 +3999,11 @@ def _read_unit_parent_unmeasured(vault_root: Path, parent_path: str) -> _UnitPar
         log.warning("semantic-unit candidate hydration failed for %s: %s", parent_path, error)
         return _UnitParent(page=None)
     return _UnitParent(page=page, state=state, neutral=neutral)
+
+
+def _outside_navigation(indexed):
+    """The hits outside navigation pages, which hold no search hit (`_unit_metadata_records` skips them too)."""
+    return [hit for hit in indexed if hit.parent_path.rsplit("/", 1)[-1].lower() not in _NAVIGATION_BASENAMES]
 
 
 def _hydrate_indexed_unit_records(
@@ -4515,6 +4520,7 @@ def _find_semantic_units(
             if _managed_reader():
                 raise
         cut = True
+        indexed = _outside_navigation(indexed)
         pages = limit if page_cap is None else page_cap
         if pages is not None:
             indexed = _parents_within(indexed, query, pages, ranks=mode != "keyword")
@@ -6287,8 +6293,8 @@ def _unsupported_filter_field_error(fields: tuple[str, ...]) -> structured_filte
         f"no maintained index can evaluate {named}",
         expected="a filter field resolvable from the maintained catalogues",
         remediation=(
-            "Filter on an indexed field, or run the query offline where the "
-            "exact source-walk fallback is available."
+            f"Filter on one of {', '.join(structured_filters.indexed_page_fields())}, or leave this filter out "
+            "and add its value to the query."
         ),
     )
 

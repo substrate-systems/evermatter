@@ -335,7 +335,7 @@ The service SHALL retry a fetch only after a connection reset, or after a 429 or
 
 ### Requirement: Each route keeps a defined original
 
-A `page-capture` route SHALL keep the raw HTML as the original and file its main text as the supplied text. An install without the page-text extractor SHALL still file the HTML original, with `text: none` where no stage can extract it — never `unclassified`. A `direct-http` route SHALL keep the file when its MIME type and magic bytes agree. The general HTML extractor SHALL stay unchanged.
+A `page-capture` route SHALL keep the raw HTML as the original and file its main text as the supplied text. An install without the page-text extractor SHALL still file the HTML original, with `text: none` where no stage can extract it — never `unclassified`. A `direct-http` route SHALL keep the file when its MIME type and magic bytes agree. The general HTML extractor SHALL stay unchanged for a page whose body is text, and SHALL find no text in any other body.
 
 #### Scenario: A PDF address that serves HTML
 - **WHEN** a document link answers 200 with an HTML page
@@ -351,7 +351,7 @@ A `page-capture` route SHALL keep the raw HTML as the original and file its main
 
 ### Requirement: Page-text extraction is bounded
 
-The serving process SHALL extract a page's main text only when the HTML is under a fixed byte budget sized for ordinary articles, and the extractor SHALL read the page's encoding from the raw response bytes. The meta and paywall markers SHALL be read by parsing the whole page in the job thread, bounded by the row's cap. A page over the budget SHALL file its original with the text state its engines give, and the diagnostics SHALL name the reason.
+The serving process SHALL extract a page's main text only when the HTML is under a fixed byte budget sized for ordinary articles, and the page's encoding SHALL be read from the raw response bytes. The meta and paywall markers SHALL be read by parsing the whole page in the job thread, bounded by the row's cap. A page over the budget SHALL file its original with the text state its engines give, and the diagnostics SHALL name the reason.
 
 #### Scenario: A marker deep in the page
 - **WHEN** a page's paywall or reservation marker appears only after hundreds of KiB of inline CSS or JS
@@ -363,7 +363,35 @@ The serving process SHALL extract a page's main text only when the HTML is under
 
 #### Scenario: A page in a legacy encoding
 - **WHEN** a fetched page is encoded in cp1252 or Shift_JIS
-- **THEN** the extractor reads the encoding from the raw bytes and the filed text is not garbled
+- **THEN** the encoding is read from the raw bytes and the filed text is not garbled
+
+### Requirement: A page is read as text
+
+The service SHALL give the page-text extractor decoded text, never bytes. A page whose body is not text, such as one in a compressed format, SHALL file its original with `text: none`, and the service SHALL NOT unpack it.
+
+#### Scenario: A page whose body is not text
+- **WHEN** a fetched page's body is in a compressed format
+- **THEN** the service files the body as it came and reports `saved` with `text: none`
+
+### Requirement: A reading step runs once for each job
+
+The job SHALL record that it begins to read a feed, a page's markers or a page's main text before that step runs. A job that is adopted in one of these steps SHALL NOT run the step again. The original SHALL be held before the main-text step, so the adopted job files it without supplied text and without a second fetch; when that hold has expired, the job SHALL fetch the page again and leave out the main-text step. A step that raises SHALL end as it does in an adopted job, in the same run.
+
+#### Scenario: A restart during the main-text step
+- **WHEN** the service stops while a page's main text is read, and the next start adopts the job
+- **THEN** the job files the held original without supplied text, and neither fetches nor extracts again
+
+#### Scenario: The main-text step raises
+- **WHEN** the main-text step of a fetched page raises an error
+- **THEN** the job files the held original without supplied text, and its diagnostics say that the main text could not be read
+
+#### Scenario: A restart while the page's markers are read
+- **WHEN** the service stops while a page's paywall and reservation markers are read, and the next start adopts the job
+- **THEN** the job files a link-only Source, because nothing says whether the page may be kept whole
+
+#### Scenario: A restart while a feed is read
+- **WHEN** the service stops while a feed is read, and the next start adopts the job
+- **THEN** the job answers `failed` and names one episode's address as the next step
 
 ### Requirement: A very long page is filed without supplied text
 

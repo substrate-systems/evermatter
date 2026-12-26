@@ -59,7 +59,7 @@ def test_retained_copy_refuses_canonical_alias_changes(vault, tmp_path, alias):
 def test_browser_recovers_preserved_original_after_external_removal(vault, monkeypatch, tmp_path):
     from test_upload_endpoint import _client
 
-    from evermatter import artifact_recovery, commands
+    from evermatter import artifact_recovery, commands, upload_tokens
     from evermatter.governance.principal import owner_principal, request_scope
 
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
@@ -100,6 +100,11 @@ def test_browser_recovers_preserved_original_after_external_removal(vault, monke
     # A client checks what it received against the original's recorded SHA-256 (RFC 9530).
     assert downloaded.headers["repr-digest"] == f"sha-256=:{base64.b64encode(hashlib.sha256(original).digest()).decode()}:"
     assert "attachment;" in downloaded.headers["content-disposition"]
+    # A page on another origin plays the recording from this address, also one that isolates itself.
+    assert downloaded.headers["cross-origin-resource-policy"] == "cross-origin"
+    part = client.get(url, headers={"Range": "bytes=2-5"})
+    assert (part.status_code, part.content) == (206, original[2:6])
+    assert part.headers["cross-origin-resource-policy"] == "cross-origin"
     assert downloaded.headers["cache-control"] == "no-store"
     assert downloaded.headers["referrer-policy"] == "no-referrer"
     assert downloaded.headers["x-content-type-options"] == "nosniff"
@@ -123,6 +128,20 @@ def test_browser_recovers_preserved_original_after_external_removal(vault, monke
             vault, stored["path"], owner_principal(surface="mcp"), expected_sha256="0" * 64
         ):
             pytest.fail("mismatched version reached delivery")
+    # The uploader's spelling of the type is kept, and a media type has no letter case.
+    spelled = client.post(
+        "/upload", files={"file": ("memo.wav", original, "Audio/WAV")}, data={"title": "A memo", "source_kind": "session"},
+        headers={"authorization": "Bearer " + upload_tokens.mint("transport-secret", scope=upload_tokens.upload_scope("source"))},
+    )
+    assert spelled.status_code == 201, spelled.text
+    with request_scope(owner_principal(surface="mcp")):
+        memo = commands.op_transfer_artifact(
+            vault, operation="download", artifact=spelled.json()["artifact_path"],
+            expected_sha256=hashlib.sha256(original).hexdigest(),
+        )
+    assert memo["artifact"]["mime_type"] == "Audio/WAV"
+    played = client.get(memo["deliveries"]["https"]["url"])
+    assert played.headers["cross-origin-resource-policy"] == "cross-origin"
 
 
 def test_exact_grants_refuse_cross_delivery_expiry_and_path_override(vault, monkeypatch):

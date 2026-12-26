@@ -205,15 +205,22 @@ reads the refreshed catalog as it is, so no rebuild step is necessary. A vault
 that is not enrolled in governance has no governed catalog, and a downgrade
 does not affect it.
 
-### Committed inbox items: downgrading below this release
+### Committed inbox items and finished items: downgrading below this release
 
-The release that accepts a promise in the inbox saves a plan item with
-`horizon: inbox` and `commitment: committed`, without a parent. It accepts such
-an item from any caller, from its first day. An older release refuses the item
-when it reads it, so every query and every write of that plan fails there. Other
-plans still work.
+This release saves two kinds of plan item that an older release refuses:
 
-Do not downgrade the service below this release when a plan holds such an item.
+- a promise in the inbox: `horizon: inbox` and `commitment: committed`, without
+  a parent;
+- a finished item that keeps any commitment and horizon: `status: completed`
+  with a commitment other than `committed`, or with `horizon: inbox`.
+
+It accepts both from any caller, from its first day. An older release refuses
+such an item when it reads it. Every query of that plan fails there, and so does
+every edit of that item. In a plan kept as files, every other write of the plan
+fails too. Other plans still work.
+
+Do not downgrade the service below this release when a plan holds an item of
+either kind. A plan in which somebody finished an inbox item usually does.
 If an older release runs, upgrade the service to this release or a later one.
 The plan then answers again. The stored items are unharmed, and nobody has to
 change one.

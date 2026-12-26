@@ -17,15 +17,15 @@ requires-python = ">=3.11,<3.13"
 #     than the v4 pipeline; the reference deployment does the same). The 4.x output is a DiarizeOutput wrapper — the worker
 #     pulls the Annotation off it.
 #   - No speechbrain: the sidecar ONLY diarizes; ECAPA named-attribution runs in the main venv.
-#   - torchcodec rides along (pyannote 4 dep) but is NEVER used — we pre-decode via faster-whisper
+#   - torchcodec rides along (pyannote 4 dep) but is NEVER used — we pre-decode via PyAV
 #     and pass pyannote a {waveform, sample_rate} dict, so its Windows libtorchcodec load failure is
 #     a harmless warning (pyannote itself documents the waveform-dict path as the fix).
 dependencies = [
     "pyannote.audio>=4.0",
     "torch==2.9.1",
     "torchaudio==2.9.1",
-    # Bundles PyAV/ffmpeg + provides decode_audio — the SAME decoder the main venv's ASR uses, so
-    # diarization turns share the whisper timebase and segment↔turn assignment can't drift.
+    # Brings PyAV/ffmpeg — the SAME decoder the main venv's ASR uses, so diarization turns share the
+    # whisper timebase and segment↔turn assignment can't drift.
     "faster-whisper>=1.0",
     "soundfile>=0.13",
 ]

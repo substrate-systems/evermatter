@@ -6071,6 +6071,7 @@ def _one_call_review_hash(
     draft_bound: bool,
     disposition: str | None,
     supplied_hash: str | None,
+    reason: str | None,
     validation: relation_review.CreationDraftValidation | None,
 ) -> str | None:
     """The review hash a creation sends, or the server's own when it names no validated draft.
@@ -6079,15 +6080,15 @@ def _one_call_review_hash(
     hash binds only what the server just computed. A page that needs no review keeps the
     caller's hash (or none), so the commit still reports the fields as ignored.
     """
-    if (
-        draft_bound
-        or supplied_hash is not None
-        or validation is None
-        or relation_review.normalize_relation_disposition(disposition) != "reviewed_none"
-        or not relation_review.review_applies(validation.relation_disposition)
-    ):
+    disposition = relation_review.normalize_relation_disposition(disposition)
+    if draft_bound or supplied_hash is not None or validation is None or disposition != "reviewed_none":
         return supplied_hash
-    return validation.draft_hash
+    review = {
+        "relation_disposition": disposition,
+        "relation_review_hash": validation.draft_hash,
+        "relation_review_reason": reason,
+    }
+    return validation.draft_hash if relation_review.creation_review_applies(validation, review) else None
 
 
 def preflight_creation(
@@ -6279,11 +6280,13 @@ def _preflight_creation(
             and artifact.predecessor_content_hash == predecessor_content_hash
         ):
             provenance_server_at = artifact.provenance_server_at
-        one_call_hash = {
+        review_fields = {
+            **supplied_review_fields,
             "relation_review_hash": _one_call_review_hash(
                 draft_bound=draft_bound,
                 disposition=relation_disposition,
                 supplied_hash=relation_review_hash,
+                reason=relation_review_reason,
                 validation=validation,
             )
         }
@@ -6322,8 +6325,8 @@ def _preflight_creation(
             relation_review.prevalidated_attempt(attempt, census_token),
             provenance_server_at=provenance_server_at,
             review_fields=relation_review.check_review_fields(
-                {**supplied_review_fields, **one_call_hash},
-                relation_review.review_applies(validation.relation_disposition),
+                review_fields,
+                relation_review.creation_review_applies(validation, review_fields),
             ),
             draft_bound=draft_bound,
             profile=_is_profile(root, state.page_type),
@@ -7218,6 +7221,7 @@ def _commit_creation(
         draft_bound=preflight.draft_bound,
         disposition=relation_disposition,
         supplied_hash=relation_review_hash,
+        reason=relation_review_reason,
         validation=preflight.creation_validation,
     )
     _refuse_blocked_creation(preflight)

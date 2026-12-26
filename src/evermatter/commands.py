@@ -5618,6 +5618,7 @@ def op_replace(
     projects: list[str] | None = None,
     sources: list[str] | None = None,
     tags: list[str] | None = None,
+    topics: str | list[str] | None = None,
     status: str | None = None,
     severity: str | None = None,
     pattern_type: str | None = None,
@@ -5664,6 +5665,8 @@ def op_replace(
     Args:
         old_path: Vault-relative path of the page being superseded.
             Same path conventions as `get` and `find`.
+        topics: Domain key or list of keys. The new page keeps the old page's topics when
+            this is not sent; an empty list clears them.
         reason: Optional one-line explanation of why this replacement is
             happening; lands in the log entry body.
         (all other args): Same as the `note` tool — define the new page's
@@ -5700,6 +5703,7 @@ def op_replace(
         "projects": projects,
         "sources": sources,
         "tags": tags,
+        "topics": topics,
         "status": status,
         "severity": severity,
         "pattern_type": pattern_type,
@@ -10718,6 +10722,7 @@ def op_replace_memory(
     projects: list[str] | None = None,
     sources: list[str] | None = None,
     tags: list[str] | None = None,
+    topics: str | list[str] | None = None,
     status: str | None = None,
     severity: str | None = None,
     pattern_type: str | None = None,
@@ -10761,6 +10766,7 @@ def op_replace_memory(
         note_type: New page type.
         project: Required for research-note.
         sources: Source/evidence paths for the new conclusion.
+        topics: Domain key or list of keys; the old page's topics when not sent.
         bridge_of: Source paths or stable refs for a cross-domain bridge;
             requires bridge_scope and bridge_review.
         validate_only: Validate without writing either page.
@@ -10782,6 +10788,7 @@ def op_replace_memory(
         projects=projects,
         sources=sources,
         tags=tags,
+        topics=topics,
         status=status,
         severity=severity,
         pattern_type=pattern_type,
@@ -13080,7 +13087,7 @@ def op_read_media(
     tile_side: int | None = None,
     at_sec: float | None = None,
 ) -> fastmcp_types.ToolResult:
-    """Show images, sampled video frames or a stored preview inline, or measure audio (MCP only).
+    """Show images, sampled video frames or a preview inline, or measure audio (MCP only).
 
     Args:
         path: Image, video or audio path.
@@ -13198,12 +13205,22 @@ def _audio_result(vault_root: Path, path: str, *, start_sec: float | None,
 
 
 def _show_media_preview(vault_root: Path, path: str) -> fastmcp_types.ToolResult:
-    from . import media_previews
+    from . import artifact_recovery, image_view, media_previews, media_types
 
-    descriptor, jpeg = media_previews.show(vault_root, path)
-    outcome = "Showing the stored preview." if jpeg is not None else "No current preview is available."
+    try:
+        descriptor, jpeg = media_previews.show(vault_root, path)
+    except artifact_recovery.RecoveryDeferred as error:
+        if notice := error.notice():
+            raise image_view.ImageViewError(notice.code, notice.reason) from error
+        raise
+    reason = descriptor.get("reason")
+    outcome = "Showing the stored preview." if jpeg is not None else reason or "No current preview is available."
+    if jpeg is not None and media_types.media_type_for(descriptor["path"]) == "pdf":
+        outcome = "Showing the first page of the PDF."
     meta = {"outcome": outcome, "status": "available" if jpeg is not None else "unavailable",
             "path": descriptor["path"]}
+    if reason:
+        meta["reason"] = f"{reason} Download the original with {image_view._download_call(descriptor['path'])}."
     content = [fastmcp_types.TextContent(type="text", text=json.dumps(meta, ensure_ascii=False))]
     if jpeg is not None:
         content.append(fastmcp_types.Image(data=jpeg, format="jpeg").to_image_content())

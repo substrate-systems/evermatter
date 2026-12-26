@@ -65,12 +65,12 @@ def filled(service) -> None:
 
 
 def little_room(service) -> int:
-    """The least room, in steps of 500 characters, that the worker does not refuse for a recall that it cuts."""
+    """Room for a recall that the worker cuts and does not refuse, with some to spare: a later reply can be a little longer."""
     for room in range(1000, 6000, 500):
-        response = recall(service, f"What do I know about {PERSON}?", max_chars=room)()
-        if "RECALL_NEEDS_ROOM" not in response.text:
+        if "RECALL_NEEDS_ROOM" not in recall(service, f"What do I know about {PERSON}?", max_chars=room)().text:
+            response = recall(service, f"What do I know about {PERSON}?", max_chars=room + 250)()
             assert result_of(response)["structuredContent"].get("omitted"), response.text
-            return room
+            return room + 250
     raise AssertionError("no recall of this vault fits")
 
 
