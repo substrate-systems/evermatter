@@ -59,8 +59,8 @@ class PageFact:
     of `ingested_into`. `exomem_id` is the page's normalized identity, and `subject` is the
     selector input that governance membership reads (projects, tags, type, classes, identity),
     built by the membership kernel itself; both are None for a file that is not UTF-8 text.
-    `relation_paths` lists `(field, value)` for each entry of a relation field that holds no wikilink: the graph reads
-    such an entry as a path. Its field is the entry's place in the frontmatter, joined with dots.
+    `relation_paths` lists `(place, value)` for each entry of a relation field that holds no wikilink: the graph reads
+    such an entry as a path. Its field is the entry's place in the frontmatter, a key or an index for each level.
     """
 
     path: str
@@ -78,20 +78,20 @@ class PageFact:
     domain: str | None = None
     medium: str | None = None
     source_type: object = None
-    relation_paths: tuple[tuple[str, str], ...] = ()
+    relation_paths: tuple[tuple[tuple[str | int, ...], str], ...] = ()
 
 
-def _plain_entries(place: str, value: object) -> Iterator[tuple[str, str]]:
+def _plain_entries(place: tuple[str | int, ...], value: object) -> Iterator[tuple[tuple[str | int, ...], str]]:
     """The entries of a relation field that hold no wikilink, as `epistemic_graph.frontmatter_links` finds them."""
     if isinstance(value, str):
         if value.strip() and "[[" not in value:
             yield place, value
     elif isinstance(value, dict):
         for key, item in value.items():
-            yield from _plain_entries(f"{place}.{key}", item)
+            yield from _plain_entries((*place, str(key)), item)
     elif isinstance(value, list):
         for index, item in enumerate(value):
-            yield from _plain_entries(f"{place}.{index}", item)
+            yield from _plain_entries((*place, index), item)
 
 
 def _frontmatter_valid(frontmatter: dict, block: str | None, text: str) -> bool:
@@ -175,7 +175,7 @@ def read_fact(path: str, data: bytes | None) -> PageFact:
         medium=medium if isinstance(medium, str) else None,
         relation_paths=tuple(
             entry for name in relation_registry.core_registry().frontmatter_fields()
-            for entry in _plain_entries(name, frontmatter.get(name))
+            for entry in _plain_entries((name,), frontmatter.get(name))
         ),
         source_type=frontmatter.get("source_type"),
     )

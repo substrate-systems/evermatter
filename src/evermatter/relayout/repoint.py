@@ -94,10 +94,12 @@ def _resolve_pointers(
 ) -> list[ScalarEdit]:
     resolved: dict[Locator, ScalarEdit] = {}
     for edit in edits:
-        locators = (
-            [key for key, (value, _, _) in spans.items() if key and key[0] == INGESTED_INTO and value == edit.old]
-            if edit.field == INGESTED_INTO else [key for key in spans if ".".join(map(str, key)) == edit.field]
-        )
+        if edit.locator is not None:
+            locators = [edit.locator] if edit.locator in spans else []
+        elif edit.field == INGESTED_INTO:
+            locators = [key for key, (value, _, _) in spans.items() if key and key[0] == INGESTED_INTO and value == edit.old]
+        else:
+            locators = [key for key in spans if ".".join(map(str, key)) == edit.field]
         if not locators:
             raise _changed(path)
         for locator in locators:
@@ -240,8 +242,8 @@ def recorded_scalars(audit: dict, previous: str | None) -> dict[Locator, TextEdi
     return scalar_edits(positions, audit["inverse_edits"][previous]) if positions else {}
 
 
-def recorded_values(audit: dict, previous: str | None) -> dict[str, tuple[str, str]]:
-    """Each value that the recorded move changed, by its place joined with dots: as it left it, and as it was before."""
+def recorded_values(audit: dict, previous: str | None) -> dict[Locator, tuple[str, str]]:
+    """Each value that the recorded move changed, by its place: as it left it, and as it was before."""
     values = {}
     for locator, edit in recorded_scalars(audit, previous).items():
         try:
@@ -249,7 +251,7 @@ def recorded_values(audit: dict, previous: str | None) -> dict[str, tuple[str, s
         except vault.yaml.YAMLError:
             continue
         if isinstance(after, str) and isinstance(before, str):
-            values[".".join(map(str, locator))] = after, before
+            values[locator] = after, before
     return values
 
 

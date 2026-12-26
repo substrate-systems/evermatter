@@ -2514,7 +2514,7 @@ def test_a_class_that_a_removal_still_awaits_reaches_the_new_name_of_its_path(st
 def test_a_relayout_and_its_revert_keep_relations_that_name_a_path(vault, tmp_path, monkeypatch, capsys):  # noqa: F811
     """Defects: a typed relation that names a missing page by its path made `--verify` refuse a correct move. A path
     without brackets in a relation field kept the old folder, so the move lost its edge, or passed when it named an
-    attachment."""
+    attachment, or a heading of its page. Two entries whose places read alike once dots join them stopped the move."""
     monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
     walk = _Walk(vault, tmp_path, monkeypatch, capsys)
     insights, chart = f"{KB}/Notes/Insights", f"{KB}/Evidence/files/tide chart.pdf"
@@ -2528,7 +2528,8 @@ def test_a_relayout_and_its_revert_keep_relations_that_name_a_path(vault, tmp_pa
            for number, link in enumerate((f"{insights}/Missing", "Notes/Insights/Missing", "Missing"))},
         f"{insights}/Plain.md": note("Plain", front=(
             f"sources:\n  - {insights}/Tide.md\n  - '{insights}/Tide'\n  - Notes/Insights/Tide.md\n  - {insights}/Missing.md\n"
-            f"  - https://example.com/tide\nevidence: {chart}\n"
+            f"  - https://example.com/tide\n  - '{insights}/Tide.md#Crew'\n  - 'Notes/Insights/Tide#Crew'\n"
+            f"  - a.b: {insights}/Tide.md\n    a:\n      b: {insights}/Plain.md\nevidence: {chart}\n"
         )),
         f"{insights}/Chart.md": note(
             "Chart", f"See [[{chart}]].\n\n## Relations\n\n- supports [[{chart}]]", f"evidence:\n  - '[[{chart}]]'\n",
@@ -2552,6 +2553,8 @@ def test_a_relayout_and_its_revert_keep_relations_that_name_a_path(vault, tmp_pa
     assert plain["evidence"] == moved[chart]
     assert plain["sources"] == [
         tide, tide.removesuffix(".md"), tide, f"{insights}/Missing.md", "https://example.com/tide",
+        f"{tide}#Crew", f"{tide.removesuffix('.md')}#Crew",
+        {"a.b": tide, "a": {"b": moved[f"{insights}/Plain.md"]}},
     ]
 
     back = plan(vault, "nested")

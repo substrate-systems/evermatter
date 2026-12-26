@@ -13,7 +13,7 @@ import posixpath
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from .. import kbdir
+from .. import epistemic_graph, kbdir
 from ..governance import membership
 from ..obsidian_links import MARKDOWN_SUFFIX
 from .facts import INGESTED_INTO, PAGE_RELATIVE_POINTERS, PARENT_MEDIA, PageFact
@@ -30,13 +30,22 @@ _OPEN, _CLOSE = "[[", "]]"
 
 @dataclass(frozen=True, slots=True)
 class PointerEdit:
-    """A field of `page` whose value changes from `old` to `new`."""
+    """A field of `page` whose value changes from `old` to `new`.
+
+    `locator` is the exact place of the value: a key or an index for each level. `field` joins it with dots, which can
+    read alike for two places. An edit that an earlier release stored has no locator.
+    """
 
     page: str
     field: str
     old: str
     new: str
     target_path: str | None = None
+    locator: tuple[str | int, ...] | None = None
+
+    def __post_init__(self) -> None:
+        if self.locator is not None:  # A stored edit holds it as a list.
+            object.__setattr__(self, "locator", tuple(self.locator))
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,8 +78,8 @@ def _relation_path(
     """The new text of a relation entry that writes a path, or None when the text still names its file after the move.
 
     The graph reads such a text as `epistemic_graph.frontmatter_link_path` does: with a folder in it, it can leave the
-    managed root out, and a page's suffix is optional. `before` is the text that the move being taken back replaced;
-    it returns when it names the same file.
+    managed root out, a page's suffix is optional, and a heading can follow the page. `before` is the text that the
+    move being taken back replaced; it returns when it names the same file.
     """
 
     def named(entry: str, layout: kbdir.Layout) -> tuple[str, ...]:
@@ -80,7 +89,13 @@ def _relation_path(
 
     new = next((moved[path] for path in named(value, source) if path in moved), None)
     if new is None:
-        return None
+        page = epistemic_graph.link_target_page(value)
+        heading = value.strip().removeprefix(page)
+        if not page or not heading:
+            return None
+        earlier = before.removesuffix(heading) if before is not None and before.endswith(heading) else None
+        changed = _relation_path(page, moved, source, target, earlier)
+        return None if changed is None else changed + heading
     if before is not None and new in named(before, target):
         return before
     if new in named(value, target):
@@ -95,7 +110,7 @@ def plan_pointers(
     *,
     source: kbdir.Layout,
     target: kbdir.Layout,
-    recorded: Mapping[str, Mapping[str, tuple[str, str]]],
+    recorded: Mapping[str, Mapping[tuple[str | int, ...], tuple[str, str]]],
 ) -> PointerPlan:
     """The pointer edits of every page that has a new path, in page order.
 
@@ -136,13 +151,13 @@ def plan_pointers(
                 result.failures.append(
                     PointerNote(fact.path, field_name, value, LEAVES_FRAMES_FOLDER)
                 )
-        for field_name, value in fact.relation_paths:
-            after, before = recorded.get(fact.path, {}).get(field_name, (None, None))
+        for locator, value in fact.relation_paths:
+            after, before = recorded.get(fact.path, {}).get(locator, (None, None))
             new = _relation_path(value, moved, source, target, before if after == value else None)
             if new is None:
                 result.unchanged += 1
             else:
-                _record(result, fact.path, field_name, value, new)
+                result.edits.append(PointerEdit(fact.path, ".".join(map(str, locator)), value, new, locator=locator))
         for entry in fact.ingested:
             _plan_entry(result, rewriter, fact.path, entry)
     return result
