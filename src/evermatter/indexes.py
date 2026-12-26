@@ -621,6 +621,15 @@ def _registry_descriptions(vault_root: Path | None) -> dict[str, str]:
         return {}
 
 
+#: What the list says of a folder of sources that nothing describes.
+OTHER_SOURCE_FOLDER_TEXT = "captured material"
+
+
+def source_folder_texts(vault_root: Path | None) -> dict[str, str]:
+    """What the index of sources says of each folder that the registry or this module describes."""
+    return {**_registry_descriptions(vault_root), **_LEGACY_FOLDER_DESCRIPTIONS}
+
+
 def _replace_by_type_section(
     text: str,
     *,
@@ -631,13 +640,10 @@ def _replace_by_type_section(
 ) -> str:
     """Rewrite the entire By-type list from disk counts so we don't drift."""
     rows: list[str] = []
-    known_descriptions = dict(_registry_descriptions(vault_root))
-    known_descriptions.update(_LEGACY_FOLDER_DESCRIPTIONS)
-    if folder_title not in known_descriptions:
-        known_descriptions[folder_title] = folder_description
+    known_descriptions = {folder_title: folder_description, **source_folder_texts(vault_root)}
 
     for name in sorted(counts.keys()):
-        desc = known_descriptions.get(name, "captured material")
+        desc = known_descriptions.get(name, OTHER_SOURCE_FOLDER_TEXT)
         # A folder has no page, so a `[[Sources/<name>/]]` link resolves to nothing: the row names the folder.
         rows.append(f"- {name} — {desc} ({counts[name]})")
 
