@@ -281,7 +281,7 @@ Stated effective times, past points and corrections SHALL be append-only, writte
 - **THEN** every row, version and transaction is unchanged, history verifies from the first transaction, and every existing point reads with basis `written`
 
 ### Requirement: Timeline arguments are limited to store-backed collections
-`effective_at`, `corrects` and `timeline` SHALL be refused `TIMELINE_UNAVAILABLE` on a file-canonical, dataset or derived collection, after the collection resolves under the caller's authority. Import SHALL take no effective time in this change, so imported rows take their write time. Export to files SHALL drop timeline facts, as it drops past versions, and its preview SHALL name each collection and how many facts it drops.
+`effective_at`, `corrects` and `timeline` SHALL be refused `TIMELINE_UNAVAILABLE` on a file-canonical, dataset or derived collection, after the collection resolves under the caller's authority, except `effective_at` on a new row that holds the same value in a field. Import SHALL take no effective time in this change, so imported rows take their write time. Export to files SHALL drop timeline facts, as it drops past versions, and its preview SHALL name each collection and how many facts it drops.
 
 #### Scenario: A file-canonical collection
 - **WHEN** an owner edits a row of a file-canonical collection with `effective_at`

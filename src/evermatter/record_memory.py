@@ -26,6 +26,7 @@ from . import (
     record_page,
     records,
     request_budget,
+    sensitivity_classes,
     structured_collections,
     vault,
     writer_lease,
@@ -397,6 +398,8 @@ def record_memory(
             return _append_creating(vault_root, values, new_collection, *unfinished)
         values, conversions = _as_row_call(
             vault_root, action, values, lambda: _current_manifest(vault_root, collection, action)[0])
+        # A file collection's row is written from these names below, a store's from `values`.
+        item, changes = values["item"], values["changes"]
         with (
             record_inputs.guards_rebound() if item_id is not None else nullcontext(),
             named_row,
@@ -405,9 +408,7 @@ def record_memory(
             selected, result = preview.dispatch(vault_root, "records", action, values)
         if isinstance(result, dict) and result.get("named_item_hash") is not None:
             result = {**result, "applied_to_current": _applied_to_current(result)}
-        if conversions and isinstance(result, dict):
-            # Each line names the value as the writer gave it, so the stored number traces to its source.
-            result = {**result, "conversions": list(conversions)}
+        result = _naming_conversions(result, conversions)
         if selected:
             return _name_unapplied_rows(structured_collections.note_assigned_id(result, action, assigned_id))
         if action == "query" and view is not None and limit is not None:
@@ -419,6 +420,8 @@ def record_memory(
             return title_lookup.unavailable("TITLE_LOOKUP_UNSUPPORTED")
         from .collection_store import timeline
 
+        if timeline.carried_by_row(action, values):
+            values = {**values, "effective_at": None}
         if timeline.given(values):
             # Resolve under the caller's authority first, as a retraction does: the refusal never confirms
             # that a withheld collection exists.
@@ -574,7 +577,7 @@ def record_memory(
                 append_kwargs["body"] = body
             if delivery is not None:
                 append_kwargs["delivery"] = delivery
-            return records.append_record(vault_root, manifest, **append_kwargs)
+            return _naming_conversions(records.append_record(vault_root, manifest, **append_kwargs), conversions)
         if action == "bulk_upsert":
             assert collection is not None
             assert why is not None
@@ -640,7 +643,7 @@ def record_memory(
         )
         deleted = () if delete_fields is None else tuple(delete_fields)
         records.require_declared_deletions(manifest, deleted)
-        return records.update_record(
+        return _naming_conversions(records.update_record(
             vault_root,
             manifest,
             item_key=item_key,
@@ -652,7 +655,7 @@ def record_memory(
             refresh_presentation=refresh_presentation is True,
             held=held,
             hold=True if hold is None else hold,
-        )
+        ), conversions)
     except (CollectionError, query_data.QueryDataError) as error:
         details = _json_safe_details(getattr(error, "details", None))
         remediation = collection_remediation(error) if isinstance(error, CollectionError) else None
@@ -785,6 +788,9 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
     item, body = values["item"], values["body"]
     if not isinstance(item, Mapping):
         raise CollectionError("INVALID_ITEM", "item must be an object")
+    if sensitivity_classes.is_lone(item):
+        # This call declares the label's field, so the row and a resend of it both carry the list that it stores.
+        item = sensitivity_classes.listed(item)
     append = {"item": item, "why": values["why"], "body": body, "hold": values["hold"],
               "effective_at": values["effective_at"]}
     request_id = writer_lease.active_mutation_request_id()
@@ -803,14 +809,22 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
     item, conversions = _converted(root, manifest, item)
     append = {**append, "item": item}
     records.validate_new_row(manifest, item, body=body)
+    # A file vault commits the collection before its row, so a label that the registry refuses is refused here.
+    try:
+        records._registered_classes(root, manifest, item)
+    except CollectionError as refusal:
+        raise _with_column_advice(refusal) from refusal
     if values["effective_at"] is not None:
         # The append would refuse these only after the create committed, leaving an empty collection. The draft
         # keeps a timeline exactly when it is a store collection.
         from .collection_store import timeline
 
-        if manifest.storage.strategy != structured_collections.SQLITE_STORAGE:
+        if manifest.storage.strategy == structured_collections.SQLITE_STORAGE:
+            timeline.stated(values["effective_at"], now=dt.datetime.now(dt.UTC))
+        elif timeline.carried_by_row("append", append):
+            append = {**append, "effective_at": None}
+        else:
             raise timeline.unavailable()
-        timeline.stated(values["effective_at"], now=dt.datetime.now(dt.UTC))
     first = None
     if manifest.storage.strategy == structured_collections.SQLITE_STORAGE:
         from .collection_store.writer import CollectionWriter
@@ -867,6 +881,12 @@ def _converted(
                               {"candidates": list(error.candidates)} if error.candidates else {}) from None
 
 
+def _naming_conversions(result: Any, conversions: tuple[str, ...]) -> Any:
+    """`result` with a line for each converted value, which names it as the writer gave it, so the stored number
+    traces to its source."""
+    return {**result, "conversions": list(conversions)} if conversions and isinstance(result, dict) else result
+
+
 def _as_row_call(
     vault_root: Path, action: object, values: Mapping[str, Any],
     manifest_of: Callable[[], structured_collections.CollectionManifest],
@@ -874,14 +894,20 @@ def _as_row_call(
     """`values` as a row's call hands them to the writer, with the line of each conversion.
 
     The `item` (append) or `changes` (update) has each measured value converted under the manifest that `manifest_of`
-    reads, only when it carries one (`_converted`). The facade's row call and every check of that row before it runs
+    reads, and one class written as a string in the row's own list of classes becomes a list of one; the manifest is
+    read only when the row carries either. The facade's row call and every check of that row before it runs
     take their values from here, so they judge the same values. A value that cannot be converted raises that call's
     refusal.
     """
     carried_key = "item" if action == "append" else "changes" if action == "update" else None
-    if carried_key is None or not measurement_units.any_measured(values.get(carried_key)):
+    carried = values.get(carried_key) if carried_key else None
+    lone = sensitivity_classes.is_lone(carried)
+    if not measurement_units.any_measured(carried) and not lone:
         return dict(values), ()
-    carried, conversions = _converted(vault_root, manifest_of(), values[carried_key])
+    manifest = manifest_of()
+    if lone and sensitivity_classes.takes_list(manifest.schema.fields.get(sensitivity_classes.FIELD)):
+        carried = sensitivity_classes.listed(carried)
+    carried, conversions = _converted(vault_root, manifest, carried)
     return {**values, carried_key: carried}, conversions
 
 
@@ -1175,6 +1201,11 @@ def _with_new_fields(
     targets = _reference_targets(vault_root, references, carried, "references") if references is not None else None
     manifest, text, store_created = current()
     added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names}, vault_root, targets)
+    label = sensitivity_classes.FIELD
+    if values["held"] is not None and label in names and sensitivity_classes.is_lone(carried):
+        # The held row keeps the string as it was sent, so the call overrides it; `_as_row_call` reads the call's values.
+        carried_key = "item" if action == "append" else "changes"
+        values = {**values, carried_key: {**(values[carried_key] or {}), label: carried[label]}}
     if added:
         _refuse_row_save(vault_root, action, values, (manifest, text, store_created), added)
         try:
@@ -1220,10 +1251,11 @@ def _refuse_row_save(
     The row is checked as its save checks it, under the manifest with `added` declared, with the values that its call
     carries (`_as_row_call`) and a held candidate that it resumes: an edit by a stale id that does not apply
     (`row_binding.named_version`), a value, or any other refusal of the row's preparation. A store collection is read
-    at the store's last commit; a file collection is checked as far as its row values. `current` is the manifest, its
+    at the store's last commit; a file collection is checked as far as its row values, and refuses a timeline
+    argument that its save refuses. `current` is the manifest, its
     text and the store-created flag (`_current_manifest`).
     """
-    from .collection_store import preview, record_inputs
+    from .collection_store import preview, record_inputs, timeline
 
     manifest, text, store_created = current
     declared = _declared_with(vault_root, manifest, text, added)
@@ -1234,13 +1266,29 @@ def _refuse_row_save(
     if store_created is not None:
         with record_inputs.declaring(declared):
             refused = preview.row_save_refusal(vault_root, "records", action, dict(values), released_manifest=manifest)
+    elif timeline.given(values) and not timeline.carried_by_row(action, values):
+        refused = timeline.unavailable()
     else:
         try:
             refused = records.file_save_value_refusal(vault_root, manifest, action, values, declared=declared)
         except CollectionError as error:
             refused = error
     if refused is not None:
-        raise refused
+        raise _with_column_advice(refused) if sensitivity_classes.FIELD in added else refused
+
+
+def _with_column_advice(refusal: CollectionError) -> CollectionError:
+    """The refusal of a class by the call that declares the `sensitivity` field, with the way to keep another meaning.
+
+    Only that call can still name the column otherwise. Without this, a severity of `high` reads as a class to leave
+    out, and what the person said is lost.
+    """
+    if refusal.code != sensitivity_classes.UNKNOWN_CODE:
+        return refusal
+    advice = f"; {sensitivity_classes.OTHER_COLUMN}"
+    issues = [{**issue, "reason": f"{issue['reason']}{advice}"} for issue in refusal.details.get("issues") or ()]
+    return CollectionError(refusal.code, f"{refusal.reason}{advice}",
+                           {**refusal.details, **({"issues": issues} if issues else {})})
 
 
 def _unknown_field_route(
@@ -1322,7 +1370,8 @@ def _timeline_contract() -> dict[str, Any]:
         "why": "record a change on the day it happened even when you learn of it later, fix a wrong one, and ask "
                "which value a field held at a time or over a period",
         "applies_to": "store-routed Records collections; file-canonical, dataset and derived collections refuse "
-                      "effective_at, corrects and timeline with TIMELINE_UNAVAILABLE",
+                      "effective_at, corrects and timeline with TIMELINE_UNAVAILABLE, but for a new row whose own "
+                      "fields hold the same date",
         "effective_at": (
             "on append, update and bulk_upsert: a date (2026-03-07) or an RFC 3339 instant with its offset, no "
             "later than the write. The receipt's `timeline` block echoes it with its basis, each field's "
@@ -1872,7 +1921,7 @@ def value_refusal(
                 named_row = record_inputs.named_row(
                     bound["item_key"], collection_refs.row_reference(item_id, profile="records"))
         if not served:
-            if timeline.given(arguments):
+            if timeline.given(arguments) and not timeline.carried_by_row(action, arguments):
                 return None  # The facade's timeline refusal precedes every file-backed write.
             if expected is None and not snapshot_checks:
                 return None
