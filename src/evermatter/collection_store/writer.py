@@ -317,9 +317,9 @@ class CollectionWriter:
         preparation = {}
         try:
             # Direct preparation lends its authorization only until this mutation ends, before advisory reads.
-            authorization = self._record_authorization or nullcontext()
+            authorization, recheck = self._record_authorization or (nullcontext(), None)
             self._record_authorization = None
-            with self.handle.transaction(), authorization, self._authorization():
+            with self.handle.transaction(before_commit=recheck), authorization, self._authorization():
                 if not reconcile and self.connection.execute(
                     "SELECT 1 FROM store_meta WHERE key=? AND value='1'", (schema.META_VIEW_DIVERGED,)
                 ).fetchone():
