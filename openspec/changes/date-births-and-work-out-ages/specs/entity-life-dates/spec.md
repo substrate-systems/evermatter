@@ -35,15 +35,22 @@ A write that changes a life date or the page's type SHALL be refused, before any
 - **THEN** the observation is saved
 
 ### Requirement: Facets Take The Life Dates
-The `facets` argument SHALL take the life dates on every type with a life span, declared or not, and SHALL check them as any other write of a life date. A vault facet named as a life date SHALL stay valid, its values SHALL read as the shipped field, and its type SHALL take life dates whatever its `life_span`. A facet of several values SHALL keep its own rules, and its page SHALL show no age. The audit SHALL report a facet of one value as no longer needed when its type has a life span, and SHALL NOT report it as a registry finding.
+The `facets` argument SHALL take the life dates on every type with a life span, declared or not, and SHALL check them as any other write of a life date.
 
 #### Scenario: A new person with an estimated birth
 - **WHEN** a caller creates a person with `facets: {birth_date: "2011~"}` and the type declares no such facet
 - **THEN** the page is created with that birth date
 
+### Requirement: A Declared Life Date Facet Stays Valid
+A vault facet named as a life date SHALL stay valid. Its values SHALL read as the shipped field, and its type SHALL take life dates whatever its `life_span`. A facet of several values SHALL keep its own rules, and its page SHALL show no age. The audit SHALL report a facet of one value as no longer needed when its type has a life span, and SHALL NOT report it as a registry finding.
+
 #### Scenario: A vault that declared the facet first
 - **WHEN** a vault's animal type declares a `birth_date` facet and a caller writes it through `facets`
 - **THEN** the write succeeds, and a read of the page gives the age
+
+#### Scenario: A facet of several values
+- **WHEN** a vault's person type declares `birth_date` as a facet of several values and a caller creates a person with a list of dates
+- **THEN** the write succeeds under the facet's own rules, and a read gives no age
 
 ### Requirement: Page Readers Work Out The Age On The Day Of The Read
 `read_page`, its frontmatter-only form and `fetch` SHALL give the life dates and the age of an entity page whose birth date the caller may see. On any other page the keys SHALL stay ordinary keys. The age SHALL be the full years up to the owner's local day. No page, index, cache or version hash SHALL hold it. A stored value that breaks a rule SHALL give no age, and the reply SHALL say why. A page that holds a life date which the vault's registry no longer reads SHALL give no age.
