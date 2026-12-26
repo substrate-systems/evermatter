@@ -108,6 +108,7 @@ from .manifests import (
     JOB_CPU_REQUEST,
     JOB_EGRESS_POLICY,
     JOB_MEMORY_REQUEST,
+    READ_ENGINE_DOOR_ENV,
     RENDER_VERSION,
     RESTORE_POINT_RETENTION,
     SNAPSHOT_ID_RE,
@@ -788,6 +789,7 @@ class ClusterConfig:
     # add-face-search D9a: the cells where the operator enabled face search. No fleet default: a
     # cell not named here refuses faces whatever its owner chooses.
     faces_hosted_cell_ids: tuple[str, ...] = ()
+    read_engine_cells: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
     # hosted-tenant-cell: store migration admission, configuration data that an upgrade hold pins at its start
     # and that no render digest includes. The canary cells, whether every cell is admitted, and the cells to
     # roll back, which stay out of `migrate` while listed.
@@ -926,6 +928,15 @@ class ClusterConfig:
             or len(set(faces)) != len(faces)
         ):
             raise ValueError("a face search selection is a list of unique base32 cell IDs")
+        if not isinstance(self.read_engine_cells, Mapping) or len(self.read_engine_cells) > 1024:
+            raise ValueError("read engine cells must map up to 1024 base32 cell IDs to settings")
+        for cell_id, modes in self.read_engine_cells.items():
+            if not isinstance(cell_id, str) or not db.CELL_ID_RE.fullmatch(cell_id):
+                raise ValueError("a read engine cell ID must be a 16-character base32 cell ID")
+            if not isinstance(modes, Mapping) or modes.keys() - READ_ENGINE_DOOR_ENV.keys():
+                raise ValueError("read engine settings must be a mapping with only read_memory and record_memory")
+            if any(mode not in ("off", "shadow", "on") for mode in modes.values()):
+                raise ValueError("read engine modes must be strings: off, shadow or on")
         for selection in (self.store_migration_cell_ids, self.store_migration_rollback_cell_ids):
             if (
                 not isinstance(selection, tuple)
@@ -1074,6 +1085,13 @@ class ClusterConfig:
         allowance = min(extra, room // timedelta(milliseconds=1))
         return dataclass_replace(config, upgrade_ready_deadline=config.upgrade_ready_deadline
                                  + timedelta(milliseconds=allowance))
+
+    def read_engine_for_cell(self, cell_id: str) -> dict[str, str] | None:
+        """Return both command modes for a selected cell, or None for an unselected cell."""
+        modes = self.read_engine_cells.get(cell_id)
+        if modes is None:
+            return None
+        return {command: modes.get(command, "off") for command in READ_ENGINE_DOOR_ENV}
 
     def store_migration_selects(self, cell_id: str) -> bool:
         """Whether the store migration values name this cell, so its upgrade start reads its vault mode."""
@@ -1473,6 +1491,9 @@ def _compute_render_digest(
     if cluster_config.faces_hosted_for_cell(row.cell_id):
         # Enabling faces restarts only that cell; every other cell keeps its digest.
         material["faces_hosted"] = "1"
+    read_engine_modes = cluster_config.read_engine_for_cell(row.cell_id)
+    if read_engine_modes is not None:
+        material["read_engine_modes"] = read_engine_modes
     edge = cluster_config.media_edge
     media_mode = _media_mode(cluster_config, row)
     if edge is not None and media_credential_version is not None:
@@ -4752,6 +4773,7 @@ async def _reconcile_row(
             operator_read_only=cluster_config.operator_read_only_for_cell(row.cell_id),
             source_erasure_policy=cluster_config.source_erasure_policy_for_cell(row.cell_id),
             faces_hosted=cluster_config.faces_hosted_for_cell(row.cell_id),
+            read_engine_modes=cluster_config.read_engine_for_cell(row.cell_id),
             b2_key_id=key_id,
             b2_key_secret=key_secret,
             **secret_material,

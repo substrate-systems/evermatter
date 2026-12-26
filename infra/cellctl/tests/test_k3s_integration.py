@@ -4867,6 +4867,7 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         "--set-json", f"cellOperations.proofPublicKeys={json.dumps([proof_key])}",
         "--set-json", f"cellOperations.grantPublicKeys={json.dumps([grant_key])}",
         "--set-json", f"cellctl.facesHostedCellIds={json.dumps([cell_id])}",
+        "--set-json", "cellctl.readEngineCells=" + json.dumps({cell_id: {"read_memory": "shadow"}}),
         "--set-json", f"cellctl.modelEnvironment={json.dumps(model_env)}",
         "--set", "cellctl.cataloguePrewarm=true",
         "--set-string", f"cellData.endpoint={endpoint}",
@@ -4892,12 +4893,12 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         image_releases={image.rsplit("@", 1)[1]: release} if release else {},
         enforce_pod_templates=True, proof_public_key=proof_key, grant_public_key=grant_key,
         object_store_endpoint=endpoint, object_store_bucket=staging_bucket,
-        faces_hosted=True, model_env=model_env,
+        faces_hosted=True, model_env=model_env, read_engine_modes={"read_memory": "shadow", "record_memory": "off"},
         job_egress_except=tuple(env["CELLCTL_JOB_EGRESS_EXCEPT"].split(",")),
         catalogue_build_resources=ResourceSettings(profile["requests"]["cpu"], profile["limits"]["cpu"],
                                                   profile["requests"]["memory"], profile["limits"]["memory"]),
     )
-    ordinary_spec = replace(spec, cell_id=ordinary_cell_id, faces_hosted=False)
+    ordinary_spec = replace(spec, cell_id=ordinary_cell_id, faces_hosted=False, read_engine_modes=None)
     registration_spec = replace(ordinary_spec, cell_id=registration_cell_id,
                                 import_registration_url=registration_url,
                                 protected_executor_namespace=env["CELLCTL_PROTECTED_EXECUTOR_NAMESPACE"])
@@ -4944,7 +4945,8 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         serving_vault=(("EXOMEM_VAULT_LABEL", "Old memory"), ("EXOMEM_PRIMARY_VAULT_LABEL", "Home"),
                        ("EXOMEM_PRIMARY_VAULT_ADDRESS", "https://memory.example/mcp"),
                        ("EXOMEM_PRIMARY_VAULT_ID", "cccccccccccccccc"))))
-    operations = [render_statefulset(spec), render_statefulset(ordinary_spec), registration_workload, registration_egress,
+    selected = render_statefulset(spec)
+    operations = [selected, render_statefulset(ordinary_spec), registration_workload, registration_egress,
                   session_workload, serving_vault_workload,
                   render_prepare_job(spec, node=k3s.name, image=image),
                   render_catalogue_build_job(spec, deadline_seconds=60, node=k3s.name), backup, restore_point, restore,
@@ -5132,6 +5134,21 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     environment.append({"name": spec.env_name("EXOMEM_FACES_HOSTED"), "value": "1"})
     result = dry_run(statefulset)
     assert result.returncode != 0 and "model settings supplied by the platform" in result.stderr, result.stderr
+
+    serving_env = selected["spec"]["template"]["spec"]["containers"][0]["env"]
+    for name in ("EVERMATTER_CLOUD_READ_ENGINE", "EVERMATTER_READ_DOOR_READ_MEMORY",
+                 "EVERMATTER_READ_DOOR_RECORD_MEMORY"):
+        entry = next(entry for entry in serving_env if entry["name"] == name)
+        unnamed = render_statefulset(ordinary_spec)
+        unnamed["spec"]["template"]["spec"]["containers"][0]["env"].append(entry)
+        result = dry_run(unnamed)
+        assert result.returncode != 0 and "model settings supplied by the platform" in result.stderr, result.stderr
+
+        configured = entry["value"]
+        entry["value"] = "off" if configured != "off" else "on"
+        result = dry_run(selected)
+        assert result.returncode != 0 and "model settings supplied by the platform" in result.stderr, result.stderr
+        entry["value"] = configured
 
     def named(entries, name):
         return next(entry for entry in entries if entry["name"] == name)

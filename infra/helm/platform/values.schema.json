@@ -320,6 +320,19 @@
           "type": "array", "maxItems": 1024, "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
         },
+        "readEngineCells": {
+          "type": "object", "maxProperties": 1024,
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z2-7]{16}$": {
+              "type": "object", "additionalProperties": false,
+              "properties": {
+                "read_memory": {"type": "string", "enum": ["off", "shadow", "on"]},
+                "record_memory": {"type": "string", "enum": ["off", "shadow", "on"]}
+              }
+            }
+          }
+        },
         "storeBackupChecks": {"type": "boolean"},
         "storeMigrationEstimates": {
           "type": "object", "maxProperties": 1024,

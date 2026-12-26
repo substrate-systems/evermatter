@@ -208,6 +208,10 @@ cellctl:
   # Faces stay unavailable in every other cell, whatever its owner chooses. A change
   # restarts only the cells it names.
   facesHostedCellIds: []
+  # A named cell starts the native read engine, even with an empty map. Each command defaults to off.
+  # For example: {"<cell id>": {read_memory: shadow, record_memory: "off"}}. Quote "off" and "on" in YAML.
+  # A change restarts only the cells whose settings change. A cell without a store ignores the setting.
+  readEngineCells: {}
   # Store migration admission (hosted-tenant-cell). Each upgrade hold pins it at its start: an admitted cell
   # whose readiness reports file mode migrates in that hold's cell-init, behind a tagged restore point.
   # None of these values restarts a cell. The canary cells, e.g. ["<cell id>"]:

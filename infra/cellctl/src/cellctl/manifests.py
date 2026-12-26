@@ -532,6 +532,8 @@ class CellManifestSpec:
     source_erasure_policy: str = ""
     # add-face-search D9a: whether the operator enabled face search for this cell.
     faces_hosted: bool = False
+    # None leaves the native read engine off and renders no settings for it.
+    read_engine_modes: Mapping[str, str] | None = None
     # add-cloud-media-store D4-D6: a cell the media edge serves. The URL selects the
     # cell; the rest is its standard-mode key bundle and edge credential, all or none.
     media_edge_url: str = ""
@@ -1048,6 +1050,10 @@ LINK_ACQUISITION_ENV = "EVERMATTER_LINK_ACQUISITION"
 SOURCE_ERASURE_POLICY_ENV = "EXOMEM_SOURCE_ERASURE_POLICY"
 # The per-cell face search switch, the variable the runtime's face_store module reads.
 FACES_HOSTED_ENV = "EXOMEM_FACES_HOSTED"
+READ_ENGINE_DOOR_ENV = {
+    "read_memory": "EVERMATTER_READ_DOOR_READ_MEMORY",
+    "record_memory": "EVERMATTER_READ_DOOR_RECORD_MEMORY",
+}
 DISABLE_CLIP_ENV = "EVERMATTER_DISABLE_CLIP"
 # The resident passage matrix ceiling, the variable the runtime's passage_matrix module
 # reads. The platform chart sets it for every cell in cellctl.cellResources.passageMatrixBudget,
@@ -1215,6 +1221,13 @@ def _runtime_env(spec: CellManifestSpec) -> list[dict]:
             # The face step runs alongside CLIP. An empty value overrides the image default.
             {"name": DISABLE_CLIP_ENV, "value": ""},
         ])
+    if spec.read_engine_modes is not None:
+        # The read engine settings use their Evermatter names on every image.
+        env.append({"name": "EVERMATTER_CLOUD_READ_ENGINE", "value": "on"})
+        env.extend(
+            {"name": name, "value": spec.read_engine_modes[command]}
+            for command, name in READ_ENGINE_DOOR_ENV.items()
+        )
     return env
 
 

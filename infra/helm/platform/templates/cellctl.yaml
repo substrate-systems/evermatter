@@ -522,6 +522,10 @@ spec:
               value: {{ .Values.cellctl.sourceErasureCellIds | toJson | quote }}
             - name: CELLCTL_FACES_HOSTED_CELL_IDS
               value: {{ .Values.cellctl.facesHostedCellIds | toJson | quote }}
+            {{- if .Values.cellctl.readEngineCells }}
+            - name: CELLCTL_READ_ENGINE_CELLS
+              value: {{ .Values.cellctl.readEngineCells | toJson | quote }}
+            {{- end }}
             - name: CELLCTL_STORE_BACKUP_CHECKS
               value: {{ .Values.cellctl.storeBackupChecks | toJson | quote }}
             - name: CELLCTL_STORE_MIGRATION_ESTIMATES
@@ -1295,6 +1299,17 @@ spec:
     - name: facesEnvironment
       expression: >-
         variables.facesHosted ? {variables.settingPrefix + 'FACES_HOSTED': '1', 'EVERMATTER_DISABLE_CLIP': ''} : {}
+    {{- if .Values.cellctl.readEngineCells }}
+    - name: readEngineCell
+      expression: >-
+        {{ .Values.cellctl.readEngineCells | toJson }}[?variables.namespaceName.substring(9)]
+    - name: readEngineEnvironment
+      expression: >-
+        variables.readEngineCell.hasValue() ?
+          {'EVERMATTER_CLOUD_READ_ENGINE': 'on',
+           'EVERMATTER_READ_DOOR_READ_MEMORY': variables.readEngineCell.value()[?'read_memory'].orValue('off'),
+           'EVERMATTER_READ_DOOR_RECORD_MEMORY': variables.readEngineCell.value()[?'record_memory'].orValue('off')} : {}
+    {{- end }}
     # The runtime drops all aliases of the CLIP setting on a face-enabled cell. These prefixes match cellctl.setting_alias.
     - name: modelEnvironmentNames
       expression: >-
@@ -1796,7 +1811,7 @@ spec:
         (variables.servingContainer.env.all(e,
           e.name in variables.servingEnvironment || e.name in variables.cellBearerFields ||
           e.name in variables.modelEnvironmentNames || e.name in variables.facesEnvironment ||
-          e.name in variables.sessionSettings) &&
+          e.name in variables.sessionSettings{{ if .Values.cellctl.readEngineCells }} || e.name in variables.readEngineEnvironment{{ end }}) &&
         variables.servingContainer.env.all(e, !(e.name in variables.sessionSettings) ||
           (!has(e.valueFrom) && e.?value.orValue('') == variables.sessionSettings[e.name])) &&
         (variables.sessionSettings.all(name, variables.servingContainer.env.exists(e, e.name == name)) ||
@@ -1809,6 +1824,11 @@ spec:
           e.name == name && !has(e.valueFrom) && e.?value.orValue('') == variables.facesEnvironment[name])) &&
         variables.servingContainer.env.all(e, !(e.name in variables.facesEnvironment) ||
           (!has(e.valueFrom) && e.?value.orValue('') == variables.facesEnvironment[e.name])) &&
+        {{- if .Values.cellctl.readEngineCells }}
+        variables.readEngineEnvironment.all(name, variables.servingContainer.env.exists(e, e.name == name)) &&
+        variables.servingContainer.env.all(e, !(e.name in variables.readEngineEnvironment) ||
+          (!has(e.valueFrom) && e.?value.orValue('') == variables.readEngineEnvironment[e.name])) &&
+        {{- end }}
         variables.servingContainer.env.all(e,
           (e.name in variables.servingPaths ? !has(e.valueFrom) && e.?value.orValue('') == variables.servingPaths[e.name] :
            !(e.name in variables.servingEndpoints) || (!has(e.valueFrom) &&

@@ -411,6 +411,7 @@ def build_cluster_config() -> ClusterConfig:
     creation_images = json.loads(os.environ.get("CELLCTL_STORE_CREATION_IMAGES", "[]"))
     if not isinstance(creation_images, list):
         raise ValueError("store creation images must be a list")
+    read_engine_cells = json.loads(os.environ.get("CELLCTL_READ_ENGINE_CELLS", "{}"))
     store_migration_raw = json.loads(os.environ.get("CELLCTL_STORE_MIGRATION_CELL_IDS", "[]"))
     store_rollback_raw = json.loads(os.environ.get("CELLCTL_STORE_MIGRATION_ROLLBACK_CELL_IDS", "[]"))
     if not isinstance(store_migration_raw, list) or not isinstance(store_rollback_raw, list):
@@ -487,6 +488,7 @@ def build_cluster_config() -> ClusterConfig:
         serving_vault_cell_settings=serving_vault_cells,
         source_erasure_cell_ids={system: tuple(ids) for system, ids in erasure_raw.items()},
         faces_hosted_cell_ids=tuple(faces_raw),
+        read_engine_cells=read_engine_cells,
         store_backup_checks=os.environ.get("CELLCTL_STORE_BACKUP_CHECKS") == "true",
         store_migration_estimates=json.loads(os.environ.get("CELLCTL_STORE_MIGRATION_ESTIMATES", "{}")),
         store_creation_images=tuple(creation_images),

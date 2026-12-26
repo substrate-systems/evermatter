@@ -2348,6 +2348,22 @@ def test_the_face_search_cell_list_is_validated_and_delivered_to_cellctl() -> No
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_read_engine_cell_settings_are_validated_and_delivered_to_cellctl() -> None:
+    cell_id = "aaaaaaaaaaaaaaaa"
+    selection = {cell_id: {"read_memory": "shadow", "record_memory": "on"}, "bbbbbbbbbbbbbbbb": {}}
+    deployment = _find(_helm_template("--set-json", "cellctl.readEngineCells=" + json.dumps(selection)),
+                       "Deployment", "cellctl")
+    env = {entry["name"]: entry.get("value")
+           for entry in deployment["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert json.loads(env["CELLCTL_READ_ENGINE_CELLS"]) == selection
+
+    for bad in ({"bad-id": {}}, {cell_id: {"another_command": "shadow"}},
+                {cell_id: {"read_memory": "sometimes"}}, {cell_id: {"record_memory": False}}):
+        result = _helm_render("--set-json", "cellctl.readEngineCells=" + json.dumps(bad))
+        assert result.returncode != 0 and "readEngineCells" in result.stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(monkeypatch) -> None:
     """Catches a value that never reaches cellctl, so a listed canary never migrates or a listed rollback cell
     keeps migrating, and a default that admits a cell before the operator names one or before cellctl stops
