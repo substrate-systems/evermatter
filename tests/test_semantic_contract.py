@@ -2835,7 +2835,7 @@ def test_identity_census_consumes_text_before_reading_next_page(tmp_path, monkey
 
     monkeypatch.setattr(Path, "read_bytes", read)
     census, sources = semantic_contract._build_identity_census(
-        tmp_path, consume=lambda rel, source: consumed.append(rel)
+        tmp_path, consume=lambda rel, source, header: consumed.append(rel)
     )
     assert len(census.entries) == 2
     assert sources == {}

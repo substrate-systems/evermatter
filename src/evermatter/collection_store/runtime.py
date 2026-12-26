@@ -1413,6 +1413,9 @@ VIEWS_POLL_DEFER_SECONDS = 10.0
 #: or `VIEWS_POLL_DEFER_SECONDS`). This much always runs, so each tick that starts moves, and a request
 #: waits at most this long for a window.
 VIEWS_WINDOW_MIN_SECONDS = 0.25
+#: The same for the passes over a collection's history in a starved views tick, which nothing else ends early. Below
+#: the wait a save gives the store thread before it is queued (`write_intake`), and above one batch of a walk.
+STARVED_WALK_SECONDS = 1.0
 # Bound watcher metadata independently of collection size; overflow requests a later census.
 _VIEW_CHANGE_CAPACITY = 1024
 #: How often it retries a vault whose store it could not open.
@@ -3342,16 +3345,17 @@ class StoreServer:
         if reader_gate.current() is not None:
             yield
             return
-        gate = reader_gate.gate_for(connection.store_path(self.root))
+        path = connection.store_path(self.root)
+        gate = reader_gate.gate_for(path)
         wait_until = until if until is not None else self._deadlines(time.monotonic(), request_budget.current_checkpoint())[2]
         with call_spans.span("store.reader_wait"):
             slot = gate.take_store_read(client=reader_gate.request_client(),
                                         until=wait_until)
         if slot is None:
             raise connection.readers_busy("the store's readers are in use; send the same read again shortly")
-        # The slot's lends reuse their readers (`read_readers`). Those close before the slot is given back: a
-        # closed gate waits only for slots, then replaces the store file, which an open reader would refuse.
-        with slot, reader_gate.holding(slot), connection.read_readers():
+        # A writer's idle readers close with its handle before file replacement.
+        # Without a writer, all readers still close before this slot is given back.
+        with slot, reader_gate.holding(slot), connection.read_readers(reader_pool(self.root, path)):
             yield
 
     def _read_beside(self, work, *, initial, collection, progress, queue, records_query, records_read, exits,
@@ -3578,7 +3582,8 @@ class StoreServer:
                                 return _WriterAdmission(records_query, open_writer=False)
                             raise
                     # One rollback check after admission, as a borrow checks after its checkout.
-                    capability.require_not_disabled(self.root)
+                    with call_spans.span("store.snapshot_capability"):
+                        capability.require_not_disabled(self.root)
                 with call_spans.span("store.writer_handle"):
                     handle = admitted_handle(token)
                 if handle is not None and reached is not None:
@@ -4251,7 +4256,7 @@ class StoreServer:
                         # A tick already overdue keeps its age: a stream of writes must not restart its starvation clock.
                         self._ticks = {tick: min(due, served) for tick, due in self._ticks.items()}
                         # The wake's publication pass is views work until a tick starts it, even if no request ever pauses.
-                        self._views_after, self._views_passes, self._views_owed = None, 0, True
+                        self._wake_views()
                     if (starved := self._starved_turn(served)) is not None:
                         # A starved tick gets one bounded turn per starvation bound even when requests never stop.
                         self._held_elsewhere_since = None  # a started tick ends any wait; a later hold starts anew
@@ -4499,7 +4504,7 @@ class StoreServer:
                     if request.wake_maintenance:
                         now = time.monotonic()
                         self._ticks = {tick: min(due, now) for tick, due in self._ticks.items()}
-                        self._views_after, self._views_passes, self._views_owed = None, 0, True
+                        self._wake_views()
                     request.done.set()
                     self._condition.notify_all()
                 self._after_request(request)
@@ -4730,6 +4735,12 @@ class StoreServer:
                 self._condition.notify_all()
                 return request
             return None
+
+    def _wake_views(self):
+        # Restarting at the first path on every save starves the later ones. Finish this pass, then
+        # give writes behind the cursor both full passes (install and confirm).
+        self._views_passes = -1 if self._views_after is not None else 0
+        self._views_owed = True
 
     def _view_work_due(self, now):
         if now < self._view_retry_at:
@@ -5055,7 +5066,7 @@ class StoreServer:
             return IMPORT_IDLE_SECONDS
         self.pending_create, self._create_held = None, False
         # The marker now admits the collection's views, which the views pass publishes.
-        self._views_after, self._views_passes, self._views_owed = None, 0, True
+        self._wake_views()
         self._ticks["views"] = min(self._ticks["views"], time.monotonic())
         return 0.0
 
@@ -5449,10 +5460,11 @@ class StoreServer:
                     # Committed pages derive first; the pass derives rows that are current.
                     outcome = rederive.WAITING
             if outcome == rederive.READY:
-                # Derived rows only, so the batch holds no vault boundary, as a drain does.
+                # Derived rows only, so the batch holds no vault boundary, as a drain does. It reads the host's
+                # configuration live, once: each page of the batch asks for it once for each registry.
                 with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
                       state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot(),
-                      derivation.scope(self.root)):
+                      derivation.scope(self.root), state_paths.resolution_scope()):
                     outcome = scope_pass.settle(self.root, writer, self._scope_retry)
         except Exception:  # noqa: BLE001 - a refused batch leaves the rows behind the store, and a later tick retries
             logger.warning(
@@ -5562,7 +5574,7 @@ class StoreServer:
             # holds use: no interactive waiter and no governed write feeds on them.
             return _mutate(self.root, method, *args, _holder_kind="background", **kwargs)
 
-    def _window_stop(self):
+    def _window_stop(self, minimum=None):
         """The stop test of one views window or lineage batch: `_aside`, but only once it has run its minimum.
 
         The clock starts at the first question, which a window asks at its entry, so a window that
@@ -5574,7 +5586,7 @@ class StoreServer:
             now = time.monotonic()
             if not opened:
                 opened.append(now)
-            return now - opened[0] >= VIEWS_WINDOW_MIN_SECONDS and self._aside()
+            return now - opened[0] >= (VIEWS_WINDOW_MIN_SECONDS if minimum is None else minimum) and self._aside()
 
         return stop
 
@@ -5668,7 +5680,7 @@ class StoreServer:
                         result = self._write(method, *args, **kwargs)
                         if chain.recorded_head(writer.connection) != before:
                             # A new canonical edit needs its own install and confirmation passes.
-                            self._views_after, self._views_passes = None, 0
+                            self._wake_views()
                         return result
 
                     started = time.monotonic()
@@ -5735,14 +5747,23 @@ class StoreServer:
                 return self._ticks["views"] - time.monotonic()
             with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
                 # Finish one path even under continuous demand; release its boundary before checking for readers.
-                for _ in range(VIEW_BATCH_PATHS):
+                pause = self._window_stop(STARVED_WALK_SECONDS if starved else None)
+                for index in range(VIEW_BATCH_PATHS):
                     result = self._write(writer.reconcile_views, limit=1,
                                          after=self._views_after, pending_only=True,
                                          # A window ends between its rows when the store is wanted, as the
                                          # handoff drain's windows do; a starved tick still finishes a path.
                                          stop=None if starved else self._window_stop(),
+                                         # A pass over a long history keeps its place, so it gives way even then.
+                                         pause=pause,
                                          missing_ready=writer.handle.census(self.root).missing_ready if views else None)
                     self._views_after = result["next_path"]
+                    if starved and not result["examined"] and pause is not None and not self._stopping():
+                        # A pause spent none of the turn's publication allowance. Look past it on the
+                        # same clock. If every candidate paused, let one finish in the last slot.
+                        if self._views_after is None or index == VIEW_BATCH_PATHS - 2:
+                            pause = None
+                        continue
                     if self._views_after is None or self._aside() or self._stopping():
                         break
         except Exception:  # noqa: BLE001 - views a tick cannot publish stay pending for a later one
@@ -5756,6 +5777,8 @@ class StoreServer:
             return self._ticks["views"] - time.monotonic()
         if self._views_after is None:
             self._views_passes += 1
+            if self._views_passes == 0:
+                self._views_owed = True
         return min(wait, 0.0 if self._views_after is not None or self._views_passes < 2 else IMPORT_RETRY_SECONDS)
 
     def _idle_released(self):

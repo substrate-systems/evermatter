@@ -64,12 +64,6 @@ impl Pictures {
         (&self.rows[at].0, self.rows[at].1)
     }
 
-    /// Whether two rows hold the same vector, as copies of one picture do.
-    pub fn copies(&self, one: usize, other: usize) -> bool {
-        let vector = |at: usize| &self.values[at * self.width..(at + 1) * self.width];
-        vector(one) == vector(other)
-    }
-
     /// Every row's score, in the order of the rows. None for a query of another width.
     pub fn scores(&self, query: &[f32]) -> Option<Vec<f32>> {
         if self.rows.is_empty() {

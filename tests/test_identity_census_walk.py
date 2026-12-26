@@ -313,6 +313,43 @@ def test_a_malformed_canonical_page_without_an_identity_holds_none(tmp_path: Pat
 
 
 _HELD_ID = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
+
+
+@pytest.mark.parametrize("source", [
+    f"---\ntitle: Tide\ntype: insight\nexomem_id: {_HELD_ID}\ntags: [a, b]\n---\n\n# Tide\n\nProse.\n",
+    f"---\r\ntitle: Tide\r\nexomem_id: {_HELD_ID}\r\n---\r\n\r\nProse.\r\n",
+    "---\nbase: &b {x: 1, y: 2}\nnote: {<<: *b, z: 3}\nwhen: 2026-01-02\n---\nProse.\n",
+    "---\ntitle: twin\ntitle: twin again\n---\n\nProse.\n",
+    "---\n- a list\n---\nProse.\n",
+    "No header at all.\n",
+])
+def test_the_census_parse_gives_the_state_that_a_parse_of_its_own_gives(tmp_path: Path, source: str) -> None:
+    """The corpus build parses a page's header once, for the page's identity and for its state."""
+    rel = f"{KB}/Notes/Insights/Tide.md"
+    _stable_id, header = semantic_contract._strict_page_header(rel, source)
+    # A header that the strict parse refuses is not handed on.
+    assert (header is None) == ("title: twin again" in source or "- a list" in source)
+    own = semantic_contract._parse_page_state(tmp_path, rel, source)
+    assert semantic_contract._parse_page_state(tmp_path, rel, source, parsed_header=header) == own
+
+
+def test_a_corpus_build_parses_the_header_of_a_page_once(tmp_path: Path, monkeypatch) -> None:
+    _seed(tmp_path)
+    parsed: list[str] = []
+    real = semantic_contract.vault.parse_frontmatter
+
+    def counted(text, **options):
+        parsed.append(text)
+        return real(text, **options)
+
+    monkeypatch.setattr(semantic_contract.vault, "parse_frontmatter", counted)
+    context = semantic_contract.build_corpus_context(tmp_path)
+    assert context.pages
+    for rel in context.pages:
+        text = (tmp_path / rel).read_text(encoding="utf-8")
+        assert parsed.count(text) == 1, rel
+
+
 # The strict parse refuses a repeated key; the lenient parse that reads use keeps the last value, so
 # this page still holds an identity. Leaving it out of the census would let a twin take that id unseen.
 _DUPLICATED_KEY_WITH_ID = (

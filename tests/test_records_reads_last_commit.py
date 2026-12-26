@@ -365,6 +365,33 @@ def test_store_reads_answer_when_the_governance_folder_outgrows_the_release_poli
     assert call(root, "record_memory", **QUERY)["rows"] == idle["rows"]
 
 
+def test_warm_query_reuses_proof_readers_but_opens_its_own_snapshot(service, monkeypatch):
+    from evermatter.collection_store import connection, ownership
+
+    root = service.root
+    expected = call(root, "record_memory", **QUERY)["rows"]
+    opened, proofs = [], []
+    open_reader = connection._open_read_only
+    declarations = ownership._indexed_declarations
+    caller = threading.current_thread()
+
+    def count_opens(*args, **kwargs):
+        if threading.current_thread() is caller:
+            opened.append(kwargs.get("checkpoint"))
+        return open_reader(*args, **kwargs)
+
+    def count_proofs(*args, **kwargs):
+        if threading.current_thread() is caller:
+            proofs.append(args[1])
+        return declarations(*args, **kwargs)
+
+    monkeypatch.setattr(connection, "_open_read_only", count_opens)
+    monkeypatch.setattr(ownership, "_indexed_declarations", count_proofs)
+    assert call(root, "record_memory", **QUERY)["rows"] == expected
+    assert len(proofs) == 2  # Routing and release both recheck the catalogue.
+    assert opened == [None]  # Only the query's private connection.
+
+
 def test_a_records_read_beside_the_store_thread_records_its_setup_spans(service):
     """The call ledger shows where a Records read spends its setup before the command body: routing, the policy
     proof, the writer admission, the snapshot open and bind, and the ownership scope."""
@@ -379,7 +406,8 @@ def test_a_records_read_beside_the_store_thread_records_its_setup_spans(service)
         recorded = {span["name"] for span in call_spans.pop_call_spans(token)}
 
     assert {"store.route_proof", "store.load_libraries", "store.snapshot_prepare", "store.policy_proof",
-            "store.snapshot_admit", "store.writer_handle", "store.snapshot_open", "store.snapshot_eligible",
+            "store.snapshot_admit", "store.snapshot_capability", "store.writer_handle", "store.snapshot_open",
+            "store.snapshot_eligible",
             "store.snapshot_bind", "store.ownership_scope"} <= recorded
 
 
@@ -660,7 +688,7 @@ def test_the_read_door_decides_a_collection_that_a_recall_names_as_the_worker_do
         with request_scope(OWNER):
             # The filter also gives each recall a number of its own.
             shown = egress.postfilter("activate_context", packet, root)["map"]
-            return read_door_recall.withheld(root, answer), shown
+            return read_door_recall.withheld(root, answer, {"turn": "How is work going?"}), shown
 
     worker = decided()
     assert worker == (([manifest_path()], {"items": []}) if closed else ([], packet["map"]))

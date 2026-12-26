@@ -559,6 +559,41 @@ def test_a_simple_page_of_an_earlier_epoch_answers_as_the_per_path_chain_does_an
     assert after == per_path and FRAME in after and OPEN in after
 
 
+def test_a_request_judges_a_stale_page_once_and_the_next_request_judges_it_again(stale, writer, monkeypatch):  # noqa: F811
+    """Defect: each statement of a request judges every stale page again, or a judgement outlives its request."""
+    judged = []
+    judge = AdmittedView._judge_stale
+    monkeypatch.setattr(AdmittedView, "_judge_stale", lambda self, path, *facts: (
+        judged.append(path), judge(self, path, *facts))[1])
+
+    first, again, per_path = read_as(
+        stale, EXTERNAL, lambda snapshot: (named(snapshot), named(snapshot), chain(stale, snapshot)))
+
+    assert first == again == {path: level for path, level in per_path.items() if path != FRAME}
+    assert SECRET in judged and len(judged) == len(set(judged))
+    assert first[SECRET] == egress.LEVEL_FULL
+    rewrite_scope(stale, "hidden", "abstract", ["secret"])
+    judged.clear()
+    after, per_path = read_as(stale, EXTERNAL, lambda snapshot: (named(snapshot), chain(stale, snapshot)))
+    assert SECRET in judged and SECRET not in after and SECRET not in per_path
+
+
+def test_a_closed_view_that_a_worker_builds_again_judges_a_stale_page_by_the_current_policy(stale, writer):  # noqa: F811
+    """Defect: a judgement that outlives `close` answers a view that was built again under a later policy."""
+    with request_scope(EXTERNAL), read.request_snapshot(stale), read.snapshot(stale) as snapshot:
+        view = read._REQUEST.get().admitted
+        assert named(snapshot)[SECRET] == egress.LEVEL_FULL
+        assert view._judged  # SECRET's level is kept while the view stands
+    rewrite_scope(stale, "hidden", "abstract", ["secret"])
+    with request_scope(EXTERNAL), read.request_snapshot(stale), read.snapshot(stale) as snapshot:
+        [subject] = snapshot.connection.execute("SELECT subject FROM page_admission WHERE path = ?", (SECRET,)).fetchone()
+        view.ensure_built(snapshot.connection)
+        try:
+            assert view.stale_level(SECRET, subject, None) == 0
+        finally:
+            view.close()
+
+
 def test_a_worker_thread_takes_the_stale_route_without_the_requests_memo(stale, writer):  # noqa: F811
     """Defect: a stale route that reads the request's memo, which a worker thread of the request does not hold."""
     page_admission._SCOPE_MEMOS.clear()  # the worker evaluates the subjects itself; no other read left them

@@ -355,6 +355,67 @@ def test_ensure_builds_inline_when_unmanaged_and_in_the_background_when_managed(
     assert state == cc.READY and catalogue is not None and catalogue.built() and not stale
 
 
+@pytest.mark.parametrize("graph", [True, False])
+def test_the_reader_after_a_first_build_walks_the_vault_only_for_a_graph_that_was_missing(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, graph: bool
+) -> None:
+    """The first build of a catalogue keeps the vault's stamp, so the next start does not fold the vault again."""
+    _seed(vault)
+    if graph:
+        _graph(vault)
+    else:
+        monkeypatch.setattr(cc, "_membership_edges", lambda *_args: (cc.EDGES_WARMING, []))
+    walks: list[str] = []
+    update = cc.ContextCatalogue.update
+    monkeypatch.setattr(
+        cc.ContextCatalogue, "update", lambda self, *args, **named: walks.append("update") or update(self, *args, **named)
+    )
+
+    first = cc.ensure(vault, freshness_stamp="one")[1]
+    assert first is not None and first.built() and walks == []
+    cc.ensure(vault, freshness_stamp="one")
+    assert walks == ([] if graph else ["update"])
+    cc.ensure(vault, freshness_stamp="one")
+    assert walks == ([] if graph else ["update"]), "a graph that stays away is asked once, not by every reader"
+
+    page = _page(vault, "mooring-lines", "topics: [harbour]\nsummary: Rewritten after the build.\n")
+    walks.clear()
+    held = cc.ensure(vault, freshness_stamp="two")[1]
+    assert held is not None and walks == ["update"]
+    assert next(entry for entry in held.entries() if entry.path == page).description == "Rewritten after the build."
+
+
+def test_a_managed_first_build_names_its_state_and_has_missing_edges_pulled_once(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a build that hides its state for the edges, and one that never asks for them again."""
+    _seed(vault)
+    _graph(vault)
+    monkeypatch.setattr(cc, "_managed", lambda: True)
+    pull, token = cc._membership_edges, cc._graph_token
+    pulls: list[str] = []
+    late = True
+    monkeypatch.setattr(cc, "_graph_token", lambda *args: "" if late else token(*args))
+    monkeypatch.setattr(
+        cc, "_membership_edges",
+        lambda *args: pulls.append("pull") or ((cc.EDGES_WARMING, []) if late else pull(*args)),
+    )
+    # The scheduled pass itself, so that nothing follows it before the check.
+    built = cc.ensure_unlisted(vault, freshness_stamp="one", fold=cc.FOLD_BACKGROUND)[1]
+    assert built is not None and built.freshness_stamp() == "one"
+    assert built.edges_owed() and built.graph_state() == cc.EDGES_WARMING
+    late = False
+
+    _state, catalogue, stale = cc.ensure(vault, freshness_stamp="one")
+    assert catalogue is not None and not stale, "the page rows are current"
+    working_set_runtime.join_builds(vault)
+    assert not catalogue.edges_owed() and catalogue.graph_state() == cc.EDGES_AVAILABLE
+    asked = len(pulls)
+    cc.ensure(vault, freshness_stamp="one")
+    working_set_runtime.join_builds(vault)
+    assert len(pulls) == asked
+
+
 def test_stopping_the_runtime_abandons_a_running_catalogue_pass(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A service that is shutting down must not wait for, or let through, a half-finished fold."""
     _seed(vault)

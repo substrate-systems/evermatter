@@ -1432,7 +1432,8 @@ def test_a_views_tick_stops_a_window_between_rows_for_a_queued_request(served, m
 def test_a_starved_views_tick_publishes_one_row_before_a_queued_request(served, monkeypatch):
     """A starved views tick runs its turn beside requests, so it must not keep the store thread for a window of rows
     while a request waits: it publishes one row, takes the request, and leaves the rest pending for later turns.
-    Its row runs without a stop, because a row stopped part way starts again at the window's start."""
+    Its row runs without a stop, because a row stopped part way starts again at the window's start. Only a pass over
+    a history, which keeps its place, gives way in it."""
     from evermatter.collection_store import runtime
     from evermatter.collection_store.writer import CollectionWriter
 
@@ -1461,7 +1462,7 @@ def test_a_starved_views_tick_publishes_one_row_before_a_queued_request(served, 
 
     def queue_a_request_at_the_first_row(writer, **kwargs):
         if kwargs.get("pending_only"):
-            calls.append(kwargs["stop"])
+            calls.append((kwargs["stop"], callable(kwargs["pause"])))
             if not queued.is_set():
                 queued.set()
                 with server._condition:
@@ -1473,7 +1474,7 @@ def test_a_starved_views_tick_publishes_one_row_before_a_queued_request(served, 
     release.set()
     assert ticked.wait(10), "the views tick did not run"
 
-    assert calls == [None], "the starved turn published more than one row while a request waited"
+    assert calls == [(None, True)], "the starved turn published more than one row while a request waited"
     assert store_rows(root, "SELECT COUNT(*) FROM projection_state WHERE state='pending'")[0][0] > 0
 
 

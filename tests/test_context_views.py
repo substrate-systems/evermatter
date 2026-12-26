@@ -772,3 +772,55 @@ def test_a_restricted_caller_gets_the_map_after_one_build_when_a_save_follows_a_
         working_set_runtime.stop_builds(vault)
         working_set_runtime.join_builds(vault)
         working_set_runtime.reset_caches_for_tests()
+
+
+def test_a_restricted_caller_is_refused_once_after_a_save_that_moves_an_anchor(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: he was refused twice when such a save followed a recent one, for as long as the gap between builds.
+
+    His request held back the index build until it ended, but folded the catalogue at once, from the old index. The
+    index build then moved the anchors that the catalogue mirrors, and the second fold waited out the gap.
+    """
+    _world(vault, with_w=True)
+    _built(vault)
+    monkeypatch.setattr(working_set_runtime, "_managed", lambda: True)
+    monkeypatch.setattr(cc, "_managed", lambda: True)
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "60")
+    working_set_runtime.bind_shutdown(vault, threading.Event())
+    reserved_paths.schedule_identity_catalogue_warm(vault)
+    assert reserved_paths.await_identity_catalogue_warm(vault, 30)
+    built: list[str] = []
+    settled = threading.Event()  # the slot has no build that is ready
+    record, slot = working_set_runtime._BUILD_RECORD, working_set_runtime._run_slot
+    succeeded, waiting = record.succeeded, record.waiting
+    monkeypatch.setattr(record, "succeeded", lambda key, *, job: (built.append(job), succeeded(key, job=job)))
+    monkeypatch.setattr(record, "waiting", lambda key, *, job: (waiting(key, job=job), settled.set()))
+    monkeypatch.setattr(working_set_runtime, "_run_slot", lambda root: (slot(root), settled.set()))
+
+    def guest_map(freshness_key: str) -> dict[str, Any]:
+        settled.clear()
+        with (
+            principal.request_scope(_external()), principal.invocation_scope(),
+            working_set_runtime.defer_index_refreshes(),  # as the recall operation asks
+        ):
+            return cv.activation_packet(vault, 4000, generation={"freshness_key": freshness_key})
+
+    try:
+        cc.ensure_unlisted(vault, freshness_stamp="before-the-save")
+        working_set_runtime.join_builds(vault)
+        assert "map" in guest_map("before-the-save")
+        del built[:]
+
+        _write(vault, f"{KB}/Entities/Organizations/Harbour Pilots.md",
+               "---\ntype: entity\nentity_type: organization\nstatus: active\nupdated: 2026-10-02\n---\n\n# Harbour Pilots\n\nBody.\n")
+        assert guest_map("after-the-save")["abstention"]["reason"] == INDEX_WARMING
+        assert settled.wait(30)
+        assert built == ["activation index", "context catalogue"]
+        packet = guest_map("after-the-save")
+        assert "map" in packet, packet.get("abstention")
+        assert not packet["map"]["stale"]
+    finally:
+        working_set_runtime.stop_builds(vault)
+        working_set_runtime.join_builds(vault)
+        working_set_runtime.reset_caches_for_tests()
