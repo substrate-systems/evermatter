@@ -283,7 +283,7 @@ def test_a_page_edit_refused_at_once_during_warm_up_can_be_redeemed(vault: Path,
     assert "Your input is kept." in busy["message"], busy
 
     saved = _mcp_call(mcp, "manage_memory", {
-        "operation": "review.redeem_save", "arguments": {"ref": busy["kept"]["ref"]}})
+        "operation": "review.redeem_save", "arguments": {"ref": busy["diagnostics"]["kept"]["ref"]}})
 
     assert "error" not in saved, saved["error"]
     assert saved["redeemed"]["state"] == "applied"
