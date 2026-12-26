@@ -106,6 +106,8 @@ class _ProducerSession:
         self.path = connection.store_path(self.root).resolve()
         self.manager = None
         self.fence_client = None
+        #: Whether this step may admit a store that carries a routine create, as a serving process does.
+        self.resumes_create = False
         # Minted only after custody verified (or on an isolated root). Re-derived at takeover,
         # create/resume, cutover and every replica publication; operations use this verdict.
         self.custody, self.custody_reason = True, "verified when the session was minted"
@@ -931,7 +933,8 @@ def migrate_route(vault_root, *, step, deadline=None, create_empty=False):
     raise ValueError("migrate step must be dry-run, prepare, apply or handoff")
 
 
-def store_mode_route(vault_root, operation, step, *, operator=True, report_held_publication=False):
+def store_mode_route(vault_root, operation, step, *, operator=True, report_held_publication=False,
+                     resume_create=False):
     """The offline owner's route behind ``evermatter store-mode migrate`` and ``rollback`` (OpenSpec make-vault-store-canonical).
 
     It runs ``step(session, token, writer)`` as the owner's offline step: with the service stopped, in its own
@@ -944,6 +947,9 @@ def store_mode_route(vault_root, operation, step, *, operator=True, report_held_
     such as setup, init and personalize: a held publication that the runtime flush raises is reported on the
     result, and a step that returns no details gets an empty report to carry it. Every other step keeps its earlier
     outcome: that error refuses, and so does any hand-back error when the step returns no mapping to carry it.
+    ``resume_create`` is for a start before any service runs: a process that ended while it created a collection
+    left a sound store with a pending create, so the step admits that store and finishes the create. A create that
+    cannot finish yet stays pending for the service, and the step runs.
     """
     require_owner(vault_root, operation)
     root = Path(vault_root).resolve()
@@ -957,6 +963,7 @@ def store_mode_route(vault_root, operation, step, *, operator=True, report_held_
 
     def apply(session, manager, fence_client):
         manager.start_renewer()
+        session.resumes_create = resume_create
         opened = open_store(session, manager, fence_client=fence_client)
         runtime = session.runtime(retire=False)
         if opened["status"] != "admitted":
@@ -969,6 +976,8 @@ def store_mode_route(vault_root, operation, step, *, operator=True, report_held_
                 if not runtime.retire_idle_handle():
                     raise connection.busy("the live store is still borrowed")
                 writer = writer_scope.enter_context(session.writer(token))
+                if resume_create:
+                    _finish_create_at_start(session, fence_client, token, writer)
                 result = step(session, token, writer)
                 # Only an opted-in step's report carries a hand-back outcome; another caller must see the error.
                 return {} if result is None and report_held_publication else result
@@ -976,6 +985,17 @@ def store_mode_route(vault_root, operation, step, *, operator=True, report_held_
     handback = _relayout_ready_for_handback if operation == "relayout" else None
     return _offline_owner(root, operation, apply, operator=operator, committed=True,
                           report_held_publication=report_held_publication, handback=handback)
+
+
+def _finish_create_at_start(session, fence_client, token, writer):
+    """Finish the routine create that an ended process left, or leave it pending for the service."""
+    try:
+        _cut_over(session, fence_client, token, writer)
+    except (CollectionStoreError, OpError, OSError, sqlite3.Error, held_fs.HeldFsError) as error:
+        if authority.pending_create(writer.connection) is None:
+            raise  # The marker names the collection already; only its marker check after the cutover failed.
+        logger.warning("a collection create could not finish at the start; the service retries it: %s",
+                       failure_reason(error)[0])
 
 
 def store_mode_write(vault_root, operation, work, *, operator=False):
@@ -1405,7 +1425,8 @@ def _routed_store(session, stack):
                 from .runtime import create_retry, served
 
                 status = (authority.intent_status(session.root, reader, intent)
-                          if intent["kind"] == authority.CREATE and served(session.root) else None)
+                          if intent["kind"] == authority.CREATE
+                          and (session.resumes_create or served(session.root)) else None)
                 if status == "pending":
                     # The marker routes none of the create's collections yet, so while it waits, reads of the
                     # routed ones go on and writes refuse.

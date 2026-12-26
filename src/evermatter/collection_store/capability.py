@@ -43,12 +43,12 @@ COLLECTION_VIEWS_V1 = "collection-views-v1"
 VAULT_STORE_V1 = state_migration.VAULT_STORE_COMPATIBILITY_ID
 VAULT_STORE_DEFAULT_V1 = "vault-store-default-v1"
 VAULT_STORE_FIRST_START_V1 = "vault-store-first-start-v1"
-#: A Cloud cell's cell-init migrates or rolls back on its upgrade hold's key. It ships dark: not in ``RELEASED``.
+#: A Cloud cell's cell-init migrates or rolls back on its upgrade hold's key. Without a key no cell changes mode.
 VAULT_STORE_CLOUD_V1 = "vault-store-cloud-v1"
 
 #: The store capabilities this build enables.
 RELEASED: frozenset[str] = frozenset(
-    {RECORDS_SUMMARY_V1, COLLECTION_VIEWS_V1, COLLECTIONS_MIGRATE_V1, VAULT_STORE_V1}
+    {RECORDS_SUMMARY_V1, COLLECTION_VIEWS_V1, COLLECTIONS_MIGRATE_V1, VAULT_STORE_V1, VAULT_STORE_CLOUD_V1}
 )
 # S1.8 defines one release capability and a one-way rollback, not a user vocabulary.
 DISABLED_KEY = "records_summary_disabled"
