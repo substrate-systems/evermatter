@@ -112,18 +112,48 @@ def _product_env(root: Path, executable: Path) -> dict[str, str]:
     }
 
 
+def _kill_tree(process: subprocess.Popen) -> None:
+    """End a timed-out command and every process it started, so none holds the journey past its budget."""
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(process.pid)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=STOP_SECONDS,
+            check=False,
+        )
+    else:
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, 9)
+    with suppress(subprocess.TimeoutExpired):
+        process.wait(timeout=STOP_SECONDS)
+
+
 def _run(command: list[str], cwd: Path, env: dict[str, str], journey: Journey) -> None:
-    result = subprocess.run(
-        command,
-        cwd=cwd,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=journey.remaining(),
-        check=False,
-    )
+    # Output goes to files, not pipes, so a descendant that keeps a pipe open cannot hold the journey.
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        process = subprocess.Popen(
+            command,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=err,
+            start_new_session=os.name != "nt",
+        )
+        try:
+            returncode = process.wait(timeout=journey.remaining())
+        except subprocess.TimeoutExpired as expired:
+            _kill_tree(process)
+            out.seek(0)
+            err.seek(0)
+            raise subprocess.TimeoutExpired(command, expired.timeout, out.read(), err.read()) from None
+        out.seek(0)
+        err.seek(0)
+        stdout = out.read().decode("utf-8", "replace")
+        stderr = err.read().decode("utf-8", "replace")
+    result = subprocess.CompletedProcess(command, returncode, stdout, stderr)
     if result.returncode:
         output = result.stdout + result.stderr
         if ROLLBACK_ERROR not in output:

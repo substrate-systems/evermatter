@@ -132,6 +132,24 @@ def test_backups_are_the_local_repository_that_the_backup_configuration_names(va
     assert figures["backups_unknown_reason"] is None
 
 
+def test_a_system_that_reports_no_allocated_blocks_leaves_state_and_backups_unknown(vault, monkeypatch):  # noqa: F811
+    """Catches a disk report that fails, or counts zero, on a system without `st_blocks` (Windows), so that setup
+    and doctor stop there."""
+    repository = vault.parent / "snapshots"
+    repository.mkdir()
+    (repository / "pack.bin").write_bytes(b"x" * 20_000)
+    backup_configuration(vault, monkeypatch, str(repository))
+    personal_vault_with_floor(vault, monkeypatch, free=200 * GiB)
+    recorded(monkeypatch, originals_bytes=300 * GiB)
+    monkeypatch.setattr(disk_report, "_REPORTS_ALLOCATION", False)
+
+    figures = disk_report.report(vault)
+
+    assert figures["categories"]["backups"] is None
+    assert figures["backups_unknown_reason"]
+    assert figures["categories"]["state"] is None
+
+
 @pytest.mark.parametrize(("repository", "reason"), [
     (None, "no backup is configured"),
     ("s3:storage.invalid/bucket", "remote"),
