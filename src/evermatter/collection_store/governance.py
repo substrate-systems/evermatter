@@ -1257,10 +1257,13 @@ def _store_stamp(conn, *, include_sensitivity):
 
     ``PRAGMA data_version`` is not: it counts another connection's commits as each connection saw them.
     """
+    from . import core_witness
     from .schema import META_INSTANCE_ID, META_LINEAGE, META_SCHEMA_VERSION, META_STORE_ID
 
-    pattern = "key IN (?, ?, ?, ?)"
-    keys = (META_STORE_ID, META_INSTANCE_ID, META_LINEAGE, META_SCHEMA_VERSION)
+    # A commit of the save core can move view rows and leave the transaction head as it was. The number of its
+    # last commit that was not collection-free moves then, and only then.
+    pattern = "key IN (?, ?, ?, ?, ?)"
+    keys = (META_STORE_ID, META_INSTANCE_ID, META_LINEAGE, META_SCHEMA_VERSION, core_witness.MIXED)
     if include_sensitivity:
         from ..vault_store import sensitivity_lineage
 
@@ -1461,13 +1464,13 @@ class ReleaseCache:
         #: schema change and a changed policy, access file or tombstone each move it.
         self.render_proofs = OrderedDict()
         #: (path, sha256 of its bytes or None, the operation's release inputs) -> (projection decision,
-        #: the data and schema versions when it was made, the collection that owns the path or None). A
-        #: decision reads the store, those bytes and those inputs alone, and the store rows it reads are its
-        #: owner's. So it holds until the store may have changed: a write of this connection except a
-        #: collection-free one (`begin`) drops them all, but for a commit that recorded every change and
-        #: named the collections it wrote (`touch`, `wrote_views`), which drops only those collections'
-        #: decisions and the unowned ones (`finish`). A commit of another connection moves the versions a
-        #: decision holds.
+        #: the collection that owns the path or None). A decision reads the store, those bytes and those
+        #: inputs alone, and the store rows it reads are its owner's. So it holds until the store may have
+        #: changed: a write of this connection except a collection-free one (`begin`) drops them all, but
+        #: for a commit that recorded every change and named the collections it wrote (`touch`,
+        #: `wrote_views`), which drops only those collections' decisions and the unowned ones (`finish`).
+        #: A commit of another connection drops them too, unless the save core's own mark says that it was
+        #: collection-free (`_followed`). The map holds only what was decided at `observed`.
         self.projections = OrderedDict()
         #: What the corpus admission logs (`semantic_contract`): views decided afresh, kept ones served,
         #: why the kept decisions were last dropped, and a digest of the key inputs they were kept under
@@ -1486,6 +1489,12 @@ class ReleaseCache:
         self.views_written = set()
         self.replacements = {}
         self.observed = self._stamp()
+        #: The save core's mark (`core_witness`) when another connection last moved the store, or None while
+        #: none was read. Only the store thread's cache reads it, and only once another connection commits,
+        #: so an install without a core never does.
+        self.witness = self.prepared_witness = None
+        #: What the open transaction added to these maps, which its rollback takes back out (`finish`).
+        self.added = []
         self.accounted = conn.total_changes
         self.unmanaged = False
         self.free = False
@@ -1506,13 +1515,31 @@ class ReleaseCache:
                 self.last_drop = self.last_whole_drop = self._moved(stamp, f"in {self.owner or 'an unnamed transaction'}")
                 self.clear()
         else:
-            changed = self._stamp() != self.observed
+            stamp = self._stamp()
+            changed = stamp != self.observed
+            if changed and self._followed(stamp):
+                self.observed, changed = stamp, False
             if changed or self.unmanaged:
                 # total_changes does not rewind on ROLLBACK. An unknown transaction
                 # stays non-reusable until its owner leaves that transaction.
                 self.unmanaged = self.conn.in_transaction and (changed or self.unmanaged)
                 self.last_drop = self.last_whole_drop = self._moved(self._stamp(), "outside a managed transaction")
                 self.clear()
+
+    def _followed(self, stamp):
+        """Whether only collection-free commits of the save core moved the store to ``stamp``.
+
+        Such a commit writes no row that a collection's release reads, as `begin` says of this process's own,
+        so everything held here stays true. The mark is read after ``stamp``: a commit that lands between the
+        two moves the stamp again without moving the mark, so the next check drops.
+        """
+        if self.kept is None or stamp[1] == self.observed[1]:
+            return False
+        from . import core_witness
+
+        before, self.witness = self.witness, core_witness.read(self.conn)
+        return (stamp[0] == self.observed[0] and stamp[2] == self.observed[2] and not self.unmanaged
+                and before is not None and self.witness is not None and self.witness.free_since(before))
 
     def _moved(self, stamp, where):
         """What moved the database stamp, as the corpus admission log names it; ``where`` says which write."""
@@ -1534,6 +1561,7 @@ class ReleaseCache:
         if self.shared is not None:
             self.shared.reset()
         self.replacements.clear()
+        self.added.clear()
         self.observed = self._stamp()
 
     def discard_history(self, cid=None, *, new_row=False):
@@ -1570,6 +1598,7 @@ class ReleaseCache:
     def remember_history(self, key, window):
         from .history import MAX_READER_WINDOWS
 
+        self._add(self.history_windows, key)
         self.history_windows[key] = window
         self.history_windows.move_to_end(key)
         # One handle keeps at most sixteen reader windows within its existing inspection byte budget.
@@ -1624,6 +1653,7 @@ class ReleaseCache:
         self.check()
         self.pending = {}
         self.views_written = set()
+        self.added.clear()
         self.unmanaged = False
         self.free = collection_free
         self.owner = owner
@@ -1682,6 +1712,11 @@ class ReleaseCache:
                         for identity in identities
                     }
         self.prepared_stamp = self._stamp()
+        if self.witness is not None:
+            # This commit moves the revision or the transaction head that the next core commit is counted from.
+            from . import core_witness
+
+            self.prepared_witness = core_witness.read(self.conn)
 
     def committing(self):
         """Just before COMMIT: from then on a reader's snapshot may show the commit before `finish` drops anything.
@@ -1694,11 +1729,21 @@ class ReleaseCache:
             self.kept.writing()
             self.announced = True
 
+    def _undone(self, committed):
+        """Whether the transaction rolled back and wrote no collection's row, so what it met still stands.
+
+        A derivation that yields its turn to a writer of another process ends so, and it may end so for each
+        save. Its own rows are gone with it, and `begin` trusts the flag that no other row was written.
+        """
+        return (not committed and self.free and not self.pending and not self.views_written
+                and not self.unmanaged)
+
     def _dropped(self, committed):
         """The kept projection decisions that `finish` drops: None, the collections it names, or `_EVERY`."""
         changed = self.conn.total_changes != self.observed[0]
-        free = (committed and self.free and not self.pending and not self.views_written
-                and not self.unmanaged and self.conn.total_changes == self.accounted)
+        free = self._undone(committed) or (
+            committed and self.free and not self.pending and not self.views_written
+            and not self.unmanaged and self.conn.total_changes == self.accounted)
         if not (changed or self.unmanaged) or free:
             return None
         recorded = committed and not self.unmanaged and self.conn.total_changes == self.accounted
@@ -1762,6 +1807,10 @@ class ReleaseCache:
             for key, checkpoint in self.history_queue_next.items():
                 if key in self.history_windows:
                     self.history_windows[key] = replace(self.history_windows[key], queued=checkpoint)
+        elif self._undone(committed):
+            # Its classes and page rows were read inside and are gone, and a later commit can stamp others alike.
+            for held, key in self.added:
+                held.pop(key, None)
         elif changed or self.unmanaged:
             self.discard_history()
             self.inspections.clear()
@@ -1771,9 +1820,9 @@ class ReleaseCache:
             self.memberships.clear()
             self.decisions.clear()
         if not committed:
-            self.history.clear()
-            self.discard_history()
-        if not committed:
+            if not self._undone(committed):
+                self.history.clear()
+                self.discard_history()
             self.history_sweep = self.history_sweep_before
         self.history_sweep_before = None
         self.history_sweep_next, self.history_sweep_staged = None, False
@@ -1784,6 +1833,9 @@ class ReleaseCache:
         self.views_written = set()
         self.replacements = {}
         self.prepared = {}
+        self.added.clear()
+        if committed and self.witness is not None:
+            self.witness = self.prepared_witness
         # A rollback keeps the observed data and schema versions: a commit of another connection in the
         # window since the ROLLBACK is then seen by the next `check`, not folded in by a fresh stamp.
         self.observed = self.prepared_stamp if committed else (self.conn.total_changes, *self.observed[1:])
@@ -1799,7 +1851,7 @@ class ReleaseCache:
         of a stale, edited or retired view among them.
         A decision with no owning collection is dropped, since a written collection may start to own its path.
         """
-        for key, (_decision, _versions, owner) in tuple(self.projections.items()):
+        for key, (_decision, owner) in tuple(self.projections.items()):
             if owner is None or owner in written:
                 del self.projections[key]
         self.last_drop = f"{reason} " + ",".join(sorted(cid[:8] for cid in written))
@@ -1817,6 +1869,16 @@ class ReleaseCache:
             return None
         return self.shared.get(key, include_sensitivity=include_sensitivity)
 
+    def _add(self, held, key):
+        """Note that the open transaction adds ``key`` to ``held``, for its rollback."""
+        if self.pending is not None and self.free:
+            self.added.append((held, key))
+
+    def remember(self, held, key, value, maximum):
+        """Keep ``value`` in ``held``, one of this cache's maps, among at most ``maximum`` entries."""
+        self._add(held, key)
+        return self._remember(held, key, value, maximum)
+
     @staticmethod
     def _remember(cache, key, value, maximum):
         cache[key] = value
@@ -1826,6 +1888,7 @@ class ReleaseCache:
         return value
 
     def _remember_state(self, key, state):
+        self._add(self.states, key)
         self.states[key] = state
         self.states.move_to_end(key)
         self._evict(keep=key)
@@ -1948,7 +2011,7 @@ class ReleaseCache:
     def scopes(self, subject, candidate):
         key = (candidate.fingerprint, _bound(subject, "unbound").basis)
         if key not in self.memberships:
-            self._remember(self.memberships, key, tuple(sorted(membership.evaluate_metadata(subject.basis.subject, candidate))), 65536)
+            self.remember(self.memberships, key, tuple(sorted(membership.evaluate_metadata(subject.basis.subject, candidate))), 65536)
         return self.memberships[key]
 
 
@@ -2465,7 +2528,7 @@ class OperationAuthorization:
         decision = decide(scope_ids, audience=self.who.audience_id, purpose=self.purpose, policy=effective,
                           active_grants=[*self.policy.grants, *(granted or ())])
         if granted is None and memo is not None:
-            self.cache._remember(self.cache.decisions, memo, decision, 65536)
+            self.cache.remember(self.cache.decisions, memo, decision, 65536)
         return decision
 
     def _release_dependency(self):
@@ -3057,7 +3120,7 @@ class OperationAuthorization:
             summary = denied, {}
             # A denial that an unreadable connector input decided would outlive the input's repair.
             if self.undecided == undecided:
-                self.cache._remember(state.summaries, dependency, summary, 16)
+                self.cache.remember(state.summaries, dependency, summary, 16)
         denied, dirty = summary
         changed = {identity.rsplit("/", 1)[-1] for identity, subject in dirty.items()
                    if subject is not None and isinstance(subject.row_id, int)}
@@ -3699,7 +3762,7 @@ class OperationAuthorization:
         # A write transaction that changed a collection has not dropped the kept decisions yet (`finish`).
         served = cache.pending is None or (cache.free and not cache.pending)
         if (key is not None and served and (kept := cache.projections.get(key)) is not None
-                and kept[1] == cache._stamp()[1:]):
+                and cache._stamp()[1:] == cache.observed[1:]):
             cache.projections.move_to_end(key)
             cache.view_hits += 1
             call_spans.measure(call_spans.VIEWS_KEPT)
@@ -3707,7 +3770,7 @@ class OperationAuthorization:
         if key is not None and served and (
             shared := cache.shared_decision(key, include_sensitivity=self.include_sensitivity)
         ) is not None:
-            cache._remember(cache.projections, key, (shared[0], cache._stamp()[1:], shared[1]), _MAX_CACHED_SUBJECTS)
+            cache.remember(cache.projections, key, shared, _MAX_CACHED_SUBJECTS)
             cache.view_hits += 1
             call_spans.measure(call_spans.VIEWS_KEPT)
             return shared[0]
@@ -3730,12 +3793,12 @@ class OperationAuthorization:
             except (*_PROJECTION_RELEASE_ERRORS, OpError):
                 # An owner that cannot be read leaves the decision unkept; the decision itself stands.
                 return decision
-            value = (decision, stamp[1:], None if owner is None else owner["collection_id"])
-            cache._remember(cache.projections, key, value, _MAX_CACHED_SUBJECTS)
+            value = (decision, None if owner is None else owner["collection_id"])
+            cache.remember(cache.projections, key, value, _MAX_CACHED_SUBJECTS)
             if cache.shared is not None:
                 # Every reader of the tenure is handed this one object, on its own thread: nothing may write
                 # to it, its `options` and `option_values` dicts included.
-                cache.shared.keep(key, decision, value[2], include_sensitivity=self.include_sensitivity)
+                cache.shared.keep(key, decision, value[1], include_sensitivity=self.include_sensitivity)
         return decision
 
     def _kept_projection_key(self, path, digest):
@@ -3930,7 +3993,7 @@ class OperationAuthorization:
                     )
         if content == rendered.encode("utf-8"):
             if keepable:
-                cache._remember(cache.render_proofs, key, proof, _MAX_CACHED_SUBJECTS)
+                cache.remember(cache.render_proofs, key, proof, _MAX_CACHED_SUBJECTS)
             return True
         # Migration preserves initial source bytes before asynchronous stamping.
         return legacy_originals.current_view_matches(self.conn, projection, content)

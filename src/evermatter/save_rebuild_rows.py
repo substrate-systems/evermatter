@@ -1,0 +1,58 @@
+"""Regive a record row to the same projections as a Python row save."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from .collection_store import date_index, index_migrations, reference_index, typed_storage
+
+if TYPE_CHECKING:
+    import sqlite3
+
+    from .collection_store.writer import CollectionWriter
+    from .save_rebuild import Window
+
+_BATCH = 32
+
+
+def advance(writer: CollectionWriter, tx: sqlite3.Connection, window: Window) -> None:
+    """Replay from each row's current immutable version, including rows retracted in the interval."""
+    after = window.row_after, window.ordinal_after
+    effects = tx.execute(
+        "SELECT txn_id, ordinal, row_id FROM audit_effects "
+        "WHERE (txn_id, ordinal) > (?, ?) AND txn_id > ? AND txn_id <= ? "
+        "ORDER BY txn_id, ordinal LIMIT ?",
+        (*after, window.txn_start, window.txn_end, _BATCH),
+    ).fetchall()
+    for row_id in dict.fromkeys(row_id for _, _, row_id in effects if row_id is not None):
+        _derive(writer, tx, row_id)
+    if len(effects) < _BATCH:
+        window.row_after, window.rows_done = window.txn_end, True
+    else:
+        window.row_after, window.ordinal_after = effects[-1][:2]
+
+
+def _derive(writer: CollectionWriter, tx: sqlite3.Connection, row_id: int) -> None:
+    cid, key, version, retracted = tx.execute(
+        "SELECT collection_id, item_key, row_version, retracted_txn FROM item_rows WHERE row_id = ?", (row_id,)
+    ).fetchone()
+    values, _body = typed_storage.version_values(tx, row_id, version)
+    manifest, _ = writer._collection_manifest(writer._collection_row(cid))
+    maintained = index_migrations.AccountedWriter(tx, writer._execute)
+    layout = writer._item_write_context(manifest)[2]
+    if retracted is not None:
+        if layout is not None:
+            typed_storage.forget_current(maintained, layout, row_id)
+        index_migrations.forget_item(maintained, cid, row_id, key, values)
+        reference_index.forget(maintained, row_id)
+        date_index.forget(maintained, row_id)
+    else:
+        if layout is not None:
+            typed_storage._upsert_current(
+                maintained, layout, row_id, version,
+                typed_storage.encode_row(layout, values, connection=tx, scope=writer.handle.write_scope),
+                item_key=key,
+            )
+        index_migrations.maintain_item(maintained, cid, row_id, key, version, values, previous=values)
+        reference_index.maintain(maintained, manifest, row_id, values)
+        date_index.maintain(maintained, manifest, row_id, values)

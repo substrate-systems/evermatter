@@ -740,18 +740,19 @@ class _Publisher:
     def preserve(self, foreign, leaf, parent, marker):
         """Keep foreign bytes aside, no-clobber; this seam retains every other authority check."""
         self.check(allow_diverged=True)
-        self.expect(self.leaf_relative(marker["foreign_leaf"]))
-        self.filesystem.rename(foreign, self.parent, marker["foreign_leaf"], replace=False).require()
-        self.forget(leaf, parent)
-        self.check(allow_diverged=True)
-        with self.file(marker["foreign_leaf"], required=True) as preserved:
-            # Before the hash, which lets other owners go on meanwhile: whatever file it is, the name is private.
-            self.record(marker["foreign_leaf"], preserved.identity)
-            if (
-                not held_fs._same_file_identity(foreign.identity, preserved.identity)
-                or self.digest(preserved, allow_diverged=True) != marker["sha256"]
-            ):
-                raise _Diverged("foreign preservation identity changed; all bytes retained")
+        with self.moved(foreign, self.parent, marker["foreign_leaf"]) as (result, effect):
+            result.require()
+            self.forget(leaf, parent)
+            self.check(allow_diverged=True)
+            with self.file(marker["foreign_leaf"], required=True) as preserved:
+                # Before the hash, which lets other owners go on meanwhile: whatever file it is, the name is private.
+                self.record(marker["foreign_leaf"], preserved.identity)
+                effect.done = False
+                if (
+                    not held_fs._same_file_identity(foreign.identity, preserved.identity)
+                    or self.digest(preserved, allow_diverged=True) != marker["sha256"]
+                ):
+                    raise _Diverged("foreign preservation identity changed; all bytes retained")
         self.record(leaf, None, parent=parent)
         for directory in (self.parent, self.workspace):
             if directory is not None:
@@ -818,6 +819,17 @@ class _Publisher:
         private files that this step crosses reads only the logged names again."""
         reserved_paths._note_identity_changes(self.root, _DESCRIPTOR, (relative.as_posix(),))
 
+    @contextmanager
+    def moved(self, file, parent, leaf):
+        """Rename ``file`` and give the result. The name is recorded in this block: without it, this process's list of
+        the private files ends, because it would lack the name."""
+        self.expect(self.leaf_relative(leaf, parent))
+        with reserved_paths._effect_registered_or_dropped(self.root, applies=True) as effect:
+            yield effect.attempt(
+                lambda: self.filesystem.rename(file, parent, leaf, replace=False),
+                lambda: not reserved_paths._name_holds(self.filesystem, parent, leaf, file.identity),
+            ), effect
+
     def record(self, leaf, identity, *, parent=None):
         reserved_paths._replace_published_owner_path(
             self.root, _DESCRIPTOR, self.leaf_relative(leaf, parent), identity
@@ -859,31 +871,30 @@ class _Publisher:
     def rename(self, file, leaf, *, parent=None, capture=False):
         parent = parent or self.parent
         self.check()
-        self.expect(self.leaf_relative(leaf, parent))
-        result = self.filesystem.rename(file, parent, leaf, replace=False)
-        if result.error is not None and result.error.code == "DESTINATION_EXISTS":
-            unexpected = self.file(leaf, parent=parent)
-            if unexpected is not None:
-                with unexpected:
+        with self.moved(file, parent, leaf) as (result, _effect):
+            if result.error is not None and result.error.code == "DESTINATION_EXISTS":
+                unexpected = self.file(leaf, parent=parent)
+                if unexpected is not None:
+                    with unexpected:
+                        self.diverge(
+                            "publication destination arrived or collided",
+                            foreign=unexpected,
+                            leaf=leaf,
+                            parent=parent,
+                        )
+                self.diverge("publication destination arrived or collided")
+            result.require()
+            source_parent, source_leaf = self.locations[id(file)]
+            self.forget(source_leaf, source_parent)
+            with self.file(leaf, required=True, parent=parent) as installed:
+                if not capture and not held_fs._same_file_identity(file.identity, installed.identity):
                     self.diverge(
-                        "publication destination arrived or collided",
-                        foreign=unexpected,
+                        "publication identity changed during rename",
+                        foreign=installed,
                         leaf=leaf,
                         parent=parent,
                     )
-            self.diverge("publication destination arrived or collided")
-        result.require()
-        source_parent, source_leaf = self.locations[id(file)]
-        self.forget(source_leaf, source_parent)
-        with self.file(leaf, required=True, parent=parent) as installed:
-            if not capture and not held_fs._same_file_identity(file.identity, installed.identity):
-                self.diverge(
-                    "publication identity changed during rename",
-                    foreign=installed,
-                    leaf=leaf,
-                    parent=parent,
-                )
-            self.record(leaf, installed.identity, parent=parent)
+                self.record(leaf, installed.identity, parent=parent)
 
     def open_workspace(self, pending, *, create=False):
         self.check()

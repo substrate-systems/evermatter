@@ -2100,6 +2100,13 @@ def _move_state_main(argv: list[str]) -> int:
     return state_move.main(argv)
 
 
+def _save_core_main(argv: list[str]) -> int:
+    """`evermatter save-core`: which commands' saves go to the save core (see `save_route`)."""
+    from . import save_route
+
+    return save_route.main(argv)
+
+
 def _dreamer_main(argv: list[str]) -> int:
     """Show or set the dreamer (background upkeep) operator setting.
 
@@ -2213,6 +2220,14 @@ def _status_main(argv: list[str]) -> int:
             from . import vault_backup_cli
 
             print(f"  vault_backup: {vault_backup_cli.summary_line(status['vault_backup'])}")
+        if status["save_audit"]["state"] != "off":
+            print(f"  save_audit: {status['save_audit']['summary']}")
+        if status["save_rebuild"]:
+            for command, rebuild in status["save_rebuild"].items():
+                if isinstance(rebuild, dict):
+                    print(f"  save_rebuild {command}: {rebuild['state']}")
+                else:
+                    print(f"  save_rebuild: {rebuild}")
         print(f"  deferred_work: {status['deferred_work']}")
         print(f"  cuda: {status['cuda']}")
         if "vault_store" in status:
@@ -6588,6 +6603,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "mode": _mode_main,
     "move-state": _move_state_main,
     "dreamer": _dreamer_main,
+    "save-core": _save_core_main,
     "prominence": _prominence_main,
     "backfill-media": _backfill_media_main,
     "index": _index_main,

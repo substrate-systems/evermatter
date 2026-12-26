@@ -395,7 +395,7 @@ def drain(
     whose rows carry the stamp of the store's bytes is skipped, and a batch's rows commit with their
     stamps. Nothing here reads the projected Markdown: each page's bytes come from a store snapshot.
     """
-    from .. import embeddings, foreground_priority
+    from .. import embeddings, foreground_priority, save_rebuild_vectors
 
     with (
         foreground_priority.bulk(stop=stop),
@@ -405,6 +405,9 @@ def drain(
         if blocked is not None:
             return Drained(blocked=blocked)
         index = embeddings.get_embedding_index(vault_root)
+        repair = save_rebuild_vectors.turn(vault_root, index, stop, pages, publication)
+        if repair is not None:
+            return repair
         plan = _plan(vault_root, index, audit_rows)
         # The model loads only for pages to embed: an idle poll must not reload one that the reaper unloaded.
         blocked = embeddings.backend_unavailable() if plan.work else None

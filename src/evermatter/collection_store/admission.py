@@ -20,7 +20,7 @@ from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
-from .. import call_spans, held_fs, state_migration, state_paths, writer_lease
+from .. import call_spans, held_fs, save_door, state_migration, state_paths, writer_lease
 from .. import structured_collections as collections
 from ..cli_ops import OpError
 from ..kbdir import managed_root
@@ -201,8 +201,8 @@ class _ProducerSession:
         manager_context = writer_lease._ACTIVE_LEASE_MANAGER.set(self.manager)
         fence_context = writer_lease._ACTIVE_WRITE_FENCE.set((self.manager, token))
         try:
-            with connection.open_writer(self.path, lease_check=lambda: self.require(token),
-                                        schema_guard=record_schema) as handle:
+            with save_door.window(self.root), connection.open_writer(
+                    self.path, lease_check=lambda: self.require(token), schema_guard=record_schema) as handle:
                 writer = CollectionWriter(self.root, handle)
                 with producing(self.root, writer):
                     yield writer

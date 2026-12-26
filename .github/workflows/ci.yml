@@ -1068,7 +1068,7 @@ jobs:
           uv pip install --python .venv/bin/python onnx --constraints "$RUNNER_TEMP/locked.txt"
           EVERMATTER_READ_ENGINE=on EVERMATTER_READ_ENGINE_MEMORY_MB=64 .venv/bin/python -c \
             'from evermatter import read_engine_client as c; a = c.availability(); assert a.state is None, a'
-          .venv/bin/python -m pytest -q native/test_read_engine.py
+          .venv/bin/python -m pytest -q native/test_read_engine.py native/test_save_protocol.py
           # The installed engine is a release build and has the real clock alone. These two end a read at a chosen look at the
           # clock (`store.rs`), so they run on a debug build.
           timed=(native/test_query_records_parity.py::test_a_read_whose_time_ends_is_refused_whole
@@ -1082,15 +1082,142 @@ jobs:
               native/test_read_units_parity.py native/test_search_parity.py native/test_vector_search_parity.py \
               native/test_recall_*parity.py native/test_folded_names_parity.py native/test_search_hunt.py native/test_recall_hunt.py \
               native/test_recall_day_hunt.py native/test_review_R1.py native/test_review_R2.py native/test_review_R3.py native/test_review_R4.py \
-              native/test_review_L1.py native/test_recheck_L1.py
+              native/test_review_L1.py native/test_recheck_L1.py native/test_recall_behind.py native/test_review_B1.py \
+              native/test_approval_list_parity.py native/test_approval_list_generated.py
           # The read door in the real service, and the owner steps that replace a store the engine holds open.
           PYTHONPATH=tests .venv/bin/python -m pytest -q -p conftest native/test_read_door_service.py native/test_read_door_search.py \
-              native/test_read_door_recall.py native/test_read_engine_store_swap.py
+              native/test_read_door_recall.py native/test_review_H1.py native/test_recheck_H1.py native/test_read_engine_store_swap.py
+          # The engine's transaction: committed once or not at all, with a kill at each step.
+          PYTHONPATH=tests .venv/bin/python -m pytest -q -p conftest native/test_save_commit.py
       # The conformance scoreboard's public half: fails on any difference, on a refusal that the baseline does not name and on a lost match.
       - name: Compare the read engine's replies with Python's
         if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
         timeout-minutes: 30
         run: PYTHONPATH=benchmarks .venv/bin/python -m read_conformance --compare benchmarks/read_conformance/baseline.json
+      # `engine-saves` compares the saves of this engine, with the tests' own program for the plans that no service commits.
+      - name: Collect the engine for the comparison of its saves
+        if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/native-target
+        run: |
+          mkdir "$RUNNER_TEMP/engine"
+          cp "$EVERMATTER_READ_ENGINE_BINARY" "$RUNNER_TEMP/engine/evermatter-read"
+          tests=$(cargo test --no-run --locked --message-format=json --manifest-path native/read-engine/Cargo.toml \
+            | jq -r 'select(.executable and .profile.test) | .executable')
+          cp "$tests" "$RUNNER_TEMP/engine/evermatter-read-tests"
+      - name: Hand the engine to the comparison of its saves
+        if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: read-engine-for-saves
+          path: ${{ runner.temp }}/engine
+          if-no-files-found: error
+          retention-days: 1
+
+  # The saves of the engine against Python's own, of every command that it carries. The comparison is long, so it has a job
+  # of its own, which takes the engine that `build` made and runs wherever `build` makes one.
+  engine-saves:
+    needs: [scope, build]
+    name: engine saves (${{ matrix.part }})
+    if: ${{ needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [served, histories, planned, rows, files]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with: *setup-uv-inputs
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: read-engine-for-saves
+          path: ${{ runner.temp }}/engine
+      - name: Install the package and name the engine
+        run: |
+          uv sync --frozen
+          chmod +x "$RUNNER_TEMP"/engine/*  # an artifact keeps no file mode
+          echo "EVERMATTER_READ_ENGINE_BINARY=$RUNNER_TEMP/engine/evermatter-read" >> "$GITHUB_ENV"
+          echo "EVERMATTER_SAVE_TEST_BINARY=$RUNNER_TEMP/engine/evermatter-read-tests" >> "$GITHUB_ENV"
+          echo "PYTHONPATH=$PWD/src:$PWD/benchmarks:$PWD/tests:$PWD/native" >> "$GITHUB_ENV"
+      # What each command stores and answers in the real service. The two longest tests stand side by side in the first
+      # file, so a worker that is done takes tests from another one.
+      - name: Compare the saves in the service
+        if: matrix.part == 'served'
+        run: |
+          .venv/bin/python -m pytest -q -p conftest -n 4 --dist worksteal native/test_served_saves.py \
+              native/test_note_append.py native/test_observation_twins.py native/test_review_SA2.py
+      # Many saves in a row on one vault, and the saves of a run on a copy of a store of any size. A history cannot be
+      # split, so the layouts stand side by side.
+      - name: Compare long histories, and saves on a copy of a store
+        if: matrix.part == 'histories'
+        run: |
+          printf '%s\0' 'native/test_save_histories.py -k root' 'native/test_save_histories.py -k nested' native/test_saves_on_a_copy.py |
+            xargs -0 -P 3 -I {} sh -c '.venv/bin/python -m pytest -q -p conftest {} 2>&1'
+      # The notes that the engine plans, call by call. The tests of a line share the calls that they recorded, so each line
+      # is one process. The longest lines come first.
+      - name: Compare the planned notes
+        if: matrix.part == 'planned'
+        run: |
+          part() {
+            said=$(.venv/bin/python -m pytest -q -p conftest --timeout=3000 "$@" 2>&1)
+            code=$?
+            printf '%s\n' "== $*" "$said"
+            return "$code"
+          }
+          export -f part
+          xargs -d '\n' -P 4 -I {} bash -c 'part {}' <<'PARTS'
+          native/test_note_links.py native/test_note_supersede.py native/test_note_routing.py native/test_save_sensitivity.py
+          native/test_note_entity_links.py -k nested
+          native/test_note_entity_links.py -k 'not nested'
+          native/test_note_own_categories.py -k nested
+          native/test_note_own_categories.py -k 'not nested'
+          native/test_note_own_relations.py -k nested
+          native/test_note_own_relations.py -k 'not nested'
+          native/test_named_pages.py -k nested
+          native/test_named_pages.py -k 'not nested'
+          native/test_note_plans.py -k 'nested and not edit_note'
+          native/test_note_plans.py -k 'not nested and not edit_note'
+          native/test_note_revert.py
+          native/test_note_small_edits.py
+          native/test_hunt_NC.py
+          native/test_hunt_NR.py
+          native/test_hunt_NE.py
+          native/test_shadowed_relation.py native/test_review_SA3.py
+          native/test_note_fields.py -k nested
+          native/test_note_fields.py -k 'not nested'
+          native/test_note_plans.py -k 'nested and edit_note'
+          native/test_note_plans.py -k 'not nested and edit_note'
+          native/test_note_typed.py -k nested
+          native/test_note_typed.py -k 'not nested'
+          PARTS
+      # The rows and plans of the engine, with Python's verifier over the histories that both wrote, the rows that it derives
+      # from a vault, the credentials that it gives back, the door to it, what a search or a recall straight after a save
+      # tells, one call over crashes, saved once, the breaks that a review of the transaction planted, and the states of the
+      # store, among them another writer at each step, that a transaction meets. Then the decisions on review items: the
+      # same file and reply as Python's, or a refusal.
+      - name: Compare the rows and the door, and save once over crashes
+        if: matrix.part == 'rows'
+        run: |
+          .venv/bin/python -m pytest -q -p conftest -n 4 --dist worksteal --timeout=600 native/test_save_chain.py \
+              native/test_record_child_tables.py native/test_record_create.py native/test_record_control_rows.py native/test_record_fields.py native/test_record_links.py \
+              native/test_record_long_history.py native/test_record_overtaken.py native/test_record_review.py \
+              native/test_record_save_calls.py native/test_record_total_calls.py native/test_record_totals.py \
+              native/test_record_saves.py native/test_record_save_history.py native/test_save_route.py native/test_save_once.py native/test_save_withdrawal.py \
+              native/test_read_after_a_save.py native/test_derive_rows.py native/test_secret_forms.py native/test_review_SA1.py \
+              native/test_save_commit_hostile.py native/test_review_state_parity.py native/test_review_state_generated.py \
+              native/test_review_state_writers.py native/test_review_state_races.py native/test_review_state_faults.py \
+              native/test_review_advisory_family.py native/test_review_due_entry.py native/test_review_lists_generated.py
+      # The sources, the evidence and their files, with what a review found, and saves of files that race.
+      - name: Compare the sources, the evidence and their files
+        if: matrix.part == 'files'
+        run: |
+          .venv/bin/python -m pytest -q -p conftest -n 4 --dist worksteal --timeout=900 native/test_source_saves.py \
+              native/test_source_file_saves.py native/test_evidence_saves.py native/test_save_original.py \
+              native/test_hunt_S2.py native/test_hunt_S2b.py native/test_hunt_S3.py native/test_race_S2b.py \
+              native/test_evidence_file_saves.py
 
   capabilities:
     needs: scope
@@ -1413,6 +1540,7 @@ jobs:
       - docker
       - specs
       - build
+      - engine-saves
       - capabilities
       - lint
     runs-on: ubuntu-latest

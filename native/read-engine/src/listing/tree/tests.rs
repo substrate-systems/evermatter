@@ -342,17 +342,50 @@ fn a_new_root_and_a_name_that_is_no_text_are_seen() {
 }
 
 /// Catches a listing that is kept where a change can come without an event. `/proc` is a mount on each Linux system, so
-/// this needs no right to make one.
+/// this needs no right to make one. It names no folder of `/proc` but `sys`: a process that ends while `/proc` itself is
+/// read ends the walk.
 #[test]
 fn nothing_is_kept_on_another_file_system_or_above_a_mount() {
-    for (root, folder) in [("/proc", ""), ("/", "proc")] {
+    for (root, folder) in [("/proc/sys", ""), ("/", "proc/sys")] {
         let listing = Listing::new();
         let found = listing.walk(Path::new(root), later(), |read| {
             read("")?;
-            read(folder).map(|names| names.folders.iter().any(|name| **name == *"sys"))
+            read(folder).map(|names| names.folders.iter().any(|name| **name == *"kernel"))
         });
         assert_eq!((found, listing.state()), (Ok(true), "walks"), "{root}");
     }
+}
+
+/// Catches a listing that is given up for a long time because a folder left the vault while it was opened. The kernel has
+/// the same error for that as for a mount.
+#[test]
+fn a_folder_that_leaves_the_vault_while_it_is_opened_ends_the_walk_alone() {
+    let vault = Vault::new("leaves");
+    fs::create_dir_all(vault.root.join("a/deep/down")).unwrap();
+    let (held, inside, outside) = (Root::open(&vault.root).unwrap(), vault.root.join("a"), vault.above.join("out/a"));
+    let mut tree = Tree::open(&held, None).unwrap();
+    let is_over = AtomicBool::new(false);
+    let refused = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !is_over.load(Ordering::Relaxed) {
+                fs::rename(&inside, &outside).and_then(|()| fs::rename(&outside, &inside)).unwrap();
+            }
+        });
+        let until = Instant::now() + Duration::from_secs(120);
+        let error = std::iter::repeat_with(|| held.file("a/deep/down", libc::O_DIRECTORY).err())
+            .take_while(|_| Instant::now() < until)
+            .find_map(|error| error.filter(|error| error.raw_os_error() == Some(libc::EXDEV)));
+        is_over.store(true, Ordering::Relaxed);
+        error.map(|error| (tree.fail(&held, &error), tree.is_refused()))
+    });
+    let refused = refused.expect("the kernel gave errno 18 for no folder on its way out: nothing is shown");
+    assert_eq!(refused, (Reason::NameUnresolved, false), "errno 18 without a mount");
+
+    // The same error on the way of a request: the walk ends, and the next one has the tree.
+    let listing = Listing::new();
+    let left = listing.walk(&vault.root, later(), |read| read("").and_then(|_| read("../out")).map(|_| ()));
+    assert_eq!((left, listing.state()), (Err(Reason::NameUnresolved), "unfinished"));
+    assert_kept(&listing, &vault.root);
 }
 
 /// Catches a mount below the root that is overlooked, also while a folder above the root has another name, and one

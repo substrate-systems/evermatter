@@ -208,15 +208,16 @@ def offer(
 ) -> bool:
     """Append ``apply`` to the vault's queue; False where no queue serves it or inside the drainer.
 
-    A commit's item reads its point pair here, on the store thread, from the unit's own writer.
-    A merge item carries the pair its job read before it began.
+    A commit's item reads its point pair here, on the store thread, from the unit's own writer,
+    unless the caller read the pair with the commits that it follows. A merge item carries the pair
+    its job read before it began.
     """
     projection = _held(vault_root)
     if projection is None or draining(vault_root) is not None:
         return False
     from . import write_advice
 
-    if not merge:
+    if not merge and points is None:
         points = _store_thread_points(projection.root)
     item = projection.append(apply, points=points if isinstance(points, Points) else None, merge=merge)
     write_advice.note_projection_item(projection.root, item.seq)
@@ -286,7 +287,7 @@ def stop(vault_root: Path) -> None:
     with _RUNTIMES_LOCK:
         projection = _RUNTIMES.pop(str(Path(vault_root).resolve()), None)
     if projection is not None:
-        projection.stop(_snapshot_points(projection.root))
+        projection.stop(_snapshot_points(projection.root, offered=True))
 
 
 def _stop_all() -> None:
@@ -316,7 +317,8 @@ def _save_interval() -> float:
     return 0.0 if _sync() else SAVE_INTERVAL_SECONDS
 
 
-def _read_points(conn: Any) -> Points:
+def points_at(conn: Any) -> Points:
+    """The point pair that ``conn``'s transaction reads."""
     from .collection_store.connection import pin_commit
     from .collection_store.views import store_identity
     from .vault_store.read import audit_point
@@ -329,8 +331,15 @@ def _read_points(conn: Any) -> Points:
     )
 
 
+def _offered_points(root: Path, conn: Any) -> Points | None:
+    from .vault_store import foreign_commits
+
+    return None if foreign_commits.unoffered(root, conn) else points_at(conn)
+
+
 def _store_thread_points(root: Path) -> Points | None:
-    """The point pair that the store thread's own writer sees, after the unit's commit."""
+    """The point pair that the store thread's own writer sees, after the unit's commit, or None where that pair
+    also covers a commit of the save core whose item is not in the queue yet."""
     from .collection_store import runtime
     from .collection_store.preview import bound_writer
 
@@ -340,7 +349,7 @@ def _store_thread_points(root: Path) -> Points | None:
     if writer is None:
         return None
     try:
-        return _read_points(writer.connection)
+        return _offered_points(root, writer.connection)
     except Exception:  # noqa: BLE001 -- an item without points is checked by the start check
         log.debug("due-state queue could not read the commit's points", exc_info=True)
         return None
@@ -353,7 +362,7 @@ def _served_points(root: Path) -> Points | None:
     writer = bound_writer(root)
     if writer is not None:
         try:
-            return _read_points(writer.connection)
+            return points_at(writer.connection)
         except Exception:  # noqa: BLE001 -- a fresh snapshot reads the points instead
             log.debug("due-state queue could not read the snapshot's points", exc_info=True)
     return _snapshot_points(root)
@@ -400,12 +409,13 @@ def _stored_collections(root: Path) -> frozenset[tuple[Any, ...]]:
     ).fetchall())
 
 
-def _snapshot_points(root: Path) -> Points | None:
+def _snapshot_points(root: Path, *, offered: bool = False) -> Points | None:
+    """The point pair of a fresh snapshot; with ``offered``, only where the queue took an item for all of it."""
     from .vault_store import read
 
     try:
         with read.snapshot(root, join_request=False, holder="due_state_queue") as view:
-            return _read_points(view.connection)
+            return _offered_points(root, view.connection) if offered else points_at(view.connection)
     except Exception:  # noqa: BLE001 -- unknown points read as a gap, never as covered
         log.debug("due-state queue could not read the store's points", exc_info=True)
         return None
@@ -456,7 +466,7 @@ def _start_check(root: Path) -> tuple[Points | None, bool]:
         if stamp is not None and not stamp.get("lost") and isinstance(stamp.get("audit"), int):
             pin = Points(str(stamp.get("store") or ""), int(stamp["audit"]), int(stamp.get("txn") or 0))
         with read.snapshot(root, join_request=False, holder="due_state_queue") as view:
-            now = _read_points(view.connection)
+            now = points_at(view.connection)
             if pin is None or pin.store != now.store or pin.txn != now.txn:
                 # The store's own points, not the stamp's: a stamp ahead of a restored store would
                 # read every later commit as out of order, and each would start a rebuild.
@@ -587,7 +597,11 @@ class _Projection:
         """
         from .collection_store import runtime
 
-        points = _snapshot_points(self.root)
+        # The items of a save core's commit come from the store thread, which the snapshot that shows it wakes.
+        while (points := _snapshot_points(self.root, offered=True)) is None:
+            if time.monotonic() >= until:
+                return None
+            time.sleep(0.001)
         with self.lock:
             if self.reaches == points and self.done == self.next_seq:
                 return points
@@ -781,14 +795,14 @@ class _Projection:
         item.applied = True
         return (scope.payload if scope.payload is not None else payload), True
 
-    def _mark_lost(self, *, failed: int | None = None) -> None:
+    def _mark_lost(self, *, failed: int | None = None, inline: bool = True) -> None:
         with self.lock:
             if failed is not None:
                 self.failed.append(failed)
             if not self.lost:
                 self.lost, self.pin = True, self.covered
             self.lost_count += 1
-        self.request_rebuild()
+        self.request_rebuild(inline=inline)
 
     def _publish(self) -> None:
         with self.lock:
@@ -816,6 +830,8 @@ class _Projection:
             self.publishes += 1
             again = self.lost_count != lost_count
             if not again:
+                # With the mark goes the payload that lacked the lost update: no reader finds one without the other.
+                self.published, self.version = payload, self.version + 1
                 self.lost, self.pin = False, None
             elif not self.lost:
                 # A newer build cleared the mark. This build may lack any commit after its own points, also one that
