@@ -8,6 +8,7 @@ import time
 import pytest
 from conftest import initialize_vault_state_offline
 from test_vault_store_rederive import READ_ONLY_NOTES, commit_policy, project
+from test_write_no_loss import _command
 
 from evermatter import (
     edit,
@@ -16,12 +17,19 @@ from evermatter import (
     relation_registry,
     semantic_contract,
     state_migration,
+    write_intake_kept,
+    write_intake_redeem,
     writer_lease,
 )
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection, preview, runtime
 from evermatter.collection_store.writer import CollectionWriter
-from evermatter.governance.principal import library_scope
+from evermatter.governance.principal import (
+    invocation_scope,
+    library_scope,
+    local_owner_principal,
+    request_scope,
+)
 from evermatter.vault_store import (
     derivation,
     migrate,
@@ -125,7 +133,7 @@ def test_edit_after_a_missed_corpus_advance_reads_only_changed_pages(store, monk
 
 
 @pytest.mark.parametrize("stale", [False, True])
-def test_a_cold_edit_reads_no_pages_and_leaves_resolver_only_callers_alone(store, monkeypatch, stale):
+def test_a_cold_edit_reads_only_its_page_and_leaves_resolver_only_callers_alone(store, monkeypatch, stale):
     root, writer = store
     if stale:
         assert semantic_contract.publish_store_corpus(root)
@@ -150,10 +158,60 @@ def test_a_cold_edit_reads_no_pages_and_leaves_resolver_only_callers_alone(store
         edit.edit(root, path=ALPHA, new_body="# Next", why="Add detail")
     assert refused.value.code == "MUTATION_WARMING"
     assert requests == [root]
-    assert reads == []
+    assert "load_editable" in reads
+    assert not {"bodies", "page_sources", "writer_resolver_snapshot"} & set(reads)
     assert find.writer_resolver_snapshot(root, allow_disk=False) is None
     assert find.writer_resolver_snapshot(root) is not None
     assert requests == [root]
+
+
+def test_a_save_refused_while_the_corpus_is_behind_overwrites_no_later_change(store, monkeypatch):
+    root, writer = store
+
+    def commit_plan(text):
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Plan", puts=(
+            write.PagePut(ALPHA, f"# Alpha\n\n## Plan\n\n{text}\n".encode()),
+        )))
+        project(writer, root)
+
+    commit_plan("Original.")
+    assert semantic_contract.publish_store_corpus(root)
+    commit_policy(writer, root, READ_ONLY_NOTES)
+    monkeypatch.setattr(runtime, "request_corpus_warm", lambda path: True)
+    command = _command("edit_memory")
+    call = {"path": ALPHA, "why": "Add detail", "operation": {
+        "kind": "edit_section", "heading": "Plan", "new_string": "Mine.", "section_position": "replace"}}
+    with request_scope(local_owner_principal(surface="mcp")):
+        with invocation_scope():
+            with monkeypatch.context() as serving:
+                serving.setattr(runtime, "on_store_thread", lambda path: path == root)
+                with pytest.raises(OpError) as refused:
+                    command.leaf(root, **call)
+            assert refused.value.code == "MUTATION_WARMING"
+            commit_plan("Theirs.")
+            kept = write_intake_kept.keep_exit(root, command, call, refused.value).kept
+        assert semantic_contract.publish_store_corpus(root)
+        with pytest.raises(OpError) as changed:
+            write_intake_redeem.redeem(root, kept["ref"], {})
+    assert changed.value.code == "KEPT_SAVE_TARGET_CHANGED"
+    assert b"Theirs." in writer.connection.execute(
+        "SELECT body FROM store_pages WHERE path = ?", (ALPHA,),
+    ).fetchone()[0]
+
+
+@pytest.mark.parametrize(("call", "code"), [
+    ({"path": "Knowledge Base/Notes/Nowhere.md", "new_body": "# Next"}, "NOT_FOUND"),
+    ({"path": ALPHA, "old_string": "words that stand nowhere", "new_string": "others"}, "STRING_NOT_FOUND"),
+    ({"path": ALPHA, "heading": "No such heading", "new_string": "Text."}, "HEADING_NOT_FOUND"),
+    ({"path": ALPHA, "new_body": "# Next", "expected_hash": "0" * 64}, "STALE_EDIT"),
+])
+def test_an_edit_that_can_never_apply_hears_why_while_the_corpus_is_behind(store, monkeypatch, call, code):
+    root, _ = store
+    monkeypatch.setattr(runtime, "on_store_thread", lambda path: path == root)
+    monkeypatch.setattr(runtime, "request_corpus_warm", lambda path: True)
+    with pytest.raises(edit.EditError) as refused:
+        edit.edit(root, why="Add detail", **call)
+    assert refused.value.code == code
 
 
 def test_background_publication_enriches_off_the_writer(store, monkeypatch):

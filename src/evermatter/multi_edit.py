@@ -174,8 +174,6 @@ def multi_edit(
     now = today or temporal.now()
     date_iso = _resolve_date_iso(semantic_transition_token, now)
 
-    if not validate_only:
-        semantic_contract.require_store_corpus_for_save(vault_root)
     editable = load_editable(
         vault_root, path, expected_hash=expected_hash, allow_frontmatterless=True
     )
@@ -205,7 +203,6 @@ def multi_edit(
         semantic: dict | None = None
         broken_links: dict | None = None
         if fully_renderable:
-            resolver = resolver_of()
             rendered = editable.body
             try:
                 for i, e in enumerate(edits):
@@ -216,7 +213,7 @@ def multi_edit(
                         bool(e.get("replace_all", False)),
                         vault_root,
                         rel_path=editable.rel_path,
-                        resolver=resolver,
+                        resolver_of=resolver_of,
                         pair_index=i,
                     )
             except EditError:
@@ -256,8 +253,7 @@ def multi_edit(
         )
 
     # ---- apply sequentially in memory; any failure raises before the write ----
-    from . import find as find_module
-    resolver = find_module.writer_resolver_snapshot(vault_root)
+    resolver_of = functools.cache(lambda: semantic_contract.save_resolver(vault_root))
     body = editable.body
     warnings: list[str] = []
     for i, e in enumerate(edits):
@@ -268,7 +264,7 @@ def multi_edit(
             bool(e.get("replace_all", False)),
             vault_root,
             rel_path=editable.rel_path,
-            resolver=resolver,
+            resolver_of=resolver_of,
             pair_index=i,
         )
         warnings.extend(w)

@@ -5570,10 +5570,11 @@ def _rereading(cache_key: tuple[str, str]) -> dict[str, str]:
 
 
 def require_store_corpus_for_save(root: Path) -> None:
-    """Catch up a bounded page change before the save reads its target or builds a resolver.
+    """Catch up a bounded page change before the save builds a resolver or judges its text.
 
-    The shared resolver also serves callers that never need a semantic preflight. Only
-    the store worker with a background publisher would refuse this save later anyway.
+    Only the store worker with a background publisher would refuse this save later anyway. An existing page is read
+    first: a kept save must hold the version that its caller meant (`remember_hash`), and an edit that can never apply
+    must hear why.
     """
     from .collection_store import runtime
 
@@ -5581,6 +5582,17 @@ def require_store_corpus_for_save(root: Path) -> None:
             and _store_census_owns(root) is not None and not corpus_is_resident(root)
             and not advance_corpus_to_audit_point(root, for_reader=True)):
         raise _store_corpus_warming(root)
+
+
+def save_resolver(root: Path) -> Any:
+    """The link resolver of a save. With the corpus behind, building it would read every page of the vault.
+
+    `find.writer_resolver_snapshot` also serves callers that never need a semantic preflight.
+    """
+    from . import find
+
+    require_store_corpus_for_save(root)
+    return find.writer_resolver_snapshot(root)
 
 
 def _store_corpus_warming(root: Path) -> OpError:

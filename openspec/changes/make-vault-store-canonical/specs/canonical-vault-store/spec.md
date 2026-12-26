@@ -676,6 +676,11 @@ A save that only adds relations SHALL keep both overlay revisions and the struct
 
 With worker writes and caching enabled the structural key SHALL include access rules, note types and the store audit point, and exclude both registry revisions. Write verdicts SHALL still check both. A semantic save on the store thread SHALL first advance a corpus that is behind, within the bounded limit. If none is current then, it SHALL request a build and refuse before building a resolver. Publication and a registry commit SHALL request writer enrichment off the store thread.
 
+#### Scenario: A refused edit keeps the version that it meant
+- **WHEN** an edit without a content hash is refused because the corpus is behind, and another save then changes the page
+- **THEN** the kept edit is refused as changed when it is redeemed, and the later text stays
+- **AND** an edit of a missing page, or of text that the page does not hold, hears that instead of `MUTATION_WARMING`
+
 #### Scenario: Another page landed in between
 - **WHEN** an edit finds the corpus a few pages behind and the last advance was declined
 - **THEN** the edit advances the corpus, lands, and reads only the changed pages

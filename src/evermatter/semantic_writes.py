@@ -2370,6 +2370,7 @@ def preflight_existing(
         _write_phase("preview" if validate_only else None),
         _write_metric("evermatter_write_preflight_ms", str(operation)),
     ):
+        semantic_contract.require_store_corpus_for_save(vault_root)
         preflight = _preflight_existing(
             vault_root,
             path=path,

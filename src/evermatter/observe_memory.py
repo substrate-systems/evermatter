@@ -20,7 +20,6 @@ from . import (
     access,
     capabilities,
     edit,
-    find,
     markdown_regions,
     memory_refs,
     note_types,
@@ -253,7 +252,6 @@ def observe_memory(
         expected_hash=expected_hash, expected_fingerprint=expected_fingerprint,
     )
     proposal_mode = _proposal_mode(op, unit_ref=unit_ref, unit=unit)
-    semantic_contract.require_store_corpus_for_save(vault_root)
 
     origin_block = None
     if content is not None:
@@ -482,7 +480,7 @@ def observe_memory(
                 normalized_content, link_warnings = vault.normalize_body_wikilinks(
                     normalized_content,
                     vault_root,
-                    resolver=find.writer_resolver_snapshot(vault_root),
+                    resolver=semantic_contract.save_resolver(vault_root),
                 )
             normalized_tags = _canonical_tags(tags or [])
             normalized_context = _canonical_context(context)
@@ -653,7 +651,7 @@ def observe_memory(
         if "[[" in normalized_content and (
             category_edit is None or normalized_content != category_edit.content
         ):
-            resolver = find.writer_resolver_snapshot(vault_root)
+            resolver = semantic_contract.save_resolver(vault_root)
             # Public reads show titles even when a legacy link uses an older spelling.
             if (
                 category_edit is not None
@@ -741,7 +739,7 @@ def observe_memory(
             # A rich unit that keeps its kind on update carries its own relations, so only a unit
             # that is compact lifts a provenance link to the page.
             if selected_kind in semantic_kinds.compact_kinds():
-                lift_resolver = find.writer_resolver_snapshot(vault_root)
+                lift_resolver = semantic_contract.save_resolver(vault_root)
                 lifted_frontmatter = _liftable_frontmatter_targets(
                     current.definitions.snapshots["relations"].typed
                     if current.definitions is not None
@@ -1870,7 +1868,7 @@ def _plan_stored_relationships(
         )
     with store_read.request_snapshot(root):
         visible = vault.writer_link_visibility(root)
-        resolver = find.writer_resolver_snapshot(root) if arguments else None
+        resolver = semantic_contract.save_resolver(root) if arguments else None
         locators: list[tuple[str, str, str | None]] = []
         for kind, target in arguments:
             request_budget.checkpoint()
