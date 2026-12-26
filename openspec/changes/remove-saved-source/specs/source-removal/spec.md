@@ -49,6 +49,19 @@ The plan SHALL list the pages and files that go, the files that stay because ano
 - **WHEN** two Sources keep the same original file and the owner asks to remove one
 - **THEN** the plan says that the file stays and names the other Source
 
+### Requirement: A closed folder hides nothing from the person who confirms
+
+A page or file in a folder that `_access.yaml` excludes SHALL go with its Source like any other. The replies of the operation SHALL be those of a vault without what the folder holds, and SHALL say that closed folders are left out whenever the access file closes one. The confirmation page SHALL list the whole set, closed folders included. A Source whose own page is in a closed folder SHALL be answered as one that does not exist.
+
+#### Scenario: The comments are in a closed folder
+- **WHEN** the owner asks to remove a Source whose comments page is in a closed folder
+- **THEN** the reply neither names nor counts the comments page, and says that closed folders are left out
+- **AND** the confirmation page lists it, and the confirmed removal takes it
+
+#### Scenario: The Source is in a closed folder
+- **WHEN** the owner asks to remove a Source whose page is in a closed folder, or opens a link that was made before the folder was closed
+- **THEN** the answer is the one for a Source that does not exist, and nothing is removed
+
 ### Requirement: A Source goes with everything that belongs to it
 
 Removal SHALL take every page of the Source's correction chain, its copies in Trash, the further parts of its text, the pages and originals of its frames and members, its original, its previews, its search rows and the retained earlier texts of its pages. It SHALL clear the Source's text from a recording that copied it, and keep that recording.

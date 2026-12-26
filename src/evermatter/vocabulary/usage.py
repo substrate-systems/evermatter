@@ -64,8 +64,9 @@ def _graph_rows(vault_root: Path, sql: str, *, semantic: bool = False) -> list[t
 
     `sql` names a stored table as a `{graph_nodes}`, `{graph_node_rows}`, `{graph_edges}` or
     `{graph_unit_categories}` field, which each snapshot fills with its trusted source: the usage report reads
-    every stored row, for an owner only.
+    every stored row outside the closed folders, for an owner only.
     """
+    from .. import access
     from ..epistemic_graph import UNIT_CATEGORIES, EpistemicGraphIndex, trusted_source
 
     refusal: list[str] = []
@@ -89,6 +90,9 @@ def _graph_rows(vault_root: Path, sql: str, *, semantic: bool = False) -> list[t
             # A snapshot from before the table holds no unit with a second category.
             else "(SELECT NULL AS path, NULL AS node_key, NULL AS position, NULL AS category_key WHERE 0)"
         )
+        for name, source in sources.items():
+            if kept := access.open_rows(connection, vault_root, "source_path" if name == "graph_edges" else "path"):
+                sources[name] = f"(SELECT * FROM {source} WHERE {kept})"
         return [tuple(row) for row in connection.execute(sql.format(**sources)).fetchall()]
     except Exception:  # noqa: BLE001
         return "graph_unavailable"

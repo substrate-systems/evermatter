@@ -21,7 +21,7 @@ from sqlite3 import Connection
 from typing import Any
 from urllib.parse import quote
 
-from . import artifact_recovery, memory_refs, upload_tokens, write_intake_settle
+from . import access, artifact_recovery, memory_refs, upload_tokens, write_intake_settle
 from .cli_ops import OpError
 from .governance import trusted_views
 from .vault_store import removal, removal_set, removal_work
@@ -33,6 +33,11 @@ _LINK_SCOPE = "source-removal"
 NOTICE = (
     "Scraps of the Source's text can remain inside Evermatter's database files and in later backups, where no read or "
     "search reaches them."
+)
+#: What the plan and the progress add in each vault that closes a folder, whatever that folder holds (D7).
+_CLOSED_PLAN = "Folders that the access file closes are left out of this answer. The page at the link lists all that goes."
+_CLOSED_PROGRESS = (
+    "Folders that the access file closes are left out of this answer. To check one, open it in the access file and ask again."
 )
 #: How many entries of a long list the plan, the page and the reply show. Each list states its full count.
 SHOWN = 10
@@ -91,7 +96,7 @@ def prepare(root: Path, named: str) -> dict[str, Any]:
     with removal.reader(root) as conn:
         assert conn is not None
         try:
-            found = removal_set.read(root, conn, path)
+            found = removal_set.read(root, conn, path, opened=_open_places(root))
         except KeyError:
             marker = removal.find(conn, named)
             if marker is None:
@@ -104,25 +109,45 @@ def prepare(root: Path, named: str) -> dict[str, Any]:
 
 def _prepared(root: Path, conn: Connection, found: removal_set.SourceSet) -> dict[str, Any]:
     link = _link(found.confirmed.reference)
-    plan = {name: bounded(entries) for name, (_, entries) in _plan(root, conn, found).items()}
+    opened = _open_places(root)
+    notice = NOTICE if opened is None else f"{_CLOSED_PLAN} {NOTICE}"
+    plan = {name: bounded(entries) for name, (_, entries) in _plan(root, conn, found, opened).items()}
     pages, files = (plan[name]["total"] for name in ("pages_that_go", "files_that_go"))
     return {
         "user_summary": (
             f"Nothing is removed yet. “{found.title}” goes for good, with {_count(pages, 'page')} and "
-            f"{_count(files, 'file')} in all, when you confirm it at the link. {NOTICE}"
+            f"{_count(files, 'file')} in all, when you confirm it at the link. {notice}"
         ),
         "for_the_person": f"Open this link, sign in and confirm: {link['url']} It works once, for 24 hours.",
         "state": "planned",
         "confirm": link,
         "source": {"title": found.title, "path": found.page, "ref": found.confirmed.reference},
         **plan,
-        "notice": NOTICE,
+        "notice": notice,
     }
 
 
-def _plan(root: Path, conn: Connection, found: removal_set.SourceSet) -> dict[str, tuple[str, list[str]]]:
-    """What goes and what stays, for the operation's reply and for the page: a heading and the entries of each list."""
+def _plan(
+    root: Path, conn: Connection, found: removal_set.SourceSet, opened: Callable[[str], bool] | None = None
+) -> dict[str, tuple[str, list[str]]]:
+    """What goes and what stays, for the operation's reply and for the page: a heading and the entries of each list.
+
+    The reply passes ``opened``, so that it reads as if a closed folder held nothing. The page of the signed-in owner
+    passes none: a person can only confirm what they see.
+    """
     confirmed = found.confirmed
+    if opened is not None:
+        # Without the closed folder, no other Source keeps such a file.
+        found = replace(found, shared={path: other for path, other in found.shared.items()
+                                       if opened(path) and opened(other)})
+        confirmed = replace(
+            confirmed,
+            pages={path: value for path, value in confirmed.pages.items() if opened(path)},
+            parts={path: value for path, value in confirmed.parts.items() if opened(path)},
+            originals={path: value for path, value in confirmed.originals.items() if opened(path)},
+            rewrites=tuple(put for put in confirmed.rewrites if opened(put.rel)),
+        )
+    citing = [path for path in _citing(conn, found.confirmed) if opened is None or opened(path)]
     pages = [found.page, *sorted({*confirmed.pages, *confirmed.parts} - {found.page})]
     return {
         "pages_that_go": ("Pages that go", pages),
@@ -131,7 +156,7 @@ def _plan(root: Path, conn: Connection, found: removal_set.SourceSet) -> dict[st
             f"{path} (its content stays with {other})" for path, other in sorted(found.shared.items())]),
         "pages_that_lose_copied_text": ("Pages that stay and lose the text that they copied", [
             put.rel for put in confirmed.rewrites]),
-        "cited_by": ("Pages that cite it. They stay, and may still quote it", _citing(conn, confirmed)),
+        "cited_by": ("Pages that cite it. They stay, and may still quote it", citing),
         "copies_that_stay": ("Copies that stay", [
             f"{place.label} ({_end(place)}): {place.reason}. {place.delete}" for place in _kept(root, time.time())]),
     }
@@ -200,7 +225,7 @@ def _review(root: Path, reference: str) -> Review:
         if conn is None:
             raise _stale("the vault is not in store mode")
         try:
-            found = removal_set.read(root, conn, reference)
+            found = removal_set.read(root, conn, reference, opened=_open_places(root))
         except KeyError:
             marker = removal.find(conn, reference)
         else:
@@ -226,7 +251,7 @@ def _remove(root: Path, reference: str, found: removal_set.SourceSet) -> dict[st
 
     def reread(tx: Connection) -> removal.Confirmed:
         try:
-            return removal_set.read(root, tx, reference).confirmed
+            return removal_set.read(root, tx, reference, opened=_open_places(root)).confirmed
         except KeyError:
             raise OpError(CHANGED, "Nothing was removed: the Source is not there any more.",
                           _LINK_HINT) from None
@@ -278,7 +303,9 @@ def _digest(found: removal_set.SourceSet) -> str:
 
 def _progress(root: Path, marker: removal.Marker) -> dict[str, Any]:
     """What is left of a removed Source, place by place (D7)."""
-    returned = _returned(root, marker)
+    opened = _open_places(root)
+    notice = NOTICE if opened is None else f"{_CLOSED_PROGRESS} {NOTICE}"
+    returned = [file for file in _returned(root, marker) if opened is None or opened(file.path)]
     places = [*removal_work.places_of(root, marker), *_backups(root, marker.removed_at, marker.work.get("cleaned"))]
     places += [Place(f"the file {file.path}", REMAINING, "a file of a removed Source came back",
                      "open the link to delete it or to keep it as a new Source") for file in returned]
@@ -288,9 +315,11 @@ def _progress(root: Path, marker: removal.Marker) -> dict[str, Any]:
     with removal.reader(root) as conn:
         assert conn is not None
         identities = marker.work.get("citing", ())
-        cited_by = {**bounded(_paths(conn, identities)), "without_a_reference": identities.count("")}
+        citing = [path for path in _paths(conn, identities) if opened is None or opened(path)]
+        # Nothing tells where a page without a reference is, so its count could be that of a closed folder.
+        cited_by = {**bounded(citing), "without_a_reference": identities.count("") if opened is None else None}
     reply = {
-        "user_summary": f"{_first_sentence(left)} {NOTICE}",
+        "user_summary": f"{_first_sentence(left)} {notice}",
         # "removed" alone would tell an agent that no copy is left.
         "state": "cleaning" if marker.state != removal.REMOVED else "copies_remain" if left else "removed",
         "removed_at": _moment(marker.removed_at),
@@ -300,7 +329,7 @@ def _progress(root: Path, marker: removal.Marker) -> dict[str, Any]:
             "places": removal_work.names_kept(),
             "cited_by": cited_by,
         },
-        "notice": NOTICE,
+        "notice": notice,
         "diagnostics": {
             "places_checked": {place.label: place.state for place in places}, "removal_revision": marker.revision,
         },
@@ -379,6 +408,11 @@ def bounded(entries: Iterable[str]) -> dict[str, Any]:
     """The first entries of a list, with its full count."""
     entries = list(entries)
     return {"total": len(entries), "first": entries[:SHOWN]}
+
+
+def _open_places(root: Path) -> Callable[[str], bool] | None:
+    """Whether a path lies outside each ``excluded`` folder of ``_access.yaml``. None when no folder is closed."""
+    return access.indexable_filter(Path(root))[1]
 
 
 def _owner_asks() -> bool:

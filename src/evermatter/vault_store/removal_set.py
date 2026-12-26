@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import posixpath
 from bisect import bisect_left
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from sqlite3 import Connection
@@ -223,13 +223,17 @@ def _item(path: str) -> tuple[str, ...]:
     return PurePosixPath(managed_relative(path)).parts[:3]
 
 
-def read(root: Path, conn: Connection, named: str) -> SourceSet:
+def read(
+    root: Path, conn: Connection, named: str, *, opened: Callable[[str], bool] | None = None
+) -> SourceSet:
     """The set of the Source that ``named`` names: a memory reference or id, or the path of one of its pages.
 
-    Raises ``NotASource`` for a page that is none, and ``KeyError`` when the store holds no such page.
+    Raises ``NotASource`` for a page that is none, and ``KeyError`` when the store holds no such page. ``opened`` tells
+    which pages can be named: a page in an ``excluded`` folder cannot. It never makes the set smaller, because a removal
+    that left such a copy would not be one.
     """
     vault = _Vault(Path(root), conn)
-    target = _target(vault, named)
+    target = _target(vault, named, opened)
     unit = _unit(vault, target.path)
     members = _closure(vault, unit)
     addresses = [url for path in sorted(unit) if isinstance(url := vault.all_fields(path).get("url"), str)]
@@ -273,12 +277,13 @@ def read(root: Path, conn: Connection, named: str) -> SourceSet:
 # that needs it imports it.
 
 
-def _target(vault: _Vault, named: str) -> _Page:
+def _target(vault: _Vault, named: str, opened: Callable[[str], bool] | None) -> _Page:
     from .. import extraction_parts
 
     identity = memory_refs.parse_memory_ref(named) or memory_refs.normalize_id(named)
     paths = [named] if identity is None else vault.by_id.get(identity, [])
-    if not paths or paths[0] not in vault.pages:
+    paths = [path for path in paths if path in vault.pages and (opened is None or opened(path))]
+    if not paths:
         raise KeyError(named)
     # A copy in the Trash carries the same id. The page that is in use stands for the Source.
     page = min((vault.pages[path] for path in paths), key=lambda page: (page.trashed, page.path))
